@@ -107,6 +107,7 @@ fn each_writer_has_its_style_and_its_limit_for_one_quint_run() {
         (tools::suffix_fixtures::MODEL, Style::Record, Some(60)),
         (tools::coverage_fixtures::MODEL, Style::Record, Some(60)),
         (tools::prefix_fixtures::MODEL, Style::Record, Some(60)),
+        (tools::saturation_fixtures::MODEL, Style::Record, Some(60)),
         (tools::preserve_fixtures::MODEL, Style::Record, Some(60)),
         (tools::siblings_fixtures::MODEL, Style::Record, Some(60)),
         (tools::displaced_fixtures::MODEL, Style::Record, Some(60)),

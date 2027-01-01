@@ -1,4 +1,4 @@
-use super::block::{Block, Tag, extents};
+use super::block::{Block, Tag, extents, start_of};
 use super::form::UNIT;
 
 /// The named extents are the four units directly below the owner's bytes. The numbers are worked by hand for
@@ -16,22 +16,46 @@ fn the_named_extents_are_the_last_four_units_of_the_owner_s_bytes() {
     }
 }
 
-/// A block is one word of 32 bytes, 128 times: the tag in eight bytes, then the session, the extent and the
-/// sequence, each a little-endian number of eight.
+/// A block is one word of 64 bytes, 64 times: the tag in eight bytes, then the session, the extent and the
+/// sequence, each a little-endian number of eight, and the 32 digits that name the start.
 #[test]
-fn a_block_repeats_its_word_of_tag_session_extent_and_sequence() {
+fn a_block_repeats_its_word_of_tag_session_extent_sequence_and_start() {
     let block = Block {
         tag: Tag::Pending,
         session: 0x0102_0304_0506_0708,
         extent: 3,
         sequence: 0x0a0b,
+        start: *b"0123456789abcdef0123456789abcdef",
     };
-    let word: [u8; 32] = [
+    let numbers: [u8; 32] = [
         b'p', b'e', b'n', b'd', b'i', b'n', b'g', 0, 8, 7, 6, 5, 4, 3, 2, 1, 3, 0, 0, 0, 0, 0, 0,
         0, 0x0b, 0x0a, 0, 0, 0, 0, 0, 0,
     ];
+    let word = [numbers, *b"0123456789abcdef0123456789abcdef"].concat();
     assert_eq!(UNIT, 4_096);
-    assert_eq!(block.bytes(), word.repeat(128));
+    assert_eq!(block.bytes(), word.repeat(64));
+}
+
+/// The block that an earlier run left on the volume repeats this one's tag, session, extent and sequence number, since
+/// each run begins both counts anew. It differs in the name of its start, so a write that the device acknowledged and lost
+/// does not read as verified from the run before.
+#[test]
+fn a_block_of_another_start_with_the_same_numbers_differs() {
+    let started = [
+        "a".repeat(64),
+        format!("{}b", "a".repeat(31)) + &"a".repeat(32),
+    ];
+    let [own, earlier] = started.map(|started| Block {
+        tag: Tag::Verified,
+        session: 9,
+        extent: 1,
+        sequence: 7,
+        start: start_of(&started),
+    });
+    let unit: [u8; UNIT] = earlier.bytes().try_into().unwrap();
+    let differs = own.differs(&unit).expect("another start's block");
+    assert_eq!((differs.offset, differs.sequence), (63, Some(7)));
+    assert_eq!(earlier.differs(&unit), None);
 }
 
 /// The first differing byte names the word it stands in: the sequence of another block, whose own bytes start at
@@ -44,6 +68,7 @@ fn a_unit_differs_at_its_first_other_byte_and_names_the_block_that_word_carries(
         session: 9,
         extent: 1,
         sequence,
+        start: [b'c'; 32],
     };
     let read = |change: &dyn Fn(&mut [u8; UNIT])| {
         let mut unit: [u8; UNIT] = block(7).bytes().try_into().unwrap();
