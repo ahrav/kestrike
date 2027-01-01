@@ -6,6 +6,7 @@ use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Cut;
 use super::super::cell::timed::Row;
 use super::super::io2::tenure::Counted;
+use super::host_form;
 use super::passes::{Flight, Passes, Requests};
 use super::record::{Built, TEST_BUILD, record};
 use super::rows::HIT;
@@ -13,6 +14,7 @@ use super::sizing::Plan;
 use super::span::{Load, Spanned, hits, steady};
 use super::tenure_tests::shape;
 use super::witness::Shown;
+use crate::net::owner_tests::OWNER;
 
 /// The hit span plays the first rows of the open section that the rate and the steady seconds take, without those that
 /// name a key past the population, each at the tape's own time. A section shorter than that gives no rows.
@@ -374,7 +376,9 @@ fn a_span_that_a_condition_fails_prints_no_line_and_its_record_keeps_the_counts(
 /// policy of the plan that the tenure ran, its passes planned and the capture named last, the poll of the helpers' pools, and the test
 /// build's three constants with the commit whose files ran. The pace is the plan's own, here one that a case set. Of the
 /// judge's output it states the digest, worked here by another program over the two lines, and the one line that was
-/// relayed. A judge that refused leaves its words, and no digest.
+/// relayed. A judge that refused leaves its words, and no digest. The three limits of the owner's admission stand each
+/// under its own name, by the values that the tree's form gives the plan's small puts, and the side list by the 41
+/// entries of one unit of a checkpoint.
 #[test]
 fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     let shape = shape();
@@ -388,9 +392,18 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     let judged = Ok(vec![JUDGED.replace("p99", "p50"), JUDGED.to_owned()]);
     let span = spanned().json("io2", Some("ab12"), Some(&judged));
     let mut stated = record(vec![span], (&plan, 5, Some(false)), built);
+    // The three limits of the owner's admission are the form's own, which differ between the two trees: the record states
+    // each under its name, for the small puts that the plan holds.
+    plan.small_puts = 3;
+    let mut put = OWNER.put;
+    let [small_puts, peer_small_puts, rest_ns] = host_form::classes(&mut put, 3);
+    assert!(small_puts != rest_ns || rest_ns.is_none());
+    let limits =
+        json!({"small_puts": small_puts, "peer_small_puts": peer_small_puts, "rest_ns": rest_ns});
+    let limited = record(Vec::new(), (&plan, 5, Some(false)), built);
+    assert_eq!(limited["working"]["admission"], limits);
     let working = stated["working"].as_object_mut().unwrap();
-    let limits = working.remove("admission");
-    assert!(limits.is_some_and(|limits| limits.is_object()));
+    working.remove("admission");
     let expected = json!({
         "spans": [{
             "target": "io2.hit-latency-p99-duties-capture",
@@ -445,7 +458,7 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
             "store_deadline_us": 5_000,
             "capture_policy": {
                 "time_ceiling_us": 100_000,
-                "side_list": plan.layout.entries,
+                "side_list": 41,
                 "paced_unit_us": 2_000,
             },
             "passes_planned": 8,
@@ -470,7 +483,8 @@ fn the_record_states_a_span_s_bound_and_the_values_that_it_ran_under() {
     policy.submitted(0).unwrap();
     let due = [1_999_999, 2_000_000].map(|now_ns| policy.unit_due(now_ns, 0));
     assert_eq!(due, [false, true], "the pace of the plan's passes");
-    assert_eq!(policy.side_cap().entries, plan.layout.entries as usize);
+    // The side list holds the entries of one unit of a checkpoint, 41, and the policy that the tenure runs takes the same.
+    assert_eq!((policy.side_cap().entries, plan.layout.entries), (41, 41));
 }
 
 /// The two constants that the record states as literals stand in the warm load's source under the test configuration.
