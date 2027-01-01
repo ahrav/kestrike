@@ -390,7 +390,7 @@
           "an earlier artifact of the commit `fe6101e9db`, or of a later commit that holds it and does not hold the commit `872ec90201`, holds the guard to 67,108,864 bytes",
           "Exit 0 with the plan's figures passes that volume, exit 1 with the plan's refusal ends the procedure here, and every other status or output is no verdict and ends it too.",
           "`volume_bytes` is not lowered for it: a load over the smaller payload can drop the checkpoint.",
-          "One refused volume ends the rollback for the whole color: the wave restarts every owner of the color whose shard is of shared reach, and this step has no way to leave one volume out."],
+          "One refused volume ends the rollback for the whole color, as at the absent key's budget above."],
    "out": ["a payload above 2 TiB less 256 KiB", "The procedure ends here for such a volume.", "the procedure ends here for it"]},
   {"case": "a_committed_rollback_ends_ahead_of_an_artifact_that_refuses_a_volume_past_its_guard",
    "document": "docs/runbooks/failover/RB-rollback.md",
