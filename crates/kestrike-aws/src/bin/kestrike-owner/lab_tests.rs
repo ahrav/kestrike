@@ -2765,6 +2765,14 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
             assert_eq!(ended, failed(&unheld), "{word} on {identity:?}");
         }
     }
+    // A host whose instance or boot does not read gives the word nothing to hold the mappings to: each word
+    // ends with status 1 and says so.
+    for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+        let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
+        let unread = format!("{word}: the host's instance or its boot cannot be read");
+        let ended = invoked(&[&line, count].concat(), None);
+        assert_eq!(ended, failed(&unread), "{word}");
+    }
     let unopened = (snapshot([&files, &state]), table.calls(), table.opens());
     assert_eq!(unopened, (before.0, before.1, opens), "no open, no request");
     let unwritten = "volume record read at 1, not written; shard record read at 1, not written";

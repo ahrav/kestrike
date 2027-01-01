@@ -807,7 +807,8 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
 /// A start of one owner makes no first records. The seed word is their one writer in the table, and the
 /// road of several owners alone makes its own, in the file store (`raised` of `ranges.rs`). Each source of
 /// `run` but that one is read as tokens, so a name in a comment or in a literal counts for nothing, and
-/// none names the ranges' store, its creator, the seed or a first create of the reconciler. A start of one
+/// none names the ranges' store, its creator, the seed, a first create of the reconciler or its `provision`,
+/// which creates a volume's record. A start of one
 /// owner that made a volume's first records again, behind its assignment's admission or elsewhere, would
 /// name one of them.
 #[test]
@@ -819,6 +820,7 @@ fn the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records() {
         "create_first",
         "provision_first",
         "create_shard",
+        "provision",
     ];
     let sources = [
         ("clock.rs", include_str!("clock.rs")),
