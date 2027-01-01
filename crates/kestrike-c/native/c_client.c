@@ -23,7 +23,8 @@
  *
  * `serve` builds the record from its words, looks that no service of the
  * hosted program holds the state directory's lock, takes its own, on the
- * entry `c_client.lock`, at one try, removes the records `end` and `ready`
+ * entry `c_client.lock`, at one try, reads an `end` record that stands there,
+ * removes the records `end` and `ready`
  * and the socket `requests` there, reads the free hugepages of the words'
  * page size, starts the runtime, reads them again, publishes `ready`, listens
  * on `requests`, prints its `READY` line and, where NOTIFY_SOCKET names the
@@ -52,11 +53,28 @@
  * host whose pool was short ahead of the start passes, and the run's record
  * must hold the total.
  *
+ * The `end` record that a `serve` finds is an earlier start's, of this
+ * program's format or of the hosted program's, whose `serve` and `start-fail`
+ * start in the same state directory. It is read ahead of every removal, to
+ * the hosted format's bound of 65,536 bytes, and by its `held` pair alone: the
+ * start goes on, and removes it, only where it reads as a whole record with
+ * one `held` pair that reads `none`. A record that names a held stage is the
+ * one word of a stop that is unresolved, and an entry under that name that
+ * does not read so (no `held` pair or a second one, a record cut ahead of its
+ * last line feed or above the bound, an entry that is no regular file or that
+ * its group or others can write, a read that fails) may be such a word. The
+ * start refuses either at status 1 with a line that names the record, and
+ * removes nothing: no client is started there until the owner of the
+ * escalation has removed a record that names a held stage, or until the
+ * entry reads `held=none` or is gone.
+ *
  * `stop` runs the words behind `--`, waits for the service's exit on the state
  * directory's lock, which a `serve` holds from ahead of its first removal to
  * its exit, and ends at 0 only where those words ended at 0, a whole `ready`
- * record named a run ahead of them and no `end` record stood, the `end`
- * record behind them is that run's as its writer writes one, each pair once
+ * record named a run of the kernel's form ahead of them and no `end` record
+ * stood, the `end`
+ * record behind them is that run's as its writer writes one, each pair once,
+ * inside a record's 512 bytes,
  * and `ok=true` by the start's rule computed again over the record's facts,
  * its first and second counts are that `ready` record's, and the host's free
  * hugepages equal that first count. It tries the
@@ -65,7 +83,8 @@
  *
  * A record holds `key=value` pairs, one a line, and a line the same pairs a
  * space apart. `format` (`c1`, this program's own), `word` and `run` (the
- * start's identity) open both; `ready` adds `first`, `second` and `start_us`,
+ * start's identity, the 36 signs the kernel gives as one) open both; `ready`
+ * adds `first`, `second` and `start_us`,
  * the microseconds the call of kestrike_start took; `end` adds `ready`, `failed`
  * (`none`, `Service` for a listener that failed, or `Pool` for a hugepage
  * directory of another page size than the counts read), `held` (`none`, or the
@@ -1368,6 +1387,8 @@ static int64_t counted(uint64_t kilobytes, char *text)
 /* The most bytes a record holds, and the most of one of its counts. */
 #define RECORD 512
 #define COUNT 48
+/* The most bytes a record of the hosted program's format holds. */
+#define HOSTED_RECORD (1 << 16)
 
 /*
  * Turns `pairs`, a record's pairs a space apart, into the record's lines in
@@ -1412,6 +1433,33 @@ static int recorded(int state, const char *name, const char *pairs)
 		return 1;
 	(void)unlinkat(state, written ? name : staged, 0);
 	return 0;
+}
+
+/*
+ * Reads the record `name` of the held state directory `state` into `text`,
+ * of `bound` + 3 bytes, behind a line feed at its start, as the hosted
+ * program's reader takes a record: the entry opened without blocking and
+ * with no link followed, held on its descriptor to a regular file of root or
+ * of this user that neither its group nor others can write, whole inside
+ * `bound`, the most bytes a record of its format holds, with no NUL byte,
+ * and ended by a line feed. Returns the record's length, or -1.
+ */
+static ssize_t record_read(int state, const char *name, char *text, size_t bound)
+{
+	int file = openat(state, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+	struct stat entry;
+	ssize_t length = -1;
+
+	text[0] = '\n';
+	if (file >= 0 && fstat(file, &entry) == 0 && S_ISREG(entry.st_mode) &&
+	    (entry.st_uid == 0 || entry.st_uid == geteuid()) && (entry.st_mode & 022) == 0)
+		length = read(file, text + 1, bound + 1);
+	if (file >= 0)
+		close(file);
+	if (length < 1 || (size_t)length > bound || text[length] != '\n')
+		return -1;
+	text[length + 1] = '\0';
+	return strlen(text) == (size_t)length + 1 ? length : -1;
 }
 
 /*
@@ -1547,7 +1595,9 @@ static int64_t count_of(const char *text, uint64_t *kilobytes)
  * less the second and the third less the second each at or above them. The
  * record's shortfall is the first count less the third. `serve` writes its
  * record by this, and `stop` writes the record again from the facts it read
- * and takes it only where the two are one text.
+ * and takes it only where the two are one text. Pairs that do not fit RECORD
+ * bytes are no record: the return is then -1, whatever the verdict, and
+ * `pairs` holds a cut text, which neither caller publishes or compares.
  */
 static int end_pairs(char *pairs, const char *run, const char *ready, const char *reason,
 		     const char *held, char count[3][COUNT], int64_t backing)
@@ -1560,15 +1610,33 @@ static int end_pairs(char *pairs, const char *run, const char *ready, const char
 		 size[0] == size[1] && size[1] == size[2] && backing > 0 &&
 		 first - second >= backing && third - second >= backing;
 	char shortfall[COUNT] = "unread";
+	int length;
 
 	if (first >= 0 && third >= 0)
 		snprintf(shortfall, sizeof shortfall, "%" PRId64, first - third);
-	snprintf(pairs, RECORD,
-		 "format=c1 word=serve run=%s ready=%s failed=%s held=%s first=%s second=%s third=%s "
-		 "backing=%" PRId64 " shortfall=%s ok=%s",
-		 run, ready, reason, held, count[0], count[1], count[2], backing, shortfall,
-		 ok ? "true" : "false");
-	return ok;
+	length = snprintf(pairs, RECORD,
+			  "format=c1 word=serve run=%s ready=%s failed=%s held=%s first=%s second=%s "
+			  "third=%s backing=%" PRId64 " shortfall=%s ok=%s",
+			  run, ready, reason, held, count[0], count[1], count[2], backing, shortfall,
+			  ok ? "true" : "false");
+	return length < 0 || length >= RECORD ? -1 : ok;
+}
+
+/*
+ * Whether `run` is a start's identity in the form the kernel gives one and a
+ * `serve` writes: 36 signs, a hyphen as the ninth, the fourteenth, the
+ * nineteenth and the twenty-fourth, and a lower hexadecimal digit as each
+ * other. A record's pairs under such a run fit a record's bytes.
+ */
+static int run_formed(const char *run)
+{
+	size_t at;
+
+	for (at = 0; run[at] != '\0'; at++)
+		if (at == 8 || at == 13 || at == 18 || at == 23 ? run[at] != '-' :
+		    strchr("0123456789abcdef", run[at]) == NULL)
+			return 0;
+	return at == 36;
 }
 
 /* `serve`, as the head of this file states it. */
@@ -1603,13 +1671,40 @@ static int serve(struct start *start)
 		return failed("the state directory's lock is held, or is no closed file", "");
 	/* The start's identity, which both its records hold. */
 	id = fopen("/proc/sys/kernel/random/uuid", "r");
-	if (id == NULL || fscanf(id, "%36s", run) != 1)
+	if (id == NULL || fscanf(id, "%36s", run) != 1 || !run_formed(run))
 		return failed("the kernel gave the start no identity", "");
 	fclose(id);
 	/* An entry `requests` that is no socket is no start's, and stays. */
 	if (fstatat(state, SOCKET, &entry, AT_SYMLINK_NOFOLLOW) == 0 ? !S_ISSOCK(entry.st_mode) :
 								       errno != ENOENT)
 		return failed("the state directory's entry requests is no socket", "");
+	/*
+	 * An `end` record that stands is read ahead of every removal. One that
+	 * names a held stage is the one word of a stop that is unresolved, and
+	 * an entry that does not read as a whole record with one `held` pair,
+	 * of this format or of the hosted program's, may be such a word: the
+	 * start refuses either and removes nothing. It goes on over a record
+	 * whose `held` reads `none`, and only a lookup that finds the entry
+	 * absent counts as absent.
+	 */
+	if (fstatat(state, "end", &entry, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT) {
+		static char end[HOSTED_RECORD + 3];
+		const char *stage = record_read(state, "end", end, HOSTED_RECORD) < 0 ? NULL :
+				    strstr(end, "\nheld=");
+
+		if (stage == NULL || strstr(stage + 1, "\nheld=") != NULL)
+			return failed("the state directory's end record does not read as a whole "
+				      "record with one held pair, so it may name a held stage, ",
+				      "and this start removes nothing; start no client here and "
+				      "leave the records, and a start begins here only once that "
+				      "record reads held=none or is gone");
+		if (strncmp(stage, "\nheld=none\n", 11) != 0)
+			return failed("the state directory's end record names a held stage: ",
+				      "that stop is unresolved, so this start removes nothing; "
+				      "start no client here and leave the records, and a start "
+				      "begins here only once the owner of the escalation has "
+				      "removed that record");
+	}
 	/* The end record goes first: a removal cut short leaves no end alone. */
 	if ((unlinkat(state, "end", 0) != 0 && errno != ENOENT) ||
 	    (unlinkat(state, "ready", 0) != 0 && errno != ENOENT) ||
@@ -1704,7 +1799,11 @@ static int serve(struct start *start)
 	reason = ready && !served ? "Service" : pool ? "none" : "Pool";
 	ok = end_pairs(pairs, run, ready ? "true" : "false", reason, held, counts,
 		       (int64_t)backing_pages(start));
-	ok = recorded(state, "end", pairs) && ok;
+	/* Pairs that did not fit are no record: none is published, and no line. */
+	if (ok < 0)
+		failed("the end record's pairs do not fit a record, so none is published", "");
+	else
+		ok = recorded(state, "end", pairs) && ok;
 	/*
 	 * A report that reads the contained outcome shows no stop of the port
 	 * proven: the record's attempt comes first, and the process stays.
@@ -1713,42 +1812,17 @@ static int serve(struct start *start)
 		failed("the stop's report reads the contained outcome, so the process stays alive", "");
 		stay_alive();
 	}
-	(void)printed("END", pairs);
-	return ok ? 0 : 1;
-}
-
-/*
- * Reads the record `name` of the held state directory `state` into `text`,
- * of RECORD + 3 bytes, behind a line feed at its start, as the hosted
- * program's reader takes a record: the entry opened without blocking and
- * with no link followed, held on its descriptor to a regular file of root or
- * of this user that neither its group nor others can write, whole inside a
- * record's bound, with no NUL byte, and ended by a line feed. Returns the
- * record's length, or -1.
- */
-static ssize_t record_read(int state, const char *name, char *text)
-{
-	int file = openat(state, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-	struct stat entry;
-	ssize_t length = -1;
-
-	text[0] = '\n';
-	if (file >= 0 && fstat(file, &entry) == 0 && S_ISREG(entry.st_mode) &&
-	    (entry.st_uid == 0 || entry.st_uid == geteuid()) && (entry.st_mode & 022) == 0)
-		length = read(file, text + 1, RECORD + 1);
-	if (file >= 0)
-		close(file);
-	if (length < 1 || length > RECORD || text[length] != '\n')
-		return -1;
-	text[length + 1] = '\0';
-	return strlen(text) == (size_t)length + 1 ? length : -1;
+	if (ok >= 0)
+		(void)printed("END", pairs);
+	return ok > 0 ? 0 : 1;
 }
 
 /*
  * `stop`, as the head of this file states it, for the state directory at
  * `path` and the service manager's stop `words`, by the hosted `stop`'s rule.
  * Ahead of the words it notes the run that a whole `ready` record names, a
- * `serve`'s with each pair once as its writer spells it, and whether an `end`
+ * `serve`'s with each pair once as its writer spells it and a run of the
+ * kernel's form, and whether an `end`
  * record stands; only a lookup that finds the entry absent counts as absent.
  * The words run whatever the state directory reads, as a child whose exit this
  * process reaps under the default action of SIGCHLD, and the step never calls
@@ -1761,7 +1835,8 @@ static ssize_t record_read(int state, const char *name, char *text)
  * that run. A whole `end` record
  * is the writer's as well: the text `end_pairs` writes again from the facts
  * read, so each pair once, in its order and spelling, with the shortfall and
- * the verdict that the start's own rule gives again over those facts.
+ * the verdict that the start's own rule gives again over those facts, and no
+ * text that `end_pairs` cut at a record's bound.
  */
 static int stop(const char *path, char **words)
 {
@@ -1773,7 +1848,7 @@ static int stop(const char *path, char **words)
 	const char *why;
 	pid_t child;
 	int state = private_open(path, S_IFDIR, 022, &why);
-	ssize_t length = state < 0 ? -1 : record_read(state, "ready", ready);
+	ssize_t length = state < 0 ? -1 : record_read(state, "ready", ready, RECORD);
 	int stood = state < 0 || fstatat(state, "end", &entry, AT_SYMLINK_NOFOLLOW) == 0 ? 1 :
 		    errno == ENOENT ? 0 : -1;
 	int ended = -1, ok = 0, whole;
@@ -1782,6 +1857,7 @@ static int stop(const char *path, char **words)
 		sscanf(ready, " format=c1 word=serve run=%[^\n] first=%47[^\n] second=%47[^\n]"
 			      " start_us=%47[^\n]",
 		       run, noted[0], noted[1], pair[2]) == 4 &&
+		run_formed(run) &&
 		snprintf(again, sizeof again,
 			 "\nformat=c1\nword=serve\nrun=%s\nfirst=%s\nsecond=%s\nstart_us=%s\n", run,
 			 noted[0], noted[1], pair[2]) > 0 &&
@@ -1811,11 +1887,11 @@ static int stop(const char *path, char **words)
 	while (!locked(state, LOCK_EX | LOCK_NB)) {
 		if (errno != EWOULDBLOCK)
 			return failed("the state directory's lock was not taken", "");
-		if (record_read(state, "ready", again) < 0 || strcmp(again, ready) != 0)
+		if (record_read(state, "ready", again, RECORD) < 0 || strcmp(again, ready) != 0)
 			return failed("another start than the noted one holds the state directory", "");
 		(void)poll(NULL, 0, TURN_MS);
 	}
-	whole = record_read(state, "end", end) > 0 &&
+	whole = record_read(state, "end", end, RECORD) > 0 &&
 		sscanf(end, " format=c1 word=serve run=%[^\n] ready=%47[^\n] failed=%47[^\n]"
 			    " held=%47[^\n] first=%47[^\n] second=%47[^\n] third=%47[^\n] backing=%47[^\n]",
 		       theirs, pair[0], pair[1], pair[2], counts[0], counts[1], counts[2], pair[3]) == 8 &&
@@ -1825,7 +1901,7 @@ static int stop(const char *path, char **words)
 		ok = end_pairs(again + 1, theirs, pair[0], pair[1], pair[2], counts, (int64_t)backing);
 		lined(again + 1);
 	}
-	if (!whole || strcmp(again, end) != 0)
+	if (!whole || ok < 0 || strcmp(again, end) != 0)
 		return failed("the state directory holds no whole end record", "");
 	if (strcmp(theirs, run) != 0)
 		return failed("the end record is another start's than the one that was up", "");

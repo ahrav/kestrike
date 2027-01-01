@@ -592,6 +592,36 @@ impl Scene {
 /// The bytes of a case's own `end` record.
 const SEED: &str = "a record of the case\n";
 
+/// Two starts' identities in the form the kernel gives one: 36 signs, a
+/// hyphen behind the eighth, the twelfth, the sixteenth and the twentieth
+/// digit, and lower hexadecimal digits beside them.
+const RUNS: [&str; 2] = [
+    "0f8fad5b-d9cb-469f-a165-70867728950a",
+    "7c9e6679-7425-40de-944b-e07fc1f90ae7",
+];
+
+/// An `end` record of the C program's format, `c1`, whose stop held no
+/// stage, pair for pair as the head of `native/c_client.c` spells one.
+const FREED: &str = "format=c1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nready=true\nfailed=none\nheld=none\nfirst=2048kB:10\nsecond=2048kB:1\nthird=2048kB:10\nbacking=9\nshortfall=0\nok=true\n";
+
+/// An `end` record of the hosted program's format, `1`, whose release held
+/// at the port's stop: the pairs of the `END` line to which that program's
+/// own target `client_cli` holds its `stop` over such a record, one a line.
+const HOSTED_HELD: &str = "format=1\nword=serve\nrun=0f8fad5b-d9cb-469f-a165-70867728950a\nready=true\nfailed=none\nheld=PortStop\npage=2048kB\nbacking=1\nfirst=2048kB:10,1048576kB:0\narena=2048kB:9,1048576kB:0\nenvironment=2048kB:9,1048576kB:0\nshare=2048kB:0,1048576kB:0\nsecond=2048kB:6,1048576kB:0\nview=unasked\nthird=2048kB:10,1048576kB:0\nstayed=2048kB:0,1048576kB:0\nok=false\n";
+
+/// The sixteen stages of the hosted program's start, in its order: that
+/// program's `end` record holds the time of each as a pair `us.<stage>`
+/// ahead of its verdict.
+const STAGES: &str = "Arena Environment Registration CallerAttach PortAttach Map Verify CallerCheck View HeaderPool PayloadPool ReceivePool PortStart Stations Wire Burst";
+
+/// The line of a start that is refused over an `end` record that names a
+/// held stage, behind the program's name.
+const UNRESOLVED: &str = "the state directory's end record names a held stage: that stop is unresolved, so this start removes nothing; start no client here and leave the records, and a start begins here only once the owner of the escalation has removed that record";
+
+/// The line of a start that is refused over an `end` entry that does not
+/// read as a whole record with one `held` pair, behind the program's name.
+const UNREAD: &str = "the state directory's end record does not read as a whole record with one held pair, so it may name a held stage, and this start removes nothing; start no client here and leave the records, and a start begins here only once that record reads held=none or is gone";
+
 fn keyed(path: &Path, text: &str, mode: u32) {
     fs::write(path, text).expect("the key file is written");
     let mode = fs::Permissions::from_mode(mode);
@@ -765,6 +795,7 @@ native/hosted/words.rs :: pub(crate) const SOCKET: &str = \"requests\"; :: c_cli
 native/containment.rs :: pub const FRAME: usize = 4096; :: c_client.c :: #define FRAME 4096
 native/hosted.rs :: const TOLD: Duration = Duration::from_secs(2); :: c_client.c :: #define TOLD_MS 2000
 native/hosted.rs :: const TURN: Duration = Duration::from_millis(50); :: c_client.c :: #define TURN_MS 50
+native/hosted.rs :: const RECORD_BYTES: u64 = 1 << 16; :: c_client.c :: #define HOSTED_RECORD (1 << 16)
 soak/mod.rs :: let mut state = (u64::from(n) << 32 | u64::from(generation)) ^ 0x9E37_79B9_7F4A_7C15; :: c_client.c :: uint64_t stream = ((uint64_t)object.number << 32 | object.generation) ^ UINT64_C(0x9E3779B97F4A7C15);
 soak/mod.rs :: state ^= state << 13; :: c_client.c :: *state ^= *state << 13;
 soak/mod.rs :: state ^= state >> 7; :: c_client.c :: *state ^= *state >> 7;
@@ -828,9 +859,10 @@ mod program {
     use kestrike::storage::{BufferConfig, HugepageSize, NodeMask, PoolKind, PoolSpec};
 
     use super::{
-        HELD, HOLDS, NOTICED, OTHER, OVERFLOW, PAST, PROBE, STATED, Scene, Served, WRITE_SIGNALS,
-        asked, bound, checked, client, complete, entries, filled, held, idle, keyed, nonce, probed,
-        ran, reload, replied, scripted, served, serving, sessionless, shipped, symlink, valued,
+        FREED, HELD, HOLDS, HOSTED_HELD, NOTICED, OTHER, OVERFLOW, PAST, PROBE, RUNS, SEED, STAGES,
+        STATED, Scene, Served, UNREAD, UNRESOLVED, WRITE_SIGNALS, asked, bound, checked, client,
+        complete, entries, filled, held, idle, keyed, nonce, probed, ran, reload, replied,
+        scripted, served, serving, sessionless, shipped, symlink, valued,
     };
 
     /// Both programs compile under [`BUILD`] against the one header and
@@ -933,7 +965,8 @@ mod program {
     /// library's start, which answers with the header's number for the
     /// mappings, 109, ahead of any native step. The service says that
     /// number on the error stream, ends at 1 and leaves its lock's entry
-    /// and no record and no socket: an earlier start's two records and its
+    /// and no record and no socket: an earlier start's two records, its
+    /// `end` record a whole one that names no held stage, and its
     /// socket are gone behind it, where an entry `requests` that is no
     /// socket refuses the start and stays with them. The reload host reads
     /// the number through both its loads and asks no stop. The line with one
@@ -983,6 +1016,7 @@ mod program {
         let state = fs::File::open(&scene.state).expect("the state directory");
         let stale = format!("/proc/self/fd/{}/requests", state.as_raw_fd());
         drop(UnixListener::bind(stale).expect("a socket stands"));
+        fs::write(scene.state.join("end"), FREED).expect("a whole record stands");
         assert_eq!(ran(client(), &words), ended("the start returned 109"));
         assert_eq!(entries(&scene.state), all[..2]);
         let line = "RELOAD first=109 reload=ok second=109 stop=none held=none\n";
@@ -1036,6 +1070,163 @@ mod program {
         let wide = ended("--state: a mode of its path is open to another user");
         assert_eq!(ran(client(), &words), wide);
         scene.kept(&all[..3], "a state directory its group can write");
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A start reads an earlier start's `end` record ahead of its first
+    /// removal, behind its lock and its look at the entry `requests`, and
+    /// goes on only over a whole record with one `held` pair that reads
+    /// `none`, of this program's format or of the hosted program's: that
+    /// record, the `ready` record and the socket are then gone behind a
+    /// start that reached the library, which answers 109 for the mappings
+    /// that do not stand. The hosted program's record holds its sixteen
+    /// stage times and so more bytes than a record of this program's, and
+    /// a record of 65,536 bytes is the longest that program writes. A
+    /// record that names a held stage, in either format, refuses the start
+    /// at status 1 with the line of the unresolved stop; so does a value
+    /// that only opens with `none`, and a stage beside a pair whose key
+    /// ends in `held`. An entry that does not read as a whole record with
+    /// one `held` pair refuses it with the line of the unread record: a
+    /// record with no such pair, one cut ahead of that pair's line feed or
+    /// ahead of the pair, an empty one, one that names `none` and then a
+    /// stage, one of a byte more than the hosted program's bound, one its
+    /// group can write, a directory, and a link to a whole record. Each
+    /// refused start leaves the entry, the `ready` record and the socket
+    /// as they stood, the record byte for byte.
+    ///
+    /// The case rejects the removal with no read, under which the start
+    /// goes on over each held record and the record is gone. It rejects as
+    /// well a reader held to this program's own bound of a record, which
+    /// refuses the hosted program's whole record, a search for the text
+    /// `held=none` anywhere in the entry, a read of the first `held` pair
+    /// alone, and a start that removes the `ready` record or the socket
+    /// ahead of its read.
+    #[test]
+    fn a_start_reads_the_end_record_first_and_refuses_one_that_is_held_or_not_whole() {
+        enum Entry {
+            Record(String),
+            Open(String),
+            Directory,
+            Link,
+        }
+        let scene = Scene::made();
+        let words = scene.words(&scene.key);
+        let (end, ready) = (scene.state.join("end"), scene.state.join("ready"));
+        let state = fs::File::open(&scene.state).expect("the state directory");
+        let socket = format!("/proc/self/fd/{}/requests", state.as_raw_fd());
+        keyed(&scene.state.join("c_client.lock"), "", 0o600);
+        keyed(&scene.own.join("whole"), FREED, 0o600);
+        // What stands in the state directory: its entries, the kind and mode of `end`, and the two records' bytes.
+        let shot = || {
+            let kind = fs::symlink_metadata(&end).expect("the entry stands");
+            let kind = (kind.file_type(), kind.permissions().mode());
+            let bytes = (fs::read(&end).ok(), fs::read(&ready).ok());
+            (entries(&scene.state), kind, bytes)
+        };
+        // An earlier start's entries: `entry` under the name `end`, a `ready` record and a socket.
+        let stood = |entry: &Entry| {
+            match fs::symlink_metadata(&end) {
+                Ok(entry) if entry.is_dir() => fs::remove_dir(&end),
+                Ok(_) => fs::remove_file(&end),
+                Err(_) => Ok(()),
+            }
+            .expect("the entry is cleared");
+            match entry {
+                Entry::Record(text) => keyed(&end, text, 0o600),
+                Entry::Open(text) => keyed(&end, text, 0o620),
+                Entry::Directory => fs::create_dir(&end).expect("a directory stands"),
+                Entry::Link => symlink(scene.own.join("whole"), &end).expect("a link stands"),
+            }
+            fs::write(&ready, "a record\n").expect("a record stands");
+            if !scene.state.join("requests").exists() {
+                drop(UnixListener::bind(&socket).expect("a socket stands"));
+            }
+            shot()
+        };
+        let at = |mark: &str| FREED.find(mark).expect("the record holds the mark");
+        let with = |held: &str| FREED.replace("held=none", held);
+        let padded = |bytes: usize| {
+            let pad = "x".repeat(bytes - FREED.len() - "pad=\n".len());
+            FREED.replace("ok=true\n", &format!("pad={pad}\nok=true\n"))
+        };
+        let times = STAGES.split(' ').map(|stage| format!("us.{stage}=1500\n"));
+        let times = format!("{}ok=true\n", times.collect::<String>());
+        let hosted = HOSTED_HELD.replace("held=PortStop", "held=none");
+        let hosted = hosted.replace("ok=false\n", &times);
+        assert!(hosted.len() > 512, "premise: longer than this program's");
+        let held = with("held=3").replace("ok=true", "ok=false");
+        let refused = [
+            ("a stage of this format", Entry::Record(held), UNRESOLVED),
+            (
+                "a stage of the hosted format",
+                Entry::Record(HOSTED_HELD.to_owned()),
+                UNRESOLVED,
+            ),
+            (
+                "a value that opens with none",
+                Entry::Record(with("held=none3")),
+                UNRESOLVED,
+            ),
+            (
+                "a stage beside a key that ends in held",
+                Entry::Record(with("held=3\nwithheld=none")),
+                UNRESOLVED,
+            ),
+            ("no held pair", Entry::Record(SEED.to_owned()), UNREAD),
+            (
+                "cut ahead of the held pair's line feed",
+                Entry::Record(FREED[..at("\nfirst=")].to_owned()),
+                UNREAD,
+            ),
+            (
+                "cut ahead of the held pair",
+                Entry::Record(FREED[..at("held=")].to_owned()),
+                UNREAD,
+            ),
+            ("an empty record", Entry::Record(String::new()), UNREAD),
+            (
+                "none and then a stage",
+                Entry::Record(with("held=none\nheld=3")),
+                UNREAD,
+            ),
+            (
+                "a byte more than the bound",
+                Entry::Record(padded(65_537)),
+                UNREAD,
+            ),
+            (
+                "a record its group can write",
+                Entry::Open(FREED.to_owned()),
+                UNREAD,
+            ),
+            ("a directory", Entry::Directory, UNREAD),
+            ("a link to a whole record", Entry::Link, UNREAD),
+        ];
+        for (name, entry, line) in &refused {
+            let before = stood(entry);
+            let said = format!("c_client: {line}\n");
+            assert_eq!(
+                ran(client(), &words),
+                (Some(1), String::new(), said),
+                "{name}"
+            );
+            assert_eq!(shot(), before, "what stood behind: {name}");
+        }
+        let admitted = [
+            ("this format's", FREED.to_owned()),
+            ("the hosted format's", hosted),
+            ("the bound's bytes", padded(65_536)),
+        ];
+        for (name, record) in admitted {
+            stood(&Entry::Record(record));
+            let went_on = (
+                Some(1),
+                String::new(),
+                "c_client: the start returned 109\n".to_owned(),
+            );
+            assert_eq!(ran(client(), &words), went_on, "{name}");
+            assert_eq!(entries(&scene.state), ["c_client.lock"], "{name}");
+        }
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
     }
 
@@ -2278,9 +2469,30 @@ mod program {
     /// counterpart in an otherwise passing `end` record.
     /// Each row testing a later check writes `ready` counts that match the
     /// first two `end` counts so `stop` reaches that check.
+    ///
+    /// The records' runs are of the kernel's form, which a `serve` gives
+    /// its run. A `ready` record whose run is of another form, one sign, 37
+    /// signs or upper-case digits, is no writer's, so a `stop` over it and
+    /// an `end` record of the same run that would pass ends at 1 as over
+    /// no whole `ready` record. At a record's boundary of 512 bytes, a run
+    /// long enough that the `end` record's pairs hold one byte more than
+    /// fits is cut where the record's bound cuts it: under a `ready` record
+    /// of that run the cut record ends the `stop` at 1 as over no whole
+    /// `ready` record, and under a whole `ready` record of another run as
+    /// over no whole `end` record, where a whole record of a run one sign
+    /// shorter, which fills the bound, is read as another start's.
+    ///
+    /// Those rows reject the comparison of two cut texts: a `stop` that
+    /// writes the record again into the bound's bytes, unread of whether
+    /// the pairs fitted, and takes a stored record that is cut at the same
+    /// byte for the writer's, which passes the first of them on to the
+    /// host's count and reads the second as another start's. They reject a
+    /// bound one byte short, which refuses the record that fills it, and a
+    /// `stop` that notes a run of any form.
     #[test]
     fn stop_runs_its_words_and_judges_the_end_record_they_leave_by_the_host_s_count() {
         let scene = Scene::made();
+        let [a, b] = RUNS;
         let (state, end) = (scene.state.to_str().expect("text"), scene.state.join("end"));
         let pools = Path::new("/sys/kernel/mm/hugepages");
         let count = |pool: &str| {
@@ -2304,13 +2516,13 @@ mod program {
             let last = format!("backing={backing}\nshortfall={short}\nok={verdict}\n");
             format!("format=c1\nword=serve\n{facts}\n{counts}\n{last}")
         };
-        let noted = |first: u64, second: u64| {
+        let noted = |run: &str, first: u64, second: u64| {
             let counts = format!("first={size}:{first}\nsecond={size}:{second}");
-            let ready = format!("format=c1\nword=serve\nrun=a\n{counts}\nstart_us=5\n");
+            let ready = format!("format=c1\nword=serve\nrun={run}\n{counts}\nstart_us=5\n");
             fs::write(scene.state.join("ready"), &ready).expect("the ready record stands");
             ready
         };
-        let ready = noted(first, first - 1);
+        let ready = noted(a, first, first - 1);
         let stop = |script: &str| {
             let words = ["stop", "--state", state, "--", "/bin/sh", "-c", script];
             let (status, _, err) = ran(client(), &words.map(str::to_owned));
@@ -2329,14 +2541,14 @@ mod program {
             }
         };
         let near = [first, first - 1, first];
-        let whole = record("a", "none", near, 1, "true");
+        let whole = record(a, "none", near, 1, "true");
         let leaving = leaves(&whole);
         let held = format!("exec 9<'{state}/c_client.lock'; flock 9; (sleep 1; {leaving}) &");
         let mut runs = vec![
             (stop(&leaving), passes(first)),
             (stop(&held), passes(first)),
         ];
-        let replaced = ready.replace("run=a", "run=b");
+        let replaced = ready.replace(a, b);
         let taken = "exec 9<'{state}/c_client.lock'; flock 9; (sleep 1) & printf '%s' '{replaced}'";
         let taken = taken
             .replace("{state}", state)
@@ -2352,25 +2564,25 @@ mod program {
         let stood = "an end record stood ahead of the stop's words: no served start was up";
         runs.push((stop("true"), failed(stood)));
         let another = failed("the end record is another start's than the one that was up");
-        let theirs = record("b", "none", near, 1, "true");
-        runs.push((stop(&leaves(&theirs)), another));
+        let theirs = record(b, "none", near, 1, "true");
+        runs.push((stop(&leaves(&theirs)), another.clone()));
         let unfreed = failed("the end record reads no stop that freed");
-        let stage = record("a", "3", near, 1, "false");
+        let stage = record(a, "3", near, 1, "false");
         runs.push((stop(&leaves(&stage)), unfreed.clone()));
         let counts = "the ready and end records of the run disagree on their counts";
-        noted(first + 1, first - 1);
+        noted(a, first + 1, first - 1);
         runs.push((stop(&leaving), failed(counts)));
-        let more = record("a", "none", [first + 1, first - 1, first + 1], 1, "true");
+        let more = record(a, "none", [first + 1, first - 1, first + 1], 1, "true");
         runs.push((stop(&leaves(&more)), other.clone()));
-        noted(first, first);
+        noted(a, first, first);
         runs.push((stop(&leaving), failed(counts)));
         // Eleven pages left the pool over a backing of nine: one came back, and then nine.
-        noted(1024, 1013);
-        let short = record("a", "none", [1024, 1013, 1014], 9, "false");
+        noted(a, 1024, 1013);
+        let short = record(a, "none", [1024, 1013, 1014], 9, "false");
         runs.push((stop(&leaves(&short)), unfreed));
-        let back = record("a", "none", [1024, 1013, 1022], 9, "true");
+        let back = record(a, "none", [1024, 1013, 1022], 9, "true");
         runs.push((stop(&leaves(&back)), passes(1024)));
-        noted(first, first - 1);
+        noted(a, first, first - 1);
         let none = failed("the state directory holds no whole end record");
         let unwritten = [
             whole.trim_end().to_owned(),
@@ -2378,18 +2590,40 @@ mod program {
             whole.replace("failed=none\n", ""),
             whole.replace("format=c1", "format=1"),
             whole.replace("shortfall=0", "shortfall=1"),
-            record("a", "none", [1024, 1013, 1014], 9, "true"),
-            record("a", "none", [first, first - 1, first + 1], 1, "true"),
-            record("a", "3", near, 1, "true"),
-            record("a", "none", near, 1, "false"),
+            record(a, "none", [1024, 1013, 1014], 9, "true"),
+            record(a, "none", [first, first - 1, first + 1], 1, "true"),
+            record(a, "3", near, 1, "true"),
+            record(a, "none", near, 1, "false"),
         ];
         for record in &unwritten {
             runs.push((stop(&leaves(record)), none.clone()));
         }
         runs.push((stop(&format!("umask 002; {leaving}")), none.clone()));
-        runs.push((stop("true"), none));
-        fs::write(scene.state.join("ready"), ready.trim_end()).expect("a cut record stands");
+        runs.push((stop("true"), none.clone()));
         let unbound = "no whole ready record stood ahead of the stop's words: the end record behind them is bound to no start";
+        for run in ["a", &format!("{a}0"), &a.to_uppercase()] {
+            noted(run, first, first - 1);
+            let theirs = record(run, "none", near, 1, "true");
+            runs.push((stop(&leaves(&theirs)), failed(unbound)));
+        }
+        // A record holds 512 bytes at the most, its last a line feed: `RECORD` of the service's source.
+        let source = fs::read_to_string(shipped::crate_dir().join("native/c_client.c"));
+        let source = source.expect("the service's source is read");
+        let stated = source.lines().any(|line| line == "#define RECORD 512");
+        assert!(stated, "premise: a record's bound");
+        // A run under which the record holds `over` bytes more than a record's bound.
+        let long = |over: usize| "a".repeat(512 + over - record("", "none", near, 1, "true").len());
+        let fills = record(&long(0), "none", near, 1, "true");
+        let over = record(&long(1), "none", near, 1, "true");
+        let cut = format!("{}\n", &over[..511]);
+        assert_eq!((fills.len(), cut.len()), (512, 512), "premise: the bound");
+        let theirs = noted(&long(1), first, first - 1);
+        assert!(theirs.len() <= 512, "premise: the ready record fits");
+        runs.push((stop(&leaves(&cut)), failed(unbound)));
+        noted(a, first, first - 1);
+        runs.push((stop(&leaves(&cut)), none));
+        runs.push((stop(&leaves(&fills)), another));
+        fs::write(scene.state.join("ready"), ready.trim_end()).expect("a cut record stands");
         runs.push((stop(&leaving), failed(unbound)));
         let words = ["stop", "--state", "/sys/kernel/mm/hugepages", "--", "true"];
         let (status, _, err) = ran(client(), &words.map(str::to_owned));

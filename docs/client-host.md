@@ -455,6 +455,22 @@ way. It sweeps a whole staged `end.tmp`, whatever
 its `held` reads. It reads no journal and no other client's directory,
 and a service that links the library has no state directory.
 
+The C program of the host exercise, `c_client serve`
+([the C interface's guide](agents/c-interface.md#the-c-program-of-the-host-exercise)),
+starts in the place of `kestrike-client serve`, in the same state
+directory, and can find there an `end` record of its own format or of the
+hosted client's. It reads that record ahead of its first removal as well,
+by its `held` pair alone, and is the stricter of the two. Over a record
+that names a held stage it is refused at status 1 and removes nothing, as
+the hosted client is, and the owner of that escalation removes the
+record as above. It is refused the same way over an `end` entry that does
+not read as a whole record with one `held` pair, where the hosted client
+goes on over a record it read and does not take as whole: the C program
+reads no more of a record than that pair, so it cannot tell such an entry
+from a record that names a held stage. It goes on, and removes the
+record, only over a whole record whose `held` reads `none`. "The day's
+lines" has its two lines.
+
 ## The directories
 
 `--state`, the directory of `--mappings` and every directory above them are
@@ -537,6 +553,8 @@ ran.
 | `check:start ...` | The start did not meet its rule with the host's count as its third count. Read the fact the line names. |
 | `the state directory: its end record names run=<id>, whose release held at <stage>: that stop is unresolved ...` | The start was refused under its locks, at status 1, and removed no record: the `end` record of that run names a held stage, so its stop is unresolved (see "The stop timeout"), whichever boot wrote the record. Start no client again and leave both records where they are: the owner of the escalation of the bind runbook's step 3 removes the `end` record and, with it, the `ready` record of the same run, once the host is contained. A `ready` record left alone is itself read as an unresolved stop. `check` judges the same record. |
 | `the state directory: the end record could not be read: <error>: this start removes nothing ...` | The start was refused under its locks, at status 1, and removed no record: its read of the `end` entry failed for another cause than the entry's absence, as it does over an entry that is a symbolic link, so the start could not tell whether that record names a held stage. The line holds the read's error. Leave both records where they are for whoever reads the fault. A start begins in that directory once the record reads or is gone; where it reads and names a held stage, the row above holds. `check` answers `check:record: the end record could not be read: ...` over the same entry. |
+| `c_client: the state directory's end record names a held stage: that stop is unresolved ...` | The C program of the host exercise was refused at status 1 and removed no record: the `end` record, of its own format or of the hosted client's, names a held stage, so that start's stop is unresolved (see "The stop timeout"). Start no client again and leave both records where they are: the owner of the escalation of the bind runbook's step 3 removes the `end` record and, with it, the `ready` record of the same run, once the host is contained. |
+| `c_client: the state directory's end record does not read as a whole record with one held pair ...` | The C program was refused at status 1 and removed no record: the `end` entry holds no `held` pair or a second one, is cut ahead of its last line feed, holds more than 65,536 bytes, is no regular file, is open to the writes of its group or of others, or could not be read, so the start could not tell whether it names a held stage. Start no client again and leave both records where they are for whoever reads the fault. A start of the C program begins in that directory once the record reads `held=none` or is gone; where it reads and names a held stage, the row above holds. |
 | `--key-file: Ring(Unknown { principal: <p> }): the file holds a line of principal <p>, and --principal names <q>` | The key file is another principal's, or `--principal` is wrong. Give the file and the number of one principal. |
 | `the start failed: --shard 0 is no shard number: Config(Slots)` | Shard numbers begin at 1. Give the owner's shard to `--shard`. |
 | `the start failed: the mappings: <file>: the file was written on another instance ...` | The file records another instance than this host. Check that `--mappings` names the file this host's bind wrote. |
