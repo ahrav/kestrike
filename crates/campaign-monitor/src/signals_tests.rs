@@ -519,8 +519,9 @@ fn an_attempt_running_past_the_wall_limit_is_critical_and_one_at_the_limit_is_no
 
 /// A finish is dated by the clock of the campaign host, so one written ahead
 /// of a step back lies after the observation. Rejects an idle time of 0 for
-/// such a finish, and a rule that passes over each finish of an attempt that
-/// ended while the snapshot was read.
+/// such a finish, a rule that passes over each finish of an attempt that
+/// ended while the snapshot was read, and another bound than ten minutes on
+/// either side.
 #[test]
 fn a_queue_with_nothing_running_warns_once_ten_minutes_pass_without_a_finish() {
     let queued = json!({"id": "q", "profile": "get", "campaign": "c", "run": 0, "state": "queued"});
@@ -538,16 +539,17 @@ fn a_queue_with_nothing_running_warns_once_ten_minutes_pass_without_a_finish() {
             .map(|signal| signal.detail.clone())
     };
     let (now, hour) = (10_000_000, 3_600_000);
-    assert_eq!(detail(&[now - IDLE_MS + 1]), None);
+    assert_eq!(detail(&[now - 599_999]), None);
     let window = "check that a dispatch window is running.";
     let quiet = Some(format!("no attempt finished in 10m00s; {window}"));
-    assert_eq!(detail(&[now - IDLE_MS]), quiet);
-    assert_eq!(detail(&[now - IDLE_MS, now + 5 * hour]), quiet);
+    assert_eq!(detail(&[now - 600_000]), quiet);
+    assert_eq!(detail(&[now - 600_000, now + 5 * hour]), quiet);
     assert_eq!(
         detail(&[now + 5 * hour]),
         Some(format!("no finish is dated before this snapshot; {window}"))
     );
-    assert_eq!(detail(&[now - IDLE_MS, now + IDLE_MS]), None);
+    assert_eq!(detail(&[now - 600_000, now + 600_000]), None);
+    assert_eq!(detail(&[now - 600_000, now + 600_001]), quiet);
 }
 
 #[test]
@@ -950,40 +952,52 @@ fn a_control_that_caught_nothing_keeps_its_service_warning() {
     }
 }
 
-/// A control's plant takes no effect under the first seed, so the control
-/// ends `unsuccessful` and the operator calibrates again with another run,
-/// where it ends in its declared violation. Rejects a warning that reads the
-/// two ends of one control as a seed change of the service, and one that
-/// misses the seed change of the profile beside it.
+/// A control's plant takes no effect under the first seed, so the operator
+/// calibrates again with another run, where the control ends in the violation
+/// that it declares. The healthy workload of the two calibrations passes, and
+/// then fails under the second seed. Rejects a warning that reads the two ends
+/// of a control as a seed change of the service, silence for one named control
+/// alone, and silence for the healthy workload.
 #[test]
 fn a_control_that_fails_otherwise_under_another_seed_is_no_seed_change() {
     let ended = |id: &str, profile: &str, class: &str, run: u64, end: &str| {
         let mut row = job(id, profile, run, end, None);
         row["class"] = json!(class);
+        row["campaign"] = json!("calibration");
+        row["seed"] = json!(70 + run);
         row
     };
-    let shown = |jobs: &[Value]| detect(&snapshot(json!({"jobs": jobs})), &[]);
-    let control = [
-        ended("a", "cluster-late-leak", "control", 1, "unsuccessful"),
-        ended("b", "cluster-late-leak", "control", 2, "violation"),
-    ];
-    assert_eq!(shown(&control), []);
-    let [first, second] = control;
-    let signals = shown(&[
-        first,
-        second,
-        ended("c", "cluster-long", "live", 1, "pass"),
-        ended("d", "cluster-long", "live", 2, "violation"),
-    ]);
-    let titles: Vec<&str> = signals.iter().map(|signal| signal.title.as_str()).collect();
-    assert_eq!(titles, ["cluster-long changes outcome with the seed"]);
+    let mut idle = ended("a", "cluster-wrong-owner", "control", 1, "unsuccessful");
+    idle["attempts"][0]["sim"]["unsuccessful"] = json!("the control's plant took no effect");
+    let caught = ended("b", "cluster-wrong-owner", "control", 2, "violation");
+    let healthy =
+        |run: u64, end: &str| ended(&format!("h{run}"), "cluster-broad", "live", run, end);
+    let shown = |second: &str| {
+        let jobs = [
+            idle.clone(),
+            caught.clone(),
+            healthy(1, "pass"),
+            healthy(2, second),
+        ];
+        let signals = detect(&snapshot(json!({"jobs": jobs})), &[]);
+        let changed = of(&signals, "seed-sensitive").into_iter();
+        changed
+            .flat_map(|signal| signal.subjects.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(shown("pass"), Vec::<String>::new());
+    assert_eq!(
+        shown("violation"),
+        [r#"["calibration","cluster-broad","b1","v1"]"#]
+    );
 }
 
 /// The ten names are the kinds that the supervisor's finding record writes.
-/// Each kind has two groups of one finding, of which the second is disposed
-/// `resolved`, and then the first as well. Rejects a list that lacks a kind,
-/// whose sound records then read as failing the read rule, a signal that
-/// outlives the disposition, and one that names the wrong group.
+/// Each kind has two open groups of one finding. The first is disposed
+/// `resolved`, and then the second. Rejects a list that lacks a kind, whose
+/// sound records then read as failing the read rule, a signal for one group of
+/// a kind alone, one that outlives the disposition, and one that names the
+/// wrong group.
 #[test]
 fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resolved() {
     let mut missed = Vec::new();
@@ -999,8 +1013,8 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
         ("watchdog", Domain::Host),
         ("harness", Domain::Simulator),
     ] {
-        for first_resolved in [false, true] {
-            let findings = [("a-0001", first_resolved), ("b-0001", true)];
+        for resolved in 0..=2 {
+            let findings = [("a-0001", resolved > 0), ("b-0001", resolved > 1)];
             let shown = snapshot(json!({
                 "findings": findings.map(|(id, resolved)| json!({
                     "id": id, "resolved": resolved, "triage": null,
@@ -1021,14 +1035,15 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
                     )
                 })
                 .collect();
-            let wanted = if first_resolved {
-                Vec::new()
-            } else {
-                let open = vec!["a-0001".to_owned()];
-                vec![("failure-group", Severity::Critical, domain, open)]
-            };
+            let open = ["a-0001", "b-0001"][resolved..].iter();
+            let wanted: Vec<_> = open
+                .map(|id| {
+                    let subjects = vec![(*id).to_owned()];
+                    ("failure-group", Severity::Critical, domain, subjects)
+                })
+                .collect();
             if signals != wanted {
-                missed.push(format!("{kind}, resolved {first_resolved}: {signals:?}"));
+                missed.push(format!("{kind}, {resolved} resolved: {signals:?}"));
             }
         }
     }
@@ -1067,9 +1082,9 @@ fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
 /// Three queues that `dispatch` leaves as they are: free space under the need
 /// of one start, one unresolved failure pin at `backlog` 1, and the job of a
 /// stopped calibration. Rejects advice that opens with the start of
-/// `dispatch`, which each of the three meets with a start that runs no job,
-/// a member of the report under the limit of another, and advice that turns on
-/// who reads the lock.
+/// `dispatch`, also within the sentence on the lock, which each of the three
+/// meets with a start that runs no job, a member of the report under the limit
+/// of another, and advice that turns on who reads the lock.
 #[test]
 fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
     let queued = |campaign: &str| {
@@ -1101,15 +1116,22 @@ fn a_queue_that_dispatch_cannot_start_names_what_stops_it() {
         ),
     ] {
         let advice = [
-            json!([]),
-            json!([{"command": "report", "mode": "shared", "pid": 7}]),
+            (
+                json!([]),
+                "No visible process holds the state directory's lock",
+            ),
+            (
+                json!([{"command": "report", "mode": "shared", "pid": 7}]),
+                "Only report snapshots hold the state directory's lock; wait until they finish",
+            ),
         ]
-        .map(|holders| {
+        .map(|(holders, lock)| {
             let mut fields = fields.clone();
             fields["lock"] = json!({"holders": holders});
             let signals = detect(&snapshot(fields), &[]);
             let detail = &of(&signals, "idle-queue")[0].detail;
-            let (_, advice) = detail.split_once(". ").unwrap();
+            let (first, advice) = detail.split_once(". ").unwrap();
+            assert_eq!(first, lock);
             advice.to_owned()
         });
         assert_eq!(advice[0], advice[1]);

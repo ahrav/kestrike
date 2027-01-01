@@ -412,9 +412,10 @@ fn an_unavailable_attempt_history_is_not_shown_as_no_attempts_yet() {
 }
 
 /// Four attempts with an intent at 4 s: a finish dated 1 s by a clock that
-/// stepped back, a finish whose time cannot be told, a finish at 7 s, and one
-/// that still runs, seen at 64 s and at 124 s. Rejects a wall time that
-/// counts on behind a finish, and a cure that blanks the other two.
+/// stepped back, a finish whose time cannot be told and behind which its job
+/// waits for the next attempt, a finish at 7 s, and one that still runs, seen
+/// at 64 s and at 124 s. Rejects a wall time that counts on behind a finish,
+/// also where the job is not settled, and a cure that blanks the other two.
 #[test]
 fn a_finished_attempt_without_a_wall_time_does_not_age_in_jobs() {
     let finished = |n: usize, profile: &str, finished_ms: Value| {
@@ -427,9 +428,12 @@ fn a_finished_attempt_without_a_wall_time_does_not_age_in_jobs() {
     running["state"] = json!("running");
     running["result"] = json!(null);
     running["attempts"][0] = json!({"number": 1, "attempt": "d-0001", "intent_ms": 4_000});
+    let mut waiting = finished(1, "undated", json!(null));
+    waiting["state"] = json!("waiting");
+    waiting["result"] = json!(null);
     let jobs = json!([
         finished(0, "reversed", json!(1_000)),
-        finished(1, "undated", json!(null)),
+        waiting,
         finished(2, "ordered", json!(7_000)),
         running,
     ]);
@@ -651,17 +655,22 @@ fn a_panic_group_shows_its_reason_in_the_findings_row_and_in_its_search_text() {
 /// The runs column takes 16 characters, and less on a narrow screen, where
 /// `10 runs 1000-1009` takes 17. Rejects `10 runs 1000-100`, which reads as
 /// a range that ends at run 100: a number on screen is whole or ends in a
-/// mark.
+/// mark. The runs of the last group lie apart, in no order and one of them
+/// twice. Rejects an end that is counted on from the first run.
 #[test]
 fn group_run_range_keeps_both_whole_endpoints() {
+    let apart = [
+        1050, 1000, 1007, 1003, 1021, 1011, 1044, 1030, 1026, 1038, 1000,
+    ];
     for (runs, whole) in [
-        (100..110, " 10 runs 100-109 "),
-        (1000..1010, " 10 in 1000-1009 "),
-        (1000..2000, " 1000 runs "),
+        ((100..110).collect(), " 10 runs 100-109 "),
+        ((1000..1010).collect(), " 10 in 1000-1009 "),
+        ((1000..2000).collect(), " 1000 runs "),
+        (apart.to_vec(), " 10 in 1000-1050 "),
     ] {
+        let runs: Vec<u64> = runs;
         let group = json!({"kind": "violation", "identity": "02aa", "profiles": ["get"],
-                           "findings": [], "runs": runs.collect::<Vec<u64>>(),
-                           "unresolved": 0});
+                           "findings": [], "runs": runs, "unresolved": 0});
         let mut app = app(Vec::new(), json!({"failure_groups": [group]}));
         app.tab = Tab::Findings;
         for width in (MIN_WIDTH..=80).chain([120, 200]) {
@@ -1950,8 +1959,9 @@ fn the_header_summary_keeps_counts_and_age_and_adds_the_error_when_it_fits() {
 /// The screen stands paused for an hour while another snapshot waits. At 60
 /// columns the long words take all 58 inside the border ahead of `PAUSED`.
 /// Rejects a bar that cuts the word which says that the screen stands still,
-/// one that shortens its words with room left, and one that keeps the note
-/// on the held snapshot in the place of `PAUSED`.
+/// one that shortens its words with room left, one that keeps the note on the
+/// held snapshot in the place of `PAUSED`, and one that puts a count behind
+/// the mark of the other severity.
 #[test]
 fn stale_paused_snapshot_keeps_its_pause_label_at_minimum_width() {
     let mut app = app(vec![job(0, "get", "pass")], json!({}));
@@ -1961,19 +1971,20 @@ fn stale_paused_snapshot_keeps_its_pause_label_at_minimum_width() {
     next.observed_ms += 1;
     app.feed(next, Duration::ZERO);
     let top = |app: &App, width| screen(app, width, 24).lines().next().unwrap().to_owned();
+    (app.data_mut().critical, app.data_mut().warnings) = (1, 3);
     for (width, bar) in [
         (
             80,
-            " !! 0 critical · ! 0 warning · snapshot 1h00m old STALE · PAUSED newer held ",
+            " !! 1 critical · ! 3 warning · snapshot 1h00m old STALE · PAUSED newer held ",
         ),
-        (60, " !! 0 · ! 0 · 1h00m old STALE · PAUSED newer held "),
+        (60, " !! 1 · ! 3 · 1h00m old STALE · PAUSED newer held "),
     ] {
         let shown = top(&app, width);
         assert!(shown.contains(bar), "{width} lacks {bar:?}: {shown}");
     }
-    (app.data_mut().critical, app.data_mut().warnings) = (100_000, 100_000);
+    (app.data_mut().critical, app.data_mut().warnings) = (100_000, 200_000);
     let crowded = top(&app, 60);
-    let bar = " !! 100000 · ! 100000 · 1h00m old STALE · PAUSED ";
+    let bar = " !! 100000 · ! 200000 · 1h00m old STALE · PAUSED ";
     assert!(crowded.contains(bar), "{crowded}");
     assert!(!crowded.contains("newer"), "{crowded}");
 }
