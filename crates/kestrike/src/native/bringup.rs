@@ -1157,6 +1157,22 @@ impl Custody {
 pub(crate) struct KeptLog(Arc<Mutex<Option<String>>>);
 
 impl KeptLog {
+    /// Runs `initialize`, the environment's initialization of a start, and fills `slot` with the native log
+    /// it kept, whatever it returned: `initialize` is given the string that log goes to where the start has
+    /// a slot, and none where it has none and echoes its log. The log goes into the slot itself, with no
+    /// copy of it, since the fill stands behind the initialization's bus probe ([`keep`](Self::keep)).
+    pub(crate) fn fill(
+        slot: Option<&Self>,
+        initialize: impl FnOnce(Option<&mut String>) -> Result<Environment, EnvError>,
+    ) -> Result<Environment, EnvError> {
+        let mut kept = slot.is_some().then(String::new);
+        let env = initialize(kept.as_mut());
+        if let (Some(slot), Some(log)) = (slot, kept) {
+            slot.keep(log);
+        }
+        env
+    }
+
     /// Puts `log` in the slot, in place of what stood there. A nonempty
     /// log that does not end with a line feed is given one here, where
     /// the environment's stage fills the slot ahead of the port's attach:
@@ -1316,14 +1332,10 @@ impl<P: Platform> Stages<P> for Native {
         config: &EnvConfig<'_>,
         reservation: &mut Option<Reservation<'static>>,
     ) -> Result<Environment, EnvError> {
-        // The log is kept whatever the initialization returned.
-        let mut kept = self.log.is_some().then(String::new);
         let held = self.held.as_deref();
-        let env = Environment::initialize_placed(config, held, reservation, kept.as_mut());
-        if let (Some(slot), Some(log)) = (&self.log, kept) {
-            slot.keep(log);
-        }
-        env
+        KeptLog::fill(self.log.as_ref(), |kept| {
+            Environment::initialize_placed(config, held, reservation, kept)
+        })
     }
 
     fn register<'a>(

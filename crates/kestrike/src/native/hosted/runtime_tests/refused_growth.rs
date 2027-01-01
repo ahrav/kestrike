@@ -57,25 +57,35 @@ fn whole(hold: bool) -> String {
     }
 }
 
-/// The environment's stage of a start that keeps its native log, as the native stages run it, over the scripted steps of [`captured_start`]: the log goes to `slot` whatever the initialization returned, and `refused` holds from the scripted initialization's return until the stage returns.
+/// The log the environment of a good start holds, written out by hand: the report as it was written, its last line with no line feed, behind the held line under a hold.
+fn written(hold: bool) -> String {
+    let unended = LAST.trim_end_matches('\n');
+    match hold {
+        true => [AHEAD_KEPT, CALLED, unended].concat(),
+        false => [CALLED, unended].concat(),
+    }
+}
+
+/// The environment's stage of a start that keeps its native log, through the fill the native stages run ([`KeptLog::fill`]), over the scripted steps of [`captured_start`]: the log goes to `slot` whatever the initialization returned, and `refused` holds from the scripted initialization's return until the stage returns. The stage gives the refusal of a failed initialization, and the log that the environment of a good one holds.
 fn stage(
     slot: &KeptLog,
     held: Option<&'static CStr>,
     report: &'static CStr,
     rc: i32,
     refused: Refused,
-) -> Result<(), EnvError> {
-    let mut kept = String::new();
+) -> Result<String, EnvError> {
     let at_return = move || match refused {
         Refused::Nothing => {}
         Refused::Copy => refuse_next(),
         Refused::Behind(granted) => refuse_behind(granted),
     };
-    // SAFETY: no other thread of the child writes a native log or changes the native log's settings while the hold installs its callback.
-    let started = unsafe { captured_start(held, report, rc, &mut kept, at_return) };
-    slot.keep(kept);
+    let started = KeptLog::fill(Some(slot), |kept| {
+        let kept = kept.expect("a start with a slot keeps its log");
+        // SAFETY: no other thread of the child writes a native log or changes the native log's settings while the hold installs its callback.
+        unsafe { captured_start(held, report, rc, kept, at_return) }
+    });
     refuse_every(false);
-    started
+    started.map(|env| env.probe_log().to_owned())
 }
 
 /// The observer of a case's start, which keeps what the start's release gave it as the environment's native log.
@@ -162,21 +172,17 @@ fn a_start_refused_every_allocation_behind_its_initialization_s_return_ends_with
 
 /// A refusal at each allocation behind the native initialization's return, in turn, loses lines of the kept log and nothing else. In a child process of the case's own, the environment's stage of a start that keeps its log runs over the scripted steps once for each count from zero on: the test allocator grants that many allocations from the scripted initialization's return and refuses every later one, until a run meets no refusal. The rows are a failed initialization and one that returned 0, each with no hold of the native log and under one.
 ///
-/// Every run returns the initialization's own result, and its kept log holds lines of the whole log in their order, each with its line feed, or the one line of a lost log. Written out by hand: a run that is granted nothing keeps no line of the log, a failed start the line of a lost log in its place, which goes to its keeper with no copy, and a good start nothing, since its keeper gets a copy; a failed start that is granted its capture's copy and nothing else keeps the report's finished line, since its report is moved to the kept log and not copied; the run whose one refusal is the last allocation of the stretch, the growth for the last line feed, keeps every line but the unfinished last one; and the run that meets no refusal keeps the log whole.
+/// Every run returns the initialization's own result, and its kept log holds lines of the whole log in their order, each with its line feed, or the one line of a lost log. Written out by hand: a run that is granted nothing keeps no line of the log, a failed start the line of a lost log in its place, which goes to its keeper with no copy, and a good start nothing, since its keeper gets a copy; a failed start that is granted its capture's copy and nothing else keeps the report's finished line, since its report is moved to the kept log and not copied; the run whose one refusal is the last allocation of the stretch, the growth for the last line feed, keeps every line but the unfinished last one; and the run that meets no refusal keeps the log whole. A good start's environment holds its own log beside the keeper's: the report as it was written where the keeper's copy was the first allocation refused, and the line of a lost log where the capture's copy was.
 ///
 /// The last rows refuse the capture's copy alone, in a failed start: the start's result is the initialization's own, and the kept log holds the line of a lost log first, on a line of its own, with the held text behind it, also where that text ends with no line feed. A capture that gives no byte beside a held line reads the same way: the failure counts as probed.
 ///
-/// The case rejects an infallible allocation at any place of the stretch, which ends the child at the count that refuses it; a refusal that changes the initialization's result, as a reading does that takes held text with no capture in it, or with the line of a lost one joined to its last line, for the log of a failure ahead of the bus; a kept log whose last line stands with no line feed; and a copy of a failed start's report where a move serves.
+/// The case rejects an infallible allocation at any place of the stretch, which ends the child at the count that refuses it; a refusal that changes the initialization's result, as a reading does that takes held text with no capture in it, or with the line of a lost one joined to its last line, for the log of a failure ahead of the bus; a kept log whose last line stands with no line feed; a copy of a failed start's report where a move serves; a fill that copies the log it keeps, which meets the refusal and ends the child; and an environment that loses its own log with its keeper's copy, whose port's attach would then find no placement in it.
 #[test]
 fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_lines_of_the_kept_log_and_nothing_else()
  {
     crate::exact_child::run(EACH, Duration::from_secs(120), || {
         harness_waits();
         for (hold, rc) in [(false, FAILED), (true, FAILED), (false, 0), (true, 0)] {
-            let result = match rc {
-                0 => Ok(()),
-                rc => Err(EnvError::Init(rc)),
-            };
             let whole = whole(hold);
             let unfinished = &whole[..whole.len() - LAST.len()];
             let mut last = None;
@@ -187,7 +193,22 @@ fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_l
                 let held = hold.then_some(AHEAD);
                 let started = stage(&slot, held, REPORT, rc, Refused::Behind(*granted));
                 let fired = refusals() - fired;
-                assert_eq!(started, result, "{row}: the initialization's result");
+                match (&started, rc) {
+                    // A good start's environment holds the line of a lost log where nothing was granted, and else the report as it was written, behind the held line where their join was granted.
+                    (Ok(log), 0) => {
+                        let shown = match *granted {
+                            0 => log == LOST,
+                            _ => *log == written(false) || *log == written(hold),
+                        };
+                        assert!(shown, "{row}: the environment's log: {log:?}");
+                        let joined = fired > 0 || *log == written(hold);
+                        assert!(joined, "{row}: no refusal, the environment's whole log");
+                    }
+                    _ => {
+                        let result = Err(EnvError::Init(rc));
+                        assert_eq!(started, result, "{row}: the initialization's result");
+                    }
+                }
                 let kept = slot.take().unwrap_or_default();
                 let mut lines = whole.split_inclusive('\n');
                 let in_order = kept
@@ -203,6 +224,11 @@ fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_l
                 }
                 if *granted == 1 && rc != 0 {
                     assert_eq!(kept, CALLED, "{row}: the report is moved, not copied");
+                }
+                if *granted == 1 && rc == 0 && !hold {
+                    // The keeper's copy is the first allocation refused: the environment holds the report as it was written, and the keeper nothing.
+                    assert_eq!(started, Ok(written(false)), "{row}: the environment's log");
+                    assert_eq!(kept, "", "{row}: the keeper's copy was refused");
                 }
                 if fired == 0 {
                     assert_eq!(kept, whole, "{row}: no refusal, the whole log");
@@ -222,18 +248,23 @@ fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_l
                 "hold {hold}, result {rc}: the last line feed's growth refused"
             );
         }
-        // The capture's copy alone is refused: the line of a lost log stands first, on a line of its own, and the held text follows it, whatever that text ends with.
-        let copies: [(Option<&'static CStr>, String); 3] = [
-            (None, LOST.to_owned()),
-            (Some(AHEAD), [LOST, AHEAD_KEPT].concat()),
-            (Some(FRAGMENT), [LOST, FRAGMENT_KEPT].concat()),
+        // The capture's copy alone is refused: the line of a lost log stands first, on a line of its own, and the held text follows it, whatever that text ends with. A good start's environment holds that line as its log.
+        let copies: [(Option<&'static CStr>, i32, String); 5] = [
+            (None, FAILED, LOST.to_owned()),
+            (Some(AHEAD), FAILED, [LOST, AHEAD_KEPT].concat()),
+            (Some(FRAGMENT), FAILED, [LOST, FRAGMENT_KEPT].concat()),
+            (None, 0, LOST.to_owned()),
+            (Some(AHEAD), 0, [LOST, AHEAD_KEPT].concat()),
         ];
-        for (held, kept) in copies {
+        for (held, rc, kept) in copies {
             let slot = KeptLog::default();
             let fired = refusals();
-            let started = stage(&slot, held, REPORT, FAILED, Refused::Copy);
+            let started = stage(&slot, held, REPORT, rc, Refused::Copy);
             assert_eq!(refusals() - fired, 1, "held {held:?}: the copy was refused");
-            let result = Err(EnvError::Init(FAILED));
+            let result = match rc {
+                0 => Ok(LOST.to_owned()),
+                rc => Err(EnvError::Init(rc)),
+            };
             assert_eq!(
                 started, result,
                 "held {held:?}: the initialization's result"

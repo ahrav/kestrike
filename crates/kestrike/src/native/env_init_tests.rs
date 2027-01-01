@@ -897,7 +897,7 @@ pub(crate) unsafe fn held_start(
     unsafe { Environment::held_with(&config(&[]), files, script, reservation, kept) }.map(drop)
 }
 
-/// A start over scripted steps that is allowed two devices and keeps its native log in `kept`. With `held`, the start runs under a hold of the native log, as [`Environment::initialize_held`] runs it, and the hold has buffered that text where the initialization begins; without, it runs as a start that keeps its log with no hold. The scripted initialization writes `report` to DPDK's log stream under the capture, as the native one writes its report, calls `at_return` as its last act there, and returns `rc`. Behind that return the steps allocate nothing of their own: their list has room for the two steps behind an initialization that returned 0.
+/// A start over scripted steps that is allowed two devices and keeps its native log in `kept`. With `held`, the start runs under a hold of the native log, as [`Environment::initialize_held`] runs it, and the hold has buffered that text where the initialization begins; without, it runs as a start that keeps its log with no hold. The scripted initialization writes `report` to DPDK's log stream under the capture, as the native one writes its report, calls `at_return` as its last act there, and returns `rc`. Behind that return the steps allocate nothing of their own: their list has room for the two steps behind an initialization that returned 0. Such an initialization gives its environment back, with the log it keeps.
 ///
 /// # Safety
 ///
@@ -909,7 +909,7 @@ pub(crate) unsafe fn captured_start(
     rc: i32,
     kept: &mut String,
     at_return: impl FnOnce() + 'static,
-) -> Result<(), EnvError> {
+) -> Result<Environment, EnvError> {
     let mut script = Script::healthy(CORE);
     script.steps.reserve(8);
     script.hook = Some(Box::new(move |step| {
@@ -931,11 +931,10 @@ pub(crate) unsafe fn captured_start(
     let config = config(&ALLOWED);
     if held.is_some() {
         // SAFETY: `captured_start`'s caller meets the contract of `Hold::begin`.
-        let started = unsafe { Environment::held_with(&config, None, script, reservation, kept) };
-        return started.map(drop);
+        return unsafe { Environment::held_with(&config, None, script, reservation, kept) };
     }
     let reserved = Some(&mut Some(reservation));
-    Environment::initialize_with(&config, &mut script, reserved, Some(kept)).map(drop)
+    Environment::initialize_with(&config, &mut script, reserved, Some(kept))
 }
 
 /// The premise of a refusal that covers the process: the harness's own thread allocates where it begins its wait for the case and not behind it, and its state reads `S` once it waits.
