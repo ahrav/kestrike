@@ -1,7 +1,8 @@
 use std::ptr::NonNull;
 
 use super::super::disk::{
-    CommandToken, Completion, CompletionSink, Disk, DmaRange, RefusalReason, SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, FOLLOWING, RefusalReason,
+    SubmitRefusal,
 };
 use super::super::geometry::DeviceRange;
 use super::super::identify::QueueGrant;
@@ -959,6 +960,42 @@ fn a_read_that_a_start_names_leaves_in_the_parts_of_a_write_and_a_hit_beside_it_
     }
 }
 
+/// A following read holds 196,608 to 262,144 bytes.
+#[test]
+fn a_following_read_leaves_as_one_command_beside_any_reads_and_a_get_s_read_of_its_length_in_eight()
+{
+    let mut bytes = backing();
+    for (name, other) in [("bodies", BODY), ("pages", 4096)] {
+        for (len, whole) in [(TRANSFER, 512), (196_608, 384)] {
+            let mut disk = hdd(&format!("following-{name}-{len}"), 48, &mut bytes);
+            for others in 0..8 {
+                disk.write_lane(Some(FOLLOWING));
+                let cut = body(&mut disk, 100 + others, len, &mut bytes);
+                disk.write_lane(None);
+                assert_eq!(cut, [whole], "beside {others} {name}");
+                SCRIPT.with_borrow_mut(|script| script.queued.rotate_right(1));
+                let ended: Vec<_> = pick(&mut disk, 1).iter().map(|end| end.token).collect();
+                assert_eq!(ended, [CommandToken::from_raw(100 + others)], "{name}");
+                body(&mut disk, others, other, &mut bytes);
+            }
+        }
+    }
+    for refused in [false, true] {
+        let mut disk = hdd(&format!("following-get-{refused}"), 48, &mut bytes);
+        let rc = if refused { -libc::ENOMEM } else { 0 };
+        SCRIPT.with_borrow_mut(|script| script.submit_rc.push_back(rc));
+        disk.write_lane(Some(FOLLOWING));
+        let taken = read(&mut disk, range(0, TRANSFER, &mut bytes));
+        disk.write_lane(None);
+        assert_eq!(taken.is_err(), refused);
+        if !refused {
+            assert_eq!(pick(&mut disk, 1).len(), 1);
+        }
+        let get = body(&mut disk, 1, TRANSFER, &mut bytes);
+        assert_eq!(get, [64; 8], "a get, the following read refused: {refused}");
+    }
+}
+
 #[test]
 fn a_read_in_eight_parts_fails_once_behind_its_last_end_whichever_part_failed_or_ended_first() {
     let failed = ended(DeviceStatus::Nvme(READ_ERROR));
@@ -1050,6 +1087,39 @@ fn a_large_read_beside_four_others_leaves_in_eight_parts_and_beside_five_or_more
             assert_eq!(ended, [CommandToken::from_raw(100 + others)], "{name}");
             body(&mut disk, others, other, &mut bytes);
         }
+    }
+}
+
+/// Each row lists the reads ahead of a large one: `f` a following read, `g` a get of 241,664 bytes, `p` a page's read, and `.` the end of the one command out.
+#[test]
+fn a_following_read_is_none_of_the_five_others_beside_which_a_large_read_leaves_as_one_command() {
+    for (ahead, cut) in [
+        ("fff", &EIGHT[..]),
+        ("fffpp", &EIGHT),
+        ("fffgg", &EIGHT),
+        ("fpppp", &EIGHT),
+        ("fppppp", &[472]),
+        ("f.ppppp", &[472]),
+        ("fggggg", &[472]),
+    ] {
+        let mut bytes = backing();
+        let mut disk = hdd(&format!("crowd-{ahead}"), 48, &mut bytes);
+        for (raw, word) in (0..).zip(ahead.chars()) {
+            let len = match word {
+                'f' => TRANSFER,
+                'g' => BODY,
+                'p' => 4096,
+                _ => {
+                    assert_eq!(pick(&mut disk, 1).len(), 1, "{ahead}");
+                    continue;
+                }
+            };
+            disk.write_lane((word == 'f').then_some(FOLLOWING));
+            body(&mut disk, raw, len, &mut bytes);
+            disk.write_lane(None);
+        }
+        let large = body(&mut disk, 99, BODY, &mut bytes);
+        assert_eq!(large, cut, "behind {ahead}");
     }
 }
 
@@ -1201,6 +1271,49 @@ fn a_lone_write_leaves_in_parts_of_32_768_bytes_with_the_short_one_last() {
     for (len, parts) in rows {
         assert_eq!(put(&mut disk, 1, len, &mut bytes), parts, "{len}");
         assert_eq!(tokens(&mut disk, parts.len()), [1], "{len}");
+    }
+}
+
+/// In the first row the following read ended and a page's write holds its record; in the second it is at the device.
+#[test]
+fn a_following_read_is_no_other_write_and_marks_no_write_that_takes_its_record() {
+    for (ended, cut) in [(true, &BESIDE[..]), (false, &LONE)] {
+        let mut bytes = backing();
+        let mut disk = hdd(&format!("few-following-{ended}"), 48, &mut bytes);
+        disk.write_lane(Some(FOLLOWING));
+        assert_eq!(body(&mut disk, 1, TRANSFER, &mut bytes), [512]);
+        disk.write_lane(None);
+        if ended {
+            assert_eq!(tokens(&mut disk, 1), [1]);
+            assert_eq!(put(&mut disk, 2, 4096, &mut bytes), [8]);
+        }
+        assert_eq!(put(&mut disk, 3, BODY, &mut bytes), cut, "ended: {ended}");
+    }
+}
+
+/// A driver behind 41 entries cuts no read, so a following read goes by the road of one command.
+#[test]
+fn a_following_read_on_a_queue_that_cuts_no_read_counts_as_no_other_read() {
+    let mut bytes = backing();
+    let mut disk = hdd_over("uncut-following", limits(48, 41), &mut bytes);
+    disk.write_lane(Some(FOLLOWING));
+    assert_eq!(body(&mut disk, 1, TRANSFER, &mut bytes), [512]);
+    disk.write_lane(None);
+    assert_eq!(disk.staging().standing(true, 1), 0, "the following read");
+    assert_eq!(body(&mut disk, 2, TRANSFER, &mut bytes), [512]);
+    assert_eq!(disk.staging().standing(true, 2), 1, "the get alone");
+}
+
+/// A queue of 64 entries is short of the table's parts.
+#[test]
+fn a_following_read_on_a_queue_of_64_entries_leaves_in_four_parts_as_any_other_read() {
+    for (name, lane) in [("short-following", Some(FOLLOWING)), ("short-get", None)] {
+        let mut bytes = backing();
+        let mut disk = hdd_over(name, limits(48, 64), &mut bytes);
+        disk.write_lane(lane);
+        let cut = body(&mut disk, 1, TRANSFER, &mut bytes);
+        assert_eq!(cut, [128; 4], "{name}");
+        assert_eq!(disk.staging().reading(8).0, 1, "{name}: a read's place");
     }
 }
 

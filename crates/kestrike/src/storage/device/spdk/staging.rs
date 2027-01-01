@@ -143,6 +143,8 @@ pub(crate) struct Staging {
     /// [`forget_read`](Self::forget_read) and [`discard`](Self::discard) update `ranges` and `edges` together.
     ranges: Box<[(u64, u64)]>,
     edges: Edges,
+    /// `follows` marks, among the records that hold a read at the device, those of a volume's following reads. Every read sets its record's mark anew.
+    follows: Box<[bool]>,
     commands: u32,
     first: usize,
     second_at: u32,
@@ -220,6 +222,7 @@ impl Slots {
                 .collect(),
             ranges: vec![NO_READ; depth as usize].into_boxed_slice(),
             edges: Edges::new(),
+            follows: vec![false; depth as usize].into_boxed_slice(),
             commands,
             first,
             second_at: second_at.min(commands),
@@ -364,10 +367,11 @@ impl Staging {
         }
     }
 
-    pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64)) {
+    pub(crate) fn keep_read(&mut self, index: u32, range: (u64, u64), follows: bool) {
         self.forget_read(index);
         if range != NO_READ {
             self.ranges[index as usize] = range;
+            self.follows[index as usize] = follows;
             self.edges.keep(range);
         }
     }
@@ -379,20 +383,28 @@ impl Staging {
         }
     }
 
+    /// How many reads are at the device, `most` at the most, and how many records are free. A following read counts here: behind a short queue it holds commands and the place of a read.
     pub(crate) fn reading(&self, most: u32) -> (u32, u32) {
-        (self.standing(true, most), self.free.len() as u32)
+        (self.tokens(most, |read, _| read), self.free.len() as u32)
     }
 
+    /// How many reads, or writes, are at the device, `most` at the most. A command in parts counts once. A start's read and a checkpoint's count among the reads, and a following read counts as neither.
     pub(crate) fn standing(&self, reads: bool, most: u32) -> u32 {
+        self.tokens(most, |read, follows| read == reads && !(read && follows))
+    }
+
+    /// The distinct tokens at the device, `most` at the most, of the records for which `counts` holds. It is given whether the record holds a read and whether the record bears a following read's mark, which has a meaning for a read alone.
+    fn tokens(&self, most: u32, counts: impl Fn(bool, bool) -> bool) -> u32 {
         let mut seen = [0; 8];
         let most = seen.len().min(most as usize);
         let mut count = 0;
-        for (record, range) in self.records.iter().zip(&self.ranges) {
+        for ((record, range), follows) in (self.records.iter().zip(&self.ranges)).zip(&self.follows)
+        {
             let Record::Accepted { token } = *record else {
                 continue;
             };
-            let counts = (*range != NO_READ) == reads && !seen[..count].contains(&token);
-            if counts && count < most {
+            let counted = counts(*range != NO_READ, *follows) && !seen[..count].contains(&token);
+            if counted && count < most {
                 seen[count] = token;
                 count += 1;
             }

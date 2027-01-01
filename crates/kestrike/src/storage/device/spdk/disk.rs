@@ -29,8 +29,8 @@ use super::super::acceptance::{
 use super::super::acceptance::{Exclusion, exclusion};
 use super::super::disk::LossLatch;
 use super::super::disk::{
-    CommandToken, Completion, CompletionSink, Disk, DmaRange, QuiesceStatus, RefusalReason,
-    SubmitRefusal,
+    CommandToken, Completion, CompletionSink, Disk, DmaRange, FOLLOWING, QuiesceStatus,
+    RefusalReason, SubmitRefusal,
 };
 use super::super::geometry::{DeviceGeometry, DeviceRange};
 #[cfg(test)]
@@ -3184,6 +3184,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         refusal(RefusalReason::DeviceGone, code)
     }
 
+    /// Whether `whole_beside` other reads or more are at the device, a following read not counted: gets that wait beside each other are what one command a read helps, and behind a part a whole read ends far later than in parts.
     fn crowded(&mut self) -> bool {
         let most = AttachShape::whole_beside(self.facts.kind);
         most.is_some_and(|most| self.staging().standing(true, most) == most)
@@ -3261,6 +3262,10 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
                 let parts = shares.of_write(self.staging().reading(shares.gets));
                 parts.map(|parts| Cut::within(whole, parts, part))
             }
+            // An `st1` volume answers a small read soon behind one command of 262,144 bytes and late behind parts of 32,768.
+            (Data::Read, None) if self.lane == Some(FOLLOWING) => {
+                Some(Cut::at_most(whole, limits.transfer))
+            }
             (Data::Read, None) if self.lane.is_some() => Some(Cut::at_most(whole, part)),
             (Data::Read, None) if self.crowded() => Some(Cut::at_most(whole, limits.transfer)),
             // A read's parts are even with the longer ones first, since a part under 32,768 bytes joins its run on an `st1` volume where the run holds that many bytes already.
@@ -3320,7 +3325,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
             }
             if data == Data::Read {
                 let start = device.start() + u64::from(offset);
-                (self.staging()).keep_read(index, (start, start + u64::from(len)));
+                let follows = self.lane == Some(FOLLOWING);
+                (self.staging()).keep_read(index, (start, start + u64::from(len)), follows);
             }
             taken += 1;
         }
@@ -3363,7 +3369,7 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         );
         let payload = memory.addr().as_ptr().cast::<c_void>();
         if !write && self.facts.kind == DeviceKind::Nvme {
-            (self.staging()).keep_read(index, (device.start(), device.end()));
+            (self.staging()).keep_read(index, (device.start(), device.end()), false);
             self.staging().held.push(Held {
                 index,
                 pair: placed,
@@ -3388,7 +3394,8 @@ impl<N: Native, H: Holder> SpdkDisk<'_, N, H> {
         });
         if rc == 0 {
             if !write {
-                (self.staging()).keep_read(index, (device.start(), device.end()));
+                let follows = self.lane == Some(FOLLOWING);
+                (self.staging()).keep_read(index, (device.start(), device.end()), follows);
             }
             return Ok(());
         }

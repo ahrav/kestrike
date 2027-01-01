@@ -196,7 +196,7 @@ fn a_read_beside_a_held_range_whose_count_filled_joins_that_range_s_pair() {
     let looks = LOOKED.get();
     let refused = (20 * UNIT, 21 * UNIT);
     let index = state(&mut slots).accept_read(900, refused).unwrap();
-    state(&mut slots).keep_read(index, refused);
+    state(&mut slots).keep_read(index, refused, false);
     state(&mut slots).refuse(index);
     for beside in [(19 * UNIT, 20 * UNIT), (21 * UNIT, 22 * UNIT)] {
         let index = state(&mut slots).accept_read(901, beside).unwrap();
@@ -211,7 +211,7 @@ fn a_read_beside_a_held_range_whose_count_filled_joins_that_range_s_pair() {
     let kept: Vec<u32> = (0..=u64::from(u8::MAX))
         .map(|token| {
             let index = state(&mut slots).accept_read(token, held).unwrap();
-            state(&mut slots).keep_read(index, held);
+            state(&mut slots).keep_read(index, held, false);
             index
         })
         .collect();

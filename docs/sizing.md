@@ -2531,7 +2531,13 @@ that finds 5 other reads at the device leaves as one command. With gets and
 puts asked without a limit, an owner on that volume then carried more bytes than
 with every large get in 8 parts. With
 3 in the place of 5 the gets at nine tenths stayed in whole commands, and
-their 90th percentile was higher. A warm start reads
+their 90th percentile was higher. Behind a small get that leaves the volume idle
+the owner may read once more: 196,608 to 262,144 bytes, as many as a read buffer
+and a transfer hold. That read starts at the get's first byte, or at a lower
+offset where it would pass the end of the payload area. On such a queue pair it
+leaves as one command beside any others, since the volume answers a small get
+soon behind such a command and late behind parts of 32,768 bytes. It is none of
+the 5 other reads of the rule above. A warm start reads
 its checkpoint and its journal in up to 4 parts a command.
 
 A shorter queue pair cuts its reads and the writes of fills into the
