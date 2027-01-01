@@ -396,18 +396,20 @@ const BESIDE: [(i64, i32); 3] = [(0, 1), (0, -1), (-1, 0)];
 #[test]
 fn a_withdrawal_on_an_entry_at_another_tenure_is_no_handling_of_a_transfer() {
     for at @ (generations, attempts) in BESIDE {
-        let mut world = World::new();
+        let mut world = World::new().current();
         let mut gate = gate();
         let command = handoff(&world, 1, 7);
         let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
         world.later(20);
         world.complete(&action);
         world.departed[0].1.tenure = tenure(&action, generations, attempts);
+        world.assert_readable();
         tick(&mut gate, &mut world, Vec::new());
         let kept = (gate.unreleased().count(), gate.halt());
         assert_eq!(kept, (1, None), "{at:?}");
         world.departed[0].1.tenure = tenure(&action, 0, 0);
         world.later(20);
+        world.assert_readable();
         tick(&mut gate, &mut world, Vec::new());
         assert_eq!(gate.unreleased().count(), 0, "{at:?}");
     }
@@ -418,23 +420,26 @@ fn a_refusal_on_an_entry_at_another_tenure_is_no_refusal_of_a_transfer() {
     let rows = BESIDE.map(|at| (at, (0, None)));
     let admitted = ((0, 0), (1, Some(Reason::Takeover)));
     for (at @ (generations, attempts), completed) in rows.into_iter().chain([admitted]) {
-        let mut world = World::new();
+        let mut world = World::new().current();
         let mut gate = gate();
         let command = handoff(&world, 1, 7);
         let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        let owned = world.entries[&action.shard.0];
         let refused = VolumeEntry {
             tenure: tenure(&action, generations, attempts),
             exit: exit(action.id, ExitStatus::Restarting(Restart::TransferRefused)),
-            ..world.entries[&action.shard.0]
+            ..owned
         };
-        world.departed.push((action.host, refused));
+        world.entries.insert(action.shard.0, refused);
         world.later(20);
+        world.assert_readable();
         tick(&mut gate, &mut world, Vec::new());
         let reported = (gate.unreleased().count(), gate.halt());
         assert_eq!(reported, (1, None), "{at:?}");
-        world.departed.clear();
+        world.entries.insert(action.shard.0, owned);
         world.later(20);
         world.complete(&action);
+        world.assert_readable();
         tick(&mut gate, &mut world, Vec::new());
         let read = (gate.unreleased().count(), gate.halt());
         assert_eq!(read, completed, "{at:?}");

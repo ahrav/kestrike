@@ -2390,6 +2390,9 @@ fn served_by_target(
     let record = *record;
     let mut entry = serving_entry(&record);
     entry.recovery = completed_by(kind);
+    if kind == Some(RecoveryKind::Lineage) {
+        entry.ended = world.role_changed(host(3));
+    }
     world.entries.insert(shard(1), entry);
     world.renew(host(3));
     enrolled_again(world);
@@ -2462,7 +2465,7 @@ fn a_transfer_is_released_only_after_a_tick_read_its_target_s_completed_lineage_
 #[test]
 fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_reported_exit() {
     use crate::failover::report::RecoveryKind::{Lineage, Restart};
-    let mut world = World::new();
+    let mut world = World::new().current();
     world.records.remove(&shard(5));
     world.entries.remove(&shard(5));
     world.states.remove(&shard(5));
@@ -2486,6 +2489,7 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
         world.later(20);
         let unplanned = left_by_owner(owned, 7, ExitStatus::Exited, cause);
         world.departed = vec![(host(1), unplanned)];
+        world.assert_readable();
         let read = tick(&mut gate, &mut world, Vec::new());
         assert_eq!(
             (read.state, read.reason, gate.unreleased().count()),
@@ -2494,7 +2498,9 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
         );
     }
     world.later(20);
-    world.departed = vec![(host(1), departed(owned, action.id))];
+    let planned = left_by_owner(owned, 7, ExitStatus::Exited, Some(Withdrawal::Planned));
+    world.departed = vec![(host(1), planned)];
+    world.assert_readable();
     let second = tick(&mut gate, &mut world, Vec::new());
     assert_eq!(
         (second.state, second.reason, gate.unreleased().count()),
@@ -4929,13 +4935,11 @@ fn left_by_owner(
     cause: Option<Withdrawal>,
 ) -> VolumeEntry {
     VolumeEntry {
-        role: None,
         exit: exit(operation(id), status),
         withdrawal: cause,
         serving: cause.map(|_| Serving::Withdrawn),
         flip: cause.is_some_and(flips),
-        recovery: Recovery::UNAVAILABLE,
-        ..owned
+        ..departed(owned, operation(id))
     }
 }
 
@@ -4944,25 +4948,24 @@ fn left_by_owner(
 /// target one attempt above the admitted count while the target recovers and reports no kind. The third, past the
 /// window, reads the target at the count of its own bump behind a completed lineage recovery with a standby enrolled
 /// again, so the owner's reported exit is the one reading the release waits on. On the second and third ticks the
-/// reports of the hosts of `left` hold its entries, which the report's decoder accepts, and host 1's report is fresh
-/// where `fresh` reads true. Returns the unreleased actions and the halt behind the second tick and behind the third.
+/// reports of the hosts of `left` hold its entries, and host 1's report is fresh where `fresh` reads true. Each report
+/// is in the schema that this build writes and is one that its writer seals ([`World::assert_readable`]). Returns the
+/// unreleased actions and the halt behind the second tick and behind the third.
 fn played(
     first: ExitStatus,
     fresh: bool,
     left: impl FnOnce(VolumeEntry) -> Vec<(Host, VolumeEntry)>,
 ) -> [(usize, Option<Reason>); 2] {
-    let mut world = World::new();
+    let mut world = World::new().current();
     let mut gate = gate();
     let command = handoff(&world, 1, 7);
     let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
     world.later(1);
     world.entry(1).exit = exit(action.id, first);
+    world.assert_readable();
     tick(&mut gate, &mut world, Vec::new());
     world.later(1);
-    for (at, entry) in left(world.entries[&shard(1)]) {
-        assert_eq!(entry.encode().err(), None, "{entry:?}");
-        world.departed.push((at, entry));
-    }
+    world.departed = left(world.entries[&shard(1)]);
     world.hosts.get_mut(&host(1)).unwrap().fresh = fresh;
     // The transfer's write leaves the record as a takeover's write does: the target named one attempt up with no
     // standby.
@@ -4970,12 +4973,13 @@ fn played(
     let target = world.entry(1);
     target.serving = Some(Serving::Recovering);
     target.recovery = Recovery::UNAVAILABLE;
-    assert_eq!(target.encode().err(), None, "the target's entry");
+    world.assert_readable();
     tick(&mut gate, &mut world, Vec::new());
     let written = (gate.unreleased().count(), gate.halt());
     world.later(20);
     let lineage = Some(RecoveryKind::Lineage);
     served_by_target(&mut world, action.shard.2, 2, lineage);
+    world.assert_readable();
     tick(&mut gate, &mut world, Vec::new());
     [written, (gate.unreleased().count(), gate.halt())]
 }
@@ -5085,8 +5089,8 @@ fn a_transfer_s_first_kept_reading_takes_no_exit_of_another_host_shard_state_or_
         played(Draining, true, |owned| vec![entry(owned)])
     };
     for status in [Withdrawn, Waiting, Exited] {
-        let elsewhere = read(&|owned| (host(2), left_by_owner(owned, 7, status, planned)));
-        assert_eq!(elsewhere, kept, "{status:?} in host 2's report");
+        let elsewhere = read(&|owned| (host(4), left_by_owner(owned, 7, status, planned)));
+        assert_eq!(elsewhere, kept, "{status:?} in host 4's report");
         let beside = read(&|owned| {
             let entry = VolumeEntry {
                 shard: shard(5),
