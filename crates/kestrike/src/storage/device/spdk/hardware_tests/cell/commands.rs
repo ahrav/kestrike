@@ -3295,12 +3295,21 @@ pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
-    selected(exercise, workload).map(|(last, opening, _)| (last, opening))
+    last_open_line(exercise, workload).map(|(last, opening, _)| (last, opening))
+}
+
+/// [`last_open`] with the line of the open record that it accepted.
+pub(crate) fn last_open_line(
+    exercise: &Exercise,
+    workload: &[u8],
+) -> Result<(u64, Opening, String), String> {
+    selected(exercise, workload).map(|(last, opening, _, line)| (last, opening, line))
 }
 
 /// `selected` is the last start of the exercise's state directory with its opening, as [`last_open`] returns
-/// them, and the start's record as the one read took it that held the start to the cycle. A caller that times
-/// the start, names its launch or hands it on takes the three from this one value: a second read of the
+/// them, the start's record as the one read took it that held the start to the cycle, and the line of the open
+/// record, as [`last_open_line`] returns it. A caller that times
+/// the start, names its launch or hands it on takes them from this one value: a second read of the
 /// record's name can find the record of another launch under the same ordinal.
 ///
 /// # Errors
@@ -3309,14 +3318,14 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
 pub(crate) fn selected(
     exercise: &Exercise,
     workload: &[u8],
-) -> Result<(u64, Opening, super::exercise::Started), String> {
+) -> Result<(u64, Opening, super::exercise::Started, String), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     let start = started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
+    let (opening, line) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
     let given = (exercise.peer.is_some(), exercise.boundary.is_some());
     super::boundary::given(opening.composition, exercise.event, given)?;
     let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
@@ -3327,11 +3336,11 @@ pub(crate) fn selected(
     }
     match super::units::ready_state(dir, last, base)? {
         Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
-        Some((_, true)) => Ok((last, opening, start)),
+        Some((_, true)) => Ok((last, opening, start, line)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
-        _ => Ok((last, opening, start)),
+        _ => Ok((last, opening, start, line)),
     }
 }
 
@@ -3998,7 +4007,7 @@ pub(crate) fn checked<'p, C: Call>(
         super::replace::unfinished(base)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
-        let (last, opening, start) = selected(exercise, &workload)?;
+        let (last, opening, start, _) = selected(exercise, &workload)?;
         #[cfg(test)]
         if let Some(between) = SELECTED.take() {
             between();

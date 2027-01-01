@@ -175,18 +175,21 @@ fn each_record_refuses_alone(cycle: &Cycle, fault: Instant, record: ShardRecord)
             Ok((record, Box::new(())))
         })
     };
-    assert_eq!(under(None), (0, true), "neither record states a launch");
-    assert_eq!(under(Some("b")), (1, false), "the end alone states one");
     let launched = |text: &str| {
         let mut open: Value = serde_json::from_str(text).unwrap();
         open["launch"] = "a".repeat(32).into();
         Some(format!("{open}\n"))
     };
-    altered(&dir.join(record_name("open", 1)), launched, || {
-        assert_eq!(under(Some("b")), (1, false), "another launch's end");
-        assert_eq!(under(None), (1, false), "the open alone states one");
-        assert_eq!(under(Some("a")), (0, true), "the launch's own end");
+    let unstated = [None, Some("b")].map(under);
+    let stated = altered(&dir.join(record_name("open", 1)), launched, || {
+        [None, Some("a"), Some("b")].map(under)
     });
+    let (taken, other) = ((0, true), (1, false));
+    assert_eq!(
+        (unstated, stated),
+        ([taken, other], [taken, taken, other]),
+        "ends of no launch, of `a` and of `b`, beside an open of none and beside one of `a`"
+    );
 
     // The command holds the owner lock until its record states what the owner left.
     struct Held(Base, Rc<Cell<bool>>);

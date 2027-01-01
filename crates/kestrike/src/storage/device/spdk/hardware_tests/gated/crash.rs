@@ -4906,7 +4906,7 @@ pub(super) fn judged(
     let missed = &reads.missed;
     let workload = exercise.snapshot()?;
     let (pattern, _) = exercise.shaped(&workload, None)?;
-    let (last, opening, selected) = commands::selected(exercise, &workload)?;
+    let (last, opening, selected, _) = commands::selected(exercise, &workload)?;
     let accepted = matches!(opening.open, Opened::Warm | Opened::Cold);
     let answered = reads.session.is_some() && reads.session != opening.session;
     let another = read != last || (accepted && answered);
