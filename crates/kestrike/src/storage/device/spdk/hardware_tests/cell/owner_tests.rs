@@ -6758,7 +6758,7 @@ fn a_zeroing_refuses_a_mounted_record_a_mounted_marker_and_an_entry_at_the_stagi
         (
             "an entry at the staging name",
             "soak-store.retiring.tmp",
-            "the retirement marker's staging name holds an entry",
+            "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry",
         ),
     ];
     for (what, entry, refusal) in rows {
@@ -6890,7 +6890,7 @@ fn a_zeroing_reads_each_record_once_and_the_marker_in_each_store_admission_ahead
 #[test]
 fn a_zeroing_refuses_a_regular_file_at_the_retirement_marker_s_staging_name_ahead_of_every_change()
 {
-    let refused = "the retirement marker's staging name holds an entry";
+    let refused = "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
     for (held, owned) in [(false, true), (true, true), (false, false), (true, false)] {
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -6907,7 +6907,7 @@ fn a_zeroing_refuses_a_regular_file_at_the_retirement_marker_s_staging_name_ahea
 /// The record writer removes an empty file of its user at a marker's staging name and publishes, by its own judgment of the file's type, user, links, length and lock. The admission holds no copy of that judgment and refuses an empty file as it refuses every other entry there: beside a live store, a zeroing by path and one through a held directory return the refusal with no gate reading and no driver, and every entry and the device's prefix stand.
 #[test]
 fn a_zeroing_refuses_an_empty_file_at_the_retirement_marker_s_staging_name_ahead_of_every_change() {
-    let refused = "the retirement marker's staging name holds an entry";
+    let refused = "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
     for held in [false, true] {
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -6920,7 +6920,7 @@ fn a_zeroing_refuses_an_empty_file_at_the_retirement_marker_s_staging_name_ahead
 /// The admission reads the entry at the staging name itself, with no link followed, so a link there is an entry whatever it names. A link to an absent name, at which a reading through the link finds no entry, refuses a zeroing by path and one through a held directory with no gate reading and no driver, and every entry and the device's prefix stand.
 #[test]
 fn a_zeroing_refuses_a_link_to_an_absent_name_at_the_retirement_marker_s_staging_name() {
-    let refused = "the retirement marker's staging name holds an entry";
+    let refused = "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
     for held in [false, true] {
         let scratch = Scratch::new();
         let dir = scratch.path();
@@ -6975,7 +6975,9 @@ fn a_recovery_and_a_keep_refuse_a_mounted_keep_marker_and_change_no_entry() {
 #[test]
 fn a_keep_and_a_recovery_refuse_a_regular_file_at_the_keep_marker_s_staging_name() {
     let staging = format!("{}.tmp", owner::KEEPING);
-    let refused = format!("{KEPT_REFUSED}: the keep marker's staging name holds an entry");
+    let refused = format!(
+        "{KEPT_REFUSED}: soak-store.keeping.tmp, the keep marker's staging name, holds an entry"
+    );
     let scratch = Scratch::new();
     let dir = scratch.path();
     store_at(&dir.join(crate::soak::STORE_DIR), b"the live store");
@@ -7006,7 +7008,7 @@ fn a_whole_marker_file_a_killed_writer_left_at_a_staging_name_refuses_a_zeroing_
     kept_at(dir, b"the kept store");
     let staging = dir.join(format!("{RETIRING}.tmp"));
     put(&staging, identity_of(&dir.join(kept)).as_bytes()).unwrap();
-    let refused = "the retirement marker's staging name holds an entry";
+    let refused = "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry";
     let before = standing(dir);
     let recovered = owner::recover_store(dir);
     assert_eq!(recovered, Err(Cut::new(refused)), "row 1: a recovery");
@@ -7039,7 +7041,9 @@ fn a_whole_marker_file_a_killed_writer_left_at_a_staging_name_refuses_a_zeroing_
     let staging = dir.join(format!("{}.tmp", owner::KEEPING));
     let lines = [live, kept].map(|name| identity_of(&dir.join(name)));
     put(&staging, lines.concat().as_bytes()).unwrap();
-    let refused = format!("{KEPT_REFUSED}: the keep marker's staging name holds an entry");
+    let refused = format!(
+        "{KEPT_REFUSED}: soak-store.keeping.tmp, the keep marker's staging name, holds an entry"
+    );
     let before = standing(dir);
     let recovered = owner::recover_store(dir);
     assert_eq!(recovered, Err(Cut::new(&refused)), "row 2: a recovery");
@@ -7269,7 +7273,7 @@ fn a_zeroing_refuses_a_marker_or_a_mode_the_cleanup_would_fail_on_ahead_of_every
             }
             2 => {
                 private(&dir.join(format!("{RETIRING}.tmp")));
-                "the retirement marker's staging name holds an entry"
+                "soak-store.retiring.tmp, the retirement marker's staging name, holds an entry"
             }
             3 => {
                 mode(&store, 0o500);

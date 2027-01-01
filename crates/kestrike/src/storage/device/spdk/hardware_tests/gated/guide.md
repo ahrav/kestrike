@@ -242,6 +242,12 @@ the cache's own owner.
   operator removes that staging file alone and syncs its directory. An entry of another type, user or
   content at either name stays as it stands, with the cycle cut, until its origin is known: a record that
   another writer or a person put there reads like a cut write's.
+- A command of the cell that is refused with
+  `soak-store.retiring.tmp, the retirement marker's staging name, holds an entry`, or with the same words for
+  `soak-store.keeping.tmp` and the keep marker, found an entry in the state directory at the staging name of
+  one of the soak store's two markers, `soak-store.retiring` and `soak-store.keeping`. A marker's writer that
+  was killed between its link and its rename leaves the marker's whole file at that name, and the hand that
+  runs the cell's commands removes that file once no command of the cell holds the owner lock.
 - The exercise sets `KESTRIKE_CELL_KEYS=32` on each command that reads the pattern or holds the count to the last
   start's record: both starts, `fill`, `reuse`, `check` and the takeover's `pending`, `successor`, `overwrite`,
   `readback` and `late`. The
