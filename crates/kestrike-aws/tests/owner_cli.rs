@@ -207,11 +207,12 @@ mod refusal {
         TABLE_NAMES.into_iter().filter(held).collect()
     }
 
-    /// A default build opens no table: its executable holds none of the names a client of the store's table
-    /// carries ([`TABLE_NAMES`]), so it holds no code that opens one. The lab build's words, whose module
-    /// `table` builds that client, stand under the lab cfg, and a default build's `main` calls none of them. A
-    /// default build that compiled the table's open into a word it answers would carry the three names. The
-    /// case reads the bytes of the built executable and starts no process.
+    /// The bytes of a default build's executable hold none of three literal markers, the names a client of
+    /// the store's table carries ([`TABLE_NAMES`]). The lab build's words, whose module `table` builds that
+    /// client, stand under the lab cfg, and a default build's `main` calls none of them. A default build that
+    /// compiled the table's open into a word it answers would carry the three names. The case reads the
+    /// bytes of the built executable and starts no process: it shows the three markers absent from those
+    /// bytes and no more, so a client that spelled them otherwise would pass it.
     #[test]
     fn a_default_build_s_executable_holds_no_name_of_the_store_table_s_client() {
         let executable = fs::read(env!("CARGO_BIN_EXE_kestrike-owner")).unwrap();

@@ -491,6 +491,52 @@ fn no_open_records_a_watermark_log_and_behind_a_reset_s_record_a_host_that_seeds
     assert_eq!(fs::read(state.path(WATERMARK_NAME)).unwrap(), recorded);
 }
 
+/// The session asks the state directory's rule ahead of its log, the check the soak store's client asks
+/// ahead of its own (`OwnerLock::check_authority_directory`): a log that a session works under is a
+/// durable record, and the rule is what holds its directory to a private one on a file system that keeps
+/// it. Over a locked state directory whose mode admits its group, the reset's first record, the open and
+/// the seed each end with the rule's line: no log is recorded where none stood, a log that stands keeps
+/// its bytes, a staging entry of the log stands unswept, and the store takes no request. A session that
+/// went to its log with no check records the first log here and opens over it. With the directory back
+/// under its rule the same open sweeps the staging entry and opens.
+#[test]
+fn a_state_directory_outside_its_rule_refuses_the_first_record_the_open_and_the_seed_ahead_of_the_log()
+ {
+    use std::os::unix::fs::PermissionsExt;
+    let (state, nvme) = host("owner-store-rule");
+    let store = Shared::new();
+    let mut lock = lock(&state);
+    let mode = |mode: u32| {
+        fs::set_permissions(state.path(""), fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let rule = format!(
+        "owner store: the state directory must be {}: StateDirectory",
+        crate::bind::STATE_DIRECTORY_RULE
+    );
+    mode(0o750);
+    assert_eq!(first_log(&mut lock), Err(rule.clone()));
+    assert!(!fs::exists(state.path(WATERMARK_NAME)).unwrap());
+    mode(0o700);
+    assert_eq!(first_log(&mut lock), Ok(()));
+    let recorded = fs::read(state.path(WATERMARK_NAME)).unwrap();
+    let staged = state.path("owner-watermark.tmp");
+    fs::write(&staged, b"").unwrap();
+
+    mode(0o750);
+    let refused = opened(&mut lock, &nvme, store.clone()).map(drop);
+    assert_eq!(refused, Err(rule.clone()));
+    let refused = seeded(&mut lock, &nvme, store.clone(), &seed(7));
+    assert_eq!(refused, Err(rule));
+    assert!(fs::exists(&staged).unwrap(), "no sweep ahead of the rule");
+    assert_eq!(fs::read(state.path(WATERMARK_NAME)).unwrap(), recorded);
+    assert_eq!(store.0.borrow().asked(), 0);
+
+    mode(0o700);
+    let named = opened(&mut lock, &nvme, store.clone()).map(|(_, _, (named, _))| named);
+    assert_eq!(named, Ok(shard()));
+    assert!(!fs::exists(&staged).unwrap(), "the open's sweep");
+}
+
 /// Two hosts read one store: behind host 7's seed, a second host's seed over the same store, under its own
 /// state directory, finds the shard's record with another owner and is refused, and its session then opens
 /// and reads the record that names host 7.

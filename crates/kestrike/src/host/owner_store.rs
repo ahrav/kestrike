@@ -24,6 +24,10 @@
 //!   device acceptance does not serve, one the driver does not attach, and one that differs from the
 //!   binding the locked directory's mappings record, in that order, ahead of the log's first read and of
 //!   the store's first request. A seed's shard record states the mapping's reach.
+//! - RULE-BEFORE-LOG: [`opened`], [`seeded`] and [`first_log`] reach the log through one function, which
+//!   asks the owner lock's directory check first (`OwnerLock::check_authority_directory`, the check the
+//!   soak store's client asks ahead of its own log). A session reads, sweeps and records no log in a state
+//!   directory outside its rule.
 //! - LAYOUT-READS-ALONE: [`recorded_layout`] sends the store one read of the volume's record, with no client
 //!   and no watermark, takes no lock and writes nothing: what it returns is held to no mark, and its caller
 //!   plans by it and serves nothing under it. The sequence's own read of the record, through the session's
@@ -105,13 +109,22 @@ fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(VolumeId, Mappings), 
     Ok((volume, recorded))
 }
 
-/// The watermark log of the locked state directory, behind the sweep of its staging entries, with the lines
-/// of the entries the sweep removed.
+/// The watermark log of the locked state directory, behind the state directory's rule and the sweep of the
+/// log's staging entries, with the lines of the entries the sweep removed. The rule is the owner lock's
+/// directory check (`OwnerLock::check_authority_directory`), which the soak store's client asks ahead of
+/// its own log: a private directory of this user on a file system that keeps its files (RULE-BEFORE-LOG).
 ///
 /// # Errors
 ///
-/// The log's name refused, and a staging entry the sweep kept, with the directory and the act that follows.
+/// The state directory outside its rule, with nothing of the log read or swept; the log's name refused; and
+/// a staging entry the sweep kept, with the directory and the act that follows.
 fn log(lock: &OwnerLock) -> Result<(FileLog, Vec<KeptStaging>), String> {
+    lock.check_authority_directory().map_err(|error| {
+        format!(
+            "owner store: the state directory must be {}: {error:?}",
+            crate::bind::STATE_DIRECTORY_RULE
+        )
+    })?;
     let directory = lock.directory().as_fd();
     let log = FileLog::in_dir(directory, WATERMARK_NAME)
         .map_err(|error| format!("owner store: the watermark log: {error}"))?;
@@ -143,7 +156,8 @@ fn unopened(error: &io::Error) -> String {
 ///
 /// # Errors
 ///
-/// As the text its caller prints to its operator: the log's name refused, a staging entry the sweep kept,
+/// As the text its caller prints to its operator: the state directory outside its rule (RULE-BEFORE-LOG),
+/// the log's name refused, a staging entry the sweep kept,
 /// and the record's own failure, a log that stands among them.
 pub(crate) fn first_log(lock: &mut OwnerLock) -> Result<(), String> {
     let (mut log, _) = log(lock)?;
@@ -162,7 +176,8 @@ pub(crate) fn first_log(lock: &mut OwnerLock) -> Result<(), String> {
 ///
 /// # Errors
 ///
-/// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; a staging
+/// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; the state
+/// directory outside its rule (RULE-BEFORE-LOG); a staging
 /// entry of the log that the sweep kept; no watermark log (RESET-RECORDS-THE-LOG); and a log that
 /// `Client::open` refuses.
 pub(crate) fn opened<'l, S: Store>(
@@ -286,7 +301,8 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 ///
 /// # Errors
 ///
-/// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; a
+/// Each as the text its caller prints to its operator: the three refusals of MAPPING-BEFORE-STORE; the
+/// state directory outside its rule (RULE-BEFORE-LOG); a
 /// staging entry of the log that the sweep kept; keys with no coverage pages inside the store's limits
 /// and the create's bounds ([`paged`]); no
 /// watermark log, since a seed follows a reset (RESET-RECORDS-THE-LOG), and a log that `Client::open`

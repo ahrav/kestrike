@@ -3028,6 +3028,64 @@ fn a_reset_whose_log_is_renamed_and_not_synced_ends_with_the_error_over_a_log_th
     assert_eq!(opened, Ok(()), "the log that stands opens");
 }
 
+/// Each file that a reset empties in place is synced ahead of the session's first log record, and a sync
+/// that fails is the reset's failure. The log's first record is the cycle's durable sign, so a crash behind
+/// it has to find the supervisor's three record files empty: a truncation that the device never took would
+/// leave the lines of the ended cycle under a log of the new one. Over a state directory that holds all
+/// three files, with the sync of the third, the second or the first of them failing, the reset ends with
+/// that file's line at that sync and reaches no step behind it: no log stands and no staging entry of one,
+/// the file that failed and the files ahead of it are empty, the files behind it hold their lines, and the
+/// session's next open is refused for its missing log. A reset that synced no emptied file, or synced them
+/// behind its log, ends here over a log that stands, and so does one that dropped the sync's error. A
+/// further reset empties and syncs all three and records the log.
+#[test]
+fn a_reset_syncs_each_file_it_empties_ahead_of_its_log_and_a_sync_that_fails_leaves_no_log() {
+    const NAMES: [&str; 3] = ["supervisor", "open", "registrant"];
+    let lines = |rig: &Rig| NAMES.map(|name| fs::read(rig.state.path(name)).unwrap());
+    let logs = |rig: &Rig| {
+        let [_, state] = rig.entries();
+        let names = state.iter().map(|(entry, ..)| entry.as_encoded_bytes());
+        names
+            .filter(|entry| crate::host::owner_store::log_entry(entry))
+            .count()
+    };
+    let failure = io::Error::from_raw_os_error(libc::EIO);
+    for (failing, name) in NAMES.into_iter().enumerate().rev() {
+        let (rig, provision) = reset_rig();
+        fs::write(rig.state.path("open"), b"open volume=vol-0a\n").unwrap();
+        fs::write(rig.state.path("registrant"), b"registrant volume=vol-0a\n").unwrap();
+        let stood = lines(&rig);
+        let mut lock = rig.lock();
+        let mut outcomes = vec![(RecordStep::FileSync, Scripted::Pass); failing];
+        outcomes.push((RecordStep::FileSync, Scripted::Errno(libc::EIO)));
+        let line = format!(
+            "supervisor's records: the entry {name:?} was emptied, and its sync failed: {failure}"
+        );
+        let ((), reached) = scripted_run(
+            &outcomes,
+            |_| {},
+            || {
+                let ended = provision.reset(&mut lock);
+                let ends = "(the reset's end, the log's entries that stand behind it)";
+                assert_eq!((ended, logs(&rig)), (Err(line), 0), "{name}: {ends}");
+            },
+        );
+        let failed = (RecordStep::FileSync, Some(Scripted::Errno(libc::EIO)));
+        assert_eq!(reached.last(), Some(&failed), "{name}: no step behind it");
+        let mut left = stood;
+        left[..=failing].fill(Vec::new());
+        assert_eq!(lines(&rig), left, "{name}: the files behind it stand");
+        let nvme = sample(None).nvme.expect("the sample's controller");
+        let refused = crate::host::owner_store::opened(&mut lock, &nvme, Shared::new()).map(drop);
+        let unlogged = "owner store: the state directory holds no watermark log";
+        assert!(refused.is_err_and(|text| text.starts_with(unlogged)));
+
+        assert_eq!(provision.reset(&mut lock), Ok(0), "{name}: a further reset");
+        assert_eq!(lines(&rig), [const { Vec::<u8>::new() }; 3], "{name}");
+        assert_eq!(looked(&rig), Ok((Watermark::default(), 1)), "{name}");
+    }
+}
+
 /// The session's log stands under a name of the owner's own, and a reset removes no file named `watermark`.
 /// The reconciler keeps its watermark log under `watermark` in its state directory (`WATERMARK` of
 /// `crates/kestrike-reconciler/src/state.rs`), and a reset removes the owner's log by its name alone. Over a

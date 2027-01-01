@@ -1867,7 +1867,7 @@
       "id": "a-owner-default-build-holds-no-name-of-the-table-s-client",
       "property": "P13; production-gate-closed; lab-only-qualification; OWNER-REFUSAL",
       "transition": "kestrike-owner, built with no lab cfg: the bytes of that built executable, searched for the three names a client of the store's table carries into an executable that reaches it",
-      "invariant": "a default build of the owner program carries no code of the store table's client: the bytes of its executable hold none of the action DescribeTable, the signing name dynamodb and the host suffix amazonaws.com",
+      "invariant": "the bytes of a default build's executable of the owner program hold none of three literal markers: the action DescribeTable, the signing name dynamodb and the host suffix amazonaws.com",
       "job": "workspace",
       "tests": [
         "refusal::a_default_build_s_executable_holds_no_name_of_the_store_table_s_client"
@@ -1878,7 +1878,7 @@
           "violation": "an executable that holds a name of the table's client"
         }
       ],
-      "reference": "the executable's case reads the bytes of the built program and requires none of the action DescribeTable, the signing name dynamodb and the host suffix amazonaws.com, the three texts the AWS crate's table client and its configuration hold, and its control gives the same search bytes that hold one name between others, bytes that hold all three and bytes that hold each cut short by its last byte; LIMITS: the search shows that the program carries no code of that client, since the linker keeps no text of a function the program does not reach, and nothing of what a process of the program does; a client that spelled its action, its service and its host otherwise would pass"
+      "reference": "the executable's case reads the bytes of the built program and requires none of the action DescribeTable, the signing name dynamodb and the host suffix amazonaws.com, the three texts the AWS crate's table client and its configuration hold, and its control gives the same search bytes that hold one name between others, bytes that hold all three and bytes that hold each cut short by its last byte; LIMITS: the case shows three literal markers absent from the file's bytes and no more: it does not show that the program carries no code of that client, since a client that spelled its action, its service and its host otherwise, or that built them when it runs, would pass, and it shows nothing of what a process of the program does"
     },
     {
       "id": "a-owner-default-build-refuses-every-invocation",

@@ -91,7 +91,8 @@
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
 //! and nothing of it is read back into a start: of its record the supervisor reads the last byte, once,
 //! at its open, to tell a line that was cut (`unterminated`), and the file's length, there and ahead of
-//! its agent's turns (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
+//! its agent's turns (EMPTYING-TOLD). A reset's emptying is synced, by the reset ([`emptied_in_place`]).
+//! Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
 //! holds no mark between two boots' lines, so the times and the incarnations of two lines compare only
 //! where both lines are of one boot. The record grows by its lines until a reset of the state directory
@@ -109,6 +110,7 @@ use std::path::Path;
 
 use super::super::held_directory::HeldDirectory;
 use super::super::mappings::{Mappings, STAGING_SUFFIX};
+use super::super::record_step::{RecordStep, step};
 use super::super::tool::{Word, raw};
 use crate::failover::records::VolumeId;
 use crate::failover::report::{Ended, Phase, Withdrawal};
@@ -576,8 +578,8 @@ pub(crate) fn reset_files(
     Ok(records)
 }
 
-/// Empties each file of `records`, which [`reset_files`] opened, in place: the file keeps its name and its
-/// inode. A supervisor that runs across the reset writes its next line at the record's new end, since its
+/// Empties each file of `records`, which [`reset_files`] opened, in place, and syncs it: the file keeps its
+/// name and its inode. A supervisor that runs across the reset writes its next line at the record's new end, since its
 /// descriptor appends, and replaces the open file whole at its child's next open line and the registrant
 /// file at its next registrant line. Where the record
 /// ended in a part of a line ahead of the reset, that supervisor's next line follows a carriage return and a
@@ -587,14 +589,24 @@ pub(crate) fn reset_files(
 /// appends left it (EMPTYING-TOLD, ERASED-ON-RESET of `agent`). A reset empties the record behind the
 /// store's removals, so a turn that reads the sign reads it of a store that is gone.
 ///
+/// Each file is synced behind its emptying, as step [`RecordStep::FileSync`], and ahead of the next file's.
+/// The caller records the session's first log record behind this function's return, so that record stands
+/// over three files whose emptying the device holds: a crash behind the log finds no line of the ended
+/// cycle under a log of the new one. The supervisor's own appends stay unsynced.
+///
 /// # Errors
 ///
-/// As text for the caller's operator: the first file that did not empty, with the files behind it as they
-/// stood, which a further reset empties.
+/// As text for the caller's operator: the first file that did not empty, or that emptied and did not sync,
+/// with the files behind it as they stood, which a further reset empties and syncs.
 pub(crate) fn emptied_in_place(records: Vec<(&'static str, File)>) -> Result<(), String> {
     for (name, file) in records {
         file.set_len(0).map_err(|error| {
             format!("supervisor's records: the entry {name:?} was not emptied: {error}")
+        })?;
+        step(RecordStep::FileSync, || file.sync_all()).map_err(|error| {
+            format!(
+                "supervisor's records: the entry {name:?} was emptied, and its sync failed: {error}"
+            )
         })?;
     }
     Ok(())
