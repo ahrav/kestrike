@@ -4,8 +4,8 @@
 
 use super::expiry::NANOS_PER_SECOND;
 
-/// The shortest span between two consecutive UTC month ends, February's 28 days, in nanoseconds.
-const MONTH_END_SPACING_NS: u128 = 28 * 86_400 * NANOS_PER_SECOND as u128;
+/// The shortest true time between two leap seconds, in nanoseconds: they fall at UTC month ends, and a February of 28 days whose own last second is removed is one second shorter.
+const MONTH_END_SPACING_NS: u128 = (28 * 86_400 - 1) * NANOS_PER_SECOND as u128;
 
 /// A physical time scale with its leap-second profile, in nanoseconds since the Unix epoch, as a clock contract and a provider name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -28,7 +28,7 @@ impl ClockScale {
     /// The allowance bounds the leap-second discrepancy between `span_ns` of true time and the difference between its endpoint labels, in nanoseconds.
     ///
     /// A smeared scale spreads each leap second into a rate change, which the contract's rate-error bound covers, so its allowance is zero.
-    /// A stepped scale moves by one second at each leap second, and a leap second falls only at the end of a UTC month; consecutive month ends lie at least 28 days apart, so a span holds at most `span_ns / 28 days + 1` of them and the allowance is that many seconds.
+    /// A stepped scale moves by one second at each leap second, and a leap second falls only at the end of a UTC month; consecutive month ends lie at least 28 days less one second apart, the second being the one removed at the later of the two, so a span holds at most `span_ns / (28 days - 1 s) + 1` of them and the allowance is that many seconds.
     pub(crate) const fn leap_allowance_ns(self, span_ns: u128) -> u128 {
         match self {
             Self::UtcSmeared => 0,

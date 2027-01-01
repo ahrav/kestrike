@@ -230,3 +230,30 @@ fn a_capped_stepped_pair_allows_a_leap_second_at_each_month_end_it_holds() {
         at
     );
 }
+
+/// A second removed at the end of January and another at the end of a February of 28 days would lie less than 28 days of true time apart, since the second one shortens February itself.
+///
+/// The span starts at the label 2017-01-31T23:59:58.5Z, 1,485,907,198.5 s, and ends at the label 2017-03-01T00:00:00Z, 1,488,326,400 s: the labels differ by 2,419,201.5 s.
+/// True time passes the half second left of 23:59:58, skips 23:59:59, and passes the 2,419,200 s of February less its skipped last second: 2,419,199.5 s, so the two removed seconds are the difference.
+/// A start one nanosecond ahead of the skipped label gives the shortest span that holds both, and a span one nanosecond under 28 days less one second holds one at most.
+#[test]
+fn the_stepped_allowance_covers_a_second_removed_at_each_end_of_a_february_of_28_days() {
+    let skipped = 1_485_907_199 * NANOS_PER_SECOND;
+    let march = 1_488_326_400 * NANOS_PER_SECOND;
+    let allowance = |span: u64| ClockScale::UtcStepped.leap_allowance_ns(u128::from(span));
+    let two = u128::from(2 * NANOS_PER_SECOND);
+    for left in [NANOS_PER_SECOND / 2, 1] {
+        let true_span = left + 2_419_199 * NANOS_PER_SECOND;
+        let labels = march - (skipped - left);
+        assert_eq!(u128::from(labels - true_span), two);
+        assert_eq!(
+            allowance(true_span),
+            two,
+            "two removed seconds in {true_span} ns of true time"
+        );
+    }
+    assert_eq!(
+        allowance(2_419_199 * NANOS_PER_SECOND - 1),
+        u128::from(NANOS_PER_SECOND)
+    );
+}
