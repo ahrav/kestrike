@@ -1998,7 +1998,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         // HOLD-UNDER-NAMED-SHARD: a fenced end and an end with no zone take no entry of a volume whose record
         // names another shard. The end that brings a zone, `end_attach_bound`, takes the shard's own candidate's.
         match (listed, &fenced) {
-            (Some((zone, ..)), None) => self.entry_exits(zone, tenure.shard, held, host)?,
+            (Some((zone, ..)), None) => {
+                self.entry_exits(zone, tenure.shard, held, host)?;
+            }
             _ => nameable(held, tenure.shard)?,
         }
         let (_, event) = held
@@ -2717,7 +2719,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// instance that the awaited standby's live entry binds ([`standby_awaited`]). `awaited` names `record`'s standby
     /// or is `None` if the caller observed that host as lost. When the write can complete the fence,
     /// `release_attach` reads the stored shard record, and a standby it names that differs from `record`'s standby
-    /// is the awaited standby.
+    /// is the awaited standby. On a volume whose record names another shard that names it active, the fence that
+    /// the write can complete is that shard's: its owner and its standby, as `Reconciler::entry_exits` read them,
+    /// decide the wait in the place of `record`'s and of `awaited`, and no reading of the caller's ends it.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] if the shard record names another active volume or `awaited` names a host other
     /// than `record`'s standby, each ahead of the volume read.
@@ -2749,7 +2753,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             .client
             .read::<VolumeRecord>(Key::Volume(witness.volume))?;
         let held = read.value();
-        self.entry_exits(witness.zone, record.shard, held, witness.host)?;
+        let other = self.entry_exits(witness.zone, record.shard, held, witness.host)?;
         match held.latest_entry(witness.host) {
             Some((seq, event))
                 if seq == witness.seq
@@ -2779,7 +2783,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let open: BTreeSet<Host> = hosts
             .filter(|&other| other != witness.host && !held.fenced(other))
             .collect();
-        let (owner, standby) = if open.len() < 2 {
+        let fence = other.filter(|other| other.active == witness.volume);
+        let (owner, standby) = if let Some(fence) = fence {
+            (fence.owner, fence.standby)
+        } else if open.len() < 2 {
             let current = self.client.read::<ShardRecord>(Key::Shard(record.shard))?;
             reclaims(current.value(), witness.volume)?;
             let named = current.value().standby;
@@ -2836,6 +2843,8 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// - The record of the shard `held` names, read here as well, names `host` neither owner, standby nor holder
     ///   of its spare ([`exit_unnamed`]).
     ///
+    /// Returns that record where the exit passes, and `None` for a record that names `shard` or no shard.
+    ///
     /// # Errors
     ///
     /// The store client's errors; [`ReconcileError::ForeignVolume`] for every other entry of such a record: one
@@ -2848,9 +2857,9 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         shard: Shard,
         held: &VolumeRecord,
         host: Host,
-    ) -> Result<(), ReconcileError> {
+    ) -> Result<Option<ShardRecord>, ReconcileError> {
         let Some(named) = held.shard.filter(|&named| named != shard) else {
-            return Ok(());
+            return Ok(None);
         };
         if exit_entry(held, host).is_none() {
             return Err(ReconcileError::ForeignVolume);
@@ -2865,7 +2874,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
             return Err(ReconcileError::ForeignVolume);
         }
         match self.client.read::<ShardRecord>(Key::Shard(named)) {
-            Ok(other) if exit_unnamed(other.value(), host) => Ok(()),
+            Ok(other) if exit_unnamed(other.value(), host) => Ok(Some(other.into_value())),
             Ok(_) | Err(StoreError::Absent) => Err(ReconcileError::ForeignVolume),
             Err(error) => Err(error.into()),
         }
@@ -3009,7 +3018,7 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
         let exits = foreign(volume.value(), shard)
             && relisted(record.value(), volume.value(), held.host)
             && match self.entry_exits(zone, shard, volume.value(), held.host) {
-                Ok(()) => true,
+                Ok(_) => true,
                 Err(ReconcileError::ForeignVolume) => false,
                 Err(error) => return Err(error),
             };

@@ -17453,6 +17453,12 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
             Err(Unlisted),
             (Err(ReconcileError::Unlisted), 1),
         ),
+        (
+            "the named shard's standby omitted, last",
+            &clean,
+            Ok(Vec::new()),
+            (Err(ReconcileError::Stale), 1),
+        ),
     ] {
         let store = world(another_shard());
         let (refused, listed) = expected;

@@ -1380,7 +1380,14 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             .standby
             .filter(|&standby| fenced || !lost(tick.view, standby));
         let unlisted = |standby: Host| standby_awaited(held, standby, survey);
-        if (fenced || fence_waits(held, record.owner, host)) && sought.is_some_and(unlisted) {
+        // On a volume whose record names another shard that names it active, the fence that this gone mark can
+        // complete is that shard's: its owner decides whether a fence waits, and its standby's row is awaited
+        // whatever that host reads, as `Reconciler::release_attach` decides on its own read of that record.
+        let read = |named| super::actuate::records(tick.view, named);
+        let named = held.shard.and_then(read).map(|named| named.record);
+        let fence = named.filter(|named| named.shard != shard && named.active == volume);
+        let (owner, awaited) = fence.map_or((record.owner, sought), |to| (to.owner, to.standby));
+        if (fenced || fence_waits(held, owner, host)) && awaited.is_some_and(unlisted) {
             return (Verdict::Wait(Reason::Unlisted), None);
         }
         if fenced {

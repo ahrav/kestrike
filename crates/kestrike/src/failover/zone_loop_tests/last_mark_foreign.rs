@@ -201,3 +201,49 @@ fn a_gone_write_of_another_shard_than_the_volume_names_lands_behind_its_last_lis
     assert!(last[0] < last[1], "{ahead:?}");
     crossed.cell.clean();
 }
+
+/// The fence that shard 2's gone write can complete is shard 1's, so the write waits for the row of shard 1's
+/// standby, which reads live here, where a listing omits that row alone: the survey's, or else the one that
+/// `Reconciler::release_attach` takes last. The write lands once the row is listed again, which the loop's own
+/// attach request brings about behind the survey.
+fn waits_for_the_named_shard_s_standby_row(surveyed: bool, refusal: Verdict) {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let mut crossed = Crossed::due();
+    let standby = crossed.standby;
+    let clean = attachments(&mut crossed.cell).clone();
+    assert_eq!(clean, [row(standby)], "the standby's row alone");
+    if surveyed {
+        let attached = instance(standby.get());
+        crossed.cell.fixture.world.detach(volume(1), attached);
+    }
+    let survey = crossed.surveyed();
+    let view = survey.observation().zone.as_ref().unwrap();
+    let read = view.hosts.iter().find(|host| host.entry.host == standby);
+    assert_eq!(read.unwrap().verdict, HostEvidence::Live, "the standby");
+    assert_eq!(view.listing(volume(1)).unwrap().is_empty(), surveyed);
+    if !surveyed {
+        let answers = &mut crossed.cell.fixture.world.faults.answers;
+        answers.insert(volume(1), [Ok(clean), Ok(Vec::new())].into());
+    }
+    let key = Key::Volume(volume(1));
+    let commits = |cell: &Cell| cell.store().0.borrow().commit_count(&key);
+    let before = commits(&crossed.cell);
+    let (_, outcomes) = crossed.actuated(&survey);
+    assert_eq!(commits(&crossed.cell), before, "a write of the record");
+    assert!(!crossed.complete(), "the fence reads complete");
+    assert_eq!(crossed.released(&outcomes), refusal);
+    let last = crossed.last;
+    crossed.until(|cell| cell.volume(1).fenced(last));
+    assert!(crossed.complete(), "no write behind the row");
+    crossed.cell.clean();
+}
+
+#[test]
+fn another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby() {
+    waits_for_the_named_shard_s_standby_row(true, Verdict::Wait(Reason::Unlisted));
+}
+
+#[test]
+fn another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby() {
+    waits_for_the_named_shard_s_standby_row(false, Verdict::Wait(Reason::Moved));
+}

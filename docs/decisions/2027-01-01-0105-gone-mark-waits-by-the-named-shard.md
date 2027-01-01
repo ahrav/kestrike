@@ -1,0 +1,69 @@
+# 2027-01-01. A gone mark on a volume whose record names another shard waits by that shard's owner and standby
+
+Where a volume's record names another shard than the one that asks, and
+that shard's record names the volume active, the gone mark of an ended
+entry waits for the row of the named shard's standby. The test is the
+one of the entry of 2026-12-27 named below, asked of the named shard's
+record: while no live attach of that shard's owner stands on the volume
+and the entry's host is unfenced (`fence_waits`), the mark follows a
+newest listing that shows the instance that the live entry of that
+shard's standby binds (`standby_awaited`).
+
+- `Reconciler::release_attach`
+  (`crates/kestrike/src/failover/reconcile.rs`) decides by the named
+  shard's record as `Reconciler::entry_exits` read it in the same call,
+  and refuses `Stale` with no write. It adds no read of the store.
+- The loop's release step (`ZoneLoop::release` in
+  `crates/kestrike/src/failover/zone_loop/reclaim.rs`) decides by the
+  survey's read of that record and waits `Unlisted` ahead of the call.
+
+Neither asks the asking shard's owner or standby there. On such a
+volume no reading of a lost standby ends the wait: the reconciler holds
+the named shard's record by its own read and holds no reading of the
+caller's for that shard's standby, so a caller that read that standby
+lost cannot be told from one that read an earlier record. The named
+shard's own release of the same entry, which the loop plans beside the
+asking shard's, keeps the end at a lost standby and writes the mark.
+
+Reason: two shard records can name one volume active where an earlier
+build stored them, and the volume's record names one of them. The shard
+that the volume does not name ends, detaches and releases its own
+candidate's entry there, and that gone mark can be the last write of the
+named shard's takeover fence. Both places judged the wait by the asking
+shard's record. Where the asking shard's owner is the named shard's live
+standby they found a live owner and no standby to wait for, so the mark
+went out under a newest listing that omits the standby's instance, and
+the fence read complete on a listing that the named shard's own release
+refuses as stale.
+
+Which rule holds. Two entries of [Decisions](../DECISIONS.md) disagree
+on this road:
+
+- The entry of 2026-12-26 that opens "A gone write on a volume whose
+  record names another shard than the one that asks waits for the last
+  listing" says that the fence which that release can complete is the
+  named shard's. That sentence holds, and this entry carries it to the
+  wait for the standby's row. Its last listing is taken for every gone
+  write on such a volume, as before.
+- The entry of 2026-12-27 that opens "The gone mark of an ended entry
+  that the takeover fence waits for follows a newest listing that shows
+  the instance the named standby's live entry binds" says that neither
+  site reads the shard that the volume's record names, that the exit
+  over such a volume waits by the asking shard's test, and that no fence
+  runs over such a volume. Those sentences no longer hold where the named
+  shard's record names the volume active. Where it names another volume
+  active, the asking shard's test decides as that entry says. The rest
+  of that entry stands, its end at a lost standby for a volume whose
+  record names the asking shard or no shard included.
+
+Limit: the loop's step reads the named shard's record from the survey and
+the reconciler from the store; where the two differ, the reconciler's
+refusal reads `Wait(Moved)` and takes one of the tick's writes.
+
+The cases: the row "the named shard's standby omitted, last" of
+`a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_shard`
+(`crates/kestrike/src/failover/reconcile_tests.rs`), and
+`another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_standby`
+and
+`another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby`
+(`crates/kestrike/src/failover/zone_loop_tests/last_mark_foreign.rs`).
