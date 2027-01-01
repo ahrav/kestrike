@@ -199,11 +199,14 @@ fn decoded(
     let outcome = status_of(&file)
         .map_err(|error| unreadable(path, error))
         .and_then(|status| bytes_of(path, &status, bound, |buffer| reading(&file, buffer)));
+    // The hit gate records a read while one of its watches lives, and it is built for Linux alone.
+    #[cfg(target_os = "linux")]
     let place = crate::hit_gate::placed(path, Some(&file));
     if let Err(error) = closing(file) {
         return Err(unreadable(path, error));
     }
     let bytes = outcome?;
+    #[cfg(target_os = "linux")]
     crate::hit_gate::noted(place.as_deref(), Some(&bytes));
     String::from_utf8(bytes).map_err(|error| unreadable(path, error.utf8_error()))
 }

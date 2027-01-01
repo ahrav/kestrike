@@ -375,6 +375,7 @@ pub fn verify_fixtures(
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn first_module(source: &Path, model: &str) -> Result<Vec<u8>, Refusal> {
     let mut bytes = read(&super::forms::pure_joined(source, model))?;
     bytes.truncate(super::forms::opening_end(&bytes));

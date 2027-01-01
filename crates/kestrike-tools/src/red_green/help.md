@@ -149,7 +149,12 @@ leg and the outcome:
 - head: a reported exit 1 has its own reason; any other exit or verdict is
   quoted in the reason;
 - either leg: a red base or a green head whose own `artifact.json` or attempt
-  output is missing from the receipt or unreadable has its own reason.
+  output is missing from the receipt or unreadable has its own reason. An
+  `artifact.json` that is no regular file counts as unreadable; the command
+  waits for no writer where a FIFO stands at its name. The command accepts
+  at most 16 MiB of `artifact.json` and at most 64 MiB of each attempt
+  output, and reads one byte more of a file to decide; a longer file counts
+  as unreadable, and no part of it counts as evidence.
 
 The receipt is the directory `target/red-green/RUN/` in the invoking checkout,
 or `DIR/RUN/` under `--artifacts`, which this run creates; `RUN` is `local-`,
@@ -167,7 +172,11 @@ the runner builds at the loom lane's values; each of the two is null by itself
 where that file holds no readable text for it), the base streams that held the
 text, the result, and the command that repeats the run from the repository
 root with both revisions as full commit IDs. The base verdict reads the same attempt bytes that the
-receipt hashes. A refused run writes its receipt with the legs that ran; the
+receipt hashes. A leg with a file that cannot be read holds none of the three
+files: no path and no SHA-256 of its `artifact.json`, no SHA-256 of an attempt
+output, and under `evidence_error` the one error, which names that file. So
+one file past its bound costs the receipt the leg's two other files as well.
+A refused run writes its receipt with the legs that ran; the
 head leg runs only on a red base. The stderr line `receipt: PATH` names the
 file. The run directory and the file are created exclusively, so an existing
 entry at either path makes the creation fail and stays as it is. The command

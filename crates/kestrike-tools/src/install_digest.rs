@@ -258,6 +258,7 @@ fn below<'a>(path: &'a Path, root: &Path) -> &'a Path {
         .expect("walk joins each name to the path of its directory, which starts at root")
 }
 
+#[cfg(target_os = "linux")]
 pub(crate) fn listed_whole(root: &Path) -> Result<(), DigestError> {
     let mut pending = vec![spelled_root(root).to_path_buf()];
     while let Some(directory) = pending.pop() {

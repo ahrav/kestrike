@@ -155,6 +155,32 @@ fn the_census_removes_no_entry_that_it_did_not_stage() {
     }
 }
 
+/// The staging directory is moved away under the classifier, and a link stands at its name, to a directory
+/// that holds the staged catalog's own file under the staged name. The census finds its files in the
+/// directory that it holds open: both are gone there. It follows no link: the link stays, and so does the
+/// other directory's name, whose file is the one that the census made.
+#[test]
+fn the_census_takes_its_files_away_below_the_directory_it_holds_and_follows_no_link_at_its_name() {
+    let scratch = Scratch::new("census-linked");
+    let [moved, other] = ["moved", "other"].map(|name| scratch.0.join(name));
+    fs::create_dir(&other).expect("the other directory is made");
+    let exchanged = format!(
+        "d=$(dirname \"${{9#--catalog=}}\")\necho \"$d\" > \"$0.place\"\n\
+         ln \"$d/catalog.json\" \"{other}/catalog.json\"\nmv \"$d\" \"{moved}\"\nln -s \"{other}\" \"$d\"\n",
+        other = other.display(),
+        moved = moved.display()
+    );
+    let starts = stand_in(&scratch, &format!("{exchanged}{EMPTY}"));
+    assert_eq!(census(&starts, &scratch.0), Ok((vec![], "[]".to_owned())));
+    let place = fs::read_to_string(scratch.0.join("supervisor.place")).expect("the place");
+    let link = fs::read_link(place.trim_end()).expect("the link stays");
+    assert_eq!(link, other);
+    assert_eq!(
+        (names_in(&moved), names_in(&other)),
+        (vec![], vec!["catalog.json".into()])
+    );
+}
+
 /// The classifier places a witness by the records it is handed, with the shape check of the
 /// admission, so the staged catalog holds a record that the check admits whole, as the checkout's
 /// first record stands here, and leaves out one that it refuses.

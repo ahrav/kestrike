@@ -33,12 +33,15 @@ pub use command::{USAGE, answer, run};
 pub use inputs::candidates;
 
 /// The package whose binary the check builds.
+#[cfg(target_os = "linux")]
 const PACKAGE: &str = "kestrike";
 
 /// The binary target, by the name its bin table gives it.
+#[cfg(target_os = "linux")]
 const BINARY: &str = "kestrike-end-to-end";
 
 /// The root that the one bin table names, from the checkout's top.
+#[cfg(target_os = "linux")]
 const ROOT: &str = "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs";
 
 /// The directory of the library's sources, which the orderings check and the atomics check

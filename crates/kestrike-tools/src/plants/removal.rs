@@ -5,7 +5,7 @@ use std::ffi::{CStr, CString};
 use std::fs::{File, OpenOptions};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::Path;
 
 /// The deepest directory level `remove` walks below its root; a directory deeper than this stays in
@@ -58,6 +58,21 @@ pub(super) fn remove_with(path: &Path, mut between: impl FnMut(&CStr)) {
         return;
     };
     remove_at(&parent, &name, &status, 0, &mut between);
+}
+
+/// `remove_made` unlinks the file `name`, a single name, of the open directory `directory` where it is the one
+/// that `made` holds open, with no link followed at the name. Any other entry there stays. The system
+/// unlinks a name and no open file, so a gap is left between the status read and the `unlinkat`: another hand can
+/// exchange the name there.
+pub(crate) fn remove_made(directory: &File, name: &str, made: &File) {
+    let (Ok(name), Ok(own)) = (CString::new(name), made.metadata()) else {
+        return;
+    };
+    let found = status_at(directory.as_raw_fd(), &name, libc::AT_SYMLINK_NOFOLLOW);
+    if found.is_some_and(|found| (found.st_dev, found.st_ino) == (own.dev(), own.ino())) {
+        // SAFETY: `directory` is open and `name` a NUL-terminated string, both live for the call.
+        unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), 0) };
+    }
 }
 
 /// `status_at` is the status of `name` relative to the open directory `directory`, read with `flags`:

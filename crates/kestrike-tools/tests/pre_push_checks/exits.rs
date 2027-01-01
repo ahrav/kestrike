@@ -664,7 +664,7 @@ fn a_check_that_cannot_start_exits_1_after_the_worktree_is_removed() {
 
 /// A `git worktree add` that registers the worktree and exits 0 after writing a byte outside UTF-8 to its
 /// standard output is refused: the tool runs no check, removes the worktree and exits 2 with a
-/// `pre-push: git worktree add` line.
+/// `pre-push: git -c core.sparseCheckout=false worktree add` line.
 #[test]
 fn a_worktree_add_whose_output_is_not_utf8_exits_2_before_any_check() {
     let fx = Fixture::checking();
@@ -966,13 +966,24 @@ fn a_git_that_cannot_start_for_the_removal_exits_1_after_passing_checks() {
     unremoved(&fx, &run);
 }
 
-/// The base checkout is the next Git command after `git merge-base --is-ancestor`.
+/// The base checkout is the next Git command after the last listing of a marker, which runs behind
+/// `git merge-base --is-ancestor` and ahead of the add. The fixture's base and its tip both lack the
+/// ledger, so that listing is the tip's, of one path: the wrapper removes itself behind it, and Git
+/// cannot start for the base's `git worktree add`. The push ends by that failed start, whose line the
+/// tool writes ahead of the tip's removal. An add whose failed start read as a refused row would
+/// write no such line: the removal that cannot start either ends the push ahead of a row's reason.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_git_that_cannot_start_for_the_base_checkout_exits_1_and_names_the_tip_s_worktree() {
-    let (fx, run) =
-        pushed_past_git("if [ \"$1 $2\" = 'merge-base --is-ancestor' ]; then rm -f \"$0\"; fi");
+    let (fx, run) = pushed_past_git(
+        "case \"$1 $2\" in\n\
+         'merge-base --is-ancestor') : > \"$0.asked\" ;;\n\
+         'ls-tree -z') if [ -e \"$0.asked\" ] && [ \"$#\" -eq 6 ]; then rm -f \"$0\"; fi ;;\n\
+         esac",
+    );
     assert_eq!(fx.ran(), [CONTRACT_CHECK]);
+    let fault = "pre-push-checks: git: No such file or directory (os error 2)\n";
+    assert!(run.stderr.contains(fault), "{}", run.stderr);
     unremoved(&fx, &run);
 }
 

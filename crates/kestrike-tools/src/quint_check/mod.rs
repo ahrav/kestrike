@@ -108,5 +108,6 @@ pub use projection::{Mutant, Mutants, Projection, projection_cases};
 pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
 pub(crate) use traces::LIMIT as FIXTURE_LIMIT;
+#[cfg(target_os = "linux")]
 pub(crate) use traces::first_module;
 pub use traces::{Declaration, Source, Trace, Traces, verify_fixtures};

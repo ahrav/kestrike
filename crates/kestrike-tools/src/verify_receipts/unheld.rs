@@ -12,6 +12,7 @@ pub const LANE_SCRIPT: &str = "scripts/rust-lane.sh";
 pub const MOUNT_CASE: &str = "MOUNT_CASE";
 
 /// The lane script's list of the owner binary's lab cases, which the lane runs in its lab step.
+#[cfg(any(test, target_os = "linux"))]
 pub const LAB_CASES: &str = "LAB_CASES";
 
 /// `listed_cases` preserves the declaration order of the list `name`. It accepts `<name>=<case>`
