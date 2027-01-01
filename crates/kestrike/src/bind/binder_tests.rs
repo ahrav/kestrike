@@ -7520,9 +7520,10 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
         );
     }
     // A type of service of hexadecimal digits is a name like any other, whatever name the process kept
-    // when it read the word. The process keeps it in that name's place: a number behind it makes it
-    // stale, and the name kept before it is looked up anew when it is read again. Each command has a
-    // destination of its own, and `flagged` gives the place of the flagged command among them.
+    // when it read the word, on the judge's premise that the file `ip` reads names it. The process
+    // keeps it in that name's place: a number behind it makes it stale, and the name kept before it is
+    // looked up anew when it is read again. Each command has a destination of its own, and `flagged`
+    // gives the place of the flagged command among them.
     let flagged = |services: &[&str]| {
         let process = [(services.iter().zip(1..))
             .map(|(service, net)| {
