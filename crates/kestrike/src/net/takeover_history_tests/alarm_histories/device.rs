@@ -1237,36 +1237,53 @@ fn a_block_whose_last_retry_fails_on_the_turn_a_failed_report_closes_the_window_
     assert_eq!(writes.1, 0, "no write behind the last failure");
 }
 
-/// Reports that no submission could send page a live tenure under `admission`, and the next Report the device
-/// takes renews the window. For the status periods the row's number holds and [`PAST`] more, the device's queue
-/// turns each submission of the tenure's Report away as full, on every round; the process takes each of its
-/// rounds and its duties publish each status. The device logs no Report of that time, and the owner gives none
-/// up. Each status reads the serving state `serving` under the one tenure, with no withdrawal and no exit, and a
-/// Report one status period older than the status before it read. Through the serving window the statuses carry
-/// no refusal; from the window's end on they carry `admission`, the read gate's own refusal, since a submission
-/// turned away as busy records no cause. `serving-window-closed` tickets the tenure once the window ended, and
-/// the page fires one status period behind its number, on a status that reads `admission` with the process
-/// alive. The first status behind a device that takes a Report again reads no refusal and a Report no older than
-/// one period and its deadline, under the same tenure. Rejects an owner that records a cause for a submission
-/// its device turned away as busy, under which `admission` beside an aged Report would show a process that
-/// stood still, and an owner whose next Report renews no window that ran out.
+/// Reports that no submission could send page a live tenure under `admission`, and the first Report the device
+/// answers renews the window. For the status periods the row's number holds and [`PAST`] more, the device's
+/// queue turns each submission of the tenure's Report away as full; the process takes each of its rounds and
+/// its duties publish each status. The device logs no Report of that time, the owner gives none up, and the
+/// device double counts one turned-away submission or more for each Report period of that time: the Report
+/// stays due and the owner tries it again. Each status reads the serving state `serving` under the one tenure,
+/// with no withdrawal and no exit, and a Report one status period older than the status before it read.
+/// Through the serving window the statuses carry no refusal; from the window's end on they carry `admission`,
+/// the read gate's own refusal, since a submission turned away as busy records no cause.
+/// `serving-window-closed` tickets the tenure once the window ended, and the page fires one status period
+/// behind its number, on a status that reads `admission` with the process alive. Once the queue takes
+/// submissions, one Report period sends one Report, and behind its answer, ahead of any further submission, the
+/// authority carries no refusal; the next status reads a Report no older than one period and its deadline,
+/// under the same tenure. Rejects an owner that records a cause for a submission its device turned away as
+/// busy, one that tries a turned-away Report once and then pauses, and one that renews a window that ran out on
+/// its second answer and not its first.
 #[test]
-fn reports_that_no_submission_could_send_past_the_number_page_a_live_tenure_under_admission_and_the_next_one_taken_renews_the_window()
+fn reports_that_no_submission_could_send_past_the_number_page_a_live_tenure_under_admission_and_the_first_one_answered_renews_the_window()
  {
     let shipped = catalog();
     let number = number();
-    let (driver, (ahead, sealed_ahead, busy, logged, behind)) = tenure(4, |tenure| {
+    let (driver, played) = tenure(4, |tenure| {
         tenure.status();
         let ahead = tenure.status();
         let sealed_ahead = tenure.driver.sealed.len();
         let submitted = reports(tenure.serving);
+        let refused = tenure.serving.registry.borrow().refusals;
         tenure.set_busy(true);
         let busy = tenure.statuses(number / STATUS_US + PAST);
         let logged = reports(tenure.serving) - submitted;
+        let turned_away = tenure.serving.registry.borrow().refusals - refused;
         tenure.set_busy(false);
+        let due = tenure.next();
+        tenure.period(due);
+        let taken = reports(tenure.serving) - submitted;
+        let first = (taken, tenure.serving.owner.authority_report().refusal);
         let behind = tenure.status();
-        (ahead, sealed_ahead, busy, logged, behind)
+        (
+            ahead,
+            sealed_ahead,
+            busy,
+            (logged, turned_away),
+            first,
+            behind,
+        )
     });
+    let (ahead, sealed_ahead, busy, (logged, turned_away), first, behind) = played;
     let healthy = (ahead.serving, ahead.refusal);
     assert_eq!(healthy, (Some(State::Serving), None));
     assert!(ahead.tenure.is_some(), "an activated tenure");
@@ -1274,6 +1291,12 @@ fn reports_that_no_submission_could_send_past_the_number_page_a_live_tenure_unde
         logged, 0,
         "the device took no Report while its queue was full"
     );
+    let periods = (number / STATUS_US + PAST) * (STATUS_US / PERIOD_US);
+    assert!(
+        turned_away as u64 >= periods,
+        "{turned_away} submissions in {periods} Report periods"
+    );
+    assert_eq!(first, (1, None), "the first Report the device answers");
     for (at, entry) in busy.iter().enumerate() {
         let age = (at as u64 + 1) * STATUS_US;
         let kept = (entry.serving, entry.tenure, entry.withdrawal, entry.exit);
