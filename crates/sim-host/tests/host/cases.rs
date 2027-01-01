@@ -2571,16 +2571,21 @@ fn sweep_line(log: &[Value], event: &str, index: usize) -> usize {
 /// it pauses or goes on, so the line is written while the runner stands
 /// at its decision, and it stands ahead of the next sweep's start.
 ///
-/// The lines' places give the order: the next sweep's start line must
-/// stand behind the exit line, and the `state` line between the two. The
-/// runner waits a minute for the status, as long as the harness waits for
-/// anything, so a log with no such line between the two is a run the case
-/// cannot read, and it fails in those words.
+/// The lines' places give the order. Where the log holds a start of the
+/// next sweep, that line must stand behind the exit line and the `state`
+/// line between the two; where the runner started no further sweep, the
+/// `state` line stands behind the exit line. The runner waits a minute
+/// for the status, as long as the harness waits for anything, so a log
+/// with no such line is a run the case cannot read, and it fails in those
+/// words.
 fn decided(log: &[Value], index: usize) -> &Value {
-    let (exit, next) = (
-        sweep_line(log, "exit", index),
-        sweep_line(log, "start", index + 1),
-    );
+    let exit = sweep_line(log, "exit", index);
+    let next = log
+        .iter()
+        .position(|entry| {
+            entry["command"] == "sweep" && entry["event"] == "start" && entry["index"] == index + 1
+        })
+        .unwrap_or(log.len());
     assert!(
         exit < next,
         "the start of sweep {} stands ahead of the exit of sweep {index} in the log",
@@ -2641,9 +2646,77 @@ fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
         "an accepted exit keeps the root: {roots:?}"
     );
 
-    // Behind an exit of 2, 3 or 4 the runner counts a failure, records a
-    // retry a stint later and starts the next sweep no earlier; three
-    // failures open a new root. The stint is four seconds here.
+    // Behind an exit of 2, 3 or 4 the runner pauses in `waiting` for the
+    // stint and names the exit. Under a stint of ten minutes the pause
+    // outlasts the harness's wait, so the runner's record is read while
+    // the pause stands: its phase, its reason, the sweep's root and the
+    // root's first stint. The runner's state at its decision holds one
+    // failure and a retry a stint behind the exit on the boot clock.
+    for code in [2u64, 3, 4] {
+        let failed = Case::new(&format!("exits-failed-{code}"));
+        let build = failed.build("one");
+        failed.assign(&build, &["a"], 600);
+        failed.script("sweep.codes", &code.to_string());
+        failed.script("sweep-status.state", "");
+        let mut runner = failed.start();
+        failed.wait_on(
+            &mut runner,
+            "the runner's wait behind the failed sweep",
+            |case| {
+                !case.events("sweep", "exit").is_empty() && case.health_now()["phase"] == "waiting"
+            },
+        );
+        let paused = failed.health();
+        let log = failed.log();
+        stop(runner);
+        let sweep = &failed.events("sweep", "start")[0];
+        assert_eq!(
+            (
+                &paused["phase"],
+                &paused["reason"],
+                &paused["root"],
+                &paused["stint"]
+            ),
+            (
+                &json!("waiting"),
+                &json!(format!(
+                    "campaign sweep exited {code}: campaign sweep: a scripted failure with code \
+                     {code}"
+                )),
+                &json!(arg(sweep, "--campaign")),
+                &json!(1)
+            ),
+            "the runner's record in its wait behind a sweep that exited {code}: {paused:#}"
+        );
+        let decision = decided(&log, 0);
+        let exited = failed.events("sweep", "exit")[0]["boot_ms"]
+            .as_u64()
+            .expect("the exit's boot clock reading");
+        assert_eq!(
+            (
+                &decision["record"]["stints"],
+                &decision["record"]["failures"]
+            ),
+            (&json!(1), &json!(1)),
+            "the runner's state at its decision behind a sweep that exited {code}: {decision}"
+        );
+        assert!(
+            decision["record"]["retry_until_ms"]
+                .as_u64()
+                .is_some_and(|retry| retry >= exited + 600_000),
+            "a sweep exited {code} and the runner's retry stands short of the stint's ten \
+             minutes behind the exit at {exited} boot ms: {decision}"
+        );
+        assert_eq!(
+            failed.events("sweep", "start").len(),
+            1,
+            "the runner started a sweep inside its wait"
+        );
+    }
+
+    // The six sweeps at a stint of four seconds: the next sweep starts
+    // 4,000 ms or more behind a failed exit and no earlier than the retry
+    // the runner recorded, and three failures open a new root.
     let case = Case::new("exits");
     let build = case.build("one");
     case.assign(&build, &["a"], 4);
