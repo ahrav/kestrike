@@ -56,7 +56,9 @@ use super::super::cell::measure::{
 };
 use super::super::cell::medium::{Medium, UNIT};
 use super::super::cell::ops::{Op, Request, key_bytes};
-use super::super::cell::owner::{CHUNK_LEN, CellRig, ENGINE_BUDGET, FORM, Opened, cpus, startable};
+use super::super::cell::owner::{
+    CHUNK_LEN, CellRig, Cpus, ENGINE_BUDGET, FORM, Opened, Shape, cpus, startable,
+};
 use super::super::cell::pattern::{Act, Pattern};
 use super::super::cell::rules::{Composition, Event, Opening, unwritten};
 use super::super::cell::said::Deferred;
@@ -1149,12 +1151,23 @@ type Attempting<'s> = dyn Fn(Target, [u64; 2]) -> Result<(), String> + 's;
 /// What the step took of the cycle ahead of the device.
 pub(super) struct Stepping<'c> {
     pub(super) exercise: &'c Exercise,
+    /// The bytes of the workload that the cycle's pattern record states.
+    workload: &'c [u8],
     pub(super) pattern: &'c Pattern,
     pub(super) stored: Stored,
     /// The serial of the volume that `stored` names active (ONE-SUBJECT).
     pub(super) serial: String,
     pub(super) word: Word,
     pub(super) attempt: &'c Attempting<'c>,
+}
+
+impl Stepping<'_> {
+    /// The shape of the step's rig under `cpus`, by the workload that the step admitted. The file can hold other bytes by
+    /// now, and a second read would size the rig by them.
+    pub(super) fn shape(&self, cpus: Option<Cpus>) -> Result<Shape, String> {
+        let shaped = self.exercise.shaped(self.workload, cpus);
+        shaped.map(|(_, shape)| shape)
+    }
 }
 
 /// The damage exercise's cycles are plain ones: no event, no peer, no takeover and no start that was given an instant.
@@ -1342,13 +1355,13 @@ pub(super) fn stepped<U: Units>(
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         match commands::patterned(&exercise, &workload)? {
-            (_, true) => Ok((pattern, held)),
+            (_, true) => Ok((workload, pattern, held)),
             _ => Err(
                 "no pattern record stands: no fill of the cycle ran ahead of the step".to_owned(),
             ),
         }
     };
-    let (pattern, held) = match read() {
+    let (workload, pattern, held) = match read() {
         Ok(read) => read,
         Err(why) => return usage(&why),
     };
@@ -1387,6 +1400,7 @@ pub(super) fn stepped<U: Units>(
     };
     let stepping = Stepping {
         exercise: &exercise,
+        workload: &workload,
         pattern: &pattern,
         stored,
         serial,
@@ -1486,8 +1500,7 @@ fn reached(stepping: &Stepping<'_>, lock: OwnerLock) -> Result<Found, Unstruck> 
             .map_err(|error| format!("{}: {error}", Reader::name("WC_MANIFEST")))?;
         let pair = cpus()?;
         startable(&pair)?;
-        let workload = stepping.exercise.snapshot()?;
-        let (_, shape) = stepping.exercise.shaped(&workload, Some(pair))?;
+        let shape = stepping.shape(Some(pair))?;
         let device = probe(&lock).map_err(|why| format!("{}: {why}", Reader::name("DEVICE")))?;
         fitted(base.bytes, device.size)?;
         if device.serial != stepping.serial {

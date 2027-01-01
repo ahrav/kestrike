@@ -2251,7 +2251,23 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
     std::fs::remove_file(&attempt).unwrap();
     relaunched(&cell.cycle);
     cell.rig.media.borrow_mut().copy_from_slice(&pristine);
-    let device = |_: &Stepping<'_>, _: &mut Sim<'_>| Err(Unstruck::Failed("the device".to_owned()));
+    let place = cell.cycle.exercise.workload.clone();
+    let device = |stepping: &Stepping<'_>, _: &mut Sim<'_>| {
+        let admitted = stepping.shape(None).unwrap();
+        std::fs::write(&place, WORKLOAD).unwrap();
+        let (_, other) = stepping.exercise.loaded().unwrap();
+        let later = stepping.shape(None).unwrap();
+        std::fs::write(&place, workload()).unwrap();
+        assert_ne!(
+            other, admitted,
+            "premise: another workload sizes another rig"
+        );
+        assert_eq!(
+            later, admitted,
+            "the rig of the workload that the step admitted"
+        );
+        Err(Unstruck::Failed("the device".to_owned()))
+    };
     let failing = cell.freed(|cell| cell.stepped(word, idle(), device));
     ended(failing, 1, "a device step that failed");
     let noted = RefCell::new(None);
