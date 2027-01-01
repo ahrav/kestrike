@@ -147,8 +147,10 @@ impl Spanned {
             seen.unwrap_or_else(null),
             kept.unwrap_or_else(null),
             flight.adopted,
-            flight.refused,
-            flight.abandoned,
+            flight.refused.map_or_else(null, |count| count.to_string()),
+            flight
+                .abandoned
+                .map_or_else(null, |count| count.to_string()),
             self.counts.refused + self.counts.fills_refused,
             self.counts.failed + self.counts.fills_failed,
         );

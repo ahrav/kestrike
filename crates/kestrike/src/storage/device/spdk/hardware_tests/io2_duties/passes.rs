@@ -68,9 +68,10 @@ pub(super) struct Flight {
     pub(super) late_us: u64,
     /// The longest time between two readings of the watch inside the span.
     pub(super) longest_us: u64,
-    /// The duties' counts at the last reading, of the whole tenure. Neither moved while the span stood open.
-    pub(super) refused: u64,
-    pub(super) abandoned: u64,
+    /// The duties' counts at the last reading, of the whole tenure, and none where that reading held none. Neither moved
+    /// while the span stood open where the span bounds a share.
+    pub(super) refused: Option<u64>,
+    pub(super) abandoned: Option<u64>,
     /// What the storage's answers showed of the span, and none where the span asked no question ([`Requests`]).
     pub(super) shown: Option<Shown>,
 }
@@ -154,7 +155,7 @@ struct Open {
     /// The captures that the duties refused and abandoned, and the ones that the report skipped, from the opening to the
     /// naming behind the close. No bound holds over any of them.
     missed: [u64; 3],
-    /// Why the storage answers no more.
+    /// Why the storage answers no more, or why a reading of the span shows no line of captures.
     broken: Option<String>,
 }
 
@@ -238,9 +239,17 @@ impl Passes {
                 span.late_us += turn_us.saturating_sub(TURN_US);
                 span.longest_us = span.longest_us.max(turn_us);
             }
-            if let Some((before, now)) = before.zip(counts) {
-                span.missed[0] += now.0.saturating_sub(before.0);
-                span.missed[1] += now.1.saturating_sub(before.1);
+            // A reading that holds no counts, or lower ones than the reading before it, shows no line of captures: a start
+            // that ended otherwise can hide in it, so no later naming bounds a share over the span.
+            match before.zip(counts) {
+                Some((before, now)) if now.0 >= before.0 && now.1 >= before.1 => {
+                    span.missed[0] += now.0 - before.0;
+                    span.missed[1] += now.1 - before.1;
+                }
+                _ => {
+                    let lost = "a reading of the span holds none of the duties' counts, or lower ones than the reading before it";
+                    span.broken.get_or_insert_with(|| lost.to_owned());
+                }
             }
             if self.naming && !follows {
                 let skipped = (named.zip(last)).map(|(named, last)| named.saturating_sub(last));
@@ -320,9 +329,14 @@ impl Passes {
     /// # Errors
     ///
     /// The text says why the reads bound no share: the duties hold no capture policy or the watch took no reading, no span
-    /// opened or closed, a capture of it was refused, abandoned or skipped by the report, with the count of each, none was
-    /// named behind the close, or the storage's captures ended.
+    /// opened or closed, a capture of it was refused, abandoned or skipped by the report, with the count of each, a
+    /// reading of it held no counts or lower ones than the reading before it, none was named behind the close, or the
+    /// storage's captures ended.
     pub(super) fn flight(&self) -> Result<Flight, String> {
+        // What broke an open span stands ahead of the last reading's own word.
+        if let Some(why) = self.span.as_ref().and_then(|span| span.broken.clone()) {
+            return Err(why);
+        }
         self.opens()?;
         let span = (self.span.as_ref()).ok_or("no span opened behind a named pass")?;
         if let Some(why) = span.unbound() {
@@ -338,13 +352,14 @@ impl Passes {
     }
 
     /// What the reads show of the span up to its close, or up to the last reading where it stands open, whatever holds over
-    /// it. None where no span opened.
+    /// it. The duties' counts are those of the last reading, which can stand behind the close, and none where that reading
+    /// held none. None where no span opened.
     pub(super) fn part(&self) -> Option<Flight> {
         self.span.as_ref().map(|span| self.reads(span))
     }
 
     fn reads(&self, span: &Open) -> Flight {
-        let (refused, abandoned) = self.counts.unwrap_or_default();
+        let (refused, abandoned) = self.counts.unzip();
         let open = || (span.witness.as_ref()).map(|witness| witness.shown(self.at_us));
         Flight {
             length_us: (span.end_us.unwrap_or(self.at_us)).saturating_sub(span.begin_us),

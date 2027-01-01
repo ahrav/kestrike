@@ -56,8 +56,8 @@ pub(super) fn spanned() -> Spanned {
             adopted: 2,
             late_us: 0,
             longest_us: 5_000,
-            refused: 3,
-            abandoned: 1,
+            refused: Some(3),
+            abandoned: Some(1),
             shown: Some(Shown {
                 flown_us: 7_900_000,
                 unseen_us: 100_000,

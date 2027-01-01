@@ -138,8 +138,8 @@ fn flown(length_us: u64, adopted: u64, late_us: u64) -> Flight {
         adopted,
         late_us,
         longest_us: 0,
-        refused: 0,
-        abandoned: 0,
+        refused: Some(0),
+        abandoned: Some(0),
         shown: None,
     })
 }
@@ -204,7 +204,10 @@ fn reads_that_show_no_line_of_named_passes_bound_no_share() {
     let after = |rest: &[Reading]| {
         let readings: Vec<Reading> = begun.iter().chain(rest).copied().collect();
         let (passes, owed) = over(&readings, 16);
-        let counted = |flight: Flight| (flight.adopted, flight.refused, flight.abandoned);
+        let counted = |flight: Flight| {
+            let counts = flight.refused.zip(flight.abandoned).unwrap();
+            (flight.adopted, counts.0, counts.1)
+        };
         let part = passes.part().unwrap();
         assert_eq!(part.length_us, 8 * MS);
         (passes.flight().map(counted), counted(part), owed)
@@ -359,4 +362,58 @@ fn a_late_turn_s_excess_is_taken_off_the_share() {
     passes.read(1_000_010 * MS, Some(6), none);
     let shown = passes.flight().map(|flight| flight.shown);
     assert_eq!(shown, Ok(None));
+}
+
+/// A reading of an open span that holds no counts of the duties, or lower ones than the reading before it, shows no line
+/// of captures: a start that ended otherwise can hide in it. Such a span bounds no share, whatever the namings behind it
+/// show, and its reads state no count where the last reading held none:
+///
+/// - counts that are lost for one reading and come back one refusal higher, under namings that follow one another;
+/// - counts that read lower than before;
+/// - counts that the naming behind the close does not hold.
+///
+/// A watch that takes a missing or a lower reading for no movement bounds a share over each of the three.
+#[test]
+fn a_lost_or_a_lowered_reading_of_the_duties_counts_bounds_no_share() {
+    let none = Some((3, 1));
+    let begun = [(0, None, none), (4, Some(1), none), (8, Some(2), none)];
+    let back = Some((4, 1));
+    let lower = Some((2, 1));
+    for (rest, named, counts) in [
+        (
+            [
+                (12, Some(2), None),
+                (16, Some(3), back),
+                (20, Some(4), back),
+            ],
+            "lost and back one higher",
+            "(Some(4), Some(1))",
+        ),
+        (
+            [
+                (12, Some(2), lower),
+                (16, Some(3), lower),
+                (20, Some(4), lower),
+            ],
+            "lowered",
+            "(Some(2), Some(1))",
+        ),
+        (
+            [
+                (12, Some(3), none),
+                (16, Some(3), none),
+                (20, Some(4), None),
+            ],
+            "lost at the naming behind the close",
+            "(None, None)",
+        ),
+    ] {
+        let readings: Vec<Reading> = begun.iter().chain(&rest).copied().collect();
+        let (passes, _) = over(&readings, 16);
+        let why = passes.flight().expect_err(named);
+        assert!(why.contains("the duties' counts"), "{named}: {why}");
+        let part = passes.part().unwrap();
+        let stated = format!("{:?}", (part.refused, part.abandoned));
+        assert_eq!(stated, counts, "{named}");
+    }
 }
