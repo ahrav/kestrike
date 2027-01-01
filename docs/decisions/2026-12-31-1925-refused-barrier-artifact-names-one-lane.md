@@ -22,12 +22,18 @@ a refused artifact of its own behind it in the order of the names, that
 lane's reason named the scan and left its own refusal out.
 
 No verdict, no credit and no pending entry changes: a lane with no receipt
-is incomplete under either reason. One reading follows. A selected lane
-whose only refused artifact by name is given to the barrier lane reads "no
-receipt attributable to this lane": the mark says whose the refusal is and
-not whether the selected lane ran, since a job can upload under its own name
-a receipt that names `barriers` and is refused. A lane with no artifact by
-its name reads "no receipt: the lane did not run", as before.
+is incomplete under either reason. One reading follows, for a selected lane
+of which the aggregate retained no receipt. Where each refused artifact by
+its name is given to the barrier lane, and no artifact by its name is one
+that holds no receipt, the lane reads "no receipt attributable to this
+lane": the mark says whose the refusal is and not whether the selected lane
+ran, since a job can upload under its own name a receipt that names
+`barriers` and is refused. An artifact by its name that holds no receipt
+comes first, and the lane reads "the lane ran, and its artifact <name>
+holds no receipt". A lane with no artifact by its name reads "no receipt:
+the lane did not run", as before. A retained receipt is the lane's that it
+names, whatever the name of its artifact is, and decides that lane's entry
+ahead of these.
 
 The barrier lane's entry names the first refused artifact given to it, in
 the order of the names, and names none where the aggregate retained a
