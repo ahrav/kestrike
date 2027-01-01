@@ -4058,7 +4058,8 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   first rule that fails:
   `check:open`, `check:altered` for other bytes, `check:kept` for a hit of a key that owes a miss, `check:missed-fill`,
   and `check:late-row` for a row of A behind the boundary. The report `cell-check.<ordinal>` holds that result, `inside`,
-  the count of rows up to the boundary, and `membership`, which lists the keys that broke each rule.
+  the count of rows up to the boundary, and `membership`, which lists the keys that broke each rule. `inside` is null
+  behind a refused open, where no key was read.
 
 ### A refused or an unanswered transfer
 

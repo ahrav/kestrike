@@ -604,6 +604,7 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
         if !second_owns {
             let report = report.expect("the other host's check");
             assert_eq!(report["result"]["reason_code"], "check:open", "{report}");
+            assert_eq!(report["inside"], Value::Null, "{report}");
             the_standby_s_admission_holds_the_pair(&second);
             // The first host's own start moved its shard record, which is no transfer's any more.
             let store = files(cycle.dir()).unwrap();

@@ -10,7 +10,8 @@
 //!
 //! `RESULT` has the six members of the gated check, with both spans null, and on the second host `inherited` in the form
 //! of a takeover's check. The report `cell-check.<ordinal>` holds that result, and beside it `inside`, the count of the
-//! ledger's rows up to the boundary, and `membership`, every key that broke the rule.
+//! ledger's rows up to the boundary, and `membership`, every key that broke the rule. `inside` is null behind a refused
+//! open, where no key was read.
 //!
 //! AHEAD-OF-REFILL: a second host on which a `fill` connected gives no result, since that host's own value can stand in the
 //! place of the former's. The check looks for that `fill`'s records ahead of its first read and again behind its last.
@@ -273,7 +274,9 @@ pub(super) fn judged(exercise: &Exercise, owner: u32, connect: Connect<'_>) -> R
     }
     let report = commands::check_report(&exercise, ordinal, &result, missed);
     let mut report: Value = serde_json::from_str(&report).expect("the report is one JSON object");
-    (report["inside"], report["membership"]) = (inside.into(), json!(read));
+    // Behind a refused open no key was read against any row.
+    let counted = (open.open != Opened::Refused).then_some(inside);
+    (report["inside"], report["membership"]) = (json!(counted), json!(read));
     let name = record_name("check", ordinal);
     state::publish(dir, &name, format!("{report}\n").as_bytes())
         .map_err(|error| unmet(format!("the check report: {:?}", error.kind())))?;
