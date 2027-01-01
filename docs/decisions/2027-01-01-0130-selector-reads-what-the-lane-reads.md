@@ -76,11 +76,20 @@ assignments of text alone, a redirection by `<`, `>` or `>>` of a file
 that is text alone, a `;`, and `&&` or `||` with a command behind it keep
 the list. A single `&` or `|`, a command's word and text glued to the
 parenthesis give it away, and so does a single `&` that ends a list of
-commands behind `&&` or `||`. Each path of a list given away is one that no
+commands behind `&&` or `||`. A line that ends in `&&`, `||` or `|` gives it
+away as well, since the next line goes on with that list of commands and can
+end it with a `&`. Each path of a list given away is one that no
 command explains, on each of its lines, and a list that the script leaves
 open is refused by its variable's name. An expansion in the list changes
 nothing of this judgment; an element that holds one and every element
-behind it earn no credit, as before.
+behind it earn no credit, as before. An element with more than the
+parenthesis glued behind it, as in `NAME);`, earns none either: Bash keeps
+it, and the check refuses its path by name.
+
+No line of a list ahead of the one that closes it is read as a command,
+whether Bash keeps the list or gives it away. Its words are elements: of
+`TSAN_FILTERS+=(`, `cargo test ... -- --exact NAME` and `) true` on three
+lines Bash runs `true` alone.
 
 This replaces two sentences of that entry. One says that a list "runs to
 the first word whose one mark is a closing parenthesis at its end, on that
@@ -100,15 +109,19 @@ tell a comment from text, declares nothing.
 The same decision on a documentation path takes any `"${NAME[@]}"` as the
 command of the lane's `step` form, and names as its third limit an array
 that holds a `--` behind its `cargo test`. `holds_cargo` closes that limit.
-The script assigns the array
-once, by a list of an `env`, options `-u NAME`, quoted variables and
-assignments that ends in `cargo`, in `cargo "+$NAME"` or in another such
-array. Then each word behind the array is Cargo's own, and `--doc` is its
+The script assigns the array once, comments left out, by a list that ends in
+`cargo`, in `cargo "+$NAME"` or in another such array. Ahead of that end
+stand an `env` and its operands alone: options `-u NAME`, quoted variables
+and assignments. An array that another one ends in can open with such
+operands where the outer list holds the `env`, as the lane's `lab_cargo`
+does. Without an `env` Bash takes an expanded `FLAG=on` for the command's
+name. Then each word behind the array is Cargo's own, and `--doc` is its
 option. The lane's `lab_rustdoc` has this form through two arrays more.
 Reason: Bash hands the path of
 `step a deadline 1m "${build[@]}" test --skip --doc PATH` to a test
-executable where `build` holds `cargo test -p kestrike --lib --`. The check
-reads no variable's value and sees no command that fills an array
+executable where `build` holds `cargo test -p kestrike --lib --`. One limit
+stands: the check reads no variable's value, a quoted variable among `env`'s
+operands included, and sees no command that fills an array
 otherwise, as `read -a`.
 
 **A value joined to an option that takes none ends the command's credit.**

@@ -9380,10 +9380,12 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// package with no deadline, which `place` refuses in words of its own.
 ///
 /// An array in the command's place is one that the script assigns once, by a list that is a Cargo
-/// command up to its word `cargo`. The lane's own `lab_rustdoc` is, through two arrays more. Each of
-/// the last three rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
-/// where Bash hands the path to the test executable, one gets those words by a second assignment, and
-/// one ends in itself.
+/// command up to its word `cargo`. The lane's own `lab_rustdoc` is, through two arrays more, and an
+/// assignment of it in a comment is none. Each of
+/// the last four rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
+/// where Bash hands the path to the test executable, one gets those words by a second assignment,
+/// one ends in itself, and one opens with an assignment and no `env`, where Bash takes the expanded
+/// word for the command's name.
 ///
 /// `consumed` holds seven lines, each judged in a script alone, whose path reaches no
 /// documentation run: an option, a word or an expansion takes `--doc` on the way, or a later
@@ -9561,6 +9563,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "held=(cargo test -p kestrike --lib --)\nstep a deadline 1m \"${held[@]}\" test --skip --doc PATH\n",
         "added=(cargo)\nadded+=(test -p kestrike --lib --)\nstep a deadline 1m \"${added[@]}\" test --skip --doc PATH\n",
         "ring=(env \"${ring[@]}\")\nstep a deadline 1m \"${ring[@]}\" test --doc PATH\n",
+        "doc=(FLAG=on cargo)\nstep a deadline 1m \"${doc[@]}\" test --doc PATH\n",
     ];
     let unread = [
         "step doctests deadline 6m cargo \"+$NIGHTLY\" test --locked --doc PATH\n",
@@ -9623,9 +9626,10 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         (
             last.name,
             consumed.map(|(line, _)| (line, judged(line))),
+            judged("# lab_rustdoc=(cargo)\n"),
             judged(&lines)
         ),
-        (Text::from("host::exit_tests::"), reported, expected)
+        (Text::from("host::exit_tests::"), reported, vec![], expected)
     );
     assert!(matches!(
         last.reach,
@@ -10163,7 +10167,8 @@ fn a_plural_target_selector_selects_every_test_target_beside_the_library_s() {
 ///
 /// A name whose quotes or whose backslash split it inside a segment is the name that Bash hands on:
 /// it is refused on a command of the library's target and placed on one of the target that builds
-/// it, as its plain spelling is. In a word with an expansion glued to a quote the path that the
+/// it, as its plain spelling is. A name in quotes is read once, and not a second time from the line
+/// as written. In a word with an expansion glued to a quote the path that the
 /// written text shows is refused.
 ///
 /// A name that its command runs no test of by the tests' `#[ignore]` attributes is refused
@@ -10320,10 +10325,16 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
     for line in [
         format!("cargo test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n"),
         format!("cargo +nightly test -p kestrike --test failover_unit -- --exact {HOST_CASE}\n"),
+        format!("cargo test -p \"kestrike\" --test 'failover_unit' -- --exact \"{HOST_CASE}\"\n"),
     ] {
         let scratch = Top::new();
         append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
         assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{line}");
+        let mut names = super::script_names(&scratch.scratch.0)
+            .expect("the script reads")
+            .0;
+        names.retain(|script| script.name == HOST_CASE);
+        assert_eq!(names.len(), 1, "{line}");
     }
 }
 
@@ -11333,7 +11344,12 @@ fn a_declaration_in_a_script_that_dispatches_its_lane_in_another_form_is_a_probl
 /// - Given away, so that the keeper keeps its problem and the name is refused as one that no command
 ///   explains: a command's word behind the close, also on a later line, behind a redirection or behind
 ///   an element with an expansion; text glued to the close, with and without a further mark; a single
-///   `&` or `|` behind it, and a single `&` that ends a list of commands behind `&&`.
+///   `&` or `|` behind it, a single `&` that ends a list of commands behind `&&`, and a line that
+///   ends in an operator which takes the next line into that list of commands, where the `&` can
+///   stand.
+/// - The elements of a list can read as a Cargo test command on a line of their own. Bash runs no
+///   such line: the name on it is refused in a list given away, and in a list that is kept where it
+///   stands behind an expansion.
 /// - A `)` behind a `#` that can open a comment closes nothing: the list whose next line closes it
 ///   ahead of a command is given away.
 /// - A line inside a list opens no declaration, though it reads as an assignment of the control: the
@@ -11364,6 +11380,11 @@ fn a_list_answers_only_where_bash_keeps_it_at_its_close() {
         "(NAME index::) > /dev/null true\n",
         "(NAME $'x' # )\n) true\n",
         "(index::\nTSAN_CONTROL=NAME\n)\n",
+        "(NAME index::) && : &&\n: &\n",
+        "(NAME index::) && : ||\n: &\n",
+        "(NAME index::) && : |\ncat &\n",
+        "(\ncargo test -p kestrike --lib -- --exact NAME\n) true\n",
+        "($X\ncargo test -p kestrike --lib -- --exact NAME\n)\n",
     ];
     let kept = [
         "(NAME index::);\n",
@@ -11398,8 +11419,9 @@ const CONTROL: &str =
 /// that keeper's name in it is the one name a lane holds of the keeper. An element with text joined
 /// behind the path or ahead of it leaves the keeper's problem, and its path is refused as one that
 /// no command explains, in the list of filters as in the control's one word. The keeper's module
-/// filter as an element leaves no problem, and a joined element takes the credit of no other element
-/// of its list.
+/// filter as an element leaves no problem. An element with joined text takes the credit of no other
+/// element of its list: beside it the keeper's name answers, and the one problem is the joined
+/// element's path.
 #[test]
 fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
     const FILTERS: &str = "TSAN_FILTERS=(storage:: ";
@@ -11420,7 +11442,10 @@ fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
         (element(&format!("{CHURN_CASE}.old")), refused(CHURN_CASE)),
         (element(&format!("old-{CHURN_CASE}")), refused(CHURN_CASE)),
         (element("storage::churn_tests::"), vec![]),
-        (element(&format!("index::x-old {CHURN_CASE}")), vec![]),
+        (
+            element(&format!("storage::churn_tests-old {CHURN_CASE}")),
+            refused("storage::churn_tests")[1..].to_vec(),
+        ),
         (
             (CONTROL, format!("TSAN_CONTROL={CHURN_CASE}-old")),
             refused(CHURN_CASE),
