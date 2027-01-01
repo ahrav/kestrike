@@ -17,8 +17,10 @@ use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::net::UnixDatagram;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 /// [`marker`] accepts at most `MARKER_BOUND` bytes and reads up to one extra byte to detect oversized
@@ -157,11 +159,20 @@ pub(crate) fn records(path: &Path) -> io::Result<Vec<Stat>> {
 /// `report` propagates `waitid` errors, including `ECHILD` when `id` identifies neither a child
 /// nor a tracee of the caller.
 pub(crate) fn report(id: u32, options: libc::c_int) -> io::Result<Option<(i32, i32)>> {
+    waitid(libc::P_PID, id, options)
+}
+
+/// The `waitid` call of [`report`] for the process that `id` names as an id of `kind`.
+fn waitid(
+    kind: libc::idtype_t,
+    id: libc::id_t,
+    options: libc::c_int,
+) -> io::Result<Option<(i32, i32)>> {
     // SAFETY: all-zero bytes are a valid `siginfo_t`, which `waitid` writes into alone; with
     // `WNOHANG` it leaves the process id 0 there while the child has nothing to report.
     let (found, pid, code, status) = unsafe {
         let mut info: libc::siginfo_t = std::mem::zeroed();
-        let found = libc::waitid(libc::P_PID, id, &mut info, options | libc::WNOHANG);
+        let found = libc::waitid(kind, id, &mut info, options | libc::WNOHANG);
         (found, info.si_pid(), info.si_code, info.si_status())
     };
     if found != 0 {
@@ -731,6 +742,45 @@ impl Pinned {
         Err(error)
     }
 
+    /// [`report`] for the process of the pidfd, whatever process has its number.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`report`].
+    pub(crate) fn report(&self, options: libc::c_int) -> io::Result<Option<(i32, i32)>> {
+        let pidfd = libc::id_t::try_from(self.held.as_raw_fd()).map_err(io::Error::other)?;
+        waitid(libc::P_PIDFD, pidfd, options)
+    }
+
+    /// `killed` ends the child by `SIGKILL` through the pidfd, takes its status and releases the pin,
+    /// also where it fails. A child whose status the kernel or another wait took has ended as well.
+    ///
+    /// # Errors
+    ///
+    /// The send's error, where the child is polled once and not waited for, a poll's error, and
+    /// `TimedOut` for a child that runs on for `within` behind the send.
+    pub(crate) fn killed(self, within: Duration) -> io::Result<()> {
+        let sent = self.signal(libc::SIGKILL).map(drop).map_err(|error| {
+            io::Error::new(error.kind(), format!("its SIGKILL is not sent: {error}"))
+        });
+        let begun = Instant::now();
+        let ended = loop {
+            match self.report(libc::WEXITED) {
+                Ok(Some(_)) => break sent,
+                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => break sent,
+                Err(error) if error.kind() != io::ErrorKind::Interrupted => break Err(error),
+                _ if sent.is_err() => break sent,
+                _ if begun.elapsed() >= within => {
+                    let what = format!("it runs on {within:?} behind its SIGKILL");
+                    break Err(io::Error::new(io::ErrorKind::TimedOut, what));
+                }
+                _ => std::thread::sleep(Duration::from_millis(1)),
+            }
+        };
+        self.released();
+        ended
+    }
+
     /// Whether the process is reaped. An exited process takes signal 0 until its parent's wait.
     ///
     /// # Panics
@@ -755,6 +805,144 @@ impl Drop for Pinned {
             let _ = self.signal(libc::SIGKILL);
         }
     }
+}
+
+/// One control message with one descriptor, as `sendmsg` reads it and `recvmsg` writes it: the
+/// descriptor stands right behind the header.
+#[repr(C)]
+struct Rights {
+    header: libc::cmsghdr,
+    handle: libc::c_int,
+}
+
+impl Rights {
+    fn of(handle: libc::c_int) -> Self {
+        // SAFETY: `Rights` holds integers alone, so all-zero bytes are a value of it.
+        let mut rights: Self = unsafe { std::mem::zeroed() };
+        rights.header.cmsg_len =
+            (std::mem::offset_of!(Self, handle) + size_of::<libc::c_int>()) as _;
+        rights.header.cmsg_level = libc::SOL_SOCKET;
+        rights.header.cmsg_type = libc::SCM_RIGHTS;
+        rights.handle = handle;
+        rights
+    }
+
+    /// A message of no byte with these rights. It points to them, so they stay in place through
+    /// each call that takes it.
+    fn message(&mut self) -> libc::msghdr {
+        // SAFETY: `msghdr` holds integers and pointers alone, so all-zero bytes are a value of it.
+        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
+        message.msg_control = (&raw mut *self).cast();
+        message.msg_controllen = size_of::<Self>() as _;
+        message
+    }
+}
+
+/// Opens a handle on the calling process and sends it over `socket`. A child calls `sent` between
+/// fork and exec, where its own number names the child itself. `sent` makes the calls `getpid`,
+/// `pidfd_open` and `sendmsg`, allocates nothing and takes no lock. The child's own copy of the
+/// handle closes at its exec.
+fn sent(socket: &UnixDatagram) -> io::Result<()> {
+    // SAFETY: `getpid` has no precondition, and `pidfd_open` takes the id and its flags by value.
+    let opened = unsafe { raw(libc::SYS_pidfd_open, [libc::getpid().into(), 0, 0, 0, 0, 0]) };
+    let mut rights = Rights::of(libc::c_int::try_from(opened).unwrap_or(-1));
+    if rights.handle < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let message = rights.message();
+    // SAFETY: `sendmsg` reads `message` and `rights`, which both live through the call.
+    if unsafe { libc::sendmsg(socket.as_raw_fd(), &raw const message, 0) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Takes the handle that [`sent`] sent to the peer `socket`, and waits for none.
+///
+/// # Errors
+///
+/// The error of `recvmsg`, which is `EAGAIN` where nothing was sent, and `InvalidData` where the
+/// message brought no descriptor, as in a process that has no number left for one.
+pub(crate) fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
+    let mut rights = Rights::of(-1);
+    let mut message = rights.message();
+    let flags = libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
+    // SAFETY: `recvmsg` writes `message` and at most the bytes of `rights`, which both live through
+    // the call.
+    if unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if rights.handle < 0 {
+        let what = "the message brought no handle";
+        return Err(io::Error::new(io::ErrorKind::InvalidData, what));
+    }
+    // SAFETY: the socket asks for no control message but a sender's descriptors, so `rights.handle`
+    // is no longer -1 only where `recvmsg` wrote there a descriptor that it made in this process,
+    // and this value alone owns it.
+    Ok(unsafe { OwnedFd::from_raw_fd(rights.handle) })
+}
+
+/// Makes the child of `command` open a handle on itself and send it ahead of its program, and
+/// returns the socket from which [`received`] takes that handle once the program runs: a spawn that
+/// has returned the child is behind the send. Where the open or the send fails, the child starts no
+/// program and the spawn returns that error.
+pub(crate) fn handing_itself(command: &mut Command) -> UnixDatagram {
+    let (socket, peer) = UnixDatagram::pair().expect("the socket pair is made");
+    // SAFETY: between fork and exec the child calls `sent` alone, whose three system calls are
+    // async-signal-safe, and which allocates nothing and takes no lock.
+    unsafe { command.pre_exec(move || sent(&peer)) };
+    socket
+}
+
+/// Starts `command` and returns the child with a pin by the handle that the child opened on itself
+/// ([`handing_itself`]), so no process is opened by a number: another wait can take the child, and
+/// another process its number, ahead of this return.
+///
+/// # Errors
+///
+/// The spawn's error, the error of [`received`] or the error of [`Pinned::handed`].
+pub(crate) fn started(mut command: Command) -> io::Result<(Child, Pinned)> {
+    let socket = handing_itself(&mut command);
+    let child = command.spawn()?;
+    let id = child.id();
+    let pin = received(&socket)
+        .and_then(|handle| Pinned::handed(id, handle))
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("the handle of the child {id}: {error}"),
+            )
+        })?;
+    Ok((child, pin))
+}
+
+/// Runs `command` with an empty standard input to its end, or to the bound `within`, where it is
+/// killed through the handle of [`started`], and returns the report of its end with what its two
+/// streams held by then. Each pass takes the bytes that stand in the pipe, a mebibyte at most, and
+/// waits for no end of them: a process that outlives the child can keep the streams open. The error is
+/// the poll's, or `TimedOut` at the bound, with the outcome of the kill.
+fn supervised(mut command: Command, within: Duration) -> (io::Result<(i32, i32)>, String) {
+    let (pipe, sink) = io::pipe().expect("premise: a pipe");
+    rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK).expect("premise: its flag");
+    let errors = sink.try_clone().expect("premise: a second writer");
+    command.stdin(Stdio::null()).stdout(sink).stderr(errors);
+    let (_, pin) = started(command).expect("premise: the child starts");
+    let (begun, mut said) = (Instant::now(), Vec::new());
+    let report = loop {
+        let polled = pin.report(libc::WEXITED).transpose();
+        let _ = (&pipe).take(1 << 20).read_to_end(&mut said);
+        if let Some(report) = polled {
+            pin.released();
+            break report;
+        }
+        if begun.elapsed() >= within {
+            let ended = pin.killed(Duration::from_secs(10));
+            let what = format!("it ran past {within:?}; its end: {ended:?}");
+            break Err(io::Error::new(io::ErrorKind::TimedOut, what));
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    (report, String::from_utf8_lossy(&said).into_owned())
 }
 
 /// `answered` waits ten seconds for the answer of a worker that opens the FIFO `fifo` for
@@ -1465,7 +1653,6 @@ const LISTENS: Duration = Duration::from_secs(30);
 /// case `name` once per leg in a child of the test executable, each within 60 seconds, and
 /// returns `None`.
 fn leg(name: &str, legs: &[&str]) -> Option<String> {
-    use std::process::{Command, Stdio};
     if let Some(leg) = std::env::var_os(ANSWERED) {
         return Some(leg.to_string_lossy().into_owned());
     }
@@ -1474,28 +1661,14 @@ fn leg(name: &str, legs: &[&str]) -> Option<String> {
         .map_or("", |(_, module)| module);
     let id = format!("{module}::{name}");
     for leg in legs {
-        let mut child = Command::new(std::env::current_exe().expect("the test executable"))
+        let mut again = Command::new(std::env::current_exe().expect("the test executable"));
+        again
             .args(["--exact", &id, "--nocapture", "--test-threads=1"])
-            .env(ANSWERED, leg)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("premise: the test executable starts");
-        let begun = Instant::now();
-        while child.try_wait().expect("the child is polled").is_none() {
-            if begun.elapsed() >= Duration::from_secs(60) {
-                let _ = child.kill();
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let output = child.wait_with_output().expect("the child is reaped");
-        assert!(
-            output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("test result: ok. 1 passed;"),
-            "the leg {leg}: {output:?}"
-        );
+            .env(ANSWERED, leg);
+        let (report, said) = supervised(again, Duration::from_secs(60));
+        let passed = matches!(report, Ok((libc::CLD_EXITED, 0)))
+            && said.contains("test result: ok. 1 passed;");
+        assert!(passed, "the leg {leg}: {report:?}: {said}");
     }
     None
 }
@@ -1715,6 +1888,56 @@ fn closed(number: libc::c_int) -> bool {
     // SAFETY: `F_GETFD` reads a descriptor's flags and takes its number by value.
     let flags = unsafe { libc::fcntl(number, libc::F_GETFD, 0) };
     flags == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::EBADF)
+}
+
+/// [`supervised`] ends a child that runs to the bound through its handle, and takes the end of one
+/// that ends, whatever process still holds the child's streams open. The child leaves a holder of both
+/// streams behind, which runs for 20 seconds and prints its id: a supervisor that reads the streams to
+/// their end comes back behind that. The filter refuses each `kill` call of the supervising thread and
+/// of what it starts, and the listener counts them: a kill by the child's number is one, and the
+/// case's own call behind the run shows that the listener counts.
+#[test]
+fn a_supervised_child_ends_by_its_handle_whatever_holds_its_streams() {
+    let name = "a_supervised_child_ends_by_its_handle_whatever_holds_its_streams";
+    let Some(row) = leg(name, &["hangs", "ends"]) else {
+        return;
+    };
+    let (within, end, expected) = match row.as_str() {
+        "hangs" => (2, "exec sleep 60", Err(io::ErrorKind::TimedOut)),
+        _ => (60, "exit 7", Ok((libc::CLD_EXITED, 7))),
+    };
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", &format!("sleep 20 & echo \"$!\"; {end}")]);
+    let calls = answering(libc::SYS_kill, |_| failure(libc::EPERM));
+    let begun = Instant::now();
+    let (report, said) = supervised(command, Duration::from_secs(within));
+    let took = begun.elapsed();
+    let met = calls.try_iter().count();
+    // SAFETY: `kill` takes its two words by value, and signal 0 sends nothing.
+    let own = unsafe { libc::kill(libc::getpid(), 0) };
+    let counted = calls.recv_timeout(Duration::from_secs(10)).is_ok();
+    let left = waitid(libc::P_ALL, 0, libc::WEXITED | libc::WNOWAIT);
+    let holder = said.trim_end().parse().ok();
+    let holder = holder.and_then(|id| Stat::read(id).ok().flatten());
+    assert!(
+        holder.is_some_and(|holder| holder.state != b'Z'),
+        "premise: the holder of the streams runs on: {holder:?}; {said:?}; {report:?}"
+    );
+    assert!(
+        took < Duration::from_secs(15),
+        "{row}: the supervisor comes back {took:?} behind the start, ahead of the holder's end"
+    );
+    assert_eq!(
+        (met, own, counted),
+        (0, -1, true),
+        "{row}: the `kill` calls of the run, and the case's own call, refused and counted"
+    );
+    assert_eq!(
+        left.map_err(|error| error.raw_os_error()),
+        Err(Some(libc::ECHILD)),
+        "{row}: the supervisor leaves no child of the case's process: {report:?}"
+    );
+    assert_eq!(report.map_err(|error| error.kind()), expected, "{row}");
 }
 
 /// A listener answers the open of `/proc`, or of a record, with the number of a pipe the case

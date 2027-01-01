@@ -44,9 +44,8 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
-use std::os::unix::net::UnixDatagram;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
@@ -247,7 +246,9 @@ use rustix::process::{getpgrp, setpgid};
 
 use crate::chaos_receipt_replay::collected;
 use crate::pre_push_checks::push::{self, waited};
-use crate::process_support::{Pinned, Stat, answering, continued, failure, hearing, raw, report};
+use crate::process_support::{
+    Pinned, Stat, answering, continued, failure, handing_itself, hearing, received, report, started,
+};
 use crate::stand_in::executable as script;
 
 /// The absolute path of `bash` on the test process's own `PATH`, resolved against the test process's
@@ -352,93 +353,6 @@ fn through(handle: &Pinned, options: libc::c_int) -> io::Result<Option<(i32, i32
     }
 }
 
-/// One control message with one descriptor, as `sendmsg` reads it and `recvmsg` writes it: the
-/// descriptor stands right behind the header.
-#[repr(C)]
-struct Rights {
-    header: libc::cmsghdr,
-    handle: libc::c_int,
-}
-
-impl Rights {
-    fn of(handle: libc::c_int) -> Self {
-        // SAFETY: `Rights` holds integers alone, so all-zero bytes are a value of it.
-        let mut rights: Self = unsafe { std::mem::zeroed() };
-        rights.header.cmsg_len =
-            (std::mem::offset_of!(Self, handle) + size_of::<libc::c_int>()) as _;
-        rights.header.cmsg_level = libc::SOL_SOCKET;
-        rights.header.cmsg_type = libc::SCM_RIGHTS;
-        rights.handle = handle;
-        rights
-    }
-
-    /// A message of no byte with these rights. It points to them, so they stay in place through
-    /// each call that takes it.
-    fn message(&mut self) -> libc::msghdr {
-        // SAFETY: `msghdr` holds integers and pointers alone, so all-zero bytes are a value of it.
-        let mut message: libc::msghdr = unsafe { std::mem::zeroed() };
-        message.msg_control = (&raw mut *self).cast();
-        message.msg_controllen = size_of::<Self>() as _;
-        message
-    }
-}
-
-/// Opens a handle on the calling process and sends it over `socket`. A child calls `sent` between
-/// fork and exec, where its own number names the child itself. `sent` makes the calls `getpid`,
-/// `pidfd_open` and `sendmsg`, allocates nothing and takes no lock. The child's own copy of the
-/// handle closes at its exec.
-fn sent(socket: &UnixDatagram) -> io::Result<()> {
-    // SAFETY: `getpid` has no precondition, and `pidfd_open` takes the id and its flags by value.
-    let opened = unsafe { raw(libc::SYS_pidfd_open, [libc::getpid().into(), 0, 0, 0, 0, 0]) };
-    let mut rights = Rights::of(libc::c_int::try_from(opened).unwrap_or(-1));
-    if rights.handle < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let message = rights.message();
-    // SAFETY: `sendmsg` reads `message` and `rights`, which both live through the call.
-    if unsafe { libc::sendmsg(socket.as_raw_fd(), &raw const message, 0) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-/// Takes the handle that [`sent`] sent to the peer `socket`, and waits for none.
-///
-/// # Errors
-///
-/// The error of `recvmsg`, which is `EAGAIN` where nothing was sent, and `InvalidData` where the
-/// message brought no descriptor, as in a process that has no number left for one.
-fn received(socket: &UnixDatagram) -> io::Result<OwnedFd> {
-    let mut rights = Rights::of(-1);
-    let mut message = rights.message();
-    let flags = libc::MSG_CMSG_CLOEXEC | libc::MSG_DONTWAIT;
-    // SAFETY: `recvmsg` writes `message` and at most the bytes of `rights`, which both live through
-    // the call.
-    if unsafe { libc::recvmsg(socket.as_raw_fd(), &raw mut message, flags) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if rights.handle < 0 {
-        let what = "the message brought no handle";
-        return Err(io::Error::new(io::ErrorKind::InvalidData, what));
-    }
-    // SAFETY: the socket asks for no control message but a sender's descriptors, so `rights.handle`
-    // is no longer -1 only where `recvmsg` wrote there a descriptor that it made in this process,
-    // and this value alone owns it.
-    Ok(unsafe { OwnedFd::from_raw_fd(rights.handle) })
-}
-
-/// Makes the child of `command` open a handle on itself and send it ahead of its program, and
-/// returns the socket from which [`received`] takes that handle once the program runs: a spawn that
-/// has returned the child is behind the send. Where the open or the send fails, the child starts no
-/// program and the spawn returns that error.
-fn handing_itself(command: &mut Command) -> UnixDatagram {
-    let (socket, peer) = UnixDatagram::pair().expect("the socket pair is made");
-    // SAFETY: between fork and exec the child calls `sent` alone, whose three system calls are
-    // async-signal-safe, and which allocates nothing and takes no lock.
-    unsafe { command.pre_exec(move || sent(&peer)) };
-    socket
-}
-
 /// Returns `handle` once a look through it has answered. The caller is the thread that started the
 /// child, and the look answers for a process whose parent is that thread or that the thread
 /// traces: it shows that a wait of the thread can still take the process's status, and it is no
@@ -517,18 +431,14 @@ fn finish_within(
     limit: Duration,
     signal: impl FnOnce(u32),
 ) -> Output {
-    let socket = handing_itself(&mut command);
-    let child = command
+    command
         .process_group(0)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("the call starts");
+        .stderr(Stdio::piped());
+    let (child, handle) =
+        started(command).unwrap_or_else(|error| panic!("the call does not start: {error}"));
     let group = child.id();
-    let handle = received(&socket)
-        .and_then(|handle| Pinned::handed(group, handle))
-        .unwrap_or_else(|error| panic!("the handle of the leader {group}: {error}"));
     let handle = held(handle, "");
     // The standard child waits and kills by its number, so the helper keeps the handle and the
     // three pipes, and no standard child stands behind this line.
