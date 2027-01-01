@@ -121,7 +121,7 @@
 //! and a run reads `exact` and `missed` of each tenure itself. A GET that ends otherwise than
 //! complete or missing prints `read: key N at G.E: OUTCOME` to standard error in one write, as an
 //! owner's turn-down under pressure does and a GET that its client ended behind its first bytes
-//! (`Incomplete(...)`), the last thing an owner said. A GET that its client ends with nothing taken,
+//! (`Incomplete(...)`). A GET that its client ends with nothing taken,
 //! at its wait (`Failed(TimedOut)`) or behind its last resend (`Failed(OwnerUnavailable)`), prints
 //! none, one that drew a PARKED frame alone among them. The reader tells that GET by its client's
 //! count of the GETs it ended so, `outcomes.timed_out` of its fetch report, and not by the status, so
@@ -982,8 +982,8 @@ impl Seen {
 }
 
 /// The reader's two bounds, each a whole number that its word holds: its longest time in
-/// microseconds, from the seconds of `KESTRIKE_READER_SECONDS`, 1 or more, and the longest wait of
-/// one GET, the microseconds of `KESTRIKE_READER_WAIT_US`, from 1,000 to [`WAIT_US`].
+/// microseconds, from the seconds of `KESTRIKE_READER_SECONDS`, 1 to 4,294,967,295, and the longest
+/// wait of one GET, the microseconds of `KESTRIKE_READER_WAIT_US`, from 1,000 to [`WAIT_US`].
 ///
 /// # Errors
 ///
@@ -1106,8 +1106,7 @@ fn read_over<'m>(
             }
             Outcome::Missing => false,
             outcome => {
-                // A GET that its client ended with nothing taken, at its wait or behind its last
-                // resend, drew no answer.
+                // A GET that took no bytes and that its client ended itself prints no line.
                 if !fetched.bytes.is_empty() || client.fetch_report().outcomes.timed_out == waited {
                     say(format!("read: key {n} at {at}: {outcome:?}"));
                 }
@@ -2284,7 +2283,12 @@ fn clocked((life, wait): (u64, u64), at: impl Fn(u64, &Cell<bool>, &Held)) -> (V
 /// whole of its time, would end later.
 #[test]
 fn a_reader_s_time_ends_the_get_in_flight() {
-    let (told, lasted) = clocked((30_000, 50_000), |reading, deaf, _| deaf.set(reading >= 5));
+    let seen = RefCell::new(Vec::new());
+    let (told, lasted) = clocked((30_000, 50_000), |reading, deaf, held| {
+        deaf.set(reading >= 5);
+        seen.borrow_mut().push(held.at.get());
+    });
+    assert!(seen.borrow()[0] < seen.borrow()[5], "{seen:?}");
     assert!((30_000..30_000 + 2 * STEP_US).contains(&lasted), "{lasted}");
     let ends = r#""no_answer":1,"no_session":0,"other_bytes":null,"wait_us":50000,"ended":"time"}"#;
     assert!(told.iter().any(|line| line.ends_with(ends)), "{told:?}");
@@ -2293,7 +2297,7 @@ fn a_reader_s_time_ends_the_get_in_flight() {
 /// A reader of 30,000 microseconds with a wait of 20,000 whose owner is away from its first reading.
 /// Its GET ends at its wait, and the opening behind it waits what is left of the reader's time: one
 /// session does not open, and the reader ends inside two steps behind its 30,000. An opening that
-/// waited the word's wait would end the reader 10,000 later.
+/// waited the word's wait would end the reader 11,000 later.
 #[test]
 fn a_reader_s_time_ends_the_opening_in_flight() {
     let (told, lasted) = clocked((30_000, 20_000), |_, deaf, _| deaf.set(true));
@@ -2304,8 +2308,10 @@ fn a_reader_s_time_ends_the_opening_in_flight() {
 
 /// The owners' side sends one datagram more behind the reading ahead of the first GET and then none:
 /// the GET takes its first fragment, and its client ends it at its wait. The reader prints its line,
-/// the last thing an owner said, where one that told a printed GET by its client's count alone
-/// would print none.
+/// with the key, the tenure and the client's outcome, and counts the GET under `no_answer`, where
+/// one that told a printed GET by its client's count alone would print none. A GET that took bytes
+/// and ended behind its last resend (`Incomplete(OwnerUnavailable)`) is held by no case: the
+/// client's resends do not run out inside this wait.
 #[test]
 fn a_get_that_took_bytes_prints_its_line_where_its_client_ended_it() {
     let (told, _) = clocked((60_000, 20_000), |reading, _, held| {
@@ -2314,6 +2320,7 @@ fn a_get_that_took_bytes_prints_its_line_where_its_client_ended_it() {
         }
     });
     assert_eq!(told[0], "read: key 0 at 1.2: Incomplete(TimedOut)");
+    assert!(told[1].contains(r#""tenures":[],"no_answer":1,"#));
 }
 
 /// The wall clock steps half a second back between the later tenure's two answers. The reader judges
