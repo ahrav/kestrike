@@ -2161,9 +2161,11 @@ impl Judging<'_> {
             let why = format!("the fallback of start {} reads {word}", refused.ordinal);
             ("check:damage-fallback", why)
         });
-        let refusal = refused.opened(Opened::Refused).or(coded).or(dropped);
-        if refusal.is_some() {
-            return Ok((refusal, None));
+        // The guide's table gives the order of the codes: both opens, then the drop, then what each entry states.
+        let opened = refused.opened(Opened::Refused).or(coded);
+        let opened = opened.or_else(|| cold.opened(Opened::Cold)).or(dropped);
+        if opened.is_some() {
+            return Ok((opened, None));
         }
         let account = match refused.bare {
             true => cold.cooled((None, None)),
@@ -2192,8 +2194,7 @@ impl Judging<'_> {
             let why = format!("key {key} answers an earlier start's fill");
             ("check:damage-revived", why)
         });
-        let failing = cold.opened(Opened::Cold).or(account).or(revived);
-        Ok((failing, road.then_some(ROAD)))
+        Ok((account.or(revived), road.then_some(ROAD)))
     }
 }
 

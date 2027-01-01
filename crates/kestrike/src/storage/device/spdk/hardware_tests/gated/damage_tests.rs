@@ -1243,6 +1243,16 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             failed("damage-open"),
             "{word:?}: a warm second start"
         );
+        let both = judged(&[
+            ("open", 2, &held),
+            ("status", 2, &stated),
+            ("open", 3, &warm),
+        ]);
+        assert_eq!(
+            both,
+            failed("damage-open"),
+            "{word:?}: a warm second start behind a held checkpoint, by the order of the codes"
+        );
 
         let status = |ordinal: u64, edit: fn(&mut Status, &mut bool)| {
             let changed = |_: &str| behind.status(ordinal, edit);
