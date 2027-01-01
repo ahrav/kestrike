@@ -2141,6 +2141,31 @@ fn a_fault_of_another_device_excuses_no_entry_of_the_load() {
     judge_two("the whole of another device", volume, &[K, J], &[]);
 }
 
+#[test]
+fn an_unnamed_generation_follows_the_one_ahead_of_it_for_both_judges() {
+    use super::retention_definition::definition;
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(attached(7), (K, A), JUDGED, (10, 40));
+    load(&mut s, 9);
+    s.restore(K, A, JUDGED);
+    s.in_tenure(Some(Tenure { g: 10, a: 0 }));
+    let miss = s.begin_lookup(K, ClockSample::Seconds(1));
+    s.in_tenure(None);
+    let fault = s.begin_damaged(attached(7), Some(40));
+    s.activate(attached(7), None, Some(JUDGED));
+    s.end_lookup(miss, MISSING, None);
+    s.close(fault, None);
+    let history = s.finish();
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(
+        check(&history).violated(),
+        Some((Obligation::Restart, lost))
+    );
+    let defined = definition(history.rows(), K).map(|fault| fault.text);
+    assert_eq!(defined, Some(lost));
+}
+
 /// The loss of the whole volume excuses a cold start on the device that it names and on no other.
 #[test]
 fn the_loss_of_another_volume_excuses_no_cold_start() {

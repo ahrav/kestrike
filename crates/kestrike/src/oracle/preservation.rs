@@ -88,9 +88,9 @@
 //! judged the delivered bytes against the label's content. An entry is one
 //! member, by its key and label, however many capture rows of the cut name it:
 //! the account counts it, its service and the bytes of that delivery once. A
-//! member is excused when damage excuses each of its capture rows, or when the
-//! activation's load refused the whole cut on recorded damage of a unit that one
-//! of its `LoadRefused` rows names, which excuses each member (the retention
+//! member is excused when damage behind each of its capture rows excuses that
+//! row: on a unit of its own, or, where the activation's load refused the whole
+//! cut, on a unit that one of its `LoadRefused` rows names (the retention
 //! module states that rule, [`refused_on_damage`]). A damage
 //! row excuses a capture row when it names that row's row unit or its payload
 //! unit, in the scope of the activation's row ([`damages`]), is
@@ -261,7 +261,6 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             excused: Vec::new(),
             dropped: dropped_count(&rows, &log, activation),
         };
-        let refused = refused_on_damage(&rows, &log, activation);
         let mut counted = HashSet::new();
         for &entry in &members {
             // A further capture row of a counted entry is judged and counts nothing.
@@ -274,7 +273,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     account.served += 1;
                     account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
                 }
-            } else if refused || excused_by_damage(&rows, &log, activation, (entry, &members)) {
+            } else if refused_on_damage(&rows, &log, activation, entry)
+                || excused_by_damage(&rows, &log, activation, (entry, &members))
+            {
                 if first {
                     account.excused.push(named);
                 }

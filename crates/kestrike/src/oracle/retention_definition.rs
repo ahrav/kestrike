@@ -315,10 +315,8 @@ impl<'r> Judge<'r> {
             found
         };
         for row in recorded(ActionKind::Restart) {
-            let next = Tenure {
-                g: started.len() as u64,
-                a: 0,
-            };
+            let last = started.last().map_or(0, |last| last.tenure.g);
+            let next = Tenure { g: last + 1, a: 0 };
             started.push(Started {
                 at: instant(row),
                 tenure: row.tenure.unwrap_or(next),

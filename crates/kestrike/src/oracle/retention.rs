@@ -183,11 +183,10 @@
 //! one journal block that the load read, or of one data unit of a checkpoint none of whose data units gave an entry. It
 //! excuses no entry by itself: a damage row that names the unit does, where both stand in the scope of the
 //! activation's row, and where the damage row begins ahead of the activation, as the load has to have met that damage
-//! too, and ends behind the
-//! first row that recorded the cut, ahead of the tenure's first answered lookup and of the activation's first
-//! refusal row, with which the load had ended ([`refused_on_damage`]). It excuses each member of that activation's
-//! retained set, one that the cut captured behind the damage among them, while the tenure made no use of the cut, and a
-//! refusal row counts between its activation and the next one alone ([`refusals`]).
+//! too, and ends behind the entry's capture, ahead of the tenure's first answered lookup and of the activation's first
+//! refusal row, with which the load had ended ([`refused_on_damage`]). It excuses each such member of that activation's
+//! retained set while the tenure made no use of the cut, and a refusal row counts between its activation and the next
+//! one alone ([`refusals`]).
 //! No restore retires a damage row here: the row's writer names a unit only for damage recorded behind the cut's
 //! record and the last restore from the cut, or for a data unit the last restore that read it. The rows do not tell
 //! which unit failed the load's checks, so the pair
@@ -200,19 +199,28 @@
 //! - A repair. The cut captures an entry on unit 10, a fault of unit 10 is recorded, the unit's bytes are put back, and
 //!   the load leaves the entry out. No row says that the bytes were put back, so the fault still excuses the entry.
 //! - Two devices under one cut. Device 8 captures an entry on unit 10, a fault of unit 10 of device 7 is recorded, and
-//!   a load of device 7 leaves the entry out. A capture, a cut record and a delivery join a cut by its number alone, so
-//!   the capture says that the entry stands on device 7's unit 10 as well.
+//!   a load of device 7 leaves the entry out. A capture joins a cut by its number alone, so it says that the entry
+//!   stands on device 7's unit 10 as well.
 //! - A refusal row for a part of the cause. The cut captures one entry on data unit 10 and one on data unit 11, a fault
 //!   of unit 10 is recorded, and the load refuses the whole cut with a row for unit 10. The row is its writer's word
 //!   that the other unit failed as well, so the fault excuses both entries.
 //!
-//! One right history fails: a restore that is recorded late. The cut captures an entry on unit 10, a first load restores
-//! it, and a fault of unit 10 falls between that load's activation and the restore row. A second load leaves the entry
-//! out, as it has to. The restore row reads as a read behind the fault, though the first load read the unit ahead of its
-//! activation, and the entry as lost. An entry's own restore counts from its own start in both judges, and the standing
-//! histories of a restore behind a fault rest on that. The takeover harness writes every
-//! restore of a load in the call that writes its activation, with the damage of the load's own lies alone between them,
-//! so no later fault stands ahead of one.
+//! Two right histories fail:
+//!
+//! - An entry captured behind the damage that refuses its cut. The cut captures one entry, a fault of journal block 20 is
+//!   recorded, the cut captures a second entry, whose record stands in another block, and the load refuses the whole cut
+//!   with a row for block 20. The one refusal leaves the second entry out as well, and the entry reads as lost. A
+//!   restore or a later write can have shown block 20 whole between the fault and that capture, and the refusal row does
+//!   not say that the block was bad when the load read it, so the fault answers for no later capture.
+//! - A restore that is recorded late. The cut captures an entry on unit 10, a first load restores
+//!   it, and a fault of unit 10 falls between that load's activation and the restore row. A second load leaves the entry
+//!   out, as it has to. The restore row reads as a read behind the fault, though the first load read the unit ahead of
+//!   its activation, and the entry as lost. An entry's own restore counts from its own start in both judges, and the
+//!   standing histories of a restore behind a fault rest on that. The takeover harness writes every
+//!   restore of a load in the call that writes its activation, with the damage of the load's own lies alone between
+//!   them, so no later fault stands ahead of one. In the harness's note of a load, and where it judges two key groups
+//!   together, another entry's late restore is taken by the place of its row as well. In the note it clears a fault
+//!   that its load never met, and beside a group that holds such a restore no other group is judged for that unit.
 
 use super::action::ActionKind;
 use super::bounds::SearchBudget;
@@ -541,31 +549,21 @@ pub(super) fn damages(
         || (unit == payload && payload_read(damage)))
 }
 
-/// Whether recorded damage accounts for the refusal of the whole cut by
-/// `activation`'s load: a damage row names the unit of one of its
-/// [`refusals`] in the scope of the activation's row. The row begins ahead of
-/// the activation, as the load has to have met the damage, and ends behind the
-/// first row that recorded the cut, ahead of each of those refusals and ahead of the
+/// Whether recorded damage accounts for the loss of captured `entry` where
+/// `activation`'s load refused the whole cut: a damage row names the unit of
+/// one of its [`refusals`] in the scope of the activation's row. The row begins
+/// ahead of the activation, as the load has to have met the damage, and ends
+/// behind the entry's capture, ahead of each of those refusals and ahead of the
 /// tenure's first answered lookup. No bound on the damage row's tenure is asked
 /// for: a row that a later tenure tags stands behind that tenure's activation,
 /// so behind each of those refusals.
-///
-/// It excuses each member, whenever the cut captured it. A block that the
-/// journal took behind the damage neither replaced the cut nor repaired the
-/// damaged block, and the one refusal leaves that block's entry out as well.
 pub(super) fn refused_on_damage(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
+    entry: &Row,
 ) -> bool {
     let refused = refusals(rows, log, activation);
-    let of_cut = |row: &&&Row| {
-        matches!(row.kind, ActionKind::Captured | ActionKind::CutRecorded)
-            && row.records_event()
-            && row.cut == activation.cut
-    };
-    let recorded = rows.iter().filter(of_cut).filter_map(|row| row.responded);
-    let recorded = recorded.min();
     let ends = refused.iter().filter_map(|row| row.responded);
     let end = ends.chain(first_lookup(rows, log, activation)).min();
     let device = scope_of(rows, activation);
@@ -573,9 +571,8 @@ pub(super) fn refused_on_damage(
         row.kind == ActionKind::Damaged
             && row.records_event()
             && row.evidence.scope() == device
-            && recorded.is_some()
             && row.interval().0 < activation.at.0
-            && (recorded < row.responded && row.responded < end)
+            && (entry.responded < row.responded && row.responded < end)
             && row.damaged_unit.is_some()
             && refused.iter().any(|of| of.damaged_unit == row.damaged_unit)
     })
@@ -1075,7 +1072,7 @@ pub(super) fn excused(
     entry: &Row,
     held: &[&Row],
 ) -> bool {
-    refused_on_damage(rows, log, activation)
+    refused_on_damage(rows, log, activation, entry)
         || damaged_before_serving(rows, log, activation, entry.responded, |row, all| {
             row.damaged_unit.is_none() || damages(rows, log, activation, row, all, (entry, held))
         })
