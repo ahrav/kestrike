@@ -136,7 +136,7 @@ fn hold(named: &[Named]) -> usize {
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    assert_eq!(hold(NAMED), 17);
+    assert_eq!(hold(NAMED), 18);
 }
 
 #[test]
@@ -190,14 +190,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_626,
+        histories: 4_745,
         wrong_passes: 1_265,
-        wrong_failures: 304,
+        wrong_failures: 326,
         other_rule: 310,
-        other_row: 98,
+        other_row: 113,
         other_key_rule: 147,
         orders_part: 0,
-        orders_differ: 52,
+        orders_differ: 67,
     };
     assert_eq!(counts, registered);
 }
@@ -495,6 +495,17 @@ const NAMED: &[Named] = &[
     ("A1w? A2?@- 0<A T<0", PASS, 0, SAME),
     ("A1 0<A x1?@- T<0", LOST, 2, SAME),
     ("A1 0<A x1@- T<0", PASS, 0, SAME),
+    // A restore retires the damage ahead of it on the row units that it may have
+    // read, unless damage that counts struck one of them behind its start. Damage
+    // of a payload unit stays, and so does that of a capture made behind the
+    // restoring tenure's activation.
+    ("A1 0<A qA T<0 rA T<0", LOST, 2, SAME),
+    ("A1 0<A uA T<0 rA T<0", PASS, 0, SAME),
+    ("A1 0<A T<0 (1rA qA )1 T<0", PASS, 0, PARTS),
+    ("A1 0<A qA T<0 rA T<0 m qA", LOST, 2, SAME),
+    ("A1 0<A 0<A+ qA qA+ T<0 rA T<0", LOST, 2, OTHER),
+    ("A1 0<A 0<A+ qA T<0 rA qA+ T<0", PASS, 0, PARTS),
+    ("A1 0<A uA T<0 0<A+ qA+ rA T<0", PASS, 0, PARTS),
     ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4, PARTS),
     ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0, SAME),
     ("A1 eA (1neA 0<A )1 T<0", LOST, 4, PARTS),

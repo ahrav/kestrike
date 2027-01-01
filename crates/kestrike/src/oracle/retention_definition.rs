@@ -403,10 +403,13 @@ impl<'r> Judge<'r> {
 
     /// Whether damage excuses the omission of a held capture: a damage row behind
     /// it, at or below the activated tenure and ahead of that tenure's first answered
-    /// lookup, on a unit that the capture names or on the whole volume. A restore of
-    /// the entry from the same cut behind the damage retires a row on its row unit
-    /// where every capture of the label in that cut, ahead of the restoring tenure,
-    /// names that one row unit.
+    /// lookup, on a unit that the capture names or on the whole volume.
+    ///
+    /// A restore read one of the captures that its cut holds of the entry ahead of
+    /// the restoring tenure. It retires the damage on a capture's row unit where no
+    /// damage row that can excuse the entry names any of those captures' row units
+    /// behind the restore's start, so the captures of one restore are judged
+    /// together. It retires no damage of a payload unit.
     fn is_excused(&self, rows: &[Row], held: usize) -> bool {
         let Held {
             by,
@@ -417,16 +420,8 @@ impl<'r> Judge<'r> {
         } = self.held[held];
         let cut = self.started[by].cut;
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
-        let captured = |ahead: u32| {
-            (rows.iter())
-                .filter(move |row| {
-                    row.kind == ActionKind::Captured
-                        && row.records_event()
-                        && row.cut == cut
-                        && row.label == Some(label)
-                        && instant(row) < ahead
-                })
-                .filter_map(|row| row.captured_units)
+        let of_entry = |row: &&Row, kind: ActionKind| {
+            row.kind == kind && row.records_event() && (row.label, row.cut) == (Some(label), cut)
         };
         let answered = |row: &&Row| {
             row.kind == ActionKind::Lookup
@@ -434,27 +429,38 @@ impl<'r> Judge<'r> {
                 && (row.outcome).is_some_and(Outcome::is_answer)
         };
         let first = rows.iter().filter(answered).map(instant).min();
-        let retired = |unit: u32, damaged: u32| {
-            rows.iter().any(|row| {
-                let ahead = self.started[self.tag(row)].at;
-                row.kind == ActionKind::Restore
+        let damage: Vec<&Row> = (rows.iter())
+            .filter(|row| {
+                row.kind == ActionKind::Damaged
                     && row.records_event()
-                    && (row.label, row.cut) == (Some(label), cut)
                     && self.tag(row) <= by
-                    && damaged < instant(row)
-                    && captured(ahead).next().is_some()
-                    && captured(ahead).all(|units| units.0 == unit)
+                    && first.is_none_or(|first| instant(row) < first)
             })
+            .collect();
+        let retires = |restore: &Row, unit: u32, damaged: u32| {
+            let (start, _) = restore.interval();
+            let activated = self.started[self.tag(restore)].at;
+            let may_have_read = |unit: u32| {
+                let mut captures = rows
+                    .iter()
+                    .filter(|row| of_entry(row, ActionKind::Captured) && instant(row) < activated);
+                captures.any(|row| row.captured_units.is_some_and(|units| units.0 == unit))
+            };
+            damaged < start
+                && may_have_read(unit)
+                && !(damage.iter())
+                    .any(|row| start < instant(row) && row.damaged_unit.is_some_and(may_have_read))
         };
-        rows.iter().any(|row| {
-            row.kind == ActionKind::Damaged
-                && row.records_event()
-                && at < instant(row)
-                && self.tag(row) <= by
-                && first.is_none_or(|first| instant(row) < first)
+        let retired = |unit: u32, damaged: u32| {
+            let restores = (rows.iter()).filter(|row| of_entry(row, ActionKind::Restore));
+            (restores.filter(|row| self.tag(row) <= by)).any(|row| retires(row, unit, damaged))
+        };
+        damage.iter().any(|row| {
+            at < instant(row)
                 && row.damaged_unit.is_none_or(|unit| {
-                    units.is_some_and(|units| [units.0, units.1].contains(&unit))
-                        && !retired(unit, instant(row))
+                    units.is_some_and(|(row_unit, payload_unit)| {
+                        unit == payload_unit || (unit == row_unit && !retired(unit, instant(row)))
+                    })
                 })
         })
     }
