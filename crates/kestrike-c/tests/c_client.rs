@@ -1811,15 +1811,20 @@ mod program {
     /// another seed: a get of seed 8 passes its four misses. Behind a fill of
     /// seed 8 the same get fails on one miss, and the get of seed 7 passes
     /// it, since the last fill that passed whole is the one that counts.
-    /// Last, the shard moves again, a fill publishes the set at the new owner
+    /// The shard then moves again, a fill publishes the set at the new owner
     /// and a put behind that fill shows the change: the start sees a change
     /// by a put alone, so the fill stands ahead of it, and the get passes the
-    /// miss.
+    /// miss. Last, a fill of seed 7 publishes the set behind that change and
+    /// a put publishes at the same owner, and the get fails on one miss of
+    /// the set and reads that put's object whole. A fill of seed 8 of which
+    /// one put failed changes nothing, and the get fails on that miss again.
     ///
     /// The case rejects a start that passes each miss of the fill set once
     /// it saw a change, one that keeps a fill behind a later change, one that
-    /// keeps a fill that failed, one that a failed fill makes forget the fill
-    /// ahead of it, and one that keeps that a fill passed and not its seed.
+    /// keeps a fill that failed, one that a failed fill, of the same seed or
+    /// of another, makes forget the fill ahead of it, one that forgets the
+    /// fill at each put, and one that keeps that a fill passed and not its
+    /// seed.
     #[test]
     fn a_get_passes_no_miss_of_a_fill_set_that_a_fill_published_behind_the_change() {
         let scene = Scene::made();
@@ -1856,10 +1861,17 @@ mod program {
         let fails = "failed code=check:get";
         let missed = || said("!gets:missing,read", String::new());
         let cut = || said("!puts:failed,published", String::new());
-        let unfilled = || {
-            let rest = "2.7:Published,3.7:Published,4.7:Published";
-            let reply = format!("failed code=check:fill fill=1.7:Failed,{rest} us={}", us(4));
-            (fill(7), reply)
+        let unfilled = |seed: u8| {
+            let rest = [2, 3, 4].map(|number| format!("{number}.{seed}:Published"));
+            let set = format!("1.{seed}:Failed,{}", rest.join(","));
+            let reply = format!("failed code=check:fill fill={set} us={}", us(4));
+            (fill(seed), reply)
+        };
+        // The get of seed 7 behind the last change and the put behind its fill.
+        let unmoved = || {
+            let puts = format!("100.9:Missing:-,101.9:Missing:-,{},{}", read(2), read(3));
+            let reply = format!("{fails} get={},{puts} us={}", lost(7), us(8));
+            (get(7), reply)
         };
         let script = [
             published(0, 1),
@@ -1867,13 +1879,13 @@ mod program {
             published(1, 2),
             got("ok", 7, each(7, "Missing:-")),
             cut(),
-            unfilled(),
+            unfilled(7),
             got("ok", 7, lost(7)),
             filled(7),
             missed(),
             got(fails, 7, lost(7)),
             cut(),
-            unfilled(),
+            unfilled(7),
             missed(),
             got(fails, 7, lost(7)),
             got("ok", 8, each(8, "Missing:-")),
@@ -1899,6 +1911,14 @@ mod program {
                     us(7)
                 ),
             ),
+            filled(7),
+            published(3, 1),
+            missed(),
+            unmoved(),
+            cut(),
+            unfilled(8),
+            missed(),
+            unmoved(),
         ];
         replied(&scene, &script);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");

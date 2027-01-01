@@ -989,9 +989,9 @@ fn lost(handle: &Handle, seed: u32) {
     assert_eq!(purge.outcome(), Outcome::Acknowledged);
 }
 
-/// WHAT A STEP PASSES ON: a fill set that a `fill` published behind an owner change may miss at no place of a later `get`. Behind the change the owner holds the last put's object alone, and a `get` passes its misses of the fill set. A `fill` then publishes the set at that owner, a `get` reads it whole, and its first object is taken away with no further owner change: the next `get` reads that object `Missing` and fails with `check:get`. A further `fill`, which the owner refuses that object, fails and changes nothing: the `get` behind it fails as before. Behind a second owner change the set may miss again, and the same `get` passes.
+/// WHAT A STEP PASSES ON: a fill set that a `fill` published behind an owner change may miss at no place of a later `get`. Behind the change the owner holds the last put's object alone, and a `get` passes its misses of the fill set. A `fill` then publishes the set at that owner, a `get` reads it whole, a further `put` publishes there, and the set's first object is taken away with no further owner change: the next `get` reads that object `Missing` and that `put`'s object whole, and fails with `check:get`. A further `fill`, which the owner refuses that object, fails and changes nothing: the `get` behind it fails as before, and so it does behind a `fill` of another seed that fails the same way. Behind a second owner change the set may miss again, and the same `get` passes.
 ///
-/// The case rejects a service that passes each miss of the fill set once it saw a change, one that lets a failed `fill` take the earlier one's place, and one that goes on asking the set exact behind a later change.
+/// The case rejects a service that passes each miss of the fill set once it saw a change, one that lets a failed `fill`, of the same seed or of another, take the earlier one's place, one that forgets the `fill` at each `put`, and one that goes on asking the set exact behind a later change.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1009,16 +1009,27 @@ fn a_fill_published_after_a_move_must_read_back_at_the_new_owner() {
     assert!(refilled.starts_with("ok "), "{refilled}");
     let warm = step(&mut service, &handle, GET);
     assert!(warm.starts_with("ok get=1.7:Complete:"), "{warm}");
+    let put = "put --seed 7 --cycle 3 --place 2 --limit-ms 30000";
+    let unmoved = step(&mut service, &handle, put);
+    assert!(unmoved.starts_with("ok "), "{unmoved}");
 
     lost(&handle, SEED);
     let missed = "failed code=check:get get=1.7:Missing:-,2.7:Complete:";
     let after = step(&mut service, &handle, GET);
     assert!(after.starts_with(missed), "post-move refill: {after}");
+    assert!(after.contains(",102.10:Complete:"), "the put: {after}");
     let refused = step(&mut service, &handle, fill);
     let unfilled = "failed code=check:fill fill=1.7:Failed,2.7:Published,";
     assert!(refused.starts_with(unfilled), "{refused}");
     let after = step(&mut service, &handle, GET);
     assert!(after.starts_with(missed), "behind a failed fill: {after}");
+    lost(&handle, SEED + 1);
+    let another = "fill --seed 8 --limit-ms 30000";
+    let refused = step(&mut service, &handle, another);
+    let unfilled = "failed code=check:fill fill=1.8:Failed,2.8:Published,";
+    assert!(refused.starts_with(unfilled), "{refused}");
+    let after = step(&mut service, &handle, GET);
+    assert!(after.starts_with(missed), "behind another seed's: {after}");
 
     // The second change is at the put's own object, which the link's owner holds.
     let elsewhere = Publisher {

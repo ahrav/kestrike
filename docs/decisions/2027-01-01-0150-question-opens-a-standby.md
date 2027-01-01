@@ -24,13 +24,18 @@ client's purges reached the owner that served.
 
 For a caller:
 
-- Where a service's purges follow one another, each unheard until it ends
+- With punctual turns, and where a service's purges follow one another
+  without a gap at a route holder that reads up, each unheard until it ends
   more than the question's first wait behind its admission, the opening of
   the successor's endpoint, where its record reads up, falls due within one
   question interval, one question's wait and one opening time of the first
-  of them: 24, 9 and 25 ms under the program's values, and the handshake
-  comes on top. The purge that is out at the READY ends `Failed`, and the
-  next one goes to the successor.
+  of them: 24, 9 and 25 ms under the program's values. The handshake comes
+  on top.
+- The successor's READY settles no earlier purge by itself. A purge that was
+  sent and still waits ends `Failed` once its own endpoint's poll withholds
+  the session, which can be one turn behind the READY, where its deadline, a
+  cancel or a matching acknowledgement does not come first. A fresh purge
+  can go to the successor.
 - The question itself changes nothing of the session that asks. The
   questions' schedule, and what a get, a put and a cancel show the policy,
   stay as they were. The purge is sent once and ends `Acknowledged` on the
@@ -39,13 +44,16 @@ For a caller:
   nothing more than it did.
 
 The price stands beside a live owner whose page write takes longer than
-the question's first wait. A standby that answers each opening at a lower
-tenure is opened behind every second question where they fall due 24 ms
-apart, one handshake each 48 ms under the program's values; questions
-further apart can each open it. An opening that stands scheduled goes
-on behind the last purge. A standby that answers none is tried again
-inside the policy's backoff from there on, as any listed address with no
-owner process is, also while the client is idle.
+the question's first wait. Where such questions fall due 24 ms apart, both
+opening ticks run on time and the READY of a standby that answers at a lower
+tenure leaves it up at the second question behind the one that opened it,
+every second question opens it: its openings start 48 ms apart under the
+program's values, and a handshake follows each. Questions further apart can
+each open it. An opening that stands scheduled goes on behind the last
+purge. A standby that answers none is tried again inside the policy's
+backoff from there on, which waits at most 100 ms from a failed opening to
+the next under the program's values, as any listed address with no owner
+process is, also while the client is idle.
 
 Two other roads were not taken:
 
