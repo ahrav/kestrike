@@ -363,7 +363,9 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   `Abandon` releases an unreleased action only: it does not end the halt of a restart that already read basic
   evidence, which ends by a `Resume` once the fault has cleared or the restart reads full evidence, or once
   another release id is installed. An action whose owner resumes in place again on its one retry halts
-  `resumed-twice`.
+  `resumed-twice`. Behind an accepted `Resume` of a `restart-refused` halt the gate can halt `progress-unverified` on
+  the same tick while the shard's retirement request still stands: it judges a handoff that is unverified past its
+  bound, with no resume in place recorded, ahead of that request.
 - A `Start` or `Rollback` with no format set or an incompatible one is refused before any restart. The refusal is
   the command's own decision (`Decision::Refused(Reason::Digest | Reason::Incompatible)`); it does not appear in
   the published `gate` (`TBD - BLOCKS EXECUTION`: no production surface prints a command's decision). A

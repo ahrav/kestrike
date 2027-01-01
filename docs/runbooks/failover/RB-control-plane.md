@@ -567,8 +567,9 @@
   store record: it shows nothing of the instance listing and judges no shard.
 - **Expected invariant:** no shard row changes `target` on control-plane evidence; a shard whose plan needs that
   evidence reads `StandbyUnknown` or `OwnerUnknown`, or carries the blocker `ControlPlaneUnavailable`; a shard
-  whose plan needs none keeps its state, such as `Protected` for a live owner with a named standby
-  (`zone_loop/plan.rs`); no volume reads lost from an incomplete listing.
+  whose plan needs none keeps its state, such as `Protected` for a `Shared` shard at `E > 0` whose named standby is on
+  a host that reads live and has its pair enrolled for its live attach of the active volume (`zone_loop/plan.rs`); no
+  volume reads lost from an incomplete listing.
 - **Timeout:** `{control_plane_wait}`.
 - **Deviation:** a describe call fails with an access denial: the principal lost an action; escalate to
   `{escalation_owner}` with the error and the principal. The three full listings pass under the read profile
@@ -2130,9 +2131,11 @@ Read the document's `owed` beside the rows: the number of abandons the loop owes
   that run owed from the records, on the readings that [RB-orphan-cleanup](RB-orphan-cleanup.md) step 2 lists; over
   a lost active volume with none of them the receipt waits for the operator as a rejection's does.
 - **Expected invariant:** the warm-up hold reads on (`holds.warm_up`) until the settle time passed and each source
-  read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host
-  in the zone.
-- **Timeout:** `{warm_up_wait}`.
+  read complete once; with the report source answering `Unreachable`, it stays on while the directory lists a host in
+  the zone. While `holds.warm_up` is true, an `Enrolling` row can name a candidate in `host`, but the loop plans no
+  step on that tick.
+- **Timeout:** `{warm_up_wait}`. The settle time counts from the loop's first survey and is the larger of twice
+  `report_period_us` and `attach_settle_us`. The hold does not wait for a host's second report.
 - **Deviation:** a shard row reads `Replacing` with `phase` `Issued` for many ticks. Beside a shard record of single
   reach no create is sent: open
   [RB-correlated-hold step L1](RB-correlated-hold.md#step-l1-watch-the-replacement-on-a-listed-disk). Beside one of

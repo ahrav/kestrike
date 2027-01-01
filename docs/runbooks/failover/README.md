@@ -636,11 +636,14 @@ members). A document carries `limit` and
 `unit_holders` from `"format": 9` on. A row's `moved` is `null`, or, while the loop holds the
 shard as moved and unserved, the `count` of owner changes the loop counts for it and the loop time `last_us` of
 the last one (the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)); a document
-carries `moved` from `"format": 10` on. `status.json` prints variant names
-(`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed
-status and the alarm rows read the same values as kebab-case labels
-(`store-unavailable`, `halted`, `progress-unverified`, `blocked`). A runbook
-names a value in the form of the field it reads.
+carries `moved` from `"format": 10` on. A `Protected` row is at `E > 0`: at `Shared` reach the record names a standby
+on a host that reads live, with its pair enrolled for its live attach of the active volume; at `Instance` or
+`Attached` reach no standby is required, and in neither case does the state tell you whether a standby process is
+running or ready to take a nomination; the sealed count `zones.standby.named` gives no standby process status either
+and, like the state, reports neither the condition of the standby's device nor how its last incarnation ended.
+`status.json` prints variant names (`StoreUnavailable`, `Halted`, `ProgressUnverified`, `Blocked`); the sealed status
+and the alarm rows read the same values as kebab-case labels (`store-unavailable`, `halted`, `progress-unverified`,
+`blocked`). A runbook names a value in the form of the field it reads.
 
 A document counts, and is read, only where the run that is read has
 published. Read the unit's state and its journal ahead of the reads below, as
