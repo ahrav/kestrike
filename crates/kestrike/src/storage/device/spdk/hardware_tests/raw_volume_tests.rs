@@ -16,9 +16,9 @@ use super::super::super::stop_tests::unproven_registers;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, PLAN_BYTES, Pages, Plan, Request, Rig,
     Settled, Shape, Stamp, TAPE_LINES_BYTES, TAPE_ROW_BYTES, Tape, admitted, arena, concluded,
-    created, durable, hexadecimal, identity, length, loaded, named, opened, part, part_rows,
-    patch_sets, placed, placed_below, queue, read_start, request, reserved, run, sha256, stopped,
-    tape_bytes, timed, vacant, write_start,
+    created, durable, fingerprint, hexadecimal, identity, length, loaded, named, opened, part,
+    part_rows, patch_sets, placed, placed_below, queue, read_start, request, reserved, run, sha256,
+    stopped, tape_bytes, timed, vacant, write_start,
 };
 use crate::bind::HeldDirectory;
 use crate::native::{Environment, Unregistered, registration_tests};
@@ -2875,6 +2875,63 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
+/// The last act passes only where the samples path leads to the run's file behind every step of it. The path
+/// here leads through a link that is pointed at a second directory inside the last sync, where another run's
+/// whole file stands under the same name: a reader of the path would take that file for this run's. The act
+/// fails, the other file keeps its bytes, and the run's file stands under its final name in the directory the
+/// case checked. Without the last look at the path the act passes.
+#[test]
+fn a_path_that_leads_to_another_file_behind_the_publication_fails_the_last_act() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+    let dir = scratch("raw-volume-rotated");
+    let (checked, other, way) = (dir.join("checked"), dir.join("other"), dir.join("way"));
+    std::fs::create_dir(&checked).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&checked, &way).unwrap();
+    let samples = way.join("volume.samples");
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    let another = other.join("volume.samples");
+    std::fs::write(&another, "another run's lines\n").unwrap();
+    let removed = |entry: &OsStr| directory.unlink(entry);
+    let rotated = |held: &std::fs::File| {
+        held.sync_all()?;
+        std::fs::remove_file(&way)?;
+        symlink(&other, &way)
+    };
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
+    let refused = named(kept, names, removed, rotated).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples path does not lead to the samples file: another file stands there; the file stands \
+         under its final name in the checked directory"
+    );
+    assert_eq!(std::fs::read(&another).unwrap(), b"another run's lines\n");
+    let own = checked.join("volume.samples");
+    assert_eq!(std::fs::read(&own).unwrap(), b"a run's lines\n");
+    cleared(&[&own, &another, &way], &[&checked, &other, &dir]).unwrap();
+}
+
+/// The case's last line states the SHA-256 and the length of the file's bytes, by which a reader tells the file
+/// it opens at the path from another run's. The bytes are the digest's own test vector `abc`, read whole through
+/// the descriptor that wrote them, whatever stands at the file's name by then.
+#[test]
+fn the_samples_file_is_identified_by_the_digest_and_the_length_of_its_bytes() {
+    use std::io::Write;
+    let dir = scratch("raw-volume-identified");
+    let samples = dir.join("volume.samples");
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
+    file.write_all(b"abc").unwrap();
+    std::fs::remove_file(&second).unwrap();
+    std::fs::write(&second, "another file").unwrap();
+    let stated = "sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad bytes 3";
+    assert_eq!(fingerprint(&file).as_deref(), Ok(stated));
+    cleared(&[&second], &[&dir]).unwrap();
+}
+
 /// The case makes its file in the directory that passed the check, and in no other. The path leads through a link
 /// that is pointed at a second directory once behind the check, ahead of the check's return, and once behind the
 /// whole reading of the path, ahead of the file's creation. In both rows the file stands in the first directory
@@ -3599,7 +3656,7 @@ fn the_hardware_case_keeps_the_order_of_its_body() {
         "drop(guard);",
         "let _ = writeln!(std::io::stderr(), \"the raw volume case ends: {reason}\");",
         "stopped(disk, registration, PATIENCE)",
-        "eprintln!(\"observe: raw-volume samples written\")",
+        "observe: raw-volume samples written {stated}",
         "concluded(",
     ];
     let places: Vec<usize> = steps

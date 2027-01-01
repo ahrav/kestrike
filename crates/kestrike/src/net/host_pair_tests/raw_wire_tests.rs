@@ -11,9 +11,9 @@ use super::super::super::owner_tests::pool;
 use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
     PLACE, PLAN, Pinger, Plan, READY, RECEIPT, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp,
-    Stamped, Tape, WINDOW, admitted, concluded, created, datagrams, hexadecimal, identity, loaded,
-    named, observe, part, part_rows, patch_sets, pinger_word, placed, placed_below, reserved, room,
-    run, stamp, stamped, totals, unrecovered, vacant, verdict,
+    Stamped, Tape, WINDOW, admitted, concluded, created, datagrams, fingerprint, hexadecimal,
+    identity, loaded, named, observe, part, part_rows, patch_sets, pinger_word, placed,
+    placed_below, reserved, room, run, stamp, stamped, totals, unrecovered, vacant, verdict,
 };
 use super::{ASK, BOUNDS, Beside, COUNTERS, COUNTS_AT, Counters, Snapshot, TOLD};
 use super::{DRAIN_TURNS, Drops, closing};
@@ -2993,6 +2993,63 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_whether_
     cleared(&[&samples, &second], &[&dir]).unwrap();
 }
 
+/// The last act passes only where the samples path leads to the run's file behind every step of it. The path
+/// here leads through a link that is pointed at a second directory inside the last sync, where another run's
+/// whole file stands under the same name: a reader of the path would take that file for this run's. The act
+/// fails, the other file keeps its bytes, and the run's file stands under its final name in the directory the
+/// pinger checked. Without the last look at the path the act passes.
+#[test]
+fn a_path_that_leads_to_another_file_behind_the_publication_fails_the_last_act() {
+    use std::io::Write;
+    use std::os::unix::fs::symlink;
+    let dir = scratch("raw-wire-rotated");
+    let (checked, other, way) = (dir.join("checked"), dir.join("other"), dir.join("way"));
+    std::fs::create_dir(&checked).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    symlink(&checked, &way).unwrap();
+    let samples = way.join("wire.samples");
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
+    file.write_all(b"a run's lines\n").unwrap();
+    let another = other.join("wire.samples");
+    std::fs::write(&another, "another run's lines\n").unwrap();
+    let removed = |entry: &OsStr| directory.unlink(entry);
+    let rotated = |held: &std::fs::File| {
+        held.sync_all()?;
+        std::fs::remove_file(&way)?;
+        symlink(&other, &way)
+    };
+    let (kept, names) = ((&directory, &file), (&*second, &*samples));
+    let refused = named(kept, names, removed, rotated).unwrap_err();
+    assert_eq!(
+        refused,
+        "the samples path does not lead to the samples file: another file stands there; the file stands \
+         under its final name in the checked directory"
+    );
+    assert_eq!(std::fs::read(&another).unwrap(), b"another run's lines\n");
+    let own = checked.join("wire.samples");
+    assert_eq!(std::fs::read(&own).unwrap(), b"a run's lines\n");
+    cleared(&[&own, &another, &way], &[&checked, &other, &dir]).unwrap();
+}
+
+/// The pinger's last line states the SHA-256 and the length of the file's bytes, by which a reader tells the
+/// file it opens at the path from another run's. The bytes are the digest's own test vector `abc`, read whole
+/// through the descriptor that wrote them, whatever stands at the file's name by then.
+#[test]
+fn the_samples_file_is_identified_by_the_digest_and_the_length_of_its_bytes() {
+    use std::io::Write;
+    let dir = scratch("raw-wire-identified");
+    let samples = dir.join("wire.samples");
+    let (directory, second) = placed_below(&samples, held_open).unwrap();
+    let mut file = created(&directory, &second).unwrap();
+    file.write_all(b"abc").unwrap();
+    std::fs::remove_file(&second).unwrap();
+    std::fs::write(&second, "another file").unwrap();
+    let stated = "sha256 ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad bytes 3";
+    assert_eq!(fingerprint(&file).as_deref(), Ok(stated));
+    cleared(&[&second], &[&dir]).unwrap();
+}
+
 /// The pinger makes its file in the directory that passed the check, and in no other. The path leads through a
 /// link that is pointed at a second directory once behind the check, ahead of the check's return, and once behind
 /// the whole reading of the path, ahead of the file's creation. In both rows the file stands in the first
@@ -3592,8 +3649,8 @@ fn each_hardware_case_keeps_the_order_of_its_body() {
             "sync_all()",
             "the raw wire case ends: {reason}",
             "(port, rule)",
-            "let last = || observe(format_args!(\"observe: raw-wire samples written\"));",
-            "verdict(written, resets, told, last)",
+            "let last = || observe(format_args!(\"observe: raw-wire samples written {shown}\"));",
+            "verdict(stated.map(|(_, file)| file), resets, told, last)",
             "concluded(ended, &directory, &second, samples)",
         ],
     );

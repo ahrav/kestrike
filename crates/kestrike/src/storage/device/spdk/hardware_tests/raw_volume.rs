@@ -15,7 +15,9 @@
 //! and makes no entry. The case's exit status is still the verdict: the
 //! removal and the sync follow the link, so a case that fails or is stopped while it settles the name can
 //! leave the file at the path. `measure-raw-pair lines` is given the file of a case that exited 0, and no
-//! other.
+//! other. A path can lead to another run's file once the case has ended, so the case's last line,
+//! `observe: raw-volume samples written`, states the SHA-256 and the length of the file it wrote, as
+//! [`fingerprint`] gives them: the file that is given to the tool is the one with that digest.
 //! The file's directory and every directory above it, on the path as given and on its canonical form, is owned by
 //! root or the running user and writable by neither its group nor others, as [`Trusted`] checks it, so a
 //! private directory below a shared one, a sticky `/tmp` among them, is refused. A link on the way is taken where
@@ -196,7 +198,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Write as _;
-use std::io::Write;
+use std::io::{Read, Seek, Write};
 use std::os::fd::AsFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
@@ -1876,11 +1878,24 @@ fn vacant(samples: &Path) -> Result<(), String> {
 
 /// Creates the samples file in `directory`, the one the path's check holds, at the name of `second`, its second
 /// name, for its owner alone. The open fails for an existing entry, a link at the name included, so an earlier
-/// run's file keeps its bytes.
+/// run's file keeps its bytes. It asks to read as well, for [`fingerprint`].
 fn created(directory: &HeldDirectory, second: &Path) -> std::io::Result<std::fs::File> {
     let (_, name) = HeldDirectory::split(second)?;
-    let flags = libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
     directory.entry(name, flags, 0o600)
+}
+
+/// What a reader holds the file it opens at the samples path to: the SHA-256 and the length of the bytes of
+/// `file`, the samples file the case wrote and synced, read through the case's own descriptor.
+///
+/// # Errors
+///
+/// The error of the read.
+fn fingerprint(mut file: &std::fs::File) -> Result<String, String> {
+    let mut text = String::new();
+    let read = file.rewind().and_then(|()| file.read_to_string(&mut text));
+    let bytes = read.map_err(|error| format!("the samples file is not read back: {error}"))?;
+    Ok(format!("sha256 {} bytes {bytes}", sha256(&text)))
 }
 
 /// Gives `file`, the samples file the case wrote and synced, its final name `samples`, beside its second name
@@ -1893,11 +1908,13 @@ fn created(directory: &HeldDirectory, second: &Path) -> std::io::Result<std::fs:
 /// stands at the final name. So an entry put at the second name behind the comparison takes no final name. The
 /// link needs `/proc`: where `/proc/thread-self/fd` is not read it is refused, and the act makes it no other way.
 ///
-/// The directory is opened for its syncs ahead of the link, so two steps that can fail follow the link: the
-/// second name's removal and a sync of the directory, behind which the final name is kept. `removed` removes an
+/// The directory is opened for its syncs ahead of the link, so three steps that can fail follow the link: the
+/// second name's removal, a sync of the directory and a last look at the samples path. `removed` removes an
 /// entry of the directory, as [`HeldDirectory::unlink`] does, by its name alone: an entry that root or the
 /// running user puts at the second name between the comparison and the removal is removed. `synced` syncs the
-/// directory, as [`std::fs::File::sync_all`] does.
+/// directory, as [`std::fs::File::sync_all`] does. The last look opens the path's directory as a reader of the
+/// path does and requires that the final name there is `file`. So the act fails where the path leads to another
+/// directory by then, whatever file stands there.
 ///
 /// The final name stands from the link on, while those two steps can still fail. Where the second name's removal
 /// fails with the entry still there, the file stands under that name: the final name is removed again and the
@@ -1913,7 +1930,8 @@ fn created(directory: &HeldDirectory, second: &Path) -> std::io::Result<std::fs:
 /// with no entry made at `samples` and none removed. A removal that fails behind the link, with what became of
 /// the final name: removed again with the
 /// directory synced, or possibly still there, with the error of the step that did not take it back. A sync
-/// that fails behind the removal, with the file at `samples` alone.
+/// that fails behind the removal, with the file at `samples` alone. A last look that does not find `file` at the
+/// samples path, with the file under its final name in `directory`.
 fn named(
     (directory, file): (&HeldDirectory, &std::fs::File),
     (second, samples): (&Path, &Path),
@@ -1922,11 +1940,11 @@ fn named(
 ) -> Result<(), String> {
     let unnamed =
         |error: std::io::Error| format!("the samples file does not take its final name: {error}");
+    let other = std::io::Error::other;
     let (parent, name) = HeldDirectory::split(samples).map_err(unnamed)?;
     let (_, second) = HeldDirectory::split(second).map_err(unnamed)?;
     let readable = directory.readable().map_err(unnamed)?;
     let linked = || {
-        let other = std::io::Error::other;
         if !directory.is(&std::fs::metadata(parent)?)? {
             return Err(other(
                 "its path leads to another directory than the checked one",
@@ -1947,12 +1965,22 @@ fn named(
     };
     let Err(error) = removal else {
         // The final name is the file's one name from here on: a sync that fails leaves it standing.
-        return synced(&readable).map_err(|unsynced| {
+        synced(&readable).map_err(|unsynced| {
             format!(
                 "the samples file's final name is not settled: {unsynced}; the file stands under that \
                  name alone, and its directory is not synced"
             )
-        });
+        })?;
+        let led = HeldDirectory::open(parent).and_then(|led| led.links(name, file));
+        let astray = match led {
+            Ok(true) => return Ok(()),
+            Ok(false) => other("another file stands there"),
+            Err(unread) => unread,
+        };
+        return Err(format!(
+            "the samples path does not lead to the samples file: {astray}; the file stands under its \
+             final name in the checked directory"
+        ));
     };
     // The link stands beside the second name, whose removal failed: the final name is taken back, and the
     // refusal says whether it was.
@@ -2310,7 +2338,11 @@ fn the_raw_volume_is_timed() {
     stopped(disk, registration, PATIENCE).unwrap_or_else(|reason| panic!("{reason}"));
     // The verdict: the run ended whole, the stop and the teardown passed, and the case's last line is written.
     // The file takes its final name behind all of them, and a refusal of that step fails the case as well.
-    let passed = ended.inspect(|_| eprintln!("observe: raw-volume samples written"));
+    let passed = ended.and_then(|file| {
+        let stated = fingerprint(&file)?;
+        eprintln!("observe: raw-volume samples written {stated}");
+        Ok(file)
+    });
     let named = concluded(passed, &directory, &second, samples);
     named.unwrap_or_else(|reason| panic!("{reason}"));
 }
