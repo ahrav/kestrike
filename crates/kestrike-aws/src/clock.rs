@@ -12,9 +12,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 pub trait Clock {
     fn now(&self) -> SystemTime;
 
-    /// The time since the host booted, its suspended time included, on a clock that never steps back; `None` where
-    /// the read failed.
-    fn boot(&self) -> Option<Duration>;
+    /// The time since the host booted, its suspended time included, on a clock that never steps back. `None`,
+    /// the default, where the clock keeps none or its read failed, bounds no interval.
+    fn boot(&self) -> Option<Duration> {
+        None
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
