@@ -2612,12 +2612,11 @@ fn a_ready_of_the_endpoints_own_slots_shard_above_the_serving_tenure_raises_the_
     });
 }
 
-/// Queues toward the driver, on endpoint 0's link, an INVALIDATED that the owner's key seals under endpoint 0's active session at a sequence that session has not seen, takes one round, and returns how many frames that round's polls counted as unrouted and how many late results it brought. A session that admits the frame hands it to the driver, which holds no invalidate of it and counts one late result; a session the routes do not admit drops it and counts it unrouted.
-fn an_unasked_response_at_endpoint_0(scene: &mut Owners<'_>) -> (u64, u64) {
-    let client = scene.driver.client_of(0);
-    let active = client.observe().active.expect("an active session");
-    let epoch = client.session_epoch().expect("an active session");
-    let session = (active.owner_nonce, client.boot_nonce(), epoch);
+/// A session of endpoint 0 as a frame's header names it: its owner's boot nonce, its client's boot nonce and its epoch.
+type Session = ([u8; 16], [u8; 16], u64);
+
+/// Queues toward the driver, on endpoint 0's link, an INVALIDATED that the owner's key seals under `session` at a sequence that session has not seen, takes one round, and returns how many frames that round's polls counted as unrouted and how many late results it brought. A session that admits the frame hands it to the driver, which holds no invalidate of it and counts one late result; a session the routes do not admit drops it and counts it unrouted.
+fn an_unasked_response_at_endpoint_0(scene: &mut Owners<'_>, session: Session) -> (u64, u64) {
     let frame = sealed_invalidated(session, 1 << 20, (1, key(101), 1, 1));
     let before = (
         scene.driver.unrouted(),
@@ -2631,7 +2630,7 @@ fn an_unasked_response_at_endpoint_0(scene: &mut Owners<'_>) -> (u64, u64) {
     )
 }
 
-/// A response under a session of another slot's shard raises no route. Slot 1's declared owner serves shard 9 at endpoint 1, and the owner at endpoint 0 of slot 0 then announces shard 9 one attempt above it. An INVALIDATED of that session, which no request asked for, comes in at endpoint 0: the client drops it and counts it unrouted, the driver counts no late result, the route of shard 9 stays bound to the declared owner's tenure, and slot 1 serves. A client that turns down the READY and the ownership frame of another shard and still asks the routes for a response of that session binds the route to endpoint 0's higher tenure at that response, and takes the frame.
+/// A response under a session of another slot's shard raises no route, also in the receive that brings the session's READY. Slot 1's declared owner serves shard 9 at endpoint 1, and the owner at endpoint 0 of slot 0 then announces shard 9 one attempt above it. While that READY stands on the link, unread, an INVALIDATED of its session, which no request asked for, is queued behind it, so one receive brings both: the client takes the READY, drops the response and counts it unrouted, the driver counts no late result, the route of shard 9 stays bound to the declared owner's tenure, and slot 1 serves. A client that turns down the READY and the ownership frame of another shard and withholds no session asks the routes for that response, which binds the route to endpoint 0's higher tenure, and takes the frame; the poll's route check withholds such a session only behind the receive.
 #[test]
 fn a_response_under_a_session_of_another_slots_shard_is_dropped_and_raises_no_route() {
     owners(0x8226, &two_slots(), 2, 2, |mut scene| {
@@ -2639,16 +2638,35 @@ fn a_response_under_a_session_of_another_slots_shard_is_dropped_and_raises_no_ro
         scene.until(4_000, "slot 1's owner serves", |scene| scene.serves(1));
         let above = (SHARDS[1], 1, 1);
         scene.launch(0, above);
-        scene.until(4_000, "endpoint 0's READY", |scene| {
-            scene.rows()[0].session.active.is_some()
+        // The READY that stands on endpoint 0's link toward the driver, which no poll has taken yet.
+        let standing = |scene: &Owners<'_>| {
+            let mut ready = None;
+            scene.cells[0].net.borrow_mut().retain(0, |bytes| {
+                let header = Message::decode(0, 0, 0, bytes).header;
+                ready = header.filter(|header| header.kind == Kind::Ready).or(ready);
+                true
+            });
+            ready
+        };
+        let ready = (0..4_000).find_map(|_| {
+            scene.round();
+            standing(&scene)
         });
+        let ready =
+            ready.expect("the premise: endpoint 0's owner answers the opening with a READY");
+        assert_eq!(
+            scene.rows()[0].session.active,
+            None,
+            "the premise: the READY is not yet read"
+        );
+        let session = (ready.owner_nonce, ready.client_nonce, ready.epoch);
+        let counted = an_unasked_response_at_endpoint_0(&mut scene, session);
         let active = scene.rows()[0].session.active.expect("an active session");
         assert_eq!(
             (active.shard, active.tenure),
             (shard(SHARDS[1]), named(0, above)),
-            "the premise: endpoint 0's session is of slot 1's shard, above its owner's tenure"
+            "the premise: the round took the READY of slot 1's shard, above its owner's tenure"
         );
-        let counted = an_unasked_response_at_endpoint_0(&mut scene);
         the_declared_owner_serves(&mut scene, "behind a response of endpoint 0's session");
         assert_eq!(
             counted,
@@ -2683,7 +2701,10 @@ fn a_session_of_another_slots_shard_stays_withheld_where_the_table_binds_its_ten
         for _ in 0..8 {
             scene.round();
         }
-        let counted = an_unasked_response_at_endpoint_0(&mut scene);
+        let client = scene.driver.client_of(0);
+        let epoch = client.session_epoch().expect("an active session");
+        let session = (active.owner_nonce, client.boot_nonce(), epoch);
+        let counted = an_unasked_response_at_endpoint_0(&mut scene, session);
         assert_eq!(
             counted,
             (1, 0),
