@@ -185,14 +185,14 @@ K0 to K3 with each header load as `LDRB`, run with herd7's `-variant mixed`. The
 
 `kestrike-clock.service` runs the daemon as the user `chrony`. Ahead of each start it makes
 `/dev/vmclock0` readable and withdraws the record of the process before, so a reader that still trusts
-that process reads no record at its next sample; it removes whatever stands at the record's path, a
-directory with its files included. It then removes a segment file whose size is not the segment's 80 bytes. The daemon
+that process reads no record at its next sample; it removes a file or an empty directory at the record's
+path, and a directory that holds anything refuses the start and keeps what it holds. It then removes a segment file whose size is not the segment's 80 bytes. The daemon
 keeps a short file whose header is whole, as another program that cut the file leaves it, and maps the
 file as it finds it: the unit would read active, the record would stand and every reading would read
 `Missing`. A daemon that ended between its write of the header and its write of the body leaves a header
 that the next daemon refuses. A whole file is kept, with its inode. Last, it asks chronyd for its own
 reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line
-that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line. Where that check fails, its sentence stands in the unit's journal, the unit fails and tries again each
+that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock` line. Where that check fails, its sentence stands in the unit's journal, the unit fails and tries again each
 second, no record stands and a reader trusts nothing. Its runtime directory `/run/kestrike-clock` has the mode
 0750 and the group `kestrike`, and is kept across restarts. Set `Group=` to the group that holds the users
 of the owners' processes and nobody else: `flock` needs no right to write, so a directory that everyone may
@@ -201,15 +201,16 @@ enter would let any user hold the lock while the daemon is down and keep the dae
 The daemon's bound starts from chronyd's root dispersion, which grows at chronyd's `maxclockerror`: 1 ppm by
 default, where the unit gives the daemon 50 ppm (`--max-drift-rate 50`). With chronyd at its default the
 published bound is too narrow between two updates of chronyd, and a reader trusts an interval that may not
-hold the time. The unit reads what chronyd takes from its files at a start. A running chronyd keeps the value it started with, so step 5
-below restarts chronyd behind the line, and `RB-activation` step 12 reads that chronyd started behind the
-file's last change. At 50 ppm half of a contract of 10 ms is filled in less than 100 s, so a host whose
+hold the time. The unit reads what chronyd takes from its files and not what the running chronyd took: a chronyd that
+started ahead of the line, or with a configuration file named in its own arguments, passes the check with another
+value. So step 5 below restarts chronyd behind the line, and `RB-activation` step 12 reads that chronyd started
+behind the last change of its configuration. At 50 ppm half of a contract of 10 ms is filled in less than 100 s, so a host whose
 chronyd polls more seldom reads trusted and too wide for a part of each interval: its fills store no
 deadline, and a start waits. Each source that chronyd can select therefore has `maxpoll` 6 or less; the
 network's own source at 169.254.169.123 polls at 4.
 
 This unit serves hosts whose chronyd follows the network. chronyd takes the hardware clock of the network
-card as free of error, and the daemon adds that clock's own error only where it is started with
+card as free of error, by whichever driver of a `refclock` line it arrives, and the daemon adds that clock's own error only where it is started with
 `--phc-ref-id` and `--phc-interface`. A host whose chronyd follows the card's clock needs those two
 arguments and a unit of its own, which this directory does not hold.
 
@@ -270,7 +271,7 @@ nothing to stop.
    starts again with another configuration. So each later change of chronyd's configuration on a host whose
    daemon runs takes the read by hand, behind the change and ahead of chronyd's restart: the last
    `maxclockerror` line that `chronyd -p` prints reads `maxclockerror 50`, and it prints no line that opens
-   with `refclock PHC`. Where it prints otherwise, correct the configuration ahead of the restart, or stop
+   with `refclock`. Where it prints otherwise, correct the configuration ahead of the restart, or stop
    `kestrike-clock.service` ahead of it and start the unit behind a configuration that passes: a daemon left
    running beside such a chronyd publishes a bound that is too narrow, and a stopped one leaves each reader
    trusting nothing. The unit is bound to no stop and no restart of chronyd (`PartOf=`). Each start of the
