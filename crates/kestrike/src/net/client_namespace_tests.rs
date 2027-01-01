@@ -760,63 +760,86 @@ fn a_final_ack_becomes_due_at_its_time_while_a_later_request_holds_its_wire_slot
         (LAST_ACK_US, LAST_ACK_US, LAST_ACK_US - 1, LAST_ACK_US),
         (u64::MAX, LAST_ACK_US, LAST_ACK_US - 1, u64::MAX),
     ] {
-        let row = format!("left at {left_us}");
-        let releases = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
-        let mut requests = namespace(&releases, RequestTable::new(8, 2, 4));
-        // The receipt waits on wire slot 1, above a free slot.
-        let (lower, _) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
-        let (first, wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
-        assert_eq!(RequestId::from_wire(wire).slot(), 1, "{row}");
-        let kept = left(0, wire, Operation::Get);
-        requests.leave_received(kept, RECEIPT, left_us);
-        assert!(requests.release(first));
-        assert!(requests.release(lower));
-        let (later, later_wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
-        assert_eq!(
-            RequestId::from_wire(later_wire).slot(),
-            1,
-            "{row}: the later request takes the waiting receipt's wire slot"
-        );
-        requests.ripen(ahead_us);
-        assert_eq!(requests.take_left(), None, "{row}: ahead of the time");
-        assert_eq!(requests.ack_deadline(), Some(due_us), "{row}");
-        requests.ripen(tick_us);
-        assert_eq!(
-            (requests.take_left(), requests.take_left()),
-            (Some(kept), None),
-            "{row}: the old final ACK is due at its time while the later request holds the slot"
-        );
-        assert_eq!(
-            requests.receipt(&kept),
-            Some(RECEIPT),
-            "{row}: the table keeps the receipt its final ACK carries"
-        );
-        assert_eq!(
-            requests.ack_deadline(),
-            None,
-            "{row}: the wait was counted once"
-        );
-        // A receipt of the other peer waits from here on, so the table still counts a wait: the next admission ranks the slots by the receipts that wait, and the closing tick reads every word.
-        let (other_id, other_wire) = admit(&mut requests, Operation::Get, PeerId(1), 4).unwrap();
-        let other = left(1, other_wire, Operation::Get);
-        requests.leave_received(other, EARLIER, u64::MAX);
-        assert!(requests.release(other_id));
-        // The later request ends with its first GET never handed over. Its release leaves the slot out of `kept`, with no time in its word: the next request of the peer takes the free slot below it.
-        requests.leave(left(0, later_wire, Operation::Get));
-        assert!(requests.release(later));
-        let (_, next_wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
-        assert_eq!(
-            RequestId::from_wire(next_wire).slot(),
-            0,
-            "{row}: the released slot ranks behind the free slot below it"
-        );
-        requests.ripen(u64::MAX);
-        assert_eq!(
-            (requests.take_left(), requests.take_left()),
-            (Some(other), None),
-            "{row}: the other peer's final ACK alone is due, and no second one for the old receipt"
-        );
-        assert_eq!(requests.ack_deadline(), None, "{row}: no wait is left");
+        for other_waits in [false, true] {
+            let row = format!("left at {left_us}, another wait: {other_waits}");
+            let releases = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
+            let mut requests = namespace(&releases, RequestTable::new(8, 2, 4));
+            // The receipt waits on wire slot 1, above a free slot.
+            let (lower, _) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
+            let (first, wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
+            assert_eq!(RequestId::from_wire(wire).slot(), 1, "{row}");
+            let kept = left(0, wire, Operation::Get);
+            requests.leave_received(kept, RECEIPT, left_us);
+            assert!(requests.release(first));
+            assert!(requests.release(lower));
+            let (later, later_wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
+            assert_eq!(
+                RequestId::from_wire(later_wire).slot(),
+                1,
+                "{row}: the later request takes the waiting receipt's wire slot"
+            );
+            requests.ripen(ahead_us);
+            assert_eq!(requests.take_left(), None, "{row}: ahead of the time");
+            assert_eq!(requests.ack_deadline(), Some(due_us), "{row}");
+            requests.ripen(tick_us);
+            assert_eq!(
+                (requests.take_left(), requests.take_left()),
+                (Some(kept), None),
+                "{row}: the old final ACK is due at its time while the later request holds the slot"
+            );
+            assert_eq!(
+                requests.receipt(&kept),
+                Some(RECEIPT),
+                "{row}: the table keeps the receipt its final ACK carries"
+            );
+            assert_eq!(
+                requests.ack_deadline(),
+                None,
+                "{row}: the wait was counted once"
+            );
+            // In the second run a receipt of the other peer waits from here on, at the table's last time, so the table still counts a wait: the next admission ranks the slots by the receipts that wait, and the closing tick reads every word.
+            let other = other_waits.then(|| {
+                let (id, wire) = admit(&mut requests, Operation::Get, PeerId(1), 4).unwrap();
+                let other = left(1, wire, Operation::Get);
+                requests.leave_received(other, EARLIER, u64::MAX);
+                assert!(requests.release(id));
+                other
+            });
+            let deadline = other.map(|_| LAST_ACK_US);
+            assert_eq!(
+                (requests.ack_deadline(), requests.take_left()),
+                (deadline, None),
+                "{row}: ahead of the release no identity is due, and the other peer's wait alone counts"
+            );
+            // The later request ends with its first GET never handed over. Its release leaves the slot out of `kept`, with no time in its word: the next request of the peer takes the free slot below it.
+            requests.leave(left(0, later_wire, Operation::Get));
+            assert!(requests.release(later));
+            let (_, next_wire) = admit(&mut requests, Operation::Get, peer, 4).unwrap();
+            assert_eq!(
+                RequestId::from_wire(next_wire).slot(),
+                0,
+                "{row}: the released slot ranks behind the free slot below it"
+            );
+            assert_eq!(
+                (requests.ack_deadline(), requests.take_left()),
+                (deadline, None),
+                "{row}: ahead of the closing tick no identity is due, and the other peer's wait alone counts"
+            );
+            requests.ripen(u64::MAX);
+            assert_eq!(
+                (requests.take_left(), requests.take_left()),
+                (other, None),
+                "{row}: the closing tick makes no second final ACK due for the old receipt"
+            );
+            if let Some(other) = other {
+                assert_eq!(
+                    requests.receipt(&other),
+                    Some(EARLIER),
+                    "{row}: the table keeps the receipt the other peer's final ACK carries"
+                );
+            }
+            assert_eq!(requests.ack_deadline(), None, "{row}: no wait is left");
+        }
     }
 }
 
