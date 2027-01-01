@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 66 |
+| Revision | 67 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -166,10 +166,9 @@
   Before judging service or nonservice, identify the deciding report by writer host, boot and sequence. For its
   host verdict on a nonretired host with usable instance evidence and a stamped advance, the loop compares time
   since the last such stamp at intake with its fresh window (`report_period_us` times `fresh_periods`).
-  That window is not a census limit on time since seal or sampling.
-  A trusted elapsed-time bound would have to cover the time from seal or sampling to decision, including delay
-  before intake. The writer's wall stamp, a recent poll or a recent receipt alone does not give that bound.
-  This check's maximum age and the viewer read that bounds the age are unspecified: the shared stops for an
+  That window is not a census limit on time since seal or sampling. For each entry judged a bound has to cover
+  the time from its sample to the decision, and a bound from the seal alone does not: a seal can carry an older
+  sample. This tree specifies neither that age nor a read of it: the shared stops for an
   unknown threshold and viewer apply. Record what was read. With those prerequisites supplied, if recency is
   unverified for that report or any entry judged, keep a required check pending. If still pending at the bound,
   it closes as pending without a pass or RB-blocker. A pass is a matched snapshot, not a guarantee that ownership
