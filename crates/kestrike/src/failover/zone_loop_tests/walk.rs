@@ -960,7 +960,8 @@ struct NewLoop {
     back: TakenBack,
     /// The tick that designates `third`.
     named_us: u64,
-    /// Whether the last tick read the takeover's mark of `first` as absent (the plant `unmarked`).
+    /// Whether the plant `unmarked`, which arms the last tick of an `unread` walk alone, read the takeover's mark of
+    /// `first` as absent there.
     fired: bool,
 }
 
@@ -1002,11 +1003,10 @@ fn new_loop(unread: bool) -> NewLoop {
     let mut latched = false;
     while walk.now < end {
         let at = walk.now;
-        let tick = |walk: &mut Walk| (walk.tick().0, fired());
         let survey;
         (survey, latched) = match unread && at == end - TICK {
-            true => planted("unmarked", || tick(walk)),
-            false => tick(walk),
+            true => planted("unmarked", || (walk.tick().0, fired())),
+            false => (walk.tick().0, false),
         };
         let read = walk.reads.last().unwrap();
         let named = (read.row, read.owner, read.standby);
@@ -1087,10 +1087,18 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     assert_eq!(walk.moves, moves);
     assert!(walk.served.iter().all(|&(at, _)| at < last_us));
 
+    /// Sets the loop's count of moves back on this thread, where the control fails as well.
+    struct Counting;
+    impl Drop for Counting {
+        fn drop(&mut self) {
+            UNCOUNTED.set(false);
+        }
+    }
+    let counting = Counting;
     UNCOUNTED.set(true);
     let mut uncounted = taken_back();
     let (survey, outcomes) = uncounted.walk.tick();
-    UNCOUNTED.set(false);
+    drop(counting);
     let slot = slot_host(&uncounted.walk.cell, 1);
     let uncounted = (uncounted.walk.moves, uncounted.last_us);
     assert_eq!(uncounted, (moves.clone(), last_us));
@@ -1123,7 +1131,7 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         let sent = new.back.walk.sent.iter();
         sent.filter(|&&(_, by, _)| by == third).count()
     };
-    assert_eq!((sends(&marked), marked.fired), (0, false));
+    assert_eq!(sends(&marked), 0);
     // The reply to the hour's last heartbeat leaves one window later.
     for _ in 0..WINDOW / TURN {
         marked.back.walk.turn();
