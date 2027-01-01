@@ -4880,7 +4880,9 @@ stands in DIR, which the judge names by its last component and opens following n
                              generation, attempt, time}, `attempt` the activated epoch, twice the record's attempt
                              counter, each activation the host made over both windows. A package host with no line
                              has missing activation records.
-  witness.jsonl             each GET of a witness key from the stop request on, in send order (times never decrease,
+  witness.jsonl             in a staging run each GET of a witness key from the stop request on, and in the simulated
+                             fleet's export the GETs of the recoveries' sweeps alone, in send order (times never
+                             decrease,
                              none before `stop.json`'s time by more than the clock error), `time` in a staging run
                              the client's send time (one time per GET, so the
                              judge sees no latency): {key, host, time, outcome, sha256}, `outcome` one of OUTCOMES
@@ -5399,8 +5401,11 @@ of a second run over the earlier export and `run` leaves it unrefused.
 the record's `LaunchTime` less the clock difference the controller admits
 (`SKEW_SECONDS`), and at least the latest time among the stop request, the
 stopped report and the abort mark. That is the earliest time at which the
-target may have run again, so a target started inside the run window ends the
-judge's observation there, and a start less than
+target may have run again. Where it lies at or after the run window's start and
+less than `clock_error_seconds` after that window's end, the judge cuts the
+drill's observation `clock_error_seconds` ahead of it, as the layout states for
+`injection/restoration.json`, and so no later than the start itself. A start
+less than
 `2 * SKEW_SECONDS + 1` seconds plus `clock_error_seconds` after the run
 window's end may still end it before the run window's end; `run` prints that
 bound, a POSIX second on its wall clock, and, while that clock reads before
