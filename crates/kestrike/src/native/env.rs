@@ -578,9 +578,11 @@ unsafe impl Send for Captured {}
 // SAFETY: as for `Send`.
 unsafe impl Sync for Captured {}
 
+/// The capture stream, opened on first use: `None` inside where `open_memstream` failed.
+static STREAM: std::sync::OnceLock<Option<Captured>> = std::sync::OnceLock::new();
+
 /// Opens the capture stream on first use; `None` when `open_memstream` fails.
 fn captured() -> Option<&'static Captured> {
-    static STREAM: std::sync::OnceLock<Option<Captured>> = std::sync::OnceLock::new();
     STREAM
         .get_or_init(|| {
             let cell = Box::into_raw(Box::new((std::ptr::null_mut(), 0)));
@@ -606,6 +608,15 @@ impl Captured {
             read
         }
     }
+}
+
+/// Makes the capture stream of a process that has opened none one that
+/// failed to open, and returns whether the process's stream reads so. Call
+/// it in a child process of the case's own: the process captures no log
+/// behind it.
+#[cfg(test)]
+pub(crate) fn capture_stream_failed() -> bool {
+    STREAM.get_or_init(|| None).is_none()
 }
 
 /// The capture stream's buffer after a flush under its lock: where the
@@ -677,11 +688,12 @@ pub(crate) fn capture_copy<T>(f: impl FnOnce() -> T) -> (T, Option<String>) {
 /// start's initialization: where the allocator refuses the log's copy, the
 /// returned log is the one line [`LOST`], set aside ahead of `f`, whose
 /// bus probe leaves a device in reach of memory. `f`'s result returns as
-/// it was, and the log's reader is told.
+/// it was, and the log's reader is told. A process whose stream failed to
+/// open copies no log, so it sets no line aside either.
 pub(crate) fn capture<T>(f: impl FnOnce() -> T) -> (T, String) {
-    let lost = String::from(LOST);
+    let lost = captured().map(|_| String::from(LOST));
     let (out, log) = capture_copy(f);
-    (out, log.unwrap_or(lost))
+    (out, log.or(lost).unwrap_or_default())
 }
 
 /// `echo` writes each line of `log` to the stream [`log_stream`] gives, under the stream's lock, so other threads using that lock write before or after the whole echo. When `log_stream` gives null, `echo` writes `log` to standard error in parts of at most `PIPE_BUF` bytes, holds the C `stderr` lock across those writes, and ends at the first part that fails; other threads using that lock write before or after the entire sequence. A start sets the native log's destination up ahead of its first capture, or runs under a hold that opened the shim's stream, so only a process that started no environment echoes there.

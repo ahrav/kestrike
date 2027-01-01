@@ -1122,6 +1122,30 @@ fn a_capture_whose_stream_failed_reads_as_an_empty_log() {
     assert_eq!(written(false), "EAL: a line ahead of the failure\n");
 }
 
+/// A capture in a process whose stream failed to open asks the allocator for nothing: it runs its callback with DPDK's log where it was and returns the callback's answer with an empty log. A start whose keeper was refused ahead of its initialization leaves such a process's latch unspent, and the next start there takes this capture around its native initialization. In a child process of the case's own the stream reads failed, and from the capture's entry to its return the test allocator refuses every allocation of the process. The callback allocates nothing and returns 7.
+///
+/// The case rejects a capture that sets the line of a lost log aside ahead of asking whether a stream stands: that allocation meets the refusal, which ends the child, or counts as a request where the allocator may refuse it.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_capture_with_no_stream_asks_the_allocator_for_nothing_and_returns_its_callback_s_answer() {
+    use crate::instrument::{allocations, refuse_every};
+    crate::exact_child::run(
+        "native::env_tests::a_capture_with_no_stream_asks_the_allocator_for_nothing_and_returns_its_callback_s_answer",
+        Duration::from_secs(60),
+        || {
+            super::env::init_tests::harness_waits();
+            let failed = super::env::capture_stream_failed();
+            assert!(failed, "the premise: the child's stream reads failed");
+            let calls = allocations();
+            refuse_every(true);
+            let (answer, log) = super::env::capture(|| 7);
+            refuse_every(false);
+            let calls = allocations() - calls;
+            assert_eq!((answer, log.as_str(), calls), (7, "", 0));
+        },
+    );
+}
+
 #[test]
 fn the_words_of_a_failed_probe_are_the_lines_behind_its_call() {
     let log = "EAL: Detected NUMA nodes: 1\n\
