@@ -540,12 +540,12 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   be read, send again only once a later tick's store input reads whole and the list shows no move, behind a new
   proof of step 1; while either read shows a blocker, the wait above for that blocker applies.
   In both cases the list counts only where the gate's rebuilt flag is true at the read. The gate of a reopen over a
-  latched halt, where the earlier gate has previously rebuilt, starts with that gate's standing moves, their evidence
-  lapsed (`Gate::succeeding`). Ahead of its first successful rebuild it has restored no move from the controller's
+  latched halt, where the earlier gate has rebuilt or inherited its seed through one or more halted reopens, starts
+  with that gate's standing moves, their evidence lapsed (`Gate::succeeding`). Ahead of its first successful rebuild it has restored no move from the controller's
   list; it lists those still standing, with no time. A rebuild refused after a success keeps any standing moves but
   clears the flag. While the rebuilt flag is false that list counts as unread and shows no end of a move. On the first
-  open in a new process, on a reopen over a gate with no halt, or over a gate that has never rebuilt, a gate ahead of
-  its first rebuild holds none of the controller's standing moves (`Gate::rebuild` in `failover/rollout/gate.rs`), so
+  open in a new process, on a reopen over a gate with no halt, or over a gate that has neither rebuilt nor taken over an
+  earlier gate's moves, a gate ahead of its first rebuild holds none of the controller's standing moves (`Gate::rebuild` in `failover/rollout/gate.rs`), so
   its empty list shows no end of a move and counts as unread.
   `Refused` with `inventory`: a fresh report of the owner host or of the target lists a volume of a shard
   the directory omits whose `entries.volume_state` reads neither `retired` nor `deleted`, an unread state
@@ -1462,8 +1462,9 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   The slot's disposition is taken from the list only where the list is read from a gate that has rebuilt: a
   gate ahead of its first rebuild lists no action that it has yet to restore, so its list counts as not read. The
   rebuilt flag must be true at the read. Ahead of its first successful rebuild the first gate in a new process, or the
-  gate of a reopen over a gate with no halt or a gate that never rebuilt, holds no action and its list is empty. The
-  gate of a reopen over a latched halt whose earlier gate had rebuilt starts with that gate's rows; before its first
+  gate of a reopen over a gate with no halt or over a gate that neither rebuilt nor took over an earlier gate's rows,
+  holds no action and its list is empty. The gate of a reopen over a latched halt whose earlier gate had rebuilt, or had
+  itself taken over such rows, starts with that gate's rows; before its first
   successful rebuild it lists those still unreleased, with no row yet restored from the controller's log. A
   list that shows neither the action nor its retry names no cause: record the slot as not shown held, and a
   release or an `Abandon` as the cause only where a read shows it, not from the `Accepted` decision of an
