@@ -567,10 +567,11 @@ impl Publisher {
         }
     }
 
-    /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text, and for an owner that no start states. [`of`](Self::of) states the endpoint that decided a put, an index that a driver can hold, and a session of such an endpoint alone, from its row: a session that a READY activated, whose tenure is a shard generation and an activated epoch of those types' ranges, and whose owner boot nonce is not zero, which a HELLO's alone is.
+    /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text, and for an owner that no start states. [`of`](Self::of) states the endpoint that decided a put, an index that a driver can hold, and a session of such an endpoint alone, from its row: a session that a READY activated, whose owner boot nonce is not zero, which a HELLO's alone is, and whose tenure is that of a session an owner activates ([`Session::is_activated`](crate::storage::Session::is_activated)): a shard generation below 2^32 - 1, which [`Session::activate`](crate::storage::Session::activate) refuses, and an epoch that an attempt activated.
     fn read(text: &str) -> Option<Self> {
         use crate::net::MAX_PEERS;
-        use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
+        use crate::net::ownership::{ActivatedEpoch, ShardGeneration, session_of};
+        use crate::storage::Session;
         let mut values = text.split(':');
         let (endpoint, nonce, tenure) = (values.next()?, values.next()?, values.next()?);
         if values.next().is_some() {
@@ -592,7 +593,8 @@ impl Publisher {
                 let (generation, epoch) = tenure.split_once('.')?;
                 let generation = ShardGeneration::new(number(generation)?)?;
                 let epoch = ActivatedEpoch::new(number(epoch)?)?;
-                if endpoint.is_none() || !epoch.is_activated() || nonce == 0 {
+                let session = session_of(generation.get() as u32, epoch.get());
+                if endpoint.is_none() || !Session::is_activated(session) || nonce == 0 {
                     return None;
                 }
                 Some((nonce, (generation.get(), epoch.get())))

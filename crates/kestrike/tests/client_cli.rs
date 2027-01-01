@@ -3398,9 +3398,9 @@ mod words {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// `check requests` reads an owner only as a start states one, and fails a status whose `session` states another with `check:session`, the code of a pair of another form, under each arm. A start states the endpoint whose reply decided a put, an index among a driver's clients and so 65,534 at the most, and a session only of an endpoint it read: of that endpoint's active session, the owner boot nonce of its CHALLENGE and the tenure its READY named, which is a nonce that is not zero, a generation of 1 to 4,294,967,295, and an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292.
+    /// `check requests` reads an owner only as a start states one, and fails a status whose `session` states another with `check:session`, the code of a pair of another form, under each arm. A start states the endpoint whose reply decided a put, an index among a driver's clients and so 65,534 at the most, and a session only of an endpoint it read: of that endpoint's active session, the owner boot nonce of its CHALLENGE and the tenure its READY named, which is a nonce that is not zero, a generation of 1 to 4,294,967,294, since a session is activated at no generation of 4,294,967,295, and an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292.
     ///
-    /// The rows that pass: the restart and the takeover of tenures `1.2` and `2.2`, each object read whole, as in the case above; a takeover by endpoint 65,534; a restart at the largest generation, from the epoch below the largest to the largest; and a control over one put at tenure `1.2`. Each row that fails is the first restart or the first takeover with one value that no start states: in the later owner and in the earlier one, an odd epoch, the even epoch 4,294,967,294, an epoch of zero, a generation of zero or of 2^32, or a nonce of 32 zeros; endpoint 65,535, as the endpoint that took over and as the endpoint of a restart; and a later owner that states its session and no endpoint. Three more are controls: over that one put with its epoch odd, and over two puts of one owner, with its epoch odd and with its later put's session stated with no endpoint.
+    /// The rows that pass: the restart and the takeover of tenures `1.2` and `2.2`, each object read whole, as in the case above; a takeover by endpoint 65,534; a restart at generation 4,294,967,294, the largest at which a session is activated, from the epoch below the largest to the largest; and a control over one put at tenure `1.2`. Each row that fails is the first restart or the first takeover with one value that no start states: in the later owner and in the earlier one, an odd epoch, the even epoch 4,294,967,294, an epoch of zero, a generation of zero or of 2^32, or a nonce of 32 zeros; endpoint 65,535, as the endpoint that took over and as the endpoint of a restart; the restart at the range's end one generation on, at 4,294,967,295; and a later owner that states its session and no endpoint. Three more are controls: over that one put with its epoch odd, and over two puts of one owner, with its epoch odd and with its later put's session stated with no endpoint.
     ///
     /// The case rejects a check that takes each tenure as two numbers, each nonce as any 32 digits and each endpoint as any number, and that reads the endpoint and the session apart. Such a check reads a later tenure of `1.3` as one above `1.2`. Of the rows that fail it passes all but six: the four whose generation leaves the order of the two tenures, which it fails with `check:tenure`, and the two of an event arm whose later owner states no endpoint, which it fails as it fails an owner whose endpoint was not read.
     #[test]
@@ -3503,16 +3503,26 @@ mod words {
         rows.push(("takeover", "the later endpoint is 65535", beyond, &refused));
         let beyond = status(["65535", was, "1.2"], ["65535", new, "2.2"]);
         rows.push(("restart", "both endpoints are 65535", beyond, &refused));
-        // The far end of the tenure's range: 4,294,967,290 is the even epoch below the largest.
+        // The far end of the tenure's range: 4,294,967,294 is the largest generation at which a session is activated, and 4,294,967,290 is the even epoch below the largest. The same restart one generation on is at the generation no session is activated at.
         let high = status(
-            ["0", was, "4294967295.4294967290"],
-            ["0", new, "4294967295.4294967292"],
+            ["0", was, "4294967294.4294967290"],
+            ["0", new, "4294967294.4294967292"],
         );
         rows.push((
             "restart",
             "both tenures stand at the range's end",
             high,
             &passes,
+        ));
+        let exhausted = status(
+            ["0", was, "4294967295.4294967290"],
+            ["0", new, "4294967295.4294967292"],
+        );
+        rows.push((
+            "restart",
+            "both generations are 4294967295",
+            exhausted,
+            &refused,
         ));
         // A session with no endpoint, in the later owner: under each event arm, and under a control over two puts of one owner.
         let unplaced = "the later owner states a session and no endpoint";
