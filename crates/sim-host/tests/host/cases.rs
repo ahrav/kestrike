@@ -166,6 +166,10 @@ pub const CASES: &[(&str, fn())] = &[
         another_confirm_hold_stops_stints_until_a_confirm_succeeds,
     ),
     (
+        "a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue",
+        a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue,
+    ),
+    (
         "a_confirm_hold_at_the_stint_boundary_stops_the_next_stint",
         a_confirm_hold_at_the_stint_boundary_stops_the_next_stint,
     ),
@@ -2845,17 +2849,12 @@ fn a_backlog_report_without_its_error_log_holds_the_root() {
 }
 
 fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
-    for (name, script, backlog) in [
-        ("held", "4 4 0", "0 1 0"),
-        ("held-busy", "4 3 0", "0 0 0"),
-        ("held-interrupted", "4 0 0", "0 0 0"),
-    ] {
+    for (name, script) in [("held-busy", "4 3 0"), ("held-interrupted", "4 0 0")] {
         let case = Case::new(name);
         let build = case.build("one");
         case.assign(&build, &["a"], 1);
         case.script("sweep.suspects", "1");
         case.script("confirm.codes", script);
-        case.script("confirm.backlog", backlog);
         case.script("confirm.dispatch", "x interrupted queue_empty");
         let runner = case.start();
         case.wait_for("the held phase", |case| {
@@ -2899,6 +2898,42 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
             "{name}: no stint starts while confirm is held"
         );
     }
+}
+
+/// A confirm whose whole report is the full backlog has passed every step ahead of the backlog's look, so
+/// it ends a hold that an earlier one recorded, and the sweep goes on as it does for any full backlog.
+/// The first confirm here reports the backlog, the second holds for another cause, which stops the
+/// stints, and each later one reports the backlog again, as while nobody disposes a finding: none of
+/// them exits 0. A runner that waits for an exit 0 runs further confirms and starts no stint.
+fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
+    let case = Case::new("held-backlog");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 1);
+    case.script("sweep.suspects", &"1 ".repeat(40));
+    case.script("confirm.codes", &"4 ".repeat(40));
+    case.script("confirm.backlog", &format!("1 0 {}", "1 ".repeat(38)));
+    let runner = case.start();
+    case.wait_for("the held phase", |case| {
+        case.health_now()["phase"] == "held"
+    });
+    let behind = |case: &Case| {
+        let ended = case.events("confirm", "exit").get(2).map(time)?;
+        let starts = case.events("sweep", "start");
+        Some(starts.iter().any(|start| time(start) >= ended))
+    };
+    case.wait_for("a sweep or two confirms behind the third", |case| {
+        behind(case) == Some(true) || case.events("confirm", "exit").len() >= 5
+    });
+    let swept = behind(&case);
+    let record = case.health_now();
+    stop(runner);
+    assert_eq!(
+        swept,
+        Some(true),
+        "no stint starts behind a hold that has ended: {record:#}"
+    );
+    let confirms = case.events("confirm", "exit");
+    assert_eq!(codes(&confirms)[..3], [4, 4, 4]);
 }
 
 fn a_confirm_hold_at_the_stint_boundary_stops_the_next_stint() {

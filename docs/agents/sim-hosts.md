@@ -1164,15 +1164,20 @@ runner's `INTERRUPTED`.
 | 0, with a dispatch other than `interrupted` | `idle` | a dispatch other than `queue_empty` is retried after one stint length |
 | 0, with dispatch `interrupted` or no readable report | unchanged | the next `confirm` waits one stint length |
 | 4, its standard output reporting only the `backlog` hold | `backlog` | the sweep continues; the next `confirm` waits one stint length and a new suspect line |
-| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, exits 0 |
+| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, exits 0 or reports the `backlog` hold alone |
 | any other code, a signal, or a `confirm` that does not start | `failed` | the sweep continues; the next `confirm` waits one stint length |
 
 A root whose build fails its check against `builds/<build>/record.json`
 gets no `confirm`: the runner records `failed` with that reason and tries
 again after one stint length. Each root waits on its own outcome, so a
 held old root delays no other root. A held root stays `held` through
-later `backlog` and
-`failed` exits until a `confirm` exits 0. A `confirm` the runner signalled
+later `failed` exits, which say nothing of the hold, until a `confirm`
+exits 0 or reports the `backlog` hold alone. The dispatch asks for room
+in the backlog behind its probe, its custody and its limits, so such a
+report has passed each of them: the root is then `backlog`, and the sweep
+continues as for any full backlog. A hold at the start of an attempt comes
+behind that question, so a full backlog hides one that still stands until
+the first `confirm` with room records it again. A `confirm` the runner signalled
 to stop changes nothing; one that exited before the signal keeps its
 outcome. A root with a non-`idle` outcome or queued jobs also waits one
 stint length after the runner restarts before its next `confirm`. The

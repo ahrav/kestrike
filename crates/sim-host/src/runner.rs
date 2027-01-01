@@ -1826,11 +1826,12 @@ impl Runner {
         if let Some(root) = self.state.roots.get_mut(campaign) {
             let settled = outcome.is_some();
             if let Some(outcome) = outcome {
+                // A failure says nothing of a hold, so it keeps one. A report of the full backlog
+                // alone has passed each step ahead of the backlog's look, and ends it.
                 root.confirmation = match (&root.confirmation, outcome) {
-                    (
-                        Confirmation::Held(_),
-                        Confirmation::Backlog(reason) | Confirmation::Failed(reason),
-                    ) => Confirmation::Held(reason),
+                    (Confirmation::Held(_), Confirmation::Failed(reason)) => {
+                        Confirmation::Held(reason)
+                    }
                     (_, outcome) => outcome,
                 };
             }
