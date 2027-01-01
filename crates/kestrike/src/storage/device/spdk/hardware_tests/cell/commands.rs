@@ -146,11 +146,14 @@ pub(crate) enum Put {
     First,
 }
 
+/// `put` writes the record `name` of `dir` in the form `form`. The process keeps the file that it installed open, so
+/// `state::remove_own` removes that file from the name and no other entry.
 pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::Result<()> {
-    match form {
-        Put::Replacing => state::publish(dir, name, bytes),
-        Put::First => state::lodged_first(dir, name, bytes),
-    }
+    let written = match form {
+        Put::Replacing => state::published(dir, name, bytes),
+        Put::First => state::first_published(dir, name, bytes),
+    };
+    state::kept_open(dir, name, written)
 }
 
 pub(crate) fn closed(why: &str, usage: &str) -> String {
@@ -1615,8 +1618,8 @@ fn confirmed(
 /// `published` calls `publish` once with `line`. If `publish` fails, `published` returns the original error whatever
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
-/// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
-/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant.
+/// its staging name. After any other `line` error, `published` removes the file that the failed write installed at `name`,
+/// by `state::remove_own` and so by its identity, and then links `spare` at `name` only if `name` is vacant.
 /// `Unpublished::foreign` is true when the recovery leaves another writer's entry at `name` or at the removal's
 /// aside name.
 pub(crate) fn published(
@@ -1627,6 +1630,7 @@ pub(crate) fn published(
     notes: &mut Vec<String>,
 ) -> Result<(), Unpublished> {
     let Err(error) = publish(dir, name, line.as_bytes(), Put::First) else {
+        state::let_go(dir, name);
         return Ok(());
     };
     let kept = |error| Unpublished {
@@ -1644,9 +1648,8 @@ pub(crate) fn published(
         ));
         return Err(kept(error));
     }
-    let own = |bytes: &[u8]| bytes == line.as_bytes();
-    let spared = state::remove_read(dir, name, state::TEXT_LIMIT, own)
-        .and_then(|_| state::lodged(dir, name, spare.as_bytes()));
+    let spared =
+        state::remove_own(dir, name).and_then(|()| state::lodged(dir, name, spare.as_bytes()));
     let foreign = match &spared {
         Ok(spared) => !spared,
         Err(error) => {
@@ -3123,13 +3126,15 @@ pub(crate) fn ready_confirmed(
             notes.push(UNWRITTEN.to_owned());
             return false;
         }
-        // A failed `publish` can leave another writer's entry at `name`.
-        let claimed = |bytes: &[u8]| bytes == pending.as_bytes() || bytes == line.as_bytes();
-        let limit = pending.len().max(line.len());
-        let removed = state::remove_read(within, &name, limit, claimed);
+        // The failed `publish` can have installed its file at `name`. Another writer's entry there stays, whatever its bytes.
+        let removed = state::remove_own(within, &name);
         notes.push(format!("the ready record: {:?}", error.kind()));
-        if let Err(kept) = removed {
-            notes.push(format!("the ready record's removal: {:?}", kept.kind()));
+        match removed {
+            Ok(()) => {}
+            Err(kept) if state::replaced(&kept) => {
+                notes.push(format!("{name} holds another writer's entry, which stays"));
+            }
+            Err(kept) => notes.push(format!("the ready record's removal: {:?}", kept.kind())),
         }
         return false;
     }

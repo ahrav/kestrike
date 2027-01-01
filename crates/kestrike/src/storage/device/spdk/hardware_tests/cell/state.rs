@@ -275,19 +275,57 @@ pub(crate) fn lodged(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<bool> {
 /// existing entry or the check after the directory sync finds a different file at `dir/name`, `lodged_first`
 /// returns an error recognized by [`replaced`], which takes precedence over a directory sync error.
 pub(crate) fn lodged_first(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    first_published(dir, name, bytes).1
+}
+
+/// `first_published` is the write of [`lodged_first`] with the file that it linked at `dir/name` beside its result, as
+/// [`published`] hands back the file that it renamed there: beside success and beside an error behind the link.
+pub(crate) fn first_published(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> (Option<fs::File>, io::Result<()>) {
     let staging = dir.join(format!("{name}.tmp"));
-    if entry(&staging)?.is_some() {
-        let held = format!("{} holds another writer's entry", staging.display());
-        let held = io::Error::new(io::ErrorKind::AlreadyExists, held);
-        return Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            ForeignStaging(held),
-        ));
+    let ahead = entry(&staging).and_then(|stands| match stands {
+        Some(_) => {
+            let held = format!("{} holds another writer's entry", staging.display());
+            let held = io::Error::new(io::ErrorKind::AlreadyExists, held);
+            let foreign = ForeignStaging(held);
+            Err(io::Error::new(io::ErrorKind::AlreadyExists, foreign))
+        }
+        None => linked(dir, name, bytes),
+    });
+    match ahead {
+        Ok(Some(file)) => {
+            let settled = settled(dir, name, &file);
+            (Some(file), settled)
+        }
+        Ok(None) => (None, Err(another(dir, name))),
+        Err(error) => (None, Err(error)),
     }
-    match linked(dir, name, bytes)? {
-        Some(file) => settled(dir, name, &file),
-        None => Err(another(dir, name)),
+}
+
+/// `kept_open` returns the result of a write of `dir/name` that handed back `file`, and keeps that file open in this
+/// process until [`let_go`], so [`remove_own`] removes it from the name and no other entry, behind a write that failed
+/// and behind a publisher that did not return. A write that handed no file back installed none, and the file of an
+/// earlier write under the name stays held.
+pub(crate) fn kept_open(
+    dir: &Path,
+    name: &str,
+    (file, written): (Option<fs::File>, io::Result<()>),
+) -> io::Result<()> {
+    if let Some(file) = file
+        && let Ok(key) = key(dir, name)
+    {
+        hold(key, file);
     }
+    written
+}
+
+/// `let_go` closes the file that this process holds under `dir/name`, if any: a record that stands confirmed is removed
+/// by no later call.
+pub(crate) fn let_go(dir: &Path, name: &str) {
+    drop(key(dir, name).ok().and_then(|key| released(&key)));
 }
 
 /// `lodged_held` installs as [`lodged`] does and, where it links its file to `dir/name`, keeps the file open in

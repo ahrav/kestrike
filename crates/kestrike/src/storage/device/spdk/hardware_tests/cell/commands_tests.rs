@@ -2716,6 +2716,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         OwnLineBehindPlainError,
         OverLimitBehindPlainError,
         SpareBytesBehindPlainError,
+        LineBytesBehindPlainError,
         ArrivalAtNameInsideRecovery,
         ArrivalAtStagingInsideRecovery,
         StagedInsideTheRefusedFirstLink,
@@ -2735,6 +2736,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
         Row::OwnLineBehindPlainError,
         Row::OverLimitBehindPlainError,
         Row::SpareBytesBehindPlainError,
+        Row::LineBytesBehindPlainError,
         Row::ArrivalAtNameInsideRecovery,
         Row::ArrivalAtStagingInsideRecovery,
         Row::StagedInsideTheRefusedFirstLink,
@@ -2795,11 +2797,15 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
                     put(dir, name, bytes, form)?;
                     Err(std::io::Error::other("behind the rename"))
                 }
-                Row::OverLimitBehindPlainError | Row::SpareBytesBehindPlainError => {
+                Row::OverLimitBehindPlainError
+                | Row::SpareBytesBehindPlainError
+                | Row::LineBytesBehindPlainError => {
                     let side = dir.join("side");
                     let other = match row {
                         Row::OverLimitBehindPlainError => grown.as_slice(),
-                        _ => spare.as_bytes(),
+                        Row::SpareBytesBehindPlainError => spare.as_bytes(),
+                        // The other writer's file takes the name over the one that this write installed.
+                        _ => put(dir, name, bytes, form).map(|()| bytes)?,
                     };
                     super::owner_tests::put(&side, other).unwrap();
                     std::fs::rename(&side, dir.join(name)).unwrap();
@@ -2893,6 +2899,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
             Row::OtherBytesBehindPlainError
                 | Row::OverLimitBehindPlainError
                 | Row::SpareBytesBehindPlainError
+                | Row::LineBytesBehindPlainError
                 | Row::ArrivalAtNameInsideRecovery
                 | Row::LineBytesReplaceTheSpareAtItsSync
                 | Row::SpareBytesReplaceTheSpareAtItsSync
@@ -2956,6 +2963,7 @@ fn the_open_record_s_publication_leaves_another_writer_s_entry_at_its_name() {
             Row::LineBytesAtTheFirstLinkBehindFailedSync
             | Row::OverLimitBehindPlainError
             | Row::SpareBytesBehindPlainError
+            | Row::LineBytesBehindPlainError
             | Row::LineBytesReplaceTheSpareAtItsSync
             | Row::SpareBytesReplaceTheSpareAtItsSync => {
                 let path = dir.join(&name);
@@ -3049,8 +3057,8 @@ fn a_cleanup_whose_sync_behind_a_returned_file_fails_reads_the_recovery_as_forei
     let line = open_record(&base, 1, &opened(Opened::Warm));
     let spare = open_record(&base, 1, &super::commands::refusal("publication"));
     let (at, side) = (dir.join(&name), dir.join("side"));
-    let mut publish = |dir: &Path, name: &str, bytes: &[u8], _: Put| {
-        super::owner_tests::put(&dir.join(name), bytes)?;
+    let mut publish = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+        put(dir, name, bytes, form)?;
         let (at, side) = (at.clone(), side.clone());
         state::TAKING.set(Some(Box::new(move || {
             super::owner_tests::put(&side, OTHER).unwrap();
@@ -3062,8 +3070,9 @@ fn a_cleanup_whose_sync_behind_a_returned_file_fails_reads_the_recovery_as_forei
     let lines = (line.as_str(), spare.as_str());
     let sync = super::binding::RecordStep::DirectorySync;
     let unsynced = (sync, super::binding::Scripted::Errno(libc::EIO));
+    let outcomes = vec![(sync, super::binding::Scripted::Pass), unsynced];
     let act = || super::commands::published(dir, &name, lines, &mut publish, &mut notes);
-    let (published, reached) = super::owner_tests::scripted(vec![unsynced], Box::new(|_| {}), act);
+    let (published, reached) = super::owner_tests::scripted(outcomes, Box::new(|_| {}), act);
     assert!(
         state::TAKING.take().is_none(),
         "the premise: a file arrived"
@@ -11763,24 +11772,33 @@ fn a_final_ready_publish_that_fails_takes_another_file_s_confirmed_line_as_no_co
     );
 }
 
+/// Another writer's file that takes the staging name of the pending ready record, and so the record's name by its rename,
+/// stays there, also with the very bytes of a confirmed ready record. The owner makes no announcement and its notes name
+/// the entry. A reader takes that file for what it says.
 #[test]
-fn a_ready_record_that_another_file_replaced_is_removed_and_start_reads_no_ready_owner() {
+fn another_writer_s_file_at_the_ready_record_s_name_stays_behind_a_failed_announcement() {
     use super::binding::RecordStep;
+    use std::os::unix::fs::MetadataExt;
     let cell = Cell::new(Opened::Warm).unannounced();
     let (base, dir) = (&cell.exercise.base, cell.dir());
     let (staged, confirmed) = (
         dir.join("cell-ready.1.tmp"),
         ready_record(base, 1, &loaded_digest()),
     );
+    let planted = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (seen, line) = (std::rc::Rc::clone(&planted), confirmed.clone());
     let observe = Box::new(move |at| {
         if at == RecordStep::Rename && staged.exists() {
             std::fs::remove_file(&staged).unwrap();
-            super::owner_tests::put(&staged, confirmed.as_bytes()).unwrap();
+            super::owner_tests::put(&staged, line.as_bytes()).unwrap();
+            seen.set(Some(std::fs::metadata(&staged).unwrap().ino()));
         }
     });
-    let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok();
+    let announce = || announced(base, 1, &opened(Opened::Warm), &loaded_digest());
     let (announced, reached) = super::owner_tests::scripted(Vec::new(), observe, announce);
-    assert!(!announced, "{reached:?}");
+    let notes = announced.expect_err("no announcement").0;
+    let stays = "cell-ready.1 holds another writer's entry, which stays";
+    assert_eq!(notes, ["the ready record: Other", stays], "{reached:?}");
     let renames = reached.iter().filter(|(at, _)| *at == RecordStep::Rename);
     assert_eq!(
         renames.count(),
@@ -11789,24 +11807,10 @@ fn a_ready_record_that_another_file_replaced_is_removed_and_start_reads_no_ready
     );
     let (opening, _) = super::exercise::opening(dir, 1, base).unwrap().unwrap();
     assert_eq!(opening.open, Opened::Warm, "the open record stands");
-    assert!(!dir.join("cell-ready.1").exists(), "the name is gone");
-    assert_eq!(ready_digest(dir, 1, base), Ok(None), "no ready record");
-    let mut units = Fake {
-        live: Vec::new(),
-        stopped: Vec::new(),
-        lingering: 0,
-    };
-    let waited = super::units::awaited(
-        (dir, base, 1),
-        &loaded_digest(),
-        &mut units,
-        (&mut counting(), 9),
-    );
-    let why = waited.expect_err("start reads the unit's end");
-    assert!(
-        why.contains("left no ready record behind its open"),
-        "{why}"
-    );
+    let name = dir.join("cell-ready.1");
+    assert_eq!(std::fs::read_to_string(&name).unwrap(), confirmed);
+    let stands = std::fs::metadata(&name).unwrap().ino();
+    assert_eq!(Some(stands), planted.get(), "the other writer's file");
 }
 
 /// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the

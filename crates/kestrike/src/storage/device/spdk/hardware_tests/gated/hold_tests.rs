@@ -2773,15 +2773,17 @@ fn the_look_for_a_mark_moved_aside_is_counted_and_bounded_as_a_scan_of_the_cell_
 /// reached for it. Where the name still holds the published file, the withdrawal cuts it to no byte
 /// ahead of the removal: with the removal's unlink failed behind the step that moved the file from its
 /// name, the file stands at the name it was moved to with no byte, and no entry stands at the record's
-/// name.
+/// name. So it does where the record's name takes no open for a write from the publish's last step on: the
+/// withdrawal has the file from the publish, and opens no name to find it.
 #[test]
 fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
+    use std::os::unix::fs::PermissionsExt;
     let arena = arena();
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let memory = buffer.range(UNIT as u32).unwrap();
     let (eio, unlink) = (Scripted::Errno(libc::EIO), RecordStep::Unlink);
     let other = b"another writer's\n";
-    for foreign in [true, false] {
+    for (foreign, closed) in [(true, false), (false, false), (false, true)] {
         let mut case = holding(Instant::ActivationWrite);
         let dir = case.scratch.path().to_path_buf();
         let (trip, mark) = (dir.join(TRIP), dir.join(PENDING));
@@ -2792,6 +2794,9 @@ fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
             outcomes: vec![(unlink, eio), (unlink, eio)],
             reached: Vec::new(),
             observe: Box::new(move |step| {
+                if closed && step == RecordStep::DirectorySync && trip.exists() {
+                    std::fs::set_permissions(&trip, PermissionsExt::from_mode(0o400)).unwrap();
+                }
                 // At the removal's unlink the mark has left its name, which another writer's file
                 // takes; in the first row another writer's file takes the trip record's name too.
                 if step == unlink && !placed.replace(true) {
