@@ -7661,6 +7661,7 @@
         "custody::returns"
       ],
       "controls": [],
+      "no_control": "Admission reads no violation text from a Verus item. On Linux aarch64 at f2716308546aebad7a495da045ac22f8d1fcca16, the unchanged custody::returns verified without the source patch and failed with it at crates/kestrike/src/storage/device/custody.rs:311: a raw return is taken without a look at the count; `returns` failed `matched == (current == named && count > 0)`; a return that names the current incarnation of a buffer with no device reference is matched instead of ignored.",
       "reference": "the legality table in verification/verus/src/model.rs and the decision contracts in custody.rs; the proof checks each decision, and the pool-wide free-stack and conservation invariants are tested by nic_tests::seeded_histories_conserve_every_partition"
     },
     {
@@ -28590,6 +28591,7 @@
         "failover::restart::tests::crash_at_each_step"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control: a refusal behind the acknowledged bump names the target that step 1 read. On Linux aarch64 at f2716308546aebad7a495da045ac22f8d1fcca16, failover::restart::tests::crash_at_each_step passed unpatched and failed with the patch at crates/kestrike/src/failover/restart_tests.rs:1662: `(refused.check, refused.flip, refused.recovery)` read a recovery target of 4 attempts for one of 5 at `Device(4)`.",
       "reference": "the Crash list of failover/restart_tests.rs"
     },
     {
