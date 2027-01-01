@@ -2762,7 +2762,9 @@ fn role_s_end(name: &str, output: &Output) -> String {
 /// A failed libtest summary of a role goes into the text of [`role_s_end`] quoted: the status
 /// stands on the first line, the summary's words stand once for each stream, and no line of the
 /// text starts as a summary does. The case turns down a text that copies a stream of the role as
-/// it stands, which gives the report of the case that prints it a second summary.
+/// it stands, which gives the report of the case that prints it a second summary. Each summary
+/// stands under its own stream's header: the standard output's ahead of the header of the quoted
+/// standard error, and the standard error's behind it.
 #[cfg(target_env = "gnu")]
 #[test]
 fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
@@ -2784,6 +2786,11 @@ fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
     );
     let other = |line: &str| line.ends_with(OTHER) && !line.starts_with("test result:");
     assert_eq!(lines.iter().filter(|line| other(line)).count(), 1, "{text}");
+    let header = crate::red_green::expected::QUOTED[1];
+    let header = lines.iter().position(|line| line.starts_with(header));
+    let ahead = lines.iter().position(|line| quoted(line));
+    let behind = lines.iter().position(|line| other(line));
+    assert!(ahead < header && header < behind, "{text}");
     assert!(
         !lines.iter().any(|line| line.starts_with("test result:")),
         "{text}"

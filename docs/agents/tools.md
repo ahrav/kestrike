@@ -417,9 +417,11 @@ On Linux with glibc, each process of `tools`, a case that is started again inclu
 things before `main` (`crates/kestrike-tools/tests/tools.rs`). They hold for every case of the
 executable:
 
-- `mallopt` sets the trim threshold to 128 KiB, glibc's starting value. The call ends glibc's raising
-  of the mmap and trim thresholds at the free of a large mapped block, so an arena goes on returning
-  to the kernel a free top of that size or more.
+- `mallopt` fixes the trim threshold at 128 KiB, glibc's built-in default, in the place of a value
+  the environment gave. The call ends glibc's raising of the mmap and trim thresholds at the free of
+  a large mapped block. Not every later free tries a trim, and a trim can return nothing: the module
+  text of `crates/kestrike-tools/src/restart/watcher.rs`, which fixes the same threshold for the
+  library's test executable, says which frees try one.
 - A `pthread_atfork` prepare handler calls `malloc_trim` ahead of one in 64 of the forks the process
   makes through the C library's `fork`. A start through `posix_spawn` runs no fork handler.
 
