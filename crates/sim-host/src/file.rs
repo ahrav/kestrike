@@ -231,14 +231,18 @@ fn make_dir_at(parent: &File, name: &OsStr) -> io::Result<()> {
 /// that its group or others can write must stand on the parent's mount: a
 /// mount over an entry shows the walk its own root, and the entry it
 /// covers can be another user's. A child whose mount ID, or whose parent's,
-/// the kernel does not report is refused too, and for an unread parent
-/// nothing is created.
+/// the kernel does not report is refused too. Where the parent's is not
+/// read, this child is not made. A child that the call made stays where its
+/// own ID is then not read or is another than the parent's.
 pub fn private_dir(path: &Path) -> io::Result<()> {
     private(path, true)
 }
 
 /// [`private_dir`] for a directory that must exist: an absent component of
-/// `path` fails the call with `NotFound`.
+/// `path` fails the call with `NotFound`. Below a sticky parent that its
+/// group or others can write and whose mount ID is not read, the call
+/// refuses ahead of the lookup of the child, so an absent child there fails
+/// with `PermissionDenied`.
 pub fn existing_private_dir(path: &Path) -> io::Result<()> {
     private(path, false)
 }
@@ -269,6 +273,26 @@ fn mount_id(dir: &File) -> io::Result<u64> {
     Ok(found.stx_mnt_id)
 }
 
+/// The refusal of the directory it holds, which is not shown to stand on
+/// the mount of the sticky directory above it. It is a type of its own
+/// behind the error of [`private_dir`], since no mode of the directory
+/// cures it.
+#[derive(Debug)]
+pub(crate) struct OtherMount(PathBuf);
+
+impl std::fmt::Display for OtherMount {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "{} is not shown to stand on the mount of the sticky directory above it, which its \
+             group or other users can write",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for OtherMount {}
+
 fn private(path: &Path, create: bool) -> io::Result<()> {
     private_by(path, create, mount_id)
 }
@@ -277,7 +301,7 @@ fn private(path: &Path, create: bool) -> io::Result<()> {
 /// as the reader of a held directory's mount ID. It reads an ID only for a
 /// sticky parent that its group or others can write and for that parent's
 /// child.
-fn private_by(
+pub(crate) fn private_by(
     path: &Path,
     create: bool,
     mount: impl Fn(&File) -> io::Result<u64>,
@@ -317,13 +341,8 @@ fn private_by(
             )));
         }
         walked.push(name);
-        let crossed = || {
-            refused(format!(
-                "{} is not shown to stand on the mount of the sticky directory above it, which \
-                 its group or other users can write",
-                walked.display()
-            ))
-        };
+        let crossed =
+            || io::Error::new(io::ErrorKind::PermissionDenied, OtherMount(walked.clone()));
         let above = if meta.mode() & 0o022 != 0 && *name != OsStr::new("..") {
             Some(mount(&dir).map_err(|_| crossed())?)
         } else {
@@ -1051,19 +1070,16 @@ mod tests {
     /// The IDs are planted by the directory each handle holds, and nothing
     /// is mounted. A walk that judges owner and mode alone passes every
     /// pair, and one that compares only where both IDs are read passes the
-    /// pairs with `None`. The refusal names the directory below the sticky
-    /// one, also where the path goes on below it.
+    /// pairs with `None`. One that refuses only a greater ID below, or asks
+    /// for the write bit of others, passes the pair of mode 1770. The
+    /// refusal names the directory below the sticky one, also where the path
+    /// goes on below it.
     #[test]
     fn a_directory_on_another_mount_below_a_sticky_one_is_refused() {
         let dir = scratch("crossing");
         let sticky = dir.join("sticky");
         let level = sticky.join("level");
         private_dir(&level).expect("the two directories");
-        fs::set_permissions(
-            &sticky,
-            std::os::unix::fs::PermissionsExt::from_mode(0o1777),
-        )
-        .expect("its mode");
         let identity = |meta: fs::Metadata| (meta.dev(), meta.ino());
         let [upper, lower] =
             [&sticky, &level].map(|path| identity(fs::metadata(path).expect("its metadata")));
@@ -1088,12 +1104,15 @@ mod tests {
             (io::ErrorKind::PermissionDenied, text)
         };
         let deeper = level.join("state");
-        for (above, below) in [
-            (Some(7), Some(8)),
-            (None, Some(7)),
-            (Some(7), None),
-            (None, None),
+        for (mode, above, below) in [
+            (0o1777, Some(7), Some(8)),
+            (0o1770, Some(8), Some(7)),
+            (0o1777, None, Some(7)),
+            (0o1777, Some(7), None),
+            (0o1777, None, None),
         ] {
+            fs::set_permissions(&sticky, std::os::unix::fs::PermissionsExt::from_mode(mode))
+                .expect("its mode");
             for (path, create) in [(&level, false), (&level, true), (&deeper, true)] {
                 assert_eq!(
                     refusal(path, create, above, below),
@@ -1109,6 +1128,8 @@ mod tests {
             !absent.exists(),
             "an unread parent's refusal creates nothing"
         );
+        assert_eq!(refusal(&absent, true, Some(7), None), expected(&absent));
+        assert!(absent.exists(), "a child the call made stays");
         fs::remove_dir_all(&dir).expect("the directory is removed");
     }
 

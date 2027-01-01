@@ -15,7 +15,8 @@ use super::push::{
     Fixture, SELECTED, STUB, VALIDATOR, VERUS_PACKAGE, directory, executable, finished,
     spawn_with_input, which,
 };
-use crate::paths::tests::{mount_of, other_mount};
+use crate::paths::tests::{Scratch, mount_of, other_mount};
+use crate::scratch_support::scratch_root;
 
 const PATHSPEC_MODES: [&str; 4] = [
     "GIT_LITERAL_PATHSPECS",
@@ -566,34 +567,35 @@ fn a_linked_tmp_is_taken_only_where_the_link_names_the_resolved_path() {
 
 /// The premise refuses a directory that the tool refuses for its mount: one in a sticky directory
 /// that others can write, where the two read two mount ids or the kernel reports none for one of them.
-/// The ids are planted and no mount is made. A premise that judges owner and mode alone takes it.
+/// The ids are planted and no mount is made. The case makes its directories in a scratch directory of its
+/// own, which the scratch helper has checked, and no answer of the premise skips it. A premise that
+/// judges owner and mode alone takes the directory in each row. One that refuses only a greater id
+/// below, asks for the write bit of others or compares the last directory alone takes it in the row of
+/// mode 1770.
 #[test]
 fn a_tmp_on_another_mount_below_a_sticky_directory_takes_no_worktree() {
-    let fx = Fixture::checking();
-    let real = fs::canonicalize(&fx.tmp).expect("the scratch directory resolves");
-    if let Err(reason) = takes_a_worktree(&real) {
-        eprintln!("skipped: the fixture's scratch directory is not taken: {reason}");
-        return;
-    }
-    let (sticky, level) = (real.join("sticky"), real.join("sticky/level"));
-    directory(&level, 0o700);
-    fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("the mode is set");
+    let scratch = Scratch::within(scratch_root(), "premise-crossing");
+    let sticky = scratch.0.join("sticky");
+    let (level, deep) = (sticky.join("level"), sticky.join("level/deep"));
+    directory(&deep, 0o700);
     let refused = Err(format!(
         "{} is not shown to stand on the mount of the sticky directory above it",
         level.display()
     ));
-    for (above, below) in [
-        (Some(7), Some(8)),
-        (None, Some(7)),
-        (Some(7), None),
-        (None, None),
+    for (tmp, mode, above, below) in [
+        (&level, 0o1777, Some(7), Some(8)),
+        (&deep, 0o1770, Some(8), Some(7)),
+        (&level, 0o1777, None, Some(7)),
+        (&level, 0o1777, Some(7), None),
+        (&level, 0o1777, None, None),
     ] {
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("the mode is set");
         let planted = |at: &Path| match at {
             at if at == sticky => above,
             at if at == level => below,
             _ => Some(1),
         };
-        let taken = takes_a_worktree_by(&level, planted);
+        let taken = takes_a_worktree_by(tmp, planted);
         assert_eq!(taken, refused, "{above:?} {below:?}");
     }
 }

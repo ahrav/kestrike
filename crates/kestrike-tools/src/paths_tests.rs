@@ -1334,23 +1334,27 @@ fn a_lineage_member_that_is_a_link_or_absent_is_refused() {
 /// can write where the two read two mount ids, and where the kernel reports none for either or for
 /// both, and it names the lower one. The ids are planted, each other member of the lineage reads
 /// one id, and no mount is made. A walk that judges owner and mode alone passes each row, and one
-/// that compares only where both ids are read passes the rows with `None`.
+/// that compares only where both ids are read passes the rows with `None`. One that refuses only a
+/// greater id below, or compares the parent asked for alone, passes the row of `deep`.
 #[test]
 fn a_member_on_another_mount_below_a_sticky_directory_is_refused() {
     let scratch = Scratch::new("paths-crossing");
     let sticky = scratch.0.join("sticky");
     let inner = sticky.join("inner");
+    let deep = inner.join("deep");
     private(&sticky);
     private(&inner);
+    private(&deep);
     let clause = "which is not shown to stand on the mount of the sticky directory above it that \
                   group or others can write, so no directory in it is taken";
     for mode in [0o1777, 0o1770, 0o1702] {
         fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("the mode is set");
-        for (above, level) in [
-            (Some(7), Some(8)),
-            (None, Some(7)),
-            (Some(7), None),
-            (None, None),
+        for (parent, above, level) in [
+            (&inner, Some(7), Some(8)),
+            (&deep, Some(8), Some(7)),
+            (&inner, None, Some(7)),
+            (&inner, Some(7), None),
+            (&inner, None, None),
         ] {
             let planted = |at: &Path| match at {
                 at if at == sticky => above,
@@ -1358,7 +1362,7 @@ fn a_member_on_another_mount_below_a_sticky_directory_is_refused() {
                 _ => Some(1),
             };
             assert_eq!(
-                exposed_by(&inner, real_uid(), root_id(), planted),
+                exposed_by(parent, real_uid(), root_id(), planted),
                 Some((inner.clone(), clause)),
                 "{mode:o} {above:?} {level:?}"
             );

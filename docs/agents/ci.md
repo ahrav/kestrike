@@ -6723,7 +6723,10 @@ a directory there is refused where the two ids differ and where one of them
 is not reported, as on a kernel before 5.8 and off Linux. A `..` is no such
 lookup, and in a directory that only its owner can write no id is compared.
 The sentence names the sticky directory and the directory below it, and the
-remedy is a `TMPDIR` outside the sticky one. A directory above
+remedy is a `TMPDIR` outside the sticky one. Every path passes through `/`, so
+where the sticky directory is `/` the remedy is to clear its group and other
+write bits, or to push from a host or a user namespace where only its owner can
+write `/`. A directory above
 the scratch directory whose reported owner the tool classifies as foreign is
 refused whatever the mode
 of the directory that holds it, since its owner can rename what stands below

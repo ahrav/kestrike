@@ -920,7 +920,12 @@ of a fetch's wait or the root's name of an upload error, where that
 reason stands first in its field. The check refuses
 one of the two directories whose mode gives its owner no search
 permission in the same way, with the cure ahead of
-`<path> has mode <mode>, which gives its owner no search permission`. For a build that `current.json` does
+`<path> has mode <mode>, which gives its owner no search permission`. A
+directory that is not shown to stand on the mount of the sticky directory
+above it, which its group or other users can write, is cured by no mode:
+its line opens with
+`a state directory in another place cures this, no mode does: `.
+For a build that `current.json` does
 not name, a person does what the line says: `chmod 00700` on a directory
 of the runner's user, and in place of a link or of another user's
 directory a directory that the runner's user made, with the build's

@@ -22,21 +22,25 @@ either ID cannot be read. A `..` is no such edge. Below a level with no
 group or other write bit nothing changes.
 
 Reason: other accounts can make entries in such a directory, and a mount
-over an entry shows the walk the mount's root in the entry's place. The
-invariant kept: only root and the running user can replace a level of the
-path.
+over an entry shows the walk the mount's root in the entry's place. What
+the walks show: at such an edge the two IDs that they read are equal,
+beside the rules on owner and mode that each walk had.
 
 Choices:
 
 - **The hosts' walk reads the sticky directory's ID ahead of the child's
-  making,** so on a kernel that reports no mount ID the refusal leaves no
-  new directory behind. The ID of the child is read on its handle.
+  making,** so where that ID is not read, as on a kernel that reports
+  none, this child is not made. `existing_private_dir` refuses there ahead
+  of the lookup of an absent child. The ID of the child is read on its
+  handle, so a child that the call made stays where its own ID is then not
+  read or is another.
 - **`ancestors` holds `path` itself to the rule** where its parent is such a
   directory: its callers hand it a state directory or a file they open
   next. A `path` that is still absent is no entry, and in `given_ancestors`
   an absent component is none.
 - **The store reads each ID on an `O_PATH` handle** that follows no link,
-  which reads nothing of the entry. Every error of that read refuses, as an
+  which reads nothing of the entry. The open of that handle alone says that
+  an entry is absent. Every error of the read behind it refuses, as an
   answer about the path and not as a fault of the host.
 - **An ID is read at such an edge alone** in the hosts' and the store's
   walks.
@@ -48,7 +52,8 @@ What is refused now and passed before: a state directory, a private
 directory, an artifact or output path and a custody path that lead through
 a mount directly below `/tmp` or another such directory. The remedy is a
 path outside it, or a mount below a directory that only root or the user
-can write.
+can write. The simulation hosts' check of a build says so in place of its
+advice on a mode.
 
 **The walk that stays as it is:** `owned` of
 `campaign-perf/bench/check/src/custody.rs`, as `trusted` of that file calls

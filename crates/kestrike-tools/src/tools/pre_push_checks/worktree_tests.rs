@@ -373,6 +373,8 @@ fn a_link_is_judged_by_its_owner_where_others_can_write_its_directory() {
 /// maps the reader alone. A link in a sticky
 /// directory that others can write is returned as the path's last name, as a name on the way, after
 /// `..`, and behind a link that stands in a private directory.
+/// Off Linux the walk reads no mount id, so the maker's own links end at the refusal of the directory
+/// they lead to, which stands directly below the sticky one.
 /// Read for another user with no unmapped id, every path is refused at the first directory
 /// below the layout's root.
 #[test]
@@ -453,7 +455,7 @@ fn the_walk_returns_the_first_entry_another_user_owns_in_a_shared_directory() {
         let own = if named.is_empty() {
             expected.clone()
         } else {
-            reached(&shared.join(named))
+            beneath_sticky(&shared.join("private"), reached(&shared.join(named)))
         };
         assert_eq!(
             foreign_entry(Some(&scratch.0), &path, me, Mapping::Whole, mounts),
@@ -2857,7 +2859,9 @@ fn a_directory_others_can_write_is_refused_only_where_the_walk_looks_a_name_up_i
 /// where the two read two mount ids, and where the kernel reports none for either or for both. The ids
 /// are planted, each listed as an ordinary mount, and no mount is made. A walk that judges each level's
 /// own mount and compares no two reaches the directory in each row, and one that compares only where
-/// both ids are read reaches it in the rows with `None`.
+/// both ids are read reaches it in the rows with `None`. One that refuses only a greater id below, asks
+/// for the write bit of others or compares the path's last directory alone reaches it in the row of mode
+/// 1770.
 #[test]
 fn a_directory_on_another_mount_below_a_sticky_directory_is_refused() {
     use std::os::unix::fs::PermissionsExt;
@@ -2865,18 +2869,20 @@ fn a_directory_on_another_mount_below_a_sticky_directory_is_refused() {
     let scratch = crate::paths::tests::Scratch::new("crossing");
     let sticky = scratch.0.join("sticky");
     let leaf = sticky.join("leaf");
-    std::fs::create_dir_all(&leaf).expect("the directories are made");
-    for (path, mode) in [(&leaf, 0o700), (&sticky, 0o1777)] {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-            .expect("the mode is set");
-    }
+    let deep = leaf.join("deep");
+    std::fs::create_dir_all(&deep).expect("the directories are made");
+    std::fs::set_permissions(&leaf, std::fs::Permissions::from_mode(0o700))
+        .expect("the mode is set");
     let listed = [1, 7, 8].map(|id| mount_line(id, "rw")).concat();
-    for (above, level) in [
-        (Some(7), Some(8)),
-        (None, Some(7)),
-        (Some(7), None),
-        (None, None),
+    for (path, mode, above, level) in [
+        (&leaf, 0o1777, Some(7), Some(8)),
+        (&deep, 0o1770, Some(8), Some(7)),
+        (&leaf, 0o1777, None, Some(7)),
+        (&leaf, 0o1777, Some(7), None),
+        (&leaf, 0o1777, None, None),
     ] {
+        std::fs::set_permissions(&sticky, std::fs::Permissions::from_mode(mode))
+            .expect("the mode is set");
         let entries = Stubbed {
             mount: &|held| {
                 Some(Ok(match held {
@@ -2890,7 +2896,7 @@ fn a_directory_on_another_mount_below_a_sticky_directory_is_refused() {
         };
         let walk = walked(
             Some(&scratch.0),
-            &leaf,
+            path,
             crate::ownership::real_uid(),
             Mapping::Whole,
             &entries,

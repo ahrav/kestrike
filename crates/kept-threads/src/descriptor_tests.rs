@@ -1682,8 +1682,10 @@ fn the_scratch_premise_fails_at_the_first_directory_others_can_write() {
 /// The levels are planted: `/tmp` is a mount of its own below a `/` that
 /// only its owner can write, which the chain passes, and `/tmp/own`, the
 /// case's own directory, is another mount below it, which the chain refuses
-/// by name. Each of the two passes alone by its owner, its mode and its
-/// mount record, so a chain that compares no two levels takes the root.
+/// by name, also on the way to a root below it. Each of the two passes alone
+/// by its owner, its mode and its mount record, so a chain that compares no
+/// two levels takes the root. One that refuses only a greater ID below, or
+/// compares the root alone, takes it in the last row.
 #[test]
 fn the_scratch_premise_fails_on_another_mount_below_a_sticky_directory() {
     let users = Users {
@@ -1697,23 +1699,29 @@ fn the_scratch_premise_fails_on_another_mount_below_a_sticky_directory() {
         8 7 0:3 / /tmp/own rw - tmpfs tmpfs rw\n",
     )
     .unwrap();
-    for (owner, mode) in [(0, 0o41777), (1000, 0o41777), (0, 0o41770), (0, 0o41702)] {
+    for (root, owner, mode, above, level) in [
+        ("/tmp/own", 0, 0o41777, 7, 8),
+        ("/tmp/own", 1000, 0o41777, 7, 8),
+        ("/tmp/own", 0, 0o41770, 7, 8),
+        ("/tmp/own", 0, 0o41702, 7, 8),
+        ("/tmp/own/in", 0, 0o41777, 8, 7),
+    ] {
         let planted = |dir: &Path| {
             let (owner, mode, mount) = match dir.to_str() {
                 Some("/") => (0, 0o40755, 1),
-                Some("/tmp") => (owner, mode, 7),
-                _ => (1000, 0o40700, 8),
+                Some("/tmp") => (owner, mode, above),
+                _ => (1000, 0o40700, level),
             };
             Ok(Standing { owner, mode, mount })
         };
         assert_eq!(
-            fit_chain(Path::new("/tmp/own"), users, &table, planted),
+            fit_chain(Path::new(root), users, &table, planted),
             Err(
                 "premise: \"/tmp/own\" stands on the way to the scratch root on another mount \
                  than the sticky directory above it, which its group or others can write"
                     .to_owned()
             ),
-            "{owner} {mode:o}"
+            "{root} {owner} {mode:o} {above} {level}"
         );
     }
 }

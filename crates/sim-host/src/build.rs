@@ -207,14 +207,24 @@ fn binary_mode(dir: &Path) -> Result<(), String> {
 }
 
 const CURE: &str = "chmod 00700 cures this user's directory, another entry gives way to one";
+const MOVE: &str = "a state directory in another place cures this, no mode does";
 
 fn held(dir: &Path) -> Result<(), String> {
+    held_by(dir, file::existing_private_dir)
+}
+
+/// [`held`] with `judge` as the check of each of the two directories.
+fn held_by(dir: &Path, judge: impl Fn(&Path) -> std::io::Result<()>) -> Result<(), String> {
     for held in [dir.to_owned(), dir.join("archive")] {
-        match file::existing_private_dir(&held) {
+        match judge(&held) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            // `existing_private_dir` names `held` in its refusal message.
+            // `existing_private_dir` names `held` or a directory above it in its refusal message.
             Err(error) if error.raw_os_error().is_none() => {
-                return Err(format!("{CURE}: {error}"));
+                let other_mount = error
+                    .get_ref()
+                    .is_some_and(|why| why.is::<file::OtherMount>());
+                let cure = if other_mount { MOVE } else { CURE };
+                return Err(format!("{cure}: {error}"));
             }
             Err(error) => return Err(format!("{}: {error}", held.display())),
             Ok(()) => {
@@ -1047,6 +1057,40 @@ mod tests {
             longest.len() <= crate::status::CAUSE_MAX,
             "the report cuts the cure from a fetch's wait of {} bytes",
             longest.len()
+        );
+        fs::remove_dir_all(&state).expect("cleanup");
+    }
+
+    /// The planted ID of each directory is its inode number, so no two share
+    /// a mount. A check that puts the mode's cure ahead of each refusal
+    /// advises a `chmod` of a directory whose mode is 0700 already.
+    #[test]
+    fn a_refusal_for_the_mount_names_another_place_and_one_for_the_mode_names_chmod() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+        let state = scratch("build-cures");
+        let (sticky, tree) = (state.join("sticky"), state.join("sticky/tree"));
+        crate::file::private_dir(&tree).expect("the two directories");
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("the mode");
+        let apart = |path: &std::path::Path| {
+            crate::file::private_by(path, false, |held| Ok(held.metadata()?.ino()))
+        };
+        assert_eq!(
+            super::held_by(&tree, apart),
+            Err(format!(
+                "a state directory in another place cures this, no mode does: {} is not shown to \
+                 stand on the mount of the sticky directory above it, which its group or other \
+                 users can write",
+                tree.display()
+            ))
+        );
+        fs::set_permissions(&tree, fs::Permissions::from_mode(0o770)).expect("the mode");
+        assert_eq!(
+            super::held(&tree),
+            Err(format!(
+                "chmod 00700 cures this user's directory, another entry gives way to one: {} is \
+                 writable by its group or other users",
+                tree.display()
+            ))
         );
         fs::remove_dir_all(&state).expect("cleanup");
     }

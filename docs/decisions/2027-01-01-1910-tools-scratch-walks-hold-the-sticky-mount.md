@@ -19,8 +19,10 @@ Below a directory with no group or other write bit nothing changes.
 Reason: other accounts can make entries in such a directory. A mount over
 an entry shows the walk the mount's root in the entry's place, and the
 covered entry, which another account can own, stays the name's holder
-wherever the mount does not stand. The invariant kept: only root and the
-running user can replace a directory on the way to the scratch.
+wherever the mount does not stand. What the two walks show: at such an
+edge the two ids that they read are equal, beside the rules on owner and
+mode that each walk had. The module texts name what those rules do not
+see.
 
 Choices:
 
