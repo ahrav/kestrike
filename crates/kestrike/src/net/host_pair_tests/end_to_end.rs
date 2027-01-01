@@ -20,10 +20,10 @@
 //! handed back without its pipe. The reading thread lets that pipe go at a send of its own
 //! that fails, which is at the program's next whole line or at one byte past the bound where
 //! no line end comes; at the pipe's end; and at the latest at the end of the test process. A
-//! later write of the program then meets a closed pipe. Behind the program's client's start
-//! that write fails with the system's word and ends no process: the program set SIGPIPE
-//! ignored ahead of that start, and it writes its lines behind its client's stop. Ahead of
-//! that start the program keeps the action it was started with. A row of
+//! later write of the program then meets a closed pipe. That write fails with the system's
+//! word and ends no process, at any place of the program's run, since the Rust runtime sets
+//! SIGPIPE ignored ahead of the program's `main`. The program writes its lines behind its
+//! client's stop. A row of
 //! the targets file that the pair program printed no line for fails the case behind the
 //! comparison, which names the row.
 //!
@@ -95,17 +95,17 @@
 //!   program that writes on can block on the full pipe. The case keeps the pipe open no
 //!   longer than itself: the client case drops the failure in its panic, and the end of the
 //!   test process closes the pipe in any build, so a still later write of the program can
-//!   meet a closed pipe: behind the program's client's start that write fails with the
-//!   system's word and ends no process, and ahead of that start the program keeps the action
-//!   it was started with. Behind a share's end the
+//!   meet a closed pipe: that write fails with the system's word and ends no process, at any
+//!   place of the program's run, since the Rust runtime sets SIGPIPE ignored ahead of the
+//!   program's `main`. Behind a share's end the
 //!   failure holds no pipe. The reading thread lets that pipe go at a send of its own that
 //!   fails, which is at the program's next whole line or at one byte past the bound where no
 //!   line end comes; at the pipe's end; and at the latest at the end of the test process. A
 //!   later write of the program meets a closed pipe there as well. The case sends the program
-//!   no signal, and the closed pipe ends no program behind its client's start, behind a
-//!   share's end as behind a cut: the program set SIGPIPE ignored ahead of that start, so the
-//!   write fails with the system's word, and it writes its lines behind its client's stop.
-//!   Ahead of its client's start the program keeps the action it was started with. The two
+//!   no signal, and the closed pipe ends no program at any place of its run, behind a
+//!   share's end as behind a cut: the Rust runtime sets SIGPIPE ignored ahead of the
+//!   program's `main`, so the write fails with the system's word. The program writes its
+//!   lines behind its client's stop. The two
 //!   tools hold no device, and a tool past its share or with such a transcript
 //!   is killed and reaped.
 
@@ -160,9 +160,9 @@ const TRANSCRIPT_BYTES: u64 = 1 << 20;
 /// holds none: the reading thread lets the pipe go at a send of its own that fails, which is
 /// at the program's next whole line or at one byte past the bound where no line end comes;
 /// at the pipe's end; and at the latest at the end of the test process. A write of the
-/// program behind that meets a closed pipe: behind the program's client's start it fails with
-/// the system's word and ends no process, and ahead of that start the program keeps the
-/// action it was started with.
+/// program behind that meets a closed pipe: it fails with the system's word and ends no
+/// process, at any place of the program's run, since the Rust runtime sets SIGPIPE ignored
+/// ahead of the program's `main`.
 struct Failed {
     said: String,
     standing: Option<Child>,
