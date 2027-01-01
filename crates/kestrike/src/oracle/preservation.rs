@@ -59,7 +59,13 @@
 //! of the first tenure activated behind the row, and the media of every
 //! tenure below that one, each fenced by then. So no write of a lost owner
 //! lands behind the read; the order of the rows cannot show an invalidation
-//! that was in flight at an earlier one. A member is served when a lookup tagged
+//! that was in flight at an earlier one.
+//!
+//! Two physical allocations under one label are not judged unless the recorder
+//! tells them apart. An exclusion read from an uncertified journal block is
+//! evidence for the replay that applied it, and for no later load.
+//!
+//! A member is served when a lookup tagged
 //! with the activated tenure or a later one, answered after the activation,
 //! hits its label, and that lookup's delivery completes, with the client
 //! accepting both wherever the history records its decision; `check` has
@@ -302,7 +308,9 @@ struct Observed {
 /// whichever side of the invalidation it was read: a committed page that covers the
 /// entry, or the applied removal of its frozen identity, removes it. So it counts for
 /// each unanswered invalidation invoked ahead of the activation, and at each later
-/// activation of the cut as well. A binding says of those invoked ahead of its own row
+/// activation of the cut as well. One that was read from an uncertified journal block is
+/// no evidence for a later load, and no row tells it apart, so it counts here too. A
+/// binding says of those invoked ahead of its own row
 /// alone that they left the entry in place.
 fn observed(
     rows: &[&Row],

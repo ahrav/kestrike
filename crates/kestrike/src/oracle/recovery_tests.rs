@@ -2080,8 +2080,9 @@ enum Step {
     Invoked,
     InvokedByClient,
     TimedOut,
-    /// A timed-out publication of a label of the key.
+    /// A timed-out publication of a label of the key, and an acknowledged one.
     Published(Label),
+    PublishedKnown(Label),
     /// The same, with a deadline that had passed ahead of it.
     PublishedLapsed(Label),
     /// A timed-out publication of a label of the key, as recovery evidence
@@ -2129,6 +2130,14 @@ enum Step {
 /// ahead of it. The bound case less its fact row and the rows of its other
 /// entry is the timed-out arm of
 /// [`an_exclusion_by_an_unknown_outcome_is_inconclusive`].
+///
+/// Where a later tenure activates the cut again, each activation reads the facts
+/// ahead of it alone, and two rows hold that by what each activation can observe.
+/// Damage that the later tenure records excuses nothing of the earlier one, so a
+/// binding of the later fence read for the earlier activation leaves a member with
+/// no service and no excuse. A label that the earlier tenure published takes the
+/// entry out for the later one alone, so the earlier activation, which named a cut
+/// with no entry, would be in doubt where it was judged on the later one's cut.
 #[test]
 fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     use super::preservation::preserved;
@@ -2139,9 +2148,10 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
     let cancelled = Outcome::NoInformation(NoInformation::Cancelled);
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
-    // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
+    // The members, the served and the excused over every account, or the violated rule, or `None` for an unknown
+    // exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 35] = [
+    let cases: [(&[Step], Expected); 37] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2338,6 +2348,32 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             ],
             Err(None),
         ),
+        (
+            &[
+                InvokedByClient,
+                Bound,
+                Activated,
+                Missed,
+                TimedOut,
+                Bound,
+                ActivatedAbove,
+                Damaged,
+                Missed,
+            ],
+            Err(None),
+        ),
+        (
+            &[
+                InvokedByClient,
+                Bound,
+                ActivatedElsewhere,
+                TimedOut,
+                PublishedKnown(B),
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok((0, 0, 0)),
+        ),
     ];
     for (steps, expected) in cases {
         // An interval invalidation needs the entry's version, and a later publication of the entry's label can
@@ -2397,6 +2433,9 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                     let open = s.begin_publish(K, label, BODY, lapsed);
                     s.close(open, Some(timed_out));
                 }
+                PublishedKnown(label) => {
+                    s.publish(K, label, BODY);
+                }
                 PublishedInEvidence(label) => {
                     let open = s.begin_publish(K, label, BODY, None);
                     evidence = Some(s.close(open, Some(timed_out)));
@@ -2446,9 +2485,11 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         );
         let judged = preserved(&history)
             .map(|accounts| {
-                let account = &accounts[0];
-                assert!(account.excused.iter().all(|of| *of == (K, A)), "{steps:?}");
-                (account.members, account.served, account.excused.len())
+                let excused = || accounts.iter().flat_map(|account| &account.excused);
+                assert!(excused().all(|of| *of == (K, A)), "{steps:?}");
+                let members = accounts.iter().map(|account| account.members).sum();
+                let served = accounts.iter().map(|account| account.served).sum();
+                (members, served, excused().count())
             })
             .map_err(|verdict| match verdict {
                 Verdict::Violation(violation) => {
