@@ -55,6 +55,7 @@ use super::host::{Census, Kernel, Started, SysfsKernel};
 use super::lock::{
     DeviceLock, LOCK_NAME, ROUTE_STEP_LOCK, ROUTE_STEP_WAIT, RouteStepLock, RouteStepRefusal,
 };
+use super::lock_state_path_tests::Sleeper;
 use super::replay_control;
 use super::tool::Running;
 use crate::exact_child;
@@ -99,6 +100,13 @@ const HELD: Duration = Duration::from_secs(60);
 const ALIASED: Duration = Duration::from_secs(10);
 /// The bound of a wait that the case of the wait's end lets run out.
 const SHORT: Duration = Duration::from_millis(200);
+/// The bound of each of the two requests in the case of a request that
+/// outlasts its wait: the first runs it out, and a second that takes a
+/// free lock returns well inside it.
+const OUTLASTED: Duration = Duration::from_secs(2);
+/// The name `waited` of `lock.rs` gives the thread of a request that
+/// waits, as a task's `comm` shows it.
+const REQUEST_THREAD: &str = "route-step-lock";
 /// The deadline of the case that runs in a process of its own.
 const ALONE: Duration = Duration::from_secs(60);
 
@@ -496,8 +504,8 @@ fn a_route_step_entry_that_is_a_second_name_of_a_held_device_lock_is_refused_and
 /// acquisition under a short bound answers `TimedOut`, and the first guard
 /// still holds the lock. Once the first guard is let go, a plain
 /// acquisition takes the lock: the thread that the timed-out wait left in
-/// its request holds the lock only until it closes its file, so the plain
-/// acquisition, which waits, takes it behind that.
+/// its request holds the lock only until its untaken grant unlocks it, so
+/// the plain acquisition, which waits, takes it behind that.
 #[test]
 fn a_wait_for_the_route_step_lock_ends_at_its_bound_and_leaves_the_lock_to_its_holder() {
     let fixture = Fixture::new(4096);
@@ -520,6 +528,116 @@ fn a_wait_for_the_route_step_lock_ends_at_its_bound_and_leaves_the_lock_to_its_h
         "(the first guard's acquisition, the answer of a wait under a short bound, the lock held behind \
          that answer, a plain acquisition once the first guard was let go)"
     );
+}
+
+/// A request that outlasted its wait holds the lock no longer than its
+/// untaken grant does, also where a copy of its open file stands in another
+/// process. The lock belongs to the open file, so a child forked while
+/// the request waits holds a descriptor of the file the request later
+/// takes the lock on, and a close of the request's own descriptor leaves
+/// the lock with that child.
+///
+/// A bind's hold has the lock. A request under a bound of two seconds
+/// waits for it, and the case forks a copy of its process once
+/// `/proc/locks` has shown that request waiting: a request that waits
+/// keeps its file open until the lock comes to it, so the copy holds the
+/// request's open file. Where no read of the lock table showed the
+/// request waiting ahead of the fork, the case fails at that premise. The
+/// bound runs out and the request answers
+/// `TimedOut`. The hold is let go, which ends its lock for the copy's
+/// descriptor of the hold's file as well; the thread the wait left in its
+/// request then takes the lock and ends. A second request, on an open
+/// file of its own, takes the lock inside its bound while the copy lives:
+/// the copy is ended by the case's own kill behind that request.
+///
+/// The wrong build this rejects is a request thread that only closes its
+/// file where nobody takes its answer. There the copy keeps the lock, and
+/// the second request answers `TimedOut`.
+///
+/// The case runs in a process of its own: the fork copies every
+/// descriptor of the process, and in the test executable those are the
+/// locks of each case that runs beside this one.
+#[test]
+fn a_request_that_outlasted_its_wait_leaves_the_route_step_lock_to_no_copy_of_its_open_file() {
+    let id = "bind::route_step_lock_tests::\
+              a_request_that_outlasted_its_wait_leaves_the_route_step_lock_to_no_copy_of_its_open_file";
+    exact_child::run(id, ALONE, || {
+        let fixture = Fixture::new(4096);
+        let locks = fixture.device_locks();
+        let kind = |error: io::Error| error.kind();
+        let waits = || lock_requests(&locks).contains(&(ROUTE_STEP_LOCK.to_owned(), true));
+        // Whether a thread of this process still stands in a request for the lock.
+        let requesting = || {
+            (fs::read_dir("/proc/self/task")
+                .into_iter()
+                .flatten()
+                .flatten())
+            .any(|task| {
+                fs::read_to_string(task.path().join("comm"))
+                    .is_ok_and(|name| name.trim_end() == REQUEST_THREAD)
+            })
+        };
+        let hold = RouteStepLock::acquire(&locks)
+            .map(RouteStepLock::unlocked_at_drop)
+            .map_err(kind);
+        let (outlasted, copy, waited_ahead_of_the_fork) = thread::scope(|scope| {
+            let request = scope.spawn(|| {
+                RouteStepLock::acquire_within(&locks, OUTLASTED)
+                    .map(drop)
+                    .map_err(kind)
+            });
+            // A request seen waiting holds its file open from then on, its thread through the
+            // bound and behind it, so a copy forked behind that sight holds a descriptor of it.
+            // A loop that ends at its deadline with no such sight leaves the premise unmet: the
+            // request may then open its file behind the fork.
+            let until = Instant::now() + OUTLASTED;
+            let mut waited = waits();
+            while !waited && Instant::now() < until {
+                thread::sleep(Duration::from_millis(2));
+                waited = waits();
+            }
+            let copy = Sleeper::forked();
+            let outlasted = request.join().expect("the request's thread ends");
+            (outlasted, copy, waited)
+        });
+        let left_in_its_request = requesting();
+        let held = hold.as_ref().map(drop).map_err(|refused| *refused);
+        drop(hold);
+        let until = Instant::now() + HELD;
+        while requesting() && Instant::now() < until {
+            thread::sleep(Duration::from_millis(2));
+        }
+        let request_ended = !requesting();
+        let second = RouteStepLock::acquire_within(&locks, OUTLASTED)
+            .map(drop)
+            .map_err(kind);
+        let copy_lived = copy.is_some_and(Sleeper::killed);
+        assert_eq!(
+            (
+                held,
+                waited_ahead_of_the_fork,
+                outlasted,
+                left_in_its_request,
+                request_ended,
+                second,
+                copy_lived
+            ),
+            (
+                Ok(()),
+                true,
+                Err(io::ErrorKind::TimedOut),
+                true,
+                true,
+                Ok(()),
+                true
+            ),
+            "(the hold's acquisition; premise: the first request was seen waiting ahead of the fork \
+             of the copy; that \
+             request's answer; premise: its thread stood in the request behind that answer; that thread \
+             ended once the hold was let go; a second request behind that; premise: the copy lived \
+             until the case killed it behind the second request)"
+        );
+    });
 }
 
 /// A program that the system's kernel starts holding the lock's open file

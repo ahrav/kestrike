@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-takeover-history-preserves-the-retained-set-hold-rule-for-a-logged-removal",
+  "kind": "contract-change",
+  "changed": "The invariant of the record takeover-history-preserves-the-retained-set : \"excludes, which this crate's owner does not run\" reads \"excludes for a logged removal while admission is open\".",
+  "property_action": {
+    "action": "none",
+    "reason": "The change rewords one clause to the condition that the owner's hold rule has. No rule text, judgment, test list or test outcome changes."
+  }
+}

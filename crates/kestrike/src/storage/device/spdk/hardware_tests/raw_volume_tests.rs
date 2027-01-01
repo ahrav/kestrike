@@ -1244,8 +1244,9 @@ fn scripted_queued(
 /// A scratch directory of the case's own, of mode 0700 and with `prefix` in its name, below `base`, where the
 /// crate's check of a scratch base, [`crate::scratch::checked`], accepts `base` for the running user: from the
 /// base up to `/` each directory is root's or the user's with no write bit for its group or for others, or
-/// sticky and root's. A case writes, changes modes and removes by path, and below such a base no other account
-/// can put another entry on the way to one of those paths.
+/// sticky and root's, and a directory directly below a sticky one that its group or others can write stands on
+/// that one's mount, by the two mount IDs that `statx` reports. A case writes, changes modes and removes by path,
+/// and below such a base no other account can put another entry on the way to one of those paths.
 ///
 /// # Panics
 ///
@@ -1269,7 +1270,9 @@ fn scratch(prefix: &str) -> std::path::PathBuf {
 
 /// A base that another account can write and that is not sticky is refused before any entry is made below it,
 /// and the same directory closed to other accounts is taken. The case makes that base below its own directory,
-/// which no other user can enter.
+/// which no other user can enter. Where the case's own directory stands directly below a sticky directory that
+/// its group or others can write, the check takes the closed base only where `statx` reports the mount IDs of
+/// those two and they name one mount.
 #[test]
 fn a_scratch_base_another_account_can_write_is_refused_before_any_entry_is_made() {
     use std::os::unix::fs::PermissionsExt;

@@ -8,6 +8,7 @@ use std::process::Command;
 use crate::pre_push_checks::push::{top, which};
 use crate::restart::{executable, shell_word};
 use crate::rust_lane_deadline::{cut, lane_script};
+use crate::rust_lane_hosts::uname;
 
 use super::Lane;
 use super::commit::{SCRIPT, checkout, moving, record, tooled};
@@ -300,6 +301,13 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
          'lane-supervise '*) case $3 in git) shift 2; exec \"$@\" ;; esac ;;\nesac\n{first}\nexit 1\n"
     );
     for (at, words) in JUDGED.into_iter().enumerate() {
+        // The lanes `tsan` and `litmus` ask `uname -m` for an AArch64 host ahead of their first tool and end
+        // there on any other, so those two read `aarch64` on every host. Each other lane reads the host's own.
+        let machine = match words[0] {
+            "tsan" | "litmus" => "aarch64",
+            _ => std::env::consts::ARCH,
+        };
+        uname(&lane.bin(), machine);
         let root = checkout(&lane, &format!("judged-{at}"));
         fs::create_dir(root.join("scripts")).expect("the scripts directory is made");
         executable(&root.join("scripts/tool.sh"), &launcher);
