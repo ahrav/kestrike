@@ -244,7 +244,8 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   limits with `admitted` `true` already: an earlier process of that host can have stated them. A tally of lines that
   were not written whole can stand behind that line. The last line speaks of the store that the program reads: where
   that is not the store that the owner reads, it proves nothing of this pair, so stop as behind every other result
-  below. Where it reads `this build runs no standby's wait`, where it refuses the store
+  below. The program runs as host 1 of the store that it opens, so it states limits only where the records name that
+  host standby. Where it reads `this build runs no standby's wait`, where it refuses the store
   with the words `as owner, not host` over a shard whose record names this target standby, or where the plan is on
   `nvme` or `hdd`, no start writes limits and no planned handoff reaches the target: send nothing, release
   `{directory_lock}` with no edit made under it, and escalate to `{escalation_owner}`. The road that stands is a
@@ -252,9 +253,11 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   compare the `volume_bytes`, `keys_max`,
   `object_bytes`, `owners` and `clock` of its owner file with the owner's: the three keys that size a plan's storage
   (`SIZING` of the owner's plan), the count of the owners that share the volume and the clock that dates a fill's life.
-  A key that differs is the one to turn ahead of the next start, and the comparison passes no check of the owner.
-  Then start the target once more on an `ebs` plan and read the pair's line again, in the store that the owner
-  reads, since a target over a store of its own changes nothing there. Go on only where the new last line says that
+  Where a key differs, send nothing, release `{directory_lock}` with no edit made under it, and escalate to
+  `{escalation_owner}` with the key and both values. Where all five read the same, start the target once more on an
+  `ebs` plan and read the pair's line again, in the store that the owner
+  reads, since a target over a store of its own changes nothing there. The comparison passes no check of the owner.
+  Go on only where the new last line says that
   the pair states the limits of this process and the pair's line shows them with `admitted` `true`. Behind every
   other result send nothing, release `{directory_lock}` with no edit made under it, and escalate to
   `{escalation_owner}` with both lines.
@@ -755,6 +758,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   withdrawal, left the shard record's attempt counter as it stood and serves on. The gate's one retry toward the same target resumes again and halts
   `resumed-twice`.
   Read the target's limits on its pair's line of the active volume's record in `kestrike-record`, behind the word `limits`, beside the owner's own.
+  An owner's own sequence enrolls its pair with none, so the owner's line can hold no word `limits` while its storage has limits. The comparison by hand is not available there.
   A line with no word `limits` is a pair that states none: step 1's Deviation says how a target comes to state them.
   A `largest_units` below the owner's is an `object_bytes` in the target's owner file below the owner's. An `admitted` of `false` is a target whose vetting step refused the records as it stated its limits; its exit names what the step refused.
   A target whose process runs a standby's wait (What the code does) writes its pair in its first view period: set the target's `object_bytes` to the owner's value or above, or repair what its vetting step refused, restart the target's process and wait out its first view period. Where the pair then states the new limits with `admitted` `true`, start again at step 1. Where it does not, stop, release `{directory_lock}` where it is held, and escalate to `{escalation_owner}` with both pairs' lines.

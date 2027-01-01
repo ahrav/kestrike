@@ -747,6 +747,7 @@ fn requested_with(
             let held = Cell::new((0_u32, true));
             let views_while_held = Cell::new(0_u64);
             let (drained, transfer_entry) = (Cell::new(false), Cell::new(None));
+            let begun = crate::net::owner_drain_tests::drains_begun();
             let admission_open = Cell::new(false);
             let frozen = Cell::new(None::<u64>);
             let gets_down = Cell::new((0_u64, 0_u64));
@@ -1033,7 +1034,7 @@ fn requested_with(
                 delivered_after: delivered_after.get(),
                 held: held.get(),
                 views_while_held: views_while_held.get(),
-                drained: drained.get(),
+                drained: drained.get() || crate::net::owner_drain_tests::drains_begun() > begun,
                 admission_open: admission_open.get(),
                 transfer_entry: transfer_entry.get(),
                 status: status.get(),

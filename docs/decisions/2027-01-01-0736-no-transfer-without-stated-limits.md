@@ -26,12 +26,13 @@ from one whose limits equal its own, so it refuses both.
   case out for good.
 
 What it costs: a handoff toward a standby that states no limits resumes
-each time, and the deploy gate's one retry then halts `resumed-twice`.
+each time, and the deploy gate's one retry halts `resumed-twice` while
+the pair still states none.
 The standby has to state its limits first. The owner program's `run`
 does that on an `ebs` plan, as
 [the decision ahead of this one](2027-01-01-0545-standby-states-its-limits.md)
-has it. A target planned for `nvme` or `hdd` states none, so a transfer
-toward it always resumes. Where a standby cannot state its limits, its
+has it. A target planned for `nvme` or `hdd` states none, so no transfer
+toward it lands. Where a standby cannot state its limits, its
 shard can leave the owner's host by a stop and a takeover, which
 compares no limits.
 

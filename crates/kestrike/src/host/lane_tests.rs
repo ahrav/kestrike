@@ -1542,6 +1542,7 @@ fn a_transfer_whose_enrollment_read_fails_or_finds_no_pair_on_the_active_volume_
     let mut unpaired = c_states();
     unpaired.pairs.retain(|recorded| recorded.host != c_host());
     assert!(unpaired.live(c_host()).is_some() && unpaired.enrolled(c_host()).is_none());
+    assert!(!super::transferable(&shard_record(), &unpaired, c_host()));
     let elsewhere = crate::failover::restart::tests::store(shard_record(), unpaired);
     let mut other = c_states();
     other.volume = VolumeId::new("vol-0b").unwrap();
@@ -1645,7 +1646,7 @@ fn a_transfer_with_no_statement_of_its_target_or_of_its_owner_is_refused_over_an
     use crate::failover::retire::Stale;
     use crate::failover::takeover::tests::{shard_record, volume_now, with_c};
     let limits = limits_of(40);
-    for (stated, own) in [(None, Some(limits)), (Some(limits), None)] {
+    for (stated, own) in [(None, Some(limits)), (Some(limits), None), (None, None)] {
         let shared = crate::failover::restart::tests::store(shard_record(), with_c());
         if let Some(stated) = stated {
             state_c(&shared, stated);
