@@ -440,8 +440,8 @@ impl Rows {
 }
 
 /// `rows` accepts otherwise valid files containing `disks` or a decision in readable formats that do not admit the
-/// field; [`checked`] rejects them. It reads no digits of such a decision, so a repair that takes the field out is
-/// held to the file's rows and version whatever text the field holds.
+/// field, or a decision of another form than 64 lowercase hexadecimal digits; [`checked`] rejects them. So a repair
+/// that takes a decision out is held to the file's rows and version whatever text the field holds.
 pub(crate) fn rows(bytes: &[u8]) -> Option<Rows> {
     let Values { listing, keys, .. } = values(bytes, false).ok()?;
     Some(Rows {
@@ -485,7 +485,7 @@ pub(crate) fn named(refusal: &DirectoryRefusal) -> Option<Named> {
 }
 
 /// With `by_format` set, `values` returns [`DirectoryError::Disks`] or [`DirectoryError::Decision`] for a field below
-/// the first format that admits it.
+/// the first format that admits it. Without it, `values` decodes no decision and returns `None` for both.
 fn values(bytes: &[u8], by_format: bool) -> Result<Values, DirectoryError> {
     let format = file::format(bytes).map_err(|error| syntax(&error))?;
     if format < READS.0 || READS.1 < format {
@@ -575,9 +575,9 @@ fn values(bytes: &[u8], by_format: bool) -> Result<Values, DirectoryError> {
         disks,
     };
     let held = Keys { reports, requests };
-    let named = |digits: Option<String>, field: &str| match format < DECISIONS {
-        true => Ok(None),
-        false => decision(digits, field),
+    let named = |digits: Option<String>, field: &str| match by_format {
+        true => decision(digits, field),
+        false => Ok(None),
     };
     Ok(Values {
         listing,

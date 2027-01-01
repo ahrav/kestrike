@@ -1056,7 +1056,7 @@ fn under_uncompared_a_candidate_keeps_each_shard_and_the_zone_s_two_values() {
     let both = [1, 2].map(|number| Unkept::ShardLeft(shard(number)));
     assert_eq!(unkept(&further.unwrap_err()), both);
     for field in ["start_decision", "rollback_decision"] {
-        for (format, digits) in [(2, NEW_KEY), (3, NEW_KEY), (2, "3d"), (3, "3d")] {
+        for (format, digits) in [(2, NEW_KEY), (3, NEW_KEY), (2, "3d"), (3, "3d"), (4, "3d")] {
             scratch.directory(|d| {
                 d["version"] = json!(6);
                 d["format"] = json!(format);

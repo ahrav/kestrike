@@ -41,7 +41,8 @@ The line reads `family=directory reads=2-4`. This is the rule of the entry of
 2026-12-26 in [Decisions](../DECISIONS.md) that opens "The reconciler's
 directory file has a format 3", and its order holds here: every loop of the
 zone runs a build that reads format 4 ahead of the first edit that writes it,
-and a rollback writes a lower format without the two fields first. The switch of
+and a rollback first writes a format that the earlier build reads, without the
+two fields, where the file does not stand in one already. The switch of
 executables then waits for one reading under the edit's lock: the `format` of
 the very file that the loop admitted lies in the range that the earlier
 executable prints.
@@ -72,7 +73,9 @@ Limits:
 - The lines print the value as it stands, so a key that somebody writes into one
   of the fields by mistake reaches the journal.
 - A repair under `--uncompared` holds the two fields to nothing, as it does
-  `disks`. Below format 4 it does not read the digits of a decision that the
-  failing file holds, so a malformed one leaves that file's version, hosts and
-  shards held. A digest that such a repair drops shows by its absence from the
+  `disks`. It does not read the digits of a decision that the failing file
+  holds, so a text of the wrong form leaves that file's version, hosts and
+  shards held. A file that no reader decodes, as one that repeats the field or
+  holds a number there, gives none of them, and the approver's check alone holds
+  the candidate to it. A digest that such a repair drops shows by its absence from the
   listing.

@@ -5835,6 +5835,7 @@
    "in": ["`disks` in a file of format 2: raise `format` to 3 once every loop of the zone runs a build that reads format 3",
           "So every loop of the zone runs a build that reads format 3 ahead of the first edit that writes it",
           "first the file goes back to format 2 without `disks`",
+          "and the earlier build starts only behind the check that [RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does) makes of the file that stands",
           "a disk listed under the wrong host passes every check of the file",
           "a person therefore reads the disk blank on its host and binds it there",
           "the loop's `Replace` step of a shard whose disk is lost takes the disk it gives",

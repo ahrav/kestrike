@@ -478,7 +478,8 @@ configuration, and no command ends by that signal.
   them read. Where its format, its shape and its values read, as in a file
   whose listing fails a check, a file of another zone and a file that
   lists `disks` or names a decision under a format that does not admit the
-  field, they hold the candidate to its hosts, its
+  field, or whose decision is a text of another form than 64 lowercase
+  hexadecimal digits, they hold the candidate to its hosts, its
   shards, its `zone_hold` and its `host_roles_max`.
   Every host that the failing file lists stays listed, a host that it
   lists twice among them. Every listed host but the one that the file's
@@ -4010,8 +4011,9 @@ that reads format 3 ahead of the first edit that writes it:
 `reads=2-4` for such a build and `reads=2-2` for an earlier one. A rollback to an earlier build
 takes the other order: first the file goes back to format 2 without `disks`,
 by [the edit rules](../runbooks/failover/README.md#editing-the-directory-file),
-and the running loop admits it, and then the earlier build starts
-([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
+and the running loop admits it, and the earlier build starts only behind the
+check that [RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)
+makes of the file that stands.
 
 A replacement takes an `attached` disk only where the tick's volume listing is
 whole, came in time and shows the disk on its host's instance alone, in no
