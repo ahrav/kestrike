@@ -118,6 +118,8 @@ impl Unit {
         command.args(["--exact", &case, "--nocapture", "--test-threads=1"]);
         command.env(UNIT_DIR, &dir).env(UNIT_SEED, (at + 1).to_string());
         command.env(STEP, format!("{},{}", ends_in[0], ends_in[1]));
+        // A flag that stands in the starter's own environment turns no unit.
+        command.env_remove(LEAVES_EARLY).env_remove(STAYS);
         if let Some(flag) = flag {
             command.env(flag, "1");
         }
