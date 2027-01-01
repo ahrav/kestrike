@@ -5,7 +5,8 @@
 //! The two give one verdict on each of them. Where both fail a history by a rule of
 //! a retained set they name one rule and one row. The check asks the key model ahead
 //! of the retained sets, so on some histories that both fail it names another row,
-//! and the count of those is registered. A change of either judge shows here.
+//! and the count of those is registered. A change of either judge that moves a count
+//! shows here. One that names a third row on a history of that count may move none.
 
 use super::action::ActionKind;
 use super::checker::check;

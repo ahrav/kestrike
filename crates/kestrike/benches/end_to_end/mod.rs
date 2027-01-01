@@ -8,9 +8,10 @@
 //!
 //! - ABOVE THE HANDLE: the adapter reaches a cache through [`adapter::Hosted`] alone, the seam
 //!   whose every call of a cache is one call of the hosted client's public handle, and for the
-//!   peer rows two; beside those the seam reads the host's wall clock, for the header, and at
-//!   a phase's bound the host's CPU-time clock of the runtime's polling thread, which the
-//!   handle does not give and which is no call of a cache. No file
+//!   peer rows two. From the handle the seam reads the runtime's clock, the counters, with a
+//!   span of turns opened or without, and at a phase's bound the CPU time of the runtime's
+//!   polling thread, which the handle reads from that thread's own clock; beside the handle
+//!   it reads the host's wall clock alone, for the header. No file
 //!   here names the request driver, its transport or an engine's client. The volume's
 //!   statistics page is no call of a cache: the adapter asks it of a child of the program,
 //!   which runs the command the settings file names, and reads the seam's clock for the wait.

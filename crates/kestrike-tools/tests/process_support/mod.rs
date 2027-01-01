@@ -1599,11 +1599,11 @@ pub(crate) fn answering(
 /// `hearing` installs on the calling thread a filter that reports each call of number `call`
 /// to a listener. A thread started ahead of the installation sends, for each reported call,
 /// the response `answer` gives, and then one unit to the returned receiver. `answer` takes the
-/// call's index and what the kernel's notice holds of that call: its first argument, as the whole
-/// register, and the id of the thread that made it.
+/// call's index and what the kernel's notice holds of that call: its first two arguments, each as the
+/// whole register, and the id of the thread that made it.
 pub(crate) fn hearing(
     call: libc::c_long,
-    mut answer: impl FnMut(usize, u64, u32) -> libc::seccomp_notif_resp + Send + 'static,
+    mut answer: impl FnMut(usize, [u64; 2], u32) -> libc::seccomp_notif_resp + Send + 'static,
 ) -> std::sync::mpsc::Receiver<()> {
     let (hand, taken) = std::sync::mpsc::channel::<OwnedFd>();
     let (told, answers) = std::sync::mpsc::channel();
@@ -1634,7 +1634,8 @@ pub(crate) fn hearing(
             if unsafe { libc::ioctl(listener.as_raw_fd(), receive, &raw mut notice) } != 0 {
                 return;
             }
-            let mut response = answer(index, notice.data.args[0], notice.pid);
+            let [first, second, ..] = notice.data.args;
+            let mut response = answer(index, [first, second], notice.pid);
             response.id = notice.id;
             // SAFETY: the `ioctl` reads `response`, which lives through the call.
             if unsafe { libc::ioctl(listener.as_raw_fd(), send, &raw mut response) } != 0 {

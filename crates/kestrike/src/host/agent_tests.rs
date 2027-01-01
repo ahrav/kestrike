@@ -6442,6 +6442,53 @@ fn a_latched_held_unsent_entry_counts_its_owned_role_missing() {
     }
 }
 
+/// The final entry of a held load behind a restart through the lineage arm, whose recovery part is a completed one of
+/// kind `lineage`: the agent seals it past the status's freshness bound, the reader decodes it in the held load's
+/// shape and no other, and it credits no owned role in the producer-missing gauge. The alarm evaluator reads the
+/// agent's own decoded reports. On the first, `load-refused` fires alone; over four of them it has fired once and
+/// `producer-missing` once. `hold-recorded-holder`, which reads the kind `lineage` too, stays quiet.
+#[test]
+fn a_held_load_behind_a_lineage_restart_seals_in_its_shape_and_pages_no_recorded_holder() {
+    use crate::failover::report::alarm_tests::report_rows_over;
+    use crate::failover::report::{HeldShape, Recovery, RecoveryKind, RecoveryOutcome};
+    let records = [record(1, OWN, None)];
+    let held = load_final_behind(RecoveryKind::Lineage, &records[0], run(7), unreadable());
+    let mut agent = synced(&records, &[held]);
+    let mut reader = Reader::default();
+    let reports = [0, 1, 2, 3].map(|period| {
+        let now = 10 * STALE_US + period * REPORT_US;
+        let out = at(&mut agent, now, &[]);
+        let sealed = out.report.expect("a report each period");
+        (now, reader.accept(&sealed, reader_key).unwrap())
+    });
+    let part = Recovery {
+        kind: Some(RecoveryKind::Lineage),
+        outcome: Some(RecoveryOutcome::Completed),
+        attempts: Some(1),
+        age_us: Some(5),
+        ..Recovery::UNAVAILABLE
+    };
+    for (now, report) in &reports {
+        let [entry] = report.entries[..] else {
+            panic!("at {now}: one entry: {:?}", report.entries);
+        };
+        assert_eq!(entry.recovery, part, "at {now}");
+        assert_eq!(entry.held_shape(), Some(HeldShape::Load), "at {now}");
+        assert!(entry.held_load() && !entry.held_restart() && !entry.held_unsent());
+        let missing = Members::Known { used: 1, limit: 1 };
+        assert_eq!(report.host.producer_missing, missing, "at {now}");
+    }
+    let fired = |reports: &[(u64, HostReport)]| {
+        report_rows_over(reports.iter().map(|(at_us, report)| (*at_us, report)))
+    };
+    let refused = ("load-refused".to_owned(), 1);
+    assert_eq!(fired(&reports[..1]), std::slice::from_ref(&refused));
+    let missing = ("producer-missing".to_owned(), 1);
+    let mut both = fired(&reports);
+    both.sort();
+    assert_eq!(both, [refused, missing]);
+}
+
 /// The control: under the plant `held-credit` the gauge credits the final held entry of a restart whose bump was
 /// not sent and of a held load, so the case above reads the held-unsent entry's owned role produced in the first
 /// report it checks and fails on its comparison of the gauge, whose left side is the gauge that report sealed. The
@@ -7105,13 +7152,27 @@ fn load_final(
     run: Run,
     load: crate::failover::report::RefusedLoad,
 ) -> Status {
-    use crate::failover::report::{RecoveryKind, RecoveryStatus};
+    load_final_behind(
+        crate::failover::report::RecoveryKind::Restart,
+        record,
+        run,
+        load,
+    )
+}
+
+/// [`load_final`] for a restart whose recovery part completed as `kind`.
+fn load_final_behind(
+    kind: crate::failover::report::RecoveryKind,
+    record: &ShardRecord,
+    run: Run,
+    load: crate::failover::report::RefusedLoad,
+) -> Status {
     let holder = crate::failover::poll::Holder {
         volume: record.active,
         ..crate::failover::takeover::tests::holder_of(host(OWN))
     };
-    let mut recovery = RecoveryStatus::NO_ATTEMPT;
-    recovery.start(RecoveryKind::Restart, 0);
+    let mut recovery = crate::failover::report::RecoveryStatus::NO_ATTEMPT;
+    recovery.start(kind, 0);
     recovery.complete();
     let exit = Exit::Held {
         recovery: Target::of(record),
@@ -7127,15 +7188,19 @@ fn load_final(
 
 /// [`load_final`] for a warm load refused `unreadable` before its stage.
 pub(crate) fn held_load_final(record: &ShardRecord, run: Run) -> Status {
-    let load = crate::failover::report::RefusedLoad {
+    load_final(record, run, unreadable())
+}
+
+/// What a warm load refused `unreadable` before its stage reports of itself.
+fn unreadable() -> crate::failover::report::RefusedLoad {
+    crate::failover::report::RefusedLoad {
         metadata: crate::failover::report::Metadata::Unloadable,
         refusal: Some(crate::storage::LoadRefusal::Unreadable),
         cause: None,
         class: None,
         retention: None,
         served: 0,
-    };
-    load_final(record, run, load)
+    }
 }
 
 /// HELD-RESTART-LATCH for a bring-up held on a refused warm load: its final status seals its entry, at the tenure
@@ -10213,6 +10278,61 @@ fn a_fault_end_behind_a_kept_takeover_tickets_once_through_its_successor_s_entry
     let silent = sealed_of(|_| {}, started(&mut core, Some(None))).expect("its entry");
     assert_eq!(silent.ended, taken, "the takeover stays kept");
     assert_eq!(fired_on_entries(row, &[silent; 3]), 0, "no fault read");
+}
+
+/// The agent keeps a tenure's last status for the next sealed report only where one of the counts that
+/// [`Agent::kept_counts`] names stands above what a sealed report carried for the tenure. A report seals a
+/// tenure's count of 3 unanswered commands. Where the tenure's last status still reads 3 and its successor's
+/// first status reads a known zero, the next report carries the successor's entry with its zero; where the last
+/// status reads 4, that report carries the ended tenure's entry with its 4. An agent that keeps each last status
+/// whose count stands above zero seals the ended tenure's 3 again in the successor's place.
+#[test]
+fn a_last_status_stands_in_the_next_report_for_a_count_above_the_sealed_one_and_for_no_count_a_report_carried()
+ {
+    let records = [record(1, OWN, Some(11))];
+    let first = reporting_status(1).tenure.expect("a serving tenure");
+    // The next attempt of the shard: an activated epoch is twice its attempt count.
+    let second = (first.0, ActivatedEpoch::new(first.1.get() + 2).unwrap());
+    let of = |tenure, count: u32| {
+        let serving = reporting_status(1);
+        let entry = VolumeEntry {
+            tenure: Some(tenure),
+            unanswered: Some(count),
+            ..serving.entry.unwrap()
+        };
+        Status {
+            tenure: Some(tenure),
+            entry: Some(entry),
+            ..serving
+        }
+    };
+    let sealed = |agent: &mut Agent, now: u64, statuses: &[Status]| {
+        let inputs = Inputs {
+            statuses,
+            clock: clock(now),
+            ..Inputs::NONE
+        };
+        let out = agent.turn(now, inputs);
+        let report = Reader::default()
+            .accept(out.report.as_ref().expect("a sealed report"), reader_key)
+            .unwrap();
+        let entry = report.entries.iter().find(|entry| entry.shard.get() == 1);
+        entry.map(|entry| (entry.tenure, entry.unanswered))
+    };
+    for (last, next) in [(3, (second, 0)), (4, (first, 4))] {
+        let mut agent = synced(&records, &[of(first, 3)]);
+        assert_eq!(
+            sealed(&mut agent, REPORT_US, &[]),
+            Some((Some(first), Some(3))),
+            "a report carries the running tenure's count"
+        );
+        let behind = [of(first, last), of(second, 0)];
+        assert_eq!(
+            sealed(&mut agent, 2 * REPORT_US, &behind),
+            Some((Some(next.0), Some(next.1))),
+            "a last status that reads {last}"
+        );
+    }
 }
 
 #[test]
