@@ -38053,6 +38053,27 @@
       "reference": "the text written out whole in each case, with each digest as sha256sum prints it for the file and each path in the escapes of escape_ascii; the digest that FIPS 180-4 lists for the three bytes abc; the kernel's link /proc/<pid>/exe of a process the case started or of the test binary itself; and the replies in the form in which systemctl show of systemd 252 prints the four properties, which every case scripts: no case starts systemctl, so the word's reading of a real unit, the start of that program by the word, a process of another user and a deployment's kept files are judged by no case; the cases of the manager's command run a script in the program's place, and the one that reads the script's environment and standard input runs it in a process whose environment holds a variable and whose standard input is a pipe; a case that reads the scratch directory before and after two runs holds the word to no write there"
     },
     {
+      "id": "third-host-check-fails-on-a-former-owner-s-hit",
+      "property": "third-host-check-asks-a-former-owner; FormerHitFails; SiblingAsksNothing; AnswersUnderTheirTenure",
+      "transition": "one run of the exercise's check over the kernel's UDP socket toward two owners: the serving owner's part, which reads each filled key through the serving owner by the rules of the check over a bound card; then, in the arm that names a former owner and behind a read that the serving owner answered, one GET of each filled key to the former owner through a client of its own, each to the stated deadline; then the result and the line ahead of it",
+      "invariant": "a former owner that serves a filled key, by handing out bytes or by naming an object for the key, fails the check as check:former-hit whatever the serving owner gave; a former owner's miss, a read it turned down with a status, a GET that its client did not admit and its silence to the deadline fail nothing; the sibling's arm sends the former owner no datagram; and the line ahead of the result states the serving owner's reads by kind and the former owner's answers by kind, each under the tenure of the session that gave them, so a check in which every key missed is told from one that read a key",
+      "job": "workspace",
+      "tests": [
+        "net::host_pair_tests::exercise::third_host::plain::a_former_owner_that_misses_each_key_leaves_the_check_as_the_serving_owner_s_part_gave_it",
+        "net::host_pair_tests::exercise::third_host::plain::a_former_owner_that_is_silent_is_asked_to_the_deadline_and_passes",
+        "net::host_pair_tests::exercise::third_host::plain::a_former_owner_s_answer_is_a_hit_a_miss_a_read_it_turned_down_one_not_admitted_or_silence",
+        "net::host_pair_tests::exercise::third_host::plain::the_unreachable_line_tells_a_check_in_which_every_key_missed_from_one_that_read_its_keys",
+        "net::host_pair_tests::exercise::third_host::loopback::a_check_over_the_socket_asks_the_former_owner_in_its_arm_alone_and_fails_on_its_hit"
+      ],
+      "controls": [
+        {
+          "test": "net::host_pair_tests::exercise::third_host::plain::control_a_former_owner_that_serves_a_filled_key_fails_the_check_as_former_hit",
+          "violation": "a former owner serves no filled key"
+        }
+      ],
+      "reference": "the objects each case generates itself from a key's number and its generation, and the module's simulated owner, over its link and behind sockets on the loopback address that answer from eight source ports; no run against an owner of the product stands behind the record: the ignored cases net::host_pair_tests::exercise::third_host::check, fill and load are a cell's to run"
+    },
+    {
       "id": "thp-fallback-requires-absent-control",
       "property": "thp-fallback-requires-absent-control",
       "transition": "the two page-size advice methods of LinuxPlatform over a live mapping",
