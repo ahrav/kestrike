@@ -10882,8 +10882,9 @@ struct WatchedEnd {
     /// The phase and the exit label of each status the agent received, in order, with the host's health bit behind the
     /// turn that received it.
     took: Vec<(Phase, Option<Label>, bool)>,
-    /// The health bit one microsecond past the staleness bound behind the agent's last turn, with no further turn: the
-    /// last receipt is no longer fresh and the silence behind it is inside the restart grace.
+    /// The health bit behind the agent's last turn, which takes no status and comes one microsecond past the staleness
+    /// bound behind the turn ahead of it: at that turn of the agent's clock the last receipt is no longer fresh, and
+    /// the silence behind it is inside the restart grace.
     stale: bool,
     /// The health bit one microsecond past a restart grace behind the agent's last turn.
     past: bool,
@@ -10893,8 +10894,8 @@ struct WatchedEnd {
 
 /// One restart of the warm volume through the blocking driver, started under the exit label `label` over a record that
 /// names C standby. At the first serving turn whose owner has an entry to report, the drive's hook applies `events` to
-/// the authority. The host's agent turns in every reading of the turn clock, one microsecond a reading, and once behind
-/// the incarnation, over the status the link's cell holds and the stored record.
+/// the authority. The host's agent turns in every reading of the turn clock, one microsecond a reading, once behind the
+/// incarnation and once more past the staleness bound, over the status the link's cell holds and the stored record.
 fn watched_end(label: Option<Label>, mut events: Vec<Event>) -> WatchedEnd {
     use crate::host::duties::transfer_tests::{assert_received, turn_beside_record};
     let world = World::warm(false);
@@ -10930,7 +10931,9 @@ fn watched_end(label: Option<Label>, mut events: Vec<Event>) -> WatchedEnd {
     };
     let ran = incarnation(&world, &link, drive);
     turn();
-    let stale = agent.borrow().healthy(now.get() + STALE_US + 1);
+    now.set(now.get() + STALE_US);
+    turn();
+    let stale = agent.borrow().healthy(now.get());
     let past = agent.borrow().healthy(now.get() + RESTART_GRACE_US + 1);
     WatchedEnd {
         ran,
@@ -10945,9 +10948,10 @@ fn watched_end(label: Option<Label>, mut events: Vec<Event>) -> WatchedEnd {
 /// under the exit label the run was started under: each label there is, and none. Under `Held` the host reads unhealthy
 /// at that status; under every other and under none it reads healthy there and unhealthy once the silence behind it
 /// passes the restart grace, in the phase `Closing` as in the phase `Withdrawn`. Between the two readings stands a
-/// third, one microsecond past the staleness bound and inside the grace, with the record unmoved and no later status:
-/// there the bit is the one at the receipt, so a hold does not end with the freshness of its status, which a rule that
-/// counts a hold only while its receipt is fresh turns healthy. No code of the workspace's non-test
+/// third, behind a turn of the agent one microsecond past the staleness bound and inside the grace, with the record
+/// unmoved and no later status: there the bit is the one at the receipt, so a hold does not end with the freshness of
+/// its status, which a rule that counts a hold only while its receipt is fresh turns healthy, by the time the bit is
+/// asked at as by the agent's own last turn. No code of the workspace's non-test
 /// build sends a serving machine the close event, as the record `not-constructed:serving-close` of
 /// `verification/reach/failover.json` states, so the arms that end `Closing` hold an event that the drive's hook adds
 /// behind the withdrawal.
