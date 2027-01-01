@@ -1023,9 +1023,10 @@ pub extern "C" fn fchmod(_file: i32, _mode: u32) -> i32 {
 
 /// The build makes each copy of an archive exclusively and under the archive's permission bits
 /// with the owner's read bit and with no write bit for its group or others. A file created like
-/// one of mode 0600 has mode 0600; like one of mode 0664 and like one of mode 0646, 0644; like
-/// one of mode 0040, whose owner reads it through no bit of its own, 0440. A second file at a
-/// name that stands is refused as one that already exists, and the standing file keeps its bytes.
+/// one of mode 0600 has mode 0600; like one of mode 0664, like one of mode 0646 and like one of
+/// mode 6664, 0644; like one of mode 0040, whose owner reads it through no bit of its own, 0440. A
+/// second file at a name that stands is refused as one that already exists, and the standing file
+/// keeps its bytes.
 ///
 /// The same rows then hold in a child under a umask of 0 and the library [`KEPT_MODE`], where a
 /// file keeps the mode that its creation asked for: a copy created wider, which a later change
@@ -1050,6 +1051,7 @@ fn a_copy_is_created_once_under_its_archive_s_bits_and_its_owner_s_read_bit() {
         (0o600, 0o600),
         (0o664, 0o644),
         (0o646, 0o644),
+        (0o6664, 0o644),
         (0o040, 0o440),
     ] {
         set_mode(&like, bits);
@@ -6486,8 +6488,9 @@ fn a_warm_target_directory_links_the_checked_archives_until_a_changed_digest_rer
         );
         assert_eq!(
             copied.mode() & 0o7777,
-            installed.mode() & 0o7755,
-            "{} has other permissions than {} without the write bits of its group and others",
+            (installed.mode() & 0o755) | 0o400,
+            "{} has other permissions than {} with its owner's read bit and without the write bits \
+             of its group and others",
             copy.display(),
             archive.display()
         );
@@ -7805,12 +7808,14 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 /// The archives that a link reads take a write from no account but the build's user and root,
 /// whatever write bits the install's archives have. Over a copy of the host's install whose
 /// metadata names one more system library, the case's own, and whose record states one patch set
-/// and no row, `libspdk_nvme.a` has a write bit for its group, `libspdk_env_dpdk.a` one for
-/// others and the library's own archive both. A build with no measure stated hands on the record's
+/// and no row, `libspdk_nvme.a` has mode 0620, `libspdk_env_dpdk.a` mode 0646 and the library's
+/// own archive mode 0662. A build with no measure stated hands on the record's
 /// digest and publishes the directory that holds the bare name's copy; a build under a measure
 /// that the record does not state withholds it and publishes the other one. Behind each the
 /// published directory has mode 0700 and each copy that the link takes has the mode of its archive
-/// without those bits. A build that gives a copy its archive's bits whole fails. So does one that
+/// without the write bits of the group and of others, 0600, 0644 and 0640: the library's line
+/// names the one copy beside the plan's in the first build and no copy in the second. A build that
+/// gives a copy its archive's bits whole or one mode for every archive fails. So does one that
 /// makes either directory under the mask of the run alone: the build's umask is 022, under which a
 /// plain directory beside the published one is not closed to others.
 #[cfg(not(spdk_sys_asan))]
@@ -7826,7 +7831,7 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
     std::fs::write(&record, std::format!("Patches: {APPLIED}\n")).unwrap();
     let nvme = warm.lib.join("libspdk_nvme.a");
     let env = warm.lib.join("libspdk_env_dpdk.a");
-    for (archive, mode) in [(&nvme, 0o664), (&env, 0o646), (&own, 0o666)] {
+    for (archive, mode) in [(&nvme, 0o620), (&env, 0o646), (&own, 0o662)] {
         set_mode(archive, mode);
     }
     for (measure, digest) in [(None, APPLIED), (Some("measured"), "")] {
@@ -7836,14 +7841,19 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         let lines = std::fs::read_to_string(script.out.with_file_name("output")).unwrap();
         let handed = std::format!("cargo::rustc-env=SPDK_SYS_INSTALL_PATCHES={digest}");
         assert!(lines.lines().any(|line| line == handed), "{lines}");
-        let mut copies = std::vec![script.copy("libspdk_nvme.a")];
-        copies.push(script.copy("libspdk_env_dpdk.a"));
-        copies.extend(beside_the_plan(&script));
-        assert_eq!(copies.len(), 2 + usize::from(measure.is_none()));
-        for copy in &copies {
-            assert_eq!(mode_of(copy), 0o644, "{measure:?}: {}", copy.display());
-        }
         let published = script.out.join("archives");
+        let line = script.libs.iter().find(|lib| lib.contains("_open_row"));
+        let named = line
+            .expect("the library's line")
+            .strip_prefix("static:-bundle=");
+        assert_eq!(named.is_some(), measure.is_none(), "{:?}", script.libs);
+        let bare = named.map(|name| published.join(std::format!("lib{name}.a")));
+        assert_eq!(beside_the_plan(&script), Vec::from_iter(bare.clone()));
+        let planned = [("libspdk_nvme.a", 0o600), ("libspdk_env_dpdk.a", 0o644)];
+        let planned = planned.map(|(archive, mode)| (script.copy(archive), mode));
+        for (copy, mode) in planned.into_iter().chain(bare.map(|copy| (copy, 0o640))) {
+            assert_eq!(mode_of(&copy), mode, "{measure:?}: {}", copy.display());
+        }
         assert_eq!(mode_of(&published) & 0o777, 0o700, "{measure:?}");
         let plain = script.out.join("plain");
         let made = under_umask(Command::new("mkdir").arg(&plain), 0o022).status();
