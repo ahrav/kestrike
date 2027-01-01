@@ -52,7 +52,7 @@ use kestrike::net::FetchConfig;
 use languages::{LANGUAGES, STRICT, compiled, include, uncommented};
 
 /// The names of the probe's lines, in the order it prints them.
-const LINES: [&str; 34] = [
+const LINES: [&str; 38] = [
     "version",
     "initializer-size",
     "initializer-version",
@@ -86,7 +86,11 @@ const LINES: [&str; 34] = [
     "count",
     "ended",
     "start-few-fetch-boxes",
+    "few-result-slot",
+    "few-result-generation",
     "start-many-fetch-boxes",
+    "many-result-slot",
+    "many-result-generation",
 ];
 
 /// The name of the one line the first program prints where its start is
@@ -554,7 +558,8 @@ mod interface {
     /// ahead of its client's fetch boxes, which are one below the fetch
     /// window, returns the boxes' number, and so does the record whose
     /// client's boxes hold that window and are one more than the receive
-    /// buffers the reserve leaves. A caller's
+    /// buffers the reserve leaves; behind each of the two the result's
+    /// token reads as it stood. A caller's
     /// first program, built the same two ways, starts from a whole record
     /// that names a mappings' file that does not stand, and its start
     /// answers the header's number of a refused `mappings`. That number is

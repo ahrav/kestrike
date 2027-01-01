@@ -15,7 +15,9 @@
  * Last come two starts the library refuses at load: a record that passes
  * every check ahead of its client's fetch boxes, which are one below the
  * fetch window, and the same record with boxes that hold the window and
- * are one more than the receive buffers its reserve leaves.
+ * are one more than the receive buffers its reserve leaves. Behind each of
+ * the two it reads the token of the start's result again: each member as
+ * it stood.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -232,6 +234,8 @@ int main(void)
 	config.principal = 0x0C11;
 	line("start-few-fetch-boxes", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES);
+	line("few-result-slot", result.runtime.slot, 7);
+	line("few-result-generation", result.runtime.generation, 7);
 	/*
 	 * The record that passes every check of its one client, its session
 	 * policy's two values among them: a ceiling of the client's opening
@@ -246,5 +250,7 @@ int main(void)
 	config.silence_floor_us = 2000000;
 	line("start-many-fetch-boxes", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES);
+	line("many-result-slot", result.runtime.slot, 7);
+	line("many-result-generation", result.runtime.generation, 7);
 	return 0;
 }
