@@ -80,7 +80,7 @@ fn help() -> String {
          A mark frees a figure that no run read. It stands on a line of its own directly ahead of a\n\
          paragraph, a table, a heading or a fenced block. It holds for that one heading or fenced\n\
          block, and ahead of a paragraph or a table to the next blank line, heading or fenced block.\n\
-         It is one of\n  \
+         An underline, a rule and a change of a quote's depth end it too. It is one of\n  \
          {}\n\
          and says that the figure is\n  \
          bound          a number that the code or a stated configuration fixes\n  \

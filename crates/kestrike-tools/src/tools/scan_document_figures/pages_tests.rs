@@ -129,6 +129,8 @@ fn a_row_that_opens_with_a_rank_stands_in_its_table_and_a_heading_ends_the_table
         ("# Head | 22\n".to_owned(), vec![3]),
         ("###### Head | 22\n".to_owned(), vec![3]),
         ("#\n33 | 22\n".to_owned(), vec![3]),
+        (format!("> {RANK}2 | 22\n"), vec![3]),
+        ("---\n33 | 22\n".to_owned(), vec![3]),
     ] {
         assert_eq!(readings(&format!("{table}{rows}")), held, "{rows}");
     }
@@ -223,6 +225,64 @@ fn a_mark_directly_ahead_of_a_fenced_block_or_a_heading_holds_to_its_end_alone()
         assert_eq!(marks(&read), held, "{text}");
         assert!(read.untaken.is_empty(), "{text}");
     }
+}
+
+#[test]
+fn a_marked_fenced_block_ends_with_its_quote_and_at_no_sign_of_another_depth_or_indent() {
+    let bound = Some(Kind::Bound);
+    for (text, held) in [
+        (
+            "> <!-- figures: bound -->\n> ~~~text\n> It was 10 ms.\n\nThe drive took\n22 ms.\n",
+            vec![(3, bound), (5, None)],
+        ),
+        (
+            "> <!-- figures: bound -->\n> ~~~text\n> It was 10 ms.\nIt took 22 ms.\n",
+            vec![(3, bound), (4, None)],
+        ),
+        (
+            "<!-- figures: bound -->\n~~~\n    ~~~\n> ~~~\nIt was 10 ms.\n~~~\nIt took 22 ms.\n",
+            vec![(3, bound), (4, bound), (5, bound), (7, None)],
+        ),
+        (
+            "- One.\n  <!-- figures: bound -->\n\n  <!-- figures: bound -->\n  ~~~\n  It was 10 ms.\n\nIt took 22 ms.\n",
+            vec![(1, None), (6, bound), (8, None)],
+        ),
+    ] {
+        assert_eq!(marks(&page(text)), held, "{text}");
+    }
+}
+
+#[test]
+fn a_mark_ends_at_an_underline_a_rule_and_a_change_of_the_quote_s_depth() {
+    let bound = Some(Kind::Bound);
+    for (text, held) in [
+        (
+            "It was 10 ms\n===\nIt took 22 ms.\n",
+            vec![(2, bound), (4, None)],
+        ),
+        (
+            "It was 10 ms\n---\nIt took 22 ms.\n",
+            vec![(2, bound), (4, None)],
+        ),
+        (
+            "It was 10 ms.\n* * *\nIt took 22 ms.\n",
+            vec![(2, bound), (4, None)],
+        ),
+        (
+            "It was 10 ms.\n> It took 22 ms.\n",
+            vec![(2, bound), (3, None)],
+        ),
+    ] {
+        let read = page(&format!("<!-- figures: bound -->\n{text}"));
+        assert_eq!(marks(&read), held, "{text}");
+        assert_eq!(read.parts.iter().filter(|part| part.reading).count(), 2);
+    }
+    // The line behind the quote goes on with its paragraph, so no sentence of that paragraph is freed.
+    let read = page("> <!-- figures: bound -->\n> The drive took\n22 ms.\n");
+    assert_eq!(marks(&read), [(2, None)]);
+    assert!(read.parts[0].reading);
+    let apart = page("> <!-- figures: bound -->\nIt took 22 ms.\n");
+    assert_eq!((marks(&apart), apart.untaken.len()), (vec![(2, None)], 1));
 }
 
 #[test]

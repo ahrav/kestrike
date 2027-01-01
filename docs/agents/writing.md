@@ -46,7 +46,8 @@ bracket in the place of a number tells a reader nothing, so write none.
 Five kinds of figure are free. Where the tool `scan-document-figures` refuses
 one of them, set its mark on a line of its own directly ahead of the paragraph,
 the table, the heading or the fenced block. The mark holds to the next blank
-line, and for a heading or a fenced block to its end.
+line, and for a heading or a fenced block to its end. It holds no further than
+the quote it stands in.
 
 | Mark | The figure is |
 | --- | --- |

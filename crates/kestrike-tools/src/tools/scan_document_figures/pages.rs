@@ -87,6 +87,10 @@ static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled(r"^(?:[-*+]|\d{1,9}[.)]
 
 static HEADING: LazyLock<Regex> = LazyLock::new(|| compiled(r"^#{1,6}(?:\s|$)"));
 
+/// The line under an underlined heading, or a rule.
+static UNDERLINE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"^(?:=+|-+|(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$"));
+
 static DELIMITER: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$"));
 
@@ -225,27 +229,49 @@ fn fence(line: &str) -> Option<(char, usize)> {
 }
 
 fn ends_table(line: &str) -> bool {
-    line.is_empty() || line.starts_with("<!--") || HEADING.is_match(line) || fence(line).is_some()
+    line.is_empty()
+        || line.starts_with("<!--")
+        || HEADING.is_match(line)
+        || UNDERLINE.is_match(line)
+        || fence(line).is_some()
+}
+
+/// `placed` splits `line` into the depth of its quote, its indent behind the last quote sign and its text.
+fn placed(line: &str) -> (usize, usize, &str) {
+    let text = line.trim_start_matches([' ', '\t', '>']);
+    let ahead = &line[..line.len() - text.len()];
+    let indent = ahead.chars().rev().take_while(|sign| *sign != '>');
+    let indent = indent.map(|sign| if sign == '\t' { 4 } else { 1 }).sum();
+    (ahead.matches('>').count(), indent, text.trim_end())
 }
 
 pub fn page(text: &str) -> Page {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(|line| line.trim_start_matches([' ', '\t', '>']).trim_end())
-        .collect();
+    let lines: Vec<(usize, usize, &str)> = text.lines().map(placed).collect();
     let mut reader = Reader::default();
-    let mut open: Option<(char, usize)> = None;
+    let mut open: Option<((char, usize), (usize, usize))> = None;
     let mut at = 0;
     while at < lines.len() {
-        let (number, line) = (at + 1, lines[at]);
-        let marked = at > 0 && DIRECTIVE.is_match(lines[at - 1]);
+        let (number, (depth, indent, line)) = (at + 1, lines[at]);
+        let (before, _, above) = at.checked_sub(1).map_or((0, 0, ""), |above| lines[above]);
+        let marked = DIRECTIVE.is_match(above);
         at += 1;
-        let next = lines.get(at).copied().unwrap_or("");
-        if let Some((sign, length)) = open {
-            if !line.is_empty() && line.trim_start_matches(sign).is_empty() && line.len() >= length
-            {
+        let next = (lines.get(at).filter(|next| next.0 == depth)).map_or("", |next| next.2);
+        if open.is_some_and(|(_, (quoted, _))| depth < quoted) {
+            (open, reader.mark) = (None, None);
+        }
+        if open.is_none() && depth != before && !line.is_empty() {
+            if depth > before {
+                reader.sentences();
+            }
+            reader.mark = None;
+        }
+        if let Some(((sign, length), (quoted, least))) = open {
+            let signs = line.len() >= length && line.trim_start_matches(sign).is_empty();
+            if signs && depth == quoted && indent < least + 4 {
                 (open, reader.mark) = (None, None);
             } else if !line.is_empty() {
+                // A list item that holds the block ends ahead of a line with less indent.
+                reader.mark = reader.mark.filter(|_| depth > quoted || indent >= least);
                 reader.push(number, words(line), reports(line));
             }
         } else if line.is_empty() {
@@ -262,15 +288,19 @@ pub fn page(text: &str) -> Page {
             reader.sentences();
             reader.lead.clear();
             reader.mark = reader.mark.filter(|_| marked);
-            open = Some(opened);
+            open = Some((opened, (depth, indent)));
+        } else if UNDERLINE.is_match(line) {
+            reader.sentences();
+            reader.mark = None;
         } else if line.contains('|') && next.contains('|') && DELIMITER.is_match(next) {
             reader.sentences();
             let first = at - 1;
-            while at < lines.len() && !ends_table(lines[at]) {
+            let held = |row: &(usize, usize, &str)| row.0 == depth && !ends_table(row.2);
+            while lines.get(at).is_some_and(held) {
                 at += 1;
             }
             let rows: Vec<(usize, String)> = (first..at)
-                .map(|row| (row + 1, words(lines[row])))
+                .map(|row| (row + 1, words(lines[row].2)))
                 .collect();
             reader.table(&rows);
         } else {
