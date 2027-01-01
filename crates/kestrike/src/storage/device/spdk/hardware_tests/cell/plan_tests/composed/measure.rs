@@ -342,6 +342,7 @@ pub(super) fn checked_over(var: Var<'_>, sets: (Option<&str>, &str)) -> Result<C
     let cpus = cpus()?;
     startable(&cpus)?;
     let inputs = Inputs::read(var)?;
+    binding::composed_owner(var)?;
     let (compare, end, fills) = (Compare::named(var)?, End::named(var)?, Fills::named(var)?);
     let clock = Provider::named(var)?;
     let journal = Word::named(var)?.beside(clock == Provider::Segment)?;

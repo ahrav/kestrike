@@ -2366,6 +2366,13 @@ pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> 
     super::counted::owner_worded(var)
 }
 
+/// `Ok`, with no word read: the head form's composed check reads nothing of the owner that a run turns.
+pub(crate) fn composed_owner(
+    _var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    Ok(())
+}
+
 /// [`granted`] with `start` as the constructor that decides on the rates.
 ///
 /// # Errors

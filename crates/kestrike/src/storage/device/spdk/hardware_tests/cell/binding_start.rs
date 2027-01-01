@@ -2368,9 +2368,9 @@ pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> 
     Err(Reader::refused("OWNER", &word, unserved))
 }
 
-/// A start form that reads no word of the owner admits `product` and turns the cell's own owner with no word of it.
+/// A start form whose input check reads no word of the owner admits `product`.
 #[test]
-fn a_set_owner_is_refused_at_the_input_check_and_an_unset_one_turns_the_cell_s_own_owner() {
+fn a_set_owner_is_refused_at_the_input_check_and_an_unset_one_is_admitted() {
     use super::inputs_tests::{admitted, refusal};
     let scratch = super::owner_tests::Scratch::new();
     let whole = admitted(&scratch);
@@ -2383,6 +2383,17 @@ fn a_set_owner_is_refused_at_the_input_check_and_an_unset_one_turns_the_cell_s_o
     let unserved = "the start form of the cell starts no owner of the product's";
     let product = refusal(&whole, &[("OWNER", "product")]);
     assert_eq!(product, refused("product", unserved));
+}
+
+/// [`owner_worded`] at the composed measure's input check, in the usage's place of the variable: the start form refuses a set `KESTRIKE_CELL_OWNER` there as at the measure command's.
+///
+/// # Errors
+///
+/// Those of [`owner_worded`].
+pub(crate) fn composed_owner(
+    var: &dyn Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    owner_worded(var)
 }
 
 pub(crate) fn selected(
