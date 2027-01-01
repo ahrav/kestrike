@@ -591,21 +591,27 @@ fn a_row_starts_at_the_first_step_that_reads_its_time() {
 
 /// A row that comes due while a step sends another one starts in that step, where a flight is free for it. The step looks for
 /// it a microsecond ahead of its time, and the turn that sends the first row opens at its time. Both gets then stand in the
-/// link. A step that looked once would leave the second row to the next one, behind the owner's poll or the duties' turn.
+/// link, one of each row's key. A step that looked once would leave the second row to the next one, behind the owner's poll
+/// or the duties' turn. Where each later reading of the step stands a microsecond ahead of the second row's time too, that row
+/// stays for a later step.
 #[test]
 fn a_row_that_comes_due_while_a_step_sends_starts_in_that_step() {
     let plan = planned(&mixed(4));
-    standing_over(&plan, &mut |client, at, objects| {
-        let rows = [get(0, 0), get(10, 1)];
-        let mut tape = armed(&plan, &rows, at, objects, client);
-        let mut readings = [at, at, at, at + 9].into_iter();
-        let clock = &mut || readings.next().or(Some(at + 10));
-        let none = &mut |sample| panic!("no request is answered: {sample:?}");
-        assert_eq!(tape.step(client, clock, none), Ok(false));
-        let sent = frames(&client.net, 1).into_iter();
-        let gets = sent.filter(|frame| frame.kind == Kind::Get).count();
-        assert_eq!((client.in_flight(), client.admitted(), gets), (2, 2, 2));
-    });
+    for (behind_us, due) in [(10, 2), (9, 1)] {
+        standing_over(&plan, &mut |client, at, objects| {
+            let rows = [get(0, 0), get(10, 1)];
+            let mut tape = armed(&plan, &rows, at, objects, client);
+            let mut readings = [at, at, at, at + 9].into_iter();
+            let clock = &mut || readings.next().or(Some(at + behind_us));
+            let none = &mut |sample| panic!("no request is answered: {sample:?}");
+            assert_eq!(tape.step(client, clock, none), Ok(false));
+            let sent = frames(&client.net, 1).into_iter();
+            let gets = sent.filter(|frame| frame.kind == Kind::Get);
+            let gets: Vec<_> = gets.map(|frame| frame.key).collect();
+            assert_eq!(gets, [0, 1].map(key_bytes)[..due], "at {behind_us} us");
+            assert_eq!((client.in_flight(), client.admitted()), (due, due));
+        });
+    }
 }
 
 /// A front starts one flight and as many as the client has places for at the owner, where one row more is due, and the client
