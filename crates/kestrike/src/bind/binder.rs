@@ -1305,6 +1305,8 @@ fn canonical_where(
     let (Some(end), Some(held)) = (walk.chain.last(), walk.current) else {
         return Err(unresolved());
     };
+    #[cfg(test)]
+    super::replay_control::act_ahead_of("walkEnd");
     Ok((walk.opened.swap_remove(*end).path, held))
 }
 

@@ -4293,6 +4293,38 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
     }
 }
 
+/// A path through the process file system leads to another directory for another process, so the rule refuses
+/// the first entry it opens there by the file system type that the entry's descriptor reports, ahead of any
+/// owner: `/proc/self/root/<directory>` is refused at `/proc`, though the directory behind the link passes
+/// the rule by its own path.
+#[test]
+fn a_path_through_procfs_is_refused_at_proc() {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let scratch = private_scratch("procfs");
+    let state = scratch.path().join("state");
+    fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
+    let owner = euid();
+    assert_eq!(
+        private_state_dir(&state, owner),
+        Ok(()),
+        "the premise: the directory passes the rule by its own path"
+    );
+    let through = Path::new("/proc/self/root").join(state.strip_prefix("/").unwrap());
+    let place = |path: &Path| {
+        let entry = fs::metadata(path).unwrap();
+        (entry.dev(), entry.ino())
+    };
+    assert_eq!(
+        place(&through),
+        place(&state),
+        "the premise: the path through /proc/self/root leads to the same directory"
+    );
+    assert_eq!(
+        private_state_dir(&through, owner),
+        Err(std::path::PathBuf::from("/proc"))
+    );
+}
+
 #[test]
 fn bind_refuses_before_any_write_when_the_original_override_cannot_be_read() {
     use std::os::unix::fs::PermissionsExt;

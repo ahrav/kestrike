@@ -1732,6 +1732,38 @@ fn a_file_under_a_directory_another_user_can_write_is_refused_with_that_path() {
     }
 }
 
+/// The loader reads the file of the directory its walk judged. An act at the walk's end renames the file's
+/// parent away and gives its name to another directory, which holds a file of the same name, owner and mode:
+/// a loader that named the file by its path behind the walk would return the planted directory's bytes.
+#[test]
+fn the_loader_reads_the_judged_parent() {
+    let scratch = Scratch::new("owner-config");
+    let [judged, planted, aside] = ["judged", "planted", "aside"].map(|name| scratch.path(name));
+    for (directory, text) in [(&judged, "judged\n"), (&planted, "planted\n")] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+        let file = directory.join("owner.conf");
+        fs::write(&file, text).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let file = judged.join("owner.conf");
+    assert_eq!(read(&file), Ok(b"judged\n".to_vec()), "the premise");
+    let swapped = crate::bind::ahead_of("walkEnd", {
+        let judged = judged.clone();
+        move || {
+            fs::rename(&judged, &aside).unwrap();
+            fs::rename(&planted, &judged).unwrap();
+        }
+    });
+    let loaded = read(&file);
+    drop(swapped);
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"planted\n",
+        "the premise: the act ran, so the file's path leads into the planted directory"
+    );
+    assert_eq!(loaded, Ok(b"judged\n".to_vec()));
+}
+
 /// The file rules over an owner, a mode and a length, in that order, for a process of user 1000: a file of root
 /// or of the process, closed to group and others, of at most the bound.
 #[test]
