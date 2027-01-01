@@ -523,6 +523,29 @@ fn a_flight_under_another_seed_than_the_client_s_first_is_a_cut() {
     });
 }
 
+/// A start is a reading of the client's clock: one below the client's last reading is a cut that starts nothing, and one
+/// ahead of it is the last reading from then on. So a flight that is given up before the client took it ends at the reading of
+/// its start and not ahead of it.
+#[test]
+fn a_start_is_a_reading_of_the_client_s_clock() {
+    standing(&mut |client, at, objects| {
+        let back = client.start((at, at - 1), request(Op::Get, 0), objects);
+        assert_eq!((back, client.in_flight()), (Err(Cut::new("clock")), 0));
+        let start = at + 5;
+        client
+            .start((at, start), request(Op::Get, 0), objects)
+            .unwrap();
+        client.withdraw();
+        let mut ends = Vec::new();
+        let end = &mut |flight: Flight, outcome, end_us| {
+            ends.push((flight.start_us, outcome, end_us));
+            Ok(())
+        };
+        client.turn(&mut || Some(at + 9), end).unwrap();
+        assert_eq!(ends, [(start, Outcome::Error, start)]);
+    });
+}
+
 /// Each turn whose poll finds the link failed is a cut that names the link's error, and the flight that stands stays the
 /// client's. Once the link carries again, a turn goes on.
 #[test]

@@ -35,7 +35,8 @@
 //!   or behind it the fill ends as an error, though the owner can have published it. So does a request that the client
 //!   took no slot for until then.
 //! - ONE-CLOCK: each reading that a turn and its caller take of the clock stands at or behind the one before it, over the
-//!   client's life. A clock that goes back or does not read is a cut.
+//!   client's life. The start of a flight and the begin of a tape are such readings. A clock that goes back or does not read
+//!   is a cut.
 
 use std::cell::RefCell;
 use std::fmt::Debug;
@@ -567,8 +568,9 @@ impl<'m> TapeClient<'m> {
         held.count()
     }
 
-    /// Starts a flight for `request` of one of `objects`, asked for at `intended_us` and started at `start_us`, a
-    /// [`read`](Self::read) of the clock that the turns take. This is the flight's construction: its deadline counts from
+    /// Starts a flight for `request` of one of `objects`, asked for at `intended_us` and started at `start_us`, a reading
+    /// of the clock that the turns take. It counts as the client's last one ([`read`](Self::read)).
+    /// This is the flight's construction: its deadline counts from
     /// `start_us`, and the bytes of a fill are generated here, behind that reading. The turn in which the product's client
     /// has a slot for it writes its own reading over `start_us` as the start of the sample, so the interval from there holds
     /// no generation of those bytes. The request is sent there or in a later turn, once the client's batch has room. The
@@ -580,8 +582,8 @@ impl<'m> TapeClient<'m> {
     ///
     /// The cut names a request of no class, a class among the objects that has no body, holds fewer than eight bytes or
     /// passes one extent, a fill of a class that is not the plan's at that index, an invalidation, which no tape holds,
-    /// another seed than that of the client's first flight, or a start whose deadline passes the clock's end. The client
-    /// then holds no flight for the request.
+    /// another seed than that of the client's first flight, a start below the client's last reading, or one whose deadline
+    /// passes the clock's end. The client then holds no flight for the request.
     pub(super) fn start(
         &mut self,
         (intended_us, start_us): (u64, u64),
@@ -612,6 +614,7 @@ impl<'m> TapeClient<'m> {
             let why = format!("client: key {key} under seed {other} and not the client's {seed}");
             return Err(Cut::new(why));
         }
+        let start_us = self.read(&mut || Some(start_us))?;
         let deadline_us = start_us
             .checked_add(self.wait_us)
             .ok_or_else(|| Cut::new("client: a deadline past the clock"))?;
