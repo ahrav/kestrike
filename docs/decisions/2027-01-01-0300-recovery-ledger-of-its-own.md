@@ -79,11 +79,12 @@ It does not follow a test helper that stands inside a product file. Files of
 that kind were added by hand where the helper sets a geometry, a budget, a
 hasher, a device's acceptance, an authority or a record, drives a step of a
 history or feeds a verdict. They stand under `crates/kestrike/src/storage/`,
-with `net/packet.rs` beside them. Left out are those of `net/owner.rs`,
-`net/client.rs` and `net/serve.rs`, most of which read a state, and those under
-`host/` and `failover/`. Nor does it follow product code: a product file beyond
-a row's statement, mutant and `code` is not followed for that row, and where it
-stands in the list through another row, a change of it opens the whole ledger.
+with `net/packet.rs` and `host/agent.rs`, which sets a clock, beside them. Left
+out are those of `net/owner.rs`, `net/client.rs` and `net/serve.rs`, most of
+which read a state, and the others under `host/` and `failover/`. Nor does it
+follow product code: a product file beyond a row's statement, mutant and `code`
+is not followed for that row, and where it stands in the list through another
+row, a change of it opens the whole ledger.
 A file that a row rests on and the list lacks is a gap to add, with its row, and
 a credit says what ran at its own commit.
 

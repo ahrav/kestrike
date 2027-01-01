@@ -141,6 +141,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -207,6 +208,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "a-takeover-history-preserves-the-retained-set": {
@@ -245,6 +249,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -319,6 +324,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "a-tenure-fencer-trace-correspondence": {
@@ -393,6 +401,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -461,6 +470,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "b-a-warm-load-handed-a-saturated-coverage-page-omits-its-members": {
@@ -528,6 +540,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -604,6 +617,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "b-recovery-history-saturation-witnesses": {
@@ -1022,6 +1038,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -1088,6 +1105,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "c-suffix-replay-keeps-the-untouched-set-under-a-hole-at-each-position": {
@@ -1137,6 +1157,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -1203,6 +1224,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "c-warm-attach-counts-what-each-corruption-row-installs-and-gives-up": {
@@ -1300,6 +1324,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -1366,6 +1391,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "d-a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-held-at-the-owners-kill-load-ends-open": {
@@ -1398,6 +1426,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -1464,6 +1493,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "d-placement-behind-a-close-writes-no-returned-unit": {
@@ -1798,6 +1830,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -1864,6 +1897,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "e-planned-handoff-to-a-target-of-equal-slots-and-a-larger-reserve-resumes-ahead-of-the-withdrawal": {
@@ -2043,6 +2079,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -2109,6 +2146,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "b-coverage-write-covers-before-its-request-and-commits-each-merge": {
@@ -2148,6 +2188,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -2215,6 +2256,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "c-damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version": {
@@ -2366,6 +2410,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -2432,6 +2477,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "b-unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal": {
@@ -2465,6 +2513,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -2531,6 +2580,9 @@
         "crates/kestrike/src/storage/volume/write_guard.rs",
         "crates/kestrike/src/storage/volume_fixture.rs",
         "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/failover/report/alarms.json"
       ]
     },
     "a-a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference": {
@@ -2874,6 +2926,7 @@
         "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
         "crates/kestrike/src/failover/zone_loop_tests/observe.rs",
         "crates/kestrike/src/failover/zone_loop_tests/world.rs",
+        "crates/kestrike/src/host/agent.rs",
         "crates/kestrike/src/host/agent_tests.rs",
         "crates/kestrike/src/host/duties_capture_tests.rs",
         "crates/kestrike/src/host/duties_reclaim_tests.rs",
@@ -2946,6 +2999,7 @@
         "crates/kestrike/src/storage/writable_tests.rs"
       ],
       "texts": [
+        "crates/kestrike/src/failover/report/alarms.json",
         "crates/kestrike/src/net/takeover_history_tests/preserve_replay_fixtures/",
         "quint/preserve.qnt"
       ]
@@ -3031,6 +3085,14 @@
         "crates/kestrike/src/storage/recovery/unwritten_tests.rs",
         "crates/kestrike/src/storage/recovery_judge.rs",
         "crates/kestrike/src/storage/seeded.rs"
+      ],
+      "texts": [
+        "crates/kestrike/src/storage/recovery/fixtures/checkpoint-1.slot",
+        "crates/kestrike/src/storage/recovery/fixtures/checkpoint-placed-1.slot",
+        "crates/kestrike/src/storage/recovery/fixtures/checkpoint-sealed-1.slot",
+        "crates/kestrike/src/storage/recovery/fixtures/delta-1.blocks",
+        "crates/kestrike/src/storage/recovery/fixtures/delta-placed-1.blocks",
+        "crates/kestrike/src/storage/recovery/fixtures/delta-sealed-1.blocks"
       ]
     },
     "e-transfer-keeps-the-sealed-record-in-the-suffix-model": {
