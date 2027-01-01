@@ -604,15 +604,18 @@ What a caller can count on from an INVALIDATE that the owner acknowledged:
   coverage page holds 4 intervals of one key: a fifth that neither meets nor
   touches the four makes the page hold one interval from their lowest
   version to their highest, which keeps out the versions between them too.
-  A coverage page that is full holds for every key on it, the keys that no
-  INVALIDATE named among them: from then on the owner takes no PUT of any of
+  A coverage page is written saturated where one more entry would take it past
+  its largest size, or where the store refuses it for its size. A page at just that
+  size is not saturated and still takes PUTs of the keys that no INVALIDATE named.
+  A saturated page holds for every key on it, those keys among them: from then on
+  the owner takes no PUT of any of
   them, and from its next restart or a standby's takeover on each of them
   reads missing. Until then an object of a key that no INVALIDATE named can
   still be served
   ([Invalidated keys](sizing.md#invalidated-keys)).
 - **So a PUT of a version that no INVALIDATE named can be refused,** for the
   shard's life: it ends `Failed` with status 30, and with status 27 where the
-  owner knows the page full when the PUT begins
+  owner knows the page saturated when the PUT begins
   (`docs/agents/hosted-client.md`, "Status and endpoint"). The same version
   sent again is refused again. A version above every interval that was sent
-  for its key meets that refusal on a full page alone.
+  for its key meets that refusal on a saturated page alone.
