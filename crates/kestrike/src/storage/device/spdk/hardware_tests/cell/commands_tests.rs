@@ -17716,6 +17716,28 @@ struct LongRows {
 
 type Ran = (String, std::process::ExitStatus, String, String);
 
+type LongRow = (&'static str, fn(&LongRows) -> Result<(), String>);
+
+const LINKED_ROWS: [LongRow; 5] = [
+    (
+        "a linked executable, the caller's HOME",
+        LongRows::a_linked_executable_under_the_caller_s_home,
+    ),
+    (
+        "a linked executable, the case's HOME",
+        LongRows::a_linked_executable_under_the_case_s_home,
+    ),
+    (
+        "a linked executable, TMPDIR one level",
+        LongRows::a_linked_executable_one_level_under_tmpdir,
+    ),
+    (
+        "a linked executable, a shared TMPDIR",
+        LongRows::a_linked_executable_under_a_shared_tmpdir,
+    ),
+    ("a linked executable, no base", LongRows::no_base),
+];
+
 fn standing_home_base() -> Result<std::path::PathBuf, String> {
     let unmade = |_: &Path| Err(std::io::Error::other("the case makes no entry in HOME"));
     home_base_by(
@@ -17743,6 +17765,22 @@ fn a_full_out_matrix_whose_every_row_is_skipped_fails() {
 
 impl LongRows {
     fn new() -> Self {
+        let executable = std::env::current_exe().unwrap();
+        Self::over(Self::admitted(executable.parent().unwrap()))
+    }
+
+    /// `admitted` returns, in a head tree, the path by which the crate's rule of a scratch base admits `beside`, or its refusal. A start tree holds no rule, and `admitted` returns `beside` there.
+    fn admitted(beside: &Path) -> Result<std::path::PathBuf, String> {
+        let admitted = std::cell::Cell::new(Ok(beside.to_owned()));
+        super::binding::head_form! {
+            let ruled = super::device_tests::BuildScratch::ruled(beside);
+            admitted.set(ruled.map_err(|entry| format!("the rule refuses {}", entry.display())));
+        }
+        admitted.into_inner()
+    }
+
+    /// `over` takes what `admitted` returned for the executable's directory. The probe of that directory and the link of the executable stand under the admitted path, which the rule walked, and under no other spelling of it. A refusal leaves no root there, and it is the reason of each row that needs the link.
+    fn over(admitted: Result<std::path::PathBuf, String>) -> Self {
         let roomless = |base: &Path| matrix_socket_room(&rooted(base, NARROWEST)).is_err();
         let stateless = |base: &Path| state_socket_room(&rooted(base, NARROWEST)).is_err();
         let shortest = deep(Path::new("/"));
@@ -17763,15 +17801,11 @@ impl LongRows {
         let away = long.join("home");
         super::owner_tests::private(&scratch.held_at(&away));
         let executable = std::env::current_exe().unwrap();
-        let beside = executable.parent().unwrap();
-        let refused = std::cell::Cell::new(None::<std::path::PathBuf>);
-        super::binding::head_form! {
-            refused.set(super::device_tests::BuildScratch::ruled(beside).err());
-        }
-        let refused = refused.into_inner();
-        let refused = refused.map(|entry| format!("the rule refuses {}", entry.display()));
-        let beside_read = (refused.clone()).map_or_else(|| probed(beside), ByWidth::Refused);
-        let home = match beside_read {
+        let beside = match &admitted {
+            Ok(beside) => probed(beside),
+            Err(refusal) => ByWidth::Refused(refusal.clone()),
+        };
+        let home = match beside {
             ByWidth::Every => standing_home_base(),
             _ => home_base(std::env::var_os("HOME").map(std::path::PathBuf::from)),
         };
@@ -17779,7 +17813,7 @@ impl LongRows {
             ByWidth::Every => Ok(base),
             read => Err(read.to_string()),
         });
-        let staged = refused.map_or_else(|| Ok(Scratch::under(beside)), Err);
+        let staged = admitted.map(|beside| Scratch::under(&beside));
         let stage = |staged: &Scratch| {
             let staging = deep(staged.path());
             made_private(&staged.anchored(), &staged.held_at(&staging));
@@ -17793,7 +17827,7 @@ impl LongRows {
         Self {
             long,
             away,
-            beside: beside_read,
+            beside,
             home,
             linked,
             eligible: pid.map_err(|why| why.to_string()),
@@ -17802,6 +17836,27 @@ impl LongRows {
             staged,
             scratch,
         }
+    }
+
+    /// `ran` runs one row and returns whether it ran. `tell` takes the line of a row that skips, its label and its reason.
+    fn ran(&self, (label, row): LongRow, tell: &mut dyn FnMut(String)) -> bool {
+        let ran = match self.executable.to_str() {
+            Some(_) => row(self),
+            None => Err("the test executable's path is not UTF-8".to_owned()),
+        };
+        if let Err(why) = &ran {
+            tell(format!("skipped: {label}: {why}"));
+        }
+        ran.is_ok()
+    }
+
+    /// `linked_ran` runs the five rows that start a link of the executable. The last line that `tell` takes counts the rows that ran.
+    fn linked_ran(&self, tell: &mut dyn FnMut(String)) -> [bool; 5] {
+        let ran = LINKED_ROWS.map(|row| self.ran(row, tell));
+        let count = ran.iter().filter(|ran| **ran).count();
+        let rows = ran.len();
+        tell(format!("{count} of {rows} rows of a linked executable ran"));
+        ran
     }
 
     fn left(&self, row: Row<'_>) -> Vec<std::ffi::OsString> {
@@ -17948,12 +18003,13 @@ impl LongRows {
     }
 
     fn a_linked_executable_under_the_caller_s_home(&self) -> Result<(), String> {
+        let program = self.linked()?;
         if matches!(self.beside, ByWidth::Refused(_)) {
             return Err("the executable's row shows the base under HOME".to_owned());
         }
         let row = Row {
             label: "a linked executable, the caller's HOME",
-            program: self.linked()?,
+            program,
             temporary: &self.long,
             home: Home::Inherited,
         };
@@ -17981,6 +18037,7 @@ impl LongRows {
     }
 
     fn a_linked_executable_one_level_under_tmpdir(&self) -> Result<(), String> {
+        let program = self.linked()?;
         let one = self.scratch.path();
         let nested = matrix_socket_room(&rooted(&rooted(one, NARROWEST), NARROWEST));
         match (nested, probed(one)) {
@@ -17990,7 +18047,7 @@ impl LongRows {
         }
         let row = Row {
             label: "a linked executable, TMPDIR one level",
-            program: self.linked()?,
+            program,
             temporary: one,
             home: Home::Set(&self.away),
         };
@@ -18096,42 +18153,48 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
     }
     assert_eq!(super::tools::children_awaited(), Ok(()));
     let rows = LongRows::new();
-    let text = match rows.executable.to_str() {
-        Some(_) => Ok(()),
-        None => Err("the test executable's path is not UTF-8".to_owned()),
+    let mut tell = |line: String| eprintln!("{line}");
+    let executable = rows.ran(("the executable", LongRows::the_executable), &mut tell);
+    let outside = "the executable, a TMPDIR outside UTF-8";
+    rows.ran((outside, LongRows::a_tmpdir_outside_utf_8), &mut tell);
+    let [callers, cases, ..] = rows.linked_ran(&mut tell);
+    some_full_out_row_ran(&[executable, callers, cases]);
+}
+
+/// A refusal of the executable's directory leaves no link, so no linked row starts a child: each says so on a line of its own with the refusal as its reason, and the last line counts the rows that ran. The rows' temporary directory has no room for a socket, which is a reason to skip as well. Rejects a row that reads the base under HOME or that room ahead of its link and skips for it, and rows that end with no count.
+#[test]
+fn each_linked_row_skips_for_the_refusal_of_the_executable_s_directory_and_the_last_line_counts_them()
+ {
+    let scratch = Scratch::new();
+    let roomless = deep(scratch.path());
+    made_private(&scratch.anchored(), &scratch.held_at(&roomless));
+    let mut rows = LongRows::over(Err("the rule refuses /refused".to_owned()));
+    rows.scratch = Scratch::under(&roomless);
+    let mut told = Vec::new();
+    let ran = rows.linked_ran(&mut |line| told.push(line));
+    assert_eq!((ran, rows.runs.get()), ([false; 5], 0), "{told:?}");
+    let refused = |(label, _): LongRow| {
+        format!("skipped: {label}: no link of the executable: the rule refuses /refused")
     };
-    let run = |label: &str, row: fn(&LongRows) -> Result<(), String>| {
-        let ran = text.clone().and_then(|()| row(&rows));
-        if let Err(why) = &ran {
-            eprintln!("skipped: {label}: {why}");
-        }
-        ran.is_ok()
+    let mut lines = LINKED_ROWS.map(refused).to_vec();
+    lines.push("0 of 5 rows of a linked executable ran".to_owned());
+    assert_eq!(told, lines);
+}
+
+/// In a head tree the staging root stands under the path that the rule returns for the executable's directory, here for a directory named through a symbolic link, which could name another directory behind the check. Rejects a fixture that keeps the verdict and stages under the path as spelled.
+#[test]
+fn the_link_of_the_executable_is_staged_under_the_path_that_the_rule_admits() {
+    let own = super::device_tests::BuildScratch::new();
+    let (directory, alias) = (own.path().join("directory"), own.path().join("alias"));
+    super::owner_tests::private(&directory);
+    std::os::unix::fs::symlink(&directory, &alias).unwrap();
+    let rows = LongRows::over(LongRows::admitted(&alias));
+    let staged = rows.staged.as_ref().expect("the rule admits the directory");
+    let walked = match include_str!("binding.rs") == include_str!("binding_start.rs") {
+        true => alias,
+        false => std::fs::canonicalize(&directory).unwrap(),
     };
-    let long = [
-        run("the executable", LongRows::the_executable),
-        run(
-            "a linked executable, the caller's HOME",
-            LongRows::a_linked_executable_under_the_caller_s_home,
-        ),
-        run(
-            "a linked executable, the case's HOME",
-            LongRows::a_linked_executable_under_the_case_s_home,
-        ),
-    ];
-    run(
-        "a linked executable, TMPDIR one level",
-        LongRows::a_linked_executable_one_level_under_tmpdir,
-    );
-    run(
-        "a linked executable, a shared TMPDIR",
-        LongRows::a_linked_executable_under_a_shared_tmpdir,
-    );
-    run(
-        "the executable, a TMPDIR outside UTF-8",
-        LongRows::a_tmpdir_outside_utf_8,
-    );
-    run("a linked executable, no base", LongRows::no_base);
-    some_full_out_row_ran(&long);
+    assert_eq!(staged.path().parent(), Some(walked.as_path()));
 }
 
 #[test]
