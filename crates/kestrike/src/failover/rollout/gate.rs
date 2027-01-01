@@ -116,6 +116,10 @@
 //! - HANDED: A successor takes its predecessor's record at its first successful rebuild ([`Gate::succeed`]).
 //!   During that rebuild, each log row must repeat a row of the record. The gate returns
 //!   [`RebuildError::Conflict`] for the first log row that fails this check.
+//!   The successor takes no name, no superseded pair, no passed name bound and no ended move identity: a new gate
+//!   is the way past the bounds of both. It names anew what the held reports of its own ticks list, and it accepts
+//!   a `HostMove` under an identity that its predecessor ended. So the controller sends a successor no copy of a
+//!   `HostMove` whose `HostMoved` was accepted.
 //! - WAIT: a refused rebuild returns the gate to its rebuild wait. A seeded gate is one whose first rebuild
 //!   succeeded. Admission and delivery require a successful rebuild. During the rebuild wait, the gate refuses
 //!   each install with [`Reason::Rebuilding`].
@@ -4779,6 +4783,8 @@ impl Gate {
     /// gate that holds a wave it ends every verified and every abandoned restart, those of `release` included.
     /// Before the gate's first install, `release` retains the restarts the gate holds as evidence.
     /// A row whose evidence ended stays `Superseded` until its spacing has passed; the gate then drops the row.
+    /// The row that a dropped retry had replaced stays `Replaced`. It stands for no action any more, and nothing bounds
+    /// how many such rows stay.
     /// `forget` retains an abandoned row with the row's release affiliation unset ([`Admitted::of`]):
     /// it is no canary of its release installed again, and a replaced row whose retry it is stands for nothing
     /// ([`Gate::canary`]). So the accounting holds the unreleased and ended actions, every handoff as the receipt a
