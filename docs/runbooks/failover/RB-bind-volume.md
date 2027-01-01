@@ -1561,10 +1561,13 @@ What the read does not see:
     failed, or the function's bus mastering read off while a request of its own stayed pending or its
     pending requests could not be read.
     A release that holds ahead of the undo behind the port's own
-    stop with the teardown's deadline not passed, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
+    stop ends with status 1 and neither line
     where the client's own clear of the function reads back and the function then shows no request
-    pending. Where the deadline had passed by the refusal's return, the release's watchdog asks the client to
-    contain: the client parks with its attempt at the first line and publishes no `end` record. Where the clear
+    pending, in two cases: a pool refuses its release with the teardown's deadline not passed, or the watchdog
+    could not be armed, which leaves the release no deadline to pass. Where a pool refused and the deadline had
+    passed by the refusal's return, the release's watchdog asks the client to
+    contain: the client parks with its attempt at the first line and publishes no `end` record. A release whose
+    watchdog could not be armed has no deadline and so never parks with the first line on that account. Where the clear
     does not read back or a request stays pending, the client parks, with the
     second line as a best effort: behind its attempt at its `end` record where its starter did not unwind, and
     with no attempt at the record where it did. Each line is written at most once for each call that parks and possibly not at

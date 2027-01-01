@@ -1034,7 +1034,10 @@ uint32_t kestrike_version(void);
  * start ends at or behind the
  * environment's native initialization with no stop of a port proven, and the
  * network function is not shown stopped: its bus mastering off and, read
- * behind that, no request of its own pending. Where a port of the
+ * behind that, no request of its own pending. A start whose release was
+ * held ahead of its look at the function, its teardown deadline passed
+ * where the release asked for its watchdog, counts as not shown stopped
+ * with nothing read and nothing written. For every other, where a port of the
  * start's environment holds the function, the library clears its bus
  * mastering through the function's command register, once, and reads the
  * clear back; where none does, it writes nothing and reads that register

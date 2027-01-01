@@ -747,8 +747,9 @@
 //! the end of this section says.
 //!
 //! A start that ends at or behind its environment's native initialization
-//! with no stop of its port proven has its network function shown
-//! stopped, once, on its polling thread: its bus mastering cleared and read
+//! with no stop of its port proven is asked to show its network function
+//! stopped, once, on its polling thread, but for a stop that its release
+//! did not admit: its bus mastering cleared and read
 //! back where the start is shown to control that function, by a port of
 //! its environment at the recorded address, and read, with nothing
 //! written, where it is not, and behind either no request of the
@@ -803,7 +804,14 @@
 //! none, and `check:release` only where no reason ahead of it is the
 //! answer. A start that proved its port's stop, and one that did not
 //! enter its environment's native initialization, ask nothing of the
-//! function. Where the release of such a start held, it ends at 1 and
+//! function. Neither does a start refused at its registration or its
+//! port's attach whose release did not admit the stop: where the
+//! teardown's deadline had passed by the return of the release's ask for
+//! its watchdog, the stop is not called, the function stands as the probe
+//! left it, the release's watchdog asks the client to contain, and the
+//! client parks as a client asked to contain does, with no `end` record.
+//! Where the release of a start that proved its port's stop or did not
+//! enter that initialization held, it ends at 1 and
 //! `held` names the stage; else its word's own criterion, the record's
 //! publication and the lift of its mark of the boot decide its status.
 //!

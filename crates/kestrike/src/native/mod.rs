@@ -164,12 +164,19 @@
 //!   accept this limitation explicitly. The order at an exit is read in the
 //!   pinned native sources and in the kernel's stable tree at v6.12.120; the
 //!   distribution's kernel is not read. A hosted start claims its network
-//!   function ahead of its bring-up and has the function's bus mastering
-//!   shown off with no request of its own pending, once where its bring-up
-//!   returns. Where its
+//!   function ahead of its bring-up and is asked to show the function's bus
+//!   mastering off with no request of its own pending, once where its
+//!   bring-up returns, but for a stop that its release did not admit. Where
+//!   its
 //!   registration or its port's attach refuses, the bring-up's release
 //!   asks that at its port's stop stage, ahead of everything it gives
-//!   back, and is held there where it is not shown. At every other end the
+//!   back, and is held there as unproven where the stop was attempted and
+//!   is not shown. Where the teardown's deadline has passed by the return
+//!   of the release's ask for its watchdog, that stage is not admitted: the
+//!   stop is not called, the release is held there as expired, its
+//!   watchdog asks the supervisor, and a start whose bring-up returns
+//!   counts the function as in reach with nothing asked of it. At every
+//!   other end the
 //!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven. Where its bring-up unwinds behind a stage
