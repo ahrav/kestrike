@@ -36,21 +36,24 @@ build script of another package stood beside those runs.
 What a caller sees: a lane whose checkout holds such an ignored file writes no
 `commit.txt` and names the file, where it wrote the record before. An ignored
 file beside the four names, a package's `target` directory among them, changes
-nothing, but for `.cargo`, `.gitattributes` and `.gitignore`, which the lane asks
-for anywhere, as before.
+nothing, but for a separately listed `.cargo`, `.gitattributes` or `.gitignore`,
+as before; a folded directory hides what stands in it.
 
-The judge also refuses, at or under the four names, an entry named `.git` and a
-link to a directory, tracked or not, as it refuses a FIFO. Git lists the first in
-no form, and what stands behind the second at another path. The repository
-tracks no link.
+The lane checks the names that Git lists. `row` also refuses a warning of Git's
+listing and, at or under the four names, three kinds of entry, in its own
+checkout: one that is no regular file, no directory and no link, one named
+`.git`, and a link to a directory, tracked or not, below whose path Git lists
+nothing. It refuses such a link at a package's name and at `crates` too. An empty
+directory counts for neither side. The repository tracks no link.
 
 Limit: a file that no commit holds still reaches a stored run unseen by other
 paths. They include the source of a target that a manifest places outside
 `src` and `tests`, as `crates/kestrike/benches/end_to_end/` is, a file that a
 build script reads, a file that a tracked source includes and one that a test
-opens while it runs. The lane asks for no FIFO and no `.git`, so one in the
-checkout of a stored run alone is not seen; its listing names an untracked link. Each side looks at the checkout at its checks, so a file that enters and
-leaves between two of them is not seen.
+opens while it runs. Each side looks at the checkout at its checks, so a file that enters and
+leaves between two of them is not seen. The lane hands Git the four paths of each
+directory under `crates` as words, so a checkout with many thousands of departed
+packages gets no record: a right run is then not credited, and no wrong one is.
 
 This replaces the limit of the second point of the entry of 2026-12-28 on a
 lane's commit in [the decisions page](../DECISIONS.md) for these four names.

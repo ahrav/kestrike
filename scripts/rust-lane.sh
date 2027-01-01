@@ -845,35 +845,40 @@ unmounted() {
 # `package_inputs` holds the names of a package's directory that Cargo builds it from by default, as INPUTS of
 # crates/kestrike-tools/src/verify_receipts/row.rs does. A path there that Git does not track counts also where a rule
 # has Git ignore it: the build reads it and no commit holds it. The last listing asks for those paths by name, so Git
-# walks no build cache beside them, and each line of it counts. Git names a link, a file and a repository of its own
-# at a package's name by that name alone, so such an entry is asked for itself. The listings take the settings of
-# Git that the row command sets, whatever the repository's own say of the case of a name and of its quoting. A `grep`
-# that fails, which ends above 1, reads nothing, as a Git that fails does.
+# walks no build cache beside them, and tells names apart by case, as the row command does. The two listings ahead of
+# it go by the repository's own ignore rules and take its own say of case. Git names a link, a file and a repository
+# of its own at a package's name or at `crates` by that name alone, so such an entry is asked for itself. Where that
+# is `crates`, no path below it is asked beside it, since Git then lists neither. The lines are held to the four
+# names, since Git lists every file below a tracked directory that holds a stale `.git`.
+# A `grep` that fails, which ends above 1, and an input that the shell cannot hand it read nothing, as a Git that
+# fails does.
 commit_changes() {
-  local status marks hidden others entry name input asked=(crates) package_inputs=(src tests Cargo.toml build.rs)
+  local status marks hidden others named entry name input asked=(crates) package_inputs=(src tests Cargo.toml build.rs)
   local -x LC_ALL=C
-  local listed=(git -C "$1" --literal-pathspecs -c core.quotePath=true -c core.ignoreCase=false -c core.fsmonitor=false
-    -c core.untrackedCache=false --no-optional-locks ls-files -v)
-  if [[ -d $1/crates && ! -L $1/crates ]]; then
+  local own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
+    git -C "$1" --literal-pathspecs -c core.quotePath=true -c core.fsmonitor=false -c core.untrackedCache=false
+    --no-optional-locks)
+  if [[ -d $1/crates && ! -L $1/crates && ! -e $1/crates/.git && ! -L $1/crates/.git ]]; then
     asked=()
     for entry in "$1"/crates/{.*,*}; do
       name=crates/${entry##*/}
       [[ $name != crates/. && $name != crates/.. ]] || continue
-      if [[ ! -d $entry || -L $entry || -e $entry/.git || -L $entry/.git ]]; then
-        asked+=("$name")
-      else
+      if [[ -d $entry && ! -L $entry && ! -e $entry/.git && ! -L $entry/.git ]]; then
         for input in "${package_inputs[@]}"; do asked+=("$name/$input"); done
+      else
+        asked+=("$name")
       fi
     done
   fi
+  named=$(IFS="|"; printf %s "${package_inputs[*]//./[.]}")
   status=$(deadline 60s git -C "$1" -c core.fsmonitor=false -c core.fileMode=true --no-optional-locks status --porcelain --untracked-files=no 2> /dev/null) \
-    && marks=$(deadline 60s "${listed[@]}" --cached --others --exclude-standard 2> /dev/null) \
-    && hidden=$(deadline 60s "${listed[@]}" --others --ignored --exclude-standard --directory 2> /dev/null) \
-    && others=$(deadline 60s "${listed[@]}" --others -- "${asked[@]}" 2> /dev/null) \
-    && marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' <<< "$marks" || [ $? -eq 1 ]; } \
-      && { grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' <<< "$marks"$'\n'"$hidden" || [ $? -eq 1 ]; }) \
+    && marks=$(deadline 60s "${own[@]}" ls-files -v --cached --others --exclude-standard 2> /dev/null) \
+    && hidden=$(deadline 60s "${own[@]}" ls-files -v --others --ignored --exclude-standard --directory 2> /dev/null) \
+    && others=$(deadline 60s "${own[@]}" -c core.ignoreCase=false ls-files -v --others -- "${asked[@]}" 2> /dev/null) \
+    && marks=$({ grep -E -e '^[^H?]' -e '^\? "?crates/' || [ $? -eq 1 ]; } <<< "$marks" \
+      && { grep -E '^\? "?(.*/)?\.(cargo|gitattributes|gitignore)(/|"?$)' || [ $? -eq 1 ]; } <<< "$marks"$'\n'"$hidden" \
+      && { grep -E "^\? \"?crates(/[^/]+(/($named)(/.*)?)?)?/?\"?$" || [ $? -eq 1 ]; } <<< "$others") \
     || return 1
-  marks+=${marks:+$'\n'}$others
   if [ -n "$status" ]; then
     printf 'git status shows %s' "${status%%$'\n'*}"
   elif [ -n "$marks" ]; then

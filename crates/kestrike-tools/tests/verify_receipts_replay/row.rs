@@ -1212,7 +1212,8 @@ pub(super) struct Case {
     /// `untracked-beside` a file in the package's directory under no name that Cargo builds it
     /// from, and, under a rule by which Git ignores them, `ignored-source` and `ignored-beside`
     /// the same two, `ignored-test` an integration test, `ignored-manifest` the manifest of a
-    /// second package and `ignored-build-script` the package's build script. Under
+    /// second package and `ignored-build-script` the package's build script. Each of these shows
+    /// the refusal by the file's path: no case builds a test that leans on such a file. Under
     /// `move-receipts-inside` the lane moves the receipts' directory into a new directory of
     /// the checkout and leaves a link to it at its old name. Under `configured-trace` the
     /// caller's own Git configuration, in the home directory, names a file of the receipts'

@@ -570,8 +570,9 @@ fn unnamed(top: &Path, environ: &Environ) -> Result<(), Fault> {
 /// `kinds` refuses a checkout that holds, at or under one of the [`INPUTS`] of a package's
 /// directory, an entry of which the listing of [`unnamed`] says nothing. There are three: one
 /// that is neither a regular file, a directory nor a link, as a FIFO, a socket or a device is;
-/// one named `.git`; and a link to a directory, tracked or not, since Git lists what stands
-/// behind it at another path. A reader that is given such an entry's name, or a path below it,
+/// one named `.git`; and a link to a directory, tracked or not, since Git lists nothing below the
+/// link's path. Such a link is refused at a package's name and at the name of [`PACKAGES`] as
+/// well. A reader that is given such an entry's name, or a path below it,
 /// opens it. The walk reads each entry's kind from the directory that holds it and opens
 /// directories alone, so it waits on no FIFO. It passes through no link, and reads the
 /// [`INPUTS`] of the directories directly under [`PACKAGES`], as the listing does. Of several
@@ -588,7 +589,7 @@ fn kinds(top: &Path) -> Result<(), Fault> {
     ];
     const LINKED: [&str; 2] = [
         "a link to a directory",
-        "Git lists what stands behind it at another path, where an entry that no commit holds does not show",
+        "Git lists nothing below this link's path, where a reader opens what stands behind it",
     ];
     const NAMED_GIT: [&str; 2] = [
         "named .git",
@@ -605,9 +606,17 @@ fn kinds(top: &Path) -> Result<(), Fault> {
     };
     let packages = top.join(PACKAGES);
     let mut pending = Vec::new();
-    if fs::symlink_metadata(&packages).is_ok_and(|found| found.is_dir()) {
+    let found = fs::symlink_metadata(&packages).map(|found| found.file_type());
+    if let Ok(found) = found
+        && found.is_symlink()
+    {
+        pending.push((packages, found));
+    } else if found.is_ok_and(|found| found.is_dir()) {
         for package in listed(&packages)? {
-            if kind(&package)?.is_dir() {
+            let found = kind(&package)?;
+            if found.is_symlink() {
+                pending.push((package.path(), found));
+            } else if found.is_dir() {
                 let inputs = INPUTS.map(|input| package.path().join(input));
                 pending.extend(inputs.into_iter().filter_map(|input| {
                     let found = fs::symlink_metadata(&input).ok()?;
@@ -637,7 +646,7 @@ fn kinds(top: &Path) -> Result<(), Fault> {
         Some((entry, [what, why])) => {
             let entry = entry.strip_prefix(top).unwrap_or(&entry).display();
             Err(refusal(format!(
-                "the checkout holds {entry}, which is {what}, among the inputs of a package under {PACKAGES}: {why}; take it out of the checkout"
+                "the checkout holds {entry}, which is {what}, at a path of the inputs of a package under {PACKAGES}: {why}; take it out of the checkout"
             )))
         }
     }

@@ -464,7 +464,8 @@ fn a_fifo_among_a_package_s_inputs_is_refused_by_its_kind_with_no_open() {
 
 /// Two entries of which Git's listing says nothing are refused among a package's inputs: one named
 /// `.git`, and a tracked link to a directory. An ignored file stands behind the link, and Git lists
-/// it at its own path, outside the inputs. A link to a file passes, and so does a link to a
+/// it at its own path, outside the inputs. So is a tracked link to a directory at a package's name
+/// and at the packages' own. A link to a file passes, and so does a link to a
 /// directory that stands beside the inputs.
 #[test]
 fn a_link_to_a_directory_and_an_entry_named_git_among_a_package_s_inputs_are_refused() {
@@ -490,15 +491,25 @@ fn a_link_to_a_directory_and_an_entry_named_git_among_a_package_s_inputs_are_ref
     let git = top.join("crates/a/tests/data/.git");
     fs::write(&git, "no repository\n").expect("the file is written");
     let said = held().expect_err("a file named .git");
-    let opening = "the checkout holds crates/a/tests/data/.git, which is named .git, among";
+    let opening = "the checkout holds crates/a/tests/data/.git, which is named .git, at a path of";
     assert!(said.starts_with(opening), "{said}");
     fs::remove_file(git).expect("the file is taken away");
 
     link("../../../notes", "crates/a/tests/notes");
     fs::write(top.join("notes/later"), "later\n").expect("the ignored file is written");
-    let said = held().expect_err("a tracked link to a directory");
-    let opening = "the checkout holds crates/a/tests/notes, which is a link to a directory, among";
-    assert!(said.starts_with(opening), "{said}");
+    let linked = |at: &str| {
+        let said = held().expect_err(at);
+        let opening =
+            format!("the checkout holds {at}, which is a link to a directory, at a path of");
+        assert!(said.starts_with(&opening), "{said}");
+    };
+    linked("crates/a/tests/notes");
+    fs::remove_file(top.join("crates/a/tests/notes")).expect("the link is taken away");
+    link("../notes", "crates/b");
+    linked("crates/b");
+    fs::rename(top.join("crates"), top.join("packages")).expect("the packages move");
+    link("packages", "crates");
+    linked("crates");
 }
 
 /// The lane script's function `commit_changes` holds a checkout to the names that the row
