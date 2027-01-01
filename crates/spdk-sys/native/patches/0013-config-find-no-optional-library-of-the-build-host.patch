@@ -1,0 +1,72 @@
+config: find no optional library of the build host
+
+DPDK's configuration (config/meson.build of the pinned commit, lines 246 to
+293) looks for five libraries that no part of this install uses: libfdt,
+libarchive, libbsd, jansson and libpcap. For each one it finds on the build
+host it writes one line into rte_build_config.h: RTE_HAS_LIBFDT,
+RTE_HAS_LIBARCHIVE, RTE_USE_LIBBSD, RTE_HAS_JANSSON or RTE_HAS_LIBPCAP. For
+libfdt and libpcap it also adds the library to the link words of the libdpdk
+metadata, for libbsd a requirement of that metadata, and with libbsd or
+libarchive found lib/eal/meson.build links the EAL against it. That header
+is among the installed headers whose digest an install record holds, so an
+install built on a host that holds the development files of one of the five
+has other headers than the same build on a host that holds none.
+
+The hunks give each of the five lookups the dependency that Meson never
+finds, dependency('') with required: false, and take out the second lookup
+of libpcap, the one by the compiler. The header then holds none of the five
+lines, and the build links none of the five libraries, on every host. At the
+pinned commit meson_options.txt holds no option for these lookups.
+
+The lookups of libnuma with numaif.h, of execinfo.h and of OpenSSL stay as
+they are: the hosts of the install records answer each with "found", and the
+records' headers hold the lines they write.
+
+diff --git a/dpdk/config/meson.build b/dpdk/config/meson.build
+--- a/dpdk/config/meson.build
++++ b/dpdk/config/meson.build
+@@ -244,7 +244,7 @@
+ endif
+ 
+ has_libfdt = false
+-fdt_dep = cc.find_library('fdt', required: false)
++fdt_dep = dependency('', required: false)
+ if fdt_dep.found() and cc.has_header('fdt.h')
+     dpdk_conf.set10('RTE_HAS_LIBFDT', true)
+     has_libfdt = true
+@@ -259,18 +259,18 @@
+ endif
+ dpdk_conf.set('RTE_BACKTRACE', cc.has_header('execinfo.h') or is_windows)
+ 
+-libarchive = dependency('libarchive', required: false, method: 'pkg-config')
++libarchive = dependency('', required: false)
+ if libarchive.found()
+     dpdk_conf.set('RTE_HAS_LIBARCHIVE', 1)
+ endif
+ 
+ # check for libbsd
+-libbsd = dependency('libbsd', required: false, method: 'pkg-config')
++libbsd = dependency('', required: false)
+ if libbsd.found()
+     dpdk_conf.set('RTE_USE_LIBBSD', 1)
+ endif
+ 
+-jansson_dep = dependency('jansson', required: false, method: 'pkg-config')
++jansson_dep = dependency('', required: false)
+ if jansson_dep.found()
+     dpdk_conf.set('RTE_HAS_JANSSON', 1)
+ endif
+@@ -282,12 +282,8 @@
+ endif
+ 
+ # check for pcap
+-pcap_dep = dependency('libpcap', required: false, method: 'pkg-config')
++pcap_dep = dependency('', required: false)
+ pcap_lib = is_windows ? 'wpcap' : 'pcap'
+-if not pcap_dep.found()
+-    # pcap got a pkg-config file only in 1.9.0
+-    pcap_dep = cc.find_library(pcap_lib, required: false)
+-endif
+ if pcap_dep.found() and cc.has_header('pcap.h', dependencies: pcap_dep)
+     dpdk_conf.set('RTE_HAS_LIBPCAP', 1)
+     dpdk_extra_ldflags += '-l@0@'.format(pcap_lib)

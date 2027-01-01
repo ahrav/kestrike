@@ -2743,16 +2743,21 @@ when the step's test selection or the nightly pin changes.
   operator's own means once `build` has exited 0, an act of the operator outside `install.sh`.
   `build` configures under the prefix as spelled, and the `asan` job reads the install through its
   `SPDK_PKG_CONFIG_PATH`, which names that prefix's `lib/pkgconfig`, so the command names
-  `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install's
-  flags select the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
-  under `crates/spdk-sys/src/generated/installs/` on every x86-64 host, while
+  `/opt/spdk-v25.05.1-asan` whether or not `/opt` or that name is a link on the runner. The install
+  selects the record `x86_64-unknown-linux-gnu-x86-64-v2-asan`
+  under `crates/spdk-sys/src/generated/installs/` on an x86-64 host where its flags,
+  each word in its order, are that record's, as they are where DPDK's configuration
+  adds no word for the toolchain (it adds `-mno-avx512f` where its probe of the
+  assembler or of the compiler fails), while
   the record of a native sanitized install,
   `x86_64-unknown-linux-gnu-native-asan`, holds the header digest of one
   host's `-march=native` build. A build without `--target-arch=x86-64-v2`
-  selects that record, and `install.sh` refuses it on a host whose compiler
+  selects that record, and `install.sh` refuses it where its headers digest
+  otherwise, as they can on a host whose compiler
   reads other CPU features: `rte_build_config.h` names them
   (`RTE_COMPILE_TIME_CPUFLAGS`), and it is among the headers the digest
-  covers. On aarch64 the command takes no `--target-arch`, and the install
+  covers. That refusal, and the build script's refusal of the same install,
+  name the build with `--target-arch=x86-64-v2 --enable-asan` into a new, empty prefix. On aarch64 the command takes no `--target-arch`, and the install
   selects `aarch64-unknown-linux-gnu-neoverse-v2-asan`, which Graviton4 and
   Graviton5 builds share. The portable record holds one header digest,
   taken on Amazon Linux 2023 with GCC 11.5.0 from an install under

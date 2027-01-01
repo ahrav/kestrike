@@ -9,6 +9,7 @@ use super::answer::words;
 use super::apply::applied;
 use super::cleared::cleared;
 use super::digest::answered;
+use super::lookups::lookups;
 use super::outputs::{header_digest, named_output, target_lines, unnamed_outputs};
 use super::prefix::{identity, judged};
 use super::register::arm_part;
@@ -25,6 +26,7 @@ usage: native-install answer METADATA ARGUMENT [ARGUMENT ...]
        native-install digest-prefixes INCLUDEDIR PREFIX LINE
        native-install header-digest RECORD
        native-install identity PATH
+       native-install lookups FILE [HEADER ...] --libraries [LIBRARY ...] --packages [PACKAGE ...]
        native-install named-output RECORD
        native-install patches ROOT
        native-install prefix PREFIX
@@ -55,6 +57,7 @@ pub fn answer(args: &[OsString]) -> Result<String, Stop> {
         ("digest-prefixes", [includedir, prefix, line]) => answered(includedir, prefix, line),
         ("header-digest", [record]) => header_digest(record),
         ("identity", [path]) => identity(path),
+        ("lookups", [file, operands @ ..]) => lookups(file, operands),
         ("named-output", [record]) => named_output(record),
         ("patches", [root]) => patches(root),
         ("prefix", [prefix]) => judged(prefix),

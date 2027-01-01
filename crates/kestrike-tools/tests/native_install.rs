@@ -101,8 +101,8 @@ fn a_module_that_names_a_linux_only_library_module_is_built_on_linux_alone() {
     assert_eq!(
         declared,
         BTreeSet::from([
-            "answer", "apply", "cleared", "command", "digest", "outputs", "prefix", "reader",
-            "register", "scratch", "sums"
+            "answer", "apply", "cleared", "command", "digest", "lookups", "outputs", "prefix",
+            "reader", "register", "scratch", "sums"
         ])
     );
     for module in declared {
@@ -155,6 +155,19 @@ fn a_command_line_of_another_form_exits_2_with_the_usage() {
         ],
         &["identity"],
         &["identity", "/a", "/b"],
+        &["lookups"],
+        &["lookups", "/a"],
+        &["lookups", "/a", "one.h", "--packages", "four"],
+        &["lookups", "/a", "one>.h", "--libraries", "--packages"],
+        &["lookups", "/a", "--libraries", "--packages", "--version"],
+        &[
+            "lookups",
+            "/a",
+            "--packages",
+            "four",
+            "--libraries",
+            "three",
+        ],
         &["header-digest"],
         &["header-digest", "/a", "/b"],
         &["cleared"],
@@ -1183,6 +1196,128 @@ fn cleared_starts_its_command_under_the_kept_variables_of_its_own_environment_al
     assert_eq!(lines(&variables), two.iter().map(line).collect());
 }
 
+/// A stand-in program of `bin` for the word `lookups`: it appends the names of its variables,
+/// sorted and on one line, to the file `starts` beside `bin`, without the names a shell sets
+/// for itself. It prints one line on standard output and one on standard error at every start,
+/// ahead of its exit. It exits 1 for a start whose words hold `-DREFUSED` and, asked whether a
+/// package exists, where a file `unknown` stands beside `bin`; every other start exits 0.
+fn lookup_stand_in(bin: &Path, name: &str) {
+    let text = "#!/bin/sh\ncat > /dev/null\n\
+                echo a line of a probe on standard output\n\
+                echo a line of a probe on standard error >&2\n\
+                env | sed 's/=.*//' | grep -v -x -e OLDPWD -e PWD -e SHLVL -e _ | sort | tr '\\n' ' ' \
+                >> \"$(dirname \"$0\")/../starts\"\n\
+                echo >> \"$(dirname \"$0\")/../starts\"\n\
+                case \" $* \" in *' -DREFUSED '*) exit 1 ;; esac\n\
+                [ \"$1\" != --exists ] || [ ! -e \"$(dirname \"$0\")/../unknown\" ]\n";
+    crate::stand_in::executable_private(&bin.join(name), text);
+}
+
+/// `lookups` starts each probe under the kept variables of its own environment alone, as
+/// `cleared` starts its command: a variable of the caller outside that list reaches no probe,
+/// and each of the six kept ones reaches every probe. The compiler stands under a name of its
+/// own and `bin` holds no `cc`, so a word that dropped `CC` starts no compiler. Where each probe
+/// exits 0 the word prints nothing at exit 0. Where each exits 1 it prints the failed probes
+/// on standard output, each by its kind with its program, its exit status and what the program
+/// printed on standard error, in the operands' order, parted by `; ` with no line
+/// feed, at exit 1 and with nothing on standard error. A word that started its probes in its
+/// own environment hands them `PKG_CONFIG_PATH` and the caller's functions. Each probe prints
+/// a line on both of its streams. The line of its standard output shows in neither run, and
+/// the line of its standard error shows in the entry of a probe that failed alone: a word that
+/// handed its own standard output to a probe prints that line among the entries `build` reads,
+/// and one that handed on its standard error prints the other there. The case compares the
+/// variables' names and not their values.
+#[test]
+fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_each_failed_probe() {
+    let case = Case::new();
+    let bin = case.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    lookup_stand_in(&bin, "own-cc");
+    lookup_stand_in(&bin, "pkg-config");
+    let path = crate::rust_lane::led_by(&bin);
+    let file = case.0.join("probe");
+    let words = [
+        OsStr::new("lookups"),
+        file.as_os_str(),
+        OsStr::new("one.h"),
+        OsStr::new("sys/two.h"),
+        OsStr::new("--libraries"),
+        OsStr::new("three"),
+        OsStr::new("--packages"),
+        OsStr::new("four"),
+    ];
+    let beside = [
+        ("BASH_ENV", "/startup.sh"),
+        ("BASH_FUNC_cc%%", "() { echo elsewhere; }"),
+        ("CPATH", "/elsewhere/include"),
+        ("LIBRARY_PATH", "/elsewhere/lib"),
+        ("PKG_CONFIG_PATH", "/elsewhere"),
+    ];
+    let run = |compiler: &str| {
+        let mut variables = vec![
+            ("PATH", path.as_os_str()),
+            ("HOME", OsStr::new("/home of the caller")),
+            ("TMPDIR", case.0.as_os_str()),
+            ("CC", OsStr::new(compiler)),
+            ("CFLAGS", OsStr::new("-O1")),
+            ("LDFLAGS", OsStr::new("-L/elsewhere/lib")),
+        ];
+        variables.extend(
+            beside
+                .iter()
+                .map(|(name, value)| (*name, OsStr::new(*value))),
+        );
+        started(&case.0, &variables, &words, Stdio::null())
+    };
+    assert_eq!(run("own-cc"), (Some(0), String::new(), String::new()));
+    let starts = fs::read_to_string(case.0.join("starts")).unwrap();
+    // Each start holds the six kept variables and no other of the caller.
+    let kept = "CC CFLAGS HOME LDFLAGS PATH TMPDIR \n";
+    assert_eq!(
+        starts,
+        kept.repeat(4),
+        "three compiler probes and one package probe"
+    );
+    fs::write(case.0.join("unknown"), "").unwrap();
+    let printed = "exited 1: a line of a probe on standard error)";
+    let lacking = format!(
+        "the header one.h (own-cc {printed}; the header sys/two.h (own-cc {printed}; the \
+         library three (own-cc {printed}; the pkg-config metadata of four (pkg-config {printed}"
+    );
+    assert_eq!(run("own-cc -DREFUSED"), (Some(1), lacking, String::new()));
+}
+
+/// A probe that does not start has answered nothing, and the word says so in place of a list:
+/// the search path holds a compiler that exits 1 for each probe and no `pkg-config`. The word
+/// exits 1 with nothing on standard output, where a host that lacks a lookup has its names, and
+/// with one line on standard error that names the program. `build` reads that pair as probes
+/// that did not run. A word that read the failed start as a failed lookup prints five names.
+#[test]
+fn lookups_stops_at_a_probe_that_does_not_start_and_prints_no_name() {
+    let case = Case::new();
+    let bin = case.0.join("bin");
+    fs::create_dir(&bin).unwrap();
+    crate::stand_in::executable_private(&bin.join("cc"), "#!/bin/sh\nexit 1\n");
+    let file = case.0.join("probe");
+    let words = [
+        OsStr::new("lookups"),
+        file.as_os_str(),
+        OsStr::new("one.h"),
+        OsStr::new("--libraries"),
+        OsStr::new("three"),
+        OsStr::new("--packages"),
+        OsStr::new("four"),
+    ];
+    let variables = [("PATH", bin.as_os_str())];
+    let (code, stdout, stderr) = started(&case.0, &variables, &words, Stdio::null());
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    let opening = "native-install: the probe pkg-config does not start: ";
+    assert!(
+        stderr.starts_with(opening) && stderr.lines().count() == 1,
+        "{stderr}"
+    );
+}
+
 /// The command inherits the working directory of `cleared`. The first argument after `--` names
 /// the command; the remaining arguments go to the command.
 #[test]
@@ -1316,6 +1451,40 @@ fn cleared_starts_its_command_with_the_sigxfsz_action_its_caller_ignores() {
         mask & (1 << (libc::SIGXFSZ - 1)),
         0,
         "the command lost the ignored SIGXFSZ of the tool's caller: SigIgn {mask:#x}"
+    );
+}
+
+/// `lookups` reads each probe's answer from its exit status, and the kernel keeps the status of
+/// no child of a process that ignores SIGCHLD. Started with that signal ignored, the word
+/// refuses with one line at exit 1 and nothing on standard output, ahead of its first probe,
+/// and `build` reads that pair as probes that did not run. The header is one no host holds: a
+/// word without the refusal starts the host's compiler and prints the header's name there at
+/// the same exit status.
+#[test]
+fn lookups_refuses_a_start_whose_sigchld_is_ignored_and_prints_no_name() {
+    fn ignored() -> std::io::Result<()> {
+        // SAFETY: `signal` with `SIG_IGN` installs no handler and is async-signal-safe.
+        match unsafe { libc::signal(libc::SIGCHLD, libc::SIG_IGN) } {
+            libc::SIG_ERR => Err(std::io::Error::last_os_error()),
+            _ => Ok(()),
+        }
+    }
+    let case = Case::new();
+    let file = case.0.join("probe");
+    let words = [
+        OsStr::new("lookups"),
+        file.as_os_str(),
+        OsStr::new("a-header-of-no-host.h"),
+        OsStr::new("--libraries"),
+        OsStr::new("--packages"),
+    ];
+    let (code, stdout, stderr) = started_as(&case.0, &words, ignored);
+    assert_eq!((code, stdout.as_str()), (Some(1), ""), "{stderr}");
+    assert!(
+        stderr.starts_with("native-install: ")
+            && stderr.contains("SIGCHLD")
+            && stderr.lines().count() == 1,
+        "{stderr}"
     );
 }
 
