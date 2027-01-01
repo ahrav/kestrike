@@ -583,9 +583,10 @@ fn a_session_that_does_not_open_is_a_cut_behind_its_fiftieth_resend() {
 /// owner published it: the turn that reads its `PutResult` opens a microsecond ahead of its deadline too, and the reading
 /// that ends it stands at the deadline. Each of the two ends comes from a turn that took the fill's own `PutResult`: the
 /// frame stands in the link ahead of that turn and no more behind it, and the end is handed the turn's second reading. So
-/// a client that ends a fill at the deadline with the frame unread, for another cause, fails the case, and so does one that
-/// hands an end over twice, in one turn or in two. A fill that the owner refuses, as it does ahead of its log's opening, is
-/// sent again.
+/// a client that ends a fill at the deadline with the frame unread, for another cause, fails the case. A fill that the owner
+/// refuses, as it does ahead of its log's opening, is sent again behind the refusal that the client hands over. Each fill that
+/// was started has one end, a refused one among them, and has no second one in the turn of the first, in a later fill's time
+/// or in the three turns behind the last end.
 #[test]
 fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_is_no_success() {
     let sized = mixed(2);
@@ -595,13 +596,18 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
     };
     let (mut ahead_us, mut begun_us, mut begins) = (0, 0, 0);
     let (mut asked, mut ends) = (None, Vec::new());
+    // The number of each fill goes with it as its intended time.
+    let (mut started, mut open, mut idle) = (0, None, 0);
     watched(&sized, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let key = ends.len() as u64;
         let mut readings = [now_us() + ahead_us; 2];
-        if client.ready() && client.in_flight() == 0 {
+        idle += u32::from(ends.len() == 2);
+        if client.ready() && client.in_flight() == 0 && idle == 0 {
+            assert_eq!(open, None, "a fill that left with no end");
             (begun_us, begins, asked) = (readings[0], 0, None);
-            let begin = (begun_us, begun_us);
+            (started, open) = (started + 1, Some(started + 1));
+            let begin = (started, begun_us);
             client
                 .start(begin, request(Op::Fill, key), objects)
                 .unwrap();
@@ -621,6 +627,8 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
         }
         let mut ended = Vec::new();
         let end = &mut |flight: Flight, outcome, end_us: u64| {
+            let fill = Some(flight.intended_us);
+            assert_eq!(open.take(), fill, "a second end, {outcome:?}");
             if outcome != Outcome::Refused {
                 ended.push((flight.request.key, outcome, end_us - begun_us));
             }
@@ -637,7 +645,7 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
         asked = begun.last().copied().or(asked);
         // The owner takes the frames of both calls behind the second one, so each stands in the link there once.
         begins += if turn.behind { begun.len() } else { 0 };
-        ends.len() == 2
+        idle == 3
     });
     let in_time = (0, Outcome::Acked, true, WAIT_US - 1);
     let late = (1, Outcome::Error, true, WAIT_US);
