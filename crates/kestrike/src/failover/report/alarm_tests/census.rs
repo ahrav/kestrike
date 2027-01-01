@@ -406,7 +406,8 @@ fn a_tenure_row_judged_as_one_that_fires_at_each_start_is_refused() {
 }
 
 /// The judge refuses a firing that names a sibling row, and one at another severity than the row's, where the count
-/// of firings is the one the row's shape gives: the second of the two pages of `report-forged` over a returning hold.
+/// of firings is the one the row's shape gives: each of the two pages of `report-forged` over a returning hold in its
+/// turn, since a judge that reads one position of the firings alone passes a corruption of the other.
 /// It reads the firings ahead of their count, so a sibling's firing alone is refused by its row.
 #[test]
 fn a_firing_of_another_row_or_severity_is_refused_at_the_expected_count() {
@@ -415,16 +416,19 @@ fn a_firing_of_another_row_or_severity_is_refused_at_the_expected_count() {
     let fired = shape.fired(&shape.shows(Over::Returning));
     assert_eq!(fired.len(), 2);
     assert_eq!(shape.judge(Over::Returning, &fired), None);
-    let (mut sibling, mut ticket) = (fired.clone(), fired);
-    sibling[1].row = "report-schema".to_owned();
-    ticket[1].severity = "ticket";
-    let alone = vec![sibling[1].clone()];
-    for (fired, names) in [
-        (sibling, "a firing of report-schema at page"),
-        (ticket, "a firing of report-forged at ticket"),
-        (alone, "a firing of report-schema at page"),
-    ] {
-        let refusal = shape.judge(Over::Returning, &fired).unwrap();
-        assert!(refusal.contains(names), "{refusal}");
+    let mut corrupt = Vec::new();
+    for at in [0, 1] {
+        let (mut sibling, mut ticket) = (fired.clone(), fired.clone());
+        sibling[at].row = "report-schema".to_owned();
+        ticket[at].severity = "ticket";
+        corrupt.push((sibling, "a firing of report-schema at page"));
+        corrupt.push((ticket, "a firing of report-forged at ticket"));
+    }
+    let mut alone = vec![fired[1].clone()];
+    alone[0].row = "report-schema".to_owned();
+    corrupt.push((alone, "a firing of report-schema at page"));
+    for (at, (fired, names)) in corrupt.iter().enumerate() {
+        let refusal = shape.judge(Over::Returning, fired).unwrap_or_default();
+        assert!(refusal.contains(names), "corruption {at}: {refusal:?}");
     }
 }
