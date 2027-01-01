@@ -1801,7 +1801,7 @@ arm and with an instant's word or none, and lists seven kinds of records through
 `cell-armed.<ordinal>`, `cell-instant.<ordinal>`, `cell-reuse.<ordinal>`, `cell-ask.<ordinal>`,
 `cell-reuse-attempt.<ordinal>`, `cell-missed.<ordinal>` and `cell-second-fill.<ordinal>`, which a
 crash exercise's commands and an owner that such a command asks leave; the ask stands alone where a start
-was cut ahead of its owner's answer, the reservation of a `reuse` where a signal cut the pass ahead of
+was cut ahead of its owner's answer, the reservation of a `reuse` where its pass ended ahead of
 its record, the record of the missed keys where a crash exercise's `check`
 was about to refill a miss, and the claim of a second fill where that fill of a successor was cut ahead of its first
 act. Where one stands, the case exits 2 ahead of the
@@ -2093,10 +2093,14 @@ What a verdict of `check` rests on, beside the rules above:
   exits 0, whatever else it could not read. The report states `result`, a null `no_result` and, under
   `refused`, what would have withheld the result: a reuse record that does not read or is refused, a coverage
   that no row backs, an instant that was not reached, an interrupted session that left no record, behind
-  `late` the rules on the owner's record and the settle record, the reservation of a pass that was cut, an
-  answer below what its fill waited for, and beside a miss that an earlier recovery's reuse recorded a later
+  `late` the rules on the owner's record and the settle record, a settle record or an armed record of the
+  judged start that does not read, the reservation of a pass that left no reuse record, an
+  answer that counts fewer owed acts than its session's rows, and beside a miss that an earlier recovery's reuse recorded a later
   record that was not read. Such a carried miss was judged by its own recovery's records, and it stands
-  ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before.
+  ahead of each refusal at the judged start. A cycle with no such miss keeps each refusal as before. The
+  words of a refusal state what the check read and no history that it only suggests: a settle record that
+  does not read is named by its own refusal and not as a settle record that was never stated, and a
+  reservation beside no reuse record as a missing record and not as a cut.
 - **Where the count shows no miss.** The count rests on the rules that place the ledger's rows: two starts
   under one session, a row under a session that no accepted open names, an interrupted start at an instant
   of the capture pass, rows that cannot be placed against a record's acknowledged acts, a clean start that
@@ -2107,33 +2111,78 @@ What a verdict of `check` rests on, beside the rules above:
   attribute them, and the report lists the keys under `missed_unattributed`, so a reader sees that a loss is
   not excluded. At a point of the crash exercise's kill the point's own rules still withhold a result ahead
   of a counted miss.
-- **One `reuse` for each start.** `reuse` reserves its attempt as `cell-reuse-attempt.<ordinal>`, under the
-  ledger's lock, behind its refusals that read the cycle's records and ahead of its first request. A second
-  `reuse` behind the same start exits 2, sends nothing and changes no entry, also behind a record of a hit
-  with other bytes. Each order of commands in this guide calls `reuse` once behind a start. A pass that a
-  signal cut leaves its reservation and no reuse record. At the judged start `check` then gives no result
-  (`start N holds the reservation of a reuse and no reuse record`), unless a failure stands, which reads
-  with those words under `refused`. At an earlier start the verdict reads as without it, `check` writes one
-  line on the error stream and the report names the start under `reuse_cut`: `reuse` refills no key that it
-  missed, so a key that was lost there still misses at a later read. At an earlier start that was armed
-  with `late` the cycle is no result as well, since that tenure's owner answers the first read of a damaged
-  object once.
+- **Failures that stand beside what does not read.** A reuse record that names a hit with other bytes
+  and a miss is judged by its hit first, by the bytes of the ledger that the standing check holds, also
+  where the ledger has left its name. A hit with
+  other bytes that the judged start's own record names fails the cycle with `check:1` also where the listing
+  of the reuse records does not read, with the listing's refusal under `refused`. Behind `late`, a check
+  whose scan ended ahead of its report fails the cycle with `check:missed-fill` where a reuse record of the
+  cycle carries a miss that fails at the recovery that read it, as it fails the cycle on a hit with other
+  bytes, and its report states the count under `missed_carried`. The judged start's own record is one of
+  them there: no rule of that start's own check follows such a scan, so the record is judged by its own
+  debt, as the record of a start below it is. Such a check tells a reservation beside no reuse record as
+  well, and its report of a failure names it under `refused`.
+- **Which keys a pass could read.** A reuse record is held to the filled keys of the ledger's rows ahead
+  of its first count, the first member of its `pass`: those alone its pass could read. One rule holds them
+  at the record's admission and at the charge of its misses, behind an interrupted start and behind none.
+  So a record that names a key over a first count of 0 is refused, a miss of a key that a later round
+  invalidated is admitted and charged as the pass read it, and a hit of a key whose last row ahead of the
+  pass is an invalidation is no read. A record that those rows refuse names evidence that is not read. The
+  keys are read from the bytes of the ledger that the standing check holds, so a ledger that has left its
+  name changes nothing of them.
+- **One `reuse` for each start.** At its head, ahead of the ledger's opening, `reuse` exits 2 and changes
+  no entry where `cell-reuse-attempt.<ordinal>` or `cell-reuse.<ordinal>` of the last start stands. A
+  reuse record that stands ends the attempt in the reservation's words, whatever it names, a hit with other
+  bytes among them, and whether it reads: no pass runs over a standing record. `reuse` reserves its attempt
+  as `cell-reuse-attempt.<ordinal>` under the ledger's lock, behind its dial and its second look at the
+  last start and right ahead of its first request, so only a pass that sends spends the attempt. A `reuse`
+  that ends ahead of its reservation, at a refusal, at a dial that fails or at a later start that stands,
+  publishes no reuse record, exits 1 or 2 as its end has it, and can be started again behind the same
+  start. A `reuse` over a ledger with no filled key sends nothing either: it dials no owner, reserves
+  nothing, publishes no record and exits as a pass that read no key did. A pass whose
+  connection says that it wrote no request whole takes its reservation away under the ledger's lock,
+  publishes no record and exits 1. An ending behind a written request, and one that the connection does
+  not tell from it, keeps the reservation and publishes the record. The order of a `reuse` is its first
+  look at both names, then its opening of the ledger, which repairs a torn tail, then its reservation
+  under that lock, which refuses where an entry holds the name. Each order of commands in this guide calls `reuse` once behind a start. A pass that
+  ended between its reservation and its record, as one that a signal cut does, leaves its reservation and no reuse record. `check` then gives no result (`start N holds the
+  reservation of a reuse and no reuse record`), where the pass ran at the judged start and where it ran at
+  a start below it, unless a failure stands, which reads with those words under `refused`. Only an absent
+  entry at the reuse record's name reads as no record: a lookup of that name that fails otherwise shows
+  neither a record nor the lack of one, and is the refusal of that start. A pass at an
+  earlier start can have read a miss, or other bytes, of a key that the next owner then serves right, and
+  nothing keeps the answer of a pass that left no record.
 - **A miss in a tenure that no interruption stands ahead of.** A miss that the reuse record of the
-  pattern's own tenure names, or of a tenure behind clean stops alone, fails the cycle with
-  `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and at each later
-  one, whatever a later recovery serves. A miss that the record of such a start's own checks names,
-  `cell-missed.<ordinal>`, fails the cycle the same way at each `check` of that start, the one that read
-  the miss among them, where the key's last fill ahead of the miss was one of that start's own session.
-  Behind an older interruption the misses of such a record are judged
-  by no rule.
-- **An answer below what its fill waited for.** A fill with no instant ends only once the owner's record
+  pattern's own tenure names, or of a tenure behind clean stops alone, is judged by what that pass could
+  read: the ledger's rows ahead of the record's own `pass`. A row behind the record's pass charges nothing:
+  not a refill by a later `check`, and not the fill of a later open. The miss reads one of two words.
+  *A failure:* the key's last act among those rows is a fill under the record's own session, which one
+  accepted open of the cycle alone names. The tenure's own owner acknowledged that fill, so the miss fails
+  the cycle with `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and
+  at each later one, whatever a later recovery serves; the pattern's first act with no row, where it is an
+  invalidation, excuses its key. *No result:* those rows show the key as filled by an earlier session, or
+  under a session that two accepted opens name. That is no failure: a later open may rightly load less than
+  a clean stop settled, as a cold open does and a warm one under an untrusted reading of the segment clock,
+  and the crash check holds no record of that load that it can hold to the ledger, while the rows of two
+  opens under one session cannot be told apart. And it is no pass, since the key may have been owed. The
+  words name the start, the first such key and the session of its fill. Behind an older
+  interruption the misses of such a record are judged by no rule. A record of such a start that names a
+  miss and that the check refuses is unread evidence, at the judged start as at a start below it: its
+  cycle is no result. So is the miss of the judged start's own record where the lookup of the start that
+  it stands behind fails: the lookup then shows no interrupted start whose rules would judge the miss, and
+  its error is the record's. A miss that the record of such a start's own checks names,
+  `cell-missed.<ordinal>`, fails the cycle with `check:missed-fill` too, at each `check` of that start, the
+  one that read the miss among them, where the key's last fill ahead of the miss was one of that start's own
+  session.
+- **An answer that counts fewer owed acts than its session's rows.** A fill with no instant ends only once the owner's record
   counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
   pattern under its session and its record is an answer that counts fewer owed acts than those, the answer
   lowers no debt: the cycle is no result where no miss fails under the record's own count, and the words name
-  the record's count, the session's rows and each filled key that missed above the count.
-- **A reuse record with no `pass`.** A record of an earlier form of its kind states no member `pass`. Its
-  reader refuses it with words that name the member, and its cycle is no result, unless a failure stands
-  without it.
+  the record's count, the session's rows and each filled key that missed above the count. They say nothing
+  of how that fill ended, which no record shows.
+- **A reuse record with no `pass`.** A record that states no member `pass` does not say which rows of the
+  ledger its pass wrote. Its reader refuses it with words that name the member and say nothing of who
+  wrote the record, and its cycle is no result, unless a failure stands without it.
 
 `check` is started behind `reuse`. Two cases are named `check`.
 `storage::device::spdk::hardware_tests::gated::commands::check`, the case of "The case check" above, judges a
@@ -2166,7 +2215,8 @@ by then stands ahead of that: a hit with other bytes or at an invalidated versio
 proven miss as well, end the case with their failing `RESULT`, and the report names the record under
 `refused`; the verdict of a return does not cover such a hit. Behind `late` one such exit names no record:
 a cell's check that ended with 1 at its note is judged as a scan that did not finish, and a hit with other
-bytes in an admitted reuse record then fails the cycle with `check:1`. Where the record of the judged start
+bytes in an admitted reuse record then fails the cycle with `check:1`, and a miss that such a record carries
+and that fails at the start that read it with `check:missed-fill`. Where the record of the judged start
 is another one at the judgment's own read than the one that the cell's check handed over, the case exits 1
 and publishes nothing. A
 `check` of the start by another case, ahead of this one, writes no such record. `gated::commands::check`
@@ -2310,7 +2360,8 @@ tenure's `reuse` runs the same pass and asks for the owner's record inside it:
   that owner behind the taken ask, so the printed record stays the owner's last one, which `check` reads.
 - A record that names neither is passed over, and the next refill asks again.
 
-The settle record is written at the pass's end, only behind a cut and only behind the reuse record:
+The settle record is written at the pass's end, only behind a cut and only behind the reuse record. A
+`reuse` that ended ahead of its reservation sent no request and is no pass: it publishes neither record.
 
 | How the pass ended | What `reuse` does |
 | --- | --- |

@@ -65,7 +65,9 @@ refilled none of its keys. It stays behind the command's publication. Each
 its keys beside its own reads. Behind an interrupted start it judges them as it
 judges a key that the start's reuse record names as missed: a recorded key
 whose fill a recovery owed fails the cycle with `check:missed-fill`, also where
-this check read a hit. Behind no interrupted start, where the check hands the
+this check read a hit. Such a key is charged by the rows that the check read,
+and a key that the reuse record names by the rows ahead of that record's first
+count. Behind no interrupted start, where the check hands the
 standing verdict on, it reads the record ahead of that and charges the tenure
 for the fills of its own session alone: a key counts where the ledger, cut at
 the count of rows that the record holds for the key, ends for that key with a
@@ -93,8 +95,9 @@ that fails rule 1 or rule 2, which needs no refill and which the verdict of a
 return does not cover there; at the judgment, those two standing failures and a
 proven miss. One exit names no refusal: behind `late`, a standing exit of 1
 behind a note that refused is judged as a scan that did not finish, and a hit
-with other bytes that an admitted reuse record of the cycle names then fails
-the cycle with `check:1` in a report that does not state the note's refusal.
+with other bytes, or a failing miss, that an admitted reuse record of the cycle
+carries then fails the cycle with `check:1` or `check:missed-fill` in a report
+that does not state the note's refusal.
 
 The judgment selects the last start once more, and that selection reads the
 start's record. Where it reads another record than the one whose digest the
