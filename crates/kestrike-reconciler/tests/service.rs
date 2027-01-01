@@ -1335,9 +1335,9 @@ mod init {
          where none stands and records the empty watermark in it; run it only for the first reconciler the \
          zone has had, and bring the recorded watermark into a directory whose zone has run before, on this \
          host or another",
-        "reads the files `init` reads, then each tick the directory file, the store table and the zone's EC2 \
-         listings; writes the status files and the watermark into the state directory and no store record, \
-         until SIGTERM or SIGINT",
+        "reads the files `init` reads and, at its start, the state directory's watermark, status document and \
+         seal, then each tick the directory file, the store table and the zone's EC2 listings; writes the \
+         status files and the watermark into the state directory and no store record, until SIGTERM or SIGINT",
         "reads the files `init` reads and the zone's volume listing once, and prints each volume's verdict; \
          writes nothing",
         "reads one watermark file and prints its marks; writes nothing",
@@ -1349,15 +1349,16 @@ mod init {
         "reads the files `init` reads and the state directory's sealed status, and prints the zone's part or one \
          field; writes nothing",
         "reads the files `init` reads and one host report file, and prints the report; writes nothing",
-        "asks the service manager for the unit's main process, reads the file it executes, the unit's file and \
-         each kept file, and prints a digest of each; writes nothing and starts none of them",
+        "asks the service manager for the unit's main process and the executable its `ExecStart` names, reads \
+         the file the process executes, that executable and each kept file, and prints a digest of each; \
+         writes nothing and starts none of them",
         "prints this text; writes nothing",
-        "prints the build's revision and the formats it reads and writes; `--version` and `-V` answer at any \
+        "prints the build's revision and the formats the build declares; `--version` and `-V` answer at any \
          place of a command line; writes nothing",
     ];
 
     /// The help's lines on the exit statuses: one clause for each of the program's ten and for the CPU check's.
-    const EXITS: &str = "exit status; behind every status but 0 the program names the condition, in a line on standard error or, as `running-file` at 1 and `verdict` at 5 can, in its report on standard output:\n  \
+    const EXITS: &str = "exit status; behind every status but 0 the program names the condition, in a line on standard error or, as `running-file` at 1 and `verdict` at 5 can, in its report on standard output; a `format-set` at 2 prints its line only where standard error takes it:\n  \
         0    the command did its work; `run` stopped on SIGTERM or SIGINT\n  \
         1    a start failed ahead of its work, `run` could not open the store table, `run` or `verdict` could not \
         read its clock, `--version` found no recorded revision, `sealed`, \
