@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "host-report-schema-3-bounds-labels-and-readers",
-    "reason": "An owner that withholds its reads can answer missing for an object that it still holds, and a count of that answer lowers its share of hits with no object lost. net::owner_entry_tests::gets_answered_under_a_withhold_stand_out_of_missed read Some(1) where it asks Some(0) ahead of the cure. host::duties::status_tests::a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in_missed still counts two for two GETs that miss with no withhold."
+    "reason": "An owner that withholds its reads can answer missing for an object that it still holds, and a count of that answer can lower its share of hits with no object lost. net::owner_entry_tests::gets_answered_under_a_withhold_stand_out_of_missed read Some(1) where it asks Some(0) ahead of the cure. host::duties::status_tests::a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in_missed still counts two for two GETs that miss with no withhold."
   }
 }
