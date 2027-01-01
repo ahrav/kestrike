@@ -4323,8 +4323,14 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
     // the wire cancels at the wait's backstop, or that the wait ends ahead of its admission or its first send.
     //
     // The rig reads the key's object by 13 commands, one behind the other, so the get takes 13 times the delay.
-    // Under the wire's own wait a tenth of the exercise's two values leaves it nine tenths of that wait. The
-    // short wait keeps the exercise's values, under which the get outlasts it.
+    // Under the wire's own wait the first arm takes a tenth of the exercise's two values, a delay of 30 ms against
+    // a timeout of 20 ms, which leaves the get nine tenths of that wait. So this arm shows no act that succeeds
+    // behind the exercise's own 300 ms. The short wait keeps the exercise's values, under which the get outlasts
+    // it.
+    //
+    // Each act's end is judged by the clock that the wire compares with the act's wait. This case's own clock reads
+    // the whole of a call, so it holds what a call took at least, and no assertion bounds a call by it. A call whose
+    // act never ends fails at the connection's own limit.
     for (wait_us, timeout_us, latency) in [
         (None, SCALED_TIMEOUT_US, SCALED_LATENCY),
         (Some(1_000_000), TIMEOUT_US, LATENCY),
@@ -4344,17 +4350,26 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
         };
         let delay = Delay::of(latency);
         let log = Rc::new(RefCell::new(Vec::new()));
-        // How long the wire held the act that it ended last, by its own clock. It takes an act behind its turn,
-        // so the act's wait counts from the turn ahead of the first one that shows the act.
-        let held_us = Rc::new(Cell::new(0));
+        // How long the wire held the get and the fill that it ended last, by its own clock: at the turn ahead of
+        // the one that ended the act, and at that one. It takes an act behind its turn, so the act's wait counts
+        // from the turn ahead of the first one that shows the act.
+        let held_us = Rc::new(Cell::new([(0, 0); 2]));
         let (spent, mut begun, mut turned) = (Rc::clone(&held_us), None, 0);
         let link: Link = Box::new(move |(act, end), _| {
             let from = act.map(|_| *begun.get_or_insert(turned));
+            let ahead = turned;
             turned = TURN_NS.take().expect("a turn's reading") / 1_000;
-            if let Some(from) = from.filter(|_| end.is_some()) {
-                spent.set(turned - from);
-                begun = None;
+            let Some((act, from)) = act.zip(from).filter(|_| end.is_some()) else {
+                return;
+            };
+            begun = None;
+            let [mut get, mut fill] = spent.get();
+            match act.op {
+                Op::Get => get = (ahead - from, turned - from),
+                Op::Fill => fill = (ahead - from, turned - from),
+                Op::Invalidate => {}
             }
+            spent.set([get, fill]);
         });
         PLANT.with(|plant| {
             let mut plant = plant.borrow_mut();
@@ -4429,7 +4444,14 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
             "the owner's count of acknowledged acts stands one above the pattern's exactly where the fill is \
              acknowledged, at the fill's end and behind its last command: {put:?} {ended:?}"
         );
-        let wait = Duration::from_micros(wait_us.unwrap_or(5_000_000) + BACKSTOP_US);
+        let [got_us, put_us] = held_us.get();
+        let backstop_us = wait_us.unwrap_or(5_000_000) + BACKSTOP_US;
+        for (act, (ahead_us, _)) in [(Op::Get, got_us), (Op::Fill, put_us)] {
+            assert!(
+                ahead_us < backstop_us,
+                "the wire ends each act by its first turn at the wait's backstop: {act:?} stood at {ahead_us} us"
+            );
+        }
         match wait_us {
             None => {
                 let exact = match &got {
@@ -4450,8 +4472,8 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
                     "each act waited on a delayed command: {get_span:?} {fill_span:?}"
                 );
                 assert!(
-                    get_span < wait && fill_span < wait,
-                    "each act ends inside the wire's wait: {get_span:?} {fill_span:?}"
+                    got_us.1 < backstop_us && put_us.1 < backstop_us,
+                    "each act ends ahead of the wait's backstop: {got_us:?} {put_us:?}"
                 );
                 assert!(kept.writes >= 1 && kept.reads >= 1, "{kept:?}");
             }
@@ -4461,12 +4483,16 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
                     Ok(Replied::Error),
                     "past the wire's wait a get is answered with an error"
                 );
+                assert!(
+                    got_us.1 >= wait_us,
+                    "the get ends at the wire's wait and not ahead of it: {got_us:?} us"
+                );
                 // A fill that is not acknowledged is answered as the wire's log tells its end. The owner answers
                 // that the upload did not publish. Or the wire answers with its error: no earlier than the wait
                 // for an upload whose outcome it does not know and for a fill that a late turn finds not admitted
                 // or not sent, and no earlier than the wait's backstop for an upload it cancels, whose
                 // publication can stand ready to be read until then. A failed connection is none of these.
-                let held_us = held_us.get();
+                let held_us = put_us.1;
                 let unpublished = match (&put, ended) {
                     (Ok(Replied::Refused), Some(Wired::Uploaded(UploadOutcome::Failed(_)))) => true,
                     (
@@ -4486,20 +4512,6 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
                     "the fill behind it with no publication is answered as refused, which is the owner's \
                      answer that the upload did not publish, or with the wire's error, no earlier than the \
                      wire may end it so: {put:?} {ended:?} {fill_span:?}, {held_us} us by the wire's clock"
-                );
-                let slack = wait + Duration::from_secs(2);
-                assert!(
-                    get_span < slack && fill_span < slack,
-                    "the answer comes at the wait's end: {get_span:?} {fill_span:?}"
-                );
-                // The wire counts its wait from its turn's reading of the clock, which can lie ahead of this
-                // case's own reading by a part of a turn, so a get that ended at the wait can read a little
-                // short of it here.
-                let waited = Duration::from_micros(wait_us);
-                assert!(
-                    get_span >= waited - waited / 10,
-                    "the get ends at the wire's wait and not ahead of it, less the tenth of the wait that this \
-                     case's reading of the clock may lie behind the wire's: {get_span:?}"
                 );
             }
         }
@@ -4547,8 +4559,9 @@ fn a_start_under_a_terminal_delayed_by_300_ms_opens_warm_and_answers_a_get() {
     let mut rig = rebooted(&rig, &fresh);
     delay.raise(true);
     // The get reads its object by 13 commands, one behind the other, each held for 300 ms, so it has little to spare
-    // of the wait of 5 s that the wire gives every act. A wait bounds a hang and measures nothing, so this get has
-    // one of its own, of 20 s.
+    // of the wait of 5 s that the wire gives every act. This get has a wait of its own, of 20 s. That is the wire's
+    // limit for it and no guard of this case alone: a get that takes longer than 5 s, which the wire's own wait
+    // would end, is a hit here.
     PLANT.with(|plant| plant.borrow_mut().wait_us = Some(20_000_000));
     let next = started(2, Some(NEXT_BOOT));
     let (second, (met, got)) = tenure(&cycle, (&mut rig, &mut kept), next, &delay, |_| {
