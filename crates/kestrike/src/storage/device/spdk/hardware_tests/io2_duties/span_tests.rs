@@ -157,7 +157,7 @@ fn a_span_with_no_bound_states_what_its_reads_show_and_no_share() {
     assert_eq!(span.lines("io2", &judged), Err("passes"));
     let stated = span.json("io2", None, None);
     let mut expected = whole["flight"].clone();
-    for member in ["in_flight_us", "in_flight_percent", "premise"] {
+    for member in ["in_flight_us", "in_flight_percent", "premise", "gaps"] {
         assert!(!expected[member].is_null(), "{member}");
         expected[member] = json!(null);
     }
@@ -507,4 +507,36 @@ fn a_span_whose_reports_lack_or_contradict_a_reading_prints_no_line() {
         assert_eq!(span.withheld(), word, "{:?}", span.reported);
         assert_eq!(span.lines("io2", &judged).err(), word);
     }
+}
+
+/// A span that asked the storage nothing states no figure of its answers, and one with no chain of namings closed
+/// behind it states no count of gaps: each is null in `RECORD`, and the count of questions reads 0. A record that
+/// states the zeros of a witness that was never asked, a share of a span of no length, or two gaps of a span that no
+/// naming closed, fails here.
+#[test]
+fn a_span_that_asked_the_storage_nothing_states_no_figure_of_its_answers() {
+    let mut span = spanned();
+    let unasked = Flight {
+        length_us: 0,
+        adopted: 0,
+        shown: Some(Shown::default()),
+        ..span.flight.clone().unwrap()
+    };
+    (span.flight, span.part) = (Err("the span did not close".to_owned()), Some(unasked));
+    let stated = span.json("io2", None, None);
+    let flight = &stated["flight"];
+    let unstated = [
+        "seen_us",
+        "seen_percent",
+        "longest_unseen_us",
+        "capture_shown_us",
+        "gaps",
+    ];
+    for member in unstated {
+        assert_eq!(flight[member], json!(null), "{member}: {flight}");
+    }
+    assert_eq!(
+        (&flight["asked"], &flight["asked_held"]),
+        (&json!(0), &json!(0))
+    );
 }

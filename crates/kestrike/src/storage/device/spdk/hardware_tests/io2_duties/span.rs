@@ -254,6 +254,10 @@ impl Spanned {
             .or(unrun.filter(|_| printed == Err("unjudged")));
         let bound = self.flight.as_ref().ok();
         let flight = bound.or(self.part.as_ref());
+        // A witness that was never asked showed nothing, so its figures stand only where the span asked a question, and
+        // a span of no length has no share. The gaps are counted only over a chain of namings that closed.
+        let shown = (flight.and_then(|flight| flight.shown)).filter(|shown| shown.asked > 0);
+        let lasted = |flight: &&Flight| flight.length_us > 0;
         // A text of two decimals reads as the double whose shortest form it is.
         let number = |percent: &str| percent.parse::<f64>().ok();
         json!({
@@ -269,19 +273,19 @@ impl Spanned {
             "flight": flight.map(|flight| json!({
                 "length_us": flight.length_us,
                 "in_flight_us": bound.and_then(Flight::in_flight_us),
-                "in_flight_percent": bound.and_then(|bound| bound.percents().0).as_deref().and_then(number),
+                "in_flight_percent": bound.filter(lasted).and_then(|bound| bound.percents().0).as_deref().and_then(number),
                 "premise": bound.and_then(Flight::gaps_kept).map(|kept| if kept { "kept" } else { "broke" }),
-                "gaps": flight.gaps(),
+                "gaps": bound.map(Flight::gaps),
                 "gap_us": GAP_US,
                 "late_us": flight.late_us,
                 "longest_turn_us": flight.longest_us,
                 "adopted": flight.adopted,
                 "captures_refused": flight.refused,
                 "captures_abandoned": flight.abandoned,
-                "seen_us": flight.shown.map(|shown| shown.flown_us),
-                "seen_percent": flight.percents().1.as_deref().and_then(number),
-                "longest_unseen_us": flight.shown.map(|shown| shown.unseen_us),
-                "capture_shown_us": flight.shown.and_then(|shown| shown.shown_us),
+                "seen_us": shown.map(|shown| shown.flown_us),
+                "seen_percent": shown.and(Some(flight).filter(lasted)).and_then(|flight| flight.percents().1).as_deref().and_then(number),
+                "longest_unseen_us": shown.map(|shown| shown.unseen_us),
+                "capture_shown_us": shown.and_then(|shown| shown.shown_us),
                 "asked": flight.shown.map(|shown| shown.asked),
                 "asked_held": flight.shown.map(|shown| shown.held),
             })),
