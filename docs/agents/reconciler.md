@@ -6311,8 +6311,9 @@ builds read one format of the configuration file, stay under that lock through
 the restart. Where they read different formats, release it (`exec 8<&-`) ahead
 of the second block below: that block takes the lock itself and keeps it through
 the start, and a lock of yours in another shell would end it with nothing
-stopped. Make the enable's checks once more while that block's question stands,
-under its lock, and answer `yes` only where they permit the act.
+stopped. Make the enable's checks once more while that block's first
+question stands, under its lock. Its first `yes` permits the stop and file
+changes, not the start.
 Keep the file that runs at a path that no unit starts, under the digest of
 the status reader entry's running-file record: the install removes its
 name, and the process holds the file only until it ends. Copy it from
@@ -6467,9 +6468,10 @@ places:
    new file ends at exit 2, behind which the unit starts no more.
 5. Take the unit's lock and read its holds, by the rule of
    [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore).
-   Under that lock, stop the unit, rename the new file over the unit's
-   path, install the executable, bring the unit file and reload the
-   service manager as above, and start the unit. Where a hold stands or
+   Under that lock, stop the unit, rename the new file over the unit's path,
+   install the executable, bring the unit file and reload the service
+   manager as above. Start only on the final check of the ended run below.
+   Where a hold stands or
    the lock is not taken, stop nothing and rename nothing.
 
 The commands stand in two blocks. In each, a line runs only behind the
@@ -6499,9 +6501,31 @@ why; the first test prints none.
 
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
-a hold stands. Answer `yes` only behind `locked` and `whole` where the enable's
-hold and watermark checks permit this act. Every other answer ends the block
-with nothing stopped:
+a hold stands. At the first question require `locked`, `whole` and the
+enable's hold and watermark checks. Save step 3's unit reply and the run's
+`Started` line in the deployment record; if it has already ended, save its
+ending too. Have the party that deploys exclude other requests to start the
+unit, by hand or by another job or unit, and have outside writers of the
+watermark held as in step 3, through the new run's opening or first status
+line. The lock does not do this. If these conditions cannot be kept, answer
+`no`; nothing is stopped.
+
+At the final question keep the lock in this shell. From another shell on
+this host make the enable's step 3 unit, manager journal and history reads
+through the ending that actually occurred. A tick can withdraw after the
+first answer, even during the stop; a successful stop of an already failed
+unit does not clear it. Require `inactive` or `failed` with an empty `Job`.
+Match the last `Started` and its ending to the saved run, by its
+`InvocationID` where retained and by the saved `Started` where the unit lost
+the ID. Apply the enable's watermark checks to that run, including exit 3 or
+4 and its four diagnostics even on a stop or signal. Answer `yes` only if
+the checks permit this start; a settlement must cover this run and this act.
+On an intervening run, an unread or unsettled ending, a new write or loss of
+control over other starts or writers, answer `no`, leave the unit and files
+as found and escalate with the replies to `{escalation_owner}` as in step 3.
+If the change is discovered after the answer, issue no further stop, start
+or restart; report any start that may already have loaded the file. Use the
+same final check for a start after a cut, not a saved answer:
 
 ```sh
 config=/etc/kestrike-reconciler/config.json
@@ -6517,7 +6541,9 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
   sync -- /usr/local/bin/kestrike-reconciler &&
   install -m 0644 <the new build's unit file> /etc/systemd/system/kestrike-reconciler.service &&
   systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
+  sleep 3 &&
+  read -r -p 'last run cleared for this start? ' reply && [ "$reply" = yes ] &&
+  changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
   systemctl start kestrike-reconciler && echo started
 ```
 
@@ -6535,12 +6561,12 @@ asks of a change that it counts as ahead of the start. The test behind it
 ends the block with the unit stopped where the clock does not read so, as
 behind a step of the wall clock: start nothing, and take the unit to the
 escalation owner of step 3 of that runbook. The block prints `started`
-behind its last line alone. A block that prints no `started` ended early,
-at a command whose own line says why or at a test, which prints none: read
-`systemctl is-active kestrike-reconciler` and the format of the file at
-the unit's path, and a unit that stands stopped on the renamed file with
-the unit file in place, behind a block whose last line printed nothing,
-ended at the clock's test. A block that ended at the start itself printed
+behind its last line alone. A block that prints no `started` ended early.
+Read `systemctl is-active kestrike-reconciler` and the format of the file at
+the unit's path. A stopped unit on the renamed file does not distinguish a
+failed clock test from a final question that did not clear the start. Record
+which check held the start, or that it is unknown. A block that ended at the
+start itself printed
 the service manager's line of a failed job, since the unit is `Type=exec`
 (the paragraph on its restarts below): start nothing further, record
 that line and escalate as the start rule of step 3 of that runbook states
@@ -6553,12 +6579,17 @@ leaves it, release the lock: `exec 8<&-`.
 Behind a cut, a block that ended ahead of its last line or a shell that
 was lost, read where the order stands ahead of any further command:
 `jq -r .format -- "$config"` prints the format of the file at the unit's
-path. Where it prints 1, nothing was renamed and the former pair stands:
-behind the second block's lines up to the answer, start a unit that the
-block stopped, and take the order again from its first block. Where it prints 2, the rename was
-made: enter neither block from its top, and go on from the first `install`
-line of the second block, in the shell that holds the lock or, in a new
-shell of root, behind that block's lines up to the answer. From a file of
+path. Where it prints 1, nothing was renamed and the former pair stands.
+Under the second block's lock repeat its first checks; for a unit the block
+stopped, use its final question and start line only after checking the
+original run's ending. After that checked start, take the order again from
+its first block. Where it prints 2, the rename was made: enter neither block
+from its top. Go on from the first `install` line under the same lock, or in
+a new root shell behind the block's first question and checks. In either
+case keep the final question. If the lock was lost, require evidence that no
+intervening run or outside write invalidated the saved run's record; if that
+cannot be shown, change nothing further and escalate as at the final
+question. From a file of
 format 2 under the former executable the way back below leads back as
 well.
 
@@ -6616,9 +6647,8 @@ those three, also where the table's read fails: while the store does not
 answer, the former build ends at exit 1 at the table's open and starts
 again by itself every 75 s. Record in the deployment's record
 that a way back begins, ahead of the second block, and its end behind the
-read of the new run. The second block is the upgrade's with
-the kept files in the new ones' places, under the same lock and behind
-the same answer:
+read of the new run. The second block is the upgrade's with the kept files
+in the new ones' places, under the same lock and with the same two checks:
 
 ```sh
 config=/etc/kestrike-reconciler/config.json
@@ -6634,15 +6664,19 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
   sync -- /usr/local/bin/kestrike-reconciler &&
   install -m 0644 <the kept unit file> /etc/systemd/system/kestrike-reconciler.service &&
   systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
+  sleep 3 &&
+  read -r -p 'last run cleared for this start? ' reply && [ "$reply" = yes ] &&
+  changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
   systemctl start kestrike-reconciler && echo started
 ```
 
-A cut of the way back leads back. Where `jq -r .format -- "$config"`
-prints 2, nothing was renamed and the new pair stands: behind this block's
-lines up to the answer, start a unit that the block stopped. Where it prints 1,
-go on from the first `install` line of this block, as stated above for
-the upgrade. Take neither the upgrade's blocks nor a kept copy of the new
+A cut of the way back leads back. Where `jq -r .format -- "$config"` prints
+2, nothing was renamed and the new pair stands. Repeat the first checks
+under the lock; for a unit the block stopped, use the final question and
+start line only after checking the original run's ending. Where it prints 1,
+go on from the first `install` line of this block, with the upgrade's rules
+for the lock, an interruption and the final question. Take neither the
+upgrade's blocks nor a kept copy of the new
 build's file there: each puts the zone back on the build that is being
 taken back.
 
