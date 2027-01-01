@@ -176,6 +176,9 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // deadline, and the entry is live-only.
         ("C1?@5 A2?<5 A3w? 0<A x2? T<0", members(0)),
         ("C1? A2?<5 A3w? 0<A x2? T<0", unknown(4)),
+        // Or it puts the one with the witness past its deadline. The other one landed, and
+        // only some orders take it out.
+        ("C1?@5 A2w?<5 A3? 0<A x3? T<0", unknown(4)),
         // A cover that is open across the restore leaves the restored entry a member.
         ("A1w? A2? 0<A T<0 (1x2 rA )1", unserved(3)),
         ("A1w? A2? 0<A T<0 rA x2", unserved(3)),
