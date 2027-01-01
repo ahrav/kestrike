@@ -28,8 +28,15 @@ pub struct Receive {
     /// When the last read brought bytes.
     pub seen: Option<Instant>,
     /// The first of the reads in a row that each brought bytes, and on the route no sound frame.
-    /// None behind a read that found nothing.
+    /// An empty read ends the row. A bound without a read starts a new one on the next bytes.
     pub coming: Option<Instant>,
+    /// Start of the first full read in the row. Any bytes qualify once the answer is late.
+    full: Option<Instant>,
+    /// Start of the last positive read. Its return may precede the post-read clock by a deschedule.
+    sampled: Option<Instant>,
+    /// The last read that found nothing, or that ended a bound of the reads that `full` counts. Behind
+    /// one of the second kind the stream may still have unread bytes.
+    pub dry: Option<Instant>,
     /// Only the last read can straddle a deadline. No second read can follow it under that cutoff.
     deferred: Option<(usize, Instant)>,
 }
@@ -43,6 +50,9 @@ impl Receive {
             limit: len,
             seen: None,
             coming: None,
+            full: None,
+            sampled: None,
+            dry: None,
             deferred: None,
         })
     }
@@ -79,6 +89,7 @@ impl Receive {
         (self.start, self.end, self.deferred) = (own, own + theirs, held);
         (other.start, other.end, other.deferred) = (0, own, prefix);
         (self.coming, other.coming) = (None, None);
+        (self.full, other.full) = (None, None);
         std::mem::swap(&mut self.seen, &mut other.seen);
     }
 
@@ -124,18 +135,29 @@ impl Receive {
             Ok(n) => n,
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 self.coming = None;
+                (self.full, self.dry) = (None, Some(at));
                 return Ok(Left::Nothing);
             }
             Err(error) => return Err(Fault::Read(error)),
         };
         pass.brought = true;
         let observed = now();
-        self.seen = Some(observed);
+        let since = |then| at.saturating_duration_since(then);
+        let last = self.sampled.replace(at);
+        if last.is_some_and(|last| since(last) >= pass.owed) {
+            (self.coming, self.full) = (None, None);
+        }
         self.coming.get_or_insert(at);
+        self.seen = Some(observed);
         if observed >= pass.cutoff {
             self.deferred = Some((self.end, observed));
         }
         self.end += n;
+        if self.end < most && pass.asked.is_none_or(|asked| since(asked) < pass.owed) {
+            self.full = None;
+        } else if since(*self.full.get_or_insert(at)) >= pass.owed {
+            self.dry = Some(at);
+        }
         Ok(Left::More)
     }
 }
@@ -235,8 +257,12 @@ impl Control {
         self.ask.is_some() || self.answer.is_some()
     }
 
-    /// Writes at most one control. Returns true when this end's ask went out whole.
-    pub fn flush(&mut self, stream: &mut impl Write, format: Format) -> Result<bool, Fault> {
+    /// Writes at most one control. Some where it went out whole, with true for this end's ask.
+    pub fn flush(
+        &mut self,
+        stream: &mut impl Write,
+        format: Format,
+    ) -> Result<Option<bool>, Fault> {
         if self.sent == 0 {
             self.answering = self.ask.is_none();
         }
@@ -246,7 +272,7 @@ impl Control {
             (&mut self.ask, ASK)
         };
         let Some(Ask(serial)) = *slot else {
-            return Ok(false);
+            return Ok(None);
         };
         let id = FrameId {
             run: format.run,
@@ -257,10 +283,15 @@ impl Control {
         if self.sent == HEADER {
             *slot = None;
             self.sent = 0;
-            return Ok(!self.answering);
+            return Ok(Some(!self.answering));
         }
-        Ok(false)
+        Ok(None)
     }
+}
+
+pub struct Path<S> {
+    pub stream: S,
+    pub control: Control,
 }
 
 /// What the visits of one turn share.
@@ -270,6 +301,8 @@ pub struct Pass {
     pub owed: Duration,
     /// No whole frame waits anywhere, so a stream may be read.
     pub open: bool,
+    /// When this end asked on the stream under way, where that is the route and owes the answer.
+    pub asked: Option<Instant>,
     /// The clock ahead of the last read of the peer under way.
     pub read: Option<Instant>,
     pub brought: bool,
