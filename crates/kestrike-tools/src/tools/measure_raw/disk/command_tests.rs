@@ -1201,12 +1201,20 @@ fn a_case_whose_every_bound_misses_fails_behind_150_s_of_bounds() {
 }
 
 /// `found` runs `command` beside a thread that looks for `mark` every 5 ms until the command
-/// has returned, and returns what the command returned and the instant at which that thread
-/// found the mark. The thread reads the clock behind the look that found the mark, so a mark
-/// found ahead of an instant was made ahead of it, on the clock of the `Instant` from which the
-/// command counts its limit.
+/// has returned or unwound, and returns what the command returned and the instant at which that
+/// thread found the mark. The thread reads the clock behind the look that found the mark, so a
+/// mark found ahead of an instant was made ahead of it, on the clock of the `Instant` from which
+/// the command counts its limit. A guard tells the thread that the command is over where it is
+/// dropped, so a command that panics ends the look as one that returns does, and the panic goes
+/// on to the case.
 fn found<T>(mark: impl Fn() -> bool + Sync, command: impl FnOnce() -> T) -> (T, Option<Instant>) {
     use std::sync::atomic::{AtomicBool, Ordering};
+    struct Over<'flag>(&'flag AtomicBool);
+    impl Drop for Over<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
     let over = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let look = scope.spawn(|| {
@@ -1220,10 +1228,32 @@ fn found<T>(mark: impl Fn() -> bool + Sync, command: impl FnOnce() -> T) -> (T, 
                 std::thread::sleep(Duration::from_millis(5));
             }
         });
-        let ran = command();
-        over.store(true, Ordering::SeqCst);
+        let ran = {
+            let _over = Over(&over);
+            command()
+        };
         (ran, look.join().expect("the look for the mark"))
     })
+}
+
+/// A command that panics ahead of the mark ends the look that `found` runs beside it: the
+/// panic comes back to the case, which fails by it. The case runs that body in a process of
+/// the test program of its own, which the crate's bounded rerun ends at its limit, so a look
+/// with no end fails this case and does not hold the test program.
+#[test]
+fn a_command_that_panics_ahead_of_the_mark_ends_the_look_and_fails_its_case() {
+    const UNWOUND: &str = "KESTRIKE_TEST_MEASURE_RAW_UNWOUND";
+    let name = "a_command_that_panics_ahead_of_the_mark_ends_the_look_and_fails_its_case";
+    if crate::restart::started_again(UNWOUND).is_some() {
+        found(|| false, || panic!("the command panics ahead of the mark"));
+        return;
+    }
+    let launcher = std::process::Command::new(std::env::current_exe().expect("this program"));
+    let (stdout, _, report) = crate::restart::rerun_failed(launcher, module_path!(), name, UNWOUND);
+    assert!(
+        stdout.contains("the command panics ahead of the mark"),
+        "the child's case fails by the command's panic:\n{report}"
+    );
 }
 
 /// `seen` is `found` with the mark held against `end`: whether the mark was found ahead of it.
