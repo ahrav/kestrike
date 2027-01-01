@@ -958,15 +958,14 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     let (mut both, _) = suffixed(1, Suffix::Certified, Chain::Short);
     both.corrupt(replacement);
     both.corrupt(removal);
-    let (tenure, outcome, warm) = serve_taken(&mut both, c_host(), |_, serving, outcome| {
-        (
-            serving.tenure,
-            outcome,
-            serving.owner.recovery_report().warm,
-        )
-    });
+    let (tenure, (outcome, warm, held)) =
+        serve_taken(&mut both, c_host(), |_, serving, outcome| {
+            let warm = serving.owner.recovery_report().warm;
+            (serving.tenure, (outcome, warm, serving.resident()))
+        });
     let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
     assert_eq!((outcome, warm.installed, warm.suffix_damage), (stale, 0, 2));
+    assert_eq!(held, [], "the refused load left no entry resident");
     let mut rows = refusal_rows(&both);
     rows.sort_unstable_by_key(|(.., unit)| *unit);
     let mut expected = [replacement, removal].map(|unit| (tenure, CUT, unit));

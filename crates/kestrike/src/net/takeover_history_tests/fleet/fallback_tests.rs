@@ -3239,22 +3239,55 @@ fn edited(edit: impl FnOnce(&mut Fleet<'_>, Dropped)) -> Report {
     ran.expect("a run that ends")
 }
 
-#[test]
-#[should_panic(expected = "the drop rows of shard")]
-fn a_drop_row_that_no_recorded_drop_matches_stops_the_report() {
-    let _ = edited(|fleet, drop| {
-        let world = &mut fleet.cells[FAULTED].world;
-        let (tenure, cause) = (drop.tenure, drop.cause);
-        let cut = world.cut_of(drop.checkpoint);
-        let row = super::super::Event::Dropped { tenure, cut, cause };
-        world.events.push(row);
+/// Writes the history's row of `drop` on the faulted shard, and records no drop.
+fn record_row(fleet: &mut Fleet<'_>, drop: Dropped) {
+    let world = &mut fleet.cells[FAULTED].world;
+    let cut = world.cut_of(drop.checkpoint);
+    world.events.push(super::super::Event::Dropped {
+        tenure: drop.tenure,
+        cut,
+        cause: drop.cause,
     });
 }
 
+/// A row alone, and a row beside a recorded drop that differs from it in the cause alone. The second has one row and one
+/// drop, so a comparison of their counts passes it.
 #[test]
-#[should_panic(expected = "the drop rows of shard")]
+fn a_drop_row_that_no_recorded_drop_matches_stops_the_report() {
+    for beside in [None, Some(crate::oracle::LoadCause::Clock)] {
+        let stopped = super::super::refusal(|| {
+            let _ = edited(|fleet, drop| {
+                record_row(fleet, drop);
+                let other = beside.map(|cause| Dropped { cause, ..drop });
+                fleet.drops.extend(other);
+            });
+        });
+        let named = stopped.starts_with("the drop rows of shard");
+        assert!(
+            named,
+            "a recorded drop beside the row: {beside:?}: {stopped}"
+        );
+    }
+}
+
+/// A recorded drop alone, and one beside a row that differs from it in the cause alone.
+#[test]
 fn a_recorded_drop_with_no_drop_row_stops_the_report() {
-    let _ = edited(|fleet, drop| fleet.drops.push(drop));
+    for beside in [None, Some(crate::oracle::LoadCause::Clock)] {
+        let stopped = super::super::refusal(|| {
+            let _ = edited(|fleet, drop| {
+                fleet.drops.push(drop);
+                if let Some(cause) = beside {
+                    record_row(fleet, Dropped { cause, ..drop });
+                }
+            });
+        });
+        let named = stopped.starts_with("the drop rows of shard");
+        assert!(
+            named,
+            "a row beside the recorded drop: {beside:?}: {stopped}"
+        );
+    }
 }
 
 #[test]
@@ -3744,7 +3777,8 @@ fn the_agent_receives_a_starting_status_and_a_short_bring_up_s_held_final_status
 /// refusal, the fallback did not commit, and `settle` releases the withheld status to the volume's cell: the
 /// agent of the owner's host receives it once, under the refusing run, with the held-load entry, the exit label
 /// `held` and the target of the tenure that run acquired. Where the store acknowledges the clear, the bring-up
-/// fell back and nothing was held: the agent receives no `Held` status of that run. The watch starts behind the
+/// fell back and nothing was held: the agent receives no `Held` status of that run, with an entry or without one. The
+/// watch starts behind the
 /// boot and ahead of the refusing rerun, which its `Starting` status names.
 #[test]
 fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_behind_an_acknowledged_clear()
@@ -3796,10 +3830,8 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
             starting.unwrap_or_else(|| panic!("{arm:?}: the rerun's Starting status"));
         assert_eq!(starting.ended, Some(Ended::Rerun), "{arm:?}");
         let rerun = starting.run();
-        // The held final status carries the held-load entry, which no status the fleet builds for a hold does.
         let held: Vec<_> = (watched.iter())
             .filter(|(_, status)| status.run() == rerun && status.phase == Phase::Held)
-            .filter(|(_, status)| status.entry.is_some_and(|entry| entry.held_load()))
             .collect();
         let seen: Vec<_> = (watched.iter())
             .map(|(turn, status)| (*turn, status.run(), status.phase))
@@ -3820,8 +3852,10 @@ fn the_agent_receives_the_held_final_status_a_refused_clear_releases_and_none_be
             panic!("one held final status of the refusing run: {seen:?}");
         };
         let target = held.target.expect("a held final status names its target");
-        let refusing = owners::tenure_at(target);
-        assert!(activated.contains(&refusing), "{activated:?}");
+        let [_, acquired] = activated[..] else {
+            panic!("the boot tenure and the one that the rerun acquired: {activated:?}");
+        };
+        assert_eq!(owners::tenure_at(target), acquired);
         assert_eq!((held.tenure, held.ended), (None, Some(Ended::Held)));
         assert!(held.entry.is_some_and(|entry| entry.held_load()));
         assert_excused_with_no_drop(&report);
