@@ -4,8 +4,10 @@
 //! account reads of the orders, and what a search says near its bound. The
 //! histories are lines of the [notation](super::retention_notation).
 
+use super::Geometry;
 use super::action::ActionKind;
-use super::checker::check;
+use super::bounds::{SEARCH_BOUND, SearchBudget};
+use super::checker::{check, check_within};
 use super::golden::{A, BODY, HIT, J, K, RECOVERED};
 use super::ids::{CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
@@ -371,6 +373,26 @@ fn a_refused_row_under_the_last_activation_of_a_full_history_is_named() {
         };
         let named = "a removal of a label the key never held";
         assert_eq!(failed.rule.text(), named, "{count}");
+    }
+}
+
+/// The first pass refuses each order of the key and the second one names the failure. At
+/// each bound below the end of the second one the search gives its reason, and no part
+/// of a diagnosis.
+#[test]
+fn a_search_that_stops_ahead_of_the_last_order_names_no_failure() {
+    let history = stored(&rows(&steps("A1w 0<A T<0 rA m")).expect("a history"));
+    let judged = |limit| check_within(&history, Geometry::GOLDEN, &mut SearchBudget::new(limit));
+    let Verdict::Violation(failed) = judged(SEARCH_BOUND) else {
+        panic!("no cut restores a live-only entry");
+    };
+    assert_eq!(failed.rule.text(), LIVE_ONLY);
+    let stopped =
+        |&limit: &u32| judged(limit) == Verdict::Inconclusive(Inconclusive::SearchBound { limit });
+    let bounds = (1..=8).filter(stopped).collect::<Vec<u32>>();
+    assert_eq!(bounds, [1, 2, 3, 4]);
+    for limit in 5..=8 {
+        assert_eq!(judged(limit), Verdict::Violation(failed));
     }
 }
 

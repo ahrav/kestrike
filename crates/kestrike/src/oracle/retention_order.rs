@@ -644,9 +644,9 @@ impl<'r, 'l> Orders<'r, 'l> {
         first.map_or(refused, |(at, op, rule)| (at, op, rule.rule()))
     }
 
-    /// What every order says, and the reason of a search that stopped ahead of the last
-    /// one.
-    fn word(&self, limit: u32) -> (Word, Result<(), Inconclusive>) {
+    /// What every order says. A search that stops ahead of the last one names nothing:
+    /// what it read is a part.
+    fn word(&self, limit: u32) -> Result<Word, Inconclusive> {
         let word = RefCell::new(Word::default());
         let step = |state: &Order, step: Step| {
             self.step(state, step, true, |from, failure| {
@@ -703,8 +703,8 @@ impl<'r, 'l> Orders<'r, 'l> {
             }
             Ok(ControlFlow::Continue(()))
         };
-        let read = self.explore(limit, step, complete);
-        (word.into_inner(), read)
+        self.explore(limit, step, complete)?;
+        Ok(word.into_inner())
     }
 
     /// What the orders of the key keep, with each claim's membership where `account`.
@@ -722,7 +722,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         self.bounded(limit)?;
         // One order gives every claim's membership where each order gives the same.
         let early = !account || self.settled();
-        let mut found = if early { self.first(limit)? } else { None };
+        let found = if early { self.first(limit)? } else { None };
         if let Some(found) = &found
             && found.assumed == 0
             && !self.leaves_a_landing(found)
@@ -732,16 +732,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                 claims: self.members(&found.members, &found.members),
             }));
         }
-        let (word, read) = self.word(limit);
-        if !early && read.is_err() && word.clean.is_none() {
-            found = self.first(limit)?;
-        }
-        // Where no order breaks no rule, the key fails whatever a stopped pass over every
-        // order names. Where one does, only a pass that read them all tells a loss under
-        // one landing from an order with that landing that it did not reach.
-        if found.is_some() || word.clean.is_some() {
-            read?;
-        }
+        let word = self.word(limit)?;
         let named = |(at, op, rule): Fault| (at, op, rule.rule());
         let failure = if let Some((clean, members)) = word.clean {
             let lost = word.lost.iter().filter(|of| clean & (1 << of.0) == 0);
@@ -823,8 +814,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                 constraint.landings.clear();
             }
         }
-        let (word, read) = self.word(SEARCH_BOUND);
-        read?;
+        let word = self.word(SEARCH_BOUND)?;
         let (_, always, ever) = word.members.unwrap_or_default();
         Ok(self.members(&always, &ever))
     }
