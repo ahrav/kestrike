@@ -21,7 +21,10 @@ still takes it. The look that finds a controller by its serial, which every
 bind and other checks share with this release, now opens each attribute that it
 reads as a regular file and reads it up to a bound. For the kernel's attribute
 files nothing changes by that, and every caller of the look refuses another
-kind of file now.
+kind of file now. This ends, for `serial` and `model`, the plain open that the
+entry of 2026-12-27 on `Host::attribute` in [Decisions](../DECISIONS.md) keeps.
+The cases that changed their fixture through a pipe at `serial` change it by an
+act between the open and the read.
 
 This narrows the entry of 2026-12-27 in [Decisions](../DECISIONS.md) on the
 release that names a volume. What that entry says of a release with no
