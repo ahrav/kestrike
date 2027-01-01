@@ -1449,6 +1449,71 @@ fn a_warm_restart_of_each_kind_reads_the_blocks_its_binding_s_form_names_and_wri
     }
 }
 
+impl super::super::device_tests::BuildScratch {
+    /// The base of `new`, a directory on a disk that the crate checked from `/`. Behind the crate's scratch base stands
+    /// the directory of the crate's authority cases, below the home directory or, where `HOME` is unset, the working
+    /// directory.
+    pub(crate) fn checked_base() -> std::path::PathBuf {
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = home.unwrap_or_else(|| std::env::current_dir().unwrap());
+        let second = home.join(".tmp/kestrike-authority-tests");
+        let based = Self::based(crate::bind::fixture::disk_temp_base(), &second);
+        based.unwrap_or_else(|why| panic!("no base for a build scratch: {why}"))
+    }
+
+    /// `based` returns `first` where the state path's rule admits it. That rule refuses a shared temporary directory,
+    /// sticky or not, and a store takes no state directory there. `based` then prepares `second` by that rule and
+    /// returns it where its file system reads as neither tmpfs nor ramfs. It tries no third one, and its refusal
+    /// names both paths, each with its reason.
+    fn based(first: std::path::PathBuf, second: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        use crate::bind::{local_fs, prepare_state_dir, private_state_dir};
+        use std::os::fd::AsFd;
+        /// Linux defines it in `linux/magic.h`.
+        const RAMFS_MAGIC: local_fs::Magic = 0x8584_58f6;
+        let user = super::super::commands_tests::euid();
+        let Err(level) = private_state_dir(&first, user) else { return Ok(first) };
+        let prepared = || {
+            prepare_state_dir(second, user)?;
+            let base = std::fs::canonicalize(second)?;
+            match local_fs::type_of(std::fs::File::open(&base)?.as_fd())? {
+                libc::TMPFS_MAGIC | RAMFS_MAGIC => Err(std::io::Error::other("on no disk")),
+                _ => Ok(base),
+            }
+        };
+        let (first, level, tried) = (first.display(), level.display(), second.display());
+        prepared().map_err(|why| format!("{first}: the state path's rule refuses {level}; {tried}: {why}"))
+    }
+
+    /// The path by which the crate's rule of a scratch base admits `dir` for the running user, or its refusal.
+    pub(crate) fn ruled(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        let ruled = crate::scratch::checked(dir, super::super::commands_tests::euid());
+        ruled.map_err(|entry| format!("the rule refuses {}", entry.display()))
+    }
+}
+
+/// A root of `new` stands under a base that the state path's rule admits, and the test executable's place does not
+/// choose it. Rejects a fixture that takes the executable's directory, one that keeps a shared first base, and a
+/// refusal that leaves out a path that it tried.
+#[test]
+fn a_build_scratch_stands_under_a_base_that_the_rule_admits_and_a_refusal_names_both_bases() {
+    use super::super::{commands_tests::euid, device_tests::BuildScratch};
+    use crate::bind::private_state_dir;
+    use std::os::unix::fs::PermissionsExt;
+    let own = BuildScratch::new();
+    let base = own.path().parent().unwrap();
+    assert_eq!(private_state_dir(base, euid()), Ok(()));
+    assert_ne!(Some(base), std::env::current_exe().unwrap().parent());
+    let (shared, second) = (own.path().join("shared"), own.path().join("second"));
+    private(&shared);
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    assert_eq!(BuildScratch::based(shared.clone(), &second), Ok(second.clone()));
+    assert_eq!(private_state_dir(&second, euid()), Ok(()));
+    let below = shared.join("second");
+    let refused = BuildScratch::based(shared.clone(), &below).expect_err("neither base stands");
+    let named = format!("{0}: the state path's rule refuses {0}; {1}: ", shared.display(), below.display());
+    assert!(refused.strip_prefix(&named).is_some_and(|why| !why.is_empty()), "{refused}");
+}
+
 impl Scratch {
     /// `selected` makes the directory under the base that the crate's selection returns for `temp`, `home` and
     /// the calling thread's effective user.

@@ -172,9 +172,15 @@ impl Chain<'_> {
 }
 
 impl BuildScratch {
+    /// `new` makes its root under `checked_base`, a directory on a disk that the crate checked, and panics as that base and `made` do. A start tree holds no such base, and `new` makes its root in the test executable's directory there.
     pub(crate) fn new() -> Self {
-        let executable = std::env::current_exe().unwrap();
-        Self::made(executable.parent().unwrap(), "cell-store")
+        let base = Cell::new(None);
+        super::binding::head_form! {
+            base.set(Some(Self::checked_base()));
+        }
+        let executable = || std::env::current_exe().unwrap();
+        let beside = || executable().parent().unwrap().to_owned();
+        Self::made(&base.into_inner().unwrap_or_else(beside), "cell-store")
     }
 
     /// `made` requests mode 0700 under `base` and holds the directory it opens at that name until drop. If an empty directory with the same UID and permission bits 0700 replaces the new directory before the open, the fixture adopts the replacement.
@@ -1680,17 +1686,16 @@ fn a_build_scratch_refuses_the_directory_it_made_where_it_reads_as_a_mount_point
         (&mount, "a file system boundary, a mount point"),
         (&unread, "the mount state is unread: scripted"),
     ];
-    let executable = std::env::current_exe().unwrap();
-    let beside = executable.parent().unwrap();
+    let aside = BuildScratch::new();
     for (mounted, why) in rows {
-        let refused = BuildScratch::under(beside, "cell-store", mounted)
+        let refused = BuildScratch::under(aside.path(), "cell-store", mounted)
             .err()
             .unwrap();
         let made = refused.strip_suffix(&format!(": {why}"));
         let removed = |made: &str| made.contains("cell-store-") && absent(Path::new(made));
         assert!(made.is_some_and(removed), "{refused}");
     }
-    let admitted = BuildScratch::under(beside, "cell-store", &|_| Ok(false));
+    let admitted = BuildScratch::under(aside.path(), "cell-store", &|_| Ok(false));
     assert_eq!(admitted.map(|scratch| scratch.path().is_dir()), Ok(true));
 }
 
@@ -8752,9 +8757,10 @@ enum Rebind {
     Stored,
 }
 
-fn viewed_through_another_mount() -> Result<(), String> {
+fn viewed_through_another_mount(lent: &Path) -> Result<(), String> {
     use std::os::fd::AsRawFd;
-    bind_admitted()?;
+    bind_admitted(lent)?;
+    let lent = || BuildScratch::made(lent, "cell-store");
     let of_root = "the root's descriptor reaches its directory across a mount";
     let below_root = "the descriptor reaches the directory across a mount";
     let of_admitted = format!("the admitted directory \"state\": {below_root}");
@@ -8781,9 +8787,9 @@ fn viewed_through_another_mount() -> Result<(), String> {
     ];
     let mut unheld = Vec::new();
     for (entry, rebind, below, named, why) in rows {
-        let outer = BuildScratch::new();
+        let outer = lent();
         let scratch = BuildScratch::made(outer.path(), "cell-store");
-        let (other, root) = (BuildScratch::new(), scratch.path().to_owned());
+        let (other, root) = (lent(), scratch.path().to_owned());
         std::fs::create_dir_all(root.join("state/deeper")).unwrap();
         put(&root.join("state/deeper/kept"), b"kept").unwrap();
         let (rooted, at) = match rebind {
@@ -8869,7 +8875,7 @@ fn viewed_through_another_mount() -> Result<(), String> {
     assert_eq!(unheld, none, "the rows that do not hold");
     let held = Cell::new(None);
     let failing = std::panic::AssertUnwindSafe(|| {
-        let (source, other) = (BuildScratch::new(), BuildScratch::new());
+        let (source, other) = (lent(), lent());
         let over = other.path().join("view");
         std::fs::create_dir(&over).unwrap();
         let view = View::at(&over);
@@ -8884,7 +8890,7 @@ fn viewed_through_another_mount() -> Result<(), String> {
         absent(&held),
         "the fixture that holds the view's mount point, behind the panic"
     );
-    let (source, other) = (BuildScratch::new(), BuildScratch::new());
+    let (source, other) = (lent(), lent());
     let (under, aside) = (other.path().join("under"), other.path().join("aside"));
     let over = under.join("view");
     std::fs::create_dir_all(&over).unwrap();
@@ -8985,8 +8991,8 @@ pub(super) fn unbind(over: &Path) -> std::io::Result<()> {
     }
 }
 
-pub(super) fn bind_admitted() -> Result<(), String> {
-    let probe = BuildScratch::new();
+pub(super) fn bind_admitted(lent: &Path) -> Result<(), String> {
+    let probe = BuildScratch::made(lent, "cell-store");
     let (source, over) = (
         probe.anchored().join("source"),
         probe.anchored().join("over"),
@@ -9004,9 +9010,10 @@ pub(super) fn bind_admitted() -> Result<(), String> {
     Ok(())
 }
 
-fn bound_at_the_vacated_name() -> Result<(), String> {
+fn bound_at_the_vacated_name(lent: &Path) -> Result<(), String> {
     use std::os::fd::AsRawFd;
-    bind_admitted()?;
+    bind_admitted(lent)?;
+    let lent = || BuildScratch::made(lent, "cell-store");
 
     let across = "the name reaches the directory across a mount";
     let first = |name: &str| format!("{name}: {across}");
@@ -9080,7 +9087,7 @@ fn bound_at_the_vacated_name() -> Result<(), String> {
         let row = format!(
             "{walked:?} of {below:?} over {files:?}, bound at read {at}, the read's descriptor rebound through the mount: {rebinds}"
         );
-        let (scratch, other) = (BuildScratch::new(), BuildScratch::new());
+        let (scratch, other) = (lent(), lent());
         let (root, held) = (scratch.path().to_owned(), scratch.anchored());
         for file in files {
             std::fs::create_dir_all(held.join(file).parent().unwrap()).unwrap();

@@ -15751,10 +15751,10 @@ fn home_base_refuses_the_home_directory_bound_at_its_own_tmp() {
         "storage::device::spdk::hardware_tests::cell::commands_tests::",
         "home_base_refuses_the_home_directory_bound_at_its_own_tmp",
     );
-    super::binding_tests::in_namespaces(id, "a bind mount of HOME at .tmp", || {
+    super::binding_tests::in_namespaces(id, "a bind mount of HOME at .tmp", |lent| {
         use super::device_tests::{BuildScratch, bind, bind_admitted, unbind};
-        bind_admitted()?;
-        let scratch = BuildScratch::new();
+        bind_admitted(lent)?;
+        let scratch = BuildScratch::made(lent, "cell-store");
         let home = scratch.path().join("home");
         let tmp = home.join(".tmp");
         super::owner_tests::private(&home);
@@ -18066,8 +18066,7 @@ struct LongRows {
     executable: std::path::PathBuf,
     beside: ByWidth,
     home: Result<std::path::PathBuf, String>,
-    staged: Scratch,
-    staging: std::path::PathBuf,
+    staged: Result<Scratch, String>,
     linked: Result<std::path::PathBuf, String>,
     eligible: Result<bool, String>,
     runs: std::cell::Cell<u32>,
@@ -18122,9 +18121,18 @@ impl LongRows {
         let away = long.join("home");
         super::owner_tests::private(&scratch.held_at(&away));
         let executable = std::env::current_exe().unwrap();
-        let beside = executable.parent().unwrap();
-        let beside_read = probed(beside);
-        let home = match beside_read {
+        // The linked rows need the executable's own file system for their hard link. A start tree holds no rule.
+        let admitted = std::cell::Cell::new(Ok(executable.parent().unwrap().to_owned()));
+        super::binding::head_form! {
+            let beside = executable.parent().unwrap();
+            admitted.set(super::device_tests::BuildScratch::ruled(beside));
+        }
+        let admitted = admitted.into_inner();
+        let beside = match &admitted {
+            Ok(beside) => probed(beside),
+            Err(refusal) => ByWidth::Refused(refusal.clone()),
+        };
+        let home = match beside {
             ByWidth::Every => standing_home_base(),
             _ => home_base(std::env::var_os("HOME").map(std::path::PathBuf::from)),
         };
@@ -18132,20 +18140,23 @@ impl LongRows {
             ByWidth::Every => Ok(base),
             read => Err(read.to_string()),
         });
-        let staged = Scratch::under(beside);
-        let staging = deep(staged.path());
-        made_private(&staged.anchored(), &staged.held_at(&staging));
-        assert!(roomless(&staging), "premise: {}", staging.display());
-        let linked = staging.join("kestrike");
-        let link = std::fs::hard_link(&executable, staged.held_at(&linked));
+        let staged = admitted.map(|beside| Scratch::under(&beside));
+        let stage = |staged: &Scratch| {
+            let staging = deep(staged.path());
+            made_private(&staged.anchored(), &staged.held_at(&staging));
+            assert!(roomless(&staging), "premise: {}", staging.display());
+            let linked = staging.join("kestrike");
+            let link = std::fs::hard_link(&executable, staged.held_at(&linked));
+            link.map(|()| linked).map_err(|why| why.to_string())
+        };
+        let linked = staged.as_ref().map_err(Clone::clone).and_then(stage);
         let pid = super::binding::Host::system().in_initial_pid_namespace();
         Self {
             long,
             away,
-            beside: beside_read,
+            beside,
             home,
-            staging,
-            linked: link.map(|()| linked).map_err(|why| why.to_string()),
+            linked,
             eligible: pid.map_err(|why| why.to_string()),
             runs: std::cell::Cell::new(0),
             executable,
@@ -18158,8 +18169,10 @@ impl LongRows {
         let rooted = |name: &std::ffi::OsString| name.as_encoded_bytes().starts_with(b"cell-");
         let mut left = listed(&self.scratch.held_at(row.temporary));
         left.retain(rooted);
-        if row.program.parent() == Some(self.staging.as_path()) {
-            let mut beside = listed(&self.staged.held_at(&self.staging));
+        if let (Ok(staged), Ok(linked)) = (&self.staged, &self.linked)
+            && row.program == linked
+        {
+            let mut beside = listed(&staged.held_at(linked.parent().unwrap()));
             beside.retain(|name| name != "kestrike");
             left.extend(beside);
         }
@@ -18411,7 +18424,8 @@ impl LongRows {
             "no usable scratch directory: temporary {}/",
             self.long.display()
         );
-        let executable = format!("; beside executable {}/", self.staging.display());
+        let staging = program.parent().unwrap();
+        let executable = format!("; beside executable {}/", staging.display());
         let refusals = [
             (
                 Home::Set(&self.away),
@@ -18447,11 +18461,16 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
         Some(_) => Ok(()),
         None => Err("the test executable's path is not UTF-8".to_owned()),
     };
+    let links = std::cell::Cell::new(0);
     let run = |label: &str, row: fn(&LongRows) -> Result<(), String>| {
-        let ran = text.clone().and_then(|()| row(&rows));
+        let linked = label.starts_with("a linked executable");
+        // A linked row with no link says so ahead of each other ground.
+        let link = linked.then(|| rows.linked()).transpose();
+        let ran = link.and(text.clone()).and_then(|()| row(&rows));
         if let Err(why) = &ran {
             eprintln!("skipped: {label}: {why}");
         }
+        links.set(links.get() + u32::from(linked && ran.is_ok()));
         ran.is_ok()
     };
     let long = [
@@ -18478,6 +18497,7 @@ fn each_full_out_case_passes_under_a_long_temporary_directory_and_leaves_no_root
         LongRows::a_tmpdir_outside_utf_8,
     );
     run("a linked executable, no base", LongRows::no_base);
+    eprintln!("{} of 5 rows of a linked executable ran", links.get());
     some_full_out_row_ran(&long);
 }
 

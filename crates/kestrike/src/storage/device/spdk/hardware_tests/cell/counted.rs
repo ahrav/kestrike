@@ -386,7 +386,7 @@ impl Seated {
 impl Several {
     /// Reads the words of a run of several owners, and `None` where one owner runs.
     ///
-    /// At its end the run replaces a regular file at the record's path in full. So the reader refuses a record path in or below the path of `STATE`, where that word is set, or of `OWNERS_STATE`, below which each owner's state directory stands. It compares the paths by their components as given and opens no file: it follows no link, and it refuses a `..` component in either of the owners' two paths. A state directory of another run of the cell is the caller's to keep apart, and so is a path that reaches one of this run's directories under another name: the writer follows a link in the path's parent.
+    /// At its end the run replaces a regular file at the record's path in full. So the reader refuses a record path in or below the path of `STATE`, where that word is set, or of `OWNERS_STATE`, below which each owner's state directory stands. It compares the paths by their components as given and opens no file: it follows no link, and it refuses a `..` component in either of the owners' two paths. It refuses a record path that ends in `/` or in `/.` as well: each end says that the last name is a directory, and `Path::file_name` answers that name all the same. A state directory of another run of the cell is the caller's to keep apart, and so is a path that reaches one of this run's directories under another name: the writer follows a link in the path's parent.
     fn asked(var: Var<'_>) -> Result<Option<Self>, String> {
         let reader = Reader(var);
         let refused = |name: &str, said: &str, rule: &str| Reader::refused(name, said, rule);
@@ -426,9 +426,12 @@ impl Several {
                 })
         });
         let absolute = |name: &str| {
-            let path = PathBuf::from(reader.text(name)?);
+            let word = reader.text(name)?;
+            let path = PathBuf::from(&word);
             let upward = |part| part == std::path::Component::ParentDir;
-            let named = path.is_absolute() && path.file_name().is_some();
+            let ended = word.ends_with('/') || word.ends_with("/.");
+            let directory = name == OWNERS_RECORD && ended;
+            let named = path.is_absolute() && path.file_name().is_some() && !directory;
             let whole = named && !path.components().any(upward);
             let rule = "an absolute path that ends in a name and holds no .. component";
             whole
