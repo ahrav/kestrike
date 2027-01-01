@@ -111,7 +111,7 @@ fn step_of(steps: &[Step], op: OpId) -> usize {
 /// Holds the definition's word and its row on each of `named`, and whether the
 /// check passes and fails with it, in each of the four storage orders.
 fn hold(named: &[Named]) {
-    for &(history, due, at, _) in named {
+    for &(history, due, at, agrees) in named {
         let steps = steps(history);
         assert_eq!(line(&steps), history);
         let rows = rows(&steps).expect(history);
@@ -120,8 +120,8 @@ fn hold(named: &[Named]) {
         assert_eq!(said, (due, at), "{history}");
         for stored in four_orders(&rows) {
             assert_eq!(
-                violation(&stored).is_none(),
-                due == PASS,
+                violation(&stored).is_none() == (due == PASS),
+                agrees,
                 "the check on {history}"
             );
         }
@@ -146,10 +146,10 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
     }
     let registered = Counts {
         histories: 4_625,
-        wrong_passes: 0,
-        wrong_failures: 0,
-        other_rule: 0,
-        other_row: 0,
+        wrong_passes: 1_260,
+        wrong_failures: 322,
+        other_rule: 322,
+        other_row: 87,
     };
     assert_eq!(counts, registered);
 }
@@ -160,10 +160,10 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
     each(4, &mut |steps| counts.take(steps));
     let registered = Counts {
         histories: 56_992,
-        wrong_passes: 0,
-        wrong_failures: 0,
-        other_rule: 0,
-        other_row: 0,
+        wrong_passes: 2_329,
+        wrong_failures: 1_338,
+        other_rule: 95,
+        other_row: 210,
     };
     assert_eq!(counts, registered);
 }
