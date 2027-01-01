@@ -971,3 +971,35 @@ fn an_unanswered_invalidate_of_a_left_out_member_hides_no_member_lost_beside_it(
     assert_eq!(world.credited(), BTreeSet::from([writer]));
     assert_eq!(violated(world.judged()), LOST);
 }
+
+/// One note bears a commit row out. D's load left objects 1 and 2 out and lost object 3, its commit row states
+/// three, and a second note of D's load, which counts three entries omitted, stands beside the true note of two,
+/// ahead of it or behind it. Two notes of one load bear no row out, so the load has no credit and the history fails
+/// as a loss. The second arm is a load that lost nothing: its note twice leaves it no credit either, and the page's
+/// two objects are lost.
+#[test]
+fn a_second_note_of_one_load_leaves_it_no_credit() {
+    for first_note in [true, false] {
+        let mut world = lost_beside_left_out();
+        let [writer, successor] = commits(&world)[..] else {
+            panic!("one commit row of C and one of D");
+        };
+        let Event::Loaded { left_out, .. } = &mut world.events[successor] else {
+            panic!("D's commit row");
+        };
+        *left_out = 3;
+        let mut twin = world.loads.last().expect("D's load").clone();
+        twin.report.warm.omitted += 1;
+        let at = world.loads.len() - usize::from(first_note);
+        world.loads.insert(at, twin);
+        assert_eq!(world.credited(), BTreeSet::from([writer]), "{first_note}");
+        assert_eq!(violated(world.judged()), LOST, "{first_note}");
+    }
+
+    let mut world = left_out_for_their_page();
+    assert_eq!(world.credited().len(), 2, "premise: both loads");
+    let twin = world.loads.last().expect("D's load").clone();
+    world.loads.push(twin);
+    assert_eq!(world.credited().len(), 1, "a note twice");
+    assert_eq!(violated(world.judged()), LOST, "a note twice");
+}
