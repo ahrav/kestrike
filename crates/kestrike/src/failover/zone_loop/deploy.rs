@@ -330,9 +330,10 @@ fn idle(view: &ZoneView, action: &Action, active: VolumeId) -> bool {
             .flatten()
             .any(|exit| exit.operation == action.id)
     };
-    let own = |entry: &&VolumeEntry| entry.held_shape().is_none() && !entry.kept_alarm();
+    let own = |entry: &&VolumeEntry| entry.held_shape().is_none();
     let mut entries = transfer_entries(report, action, Some(active))
         .filter(own)
+        .filter(|entry| !entry.kept_alarm())
         .peekable();
     entries.peek().is_some() && !entries.any(exits)
 }
