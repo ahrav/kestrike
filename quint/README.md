@@ -461,10 +461,12 @@ one name for a run and export it as `QUINT_HOST_RUN` on each host that runs a
 shard and on the host that joins, with `GITHUB_RUN_ID` and
 `GITHUB_RUN_ATTEMPT` unset. Each host holds a checkout at one revision with no
 modified tracked file, and with no untracked or ignored file under the sources
-the lane builds (the workspace's `Cargo.toml`, `crates/kestrike`,
+that the lane binds. `judge_quint::BUILT` of the tools crate is the whole list
+of them; among them are the workspace's `Cargo.toml`, `crates/kestrike`,
 `crates/spdk-sys`, `crates/kestrike-tools`, `crates/kept-threads`,
 `crates/unit-test-attribute`, `scripts/tool.sh`, `.cargo/config.toml`,
-`.github/workflows/agent-checks.yml` and the models' directory `quint`): the
+`.github/workflows/agent-checks.yml`, the models' directory `quint`, and
+`tla/suffixClosed` and `tla/suffixAttempt`: the
 lane ends at any such
 entry, ahead of its tools' build and again behind its runner, and it ends
 where the checkout's commit behind the runner is another than the one it read
@@ -6011,9 +6013,10 @@ module holds the same rule:
 | `drain` with a pass in flight | A pass whose snapshot holds the drained entry publishes no more, unless it had proved its cut. | `Capture::left` and `Capture::intact` |
 | `prove`, then `publishPass` | A cut proved ahead of the drain is published behind it, and its snapshot holds the entry. `publishPass` alone takes the proof with no stop before the store write. | `prove` in `host/duties_capture.rs` |
 
-`DrainedEntryRetained` says what the rule owes: a recovery loads each entry that the
-lost tenure's drain took out and whose INSERT was sealed, apart from the losses that
-`Retained` admits. `Retained` itself reads the entries live at the last durable block
+`DrainedEntryRetained` says what the rule owes: the result of a replay holds each entry
+that the lost tenure's drain took out and whose INSERT was sealed, apart from the losses
+that `Retained` admits. A load that is refused behind that replay installs nothing.
+`Retained` itself reads the entries live at the last durable block
 or checkpoint, so a checkpoint that leaves the drained entry out takes it from that
 set as well.
 
@@ -6212,8 +6215,17 @@ as Quint wrote them, and nobody edits them. A change of `suffix.qnt` or
 bash scripts/tool.sh quint-check compiled --quint "$(command -v quint)" --output DIR
 ```
 
-The command needs the programs that [the cases](#cases) need, and `QUINT_HOME` as an
-absolute path.
+The same change sets properties of `formal/ledger.json` back to `unchecked`, until
+the `formal` binary has checked them again. A change of `suffix.qnt` does so to both,
+one of `attempt.qnt` or of `tla/suffixAttempt/` to
+`d-stale-payload-attempt-serves-no-hit`, and one of `tla/suffixClosed/` to
+`d-closed-release-takes-no-claim`. No check asks for it, as
+[the decision on the two verdicts](../docs/decisions/2027-01-01-0500-suffix-properties-judged-by-tlc.md)
+says.
+
+The command needs the programs that [the cases](#cases) need, the `jar` of a JDK on
+`PATH`, and `QUINT_HOME` as an absolute path. A `--quint` that holds a `/` is absolute
+as well.
 It compiles each text into the new directory `DIR` from the input texts of the
 case `suffix-closed-typecheck` and of `suffix-attempt-safety`, whose module
 `suffixCase` binds `BOUND` to 18, takes the two modules that the texts extend out
@@ -15000,8 +15012,10 @@ Abstractions:
 
 - A crash image holds each slot whole, previous or new, and a replaced file
   whole, previous or new. That is the module documentation's assumption of a
-  device that writes a sector atomically and of an atomic rename; the model
-  takes it as given and checks nothing about it.
+  device that writes a sector atomically, of a write call that lands whole in
+  a cached block, of a writeback that reads no block while a raise changes it
+  and of an atomic rename; the model takes it as given and checks nothing
+  about it.
 - A page's value is its version, so the mark's value rule, the value
   comparison of `Watermark::check`, is outside the model, as are the slot's
   digest and the file's header.
