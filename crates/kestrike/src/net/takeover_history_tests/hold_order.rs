@@ -947,3 +947,27 @@ fn a_group_of_damaged_members_hides_no_member_lost_in_another_group() {
     assert_eq!(world.credited(), BTreeSet::new());
     assert_eq!(violated(world.judged_history()), LOST);
 }
+
+/// Both judgments read one decision, so an entry that one of them holds as no member moves no count. D's load left
+/// objects 1 and 2 out and lost object 3, and an INVALIDATE of object 1 that the initial tenure never acknowledged
+/// stands ahead of D with the fact that the page covers the object, which makes object 1 no member for preservation
+/// and leaves it one for retention. D's report is one entry short of the cut's four, so the load has no credit and
+/// the history fails as a loss.
+#[test]
+fn an_unanswered_invalidate_of_a_left_out_member_hides_no_member_lost_beside_it() {
+    let mut world = lost_beside_left_out();
+    let activated = |event: &Event| matches!(event, Event::Activate { tenure: D, .. });
+    let at = world.events.iter().position(activated).expect("D's row");
+    let unanswered = Event::Unanswered {
+        n: 1,
+        label: first(1),
+        tenure: Tenure::INITIAL,
+        left: Some(Left::Covered),
+    };
+    world.events.insert(at, unanswered);
+    let [writer, _] = commits(&world)[..] else {
+        panic!("one commit row of C and one of D");
+    };
+    assert_eq!(world.credited(), BTreeSet::from([writer]));
+    assert_eq!(violated(world.judged()), LOST);
+}
