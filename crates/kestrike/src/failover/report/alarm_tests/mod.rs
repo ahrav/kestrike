@@ -1744,6 +1744,19 @@ pub(crate) fn report_rows_over<'a>(
     rows_fired(&catalog(), &inputs)
 }
 
+/// Each firing of the shipped report rows over the sealed `steps`, in catalog order, and the receive time of each
+/// sealed record, every one of which the readers accept.
+pub(crate) fn report_firings(steps: &[controls::Step]) -> (Vec<Fired>, Vec<u64>) {
+    let inputs = accepted("the report rows", steps);
+    let catalog = catalog();
+    let rows = catalog["rows"].as_array().unwrap().iter();
+    let fired = rows
+        .filter(|row| row["source"] == "report")
+        .flat_map(|row| evaluate(row, &inputs, Deltas::ResetAware))
+        .collect();
+    (fired, inputs.iter().map(at).collect())
+}
+
 fn rows_fired(catalog: &Value, inputs: &[Input]) -> Vec<(String, usize)> {
     let rows = catalog["rows"].as_array().unwrap();
     (rows.iter())
@@ -2616,8 +2629,9 @@ fn the_withdrawal_filters_name_their_causes() {
 
 /// Of `store-regression`, `store-instance-change` and `withdrawn-regression` one pages an entry withdrawn for a store
 /// regression, once, whatever its watermark reads: the row of the client's alarm where the client raised one, and
-/// `withdrawn-regression` where it raised none or none was read. A row on another signal can fire beside it: an entry
-/// that keeps a deferred registrant's label fires `registrant-foreign` as well.
+/// `withdrawn-regression` where it raised none or none was read. The page is raised by the one report that holds the
+/// withdrawn entry, between two reports of a serving owner that no row reads. A row on another signal can fire beside
+/// it: an entry that keeps a deferred registrant's label fires `registrant-foreign` as well.
 #[test]
 fn a_regression_withdrawal_pages_once_under_each_watermark() {
     use crate::failover::report::{VolumeEntry, WATERMARKS, Watermark, Withdrawal};
@@ -2627,13 +2641,19 @@ fn a_regression_withdrawal_pages_once_under_each_watermark() {
             Watermark::Regression | Watermark::Log | Watermark::Checkpoint => "store-regression",
             Watermark::Namespace => "store-instance-change",
         };
-        let (firing, _) = report_rows_firing(VolumeEntry {
+        let withdrawn = VolumeEntry {
             serving: Some(crate::failover::serving::State::Withdrawn),
             withdrawal: Some(Withdrawal::Regression),
             watermark,
             ..controls::owner()
-        });
-        assert_eq!(firing, [(row.to_owned(), 1)], "{watermark:?}");
+        };
+        let steps = [controls::owner(), withdrawn, controls::owner()].map(report);
+        let (firing, at) = report_firings(&steps);
+        let fired: Vec<_> = (firing.iter())
+            .map(|fired| (&*fired.row, fired.severity, &*fired.series, fired.at_us))
+            .collect();
+        let page = (row, "page", r#"1/1/"vol-0a""#, at[1]);
+        assert_eq!(fired, [page], "{watermark:?}");
     }
     let (registrants, _) = controls::registrant_deferred();
     let (mut firing, _) = report_rows_firing(VolumeEntry {

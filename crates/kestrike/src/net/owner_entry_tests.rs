@@ -422,7 +422,7 @@ fn reread(
 /// reads, and one paging row fires for it.
 #[test]
 fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
-    use crate::failover::report::alarm_tests::{catalog, report_rows_firing, row, severity};
+    use crate::failover::report::alarm_tests::{report_firings, report_rows_firing};
     for evidence in [false, true] {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
@@ -446,14 +446,14 @@ fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
                 (Some(Withdrawal::Regression), Watermark::Clear),
                 "through cover_evidence: {evidence}"
             );
-            let catalog = catalog();
-            let (firing, _) = report_rows_firing(left);
+            let (_, steps) = report_rows_firing(left);
+            let (firing, _) = report_firings(&steps);
             let fired: Vec<_> = (firing.iter())
-                .map(|(id, count)| (id.as_str(), severity(&row(&catalog, id)), *count))
+                .map(|fired| (&*fired.row, fired.severity))
                 .collect();
             assert_eq!(
                 fired,
-                [("withdrawn-regression", "page", 1)],
+                [("withdrawn-regression", "page")],
                 "one paging row fires for the withdrawal, through cover_evidence: {evidence}"
             );
         });
