@@ -2200,6 +2200,11 @@ type Entry = (
     Option<ReportedWithdrawal>,
 );
 
+/// How one count of served reads stands to an earlier one; `None` where either report holds no count.
+type Counted = Option<std::cmp::Ordering>;
+const ROSE: Counted = Some(std::cmp::Ordering::Greater);
+const STOOD: Counted = Some(std::cmp::Ordering::Equal);
+
 /// What a scene read of its owner, from the anchor on where a field names no other span.
 #[derive(Debug, PartialEq)]
 struct Seen {
@@ -2208,14 +2213,18 @@ struct Seen {
     before: Authority,
     /// The authority in each turn the owner took, as each reading with the turns in a row that read it.
     turns: Vec<(Authority, u64)>,
-    /// The shard's entry in each report A's agent sealed, and whether its count of served reads passed the count of
+    /// The shard's entry in each report A's agent sealed, and how its count of served reads stands to the count of
     /// the report before it.
-    sealed: Vec<(Entry, bool)>,
+    sealed: Vec<(Entry, Counted)>,
     /// Whether A's agent read its host healthy at every turn of the tenure.
     healthy: bool,
     nominations: usize,
-    /// Whether the double took a medium command: a read that the owner admitted.
+    /// Whether the double took a medium command, a read that the owner admitted, in the poll of a turn that reads
+    /// [`SERVES`].
     reads: bool,
+    /// Whether it took one at any other time: in the poll of a turn that reads a refusal or a withdrawal, or behind
+    /// the last poll.
+    refused_reads: bool,
     /// The owner's Reports that the double took.
     reports: usize,
     /// Whether a datagram that the owner sent behind the preempt reached the client.
@@ -2253,6 +2262,8 @@ fn watch(scene: Scene) -> Seen {
         let mut duties = linked_duties(&stage, records(), owner.link);
         let (turns, round_now) = (Cell::new(0), Cell::new(0));
         let anchor = Cell::new(None::<(u64, usize, usize)>);
+        // The medium commands up to the newest poll, and those of the polls whose turn reads `SERVES`.
+        let (polled, open) = (Cell::new(0), Cell::new(0));
         let since = || anchor.get().map(|(at, ..)| round_now.get() - at);
         let succeeded = RefCell::new(None::<Succeeded>);
         let ledger = RefCell::new(Ledger::default());
@@ -2269,6 +2280,7 @@ fn watch(scene: Scene) -> Seen {
                 if reached && anchor.get().is_none() {
                     let mut table = registry.borrow_mut();
                     anchor.set(Some((round, table.medium, table.reports_by(holder))));
+                    polled.set(table.medium);
                     table.silent = (scene.silent > 0).then_some(holder);
                     rounds
                         .skip
@@ -2286,13 +2298,22 @@ fn watch(scene: Scene) -> Seen {
                 turns.set(turns.get() + 1);
                 let report = a.authority_report();
                 let reading = (report.state, report.refusal, report.withdrawal);
+                let medium = registry.borrow().medium;
+                let taken = medium - polled.replace(medium);
+                if since().is_some() && reading == SERVES {
+                    open.set(open.get() + taken);
+                }
                 let exit = duties.turn(a, now);
                 let isolated = scene.takeover && turns.get() > 20;
                 let bytes = exchange(&mut owner, &mut standby, now, isolated);
                 healthy &= owner.agent.healthy(now);
                 let entry = bytes.map(|bytes| {
                     let (entry, served) = entry_of(&bytes);
-                    (entry, served > std::mem::replace(&mut counted, served))
+                    let before = std::mem::replace(&mut counted, served);
+                    (
+                        entry,
+                        served.zip(before).map(|(now, before)| now.cmp(&before)),
+                    )
                 });
                 match since() {
                     None => before = reading,
@@ -2335,7 +2356,8 @@ fn watch(scene: Scene) -> Seen {
             sealed,
             healthy,
             nominations: standby.nominations.get(),
-            reads: table.medium > medium,
+            reads: open.get() > 0,
+            refused_reads: table.medium - medium > open.get(),
             reports: table.reports_by(holder) - reports,
             replies: (ledger.fence)
                 .is_some_and(|fence| stage.rounds.delivered_since(CLIENT_END, fence) > 0),
@@ -2398,10 +2420,11 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
         exit: Exit::Deposed,
         before: SERVES,
         turns: vec![(SERVES, 21)],
-        sealed: vec![(sealed_serving(None), true)],
+        sealed: vec![(sealed_serving(None), ROSE)],
         healthy: true,
         nominations: 3,
         reads: true,
+        refused_reads: false,
         reports: 0,
         replies: true,
         behind: vec![Some(Fetched::Complete)],
@@ -2417,7 +2440,7 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
                 Some(ReportedRefusal::ForeignHigher),
                 Some(ReportedWithdrawal::RecordedHolder),
             ),
-            true,
+            ROSE,
         )],
         reads: false,
         replies: false,
@@ -2447,8 +2470,9 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
     };
     assert_eq!(watch(inside), serves_on());
 
-    // A serving clock past the period makes a Report due, which is certified a turn on. Until then the owner admits
-    // a read, whose reply its withdrawal denies; an ended window refuses the read as well.
+    // A serving clock past the period makes a Report due, which is certified a turn on. In the one poll until then
+    // the owner submits a read, whose reply its withdrawal denies, and behind that poll it submits none; an ended
+    // window refuses the read as well.
     let serving_moves = 1_200;
     let past = |scene| Scene {
         serving_moves,
@@ -2476,7 +2500,7 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
     };
     let deposed_at_once = |reading, refusal, reads| Seen {
         turns: vec![(reading, 1), (WITHDRAWN, 1)],
-        sealed: vec![(sealed_serving(refusal), true)],
+        sealed: vec![(sealed_serving(refusal), ROSE)],
         nominations: 2,
         reads,
         reports: 1,
@@ -2516,7 +2540,7 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
     let window = Some(10);
     let ends_ahead = Seen {
         turns: vec![(SERVES, 8), (TIMED_OUT, 13)],
-        sealed: vec![(sealed_serving(timed_out), true)],
+        sealed: vec![(sealed_serving(timed_out), ROSE)],
         reports: 1,
         ..serves_on()
     };
@@ -2532,7 +2556,7 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
     // The scene of `expired_a_turn` with its Report unanswered: refused at every turn and withdrawn at none.
     let never_withdrawn = Seen {
         turns: vec![(EXPIRED, 2), (TIMED_OUT, 19)],
-        sealed: vec![(sealed_serving(timed_out), true)],
+        sealed: vec![(sealed_serving(timed_out), ROSE)],
         reads: false,
         reports: 1,
         replies: false,
@@ -2553,7 +2577,7 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
     let stands = || Seen {
         exit: Exit::Stopped,
         turns: vec![(SERVES, 401)],
-        sealed: vec![(sealed_serving(None), true); 13],
+        sealed: vec![(sealed_serving(None), ROSE); 13],
         nominations: 0,
         reports: 401,
         replies: false,
@@ -2563,11 +2587,11 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
     };
     assert_eq!(watch(kept), stands());
     // The first report in the refusal counts the reads ahead of it, and behind that report the count stands still.
-    let refusing = |reads| (sealed_serving(timed_out), reads);
-    let (open, silent) = ((sealed_serving(None), true), 100);
+    let refusing = |counted| (sealed_serving(timed_out), counted);
+    let (open, silent) = ((sealed_serving(None), ROSE), 100);
     let answered_again = Seen {
         turns: vec![(SERVES, 48), (TIMED_OUT, 53), (SERVES, 300)],
-        sealed: [&[open, refusing(true), refusing(false)][..], &[open; 10]].concat(),
+        sealed: [&[open, refusing(ROSE), refusing(STOOD)][..], &[open; 10]].concat(),
         reports: 302,
         // The client asks for one object at a time, so one GET meets the refusal; its answer waits for the window.
         failed: vec![Fetched::Failed(crate::net::Status::OwnerUnavailable)],
@@ -2576,7 +2600,7 @@ fn an_unanswered_report_or_an_ended_window_refuses_an_owner_s_reads_and_deposes_
     assert_eq!(watch(Scene { silent, ..kept }), answered_again);
     let refuses_to_its_stop = Seen {
         turns: vec![(SERVES, 48), (TIMED_OUT, 353)],
-        sealed: [&[open, refusing(true)][..], &[refusing(false); 11]].concat(),
+        sealed: [&[open, refusing(ROSE)][..], &[refusing(STOOD); 11]].concat(),
         reports: 1,
         ..stands()
     };
