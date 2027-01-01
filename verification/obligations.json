@@ -26535,6 +26535,33 @@
       "reference": "failover/report/status_contract.json and failover/report/contract.json; the reconciler binary builds each tick's part with ZoneLoop::tick and seals it with StatusWriter::seal, and production code reads the seal stamp of a status (StatusKey::sealed_at) and one zone's part (StatusKey::sealed_part) and nothing else of one, so this record credits the codec and the two functions, and the word that prints a part stands under a-operator-viewers-read-and-write-nothing"
     },
     {
+      "id": "reconciler-status-document-pairs-one-class-with-each-row",
+      "property": "reconciler-status-document-pairs-one-class-with-each-row",
+      "transition": "document of crates/kestrike-reconciler/src/status.rs over a ZoneStatus and the classes of its Context; ZoneLoop::tick, whose Tick::classes keep one class for each row of the survey; and Builder::shard of failover/report/status/build.rs, which returns the class that it counts into the zone part",
+      "invariant": "each shard's row of the rendered status.json document carries as its class the class its context holds at the row's place, under the class's variant name, for Initial rows numbered in order and for rows spanning the state variants with each blocker or none and shard numbers shifted by one place; seven rows of the state Initial under a context that holds the seven classes print the seven names in the context's order; one row of each state the survey gives, an unread row from each source among them, prints the class at its place under seven contexts that between them put each class at each place, with each blocker and with none, and with shard numbers that name another place than the row's own; a row of class Blocked past the sealed part's row bound is printed with its class; a context that holds fewer or more classes than the status holds rows is refused by a panic; a tick keeps one class for each row of its own survey, both Silent for two unread rows after Cold and Silent on the tick before; a tick keeps its classes in the order of its survey's rows where the part's exception rows stand in another order; a tick keeps a class for a shard whose exception row the part leaves out; the class the status builder returns for a shard is the class the part counts for that shard on a build of one shard under each class and on successive builds of that shard with one memory reused across class changes, and five shards of one build return Blocked, Served, Silent, Served and Fresh in the order they are fed with matching totals in the part",
+      "job": "workspace",
+      "tests": [
+        "status::tests::the_document_renders_the_zone_status_states_and_blockers_by_name",
+        "status::tests::each_row_prints_the_class_its_context_holds_for_it_by_name",
+        "status::tests::a_row_of_each_state_prints_the_class_at_its_place_in_the_context",
+        "status::tests::a_blocked_row_past_the_sealed_part_s_row_bound_is_printed",
+        "status::tests::a_context_with_another_count_of_classes_than_rows_is_refused",
+        "failover::zone_loop::tests::tick::a_tick_keeps_a_class_for_each_row_of_its_own_survey_and_none_of_the_tick_before",
+        "failover::zone_loop::tests::tick::a_tick_keeps_its_classes_in_the_order_of_its_survey_rows",
+        "failover::zone_loop::tests::tick::a_tick_keeps_a_class_for_a_shard_whose_exception_row_the_part_leaves_out",
+        "failover::report::status::build::tests::the_class_a_shard_returns_is_the_class_the_part_counts_for_it",
+        "failover::report::status::build::tests::the_class_a_shard_returns_is_its_own_tick_s_under_a_memory_that_holds_another",
+        "failover::report::status::build::tests::each_shard_of_one_build_returns_the_class_the_part_counts_for_it"
+      ],
+      "controls": [
+        {
+          "test": "status::tests::a_row_of_each_state_prints_the_class_at_its_place_in_the_context",
+          "violation": " row with "
+        }
+      ],
+      "reference": "the class names, the shard numbers and the expected classes written out in the cases, and the counts and exception rows of the zone part beside the classes that the builder returned and the tick kept; LIMITS: the cases of the document render a status, a part and a context built by hand, and the cases of the tick and the builder run over the zone double, so no cited case carries a class from a survey into a published file"
+    },
+    {
       "id": "record-generation-column-names-every-record-s-writer",
       "property": "P-N-306; P-E-268; P-E-273",
       "transition": "bind, the restored install, the extent's return, a volume read's expectation",
