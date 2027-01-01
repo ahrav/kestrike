@@ -1363,3 +1363,112 @@ fn an_initialization_that_failed_ahead_of_the_bus_probed_no_device_and_gives_the
         assert!(refused.probed(), "{refused:?} behind {log:?}");
     }
 }
+
+#[cfg(all(debug_assertions, not(loom)))]
+const HELD_PAGES: &str = "native::env::init_tests::a_page_the_timers_initialization_maps_is_held_with_every_allocation_refused";
+
+/// A page the EAL maps behind the initialization's return is held with nothing asked of the allocator. The initialization's bus probe has turned the network function's bus mastering on, and the timers' initialization, which the environment's stage runs behind it, asks the EAL's heap for memory, which maps pages where its free memory does not hold the request; the EAL calls the page hold for each page it maps and the release for each it gives up. An allocation that fails in either would end the process with the function in reach of memory. In a child process of the case's own, the process's page hold is installed over a ring that records nothing and refuses its fortieth pin, and a start runs over the scripted steps. In its timers' step, with every allocation of the process refused, the step calls the hold for 64 pages, as the EAL does for the pages it maps, and the release for one of them. The hold takes every page but the fortieth, which the ring refused, the thread makes no allocation call across the 65 calls, and the start comes up. Behind it the table covers the pages it took and not the released one or the refused one, and the pin names the refusal of a page.
+///
+/// The case rejects a table that keeps its pieces in a map whose nodes it asks the allocator for as they are pinned, and a list of the pieces or of the freed slots that grows where a page is held, given up or released: each meets the refusal and ends the child.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_page_the_timers_initialization_maps_is_held_with_every_allocation_refused() {
+    use std::ffi::c_void;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU64, AtomicUsize};
+
+    use super::super::pin::{self, Hold, Release, Ring};
+    use crate::instrument::{allocations, refuse_every};
+
+    /// A ring that takes each pin but the one it refuses, counted from 1, and records nothing.
+    struct Plain {
+        pins: usize,
+        refuse: usize,
+    }
+
+    impl Ring for Plain {
+        fn pin(&mut self, _: u32, _: usize, _: usize) -> Result<(), i32> {
+            self.pins += 1;
+            match self.pins == self.refuse {
+                true => Err(libc::ENOMEM),
+                false => Ok(()),
+            }
+        }
+
+        fn unpin(&mut self, _: u32) -> Result<(), i32> {
+            Ok(())
+        }
+    }
+
+    const PAGE: usize = 2 << 20;
+    /// The address of the case's page `index`: no mapping of the child stands there, and the hold reads no byte of the range it is given.
+    fn page(index: usize) -> usize {
+        (1 << 44) + index * PAGE
+    }
+    crate::exact_child::run(HELD_PAGES, std::time::Duration::from_secs(60), || {
+        harness_waits();
+        let hooks: Arc<Mutex<Option<(Hold, Release)>>> = Arc::default();
+        let given = Arc::clone(&hooks);
+        let ring = || {
+            let ring = Plain {
+                pins: 0,
+                refuse: 40,
+            };
+            Ok(Box::new(ring) as Box<dyn Ring + Send>)
+        };
+        let installed = pin::install_with(ring, move |hold, release| {
+            *given.lock().unwrap() = hold.zip(release);
+            0
+        });
+        assert_eq!(
+            installed,
+            Ok(true),
+            "the premise: the page hold is installed"
+        );
+        let (hold, release) = hooks.lock().unwrap().expect("the library keeps the hold");
+        // What the timers' step read: the pages the hold took, one bit a page, and the thread's allocation calls across the holds and the release.
+        let read = Arc::new((AtomicU64::new(0), AtomicUsize::new(usize::MAX)));
+        let told = Arc::clone(&read);
+        let mut script = Script::healthy(CORE);
+        script.steps.reserve(8);
+        script.hook = Some(Box::new(move |step| {
+            if step != Step::Timers {
+                return;
+            }
+            refuse_every(true);
+            let calls = allocations();
+            let mut taken = 0u64;
+            for index in 0..64 {
+                // SAFETY: the hold is the pin module's, which reads no byte of the range it is given.
+                if unsafe { hold(page(index) as *mut c_void, PAGE) } == 0 {
+                    taken |= 1 << index;
+                }
+            }
+            // SAFETY: as for the hold.
+            unsafe { release(page(7) as *mut c_void, PAGE) };
+            let calls = allocations() - calls;
+            refuse_every(false);
+            told.0.store(taken, Ordering::SeqCst);
+            told.1.store(calls, Ordering::SeqCst);
+        }));
+        let started = Environment::initialize_with(&config(&ALLOWED), &mut script, None, None);
+        assert!(started.is_ok(), "the start comes up: {:?}", started.err());
+        // Every page but the fortieth, which the ring refused.
+        let all_but_the_fortieth = !(1u64 << 39);
+        assert_eq!(read.0.load(Ordering::SeqCst), all_but_the_fortieth);
+        assert_eq!(
+            read.1.load(Ordering::SeqCst),
+            0,
+            "the allocation calls across the holds and the release"
+        );
+        assert!(pin::covers(page(0), PAGE) && pin::covers(page(63), PAGE));
+        assert!(!pin::covers(page(7), PAGE), "the released page is out");
+        assert!(!pin::covers(page(39), PAGE), "the refused page is out");
+        let refused = PinError {
+            step: PinStep::Page,
+            code: libc::ENOMEM,
+        };
+        assert_eq!(pin::refused(), Some(refused), "the refused page is named");
+        pin::end();
+    });
+}

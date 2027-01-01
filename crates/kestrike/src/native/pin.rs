@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::ffi::{c_int, c_uint, c_void};
 use std::fmt;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -100,8 +99,9 @@ impl Ring for Box<dyn Ring + Send> {
 
 pub(crate) struct Pins<R> {
     ring: R,
-    pieces: BTreeMap<usize, (u32, usize)>,
-    /// The slots that pieces left, with room for every slot of the table from the table's making on, which stands ahead of the native initialization: an unpin runs where a start releases behind its bus probe, with a device in reach of memory, and an allocation the allocator refuses there would end the process ahead of the start's asking of its function. So a freed slot is kept with no growth.
+    /// The pinned pieces, each its base, its slot and its length, in the order of their bases. NOTHING OF THE TABLE GROWS BEHIND ITS MAKING: the list has room for every slot of the table from the table's making on, which stands ahead of the native initialization. The EAL calls the page hold for each page it maps, and it maps pages behind that initialization's bus probe as well, where the timers' initialization asks the heap for its memory: a hold that asked the allocator there, for a node of a map, would end the process at a refused allocation with a device in reach of memory. A piece holds one slot, so the list never holds more pieces than slots.
+    pieces: Vec<(usize, u32, usize)>,
+    /// The slots that pieces left, with room for every slot of the table from the table's making on, which stands ahead of the native initialization: an unpin runs where a start releases behind its bus probe, with a device in reach of memory, where an allocation that fails ends the process ahead of the start's asking of its function.
     free: Vec<u32>,
     next: u32,
 }
@@ -110,14 +110,20 @@ impl<R: Ring> Pins<R> {
     pub(crate) fn new(ring: R) -> Self {
         Self {
             ring,
-            pieces: BTreeMap::new(),
+            pieces: Vec::with_capacity(SLOTS as usize),
             free: Vec::with_capacity(SLOTS as usize),
             next: 0,
         }
     }
 
+    /// The place in the list of the first piece whose base is `at` or behind it.
+    fn from(&self, at: usize) -> usize {
+        self.pieces.partition_point(|&(base, ..)| base < at)
+    }
+
     fn piece(&self, at: usize) -> Option<(usize, usize)> {
-        let (&base, &(_, len)) = self.pieces.range(..=at).next_back()?;
+        let behind = self.pieces.partition_point(|&(base, ..)| base <= at);
+        let &(base, _, len) = self.pieces.get(behind.checked_sub(1)?)?;
         (at - base < len).then_some((base, base + len))
     }
 
@@ -142,10 +148,12 @@ impl<R: Ring> Pins<R> {
         true
     }
 
+    /// Pins the range in pieces of at most [`PIECE`] bytes and asks the allocator for nothing, as the room of `pieces` states why.
     pub(crate) fn pin(&mut self, va: usize, len: usize) -> Result<(), i32> {
         let end = va.checked_add(len).filter(|_| len != 0);
         let end = end.ok_or(libc::EINVAL)?;
-        if self.piece(va).is_some() || self.pieces.range(va..end).next().is_some() {
+        let inside = |&(base, ..): &(usize, u32, usize)| base < end;
+        if self.piece(va).is_some() || self.pieces.get(self.from(va)).is_some_and(inside) {
             return Err(libc::EEXIST);
         }
         for base in (va..end).step_by(PIECE) {
@@ -157,7 +165,10 @@ impl<R: Ring> Pins<R> {
                     .map(|()| slot)
             });
             match pinned {
-                Ok(slot) => self.pieces.insert(base, (slot, piece)),
+                Ok(slot) => {
+                    let at = self.from(base);
+                    self.pieces.insert(at, (base, slot, piece));
+                }
                 Err(code) => {
                     self.unpin(va, base - va);
                     return Err(code);
@@ -178,16 +189,15 @@ impl<R: Ring> Pins<R> {
         Ok(self.next - 1)
     }
 
-    /// Takes out of the table each piece that lies whole in the range. It asks the allocator for nothing, as the room of `free` states why: each piece leaves the table where the walk finds it, and no list of the pieces is made.
+    /// Takes out of the table each piece that lies whole in the range. It asks the allocator for nothing, as the room of `free` states why: the pieces leave the list in one move, and no second list of them is made. The pieces are in the order of their bases and do not overlap, so of the pieces whose base lies in the range only the last can reach past its end, and that one stays.
     pub(crate) fn unpin(&mut self, va: usize, len: usize) {
         let end = va.saturating_add(len);
-        let mut at = va;
-        while let Some((&base, &(slot, piece))) = self.pieces.range(at..end).next() {
-            at = base + 1;
-            if base + piece > end {
-                continue;
-            }
-            self.pieces.remove(&base);
+        let (first, behind) = (self.from(va), self.from(end));
+        let whole = |&(base, _, piece): &(usize, u32, usize)| base + piece <= end;
+        let last = behind.checked_sub(1).filter(|last| *last >= first);
+        let stays = last.is_some_and(|last| !whole(&self.pieces[last]));
+        let out = first..behind - usize::from(stays);
+        for (_, slot, _) in self.pieces.drain(out) {
             if self.ring.unpin(slot).is_ok() {
                 self.free.push(slot);
             }
