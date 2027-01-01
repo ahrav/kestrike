@@ -346,7 +346,8 @@ fn the_cold_fallback_record_reaches_only_the_entries_of_a_cold_open_behind_its_d
 }
 
 /// A cold open over a record that holds the account of a dropped load reports the account from its first entry, and
-/// goes on behind its tenure's first checkpoint, which ends the account in the store.
+/// goes on behind its tenure's first checkpoint, which ends the account in the store. The store is planted: each
+/// account here is a raw write with no clear behind it, so two stand in turn with no checkpoint between them.
 #[test]
 fn a_cold_open_over_a_record_with_an_account_reports_it_for_the_whole_attach() {
     use crate::failover::records::{Ancestry, NamedCheckpoint};
@@ -667,7 +668,7 @@ fn a_second_call_behind_a_log_write_that_unwound_releases_no_status_for_the_clea
 /// A lost reply: the store commits the clear and its reply is lost, and the next incarnation of the same owner opens
 /// cold. Its decoded entry reads the metadata `open` beside the refusal and the cause of the planted damage, and
 /// `load-refused` fires once. `handed` gives the recovery status the next incarnation starts from, from the status
-/// the clearing incarnation left.
+/// the clearing incarnation leaves. That status is made here, as one completed restart: the clear marks none.
 fn the_next_cold_entry_behind_a_lost_reply_reads_the_dropped_load(
     handed: fn(RecoveryStatus) -> RecoveryStatus,
 ) {

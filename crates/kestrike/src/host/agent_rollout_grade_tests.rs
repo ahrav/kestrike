@@ -952,8 +952,8 @@ fn a_restart_that_reopened_cold_under_a_narrowed_limit_halts_the_wave_as_load_da
 
 /// A restart admitted over a record that still holds an account grades on the drop that the account names, also where
 /// that drop is older than the action. The first wave's restart falls back and opens cold, and its tenure names no
-/// checkpoint. A second release then restarts it under the storage that wrote the saved set: the start opens cold for
-/// the same account, and the wave halts.
+/// checkpoint. A second release then restarts it under the storage that wrote the saved set: the start opens cold, its
+/// entry reads the pair that the first clear stored, and the wave halts.
 #[test]
 fn a_restart_over_the_account_of_an_older_drop_halts_the_wave_as_load_damage() {
     const AGAIN: Release = (2, gate_tests::NEW, gate_tests::OLD);
@@ -965,7 +965,11 @@ fn a_restart_over_the_account_of_an_older_drop_halts_the_wave_as_load_damage() {
     let (dropped, left) = wave(first(), spec, FORTH);
     assert_eq!(dropped.last, (State::Halted, Some(Reason::LoadDamage)));
     assert_eq!(left.sealed.record.checkpoint, None, "premise");
-    let (again, _) = wave(left, restarted(same, 1, 1), AGAIN);
+    let account = (left.sealed.record.ancestry.account()).expect("the first clear's account");
+    let named = (Some(account.refusal), Some(account.cause));
+    let (again, behind) = wave(left, restarted(same, 1, 1), AGAIN);
+    let read = behind.sealed.entry;
+    assert_eq!((read.load_refusal, read.load_cause), named);
     assert_eq!(again.ahead, (State::Verifying, Some(Reason::Canary)));
     assert_eq!(again.second.installed, 0, "the restart opens cold");
     assert_eq!(fresh_reads(&again, &SAVED), (1, 1));

@@ -1116,6 +1116,55 @@ fn a_journal_block_past_its_retry_budget_reruns_the_tenure_and_its_restart_serve
     assert_eq!(next.after.attempts, ran.before.attempts + 3);
 }
 
+/// An attach that opened cold over the account of a dropped load names that load for its whole life, its ending entry
+/// included: three failed writes of one journal block end its metadata, and the entry of that end still reads the
+/// refusal and the cause. An attach that loaded warm ends by the same writes and names no load.
+#[test]
+fn a_cold_attach_that_failed_journal_writes_end_names_its_dropped_load_in_the_ending_entry() {
+    use crate::failover::records::Ancestry;
+    use crate::failover::report::FellBack;
+    use crate::failover::takeover::tests::rewrite;
+    use crate::storage::{LoadCause, LoadRefusal};
+    let dropped = FellBack {
+        refusal: LoadRefusal::OtherEncoding,
+        cause: LoadCause::Limit,
+    };
+    for account in [Some(dropped), None] {
+        let mut world = World::seeded(1);
+        if let Some(account) = account {
+            rewrite(&world.volume.0, |record| ShardRecord {
+                checkpoint: None,
+                cut: 0,
+                ancestry: Ancestry::accounting(account).expect("a dropping cause"),
+                ..record
+            });
+            world.held.clear();
+        }
+        let ran = world.run(Identity::owner(), failing_journal(3));
+        assert_eq!(ran.exit, Exit::Rerun(Rerun::Metadata), "{account:?}");
+        assert_eq!(
+            ran.warm,
+            account.is_none(),
+            "premise: how the attach opened"
+        );
+        assert_eq!(metadata_of(ran.ending.as_ref()), Some(FAILED));
+        let named = (
+            account.map(|load| load.refusal),
+            account.map(|load| load.cause),
+        );
+        let ending = ran
+            .ending
+            .and_then(|status| status.entry)
+            .expect("an entry");
+        let open = |entry: &&VolumeEntry| entry.metadata == Some(Metadata::Open);
+        assert!(ran.entries.iter().any(|entry| open(&entry)), "{account:?}");
+        for entry in ran.entries.iter().filter(open).chain([&ending]) {
+            let read = (entry.load_refusal, entry.load_cause);
+            assert_eq!(read, named, "{:?}", entry.metadata);
+        }
+    }
+}
+
 #[test]
 fn a_burst_of_failed_journal_writes_reruns_the_tenure_once_it_spans_the_retry_budget() {
     for (turns, ends) in [(2_u64, false), (3, true), (4, true), (6, true), (10, true)] {

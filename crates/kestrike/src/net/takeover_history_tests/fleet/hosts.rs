@@ -4107,8 +4107,7 @@ fn drop_of<'d>(
             && generation == cleared.generation.get()
             && u64::from(epoch) < u64::from(cleared.attempts) * 2
     });
-    let account = cleared.ancestry.account()?;
-    if !earlier || *cleared != emptied(named, account) {
+    if !earlier {
         return None;
     }
     let refused = row.is_some_and(|row| {
@@ -4124,7 +4123,10 @@ fn drop_of<'d>(
     let (Some(drop), None) = (recorded.next(), recorded.next()) else {
         return None;
     };
-    let matched = drop.tenure == tenure && Some(drop.checkpoint) == named.checkpoint;
+    let account = drop.account()?;
+    let matched = *cleared == emptied(named, account)
+        && drop.tenure == tenure
+        && Some(drop.checkpoint) == named.checkpoint;
     let receipts =
         (drops.iter()).filter(|drop| drop.shard == cleared.shard && drop.tenure == tenure);
     let once = receipts.count() == 1;

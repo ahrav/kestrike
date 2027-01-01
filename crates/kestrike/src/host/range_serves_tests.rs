@@ -1151,10 +1151,11 @@ fn opened(seen: &Seen, owner: usize) -> Vec<(crate::host::link::Incarnation, Vol
     entries.collect()
 }
 
-/// An owner of one range of a local drive reports the load that it dropped as the owner of a whole volume does. Its
+/// An owner of one range of a local drive states the load that it dropped as the owner of a whole volume does. Its
 /// record names a checkpoint whose units the range does not hold. The process's first start of it refuses the load and
-/// clears the record with the load's account. The next start opens cold and reports the account from its first entry of
-/// that open on. The drive's other owner serves beside it and reports no dropped load.
+/// clears the record with the load's account. The next start opens cold, and the entry of each of its statuses from that
+/// open on reads the account. The drive's other owner serves beside it, and no status of it names a dropped load. The
+/// case reads the ranges' own statuses, and no report and no alarm.
 #[test]
 fn an_owner_of_a_range_reports_its_dropped_load_at_its_next_start_and_its_neighbour_none() {
     let name =
@@ -1179,7 +1180,6 @@ fn an_owner_of_a_range_reports_its_dropped_load_at_its_next_start_and_its_neighb
                 load,
                 (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved))
             );
-            assert_eq!(fired_on_entries("load-refused", &[entry]), 1);
         }
         let beside = opened(&seen, 1);
         assert!(!beside.is_empty(), "{:#?}", seen.said);

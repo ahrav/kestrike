@@ -1193,6 +1193,7 @@ fn plant_a_drop_ahead(report: &mut Report, at: usize) {
         tenure: Tenure::INITIAL,
         checkpoint: versions[0].checkpoint.expect("the seeded checkpoint"),
         version: 1,
+        refusal: crate::storage::LoadRefusal::StaleWrite,
         cause: crate::oracle::LoadCause::Saved,
     };
     report.evidence.drops.push(planted);

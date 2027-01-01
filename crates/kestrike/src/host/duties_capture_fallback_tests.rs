@@ -260,15 +260,15 @@ fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_i
 
 /// The write that names a shard's next checkpoint ends the account of the drop ahead of it, and no report has to carry
 /// it first. A load with a limit's refusal is dropped, the cold tenure publishes a checkpoint, one byte of which then
-/// changes, and the load of that checkpoint is dropped for damage. No report is sealed anywhere. The record holds the
-/// account of the second load alone, and the next cold open reports it.
+/// changes, and the load of that checkpoint is dropped for damage. The two loads differ in refusal and in cause. No
+/// report is sealed anywhere. The record holds the account of the second load alone, and the next cold open reports it.
 #[test]
 fn a_second_drop_behind_the_cold_tenure_s_checkpoint_is_reported_in_the_place_of_the_first() {
     use crate::failover::report::RecoveryStatus;
     use crate::host::fallback::handover_tests::live_entry;
     use crate::storage::{LoadCause, LoadRefusal};
     let gate = HostGate::qualified();
-    let (make, limited) = crate::host::fallback::tests::LIMIT_ROWS[0];
+    let (make, limited) = crate::host::fallback::tests::LIMIT_ROWS[1];
     let (store, media) = make();
     let drops = |registry: &crate::storage::gate_fixture::Control, reason: &str| {
         let volume = storage(1);
@@ -287,7 +287,7 @@ fn a_second_drop_behind_the_cold_tenure_s_checkpoint_is_reported_in_the_place_of
             (None, accounting(reason))
         );
     };
-    assert_eq!(limited, "LoadRefusal::StaleWrite cause=Limit");
+    assert_eq!(limited, "LoadRefusal::Unrestorable cause=Limit");
     drops(&own_holds(), limited);
     let nine = content(9, 0x99);
     let filled = staged_over((store.clone(), media.clone()), |mut stage| {

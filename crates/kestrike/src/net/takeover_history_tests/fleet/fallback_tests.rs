@@ -33,6 +33,17 @@ fn emptied_of(named: &ShardRecord) -> ShardRecord {
     hosts::emptied(named, DAMAGED)
 }
 
+/// Gives each record of the faulted shard's history that holds an account `account` in its place, so the history stays a
+/// clear's and the recorded drop alone still names the load that the attempt refused.
+fn re_accounted(report: &mut Report, account: FellBack) {
+    let held = crate::failover::records::Ancestry::accounting(account);
+    for record in &mut report.evidence.histories[FAULTED].1 {
+        if record.ancestry.account().is_some() {
+            record.ancestry = held.expect("a cause that drops");
+        }
+    }
+}
+
 fn tenure_of(record: &ShardRecord) -> Tenure {
     owners::tenure_at(crate::failover::retire::Target::of(record))
 }
@@ -91,6 +102,7 @@ fn a_damaged_certified_suffix_block_drops_the_checkpoint_and_the_next_incarnatio
             tenure: refusing,
             checkpoint: seed.checkpoint.expect("a seeded checkpoint"),
             version: report.evidence.shard_versions[FAULTED].1[2],
+            refusal: DAMAGED.refusal,
             cause: crate::oracle::LoadCause::Saved,
         };
         assert_eq!(report.evidence.drops, [recorded], "root {root}");
@@ -679,9 +691,22 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     let next_tenure: Edit<'_> = &|report| record(report, 2, &|dropped| dropped.attempts += 1);
     let kept_cut: Edit<'_> = &|report| record(report, 2, &|dropped| dropped.cut = 1);
     let ancestry = versions(&legal)[0].ancestry;
-    let kept_suffix: Edit<'_> = &|report| record(report, 2, &|dropped| dropped.ancestry = ancestry);
+    let kept_suffix: Edit<'_> = &|report| {
+        record(report, 2, &|dropped| {
+            let kept = dropped.ancestry.with_suffixes(ancestry.as_slice());
+            dropped.ancestry = kept.expect("the recorded suffixes");
+        });
+    };
     let no_account: Edit<'_> =
         &|report| record(report, 2, &|dropped| dropped.ancestry = Default::default());
+    let other_refusal: Edit<'_> = &|report| {
+        let refusal = crate::storage::LoadRefusal::Bounds;
+        re_accounted(report, FellBack { refusal, ..DAMAGED });
+    };
+    let other_cause: Edit<'_> = &|report| {
+        let cause = crate::storage::LoadCause::Limit;
+        re_accounted(report, FellBack { cause, ..DAMAGED });
+    };
     let other_cap: Edit<'_> = &|report| {
         record(report, 2, &|dropped| {
             dropped.page_cap = dropped.page_cap.saturating_add(1)
@@ -952,6 +977,8 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
         ("a drop that keeps the cut", kept_cut),
         ("a drop that keeps the suffix", kept_suffix),
         ("a drop that stores no account", no_account),
+        ("a drop that stores another refusal", other_refusal),
+        ("a drop that stores another cause", other_cause),
         ("a drop that changes the page cap", other_cap),
         ("a drop that clears the standby", unnamed_standby),
         ("a dropping tenure that recovered", served),
@@ -1133,6 +1160,7 @@ fn an_altered_drop_fails_the_checkpoint_rule_and_an_altered_cold_recovery_misses
     };
     let limit: Edit<'_> = &|report| {
         drop(report, &|drop| drop.cause = crate::oracle::LoadCause::Limit);
+        other_cause(report);
     };
     assert_eq!(
         hosts::situations(&altered(limit)),
@@ -1412,6 +1440,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             tenure: clearing,
             checkpoint: named.checkpoint.expect("the published checkpoint"),
             version: before + 2,
+            refusal: DAMAGED.refusal,
             cause,
         });
     };
@@ -1607,6 +1636,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             tenure: tenure_of(&named),
             checkpoint: published,
             version: 0,
+            refusal: DAMAGED.refusal,
             cause: saved,
         });
     };
@@ -1646,6 +1676,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             tenure: clearing,
             checkpoint: unpublished,
             version: before + 3,
+            refusal: DAMAGED.refusal,
             cause: saved,
         });
     };
@@ -1679,6 +1710,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             tenure: clearing,
             checkpoint: again,
             version: before + 3,
+            refusal: DAMAGED.refusal,
             cause: saved,
         });
     };
@@ -1945,6 +1977,7 @@ fn a_conforming_drop_of_any_generation_passes_the_checkpoint_rule_and_an_altered
             tenure: clearing,
             checkpoint: later,
             version: before + 3,
+            refusal: DAMAGED.refusal,
             cause: saved,
         });
     };
@@ -2261,6 +2294,7 @@ fn an_incomplete_or_interleaved_store_history_earns_no_fallback_witness() {
             tenure,
             checkpoint: bumped.checkpoint.expect("a named checkpoint"),
             version,
+            refusal: DAMAGED.refusal,
             cause: crate::oracle::LoadCause::Saved,
         });
     };
@@ -3110,6 +3144,7 @@ fn a_hosted_drop_that_commits_behind_an_unknown_reply_is_recorded_and_the_next_i
             tenure: refusing,
             checkpoint: named.checkpoint.expect("the seeded checkpoint"),
             version: stored[at],
+            refusal: DAMAGED.refusal,
             cause: crate::oracle::LoadCause::Saved,
         };
         assert_eq!(report.evidence.drops, [recorded], "{arm:?}");
@@ -3154,6 +3189,7 @@ fn a_held_drop_that_commits_at_the_host_loops_exit_is_settled_behind_the_drain_a
         tenure: refusing,
         checkpoint: named.checkpoint.expect("the seeded checkpoint"),
         version: report.evidence.shard_versions[FAULTED].1[at],
+        refusal: DAMAGED.refusal,
         cause: crate::oracle::LoadCause::Saved,
     };
     assert_eq!(report.evidence.drops, [recorded]);
@@ -3192,6 +3228,7 @@ fn a_parked_drop_released_as_the_script_ends_is_recorded_in_the_report() {
         tenure: tenure_of(cleared),
         checkpoint: named.checkpoint.expect("the seeded checkpoint"),
         version: stored[at],
+        refusal: DAMAGED.refusal,
         cause: crate::oracle::LoadCause::Saved,
     };
     assert_eq!(report.evidence.drops, [recorded]);
@@ -3224,6 +3261,7 @@ fn a_drop_that_a_plants_write_commits_behind_the_scripts_end_is_recorded_in_the_
         tenure: tenure_of(cleared),
         checkpoint: named.checkpoint.expect("the seeded checkpoint"),
         version: stored[at],
+        refusal: DAMAGED.refusal,
         cause: crate::oracle::LoadCause::Saved,
     };
     assert_eq!(report.evidence.drops, [recorded]);
@@ -3246,6 +3284,7 @@ fn edited(edit: impl FnOnce(&mut Fleet<'_>, Dropped)) -> Report {
             tenure: live[FAULTED].as_ref().expect("the boot tenure").tenure,
             checkpoint: named.expect("the seeded checkpoint"),
             version: 0,
+            refusal: DAMAGED.refusal,
             cause: crate::oracle::LoadCause::Saved,
         };
         edit(fleet, drop);
@@ -3488,6 +3527,7 @@ fn clock_cleared() -> Cleared {
         tenure: refusing,
         checkpoint: named.checkpoint.expect("the seeded checkpoint"),
         version: stored[at],
+        refusal: clocked.refusal,
         cause: Clock,
     };
     assert_eq!(report.evidence.drops, [recorded]);
@@ -3549,6 +3589,8 @@ fn control_a_clear_committed_behind_a_load_refused_for_the_clock_fails_the_check
     for cause in [Saved, Limit] {
         let mut counted = report.clone();
         counted.evidence.drops[0].cause = cause;
+        let account = counted.evidence.drops[0].account();
+        re_accounted(&mut counted, account.expect("a cause that drops"));
         counted.verdicts = counted.judged();
         let admitted = hosts::expected(&counted);
         assert_eq!(

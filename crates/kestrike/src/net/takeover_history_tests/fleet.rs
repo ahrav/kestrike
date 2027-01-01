@@ -2007,15 +2007,29 @@ pub(crate) struct Evidence {
     pub(crate) accounts: Vec<Vec<Preserved>>,
 }
 
-/// `version` identifies the store commit in which `tenure` cleared `checkpoint` from `shard`'s record, and `cause`
-/// identifies why the warm load was refused.
+/// `version` identifies the store commit in which `tenure` cleared `checkpoint` from `shard`'s record, and `refusal` and
+/// `cause` identify why the warm load was refused, as the refusing attempt's owner reported it ahead of its clear.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Dropped {
     pub(crate) shard: crate::net::ownership::Shard,
     pub(crate) tenure: Tenure,
     pub(crate) checkpoint: crate::failover::records::NamedCheckpoint,
     pub(crate) version: u64,
+    pub(crate) refusal: crate::storage::LoadRefusal,
     pub(crate) cause: crate::oracle::LoadCause,
+}
+
+impl Dropped {
+    /// The account that the clear of this load stores, `None` for a load whose cause drops no checkpoint.
+    pub(super) fn account(&self) -> Option<crate::failover::report::FellBack> {
+        let cause = match self.cause {
+            crate::oracle::LoadCause::Saved => crate::storage::LoadCause::Saved,
+            crate::oracle::LoadCause::Limit => crate::storage::LoadCause::Limit,
+            crate::oracle::LoadCause::Clock => return None,
+        };
+        let refusal = self.refusal;
+        Some(crate::failover::report::FellBack { refusal, cause })
+    }
 }
 
 impl Report {
@@ -6515,6 +6529,7 @@ impl<'c> Fleet<'c> {
             tenure,
             checkpoint,
             version,
+            refusal: (attempt.refusal).expect("a dropped load recorded its refusal"),
             cause,
         });
         self.refuse_first((at, member), (self.round, false));

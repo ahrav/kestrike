@@ -3316,8 +3316,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     /// The attach's counts restart with each tenure. An `Unloadable` attach reports its refusal, and the warm
     /// report's cause where it names one. An attach that opened cold reports the account of the shard record that its
     /// tenure's restart or takeover completed on, from its first entry and for as long as the attach lasts, also
-    /// behind the checkpoint that ends the account in the store. Where that record holds none, the entry names no
-    /// refusal and no cause.
+    /// behind the checkpoint that ends the account in the store and behind a failed write that ends its metadata.
+    /// Where that record holds none, the entry names no refusal and no cause.
     pub fn report_entry(
         &self,
         now_us: u64,
@@ -3352,8 +3352,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         let puts = self.put.report();
         let device = self.volume.report();
         let gauge = |used: usize, limit: usize| Gauge::known(used as u64, limit as u64);
-        let cold = metadata == crate::storage::MetadataOutcome::Open && !self.volume.warm_decided();
-        let dropped_load = self.dropped_load.filter(|_| cold);
+        // The session stands from the open to the end of the attach, whatever ends the metadata behind it.
+        let opened_cold = self.volume.session() != 0 && !self.volume.warm_decided();
+        let dropped_load = self.dropped_load.filter(|_| opened_cold);
         // An account names no class: a clear stores a load of the cause `Saved` or `Limit` alone
         // (`Ancestry::accounting`).
         let (load_refusal, load_cause, clock_class) = match self.refused_load() {
