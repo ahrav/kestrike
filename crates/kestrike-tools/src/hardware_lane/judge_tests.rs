@@ -5226,6 +5226,51 @@ fn a_recorded_start_event_behind_its_exit_event_in_the_log_earns_no_credit() {
     assert_eq!(judged(&given), behind, "the earlier run's exit events");
 }
 
+/// One run of a role runs its cases one behind the other, so the start event a case records
+/// stands in the log behind the exit event of the case the receipt records before it. The
+/// stopped owner's receipt, of two cases with their start events, credits beside the log of its
+/// run. With the second case's start event moved ahead of the first case's exit event, so that
+/// the log reads start, start, exit, exit, and with it moved ahead of the first case's start
+/// event as well, the receipt is refused by its second case: the two cases overlap, and no one
+/// run of the role left them so. A judge that holds each case's start event ahead of its own
+/// exit event, and the exit events to their order, credits both.
+#[test]
+fn a_recorded_case_starts_behind_the_exit_event_of_the_case_recorded_before_it() {
+    let run = stamped(0);
+    let runs = two_runs(&run, &stamped(100));
+    let [[first, last, end], _] = &runs.lines;
+    let own = &runs.receipts[0];
+    let [begun, next] = &start_lines(&run)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let judged = |log: String| {
+        fs::write(&runs.log, log).expect("the log is written");
+        judged_over(&runs.head, [own.as_path()])
+    };
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(
+        judged(format!("{begun}\n{first}\n{next}\n{last}\n{end}\n")),
+        credited,
+        "one case behind the other"
+    );
+    let case = string(member(object(&parsed(last)), "case")).to_owned();
+    let overlapped = stopped_refused(&format!(
+        "{case} records a start event that the observer's log {} holds ahead of the exit event \
+         of the case recorded before it",
+        runs.log_of(own)
+    ));
+    assert_eq!(
+        judged(format!("{begun}\n{next}\n{first}\n{last}\n{end}\n")),
+        overlapped,
+        "the second case's start ahead of the first case's exit"
+    );
+    assert_eq!(
+        judged(format!("{next}\n{begun}\n{first}\n{last}\n{end}\n")),
+        overlapped,
+        "the second case's start ahead of the first case's start"
+    );
+}
+
 /// The exit event of a case whose two reads of its mappings file gave one digest holds that
 /// digest as `mappings_unchanged`, and the judge holds the entry's two digests to it. The
 /// stopped owner's file stood at its recorded digest through the first case and at another

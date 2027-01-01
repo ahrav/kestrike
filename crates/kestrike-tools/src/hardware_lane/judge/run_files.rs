@@ -94,7 +94,10 @@
 //! apart. Nor may a start event of the second's case stand there that does not equal the start
 //! event that case records, where the log holds the recorded one: one run appends one start
 //! event of a case, so a later run that began with the second case is told by its own start
-//! event where the earlier run left one of that case. No event names a manifest, so where the
+//! event where the earlier run left one of that case. Nor may the start event a case records,
+//! where the log holds it, stand ahead of the exit event of the case the receipt records before
+//! it: one run of a role runs its cases one behind the other, so two recorded cases that
+//! overlap in the log are of no one run. No event names a manifest, so where the
 //! earlier run ended ahead of that case's start the two runs are not told apart. Where the
 //! log holds the start event a case
 //! records, that event must stand ahead of the exit event the case records, and no `end` event
@@ -532,7 +535,10 @@ struct Events {
 ///    for each recorded case whose `start` equals one of the log's start events of the case, the
 ///    first line that holds it must stand ahead of the first line that holds the case's `end`,
 ///    and no such `end` event, and no start event of the case that does not equal that `start`,
-///    may stand between the two, and the defect names the case; no
+///    may stand between the two, and the defect names the case; for each recorded case behind
+///    the first whose `start` equals one of the log's start events of the case, the first line
+///    that holds it must stand behind the first line that holds the `end` of the case the
+///    receipt records before it, and the defect names the case; no
 ///    event of kind `start` of that episode, profile and role may stand between the last of
 ///    those lines and the first such `end` event behind it; that `end` event must name the exit
 ///    event of the last of those lines, its `last_exit` and that event's `ordinal` in the log
@@ -1249,7 +1255,10 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     if pairs.any(|pair| pair[0].exit >= pair[1].exit || split(pair)) {
         return Some(disordered());
     }
+    // The exit event of the case the receipt records before the one at hand.
+    let mut before = None;
     for place in places {
+        let earlier = before.replace(place.exit);
         let Some((started, start)) = place.start else {
             if !place.begun {
                 continue;
@@ -1271,6 +1280,16 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
                 " records a start event that the observer's log ",
                 log,
                 " holds behind the exit event the case records"
+            ));
+        }
+        // One run of the role runs its cases one behind the other, so a start event that the
+        // log holds ahead of the exit event of the case before it overlaps that case.
+        if earlier.is_some_and(|earlier| started <= earlier) {
+            return Some(text!(
+                str_of(place.case),
+                " records a start event that the observer's log ",
+                log,
+                " holds ahead of the exit event of the case recorded before it"
             ));
         }
         let again = |(at, event): &(usize, Value)| {

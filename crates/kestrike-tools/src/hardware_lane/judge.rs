@@ -288,6 +288,8 @@ const OPTIONS: [Opt; 5] = [
 /// one that holds the start event a case records behind the exit event that case records, or
 /// such an `end` event, or a start event of the case that does not equal the recorded one,
 /// between the two,
+/// one that holds the start event a case records ahead of the exit event of the case the
+/// receipt records before it,
 /// one that holds a start event of the role between the last exit event and that `end` event,
 /// one whose first such `end` event does not name that last exit event, by a `last_exit` that
 /// is an integer equal to the integer `ordinal` of that exit event in the log,
