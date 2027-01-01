@@ -150,6 +150,35 @@ fn two_lines_of_one_tip_with_one_fork_scan_its_pages_once() {
     assert_eq!((run.code, starts(&run)), (Some(0), 1), "{}", run.stderr);
 }
 
+/// Both tips send the commit that adds the sentence, and both take its page out again. The first tip merged the
+/// commit of main that holds the same sentence, so it is free there; the second did not.
+#[test]
+fn a_commit_that_two_lines_send_is_judged_against_the_fork_of_each() {
+    let fx = Fixture::new();
+    let main = fx.commit(&[("docs/main.md", READING)]);
+    fx.git(&["checkout", "-q", "--detach", &fx.base]);
+    let added = fx.commit(&[(PAGE, READING)]);
+    fx.git(&["merge", "-q", "--no-edit", &main]);
+    fx.git(&["rm", "-q", "--", PAGE]);
+    let first = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["checkout", "-q", "--detach", &added]);
+    fx.git(&["rm", "-q", "--", PAGE]);
+    let second = fx.commit(&[("crates/plain.rs", "edited\n")]);
+    fx.git(&["update-ref", "refs/remotes/origin/main", &main]);
+    let run = fx.push(&[(&first, ZERO)]);
+    assert_eq!(run.code, Some(0), "{}", run.stderr);
+    for lines in [
+        [(first.as_str(), ZERO), (&second, ZERO)],
+        [(&second, ZERO), (&first, ZERO)],
+    ] {
+        let run = fx.push(&lines);
+        assert_eq!(run.code, Some(1), "{}", run.stderr);
+        let failure = format!("--base {} --head {second} --at {added}\n", fx.base);
+        assert!(run.stderr.ends_with(&failure), "{}", run.stderr);
+        assert_eq!(run.stderr.matches("failed: ").count(), 1, "{}", run.stderr);
+    }
+}
+
 #[test]
 fn a_clone_without_the_main_ref_compares_with_the_remote_commit_or_with_no_text() {
     let fx = Fixture::new();

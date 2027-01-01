@@ -59,13 +59,11 @@ pub struct Plan {
     lines: Vec<Line>,
 }
 
-/// One ref line of the push whose tip exists: its comparison base, its tip, and the commits it sends that
-/// no earlier line sends.
+/// One ref line of the push whose tip exists: its comparison base and its tip.
 #[derive(Clone, Debug)]
 pub struct Line {
     pub base: Option<Text>,
     pub tip: Text,
-    pub sent: Vec<Text>,
 }
 
 /// The destination ref and commit against which one selected chaos check runs.
@@ -171,7 +169,8 @@ impl Plan {
     ///
     /// # Errors
     ///
-    /// The failures of [`main_base`].
+    /// A failed Git read is its error. An answer of `git merge-base` where `git for-each-ref` lists no ref of
+    /// that full name is [`Failure::Form`].
     pub fn main_fork(&self, tip: &Text) -> Result<Option<Text>, Failure> {
         main_base(self.reads(), tip)
     }
@@ -345,7 +344,6 @@ impl Plan {
         self.lines.push(Line {
             base: base.clone(),
             tip: local.clone(),
-            sent: sent.clone(),
         });
         if let Some(base) = base {
             let pair = (base, local.clone());

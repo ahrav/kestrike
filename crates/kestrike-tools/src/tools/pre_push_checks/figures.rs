@@ -74,8 +74,9 @@ fn changes_pages(environ: &Environ, base: &Text, tip: &Text) -> Result<bool, Fai
     Ok(!listed.is_empty())
 }
 
-/// `passing` returns the commits that `line` sends below its tip and that change a page.
-fn passing(environ: &Environ, line: &Line) -> Result<Vec<Text>, Failure> {
+/// `passing` returns the commits below the tip of `line` that the push sends and that change a page, also one
+/// that an earlier line sends: a line's fork decides which figures are free, and two lines can have two forks.
+fn passing(plan: &Plan, line: &Line) -> Result<Vec<Text>, Failure> {
     let (tip, base) = (
         line.tip.to_string(),
         line.base.as_ref().map(Text::to_string),
@@ -85,10 +86,10 @@ fn passing(environ: &Environ, line: &Line) -> Result<Vec<Text>, Failure> {
         args.extend(["--not", base]);
     }
     args.extend(["--", PAGES]);
-    Ok(read(environ, &args)?
+    Ok(read(plan.environ(), &args)?
         .split_whitespace()
         .map(Text::from)
-        .filter(|commit| *commit != line.tip && line.sent.contains(commit))
+        .filter(|commit| *commit != line.tip && plan.sent().contains(commit))
         .collect())
 }
 
@@ -100,7 +101,7 @@ fn scans(plan: &Plan, line: &Line) -> Result<Vec<Scanned>, Failure> {
         None => true,
     };
     probe()?;
-    let passing = passing(environ, line)?;
+    let passing = passing(plan, line)?;
     probe()?;
     if !changed && passing.is_empty() {
         return Ok(Vec::new());
