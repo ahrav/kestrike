@@ -9,6 +9,7 @@ use kestrike_tools::json::Value;
 
 use crate::pre_push_checks::push::{Run, top};
 
+use crate::recorded_support::head_form::{held_names, named_run};
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
 use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_asan_qemu::install_unsanitized;
@@ -18,9 +19,25 @@ use crate::rust_lane_workflows::workflow::read;
 const STEP: Duration = Duration::from_secs(120);
 
 static FIXTURES: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("fixtures.json")));
+
+/// The recorded lines, each run line of the fleet's scenarios as the head's judge reads it. The recording predates
+/// the names on a run line, so a recorded run line takes, behind its two counts, the names that the checkout's
+/// `fleet-scenarios` row holds for its scenario: a passing run reaches each of them and names them in that order.
 static WITNESSES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let recorded = read("crates/kestrike-tools/src/selector/pattern_recorded.json");
+    let inventory = parsed(&read("scripts/test-inventory.json"));
+    let lane = member(member(&inventory, "qualified"), "long-run");
+    let scenarios = items(member(lane, "rows"))
+        .iter()
+        .find(|row| string(member(row, "id")) == "fleet-scenarios");
+    let Some(Value::Object(row)) = scenarios else {
+        panic!("the long-run lane holds the row fleet-scenarios")
+    };
+    let held = |scenario: &str, legal: bool| held_names(row, scenario, legal);
     words(member(&parsed(&recorded), "lines"))
+        .into_iter()
+        .map(|line| named_run(&line, "unnamed", held).unwrap_or(line))
+        .collect()
 });
 
 #[derive(Clone, Copy)]
@@ -231,7 +248,8 @@ impl<'a> Fixture<'a> {
 }
 
 /// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that
-/// span of [`WITNESSES`], the recorded lines; a string is a literal line, taken as written. The literal form is for
+/// span of [`WITNESSES`], the recorded lines as the head's judge reads them; a string is a literal line, taken as
+/// written. The literal form is for
 /// a case whose lines the recording does not hold: such a line is copied, byte for byte, from a credited run of the
 /// lane, and it is one line as the judge splits a run's output, so a string that `Text::splitlines` does not give
 /// back whole as its one line is refused: an empty string, and one that holds a line terminator of that rule.

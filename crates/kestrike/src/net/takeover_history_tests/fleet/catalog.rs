@@ -225,15 +225,38 @@ fn situation(text: &str) -> String {
     text.replace(' ', "-")
 }
 
+/// The catalog's line of a run: [`verdict_line`] of the verdicts its scenario judges, with the names of the
+/// situations the run reached in brackets behind the two counts, in the order `hosts::situations` gives them and
+/// as the situations line writes a name. A run that reached none prints `[]`. The `fleet-scenarios` row's judge
+/// holds those names to the row's declaration for the scenario and counts the situations line from them.
 pub(crate) fn line(name: &str, report: &Report) -> String {
     let scenario = report.config.scenario;
     let judged = |verdict: &str| scenario.judges(verdict);
-    verdict_line(&format!("fleet: scenario {name}"), report, judged)
+    let reached: Vec<String> = (hosts::situations(report).into_iter())
+        .filter(|(reached, _)| *reached)
+        .map(|(_, text)| situation(text))
+        .collect();
+    format!(
+        "{} [{}]; identity {}",
+        judged_part(&format!("fleet: scenario {name}"), report, judged),
+        reached.join(", "),
+        report.identity,
+    )
 }
 
-/// `head`, the root and the profile, each verdict `shown` selects with its word, the credit, the situations the run
-/// reached of those its scenario requires, and the identity.
+/// `head`, the root and the profile, each verdict `shown` selects with its word, the credit, the count of the
+/// situations the run reached of those its scenario requires, and the identity.
 pub(crate) fn verdict_line(head: &str, report: &Report, shown: impl Fn(&str) -> bool) -> String {
+    format!(
+        "{}; identity {}",
+        judged_part(head, report, shown),
+        report.identity
+    )
+}
+
+/// A run's line up to its count of situations: `head`, the root and the profile, each verdict `shown` selects
+/// with its word, the credit, and the count of the situations the run reached of those its scenario requires.
+fn judged_part(head: &str, report: &Report, shown: impl Fn(&str) -> bool) -> String {
     let verdicts: Vec<String> = (report.verdicts.named().into_iter())
         .filter(|(verdict, _)| shown(verdict))
         .map(|(verdict, judged)| format!("{verdict} {}", judged.word()))
@@ -241,13 +264,12 @@ pub(crate) fn verdict_line(head: &str, report: &Report, shown: impl Fn(&str) -> 
     let situations = hosts::situations(report);
     let reached = situations.iter().filter(|(reached, _)| *reached).count();
     format!(
-        "{head} root {} profile {}: {}; credit {}; situations {reached} of {}; identity {}",
+        "{head} root {} profile {}: {}; credit {}; situations {reached} of {}",
         report.config.root,
         profile(&report.config),
         verdicts.join("; "),
         report.credit().word(),
         situations.len(),
-        report.identity,
     )
 }
 

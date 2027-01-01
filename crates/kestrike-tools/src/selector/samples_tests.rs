@@ -153,13 +153,13 @@ fn a_count_moved_between_two_names_at_an_unchanged_sum_is_refused_by_both_names(
         reasons(&row, &lines),
         [
             format!(
-                "the situations line counts {} of {}, {} runs require it",
+                "the situations line counts {} of {}, {} runs reach it",
                 lowered.1 - 1,
                 lowered.0,
                 lowered.1
             ),
             format!(
-                "the situations line counts {} of {}, {} runs require it",
+                "the situations line counts {} of {}, {} runs reach it",
                 raised.1 + 1,
                 raised.0,
                 raised.1
@@ -201,7 +201,7 @@ fn a_name_the_row_declares_for_no_scenario_is_refused_on_the_situations_line() {
     });
     assert_eq!(
         reasons(&row, &undeclared),
-        ["the situations line counts 16 of zone-unheard-of, 0 runs require it"]
+        ["the situations line counts 16 of zone-unheard-of, 0 runs reach it"]
     );
     let twice = recounted(&lines, |items| items.push(("veto".to_owned(), 16)));
     assert_eq!(
@@ -213,7 +213,7 @@ fn a_name_the_row_declares_for_no_scenario_is_refused_on_the_situations_line() {
     });
     assert_eq!(
         reasons(&row, &unreached),
-        ["the situations line counts 0 of zone-unheard-of, 0 runs require it"]
+        ["the situations line counts 0 of zone-unheard-of, 0 runs reach it"]
     );
 }
 
@@ -223,7 +223,7 @@ fn a_declared_name_that_the_situations_line_lacks_or_counts_at_zero_is_refused()
     let lacking = recounted(&lines, |items| items.retain(|(name, _)| name != "veto"));
     assert_eq!(
         reasons(&row, &lacking),
-        ["the situations line lacks veto, 16 runs require it"]
+        ["the situations line lacks veto, 16 runs reach it"]
     );
     let unreached = recounted(&lines, |items| {
         let veto = items.iter_mut().find(|(name, _)| name == "veto");
@@ -231,13 +231,14 @@ fn a_declared_name_that_the_situations_line_lacks_or_counts_at_zero_is_refused()
     });
     assert_eq!(
         reasons(&row, &unreached),
-        ["the situations line counts 0 of veto, 16 runs require it"]
+        ["the situations line counts 0 of veto, 16 runs reach it"]
     );
 }
 
-/// The sample counts a run once for a name, as a run reaches it, so a name that a scenario's list
-/// holds twice leaves the lane's sample run uncredited: the judge requires the name once for each
-/// place. `foreign` and `standby-across-flip` name `retirement-requested`, each on 16 roots.
+/// The sample's run line names a situation once, as a run reaches it, behind the count of the places
+/// its scenario's list holds, so a name that the list holds twice leaves the lane's sample run
+/// uncredited: the judge holds a run line to as many names as it counts reached. The situations line
+/// agrees with the run lines, which name `retirement-requested` once for each run of `foreign`.
 #[test]
 fn a_name_that_a_scenario_names_twice_leaves_its_sample_run_uncredited() {
     let (mut row, _) = fleet_sample();
@@ -253,10 +254,127 @@ fn a_name_that_a_scenario_names_twice_leaves_its_sample_run_uncredited() {
     let twice = ["retirement-requested"; 2].map(|name| Value::String(Text::from(name)));
     foreign.insert("situations", Value::Array(twice.to_vec()));
     let lines = scenario_lines(&row).expect("the lines build");
+    let each: Vec<String> = (1..=16)
+        .map(|root| format!("foreign root {root} counts 2 situations reached and names 1"))
+        .collect();
+    assert_eq!(reasons(&row, &lines), each);
+}
+
+/// The situations the checkout's row names for the legal scenario `name`.
+fn declared_situations(row: &Value, name: &str) -> Vec<String> {
+    let Some(Value::Array(groups)) = super::at(row, &["judged"]) else {
+        panic!("the judged table");
+    };
+    let group = groups
+        .iter()
+        .find(|group| {
+            super::text_list(super::at(group, &["scenarios"]))
+                .iter()
+                .any(|held| *held == name)
+        })
+        .expect("the scenario's group");
+    super::text_list(super::at(group, &["situations"]))
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+/// A run line in three parts: the text ahead of `; situations `, what the line says of its situations,
+/// and the identity behind `; identity `.
+fn run_parts(line: &Text) -> [String; 3] {
+    let line = line.to_string();
+    let (front, rest) = line.split_once("; situations ").expect("the counts");
+    let (observed, identity) = rest.split_once("; identity ").expect("the identity");
+    [front, observed, identity].map(str::to_owned)
+}
+
+/// `impaired-brief` and `impaired-reread` judge the same verdicts and require five situations each, two
+/// of them absent from the other's list. Two runs that exchange what their lines say of their
+/// situations keep every count: each line counts five of five, and each name stands on as many run
+/// lines as before. The judge refuses both lines, because each names two situations that its scenario
+/// does not require.
+#[test]
+fn two_runs_that_exchange_the_situations_they_reached_at_equal_counts_are_refused() {
+    let (row, mut lines) = fleet_sample();
+    assert_eq!(reasons(&row, &lines), Vec::<String>::new());
+    let (brief, reread) = ("impaired-brief", "impaired-reread");
+    let names = [brief, reread].map(|name| declared_situations(&row, name));
+    for (own, other) in [(&names[0], &names[1]), (&names[1], &names[0])] {
+        assert_eq!(own.len(), 5, "{own:?}");
+        let lacking = own.iter().filter(|name| !other.contains(name)).count();
+        assert_eq!(lacking, 2, "{own:?} against {other:?}");
+    }
+    let place = |name: &str| {
+        let start = Text::from(format!("fleet: scenario {name} root 2 "));
+        let found = lines.iter().position(|line| line.starts_with(&start));
+        found.expect("the run line")
+    };
+    let places = [place(brief), place(reread)];
+    let parts = places.map(|at| run_parts(&lines[at]));
+    let counts = |observed: &str| observed.split(' ').take(3).collect::<Vec<_>>().join(" ");
+    assert_eq!(parts.each_ref().map(|part| counts(&part[1])), ["5 of 5"; 2]);
+    for (at, (own, other)) in [(0, 1), (1, 0)].into_iter().enumerate() {
+        let [front, _, identity] = &parts[own];
+        let observed = &parts[other][1];
+        lines[places[at]] = Text::from(format!(
+            "{front}; situations {observed}; identity {identity}"
+        ));
+    }
+    let listed = |names: &[String]| {
+        let quoted: Vec<String> = names.iter().map(|name| format!("'{name}'")).collect();
+        format!("[{}]", quoted.join(", "))
+    };
     assert_eq!(
         reasons(&row, &lines),
-        ["the situations line counts 32 of retirement-requested, 48 runs require it"]
+        [
+            format!(
+                "{brief} root 2 reaches {}, the row names {} for its scenario",
+                listed(&names[1]),
+                listed(&names[0])
+            ),
+            format!(
+                "{reread} root 2 reaches {}, the row names {} for its scenario",
+                listed(&names[0]),
+                listed(&names[1])
+            ),
+        ]
     );
+}
+
+/// A run whose lines hold their two counts and no name, as a worker printed them before a run line
+/// named what it reached, gives the judge no run line: each is a scenario line outside the form, the
+/// count line's runs stand on no line, and no name of the situations line stands on a run line.
+#[test]
+fn a_run_whose_lines_name_no_situation_is_read_as_no_run_line() {
+    let (row, mut lines) = fleet_sample();
+    let mut runs = 0;
+    for line in &mut lines {
+        if !line.starts_with(&Text::from("fleet: scenario ")) {
+            continue;
+        }
+        let [front, observed, identity] = run_parts(line);
+        let (counts, _) = observed.split_once(" [").expect("the names");
+        *line = Text::from(format!("{front}; situations {counts}; identity {identity}"));
+        runs += 1;
+    }
+    assert_eq!(runs, 2000);
+    let found = reasons(&row, &lines);
+    assert_eq!(
+        found[..3],
+        [
+            "2000 scenario lines are outside the run line's form",
+            "the count line names 1920 legal and 80 hostile runs, the lines 0 and 0",
+            "0 hostile runs, [] among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80",
+        ]
+    );
+    assert!(found.len() > 3, "{found:?}");
+    for reason in &found[3..] {
+        assert!(
+            reason.starts_with("the situations line counts ")
+                && reason.ends_with(", 0 runs reach it"),
+            "{reason}"
+        );
+    }
 }
 
 /// The digest row of `name` on root 1 under `label` in `credit`: `process 1 ` and `process 2 ` name the

@@ -6,9 +6,10 @@
 //! or the class of the exception raised. A row's `stated` names the difference between the recorded
 //! result and the result of the function under test.
 //!
-//! The recording predates the situation names and the digest rows of the `fleet-scenarios` row, so
-//! the cases read each fixture lane with that row, and each run of such a lane, as `head_form` writes
-//! them. A row whose verdict then differs holds the library's result under `library`.
+//! The recording predates the situation names, the names on a run line and the digest rows of the
+//! `fleet-scenarios` row, so the cases read each fixture lane with that row, and each run of such a
+//! lane, as `head_form` writes them. A row whose verdict then differs holds the library's result under
+//! `library`.
 
 use std::fs::{DirBuilder, OpenOptions};
 use std::io::Write;
@@ -111,7 +112,7 @@ fn stated(entry: &Value) -> Option<&str> {
 }
 
 /// The recorded lanes, each with its `fleet-scenarios` row as the head's rules read it: the recording
-/// predates the situation names, and [`head_form`] writes them.
+/// predates the situation names and the names on a run line, and [`head_form`] writes the row for both.
 static LANES: LazyLock<Value> = LazyLock::new(|| {
     let scenarios = Value::String(Text::from("fleet-scenarios"));
     let mut lanes = Object::new();

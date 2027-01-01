@@ -6,12 +6,14 @@
 //! as its group names. A hostile run ends under its entry's profile in its entry's credit, requires as
 //! many situations as its entry names and names its entry's verdicts; under a credit that starts with
 //! `FAIL `, the first `FAIL ` word of its verdicts equals the credit, and under any other credit no
-//! verdict's word starts with `FAIL `. Each run reaches what it requires, so a run whose table the judge
-//! read requires each situation its scenario names. Where one count line stands and its totals prefix
+//! verdict's word starts with `FAIL `. Each run reaches what it requires and names what it reached: as
+//! many names as it counts reached, and, where the judge read the names its scenario requires, each of
+//! them one of those and none more often than the scenario's list holds it. A run line without its
+//! names stands outside the run line's form. Where one count line stands and its totals prefix
 //! reads, it counts the legal and the hostile run lines, and each hostile scenario of the table runs once
 //! on each root number of its range. Where one situations line stands, it names each situation once with
-//! the count of the runs that require it, and no other; a situation that a scenario's list holds twice
-//! counts twice for each of the scenario's runs, and an item the judge cannot read gives one reason for
+//! the count of the run lines that name it as reached, and no other; a situation that a run names twice
+//! counts twice for that run, and an item the judge cannot read gives one reason for
 //! the line. Where one digests line stands, the lane's own process and each of the two fresh processes
 //! report one digest row for each scenario the row's members name and one for the drawn cycles, on the
 //! root the line names, and each fresh process's row holds the value of the lane's own, whose credit is
@@ -40,9 +42,18 @@ const FLEET_SCENARIO_LINE: &str = "fleet: scenario ";
 const FLEET_SCENARIO_COUNT: &str = "fleet: scenarios: ";
 const FLEET_SITUATIONS: &str = "fleet: situations reached: ";
 
+/// A run line: group 1 holds the scenario, group 2 the root, group 3 the profile, group 4 the verdicts,
+/// group 5 the credit, group 6 the count of the situations the run reached, group 7 the count its
+/// scenario requires, and group 8 the names of the situations it reached, joined by `, `, each as the
+/// situations line writes a name, and empty for a run that reached none.
 static FLEET_SCENARIO: LazyLock<Regex> = LazyLock::new(|| {
     compiled(&format!(
-        r"\Afleet: scenario ([a-z0-9-]+) root ([0-9]{{1,9}}) profile ({NONSPACE}+): (.*); credit ([^;]*); situations ([0-9]{{1,9}}) of ([0-9]{{1,9}}); identity [0-9a-f]{{16}}\z"
+        concat!(
+            r"\Afleet: scenario ([a-z0-9-]+) root ([0-9]{{1,9}}) profile ({nonspace}+): (.*); ",
+            r"credit ([^;]*); situations ([0-9]{{1,9}}) of ([0-9]{{1,9}}) ",
+            r"\[((?:[a-z0-9-]+(?:, [a-z0-9-]+)*)?)\]; identity [0-9a-f]{{16}}\z",
+        ),
+        nonspace = NONSPACE
     ))
 });
 
@@ -150,13 +161,17 @@ pub(super) fn digits(group: &str) -> u32 {
 /// without its line break, disagree with `row`: those of each run line in order, then the count of
 /// scenario lines outside the run line's form, then those of the count line, of the situations line and
 /// of the digest rows ([`digest_reasons`]). A run line holds its form to its last code point, so one
-/// that ends in a line feed stands outside the form. A count line, a situations line or a digests line
+/// that ends in a line feed stands outside the form, and so does one without the names of the situations
+/// it reached. A count line, a situations line or a digests line
 /// that is absent, and a count line outside its totals form, give no reason, so for a `row` whose
 /// `judged` table the judge reads, empty `lines` give an empty list.
 ///
-/// A run requires each situation its scenario names where the judge read those names: a legal run of a
-/// scenario of the `judged` table, and a hostile run that ends under its entry's profile in its entry's
-/// credit. The situations line's reasons stand in the order of the situations' names.
+/// A run line names as many situations as it counts reached. Where the judge read the names the run's
+/// scenario requires, each name of the line is one of them, and the line holds none more often than
+/// the scenario's list: for a legal run of a scenario of the `judged` table, and for a hostile run that
+/// ends under its entry's profile in its entry's credit. The situations line counts, for each name, the
+/// run lines in the form that name it, each once for each place the line holds the name. Its reasons
+/// stand in the order of the situations' names.
 ///
 /// # Errors
 ///
@@ -182,7 +197,7 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
     let mut reasons = Vec::new();
     let (mut legal, mut unread) = (0usize, 0usize);
     let mut hostile: BTreeMap<(String, u32), usize> = BTreeMap::new();
-    let mut requiring: BTreeMap<&[u8], (&Text, u64)> = BTreeMap::new();
+    let mut reaching: BTreeMap<&str, u64> = BTreeMap::new();
     let start = Text::from(FLEET_SCENARIO_LINE);
     for line in lines.iter().filter(|line| line.starts_with(&start)) {
         let line = line.to_str().expect("each line passed the surrogate check");
@@ -193,6 +208,13 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
         let (name, root, profile) = (&found[1], &found[2], &found[3]);
         let run = format!("{name} root {root}");
         let (hit, required) = (digits(&found[6]), digits(&found[7]));
+        let reached: Vec<&str> = found
+            .get(8)
+            .expect("the run line's form holds its names")
+            .as_str()
+            .split(", ")
+            .filter(|name| !name.is_empty())
+            .collect();
         let situations = if profile == "legal" {
             legal += 1;
             let group = judged.get(&Text::from(name));
@@ -231,14 +253,25 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
             reasons.extend(reason);
             situations
         };
-        for situation in situations.unwrap_or_default() {
-            let Value::String(situation) = situation else {
-                unreachable!("`situation_names` gives strings");
-            };
-            requiring
-                .entry(situation.as_bytes())
-                .or_insert((situation, 0))
-                .1 += 1;
+        if reached.len() != hit as usize {
+            reasons.push(Text::from(format!(
+                "{run} counts {hit} situations reached and names {}",
+                reached.len()
+            )));
+        }
+        if let Some(declared) = situations.filter(|declared| !within(&reached, declared)) {
+            let names = reached.iter().map(|name| Value::String(Text::from(*name)));
+            reasons.push(text!(
+                run,
+                " reaches ",
+                repr(&Value::Array(names.collect())),
+                ", the row names ",
+                repr(&Value::Array(declared.to_vec())),
+                " for its scenario"
+            ));
+        }
+        for name in reached {
+            *reaching.entry(name).or_default() += 1;
         }
         if hit != required {
             reasons.push(Text::from(format!(
@@ -261,7 +294,7 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
         count_reasons(row, totals, legal, &hostile, &mut reasons)?;
     }
     if let Some(line) = closing_line(lines, FLEET_SITUATIONS, &mut reasons) {
-        situation_reasons(line, &requiring, &mut reasons);
+        situation_reasons(line, &reaching, &mut reasons);
     }
     digest_reasons(row, lines, &mut reasons)?;
     Ok(reasons)
@@ -451,45 +484,47 @@ fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Resul
     Ok(())
 }
 
-/// `situation_reasons` adds the reasons the situations line disagrees with `requiring`, which holds for
-/// each situation, under its name's bytes, the name and the count of the runs that require it: one
+/// `within` holds for `reached`, the names a run line holds, where each is a name of `declared`, the
+/// situations the run's scenario requires, and `reached` holds none more often than `declared` does.
+fn within(reached: &[&str], declared: &[Value]) -> bool {
+    let mut left: Vec<&Value> = declared.iter().collect();
+    reached.iter().all(|name| {
+        let at = left.iter().position(|held| is(held, name));
+        at.map(|at| left.swap_remove(at)).is_some()
+    })
+}
+
+/// `situation_reasons` adds the reasons the situations line disagrees with `reaching`, which holds for
+/// each situation a run line names the count of the places the run lines name it in: one
 /// reason for a line with an item outside its form, and otherwise one for each name, in the names'
-/// order, that the line names more than once, that it counts other than the runs that require it, or
-/// that it lacks while a run requires it. It copies a name into the reason that names it and nowhere
-/// else, and asks the reason of a name that no run requires in one piece.
-fn situation_reasons(
-    line: &Text,
-    requiring: &BTreeMap<&[u8], (&Text, u64)>,
-    reasons: &mut Vec<Text>,
-) {
+/// order, that the line names more than once, that it counts other than the run lines that name it, or
+/// that it lacks while a run line names it. It copies a name into the reason that names it and nowhere
+/// else, and asks that reason's memory in one piece.
+fn situation_reasons(line: &Text, reaching: &BTreeMap<&str, u64>, reasons: &mut Vec<Text>) {
     let Some(items) = items_of(line, FLEET_SITUATIONS) else {
         reasons.push(Text::from(
             "the situations line holds an item outside its form",
         ));
         return;
     };
-    let mut counted: BTreeMap<&[u8], (u32, usize)> = BTreeMap::new();
+    let mut counted: BTreeMap<&str, (u32, usize)> = BTreeMap::new();
     for (name, count) in &items {
-        counted.entry(name.as_bytes()).or_insert((*count, 0)).1 += 1;
+        counted.entry(name).or_insert((*count, 0)).1 += 1;
     }
-    let names: BTreeSet<&[u8]> = counted.keys().chain(requiring.keys()).copied().collect();
+    let names: BTreeSet<&str> = counted.keys().chain(reaching.keys()).copied().collect();
     for name in names {
-        let required = requiring.get(name);
-        let runs = required.map_or(0, |(_, runs)| *runs);
-        let reason = |before: &str, after: String| match (required, std::str::from_utf8(name)) {
-            (Some((name, _)), _) => text!(before, *name, after),
-            (None, Ok(name)) => {
-                let mut reason = String::with_capacity(before.len() + name.len() + after.len());
-                reason.extend([before, name, after.as_str()]);
-                Text::from(reason)
-            }
-            (None, Err(_)) => unreachable!("an item of the line holds scalar values"),
+        let reached = reaching.get(name);
+        let runs = reached.copied().unwrap_or(0);
+        let reason = |before: &str, after: String| {
+            let mut reason = String::with_capacity(before.len() + name.len() + after.len());
+            reason.extend([before, name, after.as_str()]);
+            Text::from(reason)
         };
         match counted.get(name) {
-            Some((count, 1)) if required.is_some() && u64::from(*count) == runs => {}
+            Some((count, 1)) if reached.is_some() && u64::from(*count) == runs => {}
             Some((count, 1)) => reasons.push(reason(
                 &format!("the situations line counts {count} of "),
-                format!(", {runs} runs require it"),
+                format!(", {runs} runs reach it"),
             )),
             Some((_, times)) => reasons.push(reason(
                 "the situations line names ",
@@ -497,7 +532,7 @@ fn situation_reasons(
             )),
             None => reasons.push(reason(
                 "the situations line lacks ",
-                format!(", {runs} runs require it"),
+                format!(", {runs} runs reach it"),
             )),
         }
     }

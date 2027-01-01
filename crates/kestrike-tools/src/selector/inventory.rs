@@ -260,8 +260,8 @@ fn verdict_names(value: Option<&Value>) -> bool {
 
 /// `situation_names` holds for a list of situation names, each one or more of the characters
 /// `[a-z0-9-]`, as the situations line writes a name. A name that stands twice in one list passes this
-/// rule and fails the sample run: the sample counts a name once for a run, as a run reaches it, and the
-/// judge once for each place the list holds it.
+/// rule and fails the sample run: the sample's run line names it once, as a run reaches it, behind the
+/// count of the list's places, and the judge holds a run line to as many names as it counts.
 fn situation_names(value: Option<&Value>) -> bool {
     let lettered = |byte: &u8| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-';
     let formed = |name: &Value| matches!(name, Value::String(name) if !name.is_empty() && name.as_bytes().iter().all(lettered));

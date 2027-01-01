@@ -864,8 +864,9 @@ scenario with no entry runs in no scheduled member. The entry also changes
 the row's `witnesses`: the run counts of the count line, the name of each new
 situation in the situations line, and the count of the digest line.
 `crates/kestrike-tools/src/selector/samples.rs` derives the row's sample
-count line, situations line, digest rows and digests line from the row: the situations line with each name
-counted once for each run whose scenario names it, and one digest row for each
+run lines, count line, situations line, digest rows and digests line from the row: a run line with the
+names its scenario's list holds, the situations line with each name
+counted once for each run line that names it, and one digest row for each
 scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes. A hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
@@ -882,14 +883,29 @@ names for its scenario and reaches each, it names
 the verdicts that table holds for its scenario, in their order, each with
 its word, and the first verdict it fails reads its credit; a credit that
 names a failure needs such a verdict on the line.
+A member line names the situations its run reached, in brackets behind its
+two counts and in the order `hosts::situations` gives them, as
+`situations 2 of 2 [final-status-handed-over, supervised-restart-served]`,
+and a run that reached none prints `[]` (`catalog::line`). The judge credits
+a line only when it names as many situations as it counts reached and each
+name is one that the row's table names for its scenario, none more often
+than the table names it. Two runs that exchange what they reached at equal
+counts therefore block the row, each by the names its scenario does not
+require. A line that holds its counts and no brackets is outside the form
+the judge reads. A run of the lane that a worker printed before its lines
+named their situations holds such lines alone, and the judge reads that run
+as not judged: each member line counts as a scenario line outside the form,
+no run line stands behind the count line or the situations line, and the row
+is blocked. A stored output of such a run earns no credit under this judge,
+and no stored record is rewritten for it.
 `judge_fleet_cycles` reads no table: the `fleet-cycles` row's member
 expression holds a root line's verdicts in their order with every
 situation reached, and the judge credits such a line only in the form of a
 passing legal run. Each of these two judges credits a closing line only
 when it stands once and its totals agree with the run lines. The situations
-line of the `fleet-scenarios` row is judged name by name: a run requires the
-situations its scenario names in the row's tables, and the line holds each of
-those names once, with the count of the runs that require it, and no other
+line of the `fleet-scenarios` row is judged name by name from the run lines:
+the line holds each name that a run line names once, with the count of the
+run lines that name it, and no other
 name, so a count moved from one name to another at an unchanged sum blocks
 the row. The inventory's schema rule refuses a row whose table holds a count
 or another value in the place of a scenario's names. The digests line
@@ -934,6 +950,7 @@ after a zone's return: its loops run a detach settle time of 21 rounds, and
 the zone loop's own tests judge the gone mark under the floor of 120 s. The
 `long-run` lane's `fleet-scenarios` row runs every catalog entry on roots 1
 to 16, replays each run from its identity and tape to an equal report,
+prints on each run's line the names of the situations it reached,
 counts the runs that reached each situation the scenarios require, and has
 two fresh worker processes print the root-1 digest of every entry and of the
 drawn cycles of `Config::large` (`catalog::cycles_digest`), each row of which

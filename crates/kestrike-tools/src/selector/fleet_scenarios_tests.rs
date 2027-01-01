@@ -5,10 +5,10 @@
 //! under `lines`, which an empty list leaves as they are, and may edit the row under `row`; it holds the
 //! script's reasons or the class of the exception it raised.
 //!
-//! The recording predates the situation names and the digest rows, so the cases judge each row and
-//! its lines, with their edits, as [`head_form`] writes them. A row whose result then differs from
-//! the script's says how under `stated` and holds the library's result under `library`: its reasons,
-//! or its fault's sentence.
+//! The recording predates the situation names, the names on a run line and the digest rows, so the
+//! cases judge each row and its lines, with their edits, as [`head_form`] writes them. A row whose
+//! result then differs from the script's says how under `stated` and holds the library's result under
+//! `library`: its reasons, or its fault's sentence.
 
 use std::panic::AssertUnwindSafe;
 use std::slice;
@@ -337,9 +337,9 @@ fn stated(entry: &Value) -> Option<&Text> {
     has(entry, "stated").then(|| text_of(at(entry, "stated")))
 }
 
-/// The `stated` word of a row that the situation names move: the library reads the names a scenario
-/// requires and compares the situations line with the runs name by name, where the script reads one
-/// count for a group and compares one sum.
+/// The `stated` word of a row that the situation names move: the library holds the names on a run line
+/// to the names its scenario requires and compares the situations line with the run lines name by
+/// name, where the script reads one count for a group and compares one sum.
 const NAMES: &str = "names";
 
 /// `library` is the result that a row's `library` member holds for the judge: its reasons, or its
@@ -431,7 +431,7 @@ fn each_recorded_row_gives_the_script_s_reasons() {
         compared += 1;
     }
     assert_eq!(rows("judge_fleet_scenarios").len(), 191);
-    assert_eq!((compared, moved), (191 - 3 - 28 - 69, 69));
+    assert_eq!((compared, moved), (191 - 3 - 28 - 57, 57));
 }
 
 /// `LOADED` holds each file the recorder loaded at commit `4798111d36` with its blob, in the order of the
@@ -529,13 +529,10 @@ fn a_legal_run_of_a_scenario_in_no_group_is_no_legal_scenario() {
         ],
     );
     let found = judged("a table that lacks a scenario the lines run").expect("the row is judged");
-    let mut each: Vec<Text> = (1..=16)
+    // Each run line names what it reached, so the situations line counts the unnamed scenario's runs.
+    let each: Vec<Text> = (1..=16)
         .map(|root| Text::from(format!("stall root {root} is no legal scenario of the row")))
         .collect();
-    // No run requires the three situations of the unnamed scenario on its 16 roots.
-    each.push(Text::from(
-        "the situations line counts 3440 of attach-deferred, 3392 runs require it",
-    ));
     assert_eq!(found, each);
     assert_eq!(
         judged(
@@ -842,7 +839,7 @@ fn each_hostile_scenario_stands_once_on_each_root_of_the_count_line_s_range() {
 }
 
 #[test]
-fn the_situations_line_counts_for_each_name_the_runs_that_require_it() {
+fn the_situations_line_counts_for_each_name_the_run_lines_that_name_it() {
     holds(
         &[
             "a situations line that disagrees with its lines",
@@ -868,8 +865,8 @@ fn the_situations_line_counts_for_each_name_the_runs_that_require_it() {
     assert_eq!(
         judged(moved),
         Ok(vec![
-            Text::from("the situations line counts 15 of veto, 16 runs require it"),
-            Text::from("the situations line counts 17 of withdrawn, 16 runs require it"),
+            Text::from("the situations line counts 15 of veto, 16 runs reach it"),
+            Text::from("the situations line counts 17 of withdrawn, 16 runs reach it"),
         ])
     );
 }
@@ -1222,7 +1219,7 @@ fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
     assert_eq!(
         found,
         Ok(vec![Text::from(format!(
-            "the situations line counts 1 of {item}, 0 runs require it"
+            "the situations line counts 1 of {item}, 0 runs reach it"
         ))])
     );
     // The reason names the item, and the judge copies the item nowhere else.
@@ -1352,7 +1349,7 @@ fn a_run_line_that_ends_in_a_line_feed_is_outside_the_run_line_s_form() {
     let expected = [
         "1 scenario lines are outside the run line's form",
         "the count line names 1872 legal and 80 hostile runs, the lines 1871 and 80",
-        "the situations line counts 3440 of attach-deferred, 3437 runs require it",
+        "the situations line counts 3440 of attach-deferred, 3437 runs reach it",
     ];
     assert_eq!(found, expected.map(Text::from));
 }

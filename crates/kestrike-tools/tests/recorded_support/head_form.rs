@@ -1,8 +1,8 @@
 //! The rule that writes a recorded `fleet-scenarios` row, and the lines of a run of it, in the form the
 //! head's rules read. The recorded documents of the selector's cases and of the hardware host's
-//! registry predate the situation names and the digest rows. The library's unit tests and the
-//! integration tests both include this file; each includes it below a module that names `Object`,
-//! `Text` and `Value`.
+//! registry predate the situation names, the names on a run line and the digest rows. The library's
+//! unit tests and the integration tests both include this file; each includes it below a module that
+//! names `Object`, `Text` and `Value`.
 
 use super::{Object, Text, Value};
 
@@ -10,7 +10,8 @@ use super::{Object, Text, Value};
 const MOST_NAMED: usize = 9;
 
 /// `head_form` writes a `fleet-scenarios` row of a recording and the lines of a run of it in the form
-/// the head's rules read. The recording predates the situation names and the digest rows.
+/// the head's rules read. The recording predates the situation names, the names on a run line and the
+/// digest rows.
 ///
 /// The recorded row holds one count of situations for a group and for a hostile entry. Each scenario
 /// of a group of `judged` takes a group of its own with its group's other members, and each scenario of
@@ -24,13 +25,24 @@ const MOST_NAMED: usize = 9;
 /// cycles on root 1: as the lane's own process prints it, and under the label of each of the two fresh
 /// processes. A row carries the credit the judge holds it to, as the selector's sample run writes it:
 /// the `credit` of the scenario's entry in the row's `hostile` table where that is a string, and
-/// `pass` for every other scenario and for the drawn cycles. Every other line stays as it is.
+/// `pass` for every other scenario and for the drawn cycles.
+///
+/// A recorded run line holds its two counts of situations and no name. The rule writes, in brackets
+/// behind the counts, as many names as the line counts reached ([`named_run`]): the names the written
+/// row holds for the line's scenario, in the `judged` table for a line of the legal profile and in the
+/// `hostile` table for any other, in their order and from the first again where the count passes them,
+/// and the first name of the witness, once for each place, for a scenario that table does not name
+/// or names without a name. The recorded member expression holds the two counts and the identity; the
+/// rule writes the form of the bracketed names ahead of each identity it holds. Every other line stays
+/// as it is.
 ///
 /// A case's edits stand in the recording's form, so the cases write the edited row and lines. A row
 /// without a situations witness takes the one name `situation`. What the rule cannot name stays as it
-/// is: a row or a table of another type, a group or an entry that is no object, and `situations` other
-/// than a count of at most [`MOST_NAMED`]. A group whose `scenarios` are no list, or an empty one, stays
-/// one group, and a row whose `members` are no list takes no digest row.
+/// is: a row or a table of another type, a group or an entry that is no object, `situations` other
+/// than a count of at most [`MOST_NAMED`], and a `member` that is no string of scalar values. A group
+/// whose `scenarios` are no list, or an empty one, stays
+/// one group, a row whose `members` are no list takes no digest row, and a run line that counts more
+/// than [`MOST_NAMED`] situations reached, or whose counts are no digits, takes no name.
 pub(crate) fn head_form(row: &Value, lines: &[Text]) -> (Value, Vec<Text>) {
     const WITNESS: &str = "^fleet: situations reached: ";
     const DIGESTS: &str = " scenario digests of root 1 reported alike by two fresh processes";
@@ -65,6 +77,13 @@ pub(crate) fn head_form(row: &Value, lines: &[Text]) -> (Value, Vec<Text>) {
         own
     };
     let mut head = recorded.clone();
+    if let Some(member) = recorded.get("member")
+        && let Value::String(member) = member
+        && let Some(member) = member.to_str()
+    {
+        let named = member.replace("; identity ", r" \[[a-z0-9, -]*\]; identity ");
+        head.insert("member", Value::String(Text::from(named)));
+    }
     if let Some(Value::Array(groups)) = recorded.get("judged") {
         let mut judged = Vec::new();
         for group in groups {
@@ -136,9 +155,85 @@ pub(crate) fn head_form(row: &Value, lines: &[Text]) -> (Value, Vec<Text>) {
                 }));
             }
         }
-        written.push(line.clone());
+        let held = |scenario: &str, legal: bool| held_names(&head, scenario, legal);
+        let with_names = line.to_str().and_then(|line| named_run(line, first, held));
+        written.push(with_names.map_or_else(|| line.clone(), Text::from));
     }
     (Value::Object(head), written)
+}
+
+/// `held_names` gives the situations that `row`, a `fleet-scenarios` row in the head's form, names for
+/// `scenario`: those of the group of `judged` that lists it where `legal`, and those of its entry in
+/// `hostile` otherwise. It gives none for a scenario that table does not hold and for `situations`
+/// that are no list, and it leaves out a name that is no string of scalar values.
+pub(crate) fn held_names<'a>(row: &'a Object, scenario: &str, legal: bool) -> Vec<&'a str> {
+    let lists = |group: &Object| match group.get("scenarios") {
+        Some(Value::Array(scenarios)) => scenarios
+            .iter()
+            .any(|name| matches!(name, Value::String(name) if name.to_str() == Some(scenario))),
+        _ => false,
+    };
+    let holder = match (legal, row.get("judged"), row.get("hostile")) {
+        (true, Some(Value::Array(groups)), _) => groups.iter().find_map(|group| match group {
+            Value::Object(group) if lists(group) => Some(group),
+            _ => None,
+        }),
+        (false, _, Some(Value::Object(entries))) => match entries.get(scenario) {
+            Some(Value::Object(entry)) => Some(entry),
+            _ => None,
+        },
+        _ => None,
+    };
+    match holder.and_then(|holder| holder.get("situations")) {
+        Some(Value::Array(names)) => names
+            .iter()
+            .filter_map(|name| match name {
+                Value::String(name) => name.to_str(),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `named_run` writes a recorded run line with the names of the situations it reached, in brackets
+/// behind its two counts: as many names as it counts reached, from `held` of the line's scenario and
+/// of whether its profile is the legal one, in their order and from the first again where the count
+/// passes them, and `first` for each place where `held` gives none. It returns `None` for a line that
+/// is no run line in the recording's form up to its counts, and for one that counts more than
+/// [`MOST_NAMED`] situations reached.
+pub(crate) fn named_run<'a>(
+    line: &str,
+    first: &'a str,
+    held: impl Fn(&str, bool) -> Vec<&'a str>,
+) -> Option<String> {
+    let rest = line.strip_prefix("fleet: scenario ")?;
+    let (front, identity) = line.rsplit_once("; identity ")?;
+    let (_, counts) = front.rsplit_once("; situations ")?;
+    let (reached, required) = counts.split_once(" of ")?;
+    let digits = |count: &str| !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(reached) || !digits(required) {
+        return None;
+    }
+    let reached: usize = reached.parse().ok().filter(|count| *count <= MOST_NAMED)?;
+    let (run, _) = rest.split_once(": ")?;
+    let mut words = run.split(' ');
+    let scenario = words.next()?;
+    let legal = words.next_back() == Some("legal");
+    let held = held(scenario, legal);
+    let names: Vec<&str> = (0..reached)
+        .map(|at| {
+            if held.is_empty() {
+                first
+            } else {
+                held[at % held.len()]
+            }
+        })
+        .collect();
+    Some(format!(
+        "{front} [{}]; identity {identity}",
+        names.join(", ")
+    ))
 }
 
 /// `head_inventory` is `inventory` with each `fleet-scenarios` row of its qualified lanes as
