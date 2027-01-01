@@ -32,8 +32,13 @@
 //!   capture and ahead of the activation that no later restore undid; or a cover of
 //!   it, below that tenure or in it where the tenure does not restore the entry. A
 //!   visibility end of an entry that an earlier row took out reports that removal
-//!   and makes none. An entry that no publication landed below the tenure is a
-//!   member as well, since the cut holds it.
+//!   and makes none.
+//! - Each capture row of the cut is a member of its own. An end behind one takes
+//!   nothing from a later one, and a cover takes the entry out for each.
+//! - A capture is bound to the landing at its place, and an acknowledgment behind it
+//!   is no origin of it. Where a capture stands ahead of every landing of its label,
+//!   no order explains the entry. It is a member as well, since the cut holds it, and
+//!   no effect takes it out.
 //! - The tenure restores each member from the cut, unless recorded damage accounts
 //!   for its loss ([`damages`]). A member that the tenure evicts ahead of its first
 //!   restore from the cut is a stale refusal standing in for a recorded eviction.

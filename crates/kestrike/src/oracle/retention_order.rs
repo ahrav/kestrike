@@ -460,11 +460,10 @@ impl<'r, 'l> Orders<'r, 'l> {
         state.members.push(held);
     }
 
-    /// Whether no publication landed the entry of a claim below its tenure.
+    /// Whether the capture of a claim stands ahead of every landing of its label. The
+    /// cut holds the entry all the same, so no effect takes it out.
     fn hollow(&self, state: &Order, of: &Placed<'_>) -> bool {
-        let tenure = self.log.activations()[of.claim.activation].tenure;
-        let landed = state.key.published_in(Some(self.labels[of.label]));
-        landed.is_none_or(|landed| landed >= tenure)
+        state.hollow & (1 << of.capture) != 0
     }
 
     /// The losses of the tenure at `index`: each member that it neither restored nor
