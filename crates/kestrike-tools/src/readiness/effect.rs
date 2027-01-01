@@ -242,7 +242,8 @@ pub fn stated_status(content: &str) -> Vec<&str> {
 /// `header_cells` returns the second cell of each row whose first cell is `name`, in row order, of
 /// the header table that `lines`, lines as [`blocked`] gives them, open with. The table opens where
 /// `lines` holds at least three lines, the first line's cells are `Row` and `Content`, and the second
-/// line holds two delimiter cells: hyphens with an optional colon on either side. The table body ends
+/// line holds two delimiter cells: hyphens with an optional colon on either side. Neither of the two
+/// has an assigned block or matches `BLOCK`, as a line behind four blanks does. The table body ends
 /// before the first line that has an assigned block or matches `BLOCK`.
 pub fn header_cells<'c>(lines: &[(usize, &'c str, Option<Block>)], name: &str) -> Vec<&'c str> {
     let tagged = |line: &str| {
@@ -250,12 +251,14 @@ pub fn header_cells<'c>(lines: &[(usize, &'c str, Option<Block>)], name: &str) -
         line.len() - rest.len() <= 3 && rest.starts_with('<')
     };
     let ends = |line: &str| BLOCK.is_match(line) && (!tagged(line) || HTML_OPENS.is_match(line));
+    let stands = |line: &(usize, &str, Option<Block>)| line.2.is_none() && !ends(line.1);
     let ruled = |cell: &str| {
         let cell = cell.strip_prefix(':').unwrap_or(cell);
         let cell = cell.strip_suffix(':').unwrap_or(cell);
         !cell.is_empty() && cell.bytes().all(|byte| byte == b'-')
     };
     let opens = lines.len() > 2
+        && lines[..2].iter().all(stands)
         && row_cells(lines[0].1) == HEADER_CELLS
         && matches!(row_cells(lines[1].1)[..], [left, right] if ruled(left) && ruled(right));
     if !opens {
@@ -263,7 +266,7 @@ pub fn header_cells<'c>(lines: &[(usize, &'c str, Option<Block>)], name: &str) -
     }
     lines[2..]
         .iter()
-        .take_while(|(_, line, block)| block.is_none() && !ends(line))
+        .take_while(|line| stands(line))
         .filter_map(|(_, line, _)| match row_cells(line)[..] {
             [first, cell, ..] if first == name => Some(cell),
             _ => None,

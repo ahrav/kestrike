@@ -1147,6 +1147,39 @@ fn a_row_behind_the_block_that_ends_the_header_table_is_no_revision() {
     }
 }
 
+/// Four blanks ahead of the header's line make it code on the page, and four ahead of the delimiter
+/// row leave the header's line a paragraph, so neither text holds a header table. A reader that
+/// trims the blanks takes the 43 below them for the revision: it admits such a head over 42 and
+/// refuses a head at 42 over such a base. Three blanks leave the table a table.
+#[test]
+fn a_header_or_delimiter_line_behind_four_blanks_opens_no_header_table() {
+    let repo = Repo::new("activation-records-indented-table");
+    let opened = |header: &str, delimiter: &str| {
+        let plain = "\n| Row | Content |\n| --- | --- |\n| Owner";
+        let lines = format!("\n{header}| Row | Content |\n{delimiter}| --- | --- |\n| Owner");
+        revised("43").replace(plain, &lines)
+    };
+    let pass =
+        |base: &str| format!("changed runbooks: 1; each reads a `Revision` above that of {base}\n");
+    let mut base = repo.commit(&[(PATH, revised("42"))]);
+    for (header, delimiter) in [("    ", "    "), ("    ", ""), ("", "    "), ("\t", "")] {
+        let coded = repo.commit(&[(PATH, opened(header, delimiter))]);
+        let refusal = format!(
+            "activation-records: {PATH}: at the head the header table holds no row `Revision`, \
+             and at the base {base} `Revision` reads 42; a changed runbook reads a number above \
+             its base's\n"
+        );
+        let said = refused(revisions(&repo, &["--base", &base]));
+        assert_eq!(said, refusal, "{header:?} {delimiter:?}");
+        base = repo.commit(&[(PATH, revised("42"))]);
+        let said = passed(revisions(&repo, &["--base", &coded]));
+        assert_eq!(said, pass(&coded), "{header:?} {delimiter:?}");
+    }
+    repo.commit(&[(PATH, opened("   ", "   "))]);
+    let said = passed(revisions(&repo, &["--base", &base]));
+    assert_eq!(said, pass(&base));
+}
+
 /// The name of a runbook that turns from a file into a directory, or back, stands in the trees of
 /// both commits. A comparison of files alone sees one file lost and another made, and says that
 /// no runbook changed.

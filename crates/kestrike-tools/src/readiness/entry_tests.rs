@@ -2816,6 +2816,7 @@ fn a_header_line_with_no_outer_pipe_or_with_blanks_around_it_opens_the_table() {
         "| Row | Content |\n| --- | --- |\t",
         "Row | Content\n--- | ---",
         " | Row | Content |\n | :-- | --: |",
+        "   | Row | Content |\n   | --- | --- |",
     ] {
         let page = format!("{header}\n| Owner | x |\n| Revision | x |\n| Status | VERIFIED |");
         page_refused(&planted, [HEADED, &page], "VERIFIED", "DRAFT");
@@ -2824,6 +2825,8 @@ fn a_header_line_with_no_outer_pipe_or_with_blanks_around_it_opens_the_table() {
         "| Row |\n| --- |",
         "| Row | Content |\n| --- |",
         "| Row | Content |\n| Owner | x |",
+        "    | Row | Content |\n    | --- | --- |",
+        "| Row | Content |\n    | --- | --- |",
     ] {
         let page = format!("{header}\n| Owner | x |\n| Revision | x |\n| Status | VERIFIED |");
         assert_eq!(
