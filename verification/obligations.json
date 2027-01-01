@@ -12504,7 +12504,9 @@
         "bind::names_tests::a_release_judges_the_names_files_ahead_of_its_device_checks",
         "bind::names_tests::a_release_refuses_a_recorded_type_of_service_that_spells_a_number_in_another_form",
         "bind::names_tests::a_release_judges_a_recorded_type_of_service_where_the_route_reader_takes_it",
-        "bind::names_tests::a_release_whose_interface_left_restores_its_controller_beside_names_files_the_check_refuses"
+        "bind::names_tests::a_release_whose_interface_left_restores_its_controller_beside_names_files_the_check_refuses",
+        "bind::binder_tests::a_type_of_service_named_in_hexadecimal_digits_replayed_after_a_number_opens_a_process",
+        "bind::names_tests::a_bind_over_an_earlier_boot_s_record_refused_for_the_names_files_keeps_that_record_byte_for_byte"
       ],
       "controls": [
         {
