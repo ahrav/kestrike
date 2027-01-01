@@ -175,6 +175,7 @@ mod answer;
 mod metadata;
 #[path = "native/select.rs"]
 mod select;
+use select::{CPU_SOURCE, ENA_PROBE_SOURCE, REGISTRY_SOURCE};
 // `hex` takes the digests of the commit's patch set. `is_hex` is dead code here: `native/select.rs`
 // holds the form of an install's digest by a rule of its own, since the library's cases compile
 // that file with no `sha256` module beside it.
@@ -921,22 +922,9 @@ const SHIM_SOURCES: [&str; 6] = [
     "pages.c",
     "registers.c",
 ];
-/// The registry query's source, which compiles with the installed PCI bus
-/// object's size as `SPDK_SYS_PCI_BUS_SIZE`.
-const REGISTRY_SOURCE: &str = "registry.c";
 /// The registry tests' probe program, compiled beside the shims to
 /// `OUT_DIR/probe.o` outside the shim archive.
 const PROBE_SOURCE: &str = "probe.c";
-/// The ENA probe tests' program, compiled to `OUT_DIR/ena_probe.o` outside
-/// the shim archive. It reads the PCI bus object as the registry query does
-/// and compiles with the same size.
-const ENA_PROBE_SOURCE: &str = "ena_probe.c";
-/// The build archives [`CPU_SOURCE`]'s object alone so `+whole-archive` applies specifically to
-/// the CPU check.
-const CPU_SOURCE: &str = "cpu.c";
-/// A compile's last `-mcpu` selects its core, so this option after the install's flags compiles
-/// [`CPU_SOURCE`] for the base architecture.
-const BASE_CORE: &str = "-mcpu=generic";
 
 /// `native/cpu.c` holds code for Linux on AArch64, so the build compiles and links the CPU check
 /// for that target.
@@ -951,9 +939,9 @@ fn checks_cpu(target: &str) -> bool {
 /// in `libspdk_sys_shim.a`; the objects of the two test programs stay out of
 /// it. With `cpu` it also compiles [`CPU_SOURCE`] and archives that object in
 /// `libspdk_sys_cpu.a`.
-/// Per-function and per-object sections let
-/// the final link drop unused shims, and `-pipe` overlaps each source's
-/// assembly with its compilation. Compiler stderr becomes cargo warnings
+/// Each compile starts with the words of [`select::shim_words`], which the
+/// library's case on the headers outside the header digest reads as well.
+/// Compiler stderr becomes cargo warnings
 /// only when every source compiles.
 fn compile_shim(
     out: &Path,
@@ -964,28 +952,20 @@ fn compile_shim(
     cpu: bool,
 ) -> Result<(), String> {
     let debug = env::var("DEBUG").as_deref() == Ok("true");
-    let compile = |source: &'static str, last: Option<String>| {
+    let compile = |source: &'static str, bus_size: Option<&str>| {
         let object = out.join(source).with_extension("o");
         let mut cc = Command::new("cc");
         cc.env_clear()
             .envs(kept())
             .arg("-c")
             .arg(Path::new("native").join(source))
-            .args(["-Inative", "-O2", "-fPIC", "-pipe"])
-            .arg(format!("-I{}", generated.display()))
-            .args(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra"])
-            .args(cflags)
-            .args(last)
+            .args(select::shim_words(
+                source, generated, cflags, sanitizer, bus_size,
+            ))
             .arg("-o")
             .arg(&object)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        if let Some(sanitizer) = sanitizer {
-            // Frame pointers keep the shim's frame in a sanitizer report's
-            // stack, so a report names the shim that made the access.
-            cc.arg(format!("-fsanitize={sanitizer}"))
-                .arg("-fno-omit-frame-pointer");
-        }
         if debug || sanitizer.is_some() {
             cc.arg("-g");
         }
@@ -997,15 +977,13 @@ fn compile_shim(
         .map(|source| compile(source, None))
         .collect();
     if cpu {
-        compiles.push(compile(CPU_SOURCE, Some(BASE_CORE.into())));
+        compiles.push(compile(CPU_SOURCE, None));
     }
     let mut failure = None;
     match pci_bus_size(bus) {
         Ok(size) => {
-            let size = format!("-DSPDK_SYS_PCI_BUS_SIZE={size}");
             compiles.extend(
-                [REGISTRY_SOURCE, ENA_PROBE_SOURCE]
-                    .map(|source| compile(source, Some(size.clone()))),
+                [REGISTRY_SOURCE, ENA_PROBE_SOURCE].map(|source| compile(source, Some(&size))),
             );
         }
         Err(reason) => failure = Some(reason),

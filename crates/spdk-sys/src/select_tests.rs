@@ -9,7 +9,7 @@ use crate::select::{
     Held, INCLUDE_ROOT, Install, LOCK, LOCK_WAIT, OUTPUTS, agreed, bindings_only, created,
     digest_words, flags_line, include_root, install_patches, matching, names, normalized, opened,
     prefixes, record_directory, record_file, recorded, recorded_sanitizer, repeats, sanitizer,
-    shared, states,
+    shared, shim_words, states,
 };
 
 const X86: &str = "x86_64-unknown-linux-gnu";
@@ -3210,22 +3210,19 @@ fn the_header_digest_keeps_the_headers_the_compiler_names_under_the_physical_inc
 }
 
 /// `reached` returns the headers under the include root `includedir` that the host's `cc` names
-/// for `source` of `native/` under the install's flags, each by its path below that root. The
-/// compiler starts under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's does, with
-/// `-Inative` and the directory of the generated sources ahead of the flags, in the order of the
-/// shim's compile, and a header it names under the root's physical path counts as one under the
+/// for `source` of `native/` under `words`, each by its path below that root. The compiler starts
+/// in the crate's directory under `PATH`, `HOME` and `TMPDIR` alone, as the header digest's and
+/// the shim's do, and a header it names under the root's physical path counts as one under the
 /// root.
-fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String> {
+fn reached(source: &str, includedir: &str, words: &[String]) -> BTreeSet<String> {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let generated = std::format!("-I{}", env!("SPDK_SYS_GENERATED"));
     let kept = ["PATH", "HOME", "TMPDIR"]
         .into_iter()
         .filter_map(|name| std::env::var_os(name).map(|value| (name, value)));
     let listed = Command::new("cc")
         .env_clear()
         .envs(kept)
-        .args(["-Inative", &generated])
-        .args(cflags)
+        .args(words)
         .args(["-M", "-MT", "x"])
         .arg(Path::new("native").join(source))
         .current_dir(manifest)
@@ -3250,13 +3247,25 @@ fn reached(source: &str, includedir: &str, cflags: &[String]) -> BTreeSet<String
 /// The header digest covers the headers `native/bindings.h` reaches, and the C sources under
 /// `native/` compile against further headers of the install. `docs/agents/tools.md` names those
 /// as outside the digest: the names its paragraph holds are the ones the host's compiler gives
-/// for the C sources and not for `bindings.h`, under the flags of the host's install.
+/// for the C sources and not for `bindings.h`, under the flags of the host's install. Each side
+/// is listed under the words of the compile it stands for. `bindings.h` takes the digest
+/// script's, `-Inative` ahead of the install's flags and no further word, which
+/// `the_digest_starts_its_compiler_in_the_crate_s_directory_in_the_shim_s_form` of the tools
+/// crate holds the script to. Each C source takes the build script's, [`shim_words`], which the
+/// build script compiles that source with: `-O2`, `-fPIC`, the directory of the generated
+/// sources, the source's own word and a sanitizer's words among them, under which a header
+/// included on a condition is read as the shim's compile reads it. The sanitizer is the one the
+/// build script gave the crate's probes, and the PCI bus object's size stands as 0, since the
+/// listing evaluates no assertion on it.
 #[test]
 fn the_guide_names_each_header_the_shim_reaches_outside_the_header_digest() {
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let install = crate::generated_tests::install_answers();
     let (includedir, cflags) = (install.includedir.as_str(), install.cflags);
-    let digested = reached("bindings.h", includedir, &cflags);
+    let of_the_digest: Vec<String> = std::iter::once("-Inative".to_string())
+        .chain(cflags.iter().cloned())
+        .collect();
+    let digested = reached("bindings.h", includedir, &of_the_digest);
     assert!(
         digested.contains("spdk/nvme.h"),
         "the compiler names no header of bindings.h under {includedir}: {digested:?}"
@@ -3271,9 +3280,16 @@ fn the_guide_names_each_header_the_shim_reaches_outside_the_header_digest() {
         sources.len() >= 6,
         "native/ holds the C sources {sources:?}"
     );
+    let generated = Path::new(env!("SPDK_SYS_GENERATED"));
+    let sanitizer = env!("SPDK_SYS_PROBE_FLAGS")
+        .split('\x1f')
+        .find_map(|flag| flag.strip_prefix("-Zsanitizer="));
     let outside: BTreeSet<String> = sources
         .iter()
-        .flat_map(|source| reached(source, includedir, &cflags))
+        .flat_map(|source| {
+            let of_the_shim = shim_words(source, generated, &cflags, sanitizer, Some("0"));
+            reached(source, includedir, &of_the_shim)
+        })
         .filter(|header| !digested.contains(header))
         .collect();
     let guide = std::fs::read_to_string(manifest.join("../../docs/agents/tools.md")).unwrap();

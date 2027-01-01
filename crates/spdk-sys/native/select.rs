@@ -788,3 +788,60 @@ pub fn bindings_only(install: &Install, name: &str, target: &str, host: &str) ->
     let named = install.record.file_name().is_some_and(|file| file == name);
     target != host && named && install.target.starts_with(&of_target)
 }
+
+/// The registry query's source, which compiles with the installed PCI bus
+/// object's size as `SPDK_SYS_PCI_BUS_SIZE`.
+pub const REGISTRY_SOURCE: &str = "registry.c";
+/// The ENA probe tests' program, compiled to `OUT_DIR/ena_probe.o` outside
+/// the shim archive. It reads the PCI bus object as the registry query does
+/// and compiles with the same size.
+pub const ENA_PROBE_SOURCE: &str = "ena_probe.c";
+/// The build archives [`CPU_SOURCE`]'s object alone so `+whole-archive` applies specifically to
+/// the CPU check.
+pub const CPU_SOURCE: &str = "cpu.c";
+/// A compile's last `-mcpu` selects its core, so this option after the install's flags compiles
+/// [`CPU_SOURCE`] for the base architecture.
+const BASE_CORE: &str = "-mcpu=generic";
+
+/// `shim_words` is the words of the build script's compile of `source`, a C source of `native/`,
+/// between the source and its object, in the compile's order: `-Inative` and the compile's own
+/// options, with the directory `generated` of the generated sources among them; the install's
+/// flags; the source's own word, [`BASE_CORE`] for [`CPU_SOURCE`] and, for [`REGISTRY_SOURCE`]
+/// and [`ENA_PROBE_SOURCE`], the define of `bus_size`, the PCI bus object's size; and under a
+/// sanitizer its word and the frame pointers', which keep the shim's frame in a sanitizer
+/// report's stack, so a report names the shim that made the access. Per-function and per-object
+/// sections let the final link drop unused shims, and `-pipe` overlaps each source's assembly
+/// with its compilation.
+///
+/// These words decide which files the compile's preprocessor reads: `-O2`, `-fPIC` and a
+/// sanitizer's word each define a macro that a header can test, as the source's own word can.
+/// The build script starts each compile of the shim with them, and the library's case that holds
+/// the tools guide to the headers outside the header digest lists each source's headers under
+/// them. The build script and the library's cases both compile this file, so the case reads the
+/// words of the compile the build runs.
+pub fn shim_words(
+    source: &str,
+    generated: &Path,
+    cflags: &[String],
+    sanitizer: Option<&str>,
+    bus_size: Option<&str>,
+) -> Vec<String> {
+    let mut words: Vec<String> = ["-Inative", "-O2", "-fPIC", "-pipe"]
+        .map(String::from)
+        .into();
+    words.push(std::format!("-I{}", generated.display()));
+    words.extend(["-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra"].map(String::from));
+    words.extend_from_slice(cflags);
+    match source {
+        CPU_SOURCE => words.push(BASE_CORE.to_string()),
+        REGISTRY_SOURCE | ENA_PROBE_SOURCE => {
+            words.extend(bus_size.map(|size| std::format!("-DSPDK_SYS_PCI_BUS_SIZE={size}")));
+        }
+        _ => {}
+    }
+    if let Some(sanitizer) = sanitizer {
+        words.push(std::format!("-fsanitize={sanitizer}"));
+        words.push("-fno-omit-frame-pointer".to_string());
+    }
+    words
+}
