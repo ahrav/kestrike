@@ -1046,7 +1046,7 @@ enum Act {
 /// What [`acts_inside`] did.
 #[derive(Default)]
 struct Acted {
-    /// The reading of the turn clock at which it acted, counted from the incarnation's first.
+    /// The reading of the turn clock at which it acted, counted as [`Inside::nth`] is.
     at: Cell<Option<u32>>,
     /// The readings with a medium command of C's not yet executed.
     waiting: Cell<u32>,
@@ -1089,7 +1089,7 @@ fn acts_inside(world: &World, mut inside: Inside) -> (Reading<'static>, Rc<Acted
         Rc::clone(&world.registry),
         Rc::clone(&acted),
     );
-    let hook: Reading<'static> = Box::new(move |count, device, _| {
+    let hook: Reading<'static> = Box::new(move |_, device, _| {
         (noting.device.borrow_mut()).get_or_insert_with(|| device.clone());
         let mut waiting = device.held();
         waiting.retain(|held| !held.moved && !held.posted);
@@ -1099,7 +1099,7 @@ fn acts_inside(world: &World, mut inside: Inside) -> (Reading<'static>, Rc<Acted
         let seen = noting.waiting.get() + 1;
         noting.waiting.set(seen);
         if seen == inside.nth {
-            noting.at.set(Some(count));
+            noting.at.set(Some(seen));
             match std::mem::replace(&mut inside.act, Act::Nothing) {
                 Act::Nothing => {}
                 Act::Takes(refused) => {
@@ -1207,7 +1207,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_held() {
     let serves = Ends::serves((c_host(), None, 6), RecoveryKind::Lineage, Label::Rerun);
     assert_eq!(ends, serves, "control: nothing inside the load");
 
-    for (nth, at) in [(1, 5), (3, 7)] {
+    for nth in [1, 3] {
         let over = handed().1;
         let inside = Inside {
             nth,
@@ -1223,17 +1223,17 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_held() {
         let designated: Road = (c_host(), Some(a_host()), 7);
         let completed = Taken::completed((designated, a_host()), &TAKES_FROM_C);
         let taken = acted.taken.take();
-        assert_eq!(taken, Some(completed), "the takeover at reading {at}");
+        assert_eq!(taken, Some(completed), "the takeover at reading {nth}");
         let back: Road = (a_host(), None, 8);
-        assert_eq!(ends, load_cut(back, &TAKES_FROM_C), "the load cut at {at}");
-        let did = (Some(at), Some(Ok(designated)), 1);
-        assert_eq!(acted.readings(), did, "the hook at reading {at}");
+        assert_eq!(ends, load_cut(back, &TAKES_FROM_C), "the load cut at {nth}");
+        let did = (Some(nth), Some(Ok(designated)), 1);
+        assert_eq!(acted.readings(), did, "the hook at reading {nth}");
 
         let (ends, _) = comes_up(&over.world, Begins::under(Label::Held));
         assert_eq!(
             ends,
             waits_unnamed(back),
-            "C's next incarnation behind {at}"
+            "C's next incarnation behind {nth}"
         );
     }
 
@@ -1250,7 +1250,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_held() {
     };
     let (ends, _) = comes_up(&over.world, begins);
     assert_eq!(ends, load_cut(loaded, &[]), "control: the status alone");
-    let did = (Some(5), None, 1);
+    let did = (Some(1), None, 1);
     assert_eq!(acted.readings(), did, "control: the hook's status alone");
     let (ends, _) = comes_up(&over.world, Begins::under(Label::Held));
     let serves = Ends::serves(loaded, RecoveryKind::Restart, Label::Held);
@@ -1293,7 +1293,7 @@ fn a_predecessor_s_takeover_that_stops_behind_its_write_leaves_the_successor_s_l
         load_deposed(&[]),
         "the load beside the stopped takeover"
     );
-    let did = (Some(5), Some(Ok(designated)), 0);
+    let did = (Some(1), Some(Ok(designated)), 0);
     assert_eq!(acted.readings(), did, "the hook");
 
     let predecessor = World {
@@ -1356,7 +1356,7 @@ const BOTH: Rules = Rules {
 /// What stood behind C's load over a reservation double with rules of its own.
 #[derive(Debug, PartialEq)]
 struct Ruled {
-    /// The reading of the turn clock at which the hook acted.
+    /// The reading of the turn clock at which the hook acted, counted as [`Inside::nth`] is.
     at: Option<u32>,
     /// The readings with a medium command of C's not yet executed.
     waiting: u32,
@@ -1453,14 +1453,13 @@ fn swept_past() -> Swept {
     (None, (0, 0), serves)
 }
 
-/// The sweep under the exclusion alone over a load of `length` readings, the first of which is the clock's fifth. A
-/// takeover ahead of the last one cuts the load at the next command that C submits, and at the last one C submits no
-/// further command of the load.
+/// The sweep under the exclusion alone over a load of `length` readings. A takeover ahead of the last one cuts the
+/// load at the next command that C submits, and at the last one C submits no further command of the load.
 fn swept_by_exclusion(length: u32) -> Vec<Swept> {
     let back: Road = (a_host(), None, 8);
-    let cut = |nth| (Some(4 + nth), (1, 0), load_cut(back, &TAKES_FROM_C));
+    let cut = |nth| (Some(nth), (1, 0), load_cut(back, &TAKES_FROM_C));
     let deposed = load_deposed(&TAKES_FROM_C);
-    let last = (Some(4 + length), (0, 0), deposed);
+    let last = (Some(length), (0, 0), deposed);
     (1..length).map(cut).chain([last, swept_past()]).collect()
 }
 
@@ -1511,24 +1510,24 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
     let (_, ends, ruled) = loads(NEITHER, 1, Act::Takes(None));
     let deposed = load_deposed(&TAKES_FROM_C);
     assert_eq!(ends, deposed, "control: the takeover with the rule off");
-    let taken = Ruled::taken_at(5, length, (0, 0));
+    let taken = Ruled::taken_at(1, length, (0, 0));
     assert_eq!(ruled, taken, "control: the rule that is off ends nothing");
 
-    for (nth, at, waiting) in [(1, 5, 2), (3, 7, 4)] {
+    for nth in [1, 3] {
         let (world, ends, ruled) = loads(EXCLUSION, nth, Act::Takes(None));
         let cut = load_cut(back, &TAKES_FROM_C);
-        assert_eq!(ends, cut, "the load with the takeover at {at}");
-        let taken = Ruled::taken_at(at, waiting, (1, 0));
-        assert_eq!(ruled, taken, "the takeover at {at}");
+        assert_eq!(ends, cut, "the load with the takeover at {nth}");
+        let taken = Ruled::taken_at(nth, nth + 1, (1, 0));
+        assert_eq!(ruled, taken, "the takeover at {nth}");
         let (ends, _) = comes_up(&world, Begins::under(Label::Held));
         let waits = waits_unnamed(back);
-        assert_eq!(ends, waits, "C's next incarnation behind {at}");
+        assert_eq!(ends, waits, "C's next incarnation behind {nth}");
     }
 
     let (world, ends, ruled) = loads(EXCLUSION, 1, Act::TableOfA);
     assert_eq!(ends, load_cut(loaded, &[]), "the load over A's table");
     let table = Ruled {
-        at: Some(5),
+        at: Some(1),
         waiting: 2,
         taken: None,
         excluded: 1,
@@ -1546,7 +1545,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
         swept_by_exclusion(length),
         "the sweep with the rule on"
     );
-    let deposed = |nth| (Some(4 + nth), (0, 0), load_deposed(&TAKES_FROM_C));
+    let deposed = |nth| (Some(nth), (0, 0), load_deposed(&TAKES_FROM_C));
     let unruled: Vec<_> = (1..=length).map(deposed).chain([swept_past()]).collect();
     assert_eq!(sweep(NEITHER), unruled, "the sweep with the rule off");
 }
@@ -1591,7 +1590,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_the_command_in_flight
         let (world, ends, ruled) = loads(rules, nth, Act::Takes(None));
         let arm = format!("{rules:?} at reading {nth} of the load");
         assert_eq!(ends, cut(), "the load under {arm}");
-        let taken = Ruled::taken_at(4 + nth, nth, (0, 1));
+        let taken = Ruled::taken_at(nth, nth, (0, 1));
         assert_eq!(ruled, taken, "the takeover under {arm}");
         let (ends, _) = comes_up(&world, Begins::under(Label::Held));
         let waits = waits_unnamed(back);
@@ -1601,11 +1600,11 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_the_command_in_flight
     let (_, ends, ruled) = loads(EXCLUSION, length, Act::Takes(None));
     let deposed = load_deposed(&TAKES_FROM_C);
     assert_eq!(ends, deposed, "control: the exclusion at the last reading");
-    let taken = Ruled::taken_at(4 + length, length, (0, 0));
+    let taken = Ruled::taken_at(length, length, (0, 0));
     assert_eq!(ruled, taken, "control: the exclusion ends nothing there");
 
     for rules in [ABORT, BOTH] {
-        let aborted = (1..=length).map(|nth| (Some(4 + nth), (0, 1), cut()));
+        let aborted = (1..=length).map(|nth| (Some(nth), (0, 1), cut()));
         let aborted: Vec<_> = aborted.chain([swept_past()]).collect();
         assert_eq!(sweep(rules), aborted, "the sweep under {rules:?}");
     }
