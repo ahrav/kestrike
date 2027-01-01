@@ -3,12 +3,13 @@
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
+use super::super::CacheVersion;
 use super::super::allocation::AllocationId;
 use super::super::device::sim::{Media, media};
 use super::super::extent::ExtentLocator;
 use super::super::owner::Pool;
 use super::super::portable::PortableExpiry;
-use super::super::publish_tests::key;
+use super::super::publish_tests::{TRIES, budget, key};
 use super::super::record::HeaderMismatch;
 use super::super::reserve::{RestoreRefusal, Restored};
 use super::super::tables::{SlotIndex, SlotState, Tables};
@@ -16,6 +17,7 @@ use super::super::volume_fixture::{
     Device, MEDIA, TestVolume, arena_with, drive, place, record_bytes,
 };
 use super::super::word::{self, ANCHORED, LINKED, MARKER, REF};
+use super::super::writable_tests::reserve_at;
 use super::ReadStatus;
 use super::journal_tests::storage_with;
 
@@ -269,7 +271,7 @@ fn column(
 }
 
 /// A fresh bind writes the writer generation into the column; a marked slot's return clears its marker, column,
-/// version and step, and leaves another slot's.
+/// version and step, and leaves another slot's, whose record of a nonzero version still reads back.
 #[test]
 fn the_return_clears_the_column_and_leaves_another_slot_s() {
     use super::super::attempt_tests::invalidate;
@@ -279,7 +281,11 @@ fn the_return_clears_the_column_and_leaves_another_slot_s() {
     let mut dev = Device::over(&storage, &buffers, relaunched(1));
     let writer = dev.volume.session();
     let lease = publish(&storage, &mut dev, &key(1), &[1; 20]).unwrap();
-    let other = publish(&storage, &mut dev, &key(2), &[2; 20]).unwrap();
+    let mut versioned = reserve_at(&storage, &key(2), CacheVersion(71), 0, 20).unwrap();
+    dev.fill(&mut versioned, &[2; 20]);
+    let other = versioned
+        .publish(&mut dev.volume, u64::MAX, TRIES, &mut budget())
+        .unwrap();
     let (id, kept) = (lease.id(), other.id());
     assert_eq!(column(&storage, id.slot_index()), writer);
     drop(lease);
@@ -315,6 +321,7 @@ fn the_return_clears_the_column_and_leaves_another_slot_s() {
     );
     assert_ne!(tables.step(kept.slot_index()), 0);
     access.release();
+    assert_eq!(dev.read(&other), [2; 20]);
 }
 
 /// A restored install refuses `Session` for exactly the sessions the read predicate refuses for the reader's session:

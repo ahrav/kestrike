@@ -35,7 +35,7 @@ device, sends no store request and changes no record. A reading it prints
 ahead of a start is no reading at the start: the start judges its own again.
 
 --version or -V prints `kestrike-soak <revision>` on standard output, then
-one line for each format the program reads or writes,
+one line for each format the program declares for --version,
 `family=<name> reads=<low>-<high> writes=<low>-<high>`. A line holds
 `reads=` for a format the program reads and `writes=` for one it writes,
 each with the lowest and the highest version, which are equal for one

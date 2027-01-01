@@ -263,14 +263,20 @@ pub(super) fn pure(path: &Path) -> PathBuf {
     )))
 }
 
-/// The most bytes of a custody marker, and of a supervisor's sentinel, that the lane's tools read.
+/// The most bytes of a custody marker that the lane's tools accept. The census's reader takes one
+/// byte more to decide, and a longer marker reads as one that cannot be read, which holds the
+/// host. A supervisor's sentinel has a bound of its own, below this one, in the marker's module.
 /// A marker is one JSON record: names of the lane's or the controller's for a case, a custody
 /// text, the boot identity, a process group and one member for each process of that group, a pid
-/// with its start time. The bound stands far above every marker the tools write. It is the
-/// lane's number for its own listing of a case, and a guard of the census's memory, not a model
-/// of a marker: a case that runs as the lane's user can write a file of any length at a marker's
-/// name, and the census reads it while a sweep or the fault controller holds the host's
-/// reservation.
+/// with its start time. The bound stands far above the markers of the lane's own cases: the
+/// names of a case and a custody text take some hundreds of bytes, and a member some twenty. No
+/// writer holds a record to the bound: the marker's writer holds a record to the depth its reader
+/// takes and to no length, and a group's marker lists every member recorded, so the marker of a
+/// group of tens of thousands of processes passes the bound and holds the host as one that
+/// cannot be read. The number is the lane's for its own listing of a case, and a guard of the
+/// census's memory, not a model of a marker: a case that runs as the lane's user can write a file
+/// of any length at a marker's name, and the census reads it while a sweep or the fault
+/// controller holds the host's reservation.
 pub(super) const MARKER_BYTES: usize = 1 << 20;
 
 /// The bytes of the custody marker at `path`, or none for a marker that cannot be read. The read

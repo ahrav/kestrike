@@ -47,9 +47,12 @@ mod verus;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::unix::fs::{DirBuilderExt, symlink};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::{DirBuilderExt, FileExt, symlink};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use kestrike_tools::genmc::configuration::shapes_as_variable;
@@ -144,6 +147,31 @@ const UNCHANGED: [&str; 5] = [
     "--propagation",
     "unchanged",
 ];
+
+/// What the wrapper of [`Lane::over_mount`] writes once its bind stands: the mark by which
+/// [`Lane::mount_kept`] knows a run whose bind stood. The mark shows the bind and its own write,
+/// and not that the lane's command started behind it.
+const MOUNTED: &str = "mounted\n";
+
+/// The wrapper of [`Lane::over_mount`], which Bash runs with the lane's command as its words. It
+/// ends at 97 where `MOUNT_MARK` is empty or holds a character that is no digit, since Bash takes
+/// such a word behind `>&` for a file's name. It ends at 77 where the bind fails, and at 97 where
+/// it cannot write [`MOUNTED`] to the descriptor that `MOUNT_MARK` numbers or cannot close that
+/// descriptor. So the command starts only behind a written mark and a closed descriptor.
+const OVER_MOUNT: &str = r#"case $MOUNT_MARK in '' | *[!0-9]*) exit 97 ;; esac
+mount --bind "$OUTSIDE" "$HELD" || exit 77
+echo mounted >&"$MOUNT_MARK" || exit 97
+exec {MOUNT_MARK}>&- || exit 97
+unset MOUNT_MARK
+exec "$@"
+"#;
+
+/// What [`unrun`] says of a host on which `unshare` makes no namespace and ends at 1.
+const NO_NAMESPACE: &str = "`unshare` makes no user and mount namespace here";
+
+/// What `unshare` says on standard error, under the locale `C`, of the `mount` by which it makes
+/// the propagation of the mount tree private, where the host turns that `mount` down.
+const PROPAGATION: &str = "cannot change root filesystem propagation";
 
 /// The `bin/cargo` stand-in. With `STUB_RUN`, a call that reaches the last arm prints that file and
 /// then sends SIGKILL to itself for `STUB_RUN_KILL=self`, or to its parent for
@@ -253,6 +281,8 @@ pub(crate) struct Lane {
     tree: Tree,
     env: Vec<(OsString, OsString)>,
     marker: String,
+    /// The file that the wrapper of the last [`Lane::over_mount`] marks, for [`Lane::mount_kept`].
+    mounted: Mutex<Option<File>>,
 }
 
 fn ran(output: Output) -> Run {
@@ -309,6 +339,7 @@ impl Lane {
             tree,
             env: Vec::new(),
             marker,
+            mounted: Mutex::new(None),
         };
         let dir = lane.dir.clone();
         let bin = lane.bin();
@@ -458,18 +489,38 @@ impl Lane {
         command
     }
 
+    /// `over_mount` returns `command` behind a wrapper that starts it over a mount. In a user and
+    /// mount namespace of its own, with the words [`UNCHANGED`], Bash runs [`OVER_MOUNT`]: it
+    /// binds the lane's directory `outside`, which holds the entry `kept`, on `held`, and then
+    /// `exec`s `command`'s program with its words, in its directory and its environment.
+    ///
+    /// The wrapper marks the run for [`Lane::mount_kept`] in a file that `over_mount` makes for
+    /// this run. The file is no entry of a directory, so no removal of a tree reaches it. The
+    /// `Lane` keeps one descriptor of it. The wrapper inherits another, whose number
+    /// `MOUNT_MARK` gives it, and the `mount` that the wrapper starts inherits that one too. The
+    /// wrapper closes it ahead of the `exec`, so no process of the lane inherits a descriptor of
+    /// the file.
+    ///
+    /// # Panics
+    ///
+    /// `over_mount` panics where a directory, the entry `kept` or the file of the mark cannot be
+    /// made, and where `command` has no directory.
     pub(crate) fn over_mount(&self, command: &Command, held: &str) -> Command {
         for directory in ["outside", held] {
             fs::create_dir_all(self.path(directory))
                 .unwrap_or_else(|error| panic!("{directory}: {error}"));
         }
         fs::write(self.path("outside/kept"), "kept\n").expect("the entry beyond the mount");
+        let mark = rustix::fs::memfd_create("mounted", rustix::fs::MemfdFlags::CLOEXEC)
+            .map(File::from)
+            .expect("the file of the run's mark");
+        let inherited = mark
+            .try_clone()
+            .expect("the wrapper's descriptor of the mark");
         let mut mounted = self.command("unshare");
         mounted
             .args(UNCHANGED)
-            .args(["bash", "-c"])
-            .arg("mount --bind \"$OUTSIDE\" \"$HELD\" || exit 77; exec \"$@\"")
-            .arg("bash")
+            .args(["bash", "-c", OVER_MOUNT, "bash"])
             .arg(command.get_program())
             .args(command.get_args())
             .current_dir(command.get_current_dir().expect("a lane has a directory"));
@@ -481,7 +532,20 @@ impl Lane {
         }
         mounted
             .env("OUTSIDE", self.path("outside"))
-            .env("HELD", self.path(held));
+            .env("HELD", self.path(held))
+            .env("MOUNT_MARK", inherited.as_raw_fd().to_string());
+        // SAFETY: between fork and exec the closure makes one `fcntl` call on an integer, which is
+        // async-signal-safe, and its error path reads `errno` alone. The closure owns `inherited`,
+        // so the number names the mark's file for as long as the command stands.
+        unsafe {
+            mounted.pre_exec(move || {
+                if libc::fcntl(inherited.as_raw_fd(), libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        *self.mounted.lock().expect("no reader of the mark panicked") = Some(mark);
         mounted
     }
 
@@ -505,40 +569,80 @@ impl Lane {
         command
     }
 
-    /// `unshared` runs `true` under `unshare` with `spaces`, the words a case gives `unshare` for
-    /// the namespaces of its run, and returns the run, which exits 0 where the host makes those
-    /// namespaces for this user. It is the probe of the lane cases. A probe with [`PRIVATE`] stands
-    /// ahead of its run. [`Lane::mount_kept`] makes the probe with [`UNCHANGED`] behind the run
-    /// of [`Lane::over_mount`], to read that run's exit of 1. The probe runs in the lane's
-    /// environment, so a stand-in `unshare` on the lane's `PATH` answers it as it answers the
-    /// run. A caller reports a failed probe through [`namespaced`] or with a line of its own.
-    pub(crate) fn unshared(&self, spaces: &[&str]) -> Run {
-        let mut probe = self.command("unshare");
-        probe.args(spaces).arg("true");
-        self.run(probe)
-    }
-
-    /// `mount_kept` reads `step`, the run of a lane that [`Lane::over_mount`] started: the lane
-    /// exits 1 with the mount at `held` named in the failure file of `evidence`, and the entry
-    /// beyond the mount stands. It returns `false`, and reads no file of the lane, where the
-    /// case's body did not run. One such host makes no namespace: `unshare` then ends `step` at 1
-    /// ahead of the lane, which is also the lane's own exit, so `mount_kept` asks
-    /// [`Lane::unshared`] for the namespace of [`Lane::over_mount`] and reads the answer through
-    /// [`namespaced`]. The other makes the namespace and refuses the mount in it, which ends
-    /// `step` at 77.
+    /// `unshared` is the probe of the lane cases, and it stands ahead of the run it answers for.
+    /// It runs `bash -c :` under `unshare` with `spaces`, the words a case gives `unshare` for
+    /// the namespaces of its run, and returns the run. The run exits 0 where the host makes
+    /// those namespaces for this user and starts in them the shell of a case's body, whose
+    /// builtin `:` starts no further program. It exits 1, the status of `unshare`'s own failure,
+    /// where `unshare` ends ahead of the shell. The probe runs in the lane's environment, so a
+    /// stand-in `unshare` on the lane's `PATH` answers it as it answers the run, with `LC_ALL`
+    /// as `C`, under which `unshare` words its failure as [`namespaced`] reads it. A caller
+    /// reports a probe that exited 1 through [`namespaced`] or with a line of its own.
     ///
     /// # Panics
     ///
-    /// `mount_kept` panics where [`namespaced`] does, where [`unrun`] does for a refused mount,
-    /// and where the lane's exit, its failure file or the entry beyond the mount differs.
+    /// `unshared` panics where the probe ends otherwise than at 0 or 1, as where `unshare`
+    /// cannot start the shell: that end shows neither a host that runs the body nor one whose
+    /// `unshare` fails, so the case fails.
+    pub(crate) fn unshared(&self, spaces: &[&str]) -> Run {
+        let mut probe = self.command("unshare");
+        probe
+            .args(spaces)
+            .args(["bash", "-c", ":"])
+            .env("LC_ALL", "C");
+        let run = self.run(probe);
+        assert!(
+            matches!(run.code, Some(0 | 1)),
+            "the probe ended at neither 0 nor 1, the status of `unshare`'s own failure: {run:?}"
+        );
+        run
+    }
+
+    /// `mount_kept` reads `step`, the run of the lane's last [`Lane::over_mount`], by that run's
+    /// own marks, and starts no process. It returns `true` for a lane that ended ahead of the
+    /// removal: the lane exits 1 with the mount at `held` named in the failure file of
+    /// `evidence`, and the entry beyond the mount stands. It returns `false`, and reads no file
+    /// of the lane, for a run that the host ended ahead of the lane's command, and says so
+    /// through [`unrun`]. It reads the wrapper's mark and the run's exit:
+    ///
+    /// - A run with the mark got its bind and the wrapper's write. The mark does not show that
+    ///   the lane's command started, so the run is judged whole, and an exit of 77 behind the
+    ///   mark fails as every exit but 1 does.
+    /// - A run without the mark that ended at 77 met a host that makes the namespace and turns
+    ///   the mount down.
+    /// - A run without the mark that ended at 1 met a host on which `unshare` makes no
+    ///   namespace: 1 is the status of `unshare`'s own failure, and also the lane's own exit.
+    /// - A run without the mark that ended otherwise is explained by neither host, and fails the
+    ///   case.
+    ///
+    /// # Panics
+    ///
+    /// `mount_kept` panics where no [`Lane::over_mount`] stands ahead of it, where the mark's file
+    /// does not read or holds other bytes than [`MOUNTED`], where [`unrun`] does, for a run
+    /// without the mark that ended at neither 1 nor 77, and, for a run with the mark, where the
+    /// lane's exit, its failure file or the entry beyond the mount differs.
     pub(crate) fn mount_kept(&self, step: &Run, evidence: &str, held: &str, tree: &Path) -> bool {
-        if !namespaced(&self.unshared(&UNCHANGED)) {
+        let mut mark = [0; 2 * MOUNTED.len()];
+        let read = self
+            .mounted
+            .lock()
+            .expect("no reader of the mark panicked")
+            .as_ref()
+            .expect("a run over a mount stands ahead of its reading")
+            .read_at(&mut mark, 0)
+            .expect("the run's mark reads");
+        if read == 0 {
+            let premise = match step.code {
+                Some(77) => "no mount in a user namespace here",
+                Some(1) => NO_NAMESPACE,
+                _ => {
+                    panic!("{held}: the run ended ahead of its mount at neither 1 nor 77: {step:?}")
+                }
+            };
+            unrun(&format!("{premise}: {step:?}"));
             return false;
         }
-        if step.code == Some(77) {
-            unrun(&format!("no mount in a user namespace here: {step:?}"));
-            return false;
-        }
+        assert_eq!(&mark[..read], MOUNTED.as_bytes(), "the mark of {step:?}");
         assert_eq!(step.code, Some(1), "{held}: {step:?}");
         let root = fs::canonicalize(&self.dir).expect("the scratch directory resolves");
         assert_eq!(
@@ -728,9 +832,11 @@ impl Drop for Lane {
     }
 }
 
-/// `namespaced` is whether `probe`, a run of `true` under `unshare`, exited 0. Where it did not,
-/// the host makes no user and mount namespace for the case, whose body does not run:
-/// `namespaced` says so through [`unrun`] with the run.
+/// `namespaced` is whether `probe`, a run of [`Lane::unshared`], exited 0. Where it did not,
+/// `unshare` failed and the case's body does not run: `namespaced` says so through [`unrun`]
+/// with the run. A probe whose `unshare` names [`PROPAGATION`] met a host that makes the
+/// namespace and turns down the `mount` of the private propagation, and is said as that. Each
+/// other one is said as a host that makes no user and mount namespace.
 ///
 /// # Panics
 ///
@@ -739,9 +845,12 @@ pub(crate) fn namespaced(probe: &Run) -> bool {
     if probe.code == Some(0) {
         return true;
     }
-    unrun(&format!(
-        "`unshare` makes no user and mount namespace here: {probe:?}"
-    ));
+    let premise = if probe.stderr.contains(PROPAGATION) {
+        "no propagation mount in a user namespace here"
+    } else {
+        NO_NAMESPACE
+    };
+    unrun(&format!("{premise}: {probe:?}"));
     false
 }
 
