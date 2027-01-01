@@ -47,18 +47,22 @@ fn installs() -> Vec<Install> {
     recorded(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated")).unwrap()
 }
 
-/// The checkout's record of each name of [`SHIPPED`], in that order. A checkout that lacks one
+/// The record of `installs` under each name of [`SHIPPED`], in that order. A set that lacks one
 /// fails the calling case by the record's name.
-fn shipped() -> Vec<Install> {
-    let installs = installs();
+fn shipped_of(installs: &[Install]) -> Vec<Install> {
     let held = |shipped: &str| installs.iter().find(|install| name(install) == shipped);
     SHIPPED
         .iter()
         .map(|(shipped, _)| match held(shipped) {
             Some(install) => install.clone(),
-            None => std::panic!("src/generated/installs holds no shipped record {shipped}"),
+            None => std::panic!("the set holds no shipped record {shipped}"),
         })
         .collect()
+}
+
+/// The checkout's record of each name of [`SHIPPED`], in that order.
+fn shipped() -> Vec<Install> {
+    shipped_of(&installs())
 }
 
 fn name(install: &Install) -> String {
@@ -289,76 +293,136 @@ fn a_bindings_only_build_emits_the_sanitizer_cfg_of_an_asan_record_alone() {
     }
 }
 
-/// Every record of the checkout, a shipped one and one that `regenerate.sh` wrote beside them
-/// alike, is the one record its own target line selects, so no two records serve one install,
-/// and none holds the include root's placeholder in the place of a path.
+/// A record as `regenerate.sh` writes it beside the shipped ones, for an install of Neoverse N1,
+/// a core that no shipped record names: its name and its three lines, written out by hand. Its
+/// name sorts ahead of every shipped one and its prefix is none of theirs.
+const EIGHTH: (&str, &str) = (
+    "aarch64-unknown-linux-gnu-neoverse-n1",
+    "Target: aarch64-unknown-linux-gnu. Flags: -I/opt/spdk-n1/include -include rte_config.h \
+     -mcpu=neoverse-n1 -Inative\nHeader digest: \
+     1111111111111111111111111111111111111111111111111111111111111111\nOutput: \
+     0123456789abcdef\n",
+);
+
+/// The records of the scratch tree `root`, read as the build reads the checkout's: a copy of
+/// each shipped record of the checkout under its name, and beside them each record of `more`, a
+/// name and a text.
+fn scratch_set(root: &Path, more: &[(&str, &str)]) -> Vec<Install> {
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
+    let installs = root.join("installs");
+    std::fs::create_dir_all(&installs).unwrap();
+    for (shipped, _) in SHIPPED {
+        std::fs::copy(checkout.join(shipped), installs.join(shipped)).unwrap();
+    }
+    for (name, text) in more {
+        std::fs::write(installs.join(name), text).unwrap();
+    }
+    recorded(root).unwrap()
+}
+
+/// The two sets that each case on the shipped inventory reads: every record of the checkout,
+/// and a scratch set under `tree` of the seven shipped records with [`EIGHTH`] beside them,
+/// eight records by the names written out here. A case that held a set by its count, or the
+/// shipped records by their places in the sorted list, passes on a checkout of the shipped
+/// seven and fails on the second set.
+fn sets(tree: &Tree) -> [Vec<Install>; 2] {
+    let eight = scratch_set(&tree.0, &[EIGHTH]);
+    let names: Vec<String> = eight.iter().map(name).collect();
+    let held = [
+        EIGHTH.0,
+        GRAVITON3,
+        GRAVITON4,
+        GRAVITON4_ASAN,
+        NATIVE,
+        NATIVE_ASAN,
+        PORTABLE,
+        PORTABLE_ASAN,
+    ];
+    assert_eq!(names, held);
+    [installs(), eight]
+}
+
+/// Each record of `installs` that is other than the one record its own target line selects,
+/// with the names of the records that line selects.
+fn served_twice(installs: &[Install]) -> Vec<(String, Vec<String>)> {
+    let selects = |install: &Install| matching(&install.target, installs);
+    installs
+        .iter()
+        .filter(|install| selects(install) != [*install])
+        .map(|install| {
+            let named = selects(install).into_iter().map(name).collect();
+            (name(install), named)
+        })
+        .collect()
+}
+
+/// Every record of a set, a shipped one and one that `regenerate.sh` wrote beside them alike,
+/// is the one record its own target line selects, so no two records serve one install, and none
+/// holds the include root's placeholder in the place of a path. The case reads the checkout's
+/// records and the scratch set of eight: a case that held the checkout to seven records fails
+/// on the second.
 #[test]
 fn no_two_records_name_one_install() {
-    let installs = installs();
-    for install in &installs {
-        assert_eq!(
-            matching(&install.target, &installs),
-            [install],
-            "{}",
-            install.target
-        );
-        assert!(
-            !install.target.contains(INCLUDE_ROOT),
-            "{} records a real include root",
-            install.target
-        );
+    let tree = Tree::new("select-unique");
+    for installs in sets(&tree) {
+        assert_eq!(served_twice(&installs), []);
+        for install in &installs {
+            assert!(
+                !install.target.contains(INCLUDE_ROOT),
+                "{} records a real include root",
+                install.target
+            );
+        }
     }
 }
 
 /// A record beside the shipped ones, as `regenerate.sh` writes it for a core that no shipped
 /// record names, is the one record its own target line selects, and each shipped record is
 /// still the one its line selects. A copy of a shipped record under another name and at another
-/// include root is a second record of one install: that line then selects two, which the case
-/// above fails on and the build script refuses as several records. The records are made here
-/// and none is written. A selection that went by a record's name, or compared the lines with
-/// their include roots, selects one where the copy stands.
+/// include root is a second record of one install: the check of the case above then names both
+/// records, each with the two that its line selects, and the build script refuses that install
+/// as one of several records. The records are files of a scratch tree, read as the build reads
+/// the checkout's. A selection that went by a record's name, or compared the lines with their
+/// include roots, selects one where the copy stands, and a check that read the shipped records
+/// alone names none.
 #[test]
 fn a_local_record_is_selected_by_its_own_line_and_a_copy_of_a_shipped_one_is_a_second() {
-    let shipped = shipped();
-    let beside = |of: &Install, name: &str, target: String| Install {
-        record: of.record.with_file_name(name),
-        target,
-        ..of.clone()
-    };
-    let core = shipped[0]
-        .target
-        .replace("neoverse-v1", "a-core-of-no-record");
-    assert_ne!(core, shipped[0].target);
-    let mut held = shipped.clone();
-    held.push(beside(&shipped[0], "local-record", core));
-    for install in &held {
-        assert_eq!(
-            matching(&install.target, &held),
-            [install],
-            "{}",
-            install.target
-        );
-    }
-    let moved = shipped[0].target.replace(SHIPPED[0].1, "/elsewhere");
-    assert_ne!(moved, shipped[0].target);
-    held.push(beside(&shipped[0], "copy", moved));
-    let named: Vec<String> = matching(&shipped[0].target, &held)
+    let tree = Tree::new("select-copy");
+    let [_, eight] = sets(&tree);
+    let local: Vec<String> = matching(&eight[0].target, &eight)
         .into_iter()
         .map(name)
         .collect();
-    assert_eq!(named, [SHIPPED[0].0, "copy"]);
+    assert_eq!(local, [EIGHTH.0]);
+    assert_eq!(served_twice(&eight), []);
+    let moved = shipped()[0].target.replace(SHIPPED[0].1, "/elsewhere");
+    assert_ne!(moved, shipped()[0].target);
+    let copy = std::format!("{moved}\nHeader digest: 1\nOutput: 0123456789abcdef\n");
+    let held = scratch_set(&tree.0, &[EIGHTH, ("copy", &copy)]);
+    let both = [SHIPPED[0].0, "copy"].map(String::from).to_vec();
+    assert_eq!(
+        served_twice(&held),
+        [
+            (SHIPPED[0].0.to_string(), both.clone()),
+            ("copy".to_string(), both)
+        ]
+    );
 }
 
-/// The checkout holds each shipped record under its name, and the sanitized ones among them are
-/// the three that state the address sanitizer in their target lines.
+/// A set holds each shipped record under its name, and the sanitized ones among them are the
+/// three that state the address sanitizer in their target lines, in the checkout and in the
+/// scratch set of eight alike.
 #[test]
 fn the_checkout_holds_each_shipped_record_and_three_of_them_are_sanitized() {
-    let asan: Vec<_> = shipped()
-        .iter()
-        .filter(|install| install.target.contains(" Sanitizer: address. "))
-        .map(name)
-        .collect();
-    assert_eq!(asan, [GRAVITON4_ASAN, NATIVE_ASAN, PORTABLE_ASAN]);
+    let tree = Tree::new("select-inventory");
+    for installs in sets(&tree) {
+        let asan: Vec<_> = shipped_of(&installs)
+            .iter()
+            .filter(|install| install.target.contains(" Sanitizer: address. "))
+            .map(name)
+            .collect();
+        assert_eq!(asan, [GRAVITON4_ASAN, NATIVE_ASAN, PORTABLE_ASAN]);
+    }
 }
 
 #[test]
@@ -506,18 +570,21 @@ fn an_install_and_a_record_give_their_prefixes_from_include_roots_under_them() {
             "{recorded}"
         );
     }
-    let shipped = shipped();
-    let taken: Vec<(String, &str)> = shipped
-        .iter()
-        .map(|record| {
-            let [_, taken] = prefixes("/opt/spdk", install, &record.target).unwrap();
-            (name(record), taken)
-        })
-        .collect();
-    assert_eq!(
-        taken,
-        SHIPPED.map(|(name, prefix)| (name.to_string(), prefix))
-    );
+    let tree = Tree::new("select-prefixes");
+    for installs in sets(&tree) {
+        let shipped = shipped_of(&installs);
+        let taken: Vec<(String, &str)> = shipped
+            .iter()
+            .map(|record| {
+                let [_, taken] = prefixes("/opt/spdk", install, &record.target).unwrap();
+                (name(record), taken)
+            })
+            .collect();
+        assert_eq!(
+            taken,
+            SHIPPED.map(|(name, prefix)| (name.to_string(), prefix))
+        );
+    }
 }
 
 /// What the word `digest-prefixes` of the tool `native-install` prints for an include root, a
