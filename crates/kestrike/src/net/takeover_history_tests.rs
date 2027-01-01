@@ -2019,6 +2019,47 @@ impl World {
         script.in_tenure(None);
     }
 
+    /// Whether the media hold, whole, a record by which the suffix of `session` removed the entry of object `n` that
+    /// the shard holds ahead of it: the entry that the same suffix inserted last, or the seeded checkpoint's where the
+    /// suffix inserted none. The blocks `lsns` of the suffix are read from the first to the first one that does not
+    /// decode as a block of the session holding whole records, so a removal behind a hole, and one whose record
+    /// crosses into a block that never landed, reads as not on the media. A later load applies a removal that this
+    /// finds, whatever the owner that wrote it went on to do.
+    fn removal_landed(&self, session: u64, lsns: std::ops::Range<u64>, n: u8) -> bool {
+        use crate::storage::warm_sim::{SuffixRecord, block_unit, whole_block_records};
+        let key = object_key(n);
+        let seeded = self.a.entries.iter().find(|entry| entry.key == key);
+        let mut held = seeded.map(|entry| (entry.allocation, entry.session));
+        let mut removed = false;
+        for lsn in lsns {
+            let block = self.unit(block_unit(lsn));
+            let Some(records) = whole_block_records(&block, session, lsn) else {
+                break;
+            };
+            for record in records {
+                let (old, new) = match record {
+                    SuffixRecord::Insert(new) => (None, Some(new)),
+                    SuffixRecord::Remove { identity, .. } => {
+                        (Some((identity.allocation, identity.session)), None)
+                    }
+                    SuffixRecord::Replace { old, new, .. } => {
+                        (Some((old.allocation, old.session)), Some(new))
+                    }
+                    SuffixRecord::Short { old, new, .. } => {
+                        let name = (old.allocation, old.session.unwrap_or(session));
+                        (Some(name), new)
+                    }
+                    SuffixRecord::Move(_) => (None, None),
+                };
+                removed |= old.is_some() && old == held;
+                if let Some(new) = new.filter(|new| new.key == key) {
+                    (held, removed) = (Some((new.allocation, new.session)), false);
+                }
+            }
+        }
+        held.is_some() && removed
+    }
+
     /// Records `version` as the version that a publication of object `n` under `label` wrote. A label that two
     /// publications gave two versions keeps none ([`World::versions`]).
     fn note_version(&mut self, n: u8, label: Label, version: u64) {

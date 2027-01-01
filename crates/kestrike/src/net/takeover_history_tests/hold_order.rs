@@ -311,6 +311,31 @@ struct Arm {
     second: Option<(u64, u64)>,
 }
 
+/// Whether the media hold, whole, the record by which `serving`'s suffix removed the entry of object `n`, among the
+/// blocks below the durable prefix of the tenure's suffix log ([`World::removal_landed`]). The read is the history's
+/// own, of the bytes of the simulated media, and asks the owner for the bounds of its suffix alone.
+fn removal_on_media(world: &World, serving: &Serving<'_>, n: u8) -> bool {
+    let read = (serving.storage).with_suffix(|log| (log.recorded(), log.durable()));
+    let (suffix, durable) = read.expect("premise: the tenure's suffix log");
+    world.removal_landed(suffix.session, suffix.start..durable, n)
+}
+
+/// States in the row of `tenure`'s INVALIDATE by interval of object `n` whether the media hold the removal's record.
+fn state_removal(world: &mut World, tenure: Tenure, n: u8, landed: bool) {
+    for event in &mut world.events {
+        if let Event::InvalidateInterval {
+            n: of,
+            tenure: by,
+            durable,
+            ..
+        } = event
+            && (*of, *by) == (n, Some(tenure))
+        {
+            *durable = landed;
+        }
+    }
+}
+
 /// What a history of [`named`] shows.
 #[derive(Debug, PartialEq, Eq)]
 struct Named {
@@ -318,6 +343,8 @@ struct Named {
     load: (u64, u64),
     /// Whether C's coverage admits the object at its version behind the INVALIDATE, and whether D's does.
     admits: (bool, bool),
+    /// Whether the media held the record of the object's removal whole at C's end ([`removal_on_media`]).
+    removal: bool,
     /// The objects that C served behind the INVALIDATE, and those that D served.
     served: (Vec<u8>, Vec<u8>),
 }
@@ -388,7 +415,7 @@ fn named(arm: Arm) -> (World, Named) {
             tenure: Some(serving.tenure),
             interval,
             version: version.0,
-            durable: arm.sealed,
+            durable: false,
         };
         let mut client = store_client(&world.records);
         assert!(
@@ -411,7 +438,10 @@ fn named(arm: Arm) -> (World, Named) {
             serving.capture_pass();
             serving.run_until_quiet();
         }
-        (admits(serving), serving.read_all(world))
+        // The row states the removal durable only where its record is read from the media behind C's last round.
+        let removal = removal_on_media(world, serving, arm.n);
+        state_removal(world, serving.tenure, arm.n, removal);
+        (admits(serving), serving.read_all(world), removal)
     });
     world.designate_fresh();
     let successor = serve_taken(&mut world, d_host(), |world, serving, outcome| {
@@ -424,6 +454,7 @@ fn named(arm: Arm) -> (World, Named) {
     let seen = Named {
         load,
         admits: (writer.0, admitted),
+        removal: writer.2,
         served: (writer.1, served),
     };
     println!("{arm:?}: {seen:?}");
@@ -475,6 +506,7 @@ fn a_successor_neither_serves_nor_admits_the_version_that_an_acknowledged_invali
     let expected = Named {
         load: (4, 1),
         admits: (false, false),
+        removal: false,
         served: (four(), four()),
     };
     passes_as(NAMES_THE_VERSION, expected);
@@ -488,6 +520,7 @@ fn a_successor_serves_the_version_that_an_invalidate_above_it_removed_with_no_re
     let expected = Named {
         load: (5, 0),
         admits: (true, true),
+        removal: false,
         served: (vec![1, 2, 3, 4], vec![1, 2, 3, 4, 9]),
     };
     let arm = Arm {
@@ -499,12 +532,14 @@ fn a_successor_serves_the_version_that_an_invalidate_above_it_removed_with_no_re
 
 /// The same INVALIDATE with a capture pass behind it, which seals the removal's record, and C's rounds, which bring
 /// it to the media: D's load applies the removal and restores no entry of the member, though D's coverage admits
-/// version 20.
+/// version 20. The history reads the record whole from the media behind C's rounds and states the removal durable
+/// for that read alone; the two arms ahead of this one read none.
 #[test]
 fn a_removal_record_on_the_media_keeps_the_version_that_an_invalidate_above_it_removed_out() {
     let expected = Named {
         load: (4, 0),
         admits: (true, true),
+        removal: true,
         served: (vec![1, 2, 3, 4], vec![1, 2, 3, 4]),
     };
     let arm = Arm {
@@ -523,6 +558,7 @@ fn an_invalidate_of_another_version_takes_an_object_at_version_0_out_of_both_ten
     let expected = Named {
         load: (3, 0),
         admits: (false, false),
+        removal: true,
         served: (vec![2, 3, 4], vec![2, 3, 4]),
     };
     let arm = Arm {
@@ -569,6 +605,7 @@ fn an_invalidate_that_joins_the_key_s_intervals_into_a_hull_is_recorded_and_judg
     let expected = Named {
         load: (4, 1),
         admits: (false, false),
+        removal: false,
         served: (four(), four()),
     };
     let world = passes_as(JOINS_A_HULL, expected);
