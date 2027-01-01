@@ -1,11 +1,13 @@
 //! The starter releases each phase when every `ebs` owner process reaches it. Each process serves a simulated volume of its own.
 
 super::binding::head_form! {
+use std::cell::Cell;
 use std::io::{BufRead, BufReader, PipeWriter, Write, pipe};
 use std::os::fd::AsRawFd;
-use std::os::unix::process::CommandExt;
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -101,6 +103,8 @@ struct Unit {
     child: Child,
     go: Option<PipeWriter>,
     said: Receiver<String>,
+    /// What the drop's reap gave, for a case that holds how the process ended.
+    end: Rc<Cell<Option<std::io::Result<Option<ExitStatus>>>>>,
 }
 
 impl Unit {
@@ -147,6 +151,7 @@ impl Unit {
             child,
             go: Some(go),
             said,
+            end: Rc::default(),
         }
     }
 
@@ -169,17 +174,22 @@ impl Unit {
         format!("{}: {cuts:?} {}", self.dir.display(), out.unwrap_or_default())
     }
 
-    /// The exit of the unit's process, which ends inside `bound`. A unit's closed pipes say nothing of its end.
-    fn exited(&mut self, bound: Duration) -> ExitStatus {
+    /// The status of the unit's process, or `None` where it stays past `bound`.
+    fn reaped(&mut self, bound: Duration) -> std::io::Result<Option<ExitStatus>> {
         let begun = Instant::now();
         loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status;
+            let status = self.child.try_wait()?;
+            if status.is_some() || begun.elapsed() >= bound {
+                return Ok(status);
             }
-            let stays = begun.elapsed() >= bound;
-            assert!(!stays, "the unit's process stays: {}", self.left());
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// The exit of the unit's process, which ends inside `bound`. A unit's closed pipes say nothing of its end.
+    fn exited(&mut self, bound: Duration) -> ExitStatus {
+        let status = self.reaped(bound).unwrap();
+        status.unwrap_or_else(|| panic!("the unit's process stays: {}", self.left()))
     }
 
     fn release(&mut self, word: &str) {
@@ -202,13 +212,17 @@ impl Unit {
     }
 }
 
-/// No unit outlives its starter, also where an assertion of the starter fails: the gate closes, and a process that
-/// is still at work is ended and reaped.
+/// No unit outlives its starter, also where an assertion of the starter fails. A process that is still at work is
+/// ended by a signal, then reaped, and the unit's pipes close behind that, since the close of a pipe can wait on the
+/// process that uses it. Where the signal or the reap fails, the drop says so and waits for nothing.
 impl Drop for Unit {
     fn drop(&mut self) {
-        self.go = None;
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let end = self.child.kill().and_then(|()| self.reaped(WAIT));
+        if !matches!(end, Ok(Some(_))) {
+            let dir = self.dir.display();
+            let _ = writeln!(std::io::stderr(), "{dir}: the unit's process is not ended: {end:?}");
+        }
+        self.end.set(Some(end));
     }
 }
 
@@ -301,8 +315,7 @@ fn an_owner_that_closes_its_pipes_and_stays_fails_its_starter_inside_the_bound_a
     let scratch = Scratch::new();
     let mut unit = Unit::started(case, scratch.path(), 0, Some(STAYS));
     assert_eq!(unit.word(), None, "{}", unit.left());
-    let process = PathBuf::from(format!("/proc/{}", unit.child.id()));
-    assert!(process.exists(), "the unit outlives its pipes");
+    let end = Rc::clone(&unit.end);
     let told = failed(move || unit.exited(Duration::from_millis(200)));
     for words in [
         "the unit's process stays: ",
@@ -311,7 +324,10 @@ fn an_owner_that_closes_its_pipes_and_stays_fails_its_starter_inside_the_bound_a
     ] {
         assert!(told.contains(words), "no {words:?} in {told}");
     }
-    assert!(!process.exists(), "the failed starter leaves no process");
+    // The unit's own end is an exit, so a drop that waits for it reads no signal here.
+    let end = end.take().expect("the failed starter drops its unit");
+    let status = end.unwrap().expect("the drop reaps the unit's process");
+    assert_eq!(status.signal(), Some(libc::SIGKILL), "the drop ends the process: {status}");
 }
 
 #[test]
