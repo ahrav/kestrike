@@ -252,12 +252,10 @@ places the tree has:
   invalidation. A standing deployment holds
   the pages today. No format
   moves, no writer is added, and the refusal takes a check, a label and a
-  park that stand. The runbook section it leads to does not state its
-  cause: the section of `docs/runbooks/failover/RB-blocker.md` on a
-  coverage fencing refusal reads `Malformed` as a damaged page whose
-  remedy is the page's rewrite, and this turn-down names a sound page
-  under a lowered count, a cause the section does not state. That
-  paragraph is a follow of its own, named below.
+  park that stand. The runbook section it leads to, the section of
+  `docs/runbooks/failover/RB-blocker.md` on a coverage fencing refusal,
+  does not cover a sound page at the key one past a lowered count, and
+  that cause needs its own paragraph, which is named below as a follow.
   Its price: no sequence's first step reads the pages, so the check stands
   at the fence. A rerun over a lowered count takes one `E` and repeats its
   device steps before it parks, and a takeover over a record lowered ahead
@@ -430,10 +428,8 @@ the count only beside a write of every page below it.
   alone. No label moves here, so the runbook keeps its revision.
 - **The runbook's paragraph for a sound page under a lowered count.** The
   section of `docs/runbooks/failover/RB-blocker.md` on a coverage fencing
-  refusal reads `Malformed` as a damaged page and gives the page's
-  rewrite as its remedy. The fence's turn-down of the key one past a
-  lowered count names a page that is sound, and the section does not
-  state that cause.
+  refusal does not cover a sound page at the key one past a lowered
+  count, and that cause needs its own paragraph.
 - **A page count raised from outside.** Over empty pages that a cut
   creation left, a raised count finds a page at each index below it, so
   the fence's standing guard of an absent page does not see it, and the

@@ -1897,8 +1897,9 @@ pub enum FenceRefused {
     Fencing(FencingRefusal),
     Fence(Withdraw),
     /// Page `page` remains unfenced when the passes end; or, with every page fenced, each read of the key one past
-    /// the record's count, which `page` then names, returned no value until the fence's span, its limit or, under a
-    /// store with no clock, its rounds ended those reads (PAGE-COUNT).
+    /// the record's count, which `page` then names, returned no value until the fence's span, its limit, a pause
+    /// for which the store returned no instant or, under a store with no clock, its rounds ended those reads
+    /// (PAGE-COUNT).
     Unresolved {
         page: u16,
     },

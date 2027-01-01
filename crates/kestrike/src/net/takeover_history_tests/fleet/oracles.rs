@@ -4087,7 +4087,10 @@ fn restart_intended(
 /// `Ending::Discarded`); or it was refused at the coverage check, the fence's own refusal; or, a restart, at the
 /// confirmation, the closing write that stands behind a restart's fence. Every other check of a restart and of a
 /// takeover stands ahead of the fence, the bump and the compare-and-swap among them. The coverage check also names
-/// a page cap that a sequence's last read refused ahead of the fence, which sends no page request.
+/// a page cap that a sequence's last read refused ahead of the fence, which sends no page request. And one ending
+/// behind the fence is not read: a recovery that succeeded behind its whole fence and whose fencer kept its driver
+/// ends held with no check, which the fleet logs as `Ending::Refused` with no check and a held tenure, and the
+/// table grants that run no page key though it fenced.
 fn reached_fence(incarnation: &super::restarting::Incarnation) -> bool {
     use super::restarting::Ending;
     use crate::failover::report::RecoveryCheck;
