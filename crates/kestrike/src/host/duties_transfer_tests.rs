@@ -5642,6 +5642,11 @@ fn held_invalidate_cell(
         ));
     }
     premise(
+        "the successor's answers carry each key of 1 to 12 once, in order",
+        (after.served.iter().map(|(key, ..)| *key)).collect::<Vec<u8>>(),
+        (1..=12).collect(),
+    )?;
+    premise(
         "the outgoing tenure stopped with every command its volume accepted returned",
         (left.exit, left.returned),
         (Exit::Stopped, Some(crate::storage::Quiesced::AllReturned)),
