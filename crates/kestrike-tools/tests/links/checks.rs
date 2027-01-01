@@ -12,6 +12,18 @@ fn sandbox_passes() {
     assert_eq!(tree.check(), lines(&[]));
 }
 
+/// A definition emptied under its name models nothing of the item that its row cites.
+#[test]
+fn an_action_emptied_under_its_name_is_refused() {
+    let tree = Tree::new("emptied");
+    tree.edit(
+        MODEL,
+        "CBegin == c' = 1 /\\ UNCHANGED <<stop, o>>\n",
+        "CBegin == TRUE\n",
+    );
+    assert_ne!(tree.check(), lines(&[]));
+}
+
 #[test]
 fn new_next_disjunct_without_a_row() {
     let mut tree = Tree::new("fresh");
