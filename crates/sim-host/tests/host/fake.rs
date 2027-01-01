@@ -1091,6 +1091,14 @@ fn cargo(case: &Path, args: &[String]) -> u64 {
     fs::create_dir_all(&release).expect("the target directory");
     let program = release.join("campaign");
     let _ = fs::remove_file(&program);
-    write_launcher(&program);
+    // `cargo.native` makes the build's `campaign` this executable under
+    // that name: a native program of megabytes whose bytes are no text,
+    // where every other build's is the launcher.
+    if case.join("cargo.native").exists() {
+        std::os::unix::fs::symlink(std::env::current_exe().expect("this executable"), &program)
+            .expect("the built campaign");
+    } else {
+        write_launcher(&program);
+    }
     0
 }

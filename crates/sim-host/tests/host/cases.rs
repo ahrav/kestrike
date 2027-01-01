@@ -2008,6 +2008,21 @@ fn a_changed_build_opens_a_new_root() {
     });
     stop(runner);
     let starts = case.events("sweep", "start");
+    // Each sweep ran the `campaign` of the build its archive names: the
+    // launcher hands on the path it was started under, and the fake logs
+    // it whole.
+    for start in &starts {
+        let build = if arg(start, "--archive").contains(&second) {
+            &second
+        } else {
+            &first
+        };
+        assert_eq!(
+            start["program"],
+            json!(sim_host::build::campaign(&case.state(), build)),
+            "a sweep ran another file than its build's `campaign`: {start}"
+        );
+    }
     let old = arg(&starts[0], "--campaign");
     let new = arg(starts.last().expect("a start"), "--campaign");
     assert_ne!(old, new);
@@ -4686,13 +4701,42 @@ fn a_published_build_is_fetched_and_swept() {
     let case = Case::new("publish-run");
     let head = "9".repeat(40);
     fs::write(case.dir.join("git.head"), &head).expect("the head");
+    // This build's `campaign` is a native program, as a release build
+    // leaves one: this executable under that name, which the fake `cargo`
+    // links while `cargo.native` stands. Its bytes are no text and fill
+    // more than two of the chunks of 1 MiB in which the publisher and the
+    // host digest a file. Every other case's `campaign` is the launcher,
+    // which is text and shorter than one chunk.
+    case.script("cargo.native", "");
+    let native = fs::read(std::env::current_exe().expect("this executable")).expect("it reads");
+    assert!(
+        native.len() > 2 << 20 && std::str::from_utf8(&native).is_err(),
+        "this executable holds {} bytes: more than two chunks that are no text",
+        native.len()
+    );
     let publisher = publish(&case);
     case.wait_for("current.json", |case| published(case, &head));
     stop(publisher);
+    let build = sim_host::file::sha256(fake::build_record(&case.dir, &head).as_bytes());
+    assert!(
+        case.object(&format!("builds/{build}/campaign"))
+            .is_some_and(|stored| stored == native),
+        "the publisher stored other bytes than the whole program it built"
+    );
+    let published: Value = serde_json::from_slice(
+        &case
+            .object(&format!("commits/{head}.json"))
+            .expect("the commit record"),
+    )
+    .expect("a record");
+    assert_eq!(
+        published["campaign"],
+        sim_host::file::sha256(&native),
+        "the commit record's digest is of the whole program"
+    );
     let mut document = Case::assignment(&"0".repeat(64), &["a"], 1);
     document.as_object_mut().expect("an object").remove("build");
     case.put("assignment.json", document.to_string().as_bytes());
-    let build = sim_host::file::sha256(fake::build_record(&case.dir, &head).as_bytes());
     let runner = case.start();
     case.wait_for("a sweep of the published build", |case| {
         case.events("sweep", "start")
@@ -4700,6 +4744,21 @@ fn a_published_build_is_fetched_and_swept() {
             .any(|entry| arg(entry, "--archive").contains(&build))
     });
     stop(runner);
+    assert!(
+        fs::read(sim_host::build::campaign(&case.state(), &build))
+            .is_ok_and(|installed| installed == native),
+        "the host installed other bytes than the whole program"
+    );
+    let swept = case
+        .events("sweep", "start")
+        .into_iter()
+        .find(|entry| arg(entry, "--archive").contains(&build))
+        .expect("a sweep of the published build");
+    assert_eq!(
+        swept["program"],
+        Value::Null,
+        "the sweep ran the native program, which no launcher starts: {swept}"
+    );
     let checks = case
         .events("campaign", "capabilities")
         .into_iter()
@@ -5591,10 +5650,9 @@ fn an_old_root_is_confirmed_after_its_build_changes_and_then_deleted() {
             .expect("a text path"),
         "the old root is confirmed with its own archive"
     );
-    assert!(
-        drained["program"]
-            .as_str()
-            .is_some_and(|program| program.contains(&first)),
+    assert_eq!(
+        drained["program"],
+        json!(sim_host::build::campaign(&case.state(), &first)),
         "and with its own binary: {drained}"
     );
     let new = root_of(&case, &second).expect("the second root");
