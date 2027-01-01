@@ -250,14 +250,17 @@ fn fenced_over_stored(
     (outcome, session.get(), commits(store, pages))
 }
 
-/// PAGE-COUNT: a tenure sizes its coverage only from a page count past which the store holds no page that a
-/// tenure fenced. A shard of two pages whose second page an earlier tenure left fenced, holding an acknowledged
+/// PAGE-COUNT: a tenure sizes its coverage only from a page count whose next key holds no page that a tenure
+/// wrote. A shard of two pages whose second page an earlier tenure left fenced, holding an acknowledged
 /// invalidation, is fenced under a record that counts one page, as a write from outside the product leaves it.
 /// The fence writes page 0, reads the key one past the count and withdraws `Malformed` at page 1, so no coverage
-/// of one page leaves it; page 1 keeps the one write the earlier tenure made of it.
+/// of one page leaves it; page 1 keeps the one write the earlier tenure made of it. The second store holds three
+/// pages that an earlier tenure fenced whole and that hold no entry: under a record that counts one, the fence
+/// withdraws at page 1 as well, and pages 1 and 2 keep the one write of the earlier fence.
 ///
 /// A fence that sizes its coverage from whatever count it is handed, or that refuses no page one past the count,
-/// returns the coverage of one page and fails the outcome's assertion.
+/// returns the coverage of one page and fails the outcome's assertion. A fence that judges the page one past the
+/// count by its entries alone passes the second store's page 1, which holds none, and fails its outcome.
 #[test]
 fn a_fence_under_a_count_below_a_page_that_a_tenure_fenced_withdraws_at_that_page() {
     use super::restart::tests::invalidated_on_the_last_page;
@@ -273,6 +276,113 @@ fn a_fence_under_a_count_below_a_page_that_a_tenure_fenced_withdraws_at_that_pag
         commits,
         [2, 2],
         "page 0 took the fence and page 1 no write of this fence"
+    );
+
+    let store = seeded_with(record_of(3));
+    let earlier = session_at(record_of(3).generation.get(), 0);
+    let whole = Fencing::fenced(
+        &mut client(&store),
+        &record_of(3),
+        &earlier,
+        INTERVALS,
+        FENCE_ROUNDS,
+    )
+    .map(|fencing| held(&fencing));
+    assert_eq!(whole, Ok(all_fenced(earlier.get(), 3)));
+    let (outcome, _, commits) = fenced_over_stored(&store, record_of(1), 3);
+    assert_eq!(
+        outcome,
+        Err(FenceRefused::Fence(Withdraw::Malformed { page: 1 })),
+        "a fenced page that holds no entry"
+    );
+    assert_eq!(
+        commits,
+        [3, 2, 2],
+        "page 0 took the fence, and pages 1 and 2 no write of this fence"
+    );
+}
+
+/// The limit of PAGE-COUNT: the fence reads one key, the one past its record's count. A first fence of three
+/// pages is cut behind its writes of pages 0 and 2, so page 1 stands empty at its first version below a page
+/// that the cut fence wrote. Under a record that counts one, the fence reads page 1, passes it and hands out the
+/// coverage of one page, and page 2 keeps the one write of the cut fence. A tenure acknowledges an INVALIDATE
+/// only behind a whole fence, and the cut fence was none, so page 2 holds no acknowledged invalidation to lose.
+///
+/// A fence that read every key past its count, to the first absent one, withdraws at page 2 and fails the
+/// outcome's assertion.
+#[test]
+fn control_a_fence_under_a_lowered_count_passes_an_unfenced_page_below_a_page_that_a_cut_fence_wrote()
+ {
+    let store = seeded_with(record_of(3));
+    let earlier = session_at(record_of(3).generation.get(), 0);
+    // The three reads and the writes of pages 0 and 2 are answered. The write of page 1 is not, and no later
+    // request of that fence is.
+    let mut arms = vec![Arm::Pass; 4];
+    arms.extend([Arm::Unavailable, Arm::Pass]);
+    arms.extend(vec![Arm::Unavailable; 64]);
+    schedule(&store, &arms);
+    let cut = Fencing::fenced(
+        &mut client(&store),
+        &record_of(3),
+        &earlier,
+        INTERVALS,
+        FENCE_ROUNDS,
+    )
+    .map(|fencing| held(&fencing));
+    store.0.borrow_mut().unschedule();
+    assert_eq!(cut, Err(FenceRefused::Unresolved { page: 1 }));
+    assert_eq!(
+        commits(&store, 3),
+        [2, 1, 2],
+        "the cut fence wrote pages 0 and 2 and left page 1 at its first version"
+    );
+    let (outcome, own, commits) = fenced_over_stored(&store, record_of(1), 3);
+    assert_eq!(
+        outcome,
+        Ok(all_fenced(own, 1)),
+        "the fence passes the unfenced page one past its count"
+    );
+    assert_eq!(
+        commits,
+        [3, 1, 2],
+        "page 0 took the fence, and page 1 and the fenced page 2 no write of it"
+    );
+}
+
+/// The fence reads the key one past its record's count behind its last page write: over a shard of two pages
+/// under its own count it reads both pages, writes both and then reads the key of page 2, which is absent. A
+/// count that the read refuses is so refused with every page below it fenced under the refused tenure.
+///
+/// A fence that read that key ahead of its page writes, or between them, fails the list.
+#[test]
+fn a_fence_reads_the_key_one_past_its_count_behind_its_last_page_write() {
+    use crate::storage::store::sim::{Recorder, Request};
+    let record = record_of(2);
+    let store = seeded_with(record);
+    let recorder = Recorder::new(&store);
+    let mut client = Client::open(recorder.clone(), MemLog::default()).unwrap();
+    recorder.take();
+    let session = session_at(record.generation.get(), 0);
+    let fenced = Fencing::fenced(&mut client, &record, &session, INTERVALS, FENCE_ROUNDS)
+        .map(|fencing| held(&fencing));
+    assert_eq!(fenced, Ok(all_fenced(session.get(), 2)));
+    let sent: Vec<(bool, Key)> = (recorder.take().into_iter())
+        .filter_map(|request| match request {
+            Request::Read(key) => Some((false, key)),
+            Request::Write(key, _) => Some((true, key)),
+            Request::Device(_) => None,
+        })
+        .collect();
+    let page = |page| Key::Page(shard(), page);
+    assert_eq!(
+        sent,
+        [
+            (false, page(0)),
+            (false, page(1)),
+            (true, page(0)),
+            (true, page(1)),
+            (false, page(2)),
+        ]
     );
 }
 

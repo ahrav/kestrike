@@ -1,7 +1,9 @@
-# 2027-01-01. A takeover and a restart's lineage arm complete only on a successor of the record their own write committed, and a fence refuses a page count below a page that a tenure fenced.
+# 2027-01-01. A takeover and a restart's lineage arm complete only on a successor of the record their own write committed, and a fence refuses a page count whose next key holds a page that a tenure wrote.
 
-A takeover and a same-host restart write the shard record, run device
-steps, read the record once more and complete on what that read returns.
+A takeover and a same-host restart write the shard record and run device
+steps. The takeover, and the restart in its lineage arm alone, then read
+the record once more and complete on what that read returns; a restart's
+self preempt completes on the record its own bump committed.
 The read compares the tenure and the active volume and judges the named
 checkpoint and the page cap. It does not hold the record to the one the
 sequence's own write committed. A record that stands at the sequence's own
@@ -29,8 +31,9 @@ given below `crates/kestrike/src/`; a bare file name stands under its
    rule. Both hold with the own tenure and no flip.
 3. The page count stands, outside the shard record, in the shard's own page
    keys: behind its last page write `Fencing::fenced` reads the key one
-   past the record's count and withdraws where the store holds a page there
-   that a tenure fenced. No record's format moves.
+   past the record's count and withdraws where the store holds a record
+   there that is not the empty page at its first version. No record's
+   format moves.
 4. The fresh path's confirmation takes its comparison in a follow of its
    own. The page count is closed for it here, by decision 3.
 5. `Fencing::fenced` keeps its interface.
@@ -59,13 +62,14 @@ completes on it (`restart.rs:864`). The arm reads again
 (`restart.rs:858`, `restart.rs:1233`).
 
 **The fresh path.** `serve_from` holds the bump's read as `committed` and
-hands it to `confirm` (`fresh.rs:710`, `fresh.rs:838`). The Confirm is
-first an exact-version write of the bumped value at the bumped version
-(`fresh.rs:853`), which commits only over the bumped record. Behind a
-failed condition it reads the record and compares `(g, owner, E)`, the
-active volume and whether a checkpoint is named (`fresh.rs:862`,
-`fresh.rs:868`), writes the read record back (`fresh.rs:871`), and the
-path fences from it (`fresh.rs:714`).
+hands it to `confirm` (`fresh.rs:710`, `fresh.rs:838`). Where the bumped
+record names no checkpoint, the Confirm is first an exact-version write of
+the bumped value at the bumped version (`fresh.rs:853`), which commits
+only over the bumped record. Behind a failed condition, and at once where
+the bumped record names a checkpoint, it reads the record and compares
+`(g, owner, E)`, the active volume and whether a checkpoint is named
+(`fresh.rs:862`, `fresh.rs:868`), writes the read record back
+(`fresh.rs:871`), and the path fences from it (`fresh.rs:714`).
 
 ## 2. Who may rightly replace the record between the write and the last read
 
@@ -96,7 +100,11 @@ Each writer below was read in the tree. "Passes" and "breaks" are
   for its enrolled pair (`write_back`,
   `crates/kestrike/src/host/recover.rs:1507`). The version moves and the
   value stands. Passes, because the comparison is of values and never of
-  versions.
+  versions. One sequence still ends on such a write, as it did before: a
+  lineage restart whose step-1 record names no checkpoint closes by a
+  write conditioned on the version of its own bump (`restart.rs:873`),
+  which any replacement in the window refuses, a rightful one among them,
+  and the restart refuses `Confirm`. The comparison changes nothing there.
 - **A flip, a replacement, a later takeover, a bump of the same host, a
   planned transfer.** Each moves `(g, owner, E)` or the active volume
   (`flip.rs:96`, `122`, `198`, `223`, `245`). `named_tenure` returns none
@@ -227,13 +235,21 @@ places the tree has:
   the empty page at its first version. It passes an absent key and the
   empty page at its first version, by the one judgment the client makes of
   a page that a creation finds (`client.rs:1496`), which both then call.
-  That closes the fault's first input whole: a count lowered below a page
-  that a tenure fenced is refused. One thing is passed on purpose: a count
-  lowered on a shard that no tenure ever fenced, where no acknowledged
-  invalidation exists to lose. Every tenure sizes
+  That closes the fault's first input: a count lowered below a page that
+  holds an acknowledged invalidation is refused, since the page one past
+  the lowered count then stands above its first version. The predicate is
+  of that one key, and it rests on the premise above: a tenure
+  acknowledges an INVALIDATE only behind a whole fence. Two counts pass.
+  One is passed on purpose: a count lowered on a shard that no tenure ever
+  fenced. The other is the limit of a read of one key: a fence that was
+  cut can leave a page written above one it did not reach, and a count
+  that ends at the unreached page passes over the written one. No tenure
+  served behind either, so no acknowledged invalidation exists there to
+  lose. Every tenure sizes
   its coverage in that function and nowhere else (`restart.rs:621`,
   `fresh.rs:880`, `single_reach.rs:708`), so no later read sizes a coverage
-  from a count lowered below a fenced page. A standing deployment holds
+  from a count lowered below a page that holds an acknowledged
+  invalidation. A standing deployment holds
   the pages today. No format
   moves, no writer is added, and the refusal takes a check, a label, a
   park and a runbook section that stand.
@@ -331,9 +347,10 @@ No figure stands in this record.
 ## 5. The fresh path's confirmation
 
 It stands in a follow of its own. Reason, from the code: the fresh
-Confirm is no reread of the kind the other two make. It is an
-exact-version write that proves the bumped record by committing
-(`fresh.rs:853`), and it reads only behind a failed condition. Its
+Confirm is no reread of the kind the other two make. Over a bumped record
+that names no checkpoint it is an exact-version write that proves the
+bumped record by committing (`fresh.rs:853`), and it reads only behind a
+failed condition; over one that names a checkpoint it reads at once. Its
 refusals also split otherwise: a store error of the class `successor`
 requests the flip of the fresh volume (`confirm_flips`, `fresh.rs:923`),
 while a record defect that a replacement volume would read unchanged
@@ -361,15 +378,22 @@ A takeover and a restart's lineage arm fence the pages and read the warm
 source only of a shard record that `ShardRecord::succeeds` admits, with
 the standby set aside, as a successor of the record their own acknowledged
 write committed, and a tenure sizes its coverage only from a page count
-past which the store holds no page that a tenure fenced.
+whose next key holds no record or the empty page at its first version.
+Under the premise that a tenure acknowledges an INVALIDATE only behind a
+whole fence, the second half refuses every count below a page that holds
+an acknowledged invalidation.
 
 The first half is stated under LAST-READ-JUDGED in the module texts of
 `takeover.rs` and `restart.rs`, which name what the last read holds today.
 The second half is stated as PAGE-COUNT in the module text of
 `storage/cache/coverage.rs`, beside PAGE-CAP. The obligation catalog takes
-a record of its own for the invariant. The record that states the last
-read's judgment of the layout and the cap keeps its invariant, since
-`completable` keeps its place and its refusals.
+a record of its own for the invariant, and three records it held change
+theirs. The record of the sequences that refuse a record they cannot
+complete on said that the later read's page count and reach are not held
+to the committed record; it now says that they are. The records of the
+restart's and of the takeover's store faults bound an incarnation's
+requests to the pages below the page count; they now name the key at the
+count, which a fence reads and never writes.
 
 ## Left for a follow
 

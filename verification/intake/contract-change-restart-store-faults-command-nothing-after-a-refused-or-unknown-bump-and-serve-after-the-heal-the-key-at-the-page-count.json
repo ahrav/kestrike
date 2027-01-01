@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-restart-store-faults-command-nothing-after-a-refused-or-unknown-bump-and-serve-after-the-heal-the-key-at-the-page-count",
+  "kind": "contract-change",
+  "changed": "The invariant of restart-store-faults-command-nothing-after-a-refused-or-unknown-bump-and-serve-after-the-heal bounded the requests of an incarnation to its volume record, its shard record and the coverage pages below the record's page count, and named a read of a coverage page at that count as one that fails the bound. The coverage fence in crates/kestrike/src/storage/cache/coverage.rs now reads the key at the page count behind its last page write, so the bound gains that key: at most four reads, the rounds of a fence, and no write. The clause of what fails the bound alone now names a read of the page behind that key, a write of the key and a read of it past the four rounds. The fleet oracle's table of an incarnation's intended requests in crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs holds the row.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "restart-store-faults-command-nothing-after-a-refused-or-unknown-bump-and-serve-after-the-heal",
+    "reason": "The record states the bound with the key at the page count, and its case of the clauses that fail alone plants a read of the page behind that key, a write of the key and a read of it past the fence's rounds, each of which fails the bound, and the reads up to those rounds, which pass it."
+  }
+}

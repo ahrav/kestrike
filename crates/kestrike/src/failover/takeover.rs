@@ -152,9 +152,10 @@
 //!   count among them, refuses `Records` of `StoreError::Successor`, each with the own tenure as the recovery
 //!   hint, no page fenced and no warm source. No writer of the product writes such a record over the committed
 //!   one, so the refusal shows a write from outside it. The comparison reaches one run: the same-host restart
-//!   that follows reads the replaced record as its first and has no other. A page count below the shard's is then
-//!   refused where that restart sizes its coverage (PAGE-COUNT in `storage::cache::coverage`), behind its bump
-//!   and its self preempt, and a record of another reach at its step 1 (`restart::Check::Reach`).
+//!   that follows reads the replaced record as its first and has no other. A page count below a page that holds
+//!   an acknowledged invalidation is then refused where that restart sizes its coverage (PAGE-COUNT in
+//!   `storage::cache::coverage`), behind its bump and its self preempt, and a record of another reach at its
+//!   step 1 (`restart::Check::Reach`).
 //! - STANDBY-WRITERS: the reconciler's shard creation refuses a record naming a standby, and
 //!   [`Record::succeeds`](crate::failover::records::Record::succeeds) refuses a standby change in a replacement; the
 //!   reconciler's designation ([`Reconciler::designate`]) names the standby, and the flip, the takeover CAS and the

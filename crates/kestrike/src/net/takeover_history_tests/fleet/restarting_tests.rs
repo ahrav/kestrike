@@ -2808,7 +2808,8 @@ fn each_takeover_cell_has_its_own_identity_and_name() {
 /// the bring-up waiting the whole charge, fails the latency rule; a second Report of a restart whose bump's reply was
 /// unknown fails the device rule and its second write of the shard record fails the bump rule; one more volume-record
 /// read and one more shard-record read of the restart that serves, its read of another shard's record or of another
-/// shard's volume record, a read of a coverage page at the record's page count, and a request of the restart's actor
+/// shard's volume record, a read of the coverage page behind the key at the record's page count, a write of that key,
+/// a read of it past the rounds of a fence, and a request of the restart's actor
 /// outside every incarnation each fail the bound of their span; and one read more than the two of a role read
 /// that a regressed read ended fails the bound of the cell with no store window. That cell's bound reads the actor's
 /// whole-run counts: an incarnation logged with no request, one more request of the actor than its incarnations

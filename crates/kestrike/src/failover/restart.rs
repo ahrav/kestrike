@@ -133,9 +133,10 @@
 //!   no page fenced and no warm source. No writer of the product writes such a record over the committed one, so
 //!   the refusal shows a write from outside it. The comparison reaches one run: the rerun reads the replaced
 //!   record as its first and has no other, and passes step 1 where the record's reach is shared. A page count
-//!   below the shard's is then refused where the tenure sizes its coverage (PAGE-COUNT in
-//!   `storage::cache::coverage`): the rerun's fence refuses [`Check::Coverage`] behind its bump and its self
-//!   preempt, and the host parks it. A record of another reach refuses [`Check::Reach`] at the rerun's step 1.
+//!   below a page that holds an acknowledged invalidation is then refused where the tenure sizes its coverage
+//!   (PAGE-COUNT in `storage::cache::coverage`): the rerun's fence refuses [`Check::Coverage`] behind its bump
+//!   and its self preempt, and the host parks it. A record of another reach refuses [`Check::Reach`] at the
+//!   rerun's step 1.
 //! - Every refusal issues no later device command. A refusal requests the flip only on observed evidence or
 //!   exhausted counters: a volume-record trigger ([`Check::Volume`]), exhausted session counters
 //!   ([`Check::Exhausted`]), a retained refusal ([`Local::Retained`]), and a Report refusal that rests on an observed

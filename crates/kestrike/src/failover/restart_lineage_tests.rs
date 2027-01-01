@@ -793,10 +793,12 @@ fn the_rerun_behind_a_lineage_restart_over_a_record_of_single_reach_form_refuses
     use crate::storage::store_tests::stored;
     let (_, card, store) = restarted_with(Some(of_single_reach));
     let before = stored(&store);
+    let recorder = Recorder::new(&store);
+    let mut rerunner = Client::open(recorder.clone(), MemLog::default()).unwrap();
     let mut again = Card::new();
     again.entries = card.entries.clone();
     let refused = restart()
-        .run(&mut client(&store), &sample(), &mut again)
+        .run(&mut rerunner, &sample(), &mut again)
         .expect_err("the shared-reach restart refuses a record of another reach");
     let held = Refused {
         check: Check::Reach(Reach::Instance),
@@ -806,6 +808,11 @@ fn the_rerun_behind_a_lineage_restart_over_a_record_of_single_reach_form_refuses
     assert_eq!(refused, held);
     assert!(again.log.is_empty(), "{:?}", again.log);
     assert_eq!(stored(&store), before, "the rerun wrote no record");
+    let mut sent = recorder.take().into_iter();
+    assert!(
+        sent.all(|request| matches!(request, Request::Read(_))),
+        "the rerun sent the store no write"
+    );
 }
 
 /// Control of the comparison against the committed record: each record that a writer of the product may put in

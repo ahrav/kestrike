@@ -5031,9 +5031,12 @@ fn the_restart_behind_a_takeover_over_a_record_of_single_reach_form_refuses_the_
     use crate::failover::restart::{Check as Restarting, Refused as Held};
     let (_, _, store) = taken_over_with(Some(restart_tests::of_single_reach));
     let before = stored(&store);
+    let recorder = crate::storage::store::sim::Recorder::new(&store);
+    let log = crate::storage::store::sim::MemLog::default();
+    let mut restarter = crate::storage::store::Client::open(recorder.clone(), log).unwrap();
     let mut restarting = Card::new(c_pair(), &a_holds_c_registered());
     let refused = restart_tests::restart_of(shard(), holder_of(c_host()))
-        .run(&mut client(&store), &stored_c(), &mut restarting)
+        .run(&mut restarter, &stored_c(), &mut restarting)
         .expect_err("the shared-reach restart refuses a record of another reach");
     let held = Held {
         check: Restarting::Reach(Reach::Instance),
@@ -5043,6 +5046,11 @@ fn the_restart_behind_a_takeover_over_a_record_of_single_reach_form_refuses_the_
     assert_eq!(refused, held);
     assert!(restarting.log.is_empty(), "{:?}", restarting.log);
     assert_eq!(stored(&store), before, "the restart wrote no record");
+    let mut sent = recorder.take().into_iter();
+    assert!(
+        sent.all(|request| matches!(request, Request::Read(_))),
+        "the restart sent the store no write"
+    );
 }
 
 /// Control of the comparison against the committed record: each record that a writer of the product may put in

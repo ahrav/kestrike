@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-takeover-store-faults-refuse-before-the-compare-and-swap-and-an-unknown-swap-continues-only-by-the-next-incarnation-the-key-at-the-page-count",
+  "kind": "contract-change",
+  "changed": "The invariant of takeover-store-faults-refuse-before-the-compare-and-swap-and-an-unknown-swap-continues-only-by-the-next-incarnation bounded the requests of a takeover and of each following incarnation to its volume's record, its shard record and the pages below the shard record's page count. The coverage fence in crates/kestrike/src/storage/cache/coverage.rs now reads the key at the page count behind its last page write, so the bound gains that key: at most four reads, the rounds of a fence, and no write. The fleet oracle's table of an incarnation's intended requests in crates/kestrike/src/net/takeover_history_tests/fleet/oracles.rs holds the row for a takeover as for a restart.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "takeover-store-faults-refuse-before-the-compare-and-swap-and-an-unknown-swap-continues-only-by-the-next-incarnation",
+    "reason": "The record states the bound with the key at the page count. Its cells are judged by the one table the restart's cells are judged by, whose row of that key the restart's case of the clauses that fail alone holds from both sides."
+  }
+}

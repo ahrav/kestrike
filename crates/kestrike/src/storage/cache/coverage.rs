@@ -27,22 +27,27 @@
 //!   re-read builds no [`KeyIndex`] of such a page and refuses it when the reply is applied, as a regression where
 //!   its fence is below the tenure's session and by the same check otherwise. The in-memory coverage applies the same
 //!   hull and page bounds, so the entries it holds for a page encode within `C_page` whatever the store's outcomes.
-//! - PAGE-COUNT: a tenure sizes its coverage only from a page count past which the store holds no page that a
-//!   tenure fenced. A shard record keeps its count from creation, and a key's page follows from the count, so a
-//!   count below the shard's leaves the invalidations that stand on the pages above it outside every coverage
-//!   sized from it. [`Fencing::fenced`], the one place a tenure's coverage is sized, reads the key one past the
-//!   record's count behind its last page write and hands the coverage out only where that key is absent or holds
-//!   the empty page at its first version, by the store client's judgment of a page that a creation finds
-//!   (`Client::unwritten`); any other page there withdraws [`Withdraw::Malformed`] at that page. The rule rests on
-//!   three facts: a tenure hands its coverage out only with every page fenced and sends the write that
-//!   acknowledges an INVALIDATE only behind that, each fence is a write of its page, and the store has no delete.
-//!   So on a shard where any invalidation was ever acknowledged, every page below the shard's count stands above
-//!   its first version. The empty page at its first version passes because a shard's creation can leave one past
-//!   a rightful count: a creation makes its pages ahead of its record, so one that was cut under a higher count
-//!   and run again under a lower one, and one under a higher count whose record's create was refused, leave
-//!   pages that no tenure fenced. A count lowered on a shard that no tenure ever fenced passes as well: no
-//!   acknowledged invalidation stands there. The read stands behind the last page write, so the pages below a
-//!   refused count carry the refused tenure's fence, which a later tenure's fence carries forward as any
+//! - PAGE-COUNT: a tenure sizes its coverage only from a page count whose next key, the one past the count, holds
+//!   no record or the empty page at its first version. A shard record keeps its count from creation, and a key's
+//!   page follows from the count, so a count below the shard's leaves the invalidations that stand on the pages
+//!   above it outside every coverage sized from it. [`Fencing::fenced`], the one place a tenure's coverage is
+//!   sized, reads that one key behind its last page write and hands the coverage out only where the key is absent
+//!   or holds the empty page at its first version, by the store client's judgment of a page that a creation finds
+//!   (`Client::unwritten`); any other page there withdraws [`Withdraw::Malformed`] at that page. The one read
+//!   refuses every count below a page that holds an acknowledged invalidation, under one premise: a tenure
+//!   acknowledges an INVALIDATE only behind a whole fence. Three facts carry it: a tenure hands its coverage out
+//!   only with every page of its count fenced and sends the write that acknowledges an INVALIDATE only behind
+//!   that, each fence is a write of its page, and the store has no delete. So on a shard where any invalidation
+//!   was ever acknowledged, every page below the shard's count stands above its first version, the page one past
+//!   a lower count among them. The read does not refuse every count below a page that a tenure wrote: a fence
+//!   that was cut can leave a page written above one it did not reach, and a count that ends at the unreached
+//!   page passes over the written one. No tenure served behind a cut fence, so the written page holds no
+//!   acknowledged invalidation. The empty page at its first version passes because a shard's creation can leave
+//!   one past a rightful count: a creation makes its pages ahead of its record, so one that was cut under a
+//!   higher count and run again under a lower one, and one under a higher count whose record's create was
+//!   refused, leave pages that no tenure fenced. A count lowered on a shard that no tenure ever fenced passes as
+//!   well: no acknowledged invalidation stands there. The read stands behind the last page write, so the pages
+//!   below a refused count carry the refused tenure's fence, which a later tenure's fence carries forward as any
 //!   predecessor's. A count above the shard's pages refuses ahead of it, at the absent page the fence reads. At
 //!   the largest count a record holds, 65,535, the key one past it is the last index a page key holds.
 //! - A page read showing a fence above the tenure's session withdraws the tenure ([`Withdraw::NewerFence`]). After
