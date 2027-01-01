@@ -6482,7 +6482,9 @@ unit. A pending block behind the front one is held to the part the driver
 sealed under its LSN. Where the model has no block pending, the log hands out
 one only behind a split record's append. The replay keeps that block, and the
 unit the log hands out for its LSN behind the `seal` must hold the same bytes.
-A read of the front block leaves the log printing as before.
+A read of the front block leaves the log printing as before, except for the
+digits of the sent block count in a print with no write outstanding, since a
+failed attempt keeps that count for retry.
 
 The replay compares each append's answer too: the block of a taken record's
 position, and for a refused one that the log is unchanged, that the record
