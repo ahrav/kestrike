@@ -23,10 +23,19 @@
 //!   (`enroll_standby` in the standby's wait).
 //! - AHEAD-OF-THE-FIRST-WRITE: the nomination ends by name with nothing written where the shard's record
 //!   holds another active volume than the standby's, where its owner is not the pair's other host
-//!   (PAIR-BY-LOOKUP), and where the volume's record holds an entry of a third host that no fence
+//!   (PAIR-BY-LOOKUP), where that record leaves no room for two attempts (TWO-ATTEMPTS), and where the
+//!   volume's record holds an entry of a third host that no fence
 //!   closed, by the takeover's own rule of a host beside it (`VolumeRecord::fenced`): a live attach, or
 //!   an entry that is ended with no mark. A takeover refuses beside either, so a nomination that
 //!   went on would fence the owner for a standby that refuses in every period.
+//! - TWO-ATTEMPTS: a takeover's write takes one attempt of the shard's record and the standby's own
+//!   restart a second, so a nomination over a record with room for fewer would end and mark the owner's
+//!   entry for a standby whose restart is then turned down. The nomination holds the record to the
+//!   bound the planned transfer holds it to (`flip::transferred`), `E` at most `ATTEMPTS_MAX - 2`: at
+//!   its first read, ahead of the attach record, and at each read of the target in its loop, ahead of
+//!   the reservation. It ends by name otherwise, at the first read with nothing written. A record that
+//!   names the standby's host owner is not held to the bound: the takeover's attempt is spent there,
+//!   nothing is written on that road, and the restart's one bump is held by the restart's own rule.
 //! - ENROLLS-AS-SIGNED: a standby's own record takes the key of its attach entry only with the incarnation
 //!   its assignment signs (`OwnerLock::persist_standby`), so a standby whose entry asks another one never
 //!   enrolls. The nomination holds the key that entry takes to the incarnation its caller gives, the
@@ -139,7 +148,9 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{
     Binding, Listing, ReconcileError, Reconciler, Settle, StandbyGate,
 };
-use crate::failover::records::{ERA, Host, ShardRecord, VolumeId, VolumeRecord, attachment_key};
+use crate::failover::records::{
+    ATTEMPTS_MAX, ERA, Host, ShardRecord, VolumeId, VolumeRecord, attachment_key,
+};
 use crate::failover::report::{
     BuildIdentity, Detector, Gauge, Headroom, HostReport, HostState, Members, SCHEMA, WriterId,
 };
@@ -201,6 +212,9 @@ pub(crate) enum Unnominated {
     Moved(Host),
     /// The shard's record holds another active volume than the standby's.
     Volume(VolumeId),
+    /// The shard's record, at this `E`, leaves no room for the takeover's attempt and the standby's
+    /// restart (TWO-ATTEMPTS).
+    Attempts(u32),
     /// The volume's record holds an entry of a host outside the pair that no fence closed.
     Third(Host),
     /// The standby's attach entry takes, or holds, a key of another incarnation than its assignment signs.
@@ -260,6 +274,11 @@ impl std::fmt::Display for Unnominated {
                 "the volume's record holds an entry of host {}, a host outside the pair, that no fence \
                  closed",
                 third.get()
+            ),
+            Self::Attempts(attempts) => write!(
+                f,
+                "the shard's record holds the attempt counter {attempts}, which leaves no room for the \
+                 takeover's attempt and the standby's restart"
             ),
             Self::Fence(refused) => write!(f, "the fence of the former owner: {refused:?}"),
             Self::Superseded => f.write_str(
@@ -322,6 +341,13 @@ fn candidate(holder: &Holder) -> HostReport {
         entries: Vec::new(),
         second_owners: Vec::new(),
     }
+}
+
+/// Whether a shard's record at `attempts` leaves no room for the two attempts behind a nomination, the
+/// takeover's write and the standby's own restart, by the bound the planned transfer holds
+/// (TWO-ATTEMPTS).
+fn spent(attempts: u32) -> bool {
+    attempts > ATTEMPTS_MAX.saturating_sub(2)
 }
 
 /// Whether `refused` says that the record a step read moved under it (STALE-RETRIES): another
@@ -493,6 +519,10 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             instance: holder.instance,
         },
     ];
+    // TWO-ATTEMPTS, behind the pair's checks: a record that names the standby's host owner ends above.
+    if spent(record.value().attempts) {
+        return Err(Unnominated::Attempts(record.value().attempts));
+    }
     // PAIR-HELD: each later read of the target holds the record to this owner and this volume.
     let target = |reconciler: &mut Reconciler<S, L>| {
         let record = reconciler.read::<ShardRecord>(Key::Shard(shard));
@@ -565,6 +595,11 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
                 pause().map_err(Unnominated::Look)?;
             }
             return Ok(last);
+        }
+        // TWO-ATTEMPTS, behind the branch of a record that names the standby's host owner, which is
+        // not held to the bound: the takeover's attempt is spent there and nothing is written.
+        if spent(read.attempts) {
+            return Err(Unnominated::Attempts(read.attempts));
         }
         let reserved = reconciler.reserve(
             gate,

@@ -62,8 +62,13 @@ fn owner_pair() -> Pair {
 /// volume at `E = 4` with no standby, the volume's record holds A's one attach and its pair, and coverage
 /// page 0 is fenced in the record's generation.
 fn served() -> Shared {
+    served_at(ATTEMPTS)
+}
+
+/// [`served`] with the shard's record at `E = attempts`.
+fn served_at(attempts: u32) -> Shared {
     let volume = volume_record_of(volume_id(), owner_host(), owner_pair());
-    let store = store(shard_record(ATTEMPTS), volume);
+    let store = store(shard_record(attempts), volume);
     fence_page_zero(&store);
     store
 }
@@ -1386,6 +1391,121 @@ fn a_third_host_s_entry_that_no_fence_closed_ends_the_nomination_ahead_of_its_fi
     let ended = short(&standby(&bounds), traced.clone());
     assert!(matches!(ended, Err(Unnominated::Incarnation)), "{ended:?}");
     assert_eq!(writes(&traced), []);
+}
+
+/// What a row of the attempts' bound does to the shard's record as the standby enrolls: nothing, the
+/// owner's next attempt, or a takeover's write for the standby.
+#[derive(Clone, Copy)]
+enum Enrolling {
+    Stands,
+    Bumped,
+    Taken,
+}
+
+/// TWO-ATTEMPTS. A takeover's write takes one attempt and the standby's own restart a second, and the
+/// nomination holds the shard's record to the planned transfer's bound, `E` at most `ATTEMPTS_MAX - 2`.
+/// Four rows: the nomination's first read, and its first read of the target in the loop, where the
+/// owner's `E` rose by one as the standby enrolled, each at the last `E` that passes and at the first
+/// that is turned down. At the last `E` that passes the nomination runs to its mark, with its witness
+/// for that `E`. At the first that is turned down it ends by name: at the first read the store's
+/// requests hold no write, and in the loop they hold the attach record's and the enrollment's, with no
+/// slot and no witness. A nomination that read no attempt counter runs to its mark in the two rows that
+/// are turned down, and fences the owner for a standby whose restart is refused; one that held the
+/// bound one attempt lower ends the two rows that pass.
+///
+/// The fifth row is a record that is not held to the bound. As the standby enrolls, the shard's record
+/// comes to name the standby's host owner at `ATTEMPTS_MAX - 1`, as a takeover's write from the last
+/// `E` that passes leaves it. The nomination ends well with no witness and no write behind that read. A
+/// nomination that held every read of the target to the bound ends by name behind a takeover that
+/// committed.
+#[test]
+fn a_record_with_room_for_fewer_than_two_attempts_ends_the_nomination_ahead_of_its_next_write() {
+    use crate::failover::records::ATTEMPTS_MAX;
+    use crate::failover::takeover::tests::{rewrite, taken};
+    let last = ATTEMPTS_MAX - 2;
+    // A row's name, the `E` at the nomination's start, what the record does as the standby enrolls, the
+    // end (the witness's `E`, or none, of a nomination that ran; the `E` of one that the bound ended),
+    // and how many of a whole nomination's ten writes stand.
+    type Row = (
+        &'static str,
+        u32,
+        Enrolling,
+        Result<Option<u32>, u32>,
+        usize,
+    );
+    let rows: [Row; 5] = [
+        (
+            "the first read, passed",
+            last,
+            Enrolling::Stands,
+            Ok(Some(last)),
+            10,
+        ),
+        (
+            "the first read, turned down",
+            last + 1,
+            Enrolling::Stands,
+            Err(last + 1),
+            0,
+        ),
+        (
+            "a read of the loop, passed",
+            last - 1,
+            Enrolling::Bumped,
+            Ok(Some(last)),
+            10,
+        ),
+        (
+            "a read of the loop, turned down",
+            last,
+            Enrolling::Bumped,
+            Err(last + 1),
+            4,
+        ),
+        (
+            "the standby's host named owner",
+            last,
+            Enrolling::Taken,
+            Ok(None),
+            4,
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (row, attempts, enrolling, end, stand) in rows {
+        let store = served_at(attempts);
+        let traced = Recorder::new(&store);
+        let moves = |point: &'static str| match (point, enrolling) {
+            ("enrolled", Enrolling::Bumped) => {
+                let mut owner = client(&store);
+                let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+                owner.bump(&read).expect("the owner's next attempt");
+            }
+            ("enrolled", Enrolling::Taken) => rewrite(&store, |record| taken(&record, d_host())),
+            _ => {}
+        };
+        let (ended, beheld) = nominated(&store, traced.clone(), Some(&traced), moves);
+        let wrote = writes(&traced);
+        let witnessed: Vec<Revalidated> = end.ok().flatten().map(witness).into_iter().collect();
+        let named = match (&ended, end) {
+            (Err(Unnominated::Attempts(held)), Err(turned)) => *held == turned,
+            (Ok(ran), Ok(_)) => *ran == witnessed.first().copied(),
+            _ => false,
+        };
+        let marked = volume_now(&store).deposed(owner_host()).is_some();
+        let held = named
+            && wrote == ordered()[..stand]
+            && beheld.witnesses == witnessed
+            && marked == (stand == 10)
+            && (stand == 10 || slot(&store).is_none());
+        if !held {
+            let end = format!("{ended:?}");
+            wrong.push((row, end, wrote.len(), beheld.witnesses, marked));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "(row, end, writes, witnesses, mark): {wrong:#?}"
+    );
 }
 
 /// PAIR-HELD. Behind the nomination's first read and its attach record, as the standby enrolls, the
