@@ -611,8 +611,11 @@ fn own_host() -> (OwnerHost, InstanceId) {
 pub(crate) const SEEDED: &str = "shard 1 at version 1 names host 7 owner of volume vol-0123456789abcdef0; \
                                  coverage pages: 1 of 262195 bytes";
 
-/// What a seed's line ends with over a shard record that its create found behind one bump.
-const FOUND: &str = "; the create found this record, which reads E = 1, and the seed created none";
+/// The seed's refusal over a table that a cycle used, behind one bump of the shard's record: the record it
+/// found at version 2 with `E = 1`, and that it made no write.
+const USED: &str = "owner store: the seed of shard 1 found the table's record of the shard at version 2, \
+                    which reads E = 1: a cycle used this table, and a new cycle takes a table that no \
+                    cycle used; the seed made no write";
 
 /// The refusal of an open over a state directory that holds no watermark log.
 const UNSEEDED: &str = "owner store: the state directory holds no watermark log, and an open records none: a \
@@ -675,8 +678,9 @@ const PACE: Duration = Duration::from_millis(300);
 /// answers the seeded layout; the open returns a client, which a lane thread of a scope the lock outlives
 /// owns while the view it returned reads the directory's record, and names shard 1; a second open leaves the
 /// log's bytes and the table as they stood, its reads counted with its writes; a second seed over the
-/// standing records, behind a bump of the shard's record, states that record at version 2 and creates and
-/// writes no record, where a seed that printed a constant version states version 1; an empty staging entry
+/// standing records, behind a bump of the shard's record, ends with the no of a table that a cycle used,
+/// which states that record at version 2, and creates and
+/// writes no record, where a seed that returned its line over the bumped record, or that printed a constant version, fails; an empty staging entry
 /// of the log stands behind each refused mapping's open and seed, which a sweep ahead of the mapping check
 /// would remove, and the recorded mapping's open sweeps it; a session opened with a pace of [`PACE`] takes
 /// that long or longer for one read of the shard's record, and of five reads of a session opened with none
@@ -816,7 +820,7 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         let written = (read_own(&log), table.keys(), table.calls());
         let second = lab_store(&mut lock, &nvme, store(), 0).map(drop);
         let reopened = (read_own(&log), table.keys(), table.calls());
-        // A session's bump stands between the two seeds, so the second seed's line states version 2.
+        // A session's bump stands between the two seeds, so the second seed ends with the used table's no.
         let version = refusal.is_none().then(|| bumped(&table));
         let writes = table.calls().1;
         let again = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
@@ -875,8 +879,7 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
                 "{row}: it changes neither the log nor the table"
             );
             assert_eq!(version, Some(2), "{row}: the bump between the seeds");
-            let second = SEEDED.replace("at version 1", "at version 2") + FOUND;
-            assert_eq!(again, Ok(second), "{row}: a second seed");
+            assert_eq!(again, Err(USED.to_owned()), "{row}: a second seed");
             assert_eq!(
                 kept,
                 (written.1, 0),
@@ -2487,17 +2490,15 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone()), 0).map(drop);
     assert_eq!(opened, Ok(()), "a session opens behind the seed");
     drop(lock);
-    // A session's bump stands between the two seed words: the second word's line states version 2, and it
-    // writes the table nothing. A seed word that printed a constant version would state version 1.
+    // A session's bump stands between the two seed words, so the table is one that a cycle used: the second
+    // word ends with status 1 and the seed's no, which states version 2, and it writes the table nothing. A
+    // seed word that returned its line over the bumped record, or that printed a constant version, fails.
     assert_eq!(bumped(&table), 2);
     let writes = table.calls().1;
-    let second = format!(
-        "reset: 1 entries removed; {}{FOUND}\n",
-        SEEDED.replace("at version 1", "at version 2")
-    );
+    let second = format!("kestrike-owner: reset: 1 entries removed; the seed is refused: {USED}\n");
     assert_eq!(
         fresh(),
-        (Some(DONE), second, String::new()),
+        (Some(FAILED), String::new(), second),
         "a second seed over the standing records"
     );
     assert_eq!(

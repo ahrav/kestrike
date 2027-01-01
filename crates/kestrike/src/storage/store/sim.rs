@@ -212,6 +212,20 @@ impl SimStore {
             .collect()
     }
 
+    /// Removes every committed version of `key` and returns how many the double held, so that the next
+    /// create of `key` commits its first version again. A write of `key` that the double holds or parked
+    /// stays with it. The hand is the double's alone: the store's contract holds no removal of an item, and
+    /// no program of the tree sends one.
+    #[cfg(test)]
+    pub(crate) fn remove(&mut self, key: &Key) -> usize {
+        self.writers.remove(key);
+        self.acknowledged.remove(key);
+        self.replied.remove(key);
+        self.history
+            .remove(key)
+            .map_or(0, |versions| versions.len())
+    }
+
     /// `delay_parked` appends parked writes to `held` in queue order.
     #[cfg(test)]
     pub(crate) fn delay_parked(&mut self) {

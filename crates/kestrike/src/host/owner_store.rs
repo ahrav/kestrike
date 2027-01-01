@@ -45,7 +45,7 @@ use crate::soak::store::{Paced, attachable, reach};
 use crate::storage::OpenReason;
 use crate::storage::page_coverage::{ENTRY_LEN, fence_fits, page_len};
 use crate::storage::store::{
-    Client, FileLog, Key, Store, StoreError, Tracked, Version, WatermarkLog,
+    Client, FileLog, Key, Store, StoreError, Tallied, Tracked, Version, WatermarkLog,
 };
 
 /// The name of the session's watermark log in the state directory.
@@ -257,18 +257,26 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// coverage pages (`Reconciler::create_first`). The shard's record names the cell's one shard at generation
 /// 1 and `E = 0`, the mapping's volume as active, `seed`'s host as owner and the store's namespace; the
 /// volume's record holds `seed`'s layout and that host's first attach, bound to its instance. Returns the
-/// line for the caller's operator. A call that finds the shard's record, as a second seed over one table
-/// does, creates nothing and returns that record's version where it names the same shard, generation,
-/// volume, owner, count of pages, page cap, namespace and reach. Its line then says that the create found
-/// the record, with the record's `E`, where the record reads above its first version or above `E = 0`; a
-/// record found at its first version and `E = 0` is what this call's own create returns, nothing the call
-/// read tells the two apart, and its line is the creating one. Behind the create the volume's record is read by the same session and
+/// line for the caller's operator. A call that finds the shard's record at its first version and `E = 0`,
+/// as a second seed over its own first state does, creates nothing and returns that record's line where it
+/// names the same shard, generation, volume, owner, count of pages, page cap, namespace and reach: that
+/// state is what this call's own create returns, nothing the call read tells the two apart, and its line
+/// is the creating one. A record that reads above its first version or above `E = 0` is a record of a
+/// cycle that used this table, and the seed ends with a no (USED-TABLE below). Behind the create the volume's record is read by the same session and
 /// held to the seed, since a create that finds the shard's record reads none: the line is returned only
 /// where that record stands, names the seed's shard and layout, holds the one attach of the seed's host
 /// as its whole history where the shard's record reads `E = 0`, which is the first acquisition's rule
 /// (`VolumeRecord::attached_once`), and binds the live attach of the seed's
 /// host, its latest retained event where that event attaches it, to the seed's instance where such an
 /// attach stands: one that binds another instance and one that binds none are each refused, in words that say which.
+///
+/// USED-TABLE: a table's name serves one lab cycle. No record names its cycle, and an exact-version write
+/// is held to the version alone, so over records made anew in a table that a cycle used, a write of that
+/// cycle that is still out can commit once the new record reaches the version it expects. The seed
+/// therefore creates no cycle's records beside a shard's record that reads above its first version or
+/// above `E = 0`: it ends with a no that names that version and `E`, and the new cycle takes a table that
+/// no cycle used. Nothing in the program shows a table's name as new: a table that holds no record of the
+/// volume reads the same whether a cycle used its name or none did.
 ///
 /// # Errors
 ///
@@ -284,7 +292,10 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// only where that record, read first, names shard 1 and the cell is stopped; and, with no write behind the create's, a volume's record that is absent or does not read, that
 /// names another shard or layout, that does not hold the one attach of the seed's host alone
 /// under a shard record at `E = 0`, or that binds the live attach of the seed's host to another instance or to none,
-/// each of which a seed over a standing shard record would otherwise pass.
+/// each of which a seed over a standing shard record would otherwise pass; and last a shard's record above
+/// its first version or above `E = 0` (USED-TABLE), with the writes the seed made: none where its first
+/// read found that record, and otherwise the volume's record and each coverage page that did not stand,
+/// which it created ahead of a create of the shard's record that the store turned down.
 pub(crate) fn seeded<S: Store>(
     lock: &mut OwnerLock,
     nvme: &NvmeBinding,
@@ -361,19 +372,30 @@ pub(crate) fn seeded<S: Store>(
         let whom = bound.map_or("no instance", |_| "another instance than the seed's");
         return Err(unfit(&format!("binds the host's attach to {whom}")));
     }
-    // A record above its first version, or one whose `E` a session raised, is one the create found: this
-    // call's own create returns the first version at `E = 0`.
-    let attempts = read.value().attempts;
-    let found = if read.version() == Version::FIRST && attempts == 0 {
-        String::new()
-    } else {
-        format!(
-            "; the create found this record, which reads E = {attempts}, and the seed created none"
-        )
-    };
+    // USED-TABLE: this call's own create returns the first version at `E = 0`, so a record above either is
+    // one a cycle left. A create that found the record at its first read sent no write. One that read no
+    // record created the volume's record and each page that did not stand, and the store then turned down
+    // its create of the shard's record, since another writer's stood: the client tallied that refusal.
+    let (version, attempts) = (read.version(), read.value().attempts);
+    if version != Version::FIRST || attempts != 0 {
+        let wrote = match reconciler.store_state().1.total(Tallied::Refused) {
+            0 => "the seed made no write".to_owned(),
+            _ => format!(
+                "the seed created the table's record of volume {} and each coverage page that did not \
+                 stand",
+                volume.as_str()
+            ),
+        };
+        return Err(format!(
+            "owner store: the seed of shard {SHARD} found the table's record of the shard at version {}, \
+             which reads E = {attempts}: a cycle used this table, and a new cycle takes a table that no \
+             cycle used; {wrote}",
+            version.get()
+        ));
+    }
     Ok(format!(
-        "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes{found}",
-        read.version().get(),
+        "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes",
+        version.get(),
         read.value().owner.get(),
         volume.as_str()
     ))

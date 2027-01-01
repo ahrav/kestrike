@@ -10,15 +10,19 @@ use crate::bind::mappings_tests::sample;
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{DeviceKind, NvmeBinding, OwnerLock};
 use crate::failover::attachments::InstanceId;
+use crate::failover::fresh::Refusals;
+use crate::failover::fresh::tests::{Card, Log, fresh_of, plane_of, records};
+use crate::failover::poll::Holder;
 use crate::failover::records::{
     AttachmentEvent, EventKind, Host, Layout, Reach, Record, ShardRecord, VolumeId, VolumeRecord,
     VolumeState,
 };
 use crate::host::config::tests::Scratch;
+use crate::host::recover::{Role, role};
 use crate::net::ownership::Shard;
 use crate::storage::page_coverage::{ENTRY_LEN, page_len, page_of};
 use crate::storage::seeded::SplitMix64;
-use crate::storage::store::sim::{Arm, MemLog, Shared};
+use crate::storage::store::sim::{Arm, MemLog, Point, Shared, hooked};
 use crate::storage::store::{
     Client, ITEM_LIMIT, Key, Outcome, Read, Refusal, Store, StoreError, Tracked, Version,
     WatermarkLog, Write,
@@ -98,6 +102,184 @@ fn read_back<'l>(
     assert_eq!(named, shard());
     let read = client.read::<ShardRecord>(Key::Shard(named));
     (client, read)
+}
+
+/// The reset at a cycle's start, under `lock`: the session's watermark log and the local records removed,
+/// and the log's first record written, as the reset of one owner ends.
+fn cycle_reset(lock: &mut OwnerLock) {
+    crate::soak::store::emptied(lock, &[]).expect("the reset's removals");
+    first_log(lock).expect("the log's first record");
+}
+
+/// A start of host 7, whole, over the session that `lock` holds behind a cycle's reset and seed: the role
+/// its records give the host, which is the first one, and the first acquisition through the session's own
+/// client (`Fresh::run`), over the device and the local record of that acquisition's own cases. It
+/// enrolls the host in the volume's record and bumps the shard's record to `E = 1`; its confirm and its
+/// close leave that record at version 4.
+fn started(lock: &mut OwnerLock, nvme: &NvmeBinding, store: &Shared) {
+    let holder = Holder {
+        volume: volume(),
+        host: Host::new(7).unwrap(),
+        instance: InstanceId::new(INSTANCE).unwrap(),
+    };
+    let (_, mut client, (named, _)) = opened(lock, nvme, store.clone()).expect("the session");
+    let first = role(&mut client, named, &holder);
+    assert_eq!(first, Ok(Role::Fresh), "premise: a first start");
+    let log = Log::default();
+    let activated = fresh_of(named, holder).run(
+        &mut client,
+        &mut plane_of(&holder),
+        &mut records(&log),
+        &mut Card::new(&log),
+        &mut Refusals::default(),
+    );
+    let activated = activated.expect("the first acquisition");
+    assert_eq!(activated.session().epoch().get(), 2, "the session of E = 1");
+}
+
+/// The commits the double holds, summed over every key.
+fn committed(store: &Shared) -> usize {
+    let sim = store.0.borrow();
+    sim.keys().map(|key| sim.commit_count(key)).sum()
+}
+
+/// The seed's refusal over a table that a cycle used: the shard's record it found at `version` with
+/// `E = attempts`, and the writes the seed made.
+fn used(version: u64, attempts: u32, wrote: &str) -> Result<String, String> {
+    Err(format!(
+        "owner store: the seed of shard 1 found the table's record of the shard at version {version}, \
+         which reads E = {attempts}: a cycle used this table, and a new cycle takes a table that no \
+         cycle used; {wrote}"
+    ))
+}
+
+/// A table's name serves one lab cycle: a seed over a table that a cycle used ends with a no. The first
+/// cycle runs whole over the double: its reset's log, its seed and one start, whose bump commits. The next
+/// cycle's reset and its seed over the same table end with the seed's no, which names the version and the
+/// `E` the seed read, and the double holds no commit more: a seed that returned its line over the record a
+/// start bumped fails here, and behind it a write of the former cycle that is still out could commit on
+/// records made anew. The twin: behind a further reset, the same seed over a second table of the double,
+/// which no cycle used, returns its ordinary line. The no says which writes the seed made. Over the used
+/// table its first read found the shard's record and it made none. Over a third table the seed's first
+/// read finds no record of the shard, so it creates the volume's record and the page, and ahead of its
+/// create of the shard's record another writer's record stands at version 2 with `E = 1`: its line names
+/// those writes, where a seed that always said "no write" would state what it did not do.
+#[test]
+fn a_seed_over_a_table_that_a_cycle_used_ends_with_a_no_and_over_one_no_cycle_used_it_seeds() {
+    let (state, nvme) = host("owner-store-used");
+    let table = Shared::new();
+    let mut lock = reset(&state);
+    let line = seeded(&mut lock, &nvme, table.clone(), &seed(7)).expect("the cycle's seed");
+    started(&mut lock, &nvme, &table);
+    let (version, record) = held::<ShardRecord>(&table, Key::Shard(shard()));
+    assert_eq!((version, record.attempts), (4, 1), "the start's bump");
+
+    cycle_reset(&mut lock);
+    let stood = committed(&table);
+    assert_eq!(
+        seeded(&mut lock, &nvme, table.clone(), &seed(7)),
+        used(4, 1, "the seed made no write")
+    );
+    assert_eq!(committed(&table), stood, "the refused seed commits nothing");
+
+    cycle_reset(&mut lock);
+    let unused = Shared::new();
+    assert_eq!(
+        seeded(&mut lock, &nvme, unused.clone(), &seed(7)),
+        Ok(line),
+        "a table that no cycle used"
+    );
+
+    cycle_reset(&mut lock);
+    let (raced, key) = (Shared::new(), Key::Shard(shard()));
+    let first = unused.0.borrow().current(&key).unwrap().value.clone();
+    let mut bumped = ShardRecord::decode(&first).expect("the seed's record");
+    bumped.attempts = 1;
+    let mut other = raced.clone();
+    let another = move || {
+        let created = other.write(&key, &Write::Create(first));
+        assert_eq!(created, Outcome::Committed(Version::FIRST));
+        let bump = Write::Exact {
+            expect: Version::FIRST,
+            value: bumped.encode(),
+        };
+        assert!(matches!(other.write(&key, &bump), Outcome::Committed(_)));
+    };
+    let racing = hooked(&raced, key, Point::BeforeWrite, another);
+    let wrote = format!(
+        "the seed created the table's record of volume {VOLUME} and each coverage page that did \
+         not stand"
+    );
+    assert_eq!(
+        seeded(&mut lock, &nvme, racing, &seed(7)),
+        used(2, 1, &wrote)
+    );
+    let keys = [key, Key::Page(shard(), 0), Key::Volume(volume())];
+    let commits = keys.map(|key| raced.0.borrow().commit_count(&key));
+    assert_eq!(
+        commits,
+        [2, 1, 1],
+        "the other writer's two and the seed's two"
+    );
+}
+
+/// The premise of the cycle's words, held by a case: over records that are made anew in a table that a
+/// cycle used, a write of that cycle commits. This row is no red leg. It reads the same ahead of the seed's
+/// no and behind it, since it states what the store does and nothing of the seed: an exact-version write
+/// is held to the version alone, and no record names its cycle. It turns the day a condition learns of a
+/// cycle.
+///
+/// The former cycle runs whole: its reset's log, its seed and its start, which leaves the shard's record
+/// at version 4 with `E = 1`. One later write of it, a session's bump on version 4, is held by the double
+/// with no answer, as a request that is still out. The table's records of the volume are then removed
+/// from the double and the new cycle runs whole over that table: its reset's log, its seed, which creates
+/// the three records at their first versions and returns its ordinary line, and its start, which brings
+/// the shard's record to version 4 again. The held write is let go, and it commits version 5 on the new
+/// cycle's record, which then reads `E = 2` under no session of the new cycle.
+///
+/// The removal is the double's own hand (`SimStore::remove`): the store's contract holds no removal of an
+/// item, and no program of the tree has such an act. A table emptied so reads to a seed as one that no
+/// cycle used, which is why a new cycle takes a table's name that no cycle used and no text prescribes the
+/// emptying.
+#[test]
+fn a_write_of_a_former_cycle_commits_on_records_made_anew_at_the_version_it_expects() {
+    let (state, nvme) = host("owner-store-late");
+    let table = Shared::new();
+    let mut lock = reset(&state);
+    let line = seeded(&mut lock, &nvme, table.clone(), &seed(7)).expect("the former cycle's seed");
+    started(&mut lock, &nvme, &table);
+    let key = Key::Shard(shard());
+    let (mut client, read) = read_back(&mut lock, &nvme, &table);
+    let read = read.expect("the record the start left");
+    assert_eq!((read.version().get(), read.value().attempts), (4, 1));
+    table.schedule(Arm::Hold);
+    assert_eq!(client.bump(&read).err(), Some(StoreError::Unknown));
+    drop(client);
+    let waiting = |table: &Shared| table.0.borrow().deferred(&key).count();
+    assert_eq!(waiting(&table), 1, "the former cycle's write is still out");
+
+    let keys = [key, Key::Page(shard(), 0), Key::Volume(volume())];
+    let removed = keys.map(|key| table.0.borrow_mut().remove(&key));
+    assert_eq!(removed, [4, 2, 2], "the former cycle's versions");
+    cycle_reset(&mut lock);
+    assert_eq!(
+        seeded(&mut lock, &nvme, table.clone(), &seed(7)),
+        Ok(line),
+        "the emptied table reads as one that no cycle used"
+    );
+    started(&mut lock, &nvme, &table);
+    let (version, record) = held::<ShardRecord>(&table, key);
+    assert_eq!((version, record.attempts), (4, 1), "the new cycle's start");
+    assert_eq!(waiting(&table), 1, "the held write outlasts the removal");
+
+    let fifth = Version::new(5).expect("a version");
+    assert_eq!(table.release(), [Outcome::Committed(fifth)]);
+    let (version, record) = held::<ShardRecord>(&table, key);
+    assert_eq!(
+        (version, record.attempts),
+        (5, 2),
+        "the former cycle's write stands on the new cycle's record"
+    );
 }
 
 /// A session seeds the shard's record with the host number it is given and the volume's record with that
@@ -271,14 +453,16 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
 
 /// A seed over a standing shard record is held to the volume's record, which the create does not read
 /// there. The control is the matching repeat: the second seed of host 7 over its own records returns the
-/// first one's line, and behind a session's bump of the shard's record a third returns the line of version
-/// 2 and writes nothing, where a seed that printed a constant version would state version 1. A seed of
-/// host 7 under another instance, and one with another layout, are each refused over those records, and a
+/// first one's line. Behind a session's bump of the shard's record the table is one that a cycle used: a
+/// third seed ends with that no, which states version 2 and `E = 1` and writes nothing, where a seed that
+/// printed a constant version would state version 1. A seed of
+/// host 7 under another instance, and one with another layout, are each refused over those records by the
+/// volume's record, ahead of that no, and a
 /// seed over a store that holds the shard's record and its page and no volume record, as a table whose
 /// volume record was emptied does, is refused as well. A seed that read no volume record behind its create
-/// would return its line in all three. The seed's host is held to its live attach alone: over a record
+/// would end with the used table's no in the first two and return its line in the third. The seed's host is held to its live attach alone: over a record
 /// that keeps an attach of host 7 under an earlier instance, the detach behind it and a live attach under
-/// the seed's, the seed returns its line, where a seed that held every retained attach would refuse it,
+/// the seed's, the seed passes the volume's record and ends with the used table's no, where a seed that held every retained attach would refuse it by its instance,
 /// and a seed under the earlier instance is refused. No refusal commits a write. Those rows stand behind
 /// the session's bump, at `E = 1`. At `E = 0` the seed asks the first acquisition's rule of the volume's
 /// record, the host's one attach as its whole history: a seed that held the live attach alone there
@@ -296,13 +480,10 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     let read = read.expect("the seed's record");
     client.bump(&read).expect("the session's bump");
     drop(client);
-    let bumped = format!(
-        "shard 1 at version 2 names host 7 owner of volume {VOLUME}; coverage pages: 1 of 262195 bytes; \
-         the create found this record, which reads E = 1, and the seed created none"
-    );
+    let bumped = used(2, 1, "the seed made no write");
     assert_eq!(
         seeded(&mut lock, &nvme, store.clone(), &seed(7)),
-        Ok(bumped.clone())
+        bumped.clone()
     );
     let keys = [
         Key::Shard(shard()),
@@ -377,7 +558,7 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     ));
     assert_eq!(
         seeded(&mut lock, &nvme, store.clone(), &seed(7)),
-        Ok(bumped),
+        bumped,
         "a live attach under the seed's instance behind an ended one under another"
     );
     assert_eq!(

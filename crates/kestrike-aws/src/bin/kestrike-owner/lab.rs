@@ -59,8 +59,11 @@
 //!   volume's record with the plan's layout, and the record of shard 1 at its first generation with the
 //!   configuration's own host as the owner, that host's first attach bound to the instance its `host.<n>`
 //!   line names. Its line states the entries removed and the seed's line. A table that already holds the
-//!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
-//!   record's version; one that holds it under another owner or volume refuses the seed, with the reset
+//!   shard's record at its first version and `E = 0` under the same owner, volume and pages, as a seed's own
+//!   repeat finds it, is left as it is and the seed's line is the creating one; one whose record of the
+//!   shard reads above its first version or above `E = 0` is a table that a cycle used, and the seed is
+//!   refused with the version and the `E` it read, since a new cycle takes a table that no cycle used
+//!   (USED-TABLE of the store session's seed); one that holds it under another owner or volume refuses the seed, with the reset
 //!   done and the log recorded, and so does one that holds the volume's record and no record of the shard,
 //!   as a seed that ended between its two creates leaves it: the word then ends `VolumeRecorded` each time.
 //!   That end shows a volume's record and no record of shard 1, and a volume's record that names another
