@@ -595,7 +595,7 @@ On a volume of 64 GiB with objects of 1,024 bytes the allowance is
 1,073,741,824 bytes at 4,096 keys and at 1,000,000, and 1,760,779,112 at
 1,817,671, the most keys the absent `engine_bytes` admits there. An owner of
 1,000,000 keys or fewer that states no rate asks what it asked under the
-earlier charge.
+earlier charge. The command can print an allowance some bytes under this page's figure.
 
 The replay of the suffixes applies each removal as it reads the removal's
 block and keeps no block behind it, so its memory follows the objects. A
