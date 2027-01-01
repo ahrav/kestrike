@@ -24,6 +24,7 @@ use super::hold::{
 use super::instant::Instant;
 use super::owner::{Direct, Inside};
 use super::owner_tests::{Doubled, Run, rig, shape, tenured_by, widened};
+use super::reading_tests::sealed;
 use super::relay::Relayed;
 use crate::bind::authority_tests::owner_setup;
 use crate::failover::records::ROOT_UNITS;
@@ -1399,6 +1400,46 @@ fn polled<D: Disk>(disk: D, control: &SimControl, armed: &Cell<bool>) -> Vec<(bo
             _ => None,
         })
         .collect()
+}
+
+/// A hold's line states the SHA-256 of the lines between the header and it, and the wrapper's own record
+/// replays by it, under a kept hold and a landed one, behind two writes with their completions. With any one of
+/// those lines taken out the record does not replay, whatever else the replay makes of the line's absence.
+#[test]
+fn a_record_that_lacks_any_line_ahead_of_its_hold_s_does_not_replay() {
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(UNIT as u32).unwrap();
+    for instant in [Instant::SegmentWrite, Instant::SegmentLanded] {
+        let mut case = holding(instant);
+        for (number, unit) in [(1, 0), (2, 1)] {
+            // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and each write is picked ahead of the next submit.
+            unsafe {
+                case.held
+                    .submit_write(token(number), units(unit, 1), memory)
+            }
+            .unwrap();
+            assert_eq!(case.picked(), [number]);
+        }
+        // SAFETY: as above; the buffer, declared ahead of the driver, stands until the stop the row proves.
+        let _ = unsafe { case.held.submit_write(token(3), units(40, 1), memory) };
+        let _ = case.picked();
+        assert_eq!(case.stands(), (true, true, 1), "{instant:?}");
+        let text = std::fs::read_to_string(case.scratch.path().join(WRITES)).unwrap();
+        case.stopped();
+        let lines: Vec<&str> = text.split_inclusive('\n').collect();
+        let (hold, ahead) = lines[1..].split_last().expect("the hold's line");
+        let hold: Value = serde_json::from_str(hold).unwrap();
+        let digest = sha256_of(ahead.concat().as_bytes());
+        assert_eq!(hold["held"]["ahead"], json!(digest), "{instant:?}");
+        assert!(super::reading::replay(text.as_bytes()).is_ok());
+        for gone in 1..lines.len() - 1 {
+            let mut left = lines.clone();
+            let line = left.remove(gone);
+            let replayed = super::reading::replay(left.concat().as_bytes());
+            assert!(replayed.is_err(), "{instant:?}: {line}");
+        }
+    }
 }
 
 /// PASS-THROUGH across an inner pick that unwinds behind its pushes. The caller that catches the unwind finds in
@@ -4556,7 +4597,8 @@ fn the_command_arms_a_begun_record_by_the_layout_the_owner_sizes() {
 
 /// The lines a hold leaves replay only as the wrapper writes them. Each row alters one member of a
 /// hold's line or of the line of an arming's end in a record the wrapper wrote, and the record no longer
-/// replays: a status beside a kept write, a kept write stated as a landed one, a landed write with no
+/// replays: no digest of the lines ahead of a hold's, as a record of a build ahead of that member has none,
+/// another digest than theirs, a status beside a kept write, a kept write stated as a landed one, a landed write with no
 /// status or with one that states no whole transfer, a range of no byte, a member more, and for the
 /// arming's end an instant that names no state and a reason that is no text.
 #[test]
@@ -4585,7 +4627,13 @@ fn a_hold_s_line_that_is_not_the_wrapper_s_does_not_replay() {
     let kept = written(Instant::SegmentWrite, false);
     let landed = written(Instant::SegmentLanded, false);
     let ended = written(Instant::SegmentLanded, true);
-    let rows: [(&str, &str, &str, Alter); 10] = [
+    let rows: [(&str, &str, &str, Alter); 12] = [
+        ("no digest of the lines ahead", &kept, "held", |held| {
+            held.as_object_mut().unwrap().remove("ahead");
+        }),
+        ("a digest of other lines", &landed, "held", |held| {
+            held["ahead"] = json!(sha256_of(b"other lines"));
+        }),
         ("a status beside a kept write", &kept, "held", |held| {
             held["status"] = json!({ "kernel": 4096 });
         }),
@@ -4810,7 +4858,7 @@ fn each_point_holds_the_first_write_of_its_state_behind_a_publication() {
         let other = relabels.iter().find(|(held, _)| *held == instant);
         if let Some((_, other)) = other.filter(|_| at.is_some()) {
             let relabeled = String::from_utf8(record).unwrap();
-            let relabeled = relabeled.replace(name, other.name());
+            let relabeled = sealed(&relabeled.replace(name, other.name()));
             let refused = super::reading::replay(relabeled.as_bytes()).err();
             let refused = refused.unwrap_or_default();
             assert!(
@@ -4903,7 +4951,7 @@ fn a_point_s_hold_replays_by_each_write_a_driver_took_and_each_completion_in_the
             text.replace(name, &name.replace("header", "segment"))
         };
         if forged != text {
-            let refused = super::reading::replay(forged.as_bytes()).err();
+            let refused = super::reading::replay(sealed(&forged).as_bytes()).err();
             let refused = refused.unwrap_or_default();
             assert!(
                 refused.contains("behind a publication"),

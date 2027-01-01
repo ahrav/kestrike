@@ -154,7 +154,7 @@ use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
 use super::hold::{
-    Header, LINE_LIMIT, PIECE, PUBLICATION, TRIP, Taken, Trip, WRITES, attested, placed,
+    Header, LINE_LIMIT, PIECE, PUBLICATION, Seal, TRIP, Taken, Trip, WRITES, attested, placed,
     publications, refuted, summary,
 };
 use super::instant::Instant;
@@ -571,8 +571,9 @@ pub(crate) fn armed_by(line: &Value) -> Option<(Instant, (u64, u64), bool)> {
 }
 
 /// `parked` is the hold that `line`, a hold's line of the record, states: `None` for a line of another form,
-/// for a range the device cannot take, and for a status that is not a kept write's, which has none, or a
-/// landed write's, which states a whole transfer of the write's length.
+/// for a range the device cannot take, for a status that is not a kept write's, which has none, or a
+/// landed write's, which states a whole transfer of the write's length, and for an `ahead` that is no digest.
+/// The replay holds that digest to the lines ahead of the hold's ([`replay_within`]).
 fn parked(line: &Value) -> Option<Parked> {
     let held = line.get("held")?.as_object()?;
     let range = ranged(held)?;
@@ -582,8 +583,9 @@ fn parked(line: &Value) -> Option<Parked> {
         Value::Null => None,
         status => Some(status_stated(status)?.classify(len)),
     };
-    let stands = withheld == (!kept).then_some(Classification::Success);
-    (held.len() == 5 && stands).then_some(Parked {
+    let sealed = held.get("ahead")?.as_str().is_some_and(digest_formed);
+    let stands = withheld == (!kept).then_some(Classification::Success) && sealed;
+    (held.len() == 6 && stands).then_some(Parked {
         instant: Instant::parse(held.get("instant")?.as_str()?)?,
         kept,
         start,
@@ -1125,7 +1127,8 @@ impl Retained {
 /// states more pieces of writes, more attaches or more write lines than the budget, and for a shorter piece over a settled one,
 /// which [`settled`] refuses. The reason as well, for a line that states the regions of an arming at
 /// another place than the record's first behind its header or under another instant than the header's,
-/// for a record whose last line states a hold and that states no regions its hold was armed by, and
+/// for a record whose last line states a hold and that states no regions its hold was armed by, for a hold's
+/// line whose `ahead` is not the digest of the lines that stand between the header and it ([`Seal`]), and
 /// for a record whose last line states a hold behind a
 /// write, stated ahead of the hold's write with its completion, that the hold's state names ahead of it
 /// under those regions ([`preempted`]): the wrapper's hold takes the first write its state names.
@@ -1142,8 +1145,10 @@ pub(crate) fn replay_within(
     // The regions the record's hold was armed by, where the record's first line behind its header
     // states them.
     let mut regions: Option<((u64, u64), bool)> = None;
-    for (at, line) in lines.enumerate() {
-        let Some(line) = line.strip_suffix(b"\n") else {
+    let mut seal = Seal::default();
+    for (at, whole) in lines.enumerate() {
+        let Some(line) = whole.strip_suffix(b"\n") else {
+            let line = whole;
             // A last line with no line feed is an append the tenure's end cut. The wrapper appends no line
             // of more than the bound, so a longer tail is no torn line of its own.
             if line.len() > LINE_LIMIT {
@@ -1238,6 +1243,19 @@ pub(crate) fn replay_within(
                 ));
             }
         }
+        // The hold's line states what stood ahead of it when the wrapper appended it: a record that lacks one
+        // of those lines, or holds another, is not the tenure's.
+        let ahead = stated
+            .as_ref()
+            .and_then(|line| line["held"]["ahead"].as_str());
+        if ahead.is_some_and(|ahead| ahead != seal.stated()) {
+            let line = at + 2;
+            return Err(format!(
+                "line {line} of {WRITES} states the hold behind other lines than stand ahead of it: the \
+                 record lacks a line that the wrapper appended, or holds another"
+            ));
+        }
+        seal.take(whole);
         // The first line that states the furthest byte: a reading holds it to the bytes of its exercise.
         if let Some(end) = ends.filter(|end| reach.is_none_or(|(furthest, _)| *end > furthest)) {
             reach = Some((end, at + 2));

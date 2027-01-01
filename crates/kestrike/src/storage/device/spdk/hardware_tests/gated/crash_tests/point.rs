@@ -7,6 +7,7 @@ use super::super::instant::Instant as State;
 use super::super::ops::{Link, PLANT, Plant};
 use super::super::owner::{BOUNDS, Inside, TIME_CEILING_NS};
 use super::super::owner_tests::{Made, shard_record, tenured_by, widened};
+use super::super::reading_tests::sealed;
 use super::super::sizing;
 use super::*;
 use crate::failover::records::{CoveragePage, FIRST_SLOT_UNIT};
@@ -459,7 +460,7 @@ fn a_point_s_check_is_no_result_where_the_writes_record_states_a_write_past_the_
         assert_eq!(reuse(exercise), 0);
         passed(exercise);
         let writes = std::fs::read_to_string(dir.join(WRITES)).unwrap();
-        planted(dir, WRITES, &beyond(&writes, bytes), exercise)
+        planted(dir, WRITES, &sealed(&beyond(&writes, bytes)), exercise)
     });
     assert_eq!(second.open, Opened::Warm);
     let past = format!("past the {bytes} bytes of the exercise");
@@ -510,7 +511,7 @@ fn a_point_s_check_withholds_its_result_for_each_record_that_does_not_show_the_h
         one.old = one.new.clone();
         reasons.push(("one image", planted(dir, TRIP, &one.line(), exercise)));
         let writes = std::fs::read_to_string(dir.join(WRITES)).unwrap();
-        let bare = unpublished(&writes, regions);
+        let bare = sealed(&unpublished(&writes, regions));
         reasons.push(("no publication", planted(dir, WRITES, &bare, exercise)));
         let armed = record_name("armed", 1);
         let other = std::fs::read_to_string(dir.join(&armed)).unwrap();

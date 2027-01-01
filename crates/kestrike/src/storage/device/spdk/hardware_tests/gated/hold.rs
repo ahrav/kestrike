@@ -108,6 +108,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::{LIFECYCLE, told};
@@ -524,6 +525,8 @@ impl Journal for Filed {
 /// trip record's line would pass it.
 pub(crate) struct Writes {
     journal: Box<dyn Journal>,
+    /// What the lines appended so far give a hold's line to state.
+    seal: Seal,
     next: u64,
     /// The number the next attach's line states: the count of the attaches' lines appended so far.
     attaches: u64,
@@ -545,6 +548,24 @@ pub(crate) struct Writes {
     /// of its driver and where its token is submitted again.
     flying: Vec<(u64, u64, u32)>,
     pointed: bool,
+}
+
+/// The running SHA-256 of a record's lines behind its header, each with its line feed. A hold's line states it,
+/// as `ahead`, of the lines ahead of its own, and the replay holds that line to what the record then holds
+/// there. A record that lost a whole line, as a completion's, would otherwise replay that write as one with no
+/// terminal and pass its piece whatever it reads as. The header is bound to the hold by the trip record's members.
+#[derive(Default)]
+pub(crate) struct Seal(Sha256);
+
+impl Seal {
+    /// `take` takes `line`, with its line feed, as the next one.
+    pub(crate) fn take(&mut self, line: &[u8]) {
+        self.0.update(line);
+    }
+
+    pub(crate) fn stated(&self) -> String {
+        hex(&self.0.clone().finalize())
+    }
 }
 
 /// Stores the record's flag where it drops. A step that latches the record for its own length holds one, so the
@@ -610,6 +631,7 @@ impl Writes {
     pub(crate) fn over(journal: Box<dyn Journal>) -> Self {
         Self {
             journal,
+            seal: Seal::default(),
             next: 0,
             attaches: 0,
             latched: false,
@@ -759,6 +781,7 @@ impl Writes {
         let synced = (self.journal.append(line.as_bytes())).and_then(|()| self.journal.sync());
         self.latched = synced.is_err();
         if !self.latched {
+            self.seal.take(line.as_bytes());
             std::mem::forget(lasting);
         }
         !self.latched
@@ -2255,7 +2278,9 @@ impl<D: Disk> HoldAt<D> {
     /// queues its lines until its tenure returns, and an owner that is ended inside its tenure prints no
     /// queued line.
     fn tripped(&mut self, trip: &Trip, withheld: Option<DeviceStatus>, mut hold: Box<Hold>) {
+        let ahead = self.writes.borrow().seal.stated();
         let line = json!({ "held": {
+            "ahead": ahead,
             "instant": trip.of.instant.name(),
             "kept": trip.kept,
             "start": trip.start,

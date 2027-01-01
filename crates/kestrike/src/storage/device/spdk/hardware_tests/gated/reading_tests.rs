@@ -9061,17 +9061,20 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
     let of = Header::of(&whole).expect("the writes record's header");
     let text = String::from_utf8(whole).expect("the record's text");
     let (head, behind) = text.split_once('\n').expect("the header's line");
+    let mut ahead = behind.to_owned();
     if !behind.starts_with("{\"armed\":") {
         let (delta, payload) = PAYLOAD_AT_FILL;
         let armed = json!({ "armed": {
             "instant": of.instant.name(), "delta": delta, "payload": payload,
         } });
+        ahead = format!("{armed}\n{behind}");
         // The descriptor appends: behind the cut to no byte, the record is written again from its head.
         record.set_len(0).unwrap();
-        write!(record, "{head}\n{armed}\n{behind}").unwrap();
+        write!(record, "{head}\n{ahead}").unwrap();
     }
     let status = (!kept).then(|| json!({ "kernel": len }));
     let held = json!({ "held": {
+        "ahead": sha256_of(ahead.as_bytes()),
         "instant": of.instant.name(), "kept": kept, "start": start, "len": len, "status": status,
     } });
     writeln!(record, "{held}").unwrap();
@@ -9085,6 +9088,56 @@ fn held_beside(dir: &Path, kept: bool, (start, len): (u64, u32)) -> Trip {
         new,
         prefixes: Vec::new(),
         removed: Vec::new(),
+    }
+}
+
+/// `record`, whose last line states a hold, with that line's `ahead` as the wrapper of these lines states it:
+/// the SHA-256 of the bytes between the header's line and the hold's. A case that changes a record ahead of its
+/// hold's line, for a rule behind the seal, hands it on through this.
+pub(super) fn sealed(record: &str) -> String {
+    let (head, behind) = record.split_once('\n').expect("the header's line");
+    let lines = behind.strip_suffix('\n').expect("whole lines");
+    let (ahead, hold) = behind.split_at(lines.rfind('\n').map_or(0, |at| at + 1));
+    let mut hold: Value = serde_json::from_str(hold).expect("the hold's line");
+    hold["held"]["ahead"] = sha256_of(ahead.as_bytes()).into();
+    format!("{head}\n{ahead}{hold}\n")
+}
+
+/// The hold's line seals the lines ahead of it. A tenure completed two writes ahead of a kept hold, and the
+/// device lost the second. Over the whole record the check reads `check:completed-write`. A record that lost the
+/// second completion's line, or both lines of that write, replays as one of a write with no terminal or of none:
+/// without the seal the lost piece is judged by nothing and the cycle passes. With it such a record does not
+/// replay, whatever the reading of it gave, and the check reads `check:reading`.
+#[test]
+fn a_record_that_lost_a_line_ahead_of_its_hold_s_passes_no_lost_write() {
+    let (first, second) = ([write(0, 0, &piece(3)), completed(0, true)], 2 * UNIT);
+    let (stated, done) = (write(1, second, &piece(5)), completed(1, true));
+    let head = [piece(3), piece(0xee), piece(0x77)].concat();
+    let medium = medium_with(&head, FILL, &piece(4));
+    let (unstored, unread) = ((false, UNSTORED), (false, UNREAD));
+    for (gone, due) in [
+        (vec![], unstored),
+        (vec![&done], unread),
+        (vec![&stated, &done], unread),
+    ] {
+        let scratch = Scratch::new();
+        let dir = scratch.path();
+        tenured(dir, 1);
+        started(dir, 2);
+        let lines = [&first[..], &[stated.clone(), done.clone()]].concat();
+        std::fs::write(dir.join(WRITES), record(&lines)).unwrap();
+        kept_beside(dir, &medium, FILL);
+        let mut text = std::fs::read_to_string(dir.join(WRITES)).unwrap();
+        for line in &gone {
+            let line = format!("{line}\n");
+            assert_eq!(text.matches(&line).count(), 1, "{line}");
+            text = text.replace(&line, "");
+        }
+        std::fs::write(dir.join(WRITES), text).unwrap();
+        let stored = |settled: &[Judged]| observed(&mut Stored::of(&medium), settled);
+        taken(dir, &start(2), Road::Kernel, stored).unwrap();
+        let (result, _) = checked(dir, None, &passing_cell());
+        assert_eq!(verdict(&result), due, "lines away: {gone:?}");
     }
 }
 
@@ -10188,7 +10241,7 @@ fn the_replay_holds_a_hold_to_the_first_write_its_state_names_under_the_record_s
     // Why the record `stated` under the cases' instant does not replay under `instant`, or `None`.
     let refusal = |instant: Instant, stated: Vec<u8>| {
         let text = String::from_utf8(stated).unwrap();
-        replay(text.replace(HELD.name(), instant.name()).as_bytes()).err()
+        replay(sealed(&text.replace(HELD.name(), instant.name())).as_bytes()).err()
     };
     let replays = |instant: Instant, ahead: &[Value], at: (u64, usize)| {
         let refused = refusal(instant, record_under(regions, &held(instant, ahead, at)));
@@ -10980,7 +11033,7 @@ fn a_failed_qualified_rewrite_of_the_settled_image_leaves_the_read_at_a_landed_h
         ];
         let stated = record_under((at, far), &[&ahead[..], between, &behind].concat());
         let text = String::from_utf8(stated).unwrap();
-        let landed = text.replace(HELD.name(), Instant::SuffixLanded.name());
+        let landed = sealed(&text.replace(HELD.name(), Instant::SuffixLanded.name()));
         let stood = replay(landed.as_bytes()).unwrap().stood;
         let digest = |image: Beneath| match image {
             Beneath::Image(image) => Some(image.sha256),
@@ -11215,7 +11268,7 @@ fn the_replay_states_what_the_writes_ahead_left_under_each_piece_of_a_landed_hol
         } });
         let stated = record_under(PAYLOAD_AT_FILL, &[lines, &[held]].concat());
         let text = String::from_utf8(stated).unwrap();
-        let record = text.replace(HELD.name(), landed.name());
+        let record = sealed(&text.replace(HELD.name(), landed.name()));
         replay(record.as_bytes()).unwrap().stood
     };
     let three = [
