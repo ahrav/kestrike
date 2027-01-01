@@ -465,10 +465,24 @@ does this module's `check`, which runs it: the crash exercise's `check` judges s
   such record stands, a lost form record goes unseen, there and at both checks, the cell's own and the
   crash exercise's, which read the same records.
 
-The owner of a start that was given an instant leaves `cell-armed.<start>` with the instant in the same step,
-behind the form's record. An owner that its clock, its form or the owner lock refuses leaves none. Where an
-entry stands there that is not this start's, or that stands for a start given no instant, the owner exits 2
-ahead of its first custody step and the entry stays.
+The owner of a gated start leaves exactly one record on the start's instant in the same step, behind the
+form's record: `cell-armed.<start>` with the instant for a start that was given one, and `cell-given.<start>`
+for a start that was given none. Each states `started`, the SHA-256 of that start's own record, as the form's
+record does, so a record that another launch left under the same ordinal is refused as another start's. An
+owner that its clock, its form or the owner lock refuses leaves neither. Where an entry stands at either name
+that is not this start's, or that stands for a start given the other one, the owner exits 2 ahead of its
+first custody step and the entry stays. `cell-given` shows no entered tenure and is no record of a crash
+exercise: a plain start leaves it, and the check of the reading exercise does not refuse a cycle for it.
+
+A command that holds an accepted open of an earlier gated start reads that start's one record: the stream
+check of `start`, the crash exercise's `reuse` and `check`, and the look of a refused open behind `late`. A
+start that left neither record, or both, is refused there
+(`start N left neither cell-armed.N nor cell-given.N`), so a start whose record is gone does not read as a
+start that was given no instant. Behind an open of the fixture owner, which lodges neither record, no record
+is asked. The armed record of the form before this one stated no start; each reader refuses it as a record
+`of another form, run, cycle or ordinal`. The commands that read the last start's armed record with no open
+in hand (`fill`, `settle`, the zone loop's start and the crash exercise's `check` of its judged start) read
+as before, and refuse a record of the former form and of another launch as well.
 
 An armed tenure runs over a shape that ends 16 KiB below `KESTRIKE_CELL_BYTES`. The four units of 4 KiB at the
 end of those bytes are the named extents: no object, delta or checkpoint of an armed cycle's cache can lie there.
