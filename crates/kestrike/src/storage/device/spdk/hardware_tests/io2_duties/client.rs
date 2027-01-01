@@ -144,7 +144,8 @@ pub(super) struct Memory {
     /// them behind the owner's READY, and the one fragment of a small fill ahead of it where the session offers that.
     sources: BufferArena<TestPlatform>,
     releases: Releases,
-    /// The most flights of the client, which [`TapeClient::places`] hands on.
+    /// The most flights that a front keeps over the client, which [`TapeClient::places`] hands on. The client itself takes as
+    /// many flights as its callers start.
     places: u32,
     /// The owner's longest wait, which [`TapeClient`] holds each flight to.
     wait_us: u64,
@@ -647,12 +648,14 @@ impl<'m> TapeClient<'m> {
         Ok(())
     }
 
-    /// Gives up each flight that stands, for a caller that starts no more of them and turns the client on until it holds
-    /// none. No request that has not left is sent from here on. A flight that the product's client has not taken ends as an
-    /// error at the last reading. In the next turn a get that it took ends as an error, and so does a fill of which no frame
-    /// has left. A fill of which a frame has left sends no more of its data, and the client asks the owner to cancel it. It
-    /// ends by the owner's answer, which can still be that it published, or at its deadline. A later turn hands each such
-    /// end out, and one that a turn has read already stays as it was read.
+    /// Gives up each flight that stands, whoever started it, for a caller that starts no more of them and turns the client on
+    /// until it holds none. No request that has not left is sent from here on. A flight that the product's client has not
+    /// taken ends as an error at the last reading. In the next turn a get that it took ends as an error, and so does a fill
+    /// of which no turn has handed a frame to a send. A fill of which one has, also one that the link then refused, sends no
+    /// more of its data, and the client asks the owner to cancel it. It ends by the owner's answer, which can still be that it
+    /// published, or at its deadline. A later turn hands each such end out, and one that a turn has read already stays as it
+    /// was read. That is no bounded flush: a turn that is a cut hands out no end, so over a link that stays failed, or behind
+    /// an opening that failed, the count never falls. The caller leaves the client at such a cut.
     pub(super) fn withdraw(&mut self) {
         for flight in self
             .flights

@@ -747,7 +747,8 @@ fn a_front_starts_as_many_flights_as_the_client_has_places_for_and_no_more() {
 }
 
 /// A front is cut where the client holds another number of flights than the front has standing: one more, which another
-/// front started, and one fewer, whose end the front's caller read itself. A caller that turned the client until it holds
+/// front started, and one fewer, whose end the front's caller read itself. The first of the two cuts gives up the other
+/// front's get, which then ends as an error at once and as no hit or miss. A caller that turned the client until it holds
 /// no flight goes on with another front.
 #[test]
 fn a_front_is_cut_where_the_client_s_count_of_flights_is_not_its_own() {
@@ -763,10 +764,15 @@ fn a_front_is_cut_where_the_client_s_count_of_flights_is_not_its_own() {
         let mut left = armed(&plan, &rows, at, objects, client);
         assert_eq!(step(&mut left, client, at), Ok(false));
         assert_eq!(step(&mut idle, client, at), other(1, 0));
-        let at = at + WAIT_US;
-        let end = &mut |_, _, _| Ok(());
+        let at = at + 1;
+        let mut ends = Vec::new();
+        let end = &mut |flight: Flight, outcome, end_us| {
+            ends.push((flight.request.key, outcome, end_us));
+            Ok(())
+        };
         client.turn(&mut || Some(at), end).unwrap();
         assert_eq!(client.in_flight(), 0, "the flight that the caller read");
+        assert_eq!(ends, [(0, Outcome::Error, at)], "the other front's get");
         assert_eq!(step(&mut left, client, at), other(0, 1));
         let mut next = armed(&plan, &rows, at, objects, client);
         assert_eq!(step(&mut next, client, at), Ok(false));

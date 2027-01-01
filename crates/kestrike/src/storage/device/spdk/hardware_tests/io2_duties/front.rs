@@ -43,12 +43,17 @@
 //!   last poll behind the reading that ends it and those of an earlier one ahead of it. The same work for each other request
 //!   that stands meanwhile is inside the sample as well, and so is the generation of a fill that is started meanwhile.
 //! - LOAD-UNSAMPLED: a load hands out no sample.
-//! - ONE-FRONT: a front counts each flight that ends in a step of it, and one of an open tape samples it. It is cut where
+//! - ONE-FRONT: a front counts each flight that ends in a step of it, and one of an open tape samples it. The step that
+//!   counts an end hands its sample out, and a cut of the sample's taker ends that step: an end that the client read in the
+//!   same poll and has not handed out then has no count and no sample. So the counts are a whole tape's only where its
+//!   front answered that it is done. A front is cut where
 //!   the client holds another number of flights than the front has standing. The comparison shows that the numbers agree and
 //!   not whose the flights are, so a client goes from one front to the next once the first has answered that it is done, and
 //!   a front that its caller left is stepped no more. The first cut ends a front: each later step answers it again and does
 //!   nothing else. In the step that cuts it the front withdraws the flights that stand ([`TapeClient::withdraw`]), so a
-//!   caller that turns the client on until it holds no flight sends no request that had not left. A caller that leaves a
+//!   caller that turns the client on until it holds no flight sends no request that had not left. It withdraws another
+//!   front's flights among them, which then read as errors there. So a front that is stepped over a client that is not its
+//!   own costs the other one its requests, and nothing here keeps the two apart. A caller that leaves a
 //!   front ahead of its end with no cut withdraws them itself where it wants the same.
 
 use std::collections::VecDeque;
