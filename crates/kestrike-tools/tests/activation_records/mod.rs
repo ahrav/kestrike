@@ -1180,6 +1180,43 @@ fn a_header_or_delimiter_line_behind_four_blanks_opens_no_header_table() {
     assert_eq!(said, pass(&base));
 }
 
+/// A tag's name is of ASCII letters, so a line that opens with `<script>` ends the table, and one
+/// with a long s (U+017F) in the place of that `s` is a row of it. A reader that folds the long s
+/// into an `s`, or the Kelvin sign (U+212A) into a `k`, ends the table there: a base with such a line
+/// above its row reads as one with no number, and a raised head as one that lost its row.
+#[test]
+fn a_row_that_opens_with_a_name_of_no_ascii_tag_ends_no_header_table() {
+    let repo = Repo::new("activation-records-folded-tag");
+    let led = |line: &str, revision: &str| {
+        let row = format!("| Revision | {revision} |\n");
+        revised(revision).replace(&row, &format!("{line}\n{row}"))
+    };
+    let mut base = repo.commit(&[(PATH, revised("41"))]);
+    for line in [
+        "<\u{17f}cript> | note",
+        "<lin\u{212a}> | note",
+        "<\u{212a}>",
+    ] {
+        let marked = repo.commit(&[(PATH, led(line, "42"))]);
+        let pass = format!("changed runbooks: 1; each reads a `Revision` above that of {base}\n");
+        assert_eq!(passed(revisions(&repo, &["--base", &base])), pass, "{line}");
+        repo.commit(&[(PATH, revised("42"))]);
+        let refusal = format!(
+            "activation-records: {PATH}: at the head `Revision` reads 42, and at the base {marked} \
+             `Revision` reads 42; a changed runbook reads a number above its base's\n"
+        );
+        let said = refused(revisions(&repo, &["--base", &marked]));
+        assert_eq!(said, refusal, "{line}");
+        base = repo.commit(&[(PATH, revised("41"))]);
+    }
+    for line in ["<script> | note", "<LINK> | note", "<K>"] {
+        repo.commit(&[(PATH, led(line, "43"))]);
+        let said = refused(revisions(&repo, &["--base", &base]));
+        let lost = "at the head the header table holds no row `Revision`, and at the base ";
+        assert!(said.contains(lost), "{line}: {said}");
+    }
+}
+
 /// The name of a runbook that turns from a file into a directory, or back, stands in the trees of
 /// both commits. A comparison of files alone sees one file lost and another made, and says that
 /// no runbook changed.

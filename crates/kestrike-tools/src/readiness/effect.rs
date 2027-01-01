@@ -66,10 +66,11 @@ static UNCLOSED: LazyLock<Regex> = LazyLock::new(|| classes::compiled(TAGGED));
 /// `HTML_OPENS` matches, behind at most three spaces, a line that opens an HTML block: `<!--`,
 /// `<![CDATA[`, `<!` ahead of an ASCII letter, `<?`, a listed tag name behind `<` or `</` and ahead
 /// of a space, a tab, `>`, `/>` or the line's end, and a tag of any name with no attribute that
-/// stands alone on its line.
+/// stands alone on its line. A name is read in either case of its ASCII letters alone: U+017F is no
+/// `s` of one and U+212A no `k`.
 static HTML_OPENS: LazyLock<Regex> = LazyLock::new(|| {
     classes::compiled(concat!(
-        r"(?i)\A {0,3}<(?:!(?:--|\[CDATA\[|[a-z])|\?",
+        r"(?i-u)\A {0,3}<(?:!(?:--|\[CDATA\[|[a-z])|\?",
         r"|/?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup",
         r"|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset",
         r"|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol",
