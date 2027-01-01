@@ -527,14 +527,19 @@ pub(super) fn dead_votes(agent: &Agent) -> Vec<Vec<u8>> {
 
 pub(super) fn nominated(records: &[ShardRecord], statuses: &[Status]) -> (Agent, Outputs) {
     let mut agent = synced(records, statuses);
-    for t in [10, 20, 30] {
-        at(&mut agent, t, &[]);
-    }
-    let votes = dead_votes(&agent);
-    at(&mut agent, 30, &votes);
-    let votes = dead_votes(&agent);
-    let out = at(&mut agent, 40, &votes);
+    let out = nominate(&mut agent);
     (agent, out)
+}
+
+/// Turns `agent` at 10, 20, 30 and 40 with the DEAD replies of its probers, which sends its nominations at 40.
+pub(super) fn nominate(agent: &mut Agent) -> Outputs {
+    for t in [10, 20, 30] {
+        at(agent, t, &[]);
+    }
+    let votes = dead_votes(agent);
+    at(agent, 30, &votes);
+    let votes = dead_votes(agent);
+    at(agent, 40, &votes)
 }
 
 #[test]
@@ -6115,6 +6120,14 @@ pub(crate) fn row_of(agent: &Agent, volume: VolumeId) -> Option<(Run, Phase)> {
     (agent.statuses.iter())
         .find(|kept| kept.status.volume == volume)
         .map(|kept| (kept.status.run(), kept.status.phase))
+}
+
+/// The time of the last sync that `agent` accepted, with the generation and the attempts its record of `shard`
+/// read.
+pub(crate) fn last_sync(agent: &Agent, shard: Shard) -> Option<(u64, (ShardGeneration, u32))> {
+    let synced = agent.synced.as_ref()?;
+    let &(_, generation, attempts, _) = synced.iter().find(|listed| listed.0 == shard)?;
+    Some((agent.gaps.counted_from?, (generation, attempts)))
 }
 
 /// A predecessor's final held status delivered after a successor that reuses its process id started and served:
