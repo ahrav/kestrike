@@ -2431,7 +2431,8 @@ fn holding_peer(
 }
 
 /// A remote whose descriptor cannot be copied still hands out a look, and the look fails with the copy's error
-/// each time it is asked: a connection with no look would read as one whose peer has not ended. Under a soft
+/// each time it is asked: a remote with no look would be read as a look that failed too, with the copy's error
+/// untold. Under a soft
 /// limit of 3 open files the system refuses the copy, which asks for a descriptor at 3 or above. The remote
 /// connects first, the case opens no descriptor under the lowered limit, and the peer holds its socket
 /// throughout.
@@ -2488,7 +2489,7 @@ fn a_look_whose_poll_fails_fails_with_the_poll_s_words_and_reads_not_ended_once_
 }
 
 /// The look of a remote whose call ended its stream reads as ended: the remote closed that connection itself,
-/// so no peer stands behind it. A remote that gave no look there would read as one whose peer has not ended.
+/// so no peer stands behind it. A remote that gave no look there would be read as a look that failed.
 #[test]
 fn a_remote_whose_call_ended_its_stream_hands_out_a_look_that_reads_ended() {
     let scratch = state_scratch();

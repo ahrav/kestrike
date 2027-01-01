@@ -223,8 +223,9 @@ the cache's own owner.
   them, and exits 0. A plain fill that ends with another status prints no such line. A fill whose own
   `KESTRIKE_CELL_INSTANT` names one of the six states of a fill, behind a gated owner's open record whose
   start armed that state, prints `INSTANT` and the state's word behind the confirmed record of the hold at
-  which the owner parks. A fill that is cut there prints no `FILLED`, and one that sent the whole pattern
-  with no hold prints `FILLED` and exits 1; "The hold and the trip record" states the line and the exits.
+  which the owner parks. A fill that is cut there short of its whole pattern prints no `FILLED`, and one that
+  sent the whole pattern with no hold prints `FILLED` and exits 1; "The hold and the trip record" states the
+  line and the exits.
 - **`check`** runs the case `storage::device::spdk::hardware_tests::gated::commands::check` with the words of
   both starts, behind `!start`. Its lines and codes are stated below.
 - **`replace`** runs the case `storage::device::spdk::hardware_tests::gated::commands::replace` in a cycle of
@@ -1155,24 +1156,25 @@ behind a write's submit that unwound in the driver ahead of the hold's write: th
 write, which the hold's count of the writes ahead of its own then lacks, so the first write the hold would
 take passes on behind an `unheld` line that says so. The two segment states hold
 the tenure's first payload write, so they need every class of the workload to give a record, its header
-included, longer than the tenure's buffer, 16,384 bytes by default, and a payload no longer than one
-extent's: a first fill of one write
+included, longer than the tenure's buffer, 16,384 bytes by default: a first fill of one write
 command would have its header's write held as a later segment, and the `INSTANT` line of such a cycle would
 then name a segment state for a hold at the header's write. The gated `start` refuses such a workload: under
 `segment-write` and `segment-landed` it exits 2 ahead of its launch where a class gives a record of at most
-the buffer's bytes or a payload of more than an extent's, and its refusal names the payload, the record and
-both bounds. The writer cuts the encoded record at the buffer, so the record counts the header that the
+the buffer's bytes, and its refusal names the payload, the record and the buffer's bytes. The writer cuts the
+encoded record at the buffer, so the record counts the header that the
 encoder gives the payload at the cell's chunk length of 8,192 bytes: a payload of 16,264 bytes has a record
-of 16,384 bytes and is one write command, and a payload of 16,265 bytes has a record of 16,385 and is two. At
-the `start` the sizing refuses a payload of more than an extent's ahead of this refusal, under every word. The
-owner of the cycle's first tenure repeats the refusal on the shape it serves under, behind its own read of
+of 16,384 bytes and is one write command, and a payload of 16,265 bytes has a record of 16,385 and is two. A
+payload of more than an extent's does not reach this refusal: the sizing turns it down first, under every
+word. The
+owner of the cycle's first tenure repeats the segment states' refusal on the shape it serves under, behind its
+own read of
 the cut record, and exits 2 ahead of its armed record; its start then ends as behind a unit that left no open
 record, with exit 1. A cut record shapes the owner's buffer: at the 262,144 bytes of the network-disk kind's
 shape, above the record of every class that fits one extent, that owner refuses every workload at a segment
 state. A crash's point at
 a segment state is not refused: "The point of a crash exercise's kill" states what it holds. The two header
-states need a fill of more than one write command, and no command of this tree refuses a workload that falls
-short of that.
+states add no ruling of their own on a segment: under them no command of this tree holds a workload's
+records to the buffer.
 
 Two commands print a line for the hold: `INSTANT` and the state's word, one flushed line, once the trip
 record stands confirmed and states the command's run, cycle, start and state, by the start record's digest.
