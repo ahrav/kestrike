@@ -361,8 +361,9 @@ Close the recording with one read: `.runbooks[<id>]` in the document that
 the recorded digests cover other bytes than the tree holds. `check` ends at
 exit 0 for that too, with an empty standard error, and the runbook's header
 keeps its word. So a header that reads `VERIFIED` says what the last recorder
-wrote; whether it still holds is this one read, and a reader who relies on the
-word takes it first.
+wrote. This one read checks the entry's status in the index against the bytes
+of the tree, and a reader who relies on the word takes it first. For readiness,
+`judge` also checks the supplied rehearsal record and the rehearsal's age.
 
 ## Changing a runbook or the rows it answers
 

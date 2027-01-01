@@ -235,11 +235,12 @@
 //!   that confirms its run record by that rerun.
 //!
 //! A run record reads VERIFIED only through its package's function in [`CONFIRMS`], so a package
-//! with a null `judge` grades its run record at most UNVERIFIED, marked `unjudged`. A clause with a
-//! bound grades only items off the floors, so a missed budget is a gap an exception may cover, and
-//! each class row graded here whose applicable kinds include simulation and at least one other kind
-//! holds its simulation safety item on the safety floor. [`GAMEDAY_SAFETY`] fixes the items of each
-//! package that stay on the safety floor, so a
+//! with a null `judge` grades its run record at most UNVERIFIED. A grade that is still VERIFIED
+//! behind the aging becomes UNVERIFIED and is marked `unjudged`; no other grade is so marked. A
+//! clause with a bound grades only items off the floors, so a missed budget is a gap an exception
+//! may cover, and each class row graded here whose applicable kinds include simulation and at least
+//! one other kind holds its simulation safety item on the safety floor. [`GAMEDAY_SAFETY`] fixes
+//! the items of each package that stay on the safety floor, so a
 //! staged safety failure stays outside every exception. Each item of a package carries the
 //! `guardrail` invalidator and, where the package names a profile, the `manifest` one. Each item of
 //! a tabletop carries the `runbook` invalidator, since the tabletop walks a runbook; so does each
@@ -572,9 +573,8 @@
 //!   a verdict outside its mode's words UNVERIFIED.
 //!
 //! A missing [`CONFIRMS`] entry marks a package whose catalog entry leaves the owning judge null.
-//! Where aging leaves a run record of such a package VERIFIED, `judge` grades it UNVERIFIED, marks
-//! it `unjudged`, and forms the reason by appending `unjudged` to the producer's verdict; every
-//! other grade stands.
+//! `judge` lowers and marks the grade of its run record as stated with the catalog's `judge`, and
+//! forms the reason by appending `unjudged` to the producer's verdict.
 //!
 //! A fault-injection episode that the controller's own abort stopped passes the status rule, which
 //! asks of every other episode the status COMPLETED. A HELD
