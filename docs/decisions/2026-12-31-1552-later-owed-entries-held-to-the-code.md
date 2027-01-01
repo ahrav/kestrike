@@ -9,9 +9,10 @@ show was held against the tree; of a changed entry the reading took the
 words that the landing changed, each with its sentence. A statement of a
 past run, of a host, of a kernel or of an upstream tool was not judged.
 Two dated sentences were held against a later commit of the base branch
-than the rest, each against the commit that brought the code it states,
-which the sentence names: the second one of the entry of 2026-12-22 that
-opens "A phase line of a driver's file states `poll_turns`", against
+than the rest, each against the commit of that branch's first-parent
+history that brought the code it states, which the sentence names: the
+second one of the entry of 2026-12-22 that opens "A phase line of a
+driver's file states `poll_turns`", against
 `51f4b27234717fca83e814f77a4452f2d09c13d0`, and the third one of the
 entry of 2026-12-21 that opens "The watermark log judges a file's owner
 and mode by one rule", on the soak store's admission of its records,
