@@ -180,6 +180,10 @@ fn normalized(text: &str, name: &str) -> String {
 
 fn shown(text: &str, input: &Path, path: Option<&str>) -> String {
     let mut text = text.replace(input.to_str().expect("UTF-8"), "{input}");
+    // The judge names a run's file behind every link of the receipt's directory.
+    if let Ok(resolved) = input.canonicalize() {
+        text = text.replace(resolved.to_str().expect("UTF-8"), "{input}");
+    }
     if path.is_some_and(|path| path.ends_with(".json") || path.ends_with(".jsonl")) {
         for name in MEMBERS {
             text = normalized(&text, name);
@@ -474,7 +478,8 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
     assert_eq!(executed, ROWS.len(), "the executed rows");
 }
 
-/// The case lays the document's manifest and its two paired receipts as a sweep's roles leave
+/// The files and the arguments of a `judge` of the host pair: the document's manifest and its
+/// two paired receipts as a sweep's roles leave
 /// them: each receipt in a run directory of its own under one artifacts directory, beside the
 /// standard output and standard error transcripts of its case, which print what the receipt
 /// records, the case's summary lines on the one and each recorded witness on the other, and, in
@@ -486,12 +491,7 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
 /// recorded receipts come from a lane that wrote no outcome of its read behind a case, so each
 /// exit event here holds, as `mappings_unchanged`, the one digest its case records ahead of
 /// the case and behind it, in the receipt and in the log alike.
-/// The launcher's `judge` credits the profile over the two receipt paths and leaves every laid
-/// file's bytes as they were laid, which a judge that truncates a transcript does not.
-#[test]
-fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_runs() {
-    let document = document();
-    let inputs = object(&document, "inputs", "the document");
+fn paired_run(document: &Value) -> (Object, Vec<Value>) {
     let word = |text: &str| Value::String(text.into());
     let mut files = Object::new();
     files.insert("manifest.json", word("@plain"));
@@ -505,7 +505,7 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
     let (mut log, mut events) = (String::new(), Vec::new());
     for role in ["owner", "client"] {
         let name = format!("paired-{role}");
-        let text = string(member(&document, "inputs", "the document"), &name, "inputs");
+        let text = string(member(document, "inputs", "the document"), &name, "inputs");
         let mut receipt = json::parse(text).expect("the receipt is JSON");
         let Value::Object(top) = &mut receipt else {
             panic!("the receipt is an object")
@@ -606,20 +606,61 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
     );
     let events: String = events.iter().map(|(_, line)| format!("{line}\n")).collect();
     files.insert(log, word(&events));
+    (files, argv)
+}
+
+/// The row of a `judge` over `files` with the arguments `argv`, as a row of the document: the
+/// row's name, the exit status and the one line on standard output it expects, no line on
+/// standard error and no file written or changed.
+fn judged_row(name: &str, files: Object, argv: Vec<Value>, exit: u64, line: &str) -> Value {
+    let word = |text: &str| Value::String(text.into());
     let mut row = Object::new();
-    row.insert(
-        "name",
-        word("judge: the paired receipts beside their runs' files"),
-    );
+    row.insert("name", word(name));
     row.insert("argv", Value::Array(argv));
     row.insert("env", Value::Object(Object::new()));
     row.insert("files", Value::Object(files));
-    row.insert("exit", Value::Integer(0_u64.into()));
-    let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
-    row.insert("stdout", word(credited));
+    row.insert("exit", Value::Integer(exit.into()));
+    row.insert("stdout", word(line));
     row.insert("stderr", word(""));
     row.insert("written", Value::Array(Vec::new()));
-    replay(&top(), inputs, &Value::Object(row));
+    Value::Object(row)
+}
+
+/// The launcher's `judge` credits the profile over the two receipt paths of [`paired_run`] and
+/// leaves every laid file's bytes as they were laid, which a judge that truncates a transcript
+/// does not.
+#[test]
+fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_runs() {
+    let document = document();
+    let (files, argv) = paired_run(&document);
+    let credited = "host-pair: credited on platform row x86_64-nitro-ebs\n";
+    let name = "judge: the paired receipts beside their runs' files";
+    let row = judged_row(name, files, argv, 0, credited);
+    replay(&top(), object(&document, "inputs", "the document"), &row);
+}
+
+/// The command turns a run down for its files. The run of [`paired_run`] is laid without the
+/// client's standard error transcript and with every other file as the credited case lays it.
+/// The launcher's `judge` exits 1 with the one line that names the client's case and the
+/// transcript its run directory lacks, and leaves every laid file as it was laid. A command
+/// that judges the two receipts alone credits the profile.
+#[test]
+fn the_launcher_s_judge_refuses_the_paired_receipts_beside_a_run_that_lacks_a_transcript() {
+    let document = document();
+    let (mut files, argv) = paired_run(&document);
+    let case = "net::host_pair_tests::the_client_fetches_the_volume";
+    let lost = format!("artifacts/client/{}.stderr", case.replace("::", "-"));
+    assert!(
+        files.remove(&lost).is_some(),
+        "the run lays the client's standard error transcript at {lost}"
+    );
+    let refused = format!(
+        "host-pair: not credited: role client uncredited by its run's files: {case} has no \
+         standard error transcript at '{{input}}/{lost}': No such file or directory (os error 2)\n"
+    );
+    let name = "judge: the paired receipts beside a run that lacks a transcript";
+    let row = judged_row(name, files, argv, 1, &refused);
+    replay(&top(), object(&document, "inputs", "the document"), &row);
 }
 
 fn laid(label: &str, files: &[(&str, &str)]) -> (Scratch, PathBuf, BTreeMap<String, String>) {
