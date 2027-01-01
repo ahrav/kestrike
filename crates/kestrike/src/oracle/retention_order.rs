@@ -25,6 +25,9 @@ use super::verdict::{Inconclusive, RuleText, Violation};
 
 const LABELS: usize = MAX_LABELS_PER_KEY;
 
+/// The operations and the activations that a mask has places for.
+const WIDTH: usize = u128::BITS as usize;
+
 /// A captured entry that one activation from its cut is judged on.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Claim<'r> {
@@ -617,7 +620,8 @@ impl<'r, 'l> Orders<'r, 'l> {
             losses.next().map(|of| of.1)
         };
         let index = self.index(step.at);
-        let behind = from.passed & (1 << (index + 1)) != 0;
+        // The last activation of a full mask has none behind it.
+        let behind = index + 1 < self.bounds.len() && from.passed & (1 << (index + 1)) != 0;
         let passed = behind.then(|| {
             let mut next = from.clone();
             self.enter(&mut next, index + 1);
@@ -798,10 +802,10 @@ impl<'r, 'l> Orders<'r, 'l> {
         })
     }
 
-    /// Refuses a key with more operations than a search has places for, which no history
-    /// that admission takes has.
+    /// Refuses a key with more operations or more activations than a search has places
+    /// for, which no history that admission takes has.
     fn bounded(&self, limit: u32) -> Result<(), Inconclusive> {
-        if self.ops.len() > u128::BITS as usize {
+        if self.ops.len().max(self.bounds.len()) > WIDTH {
             return Err(Inconclusive::SearchBound { limit });
         }
         Ok(())
@@ -871,6 +875,7 @@ pub(super) fn orders<'r, 'l>(
         let later = activations
             .iter()
             .enumerate()
+            .take(WIDTH)
             .filter(|(_, of)| of.tenure > log.tag(row) && row.interval().0 > of.at.0);
         later.fold(0_u128, |later, (index, _)| later | 1 << index)
     };
@@ -880,6 +885,7 @@ pub(super) fn orders<'r, 'l>(
     let pairs = activations
         .iter()
         .enumerate()
+        .take(WIDTH)
         .flat_map(|(index, activation)| {
             activations[..index]
                 .iter()
@@ -918,7 +924,7 @@ pub(super) fn orders<'r, 'l>(
         });
     }
     let mask = |picked: &dyn Fn(&Row) -> bool| {
-        let ops = ops.iter().enumerate().take(u128::BITS as usize);
+        let ops = ops.iter().enumerate().take(WIDTH);
         let picked = ops.filter(|(_, row)| picked(row));
         picked.fold(0_u128, |ops, (at, _)| ops | 1 << at)
     };

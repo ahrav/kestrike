@@ -14,12 +14,12 @@ use super::drop_tests::{
     retried_where_the_key_search_decides,
 };
 use super::golden::{
-    A, ACK, B, BODY, C, FAILED, HIT, J, K, MISSING, Position, bytes, completion_as_durability,
-    goldens, held_read_across_invalidation, matching_retry, put_then_get, put_then_lookup,
-    receipt_without_write, resolved, timed_out_publication, upload_as_durability,
+    A, ACK, B, BODY, C, FAILED, HIT, J, K, MISSING, Position, RECOVERED, bytes,
+    completion_as_durability, goldens, held_read_across_invalidation, matching_retry, put_then_get,
+    put_then_lookup, receipt_without_write, resolved, timed_out_publication, upload_as_durability,
 };
 use super::history::History;
-use super::ids::{ClockSample, Label, OpId, ResourceKind};
+use super::ids::{ClockSample, CutId, Label, OpId, ResourceKind, Tenure};
 use super::obligation::Obligation;
 use super::recorder::Recorder;
 use super::row::{Field, Row};
@@ -1144,6 +1144,30 @@ fn retained_custody_crosses_many_windows() {
             }
             let (collapsed, _) = fed(&rows, &cuts, LIMITS, |_| 0).collapsed();
             assert!(collapsed > 128, "the lookups collapse across windows");
+        }
+    }
+}
+
+/// A continuation takes more activations than one history has rows. The search of a
+/// key's retained sets has places for 128 of them, the first tenure's among them, and
+/// says that it stops at one more.
+#[test]
+fn a_key_behind_more_activations_than_a_search_has_places_for_is_not_judged() {
+    for (restarts, judged) in [(127, true), (128, false)] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        for g in 1..=restarts {
+            s.activate(RECOVERED, Some(Tenure { g, a: 0 }), Some(CutId(0)));
+        }
+        let rows = s.finish().rows().to_vec();
+        let verdict = fed(&rows, &[100], LIMITS, |_| 0).finish();
+        let stopped = Verdict::Inconclusive(Inconclusive::SearchBound {
+            limit: LIMITS.search,
+        });
+        if judged {
+            assert!(matches!(verdict, Verdict::Pass(_)), "{verdict:?}");
+        } else {
+            assert_eq!(verdict, stopped);
         }
     }
 }

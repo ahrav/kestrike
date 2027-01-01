@@ -353,6 +353,27 @@ fn damage_of_the_whole_volume_excuses_a_capture_whose_unit_a_restore_may_have_re
     }
 }
 
+/// The eviction stands under the last activation that a history has rows for, and the
+/// key never held its label.
+#[test]
+fn a_refused_row_under_the_last_activation_of_a_full_history_is_named() {
+    for count in [126, 127] {
+        let mut s = Script::new();
+        let tenures = (1..=count).map(|g| Tenure { g, a: 0 });
+        let last = tenures.clone().last();
+        for tenure in tenures {
+            s.activate(RECOVERED, Some(tenure), Some(CutId(0)));
+        }
+        s.in_tenure(last);
+        s.evict(K, A);
+        let Verdict::Violation(failed) = check(&s.finish()) else {
+            panic!("the eviction removes nothing after {count} activations");
+        };
+        let named = "a removal of a label the key never held";
+        assert_eq!(failed.rule.text(), named, "{count}");
+    }
+}
+
 /// `history` with `misses` lookups that miss, each open from ahead of step `from` to
 /// behind step `to`, from one.
 fn beside_misses(history: &str, misses: u8, (from, to): (usize, usize)) -> Vec<Step> {
