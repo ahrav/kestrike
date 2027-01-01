@@ -242,8 +242,11 @@
     `admitted` is an admission and no refusal. The file is `{directory_file}` only where the document's `run.directory`
     reads `{directory_file}`, character for character; under another path record the path printed and attach no reading
     of `{directory_file}` to the document. Such a tick reads no source, so every `complete` flag reads false and
-    `sources-unread`, `instances-unread` and `volumes-unread` fire with no provider fault. Step 2 does not apply: go to
-    step 3's repair of the directory file.
+    `sources-unread`, `instances-unread` and `volumes-unread` fire with no provider fault. Step 2 does not apply. On
+    the zone referral in the Precondition, return the reading to the sending step without repair. Its directory
+    refusal route leaves a hold edit with the run that made it. A step 3 repair of an unrelated edit needs an entry
+    to this runbook apart from the referral and step 3's proof and approvals. Outside that referral, go to step 3's
+    repair of the directory file.
   - No document counts: a reply lacks one of the three values, the unit reads another state than `active`, the two
     replies print different `InvocationID`s, or the document's `run.invocation` reads `null` or another value than the
     replies'. In steps 1 and 2 take `ActiveState`, `InvocationID` and `ExecMainStartTimestamp` together in one
