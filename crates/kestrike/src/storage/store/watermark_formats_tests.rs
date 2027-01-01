@@ -4162,11 +4162,128 @@ fn a_log_restored_during_a_reload_stands_at_the_displaced_name_and_refuses_each_
     );
 }
 
+/// PRESENCE-KEPT over the stops of an open, its sweep and its reload, from a log of each format. The open is stopped
+/// ahead of each of its steps, where the three names hold what a crash there leaves, and it is run with each of its
+/// steps failing. Each set of files found that way is opened in turn, until no open gives a new one; a power cut ahead
+/// of the directory's sync leaves an earlier one of these sets. In every set the file at the displaced name holds the
+/// log's marks, and the log's observations or none. An open left to run removes it, returns the log's marks and leaves
+/// the log alone in the directory, so no raise of a client meets a displaced file.
+#[test]
+fn each_stop_of_an_open_leaves_a_displaced_file_with_the_log_s_observations_or_none() {
+    use std::cell::RefCell;
+    use std::os::fd::AsFd;
+    use std::rc::Rc;
+
+    use crate::bind::record_step::{Scripted, scripted_run};
+
+    type Files = [Option<Vec<u8>>; 3];
+    let directory = crate::scratch::own_dir(&temp_base(), "watermark-stops", 0o700);
+    let names = ["mark", "mark.tmp", "mark.displaced"].map(|name| directory.join(name));
+    let look = {
+        let names = names.clone();
+        move || -> Files { names.each_ref().map(|name| std::fs::read(name).ok()) }
+    };
+    let lay = |files: &Files| {
+        for (name, file) in names.iter().zip(files) {
+            std::fs::remove_file(name).ok();
+            file.iter().for_each(|bytes| put(name, bytes));
+        }
+    };
+    let open = || {
+        let held = std::fs::File::open(&directory).unwrap();
+        let mut log = FileLog::new(names[0].clone()).unwrap();
+        let kept = log.swept(held.as_fd()).1;
+        kept.is_empty().then(|| log.reload().ok()).flatten()
+    };
+    // The files by what they hold: format 2, format 3 with the observations, and the conversion's format 3.
+    let told = |files: &Files| {
+        files.each_ref().map(|file| match file.as_deref() {
+            None => "-",
+            Some(V2) => "2",
+            Some(V3) => "3",
+            Some(bytes) if bytes == converted() => "converted",
+            Some(_) => "other",
+        })
+    };
+    let rows = [
+        (V3, vec![["3", "-", "-"], ["3", "-", "3"]]),
+        (
+            V2,
+            vec![
+                ["2", "-", "-"],
+                ["2", "-", "converted"],
+                ["2", "converted", "-"],
+                // The removal of the displaced file failed, and the open was stopped behind its stage's link.
+                ["2", "converted", "converted"],
+                ["converted", "-", "-"],
+                ["converted", "-", "2"],
+                ["converted", "-", "converted"],
+            ],
+        ),
+    ];
+    for (log, expected) in rows {
+        let mut found: Vec<Files> = vec![[Some(log.to_vec()), None, None]];
+        let mut next = 0;
+        while let Some(files) = found.get(next).cloned() {
+            next += 1;
+            let seen = Rc::new(RefCell::new(Vec::new()));
+            let run = |outcomes: &[_]| {
+                lay(&files);
+                let (seen, look) = (Rc::clone(&seen), look.clone());
+                scripted_run(outcomes, move |_| seen.borrow_mut().push(look()), open)
+            };
+            let (opened, steps) = run(&[]);
+            let held = Watermark::decode(files[0].as_ref().unwrap()).unwrap();
+            assert_eq!(opened, Some(held), "{:?}: the open", told(&files));
+            let left = look();
+            assert_eq!(told(&left)[1..], ["-", "-"], "{:?}", told(&files));
+            seen.borrow_mut().push(left);
+            for (at, (step, _)) in steps.iter().enumerate() {
+                let passed = steps[..at].iter().filter(|(earlier, _)| earlier == step);
+                let mut outcomes: Vec<_> = passed.map(|_| (*step, Scripted::Pass)).collect();
+                outcomes.push((*step, Scripted::Errno(libc::EIO)));
+                drop(run(&outcomes));
+                seen.borrow_mut().push(look());
+            }
+            for files in seen.take() {
+                if !found.contains(&files) {
+                    found.push(files);
+                }
+            }
+        }
+        for files in &found {
+            let [Some(log), _, Some(displaced)] = files else {
+                continue;
+            };
+            let [log, displaced] = [log, displaced].map(|file| Watermark::decode(file).unwrap());
+            let marks = log.unobserved();
+            assert_eq!(
+                displaced.unobserved(),
+                marks,
+                "{:?}: the marks",
+                told(files)
+            );
+            assert!(
+                displaced == log || displaced == marks,
+                "{:?}: the displaced file's observations",
+                told(files)
+            );
+        }
+        let mut found: Vec<_> = found.iter().map(told).collect();
+        found.sort_unstable();
+        assert_eq!(
+            found, expected,
+            "the files at the log's name, its staging name and its displaced name"
+        );
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
 /// PRESENCE-KEPT over the log and the file at its displaced name, which hold one shard record's mark and no
-/// adopted checkpoint. Where the displaced file holds an observation that the log lacks, two starts in a row
-/// refuse, and both files stand as they were laid: the log is at that version with none or another one, or at a
-/// later version with none, or of format 2. Otherwise the start loads the log's own mark and removes the
-/// displaced file: the log holds the observation, or one of its own at a later version.
+/// adopted checkpoint. Where the displaced file holds an observation that the log does not hold at the same
+/// version, two starts in a row refuse, and both files stand as they were laid: the log holds none or another one,
+/// or one at a later version, or is of format 2. Otherwise the start loads the log's own mark and removes the
+/// displaced file, whose observation is the log's or none.
 #[test]
 fn a_displaced_log_stands_while_it_holds_an_observation_that_the_log_lacks() {
     use std::io::ErrorKind::AlreadyExists;
@@ -4207,6 +4324,12 @@ fn a_displaced_log_stands_while_it_holds_an_observation_that_the_log_lacks() {
             false,
         ),
         (
+            "an unnamed one of another E than the log's, each beside the same mark",
+            log(3, Observed::Unnamed(4, 1)),
+            log(3, unnamed),
+            false,
+        ),
+        (
             "none, and one in the log",
             log(3, named(1)),
             log(3, none),
@@ -4220,9 +4343,21 @@ fn a_displaced_log_stands_while_it_holds_an_observation_that_the_log_lacks() {
             false,
         ),
         (
-            "one of an earlier version, and the log's own",
+            "one of an earlier version, and another in the log",
             log(4, named(1)),
             log(3, unnamed),
+            false,
+        ),
+        (
+            "one of an earlier version, and the same one in the log",
+            log(4, named(1)),
+            log(3, named(1)),
+            false,
+        ),
+        (
+            "none of an earlier version, and one in the log",
+            log(4, named(1)),
+            log(3, none),
             true,
         ),
         (

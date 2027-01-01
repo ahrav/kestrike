@@ -158,12 +158,12 @@ configuration, and no command ends by that signal.
   ahead of the `watermark`'s and none that conflicts with them. A shard
   record's mark also holds the checkpoint presence last observed at its
   version, and an entry that holds one stands ahead of a `watermark` that
-  holds neither the same one nor one of its own at a later version of that
-  record. A `watermark` of format 2 has no place for a presence, so beside one
-  an entry that holds any presence stays. A presence of the `watermark`'s own
-  at a later version counts as read behind the entry's: the two files do not
-  show whether the client that read it knew the entry's, as it did not where
-  a copy from ahead of that observation was put back between the two. Over any
+  does not hold the same one at the same version. A `watermark` of format 2
+  has no place for a presence, so beside one an entry that holds any presence
+  stays. A presence of the `watermark`'s own at a later version does not
+  count, since the entry can refuse a record which that one admits. No stop of
+  a start leaves two such files: a start removes the entry or refuses ahead of
+  its first write of a mark. A copy put at one of the two names can. Over any
   other
   entry there the start refuses with exit 4, once the table is open, and a
   line that names it, whichever format the `watermark` has. The line is the
@@ -194,7 +194,14 @@ configuration, and no command ends by that signal.
   read both files and escalate with that reading. Where every line is the
   same, the entry holds all that the `watermark` holds and the presences
   beside it, so on the escalation's word it takes the name `watermark`, once
-  the file of format 2 is moved out of the directory and kept. The operator
+  the file of format 2 is moved out of the directory and kept. Where a line of
+  the `watermark` is a later one and none is an earlier one, a build that
+  writes format 2 and reads no entry at that name went on behind the stop: no
+  one file holds both the raised marks and the presences. The operator
+  escalates with that reading as well. On the escalation's word the entry
+  leaves the directory and is kept, and the start behind that takes each
+  shard record as it first reads it, without the refusals that the entry alone
+  held. The operator
   may not move the entry aside to let the service start, and may not start an
   older build over the two files: a build that compares the marks alone still
   removes the entry, and with it what the client last observed. Step W1 of

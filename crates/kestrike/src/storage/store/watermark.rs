@@ -559,16 +559,15 @@ impl Watermark {
         })
     }
 
-    /// PRESENCE-KEPT between two files: whether this watermark holds each observation of `other`, or one of its own
-    /// of that record at a later version. An observation refuses records above its version as well
-    /// ([`check_presence`](Self::check_presence)), so a later mark with none, as a conversion or format 2 leaves
-    /// it, would admit a record that `other`'s client refuses. An observation at the later version shows that a
-    /// client read the record there, and it refuses from there on.
+    /// PRESENCE-KEPT between two files: whether this watermark holds each observation of `other`, the same one at the
+    /// same version. An observation refuses records above its version ([`check_presence`](Self::check_presence)), and
+    /// one of a later version can admit a record that it refuses. Equality refuses no file that an open leaves: an open
+    /// removes a displaced file ahead of its client's first raise or refuses, so behind a stop of it the two files hold
+    /// the same observations, or the displaced one holds none, as a format 2 file and a conversion's do.
     fn recalls(&self, other: &Self) -> bool {
         (other.marks.iter().filter(|(_, mark)| mark.seen.0.is_some())).all(|(entry, mark)| {
-            (self.marks.get(entry)).is_some_and(|held| {
-                held.seen == mark.seen || (held.version > mark.version && held.seen.0.is_some())
-            })
+            (self.marks.get(entry))
+                .is_some_and(|held| held.version == mark.version && held.seen == mark.seen)
         })
     }
 
