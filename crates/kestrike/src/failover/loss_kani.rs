@@ -1,7 +1,10 @@
 //! Kani proof of the loss decision [`decide`](super::loss::decide) and of the replacement receipt's successor rule,
 //! [`Receipt::succeeds`](super::loss::Receipt::succeeds), which the store client checks before every replacement of an
 //! existing receipt ([`Client::replace`] and [`Client::replace_all`] return `Successor` before any request).
-//! On receipt creation, the client checks admission, namespace, and encoding. A separate proof covers
+//! On receipt creation, the client checks admission, namespace, and encoding. A proof of
+//! [`unfenced`](super::loss::unfenced) covers the exit of an unserved `Shared` record whose owner reads lost. A proof
+//! of [`single_reach`](super::loss::single_reach) covers the decision for a record that one host reaches, with the
+//! two forms of evidence that decision takes, `Evidence::opened` and `Evidence::instance`. A separate proof covers
 //! the two judgments of the shard a volume record names, `belongs` and `nameable` of
 //! [`reconcile`](super::reconcile), which the retirement, the spare naming and the flip make before they write.
 //!
@@ -13,6 +16,26 @@
 //!   retains the volume.
 //! - CORRELATED-HOLD: a loss beside one or more impaired or lost volumes holds, and a loss at a generation of
 //!   `2^32 - 2` or above holds with no replacement, since no session activates the next one.
+//! - UNFENCED-EXIT, the decision alone: `unfenced` names a replacement only for a record of `Shared` reach with no
+//!   standby, checkpoint, cut or ancestry whose owner reads `Lost`. For that record it provisions the next
+//!   generation under no hold, holds with that replacement under the caller's hold, and holds with no replacement
+//!   at a generation of `2^32 - 2` or above. Every other record and every other reading of the owner retains the
+//!   volume.
+//! - Single-reach evidence and its decision: a record of `Shared` reach gives no
+//!   [`Evidence`](super::loss::Evidence). For a record of `Instance` or `Attached` reach, `Evidence::opened` answers
+//!   exactly when the loop reads the owner live and the entry its host reports as owner for the record's shard and
+//!   active volume carries the tenure `(g, 2E)` of the record's `(g, owner, E)` with `E` above 0, parked refused
+//!   with no serving state and no readiness over another device, or over a blank device under a committed label,
+//!   and, under a committed label, has been parked for the dwell. `Evidence::instance` answers exactly when the
+//!   record's instance has terminated: the one its binding names or, with no binding at `E = 0`, the one that the
+//!   active volume's whole history, one attach by the owner, names. On `Attached` reach the first form also needs
+//!   `error_views` of `Some(0)` or the volume's failed run, and the second needs the failed run: a complete
+//!   judgement whose streak and error views both reach `loss_run(loss_ticks)`. Evidence of either form carries the
+//!   record's `JudgedTenure`, and `single_reach` names a replacement only for a record of `Instance` or `Attached`
+//!   reach that still holds the judged generation, owner, attempt, label reading, active volume and shard. For
+//!   that record it provisions the next generation, holds with that replacement where the failed run stood beside
+//!   another impaired or lost volume, and holds with no replacement at a generation of `2^32 - 2` or above. Every
+//!   other record retains the volume.
 //! - Receipt progression: a receipt keeps its namespace and shard and never lowers its generation; within one
 //!   generation it keeps its layout, never lowers its attempt and never clears its release mark; within one attempt
 //!   it never moves its phase backward and keeps a recorded volume. A higher attempt of the same generation may open
@@ -39,6 +62,26 @@
 //! through equality and are drawn from three distinct names. Two premises stay outside both proofs: `others` is the
 //! caller's count of the other impaired or lost volumes of the AZ, and the release mark is written only by
 //! `Reconciler::release_hold`, whose `OperatorRelease` argument only test builds construct.
+//!
+//! Bounds of the proof of `unfenced`: the function is loop-free, and the proof covers one call at Kani's default
+//! unwinding over a shard record of the same generator, each of the four readings of the owner and either value
+//! of the hold. The owner's reading and the hold are the caller's, premises this proof takes as given.
+//!
+//! Bounds of the single-reach proof: one call each of `Evidence::opened` and `Evidence::instance` over one survey
+//! row and, where either gave evidence, one call of `single_reach` over a second record, at Kani's default
+//! unwinding. The row holds a shard record of the same generator with any label or none and with its attempt or 0.
+//! That generator narrows two inputs this proof reads: it draws each volume name from three distinct names, and a
+//! binding, where the record holds one, names one fixed instance. The two forms and the decision read a volume
+//! name and an instance only through equality. Beside the record the row holds one entry, of the owner's host or
+//! another, for the record's shard or another and for the record's volume or any of the three names, with one of
+//! two roles, the record's tenure, another or none, the metadata of any `MetadataOutcome` or none, any of three
+//! phases, a serving state or none, a readiness or none and either of two ends or none; one attach or ended event
+//! of the owner's host or another at any sequence number, naming the fixed instance, one other instance or none;
+//! one terminated instance of those two; any reading of the owner or none, any parked time and dwell, any
+//! judgement, any count of error views or none, and any loss tick count. The loops of the two forms run over that
+//! one entry, one event and one terminated instance. The second record takes each of its generation, owner,
+//! attempt, reach, label, active volume and shard from the first or draws it anew, a volume from the same three
+//! names, and the evidence that judges it is of either form where both gave one.
 //!
 //! Bounds of the two harnesses of `belongs` and `nameable`: both judgments are loop-free and read the shard a
 //! record names and no other field, so no volume name reaches either. The proof makes one call of each judgment,

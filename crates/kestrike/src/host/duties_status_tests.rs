@@ -20,13 +20,13 @@ use crate::host::serve::tests::warm_volume_certified;
 use crate::host::{Exit, HostGate, Rerun};
 use crate::net::{Outcome as Fetched, SessionState, UploadOutcome};
 use crate::storage::checkpoint::SuffixDue;
-use crate::storage::device::sim::{Fault, Media};
-use crate::storage::device::{RefusalReason, SubmitRefusal};
+use crate::storage::device::sim::{Fault, HeldCommand, Media, SimControl};
+use crate::storage::device::{Operation, RefusalReason, SubmitRefusal};
 use crate::storage::store::Client;
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::test_platform::TestPlatform;
 use crate::storage::warm_sim::{layout, object_key, region, shard_store_with};
-use crate::storage::{CacheVersion, DeviceStatus, VolumeReport};
+use crate::storage::{CacheVersion, CommandToken, DeviceStatus, VolumeReport};
 
 type LinkedDuties<'w> = Duties<'w, Shared, MemLog, TestPlatform>;
 
@@ -248,54 +248,614 @@ fn a_serving_status_carries_the_entry_the_owner_builds_over_the_duties_values() 
     });
 }
 
+/// The rounds the device has held its commands when the clock steps: four status periods, so one status turn
+/// noted them, a later one whose pick proved the queue empty knew them sent, and a third dated them.
+const SEEN_ROUNDS: u64 = 4 * VIEW_US / ROUND_US;
+/// Thirty seconds of the turn clock, written out.
+const THIRTY_S: u64 = 30_000_000;
+
+/// The token of a read that the simulated device holds and has not executed.
+fn held_read(control: &SimControl) -> Option<CommandToken> {
+    let read = |held: &HeldCommand| held.operation == Operation::Read && !held.moved;
+    control.held().into_iter().find(read).map(|held| held.token)
+}
+
+/// What one tenure of [`unanswered_tenure`] left.
+struct UnansweredTenure {
+    /// Each entry the duties published in a status, in order.
+    entries: Vec<VolumeEntry>,
+    /// How many of them stand ahead of the clock's step.
+    ahead: usize,
+    /// The place among them of the entry that the turn of the clock's step published, where that turn published
+    /// one: a case that reads the first entry behind the step as that turn's requires it to equal `ahead`.
+    at_step: Option<usize>,
+    /// The operations of the commands the device dropped.
+    dropped: Vec<Operation>,
+    /// The store, the media and the registry the tenure ran over, which a restart takes.
+    volume: (Shared, Media),
+    registry: crate::storage::gate_fixture::Control,
+}
+
+impl UnansweredTenure {
+    fn counts(&self) -> Vec<Option<u32>> {
+        (self.entries.iter())
+            .map(|entry| entry.unanswered)
+            .collect()
+    }
+}
+
+/// One tenure whose duties capture, over the simulated device. Its client sends GET 1. Where `held`, the device
+/// drops the read command of that GET and the first write command it is handed, so it answers neither; every other
+/// command it answers in the round behind its submit. [`SEEN_ROUNDS`] behind the drops, or behind the GET's
+/// answer, the clock steps 30 s, and the tenure stops at the first entry behind the step. The stop's drain waits
+/// five rounds for the device and no longer, so a tenure whose device holds two commands ends with them held.
+/// The tenure serves inside [`inline`](crate::host::serve::tests::inline), so the capture's encode, whose write
+/// the held arm waits for, runs on this thread and needs no pool thread of its own.
+fn unanswered_tenure(held: bool) -> UnansweredTenure {
+    crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            stage.patience = 5 * ROUND_US;
+            let link = leaked();
+            let mut duties =
+                capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
+            let entries = RefCell::new(Vec::new());
+            let (stepped, at_step) = (Cell::new(false), Cell::new(None));
+            let (mut sent, mut settled, mut ahead) = (None, None, None);
+            let mut dropped = Vec::new();
+            let (served, _) = stage.serve_until(
+                |rounds, turn, stop| {
+                    if sent.is_none() && rounds.client.borrow().state() == SessionState::Active {
+                        sent = Some(rounds.get(1));
+                    }
+                    let Some(get) = sent else { return };
+                    for command in rounds.control.held() {
+                        let wanted =
+                            held && !command.moved && !dropped.contains(&command.operation);
+                        let fault = Fault::DropCommand;
+                        if wanted && rounds.control.try_fault(command.token, fault).is_ok() {
+                            dropped.push(command.operation);
+                        }
+                    }
+                    let ready = match held {
+                        true => dropped.len() == 2,
+                        false => rounds.fetched(get, &mut Vec::new()) == Some(Fetched::Complete),
+                    };
+                    if ready && settled.is_none() {
+                        settled = Some(turn);
+                    }
+                    if settled.is_some_and(|at| turn == at + SEEN_ROUNDS) {
+                        ahead = Some(entries.borrow().len());
+                        rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                        stepped.set(true);
+                    }
+                    if ahead.is_some_and(|ahead| entries.borrow().len() > ahead) {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    // The script steps the clock ahead of its round, so this call is the step's own turn.
+                    let step = stepped.take();
+                    if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                        if step {
+                            at_step.set(Some(entries.borrow().len()));
+                        }
+                        entries.borrow_mut().push(entry);
+                    }
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            UnansweredTenure {
+                entries: entries.into_inner(),
+                ahead: ahead.unwrap(),
+                at_step: at_step.get(),
+                dropped,
+                volume: (stage.store.clone(), stage.media.clone()),
+                registry: stage.registry.clone(),
+            }
+        })
+    })
+}
+
+/// A device that never answers a read and a write shows in the entry of the owner's status, and the row
+/// `command-unanswered` fires once on it. Each entry ahead of the clock's step carries a known zero, since neither
+/// command is 30 s old, and the first entry 30 s behind the turn that dated them carries 2, one for each. The
+/// entries, sealed one a report in their order, fire the row once, on the rise. Duties that take no status turn
+/// over the table and duties that read commands of one operation alone fail the counts; an owner whose entry
+/// leaves the duties' count out fails them too, and its reports fire the row no time. The entry that carries the
+/// 2 is the one that the turn of the clock's step published, so duties that built no status on that turn and
+/// counted on a later one fail here as well.
+///
+/// The tenure's restart counts from zero: its first entry names a later tenure and carries a known zero, and that
+/// report adds no firing behind the ended tenure's reports, nor alone behind the ended tenure's last. Duties that
+/// carried the ended tenure's count into the restart fail the known zero, and in the history of two reports,
+/// the ended tenure's last and the restart's first, they would fire the row on the restart's report. Over the
+/// tenure's whole stream that report stands next to the report that rose, where a successor's first count
+/// raises nothing more, so the stream's one firing does not tell such duties from these.
 #[test]
-fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
+fn a_read_and_a_write_the_device_never_answers_count_in_the_first_status_thirty_seconds_on() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    use crate::host::serve::loop_tests::staged_over_on;
+    use crate::storage::warm_sim::storage;
+    let ran = unanswered_tenure(true);
+    let (counts, ahead) = (ran.counts(), ran.ahead);
+    assert_eq!(ran.dropped.len(), 2, "{:?}", ran.dropped);
+    assert!(ran.dropped.contains(&Operation::Read) && ran.dropped.contains(&Operation::Write));
+    assert!(ahead >= 4, "entries ahead of the step: {ahead}");
+    assert_eq!(counts[..ahead], vec![Some(0); ahead]);
+    assert_eq!(counts[ahead..], [Some(2)]);
+    assert_eq!(ran.at_step, Some(ahead), "the step's own turn counts");
+    assert_eq!(fired_on_entries("command-unanswered", &ran.entries), 1);
+    assert_eq!(
+        fired_on_entries("command-unanswered", &ran.entries[..ahead]),
+        0
+    );
+
+    let restart = staged_over_on(
+        ran.volume,
+        ran.registry,
+        || storage(1),
+        |mut stage| {
+            let link = leaked();
+            let duties = capture_duties_under(&stage, policy_every(1_000_000));
+            let mut duties = duties.linked(linked(link));
+            got(&mut stage, &mut duties, link, &[], 0).1
+        },
+    );
+    let ended = ran.entries[ahead];
+    let next = restart.entry.expect("a serving entry");
+    assert_eq!(next.shard, ended.shard);
+    assert!(next.tenure > ended.tenure, "{next:?}");
+    assert_eq!(next.unanswered, Some(0));
+    let through: Vec<VolumeEntry> = (ran.entries.iter().copied()).chain([next]).collect();
+    assert_eq!(fired_on_entries("command-unanswered", &through), 1);
+    assert_eq!(fired_on_entries("command-unanswered", &[ended, next]), 0);
+}
+
+/// The twin: the device answers every command, the clock steps the same 30 s, each entry carries a known zero, and
+/// the row stays silent on the tenure's reports.
+#[test]
+fn a_device_that_answers_every_command_counts_none_unanswered_across_thirty_seconds() {
+    use crate::failover::report::alarm_tests::fired_on_entries;
+    let ran = unanswered_tenure(false);
+    assert_eq!(ran.dropped, []);
+    assert!(ran.ahead >= 4, "{}", ran.ahead);
+    assert_eq!(ran.counts(), vec![Some(0); ran.ahead + 1]);
+    assert_eq!(ran.at_step, Some(ran.ahead), "the step's own turn");
+    assert_eq!(fired_on_entries("command-unanswered", &ran.entries), 0);
+}
+
+/// The count is the tenure's total, and a counted command that the device then answers stays in it. The device
+/// holds GET 1's read and answers every other command, and the duties publish a status each round.
+/// [`SEEN_ROUNDS`] on, the clock steps 30 s, and an entry behind the step carries 1. The device then takes the
+/// read up and answers it, so the table frees its slot while the tenure serves, and each entry behind that
+/// answer carries 1 under the same tenure. Duties that state the commands held and overdue at the status, a
+/// level, read 0 behind the answer.
+#[test]
+fn a_counted_read_that_the_device_then_answers_stays_in_the_tenure_s_count() {
     staged_over(warm_volume_certified(0), |mut stage| {
-        stage.rounds.write_once(&layout());
         let link = leaked();
-        let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
-        let last = Cell::new(None);
-        let mut changed = 0;
+        let mut duties = each_turn(&stage, link);
+        let entries = RefCell::new(Vec::new());
+        let (mut sent, mut held, mut stepped) = (false, None, None);
+        let (mut released, mut answered) = (None, None);
         let (served, _) = stage.serve_until(
-            |_, _, stop| {
-                let rolled = last
-                    .get()
-                    .and_then(|status: Status| status.entry)
-                    .is_some_and(|entry| entry.roll_due == Some(true));
-                if rolled {
+            |rounds, turn, stop| {
+                if !sent && rounds.client.borrow().state() == SessionState::Active {
+                    rounds.get(1);
+                    sent = true;
+                }
+                if let (None, Some(read)) = (held, held_read(&rounds.control)) {
+                    let kept = rounds.control.try_hold(read);
+                    kept.expect("the device holds the read");
+                    held = Some((turn, read));
+                }
+                let Some((at, read)) = held else { return };
+                if turn == at + SEEN_ROUNDS {
+                    stepped = Some(entries.borrow().len());
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                }
+                let counted = |entry: &VolumeEntry| entry.unanswered > Some(0);
+                if released.is_none() && entries.borrow().last().is_some_and(counted) {
+                    rounds.control.release(read);
+                    released = Some(entries.borrow().len());
+                }
+                let at_device = (rounds.control.held().iter()).any(|held| held.token == read);
+                if released.is_some() && answered.is_none() && !at_device {
+                    answered = Some(entries.borrow().len());
+                }
+                if answered.is_some_and(|answered| entries.borrow().len() >= answered + 3) {
                     stop.store(true, Ordering::Release);
                 }
             },
             |owner, now| {
                 let exit = duties.turn(owner, now);
-                super::capture_tests::change_behind(&duties, owner, &mut changed);
-                if let Some(status) = link.status.take() {
-                    last.set(Some(status));
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    entries.borrow_mut().push(entry);
                 }
                 exit
             },
         );
         assert_eq!(served.exit, Exit::Stopped);
-        assert!(duties.roll_due());
+        let entries = entries.into_inner();
+        let counts: Vec<Option<u32>> = entries.iter().map(|entry| entry.unanswered).collect();
+        let (stepped, released) = (stepped.expect("the step"), released.expect("a count"));
+        let answered = answered.expect("the device answered the read while the tenure served");
+        assert!(stepped >= 4, "entries ahead of the step: {counts:?}");
+        assert_eq!(counts[..released - 1], vec![Some(0); released - 1]);
         assert!(
-            !duties.suffix_due().is_some_and(|due| due.handoff),
-            "no suffix handoff signal"
+            released > stepped,
+            "the count stands behind the step: {counts:?}"
         );
-        assert!(duties.captures().refused >= Some(1));
-        let status = last.get().unwrap();
-        assert_eq!(status.phase, Phase::Serving, "the tenure keeps serving");
-        assert_eq!(status.entry.unwrap().roll_due, Some(true));
+        assert!(
+            counts.len() >= answered + 3,
+            "entries behind the answer: {counts:?}"
+        );
+        let behind = &counts[released - 1..];
+        assert_eq!(behind, vec![Some(1); behind.len()], "{answered}");
+        let tenure = entries[0].tenure;
+        assert!(tenure.is_some(), "an activated tenure");
+        assert!(
+            entries.iter().all(|entry| entry.tenure == tenure),
+            "one tenure throughout"
+        );
+    });
+}
+
+/// The status that ends a tenure takes a sighting as each other does and counts a command that qualifies on it.
+/// The device holds GET 1's read and answers every other command, and the duties publish a status a period.
+/// By the rule, the first status behind the read's submit notes it, the second knows it sent and the third
+/// dates it by its own sample. The clock then steps to one round short of 30 s above that date, where the
+/// period's status is due and carries a known zero. On the next round, 30 s above the date and inside the
+/// period, the caller suspends the authority ahead of the duties' turn, so that turn ends the tenure and
+/// publishes its status whatever the period: its entry carries 1. Duties whose ending status takes no
+/// sighting, and duties that take one where a period's status is due alone, state 0 there.
+#[test]
+fn the_status_that_ends_a_tenure_counts_a_command_that_qualifies_on_it() {
+    staged_over(warm_volume_certified(0), |mut stage| {
+        stage.patience = 5 * ROUND_US;
+        let link = leaked();
+        let mut duties = linked_duties(&stage, link);
+        let taken = RefCell::new(Vec::new());
+        let ending = Cell::new(false);
+        let (mut sent, mut held, mut short) = (false, None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, _| {
+                if !sent && rounds.client.borrow().state() == SessionState::Active {
+                    rounds.get(1);
+                    sent = true;
+                }
+                if let (None, Some(read)) = (held, held_read(&rounds.control)) {
+                    let kept = rounds.control.try_hold(read);
+                    kept.expect("the device holds the read");
+                    // The poll of the round before this one submitted the read, under the sample that the
+                    // rounds' clock cell still holds.
+                    held = Some((turn, rounds.now.get()));
+                }
+                let Some((at, submitted)) = held else { return };
+                if turn == at + SEEN_ROUNDS {
+                    let statuses = taken.borrow();
+                    let mut behind = (statuses.iter()).filter(|(sample, _)| *sample >= submitted);
+                    let (dated, _) = *behind.nth(2).expect("three statuses behind the submit");
+                    let plain = turn * ROUND_US + rounds.skip.get();
+                    let step = dated + THIRTY_S - ROUND_US - plain;
+                    rounds.skip.set(rounds.skip.get() + step);
+                    short = Some((statuses.len(), dated));
+                }
+                ending.set(turn == at + SEEN_ROUNDS + 1);
+            },
+            |owner, now| {
+                if ending.get() {
+                    owner.authority_event(Event::Withdraw(Cause::Suspend), now);
+                }
+                let exit = duties.turn(owner, now);
+                if let Some(status) = link.status.take() {
+                    taken.borrow_mut().push((now, status));
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Rerun(Rerun::Withdrawn));
+        let taken = taken.into_inner();
+        let (short, dated) = short.expect("the step");
+        let count = |status: &Status| status.entry.and_then(|entry| entry.unanswered);
+        let read = |(sample, status): &(u64, Status)| (*sample, status.phase, count(status));
+        // A status ahead of the first serving one carries no entry; each entry ahead of the step reads zero.
+        let ahead: Vec<Option<u32>> = (taken[..short].iter())
+            .filter_map(|(_, status)| status.entry)
+            .map(|entry| entry.unanswered)
+            .collect();
+        assert!(ahead.len() >= 3, "entries ahead of the step: {ahead:?}");
+        assert_eq!(ahead, vec![Some(0); ahead.len()], "ahead of the step");
+        let last = dated + THIRTY_S;
         assert_eq!(
-            status.entry.unwrap().captures,
-            duties.captures(),
-            "the capture counts"
+            taken[short..].iter().map(read).collect::<Vec<_>>(),
+            [
+                (last - ROUND_US, Phase::Serving, Some(0)),
+                (last, Phase::Withdrawn, Some(1))
+            ],
+            "the period's status one round short of 30 s, and the ending status at 30 s"
         );
+        // One round is shorter than a status period, so no period's status is due on the ending round.
+        const { assert!(ROUND_US < VIEW_US) };
+    });
+}
+
+/// A command is dated by the sample of a status turn behind the one that first saw it, and not by that turn's
+/// own sample. The turn whose poll submits GET 1's read lasts 30 s: the fixture hands that turn's duties, which
+/// run behind the poll and so behind the submit, a step reading of the turn clock 30 s above the turn's sample,
+/// and each later turn's sample stands above that reading. The fixture sets no time between that turn's sample
+/// and the submit itself, so the case holds the date to the samples and shows nothing of where in the turn the
+/// 30 s passed. The device drops that read and answers every other command, and the duties publish a status each
+/// round. Each entry of the [`SOON`] rounds behind the submit carries a known zero, since the device has held the
+/// read for those rounds alone; the clock then steps 30 s, and an entry behind that step carries 1. Duties that
+/// date a command by the sample of the turn that first saw it count the read in the first of those rounds whose
+/// pick proves the queue empty.
+#[test]
+fn a_command_submitted_thirty_seconds_behind_its_turn_s_sample_is_dated_by_a_later_turn_s() {
+    const SOON: u64 = 6;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        stage.patience = 5 * ROUND_US;
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let control = stage.rounds.control.clone();
+        let counts = RefCell::new(Vec::new());
+        let submitted = Cell::new(false);
+        let (mut sent, mut dropped_at, mut soon) = (false, None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                if !sent && rounds.client.borrow().state() == SessionState::Active {
+                    rounds.get(1);
+                    sent = true;
+                }
+                if let (None, Some(read)) = (dropped_at, held_read(&rounds.control)) {
+                    let dropped = rounds.control.try_fault(read, Fault::DropCommand);
+                    dropped.expect("the device drops the read");
+                    // From the turn behind the submit on, the samples show the 30 s that the submit's turn stood.
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                    dropped_at = Some(turn);
+                }
+                if dropped_at.is_some_and(|at| turn == at + SOON) {
+                    soon = Some(counts.borrow().len());
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                }
+                if soon.is_some_and(|soon| counts.borrow().len() >= soon + 3) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let paused = !submitted.get() && held_read(&control).is_some();
+                submitted.set(submitted.get() || paused);
+                let step = now + if paused { THIRTY_S } else { 0 };
+                let exit = duties.turn_reading(owner, now, &mut || step);
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    let count = (submitted.get(), entry.unanswered);
+                    counts.borrow_mut().push(count);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (counts, soon) = (counts.into_inner(), soon.expect("the second step"));
+        let behind: Vec<Option<u32>> = (counts[..soon].iter())
+            .filter(|(submitted, _)| *submitted)
+            .map(|(_, count)| *count)
+            .collect();
+        assert!(behind.len() >= 4, "entries behind the submit: {counts:?}");
+        assert_eq!(behind, vec![Some(0); behind.len()], "{counts:?}");
+        assert_eq!(counts.last(), Some(&(true, Some(1))), "{counts:?}");
+    });
+}
+
+/// A turn whose poll ran no tick proves nothing, though the tick before it proved the queue empty. The device
+/// holds every command from GET 1's read on for [`SEEN_ROUNDS`], so status turns see the read over picks that
+/// prove the queue empty. Then, ahead of one turn's poll, the device answers, the clock steps 30 s and the
+/// owner's transport recovers at that turn's reclaim: the poll ends ahead of the volume's tick with a status due,
+/// and the read's answer waits in the queue. That turn's entry carries a known zero, and so does each entry
+/// behind it, the first of which follows the pick that delivers the answer: the device holds no read behind
+/// them. Duties that read the proof the last tick left count the read on the turn that ran no tick.
+///
+/// The case reads the entry of the recovery's own turn, so it does not pass on the later zeros alone: duties
+/// that build no status on a turn that ran no tick, beside an owner that hands them the proof the last tick
+/// left, publish none there. It reads the pick of the read's answer while the tenure serves, ahead of the stop.
+#[test]
+fn a_turn_that_ends_behind_a_recovery_of_the_transport_counts_no_command_whose_answer_waits() {
+    use crate::net::owner_tests::RECLAIM_RECOVERS;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let counts = RefCell::new(Vec::new());
+        let (recovering, recovered) = (Cell::new(false), Cell::new(None));
+        let control = stage.rounds.control.clone();
+        let read =
+            |held: &crate::storage::device::sim::HeldCommand| held.operation == Operation::Read;
+        let (mut sent, mut held_at, mut ahead, mut picked) = (false, None, None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                if !sent && rounds.client.borrow().state() == SessionState::Active {
+                    rounds.get(1);
+                    sent = true;
+                }
+                if held_at.is_none() && rounds.control.held().iter().any(read) {
+                    rounds.frozen.set(true);
+                    held_at = Some(turn);
+                }
+                if held_at.is_some_and(|at| turn == at + SEEN_ROUNDS) {
+                    ahead = Some(counts.borrow().len());
+                    rounds.frozen.set(false);
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                    RECLAIM_RECOVERS.set(true);
+                    recovering.set(true);
+                }
+                let gone = !rounds.control.held().iter().any(read);
+                if ahead.is_some() && picked.is_none() && gone {
+                    picked = Some(counts.borrow().len());
+                }
+                let behind = ahead.is_some_and(|ahead| counts.borrow().len() >= ahead + 3);
+                if behind && picked.is_some() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                // The script sets the recovery ahead of its round, so this call is the recovery's own turn.
+                let recovery = recovering.take();
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    if recovery {
+                        recovered.set(Some(entry.unanswered));
+                    }
+                    counts.borrow_mut().push(entry.unanswered);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(!RECLAIM_RECOVERS.get(), "a reclaim took the recovery");
+        let (counts, ahead) = (counts.into_inner(), ahead.expect("the recovery's turn"));
+        assert!(ahead >= 2, "entries over the held read: {counts:?}");
         assert_eq!(
-            status.entry.unwrap().pressure.quarantine,
-            duties.quarantine(),
-            "the quarantine gauge"
+            recovered.get(),
+            Some(Some(0)),
+            "the entry of the turn that ran no tick: {counts:?}"
         );
-        assert_eq!(received(&status).entry.unwrap().roll_due, Some(true));
+        assert_eq!(counts, vec![Some(0); counts.len()], "{ahead}");
+        let picked = picked.expect("a pick took the read's answer while the tenure served");
+        assert!(
+            picked > ahead,
+            "behind the recovery's turn: {picked}, {ahead}"
+        );
+        assert!(
+            !control.held().iter().any(read),
+            "a pick took the read's answer"
+        );
+    });
+}
+
+/// A command is dated behind a pick that ran behind its acceptance. The turn whose poll submits GET 1's read
+/// notes it; the device drops that read and answers every other command. The next turn's reclaim recovers the
+/// transport, so its poll runs no tick and no pick, and its status step sees the read under a later sample. The
+/// clock then steps 30 s, as it does where the owner's thread stands, and the duties publish a status each
+/// round. Each entry of the [`SOON`] rounds behind that step carries a known zero: the first pick that proves
+/// the queue empty shows the read sent, the turn behind it dates the read, and no turn stands 30 s above that
+/// date. The clock steps 30 s again, and an entry behind that step carries 1. Duties whose date needs no pick
+/// behind the acceptance date the read on the turn that ran no tick and count it in the first round behind the
+/// first step whose pick proves the queue empty: a read that a driver took and had not sent would count for a
+/// pause of the thread.
+#[test]
+fn a_command_seen_ahead_of_a_turn_with_no_pick_is_dated_behind_the_pick_that_shows_it_sent() {
+    use crate::net::owner_tests::RECLAIM_RECOVERS;
+    const SOON: u64 = 6;
+    staged_over(warm_volume_certified(0), |mut stage| {
+        stage.patience = 5 * ROUND_US;
+        let link = leaked();
+        let mut duties = each_turn(&stage, link);
+        let counts = RefCell::new(Vec::new());
+        let (mut sent, mut dropped_at) = (false, None);
+        let (mut paused, mut soon) = (None, None);
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| {
+                if !sent && rounds.client.borrow().state() == SessionState::Active {
+                    rounds.get(1);
+                    sent = true;
+                }
+                if let (None, Some(read)) = (dropped_at, held_read(&rounds.control)) {
+                    let dropped = rounds.control.try_fault(read, Fault::DropCommand);
+                    dropped.expect("the device drops the read");
+                    // The turn behind the one that submitted the read runs no tick.
+                    RECLAIM_RECOVERS.set(true);
+                    dropped_at = Some(turn);
+                }
+                if dropped_at.is_some_and(|at| turn == at + 1) {
+                    paused = Some(counts.borrow().len());
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                }
+                if dropped_at.is_some_and(|at| turn == at + 1 + SOON) {
+                    soon = Some(counts.borrow().len());
+                    rounds.skip.set(rounds.skip.get() + THIRTY_S);
+                }
+                if soon.is_some_and(|soon| counts.borrow().len() >= soon + 3) {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                if let Some(entry) = link.status.take().and_then(|status| status.entry) {
+                    counts.borrow_mut().push(entry.unanswered);
+                }
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        assert!(!RECLAIM_RECOVERS.get(), "a reclaim took the recovery");
+        let counts = counts.into_inner();
+        let (paused, soon) = (paused.expect("the pause"), soon.expect("the second step"));
+        assert!(paused >= 2, "entries ahead of the pause: {counts:?}");
+        assert!(soon - paused >= 4, "entries behind the pause: {counts:?}");
+        assert_eq!(counts[..soon], vec![Some(0); soon], "{paused}");
+        assert_eq!(counts.last(), Some(&Some(1)), "{counts:?}");
+    });
+}
+
+/// Duties with no link take no status turn, so their part of the entry reads no count.
+#[test]
+fn duties_with_no_link_read_no_count_of_unanswered_commands() {
+    staged_over(warm_volume_certified(0), |stage| {
+        assert_eq!(unlinked_duties(&stage).observed().unanswered, None);
+    });
+}
+
+#[test]
+fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
+    crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            stage.rounds.write_once(&layout());
+            let link = leaked();
+            let mut duties =
+                capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
+            let last = Cell::new(None);
+            let mut changed = 0;
+            let (served, _) = stage.serve_until(
+                |_, _, stop| {
+                    let rolled = last
+                        .get()
+                        .and_then(|status: Status| status.entry)
+                        .is_some_and(|entry| entry.roll_due == Some(true));
+                    if rolled {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    super::capture_tests::change_behind(&duties, owner, &mut changed);
+                    if let Some(status) = link.status.take() {
+                        last.set(Some(status));
+                    }
+                    exit
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            assert!(duties.roll_due());
+            assert!(
+                !duties.suffix_due().is_some_and(|due| due.handoff),
+                "no suffix handoff signal"
+            );
+            assert!(duties.captures().refused >= Some(1));
+            let status = last.get().unwrap();
+            assert_eq!(status.phase, Phase::Serving, "the tenure keeps serving");
+            assert_eq!(status.entry.unwrap().roll_due, Some(true));
+            assert_eq!(
+                status.entry.unwrap().captures,
+                duties.captures(),
+                "the capture counts"
+            );
+            assert_eq!(
+                status.entry.unwrap().pressure.quarantine,
+                duties.quarantine(),
+                "the quarantine gauge"
+            );
+            assert_eq!(received(&status).entry.unwrap().roll_due, Some(true));
+        });
     });
 }
 
@@ -304,34 +864,37 @@ fn a_tenure_with_no_free_checkpoint_slot_publishes_roll_due_with_no_handoff() {
 /// status of the exit turn for the caller.
 #[test]
 fn a_turn_that_ends_on_a_panicked_encode_publishes_the_last_status() {
-    staged_over(warm_volume_certified(0), |mut stage| {
-        let link = leaked();
-        let mut duties = capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
-        // The parked pool runs the encode on this thread, where the planted panic is set.
-        crate::storage::PARK_RECOVERY.with(|park| park.set(true));
-        crate::storage::ENCODE_PANIC.with(|panic| panic.set(true));
-        let (served, _) = stage.serve_until(
-            |_, turn, stop| {
-                if turn >= 20_000 {
-                    stop.store(true, Ordering::Release);
-                }
-            },
-            |owner, now| {
-                owner.release_parked();
-                let held = link.status.hold();
-                let exit = duties.turn(owner, now);
-                assert!(held.is_none(), "the held cell took no status");
-                drop(held);
-                exit
-            },
-        );
-        crate::storage::ENCODE_PANIC.with(|panic| panic.set(false));
-        crate::storage::PARK_RECOVERY.with(|park| park.set(false));
-        assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
-        let last = duties
-            .take_unpublished()
-            .expect("the exit turn's status stays with the duties");
-        assert_eq!(last.run(), run());
+    crate::host::serve::tests::inline(|| {
+        staged_over(warm_volume_certified(0), |mut stage| {
+            let link = leaked();
+            let mut duties =
+                capture_duties_under(&stage, policy_every(1_000_000)).linked(linked(link));
+            // The parked pool runs the encode on this thread, where the planted panic is set.
+            crate::storage::PARK_RECOVERY.with(|park| park.set(true));
+            crate::storage::ENCODE_PANIC.with(|panic| panic.set(true));
+            let (served, _) = stage.serve_until(
+                |_, turn, stop| {
+                    if turn >= 20_000 {
+                        stop.store(true, Ordering::Release);
+                    }
+                },
+                |owner, now| {
+                    owner.release_parked();
+                    let held = link.status.hold();
+                    let exit = duties.turn(owner, now);
+                    assert!(held.is_none(), "the held cell took no status");
+                    drop(held);
+                    exit
+                },
+            );
+            crate::storage::ENCODE_PANIC.with(|panic| panic.set(false));
+            crate::storage::PARK_RECOVERY.with(|park| park.set(false));
+            assert_eq!(served.exit, Exit::Rerun(Rerun::Unwound));
+            let last = duties
+                .take_unpublished()
+                .expect("the exit turn's status stays with the duties");
+            assert_eq!(last.run(), run());
+        });
     });
 }
 
@@ -1858,65 +2421,67 @@ fn churned_over_each(
 /// stays silent.
 #[test]
 fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
-    use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
-    let window = window_of("handoff-due");
-    let policy = || Some(super::capture_tests::policy_every(super::step_tests::NEVER));
-    let Churned {
-        exit,
-        entries: stuck,
-        raised_by,
-        ..
-    } = churned_each((true, VIEW_US, 0), policy(), (true, true), 2 * window + 4);
-    assert_eq!(exit, Exit::Stopped, "the unnamed tenure keeps serving");
-    assert!(
-        raised_by.is_some_and(|due| due.handoff),
-        "the suffix's handoff signal raised roll_due: {raised_by:?}"
-    );
-    let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
-    let raised = raised.expect("the handoff bound raises roll_due");
-    assert!(
-        stuck[raised..]
-            .iter()
-            .all(|entry| entry.roll_due == Some(true)),
-        "roll_due stays raised with no standby: {stuck:?}"
-    );
-    assert!(stuck.len() - raised >= window, "{stuck:?}");
-    let Churned {
-        exit,
-        entries: rolled,
-        raised_by,
-        ..
-    } = churned_each(
-        (false, 4 * VIEW_US, 2),
-        policy(),
-        (true, false),
-        2 * window + 4,
-    );
-    assert_eq!(
-        exit,
-        Exit::Rerun(crate::host::Rerun::Planned),
-        "the named tenure rolls"
-    );
-    assert!(
-        raised_by.is_some_and(|due| due.handoff),
-        "the suffix's handoff signal rolled the named tenure: {raised_by:?}"
-    );
-    let bound = (rolled.iter()).position(|entry| entry.roll_due == Some(true));
-    let bound = bound.expect("a status of the named tenure reads roll_due raised");
-    assert!(
-        rolled[bound..]
-            .iter()
-            .all(|entry| entry.roll_due == Some(true)),
-        "roll_due stays raised until the roll ends the tenure: {rolled:?}"
-    );
-    let sampled = (rolled.iter()).find(|entry| entry.roll_due.is_some());
-    let twin = controls::Twin {
-        fault: stuck.last().unwrap().roll_due,
-        clean: sampled.unwrap().roll_due,
-    };
-    assert_eq!(twin, controls::handoff_due(), "handoff-due: {rolled:?}");
-    assert_eq!(fired_on_entries("handoff-due", &stuck), 1, "{stuck:?}");
-    assert_eq!(fired_on_entries("handoff-due", &rolled), 0, "{rolled:?}");
+    crate::host::serve::tests::inline(|| {
+        use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
+        let window = window_of("handoff-due");
+        let policy = || Some(super::capture_tests::policy_every(super::step_tests::NEVER));
+        let Churned {
+            exit,
+            entries: stuck,
+            raised_by,
+            ..
+        } = churned_each((true, VIEW_US, 0), policy(), (true, true), 2 * window + 4);
+        assert_eq!(exit, Exit::Stopped, "the unnamed tenure keeps serving");
+        assert!(
+            raised_by.is_some_and(|due| due.handoff),
+            "the suffix's handoff signal raised roll_due: {raised_by:?}"
+        );
+        let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
+        let raised = raised.expect("the handoff bound raises roll_due");
+        assert!(
+            stuck[raised..]
+                .iter()
+                .all(|entry| entry.roll_due == Some(true)),
+            "roll_due stays raised with no standby: {stuck:?}"
+        );
+        assert!(stuck.len() - raised >= window, "{stuck:?}");
+        let Churned {
+            exit,
+            entries: rolled,
+            raised_by,
+            ..
+        } = churned_each(
+            (false, 4 * VIEW_US, 2),
+            policy(),
+            (true, false),
+            2 * window + 4,
+        );
+        assert_eq!(
+            exit,
+            Exit::Rerun(crate::host::Rerun::Planned),
+            "the named tenure rolls"
+        );
+        assert!(
+            raised_by.is_some_and(|due| due.handoff),
+            "the suffix's handoff signal rolled the named tenure: {raised_by:?}"
+        );
+        let bound = (rolled.iter()).position(|entry| entry.roll_due == Some(true));
+        let bound = bound.expect("a status of the named tenure reads roll_due raised");
+        assert!(
+            rolled[bound..]
+                .iter()
+                .all(|entry| entry.roll_due == Some(true)),
+            "roll_due stays raised until the roll ends the tenure: {rolled:?}"
+        );
+        let sampled = (rolled.iter()).find(|entry| entry.roll_due.is_some());
+        let twin = controls::Twin {
+            fault: stuck.last().unwrap().roll_due,
+            clean: sampled.unwrap().roll_due,
+        };
+        assert_eq!(twin, controls::handoff_due(), "handoff-due: {rolled:?}");
+        assert_eq!(fired_on_entries("handoff-due", &stuck), 1, "{stuck:?}");
+        assert_eq!(fired_on_entries("handoff-due", &rolled), 0, "{rolled:?}");
+    });
 }
 
 /// `publication-stuck`: once the suffix's reserved end reaches the capacity its settled floor allows, the duties'
@@ -1929,66 +2494,68 @@ fn the_handoff_bound_gives_the_handoff_due_row_and_a_rolling_tenure_its_twin() {
 /// [`a_settled_publish_clears_the_owed_publication_before_the_next_step_samples`] reads the same churn turn by turn.
 #[test]
 fn a_due_publication_no_capture_runs_gives_the_publication_stuck_row() {
-    use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
-    let window = window_of("publication-stuck");
-    let limit = 2 * window + 4;
-    let Churned {
-        exit,
-        entries: stuck,
-        ..
-    } = churned(None, false, false, limit);
-    assert_eq!(exit, Exit::Stopped);
-    let due = (stuck.iter()).position(|entry| entry.publication_due == Some(true));
-    let due = due.expect("the churn reaches the publication capacity");
-    assert!(
-        stuck[due..]
-            .iter()
-            .all(|entry| entry.publication_due == Some(true)),
-        "the publication stays due with no capture: {stuck:?}"
-    );
-    assert!(stuck.len() - due >= window, "{stuck:?}");
-    let policy = super::capture_tests::policy_every(super::step_tests::NEVER);
-    let Churned {
-        exit,
-        entries: published,
-        captured,
-        ..
-    } = churned(Some(policy), false, false, limit);
-    assert_eq!(exit, Exit::Stopped);
-    assert!(
-        captured > 0,
-        "the twin's capture settled a Publish in its run: {published:?}"
-    );
-    let raised = (published.iter()).position(|entry| entry.publication_due == Some(true));
-    let raised = raised.unwrap_or(0);
-    let cleared =
-        (published[raised..].iter()).position(|entry| entry.publication_due == Some(false));
-    assert!(
-        cleared.is_some(),
-        "the capture's Publish clears the signal: {published:?}"
-    );
-    let cleared = raised + cleared.unwrap();
-    assert!(
-        published[cleared..]
-            .iter()
-            .all(|entry| entry.publication_due == Some(false)),
-        "the signal stays clear after the Publish: {published:?}"
-    );
-    let twin = controls::Twin {
-        fault: stuck.last().unwrap().publication_due,
-        clean: published.last().unwrap().publication_due,
-    };
-    assert_eq!(twin, controls::publication_stuck(), "publication-stuck");
-    assert_eq!(
-        fired_on_entries("publication-stuck", &stuck),
-        1,
-        "{stuck:?}"
-    );
-    assert_eq!(
-        fired_on_entries("publication-stuck", &published),
-        0,
-        "{published:?}"
-    );
+    crate::host::serve::tests::inline(|| {
+        use crate::failover::report::alarm_tests::{controls, fired_on_entries, window_of};
+        let window = window_of("publication-stuck");
+        let limit = 2 * window + 4;
+        let Churned {
+            exit,
+            entries: stuck,
+            ..
+        } = churned(None, false, false, limit);
+        assert_eq!(exit, Exit::Stopped);
+        let due = (stuck.iter()).position(|entry| entry.publication_due == Some(true));
+        let due = due.expect("the churn reaches the publication capacity");
+        assert!(
+            stuck[due..]
+                .iter()
+                .all(|entry| entry.publication_due == Some(true)),
+            "the publication stays due with no capture: {stuck:?}"
+        );
+        assert!(stuck.len() - due >= window, "{stuck:?}");
+        let policy = super::capture_tests::policy_every(super::step_tests::NEVER);
+        let Churned {
+            exit,
+            entries: published,
+            captured,
+            ..
+        } = churned(Some(policy), false, false, limit);
+        assert_eq!(exit, Exit::Stopped);
+        assert!(
+            captured > 0,
+            "the twin's capture settled a Publish in its run: {published:?}"
+        );
+        let raised = (published.iter()).position(|entry| entry.publication_due == Some(true));
+        let raised = raised.unwrap_or(0);
+        let cleared =
+            (published[raised..].iter()).position(|entry| entry.publication_due == Some(false));
+        assert!(
+            cleared.is_some(),
+            "the capture's Publish clears the signal: {published:?}"
+        );
+        let cleared = raised + cleared.unwrap();
+        assert!(
+            published[cleared..]
+                .iter()
+                .all(|entry| entry.publication_due == Some(false)),
+            "the signal stays clear after the Publish: {published:?}"
+        );
+        let twin = controls::Twin {
+            fault: stuck.last().unwrap().publication_due,
+            clean: published.last().unwrap().publication_due,
+        };
+        assert_eq!(twin, controls::publication_stuck(), "publication-stuck");
+        assert_eq!(
+            fired_on_entries("publication-stuck", &stuck),
+            1,
+            "{stuck:?}"
+        );
+        assert_eq!(
+            fired_on_entries("publication-stuck", &published),
+            0,
+            "{published:?}"
+        );
+    });
 }
 
 /// A settled Publish ends what the tenure owes. A capturing tenure churns until a suffix step samples the log's
@@ -1998,61 +2565,63 @@ fn a_due_publication_no_capture_runs_gives_the_publication_stuck_row() {
 /// Publish and the next step has not sampled the raised floor.
 #[test]
 fn a_settled_publish_clears_the_owed_publication_before_the_next_step_samples() {
-    use super::step_tests::{Churn, NEVER, step_duties};
-    let policy = super::capture_tests::policy_every(NEVER);
-    let turns = staged_over(warm_volume_certified(1), |mut stage| {
-        let mut duties = step_duties(&stage, Some(policy));
-        let storage = stage.storage;
-        let mut churn = Churn::new();
-        let mut turns = Vec::new();
-        let (served, _) = stage.serve_until(
-            |_, _, _| {},
-            |owner, now| {
-                let exit = duties.turn(owner, now);
-                let capture = duties.capture.as_ref().expect("a capture policy");
-                let (owed, published) = (capture.publish_due, capture.published);
-                let entry = owner.report_entry(now, &duties.observed());
-                let reported = entry.and_then(|entry| entry.publication_due);
-                turns.push((
-                    owed,
-                    published,
-                    duties.due.map(|due| due.publication),
-                    reported,
-                ));
-                if exit.is_some() {
-                    return exit;
-                }
-                let settled = turns.iter().any(|turn| turn.0 && turn.1 == 0)
-                    && published > 0
-                    && duties.due.is_some_and(|due| !due.publication);
-                if settled {
-                    return Some(Exit::Stopped);
-                }
-                if matches!(duties.open(), Open::Opened | Open::Stopped) {
-                    churn.step(owner, storage, now);
-                }
-                None
-            },
+    crate::host::serve::tests::inline(|| {
+        use super::step_tests::{Churn, NEVER, step_duties};
+        let policy = super::capture_tests::policy_every(NEVER);
+        let turns = staged_over(warm_volume_certified(1), |mut stage| {
+            let mut duties = step_duties(&stage, Some(policy));
+            let storage = stage.storage;
+            let mut churn = Churn::new();
+            let mut turns = Vec::new();
+            let (served, _) = stage.serve_until(
+                |_, _, _| {},
+                |owner, now| {
+                    let exit = duties.turn(owner, now);
+                    let capture = duties.capture.as_ref().expect("a capture policy");
+                    let (owed, published) = (capture.publish_due, capture.published);
+                    let entry = owner.report_entry(now, &duties.observed());
+                    let reported = entry.and_then(|entry| entry.publication_due);
+                    turns.push((
+                        owed,
+                        published,
+                        duties.due.map(|due| due.publication),
+                        reported,
+                    ));
+                    if exit.is_some() {
+                        return exit;
+                    }
+                    let settled = turns.iter().any(|turn| turn.0 && turn.1 == 0)
+                        && published > 0
+                        && duties.due.is_some_and(|due| !due.publication);
+                    if settled {
+                        return Some(Exit::Stopped);
+                    }
+                    if matches!(duties.open(), Open::Opened | Open::Stopped) {
+                        churn.step(owner, storage, now);
+                    }
+                    None
+                },
+            );
+            assert_eq!(served.exit, Exit::Stopped);
+            turns
+        });
+        let due = turns.iter().position(|turn| turn.0);
+        let due = due.expect("a step samples the publication signal");
+        let settled = turns[due..].iter().position(|turn| !turn.0);
+        let settled = due + settled.expect("the capture's Publish settles");
+        assert!(
+            turns[settled].1 > 0,
+            "a Publish committed: {:?}",
+            turns[settled]
         );
-        assert_eq!(served.exit, Exit::Stopped);
-        turns
+        for (turn, (owed, _, sampled, reported)) in turns.iter().enumerate() {
+            assert_eq!(
+                *reported == Some(true),
+                *owed,
+                "turn {turn}, settled at {settled}, sampled {sampled:?}"
+            );
+        }
     });
-    let due = turns.iter().position(|turn| turn.0);
-    let due = due.expect("a step samples the publication signal");
-    let settled = turns[due..].iter().position(|turn| !turn.0);
-    let settled = due + settled.expect("the capture's Publish settles");
-    assert!(
-        turns[settled].1 > 0,
-        "a Publish committed: {:?}",
-        turns[settled]
-    );
-    for (turn, (owed, _, sampled, reported)) in turns.iter().enumerate() {
-        assert_eq!(
-            *reported == Some(true),
-            *owed,
-            "turn {turn}, settled at {settled}, sampled {sampled:?}"
-        );
-    }
 }
 
 /// Why a tenure's suffix reservation refuses `Chain`.
@@ -2772,76 +3341,78 @@ fn standby_wave(
 #[test]
 fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_their_standby_s_restart()
  {
-    use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
-    use crate::failover::rollout::tests::{admitted_pairs, bounds, tick};
-    use crate::failover::rollout::{Reason, State as Zone};
-    let window = window_of("handoff-due");
-    let limit = 2 * window + 4;
-    let Churned {
-        exit,
-        entries: stuck,
-        raised_by,
-        exiting,
-        ..
-    } = churned(None, true, false, limit);
-    assert!(!exiting, "no roll starts with no capture policy");
-    assert_eq!(
-        exit,
-        Exit::Stopped,
-        "the tenure serves until the fixture stops it"
-    );
-    assert!(
-        raised_by.is_some_and(|due| due.handoff || due.publication),
-        "a signal of the suffix at its bound raised roll_due: {raised_by:?}"
-    );
-    let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
-    let raised = raised.expect("a status reads roll_due raised");
-    assert!(stuck.len() - raised >= window, "{stuck:?}");
-    for entry in &stuck[raised..] {
+    crate::host::serve::tests::inline(|| {
+        use crate::failover::report::alarm_tests::{fired_on_entries, window_of};
+        use crate::failover::rollout::tests::{admitted_pairs, bounds, tick};
+        use crate::failover::rollout::{Reason, State as Zone};
+        let window = window_of("handoff-due");
+        let limit = 2 * window + 4;
+        let Churned {
+            exit,
+            entries: stuck,
+            raised_by,
+            exiting,
+            ..
+        } = churned(None, true, false, limit);
+        assert!(!exiting, "no roll starts with no capture policy");
         assert_eq!(
-            (entry.roll_due, entry.roll_active, entry.serving),
-            (Some(true), Some(false), Some(State::Serving)),
-            "the tenure serves at its bound and reports the roll due and none active: {stuck:?}"
+            exit,
+            Exit::Stopped,
+            "the tenure serves until the fixture stops it"
         );
-    }
-    assert_eq!(fired_on_entries("handoff-due", &stuck), 1, "{stuck:?}");
+        assert!(
+            raised_by.is_some_and(|due| due.handoff || due.publication),
+            "a signal of the suffix at its bound raised roll_due: {raised_by:?}"
+        );
+        let raised = (stuck.iter()).position(|entry| entry.roll_due == Some(true));
+        let raised = raised.expect("a status reads roll_due raised");
+        assert!(stuck.len() - raised >= window, "{stuck:?}");
+        for entry in &stuck[raised..] {
+            assert_eq!(
+                (entry.roll_due, entry.roll_active, entry.serving),
+                (Some(true), Some(false), Some(State::Serving)),
+                "the tenure serves at its bound and reports the roll due and none active: {stuck:?}"
+            );
+        }
+        assert_eq!(fired_on_entries("handoff-due", &stuck), 1, "{stuck:?}");
 
-    let due = roll_flags(stuck.last().unwrap());
-    let (mut gate, mut world, first) = standby_wave(due);
-    assert_eq!(
-        (first.state, first.reason, admitted_pairs(&first)),
-        (Zone::Held, Some(Reason::Roll), vec![]),
-        "the gate holds the standby's host on the owner's roll_due"
-    );
-    let step_us = bounds().progress_us() / 4;
-    for ticks in 1..=8 {
-        world.later(step_us);
-        let again = tick(&mut gate, &mut world, Vec::new());
+        let due = roll_flags(stuck.last().unwrap());
+        let (mut gate, mut world, first) = standby_wave(due);
         assert_eq!(
-            (again.state, again.reason, admitted_pairs(&again)),
+            (first.state, first.reason, admitted_pairs(&first)),
             (Zone::Held, Some(Reason::Roll), vec![]),
-            "the hold stands {ticks} quarters of the progress bound later"
+            "the gate holds the standby's host on the owner's roll_due"
         );
-    }
-    let (_, _, clear) = standby_wave((Some(false), due.1, due.2));
-    assert_eq!(
-        admitted_pairs(&clear),
-        [(1, 1)],
-        "the same report with roll_due clear admits the standby's host"
-    );
+        let step_us = bounds().progress_us() / 4;
+        for ticks in 1..=8 {
+            world.later(step_us);
+            let again = tick(&mut gate, &mut world, Vec::new());
+            assert_eq!(
+                (again.state, again.reason, admitted_pairs(&again)),
+                (Zone::Held, Some(Reason::Roll), vec![]),
+                "the hold stands {ticks} quarters of the progress bound later"
+            );
+        }
+        let (_, _, clear) = standby_wave((Some(false), due.1, due.2));
+        assert_eq!(
+            admitted_pairs(&clear),
+            [(1, 1)],
+            "the same report with roll_due clear admits the standby's host"
+        );
 
-    let policy = super::capture_tests::policy_every(super::step_tests::NEVER);
-    let rolled = churned(Some(policy), true, false, limit);
-    assert!(
-        rolled.raised_by.is_some_and(|due| due.handoff),
-        "the same bound raised roll_due under a capture policy: {:?}",
-        rolled.raised_by
-    );
-    assert_eq!(
-        rolled.exit,
-        Exit::Rerun(Rerun::Planned),
-        "the same churn under a capture policy rolls"
-    );
+        let policy = super::capture_tests::policy_every(super::step_tests::NEVER);
+        let rolled = churned(Some(policy), true, false, limit);
+        assert!(
+            rolled.raised_by.is_some_and(|due| due.handoff),
+            "the same bound raised roll_due under a capture policy: {:?}",
+            rolled.raised_by
+        );
+        assert_eq!(
+            rolled.exit,
+            Exit::Rerun(Rerun::Planned),
+            "the same churn under a capture policy rolls"
+        );
+    });
 }
 
 /// A same-host restart of rolling duties with no capture policy lowers `roll_due` and leaves the bound. The first
@@ -2855,67 +3426,69 @@ fn rolling_duties_with_no_capture_policy_start_no_roll_at_their_bound_and_hold_t
 #[test]
 fn a_restart_at_the_bound_with_no_capture_policy_reads_roll_due_unavailable_and_acknowledges_no_fill()
  {
-    use crate::failover::report::alarm_tests::window_of;
-    use crate::failover::rollout::tests::admitted_pairs;
-    let limit = 2 * window_of("handoff-due") + 4;
-    let volume = warm_volume_certified(1);
-    let restarted =
-        |policy| churned_over((volume.0.clone(), volume.1.clone()), policy, true, limit);
+    crate::host::serve::tests::inline(|| {
+        use crate::failover::report::alarm_tests::window_of;
+        use crate::failover::rollout::tests::admitted_pairs;
+        let limit = 2 * window_of("handoff-due") + 4;
+        let volume = warm_volume_certified(1);
+        let restarted =
+            |policy| churned_over((volume.0.clone(), volume.1.clone()), policy, true, limit);
 
-    let first = restarted(None);
-    assert_eq!(first.exit, Exit::Stopped);
-    assert_eq!(
-        first.entries.last().map(|entry| entry.roll_due),
-        Some(Some(true)),
-        "the first tenure stops at its bound with roll_due raised: {:?}",
-        first.entries
-    );
-    assert!(first.published > 0, "the first tenure acknowledged FILLs");
-
-    let second = restarted(None);
-    assert_eq!(second.exit, Exit::Stopped);
-    assert_eq!(
-        second.open,
-        Open::Stopped,
-        "the refused reservation stops the open of duties with no capture policy"
-    );
-    assert_eq!(second.entries.len(), limit);
-    for entry in &second.entries {
+        let first = restarted(None);
+        assert_eq!(first.exit, Exit::Stopped);
         assert_eq!(
-            (roll_flags(entry), entry.serving),
-            ((None, Some(false), None), Some(State::Serving)),
-            "the restarted tenure serves with roll_due and publication_due unavailable: {:?}",
-            second.entries
+            first.entries.last().map(|entry| entry.roll_due),
+            Some(Some(true)),
+            "the first tenure stops at its bound with roll_due raised: {:?}",
+            first.entries
         );
-    }
-    assert_eq!(
-        second.published, 0,
-        "the bound stands: no FILL is acknowledged"
-    );
-    assert!(
-        second.unreserved > 0 && second.refused.is_empty(),
-        "the storage refuses each FILL at its reservation, since the stopped open left the log closed: {} refused there, {:?} at their publication",
-        second.unreserved,
-        second.refused
-    );
-    let (_, _, freed) = standby_wave(roll_flags(second.entries.last().unwrap()));
-    assert_eq!(
-        admitted_pairs(&freed),
-        [(1, 1)],
-        "the gate admits the standby's host once the owner's flag reads unavailable"
-    );
+        assert!(first.published > 0, "the first tenure acknowledged FILLs");
 
-    let policy = super::capture_tests::policy_every(super::step_tests::NEVER);
-    let third = restarted(Some(policy));
-    assert!(
-        third.published > 0,
-        "a Publish under a capture policy moves the bound, and FILLs are acknowledged again"
-    );
-    assert_eq!(
-        third.exit,
-        Exit::Rerun(Rerun::Planned),
-        "the capturing tenure rolls at its own bound"
-    );
+        let second = restarted(None);
+        assert_eq!(second.exit, Exit::Stopped);
+        assert_eq!(
+            second.open,
+            Open::Stopped,
+            "the refused reservation stops the open of duties with no capture policy"
+        );
+        assert_eq!(second.entries.len(), limit);
+        for entry in &second.entries {
+            assert_eq!(
+                (roll_flags(entry), entry.serving),
+                ((None, Some(false), None), Some(State::Serving)),
+                "the restarted tenure serves with roll_due and publication_due unavailable: {:?}",
+                second.entries
+            );
+        }
+        assert_eq!(
+            second.published, 0,
+            "the bound stands: no FILL is acknowledged"
+        );
+        assert!(
+            second.unreserved > 0 && second.refused.is_empty(),
+            "the storage refuses each FILL at its reservation, since the stopped open left the log closed: {} refused there, {:?} at their publication",
+            second.unreserved,
+            second.refused
+        );
+        let (_, _, freed) = standby_wave(roll_flags(second.entries.last().unwrap()));
+        assert_eq!(
+            admitted_pairs(&freed),
+            [(1, 1)],
+            "the gate admits the standby's host once the owner's flag reads unavailable"
+        );
+
+        let policy = super::capture_tests::policy_every(super::step_tests::NEVER);
+        let third = restarted(Some(policy));
+        assert!(
+            third.published > 0,
+            "a Publish under a capture policy moves the bound, and FILLs are acknowledged again"
+        );
+        assert_eq!(
+            third.exit,
+            Exit::Rerun(Rerun::Planned),
+            "the capturing tenure rolls at its own bound"
+        );
+    });
 }
 
 #[path = "duties_store_window_tests.rs"]

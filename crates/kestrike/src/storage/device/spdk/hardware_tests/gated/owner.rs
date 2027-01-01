@@ -2265,9 +2265,9 @@ where
         };
         dutied.set(true);
         accepted.set(match open {
-            Opening::Warm(g, a) => Some((Opened::Warm, false, session(g, a))),
-            Opening::Cold(g, a) => Some((Opened::Cold, false, session(g, a))),
-            Opening::Fresh(g, a) => Some((Opened::Cold, true, session(g, a))),
+            Opening::Warm(g, a, ..) => Some((Opened::Warm, false, session(g, a))),
+            Opening::Cold(g, a, ..) => Some((Opened::Cold, false, session(g, a))),
+            Opening::Fresh(g, a, ..) => Some((Opened::Cold, true, session(g, a))),
             Opening::Refused(cause) => {
                 *refused_for.borrow_mut() = Some(cause.clone());
                 halt.store(true, Ordering::Release);

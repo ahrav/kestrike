@@ -100,7 +100,8 @@ pub(crate) type Note<'n> = &'n mut dyn FnMut(
 ) -> Result<(), String>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
-/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
+/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold and the place
+/// where it leaves the boundary record that it judged by. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns. Such a seam, and one of
 /// [`Seam::keeping`] alone, asks for no record of the check's refills, and `checked` writes none.
@@ -108,6 +109,7 @@ pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<Kept>>,
     note: Option<Note<'p>>,
+    marked: Option<&'p mut Option<super::boundary::Record>>,
 }
 
 /// What [`checked`] leaves a caller that hands [`Seam::keeping`], where it exits 0: the ledger that its
@@ -145,11 +147,11 @@ impl Kept {
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let (kept, note) = (None, None);
         Self {
             publisher,
-            kept,
-            note,
+            kept: None,
+            note: None,
+            marked: None,
         }
     }
 }
@@ -164,11 +166,11 @@ impl<'p> Seam<'p> {
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<Kept>) -> Self {
-        let (publisher, kept, note) = (Some(publisher), Some(kept), None);
         Self {
-            publisher,
-            kept,
-            note,
+            publisher: Some(publisher),
+            kept: Some(kept),
+            note: None,
+            marked: None,
         }
     }
 
@@ -182,6 +184,17 @@ impl<'p> Seam<'p> {
     pub(crate) fn noting(self, note: Note<'p>) -> Self {
         let note = Some(note);
         Self { note, ..self }
+    }
+
+    /// `stating` has `checked` leave in `marked`, where it exits 0, the boundary record as it read it for its own rules, or
+    /// `None` for a check that was given none. A caller whose further rules judge that record so judges the one that the
+    /// standing verdict rests on, whatever stands at its path by then.
+    #[cfg(test)]
+    pub(crate) fn stating(self, marked: &'p mut Option<super::boundary::Record>) -> Self {
+        Self {
+            marked: Some(marked),
+            ..self
+        }
     }
 }
 
@@ -3221,12 +3234,21 @@ pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
-    selected(exercise, workload).map(|(last, opening, _)| (last, opening))
+    last_open_line(exercise, workload).map(|(last, opening, _)| (last, opening))
+}
+
+/// [`last_open`] with the line of the open record that it accepted.
+pub(crate) fn last_open_line(
+    exercise: &Exercise,
+    workload: &[u8],
+) -> Result<(u64, Opening, String), String> {
+    selected(exercise, workload).map(|(last, opening, _, line)| (last, opening, line))
 }
 
 /// `selected` is the last start of the exercise's state directory with its opening, as [`last_open`] returns
-/// them, and the start's record as the one read took it that held the start to the cycle. A caller that times
-/// the start, names its launch or hands it on takes the three from this one value: a second read of the
+/// them, the start's record as the one read took it that held the start to the cycle, and the line of the open
+/// record, as [`last_open_line`] returns it. A caller that times
+/// the start, names its launch or hands it on takes them from this one value: a second read of the
 /// record's name can find the record of another launch under the same ordinal.
 ///
 /// # Errors
@@ -3235,14 +3257,14 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
 pub(crate) fn selected(
     exercise: &Exercise,
     workload: &[u8],
-) -> Result<(u64, Opening, super::exercise::Started), String> {
+) -> Result<(u64, Opening, super::exercise::Started, String), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     let start = started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
+    let (opening, line) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
     let given = (exercise.peer.is_some(), exercise.boundary.is_some());
     super::boundary::given(opening.composition, exercise.event, given)?;
     let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
@@ -3253,11 +3275,11 @@ pub(crate) fn selected(
     }
     match super::units::ready_state(dir, last, base)? {
         Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
-        Some((_, true)) => Ok((last, opening, start)),
+        Some((_, true)) => Ok((last, opening, start, line)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
-        _ => Ok((last, opening, start)),
+        _ => Ok((last, opening, start, line)),
     }
 }
 
@@ -3893,6 +3915,7 @@ pub(crate) fn checked<'p, C: Call>(
         publisher,
         kept,
         note,
+        marked: stated,
     } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
@@ -3900,7 +3923,7 @@ pub(crate) fn checked<'p, C: Call>(
         super::replace::unfinished(base)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
-        let (last, opening, start) = selected(exercise, &workload)?;
+        let (last, opening, start, _) = selected(exercise, &workload)?;
         #[cfg(test)]
         if let Some(between) = SELECTED.take() {
             between();
@@ -4054,6 +4077,9 @@ pub(crate) fn checked<'p, C: Call>(
                             #[cfg(test)]
                             launch: start.launch,
                         });
+                    }
+                    if let Some(stated) = stated {
+                        *stated = marked;
                     }
                     0
                 }

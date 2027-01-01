@@ -321,6 +321,11 @@ fn roomy(gate: &Arc<Gate>) -> Runtime {
     link_up_over(config, None, gate, Custody::Lent)
 }
 
+/// Drops `runtime` on a thread and waits for the drop's return inside the bound of [`stop_returned`]: the end of a case that left a request a turn had started without its owner's answer, by an owner that takes no turn or by a step's limit that cut the request. The case holds no completion there, and an entry of the table can still be in use. Where a wait ended the request at its limit behind the turn that started it, the table wrote the terminal, and the polling thread owes the terminal and the retirement until a turn behind the limit reports them; a request that expired in its entry, ahead of any turn that would start it, leaves the polling thread nothing to report. Where the driver ended the request, the retirement stands for a later turn while the engine keeps the request: a get until its CANCEL has left, and a put while the device holds one of its source slots. The drop joins the polling thread, so a stop that met such an entry and did not return would hang a case that dropped its runtime on its own thread, and with it the test program ahead of its report of the failed cases; on this thread it fails the case at the bound.
+fn dropped(gate: &Gate, runtime: Runtime) {
+    stop_returned(gate, thread::spawn(move || drop(runtime)));
+}
+
 /// The reply of `service` to the step `line` names.
 fn step(service: &mut Service, handle: &Handle, line: &str) -> String {
     match service.answer(Ask::of(line).expect("a request's line"), handle) {
@@ -744,7 +749,7 @@ fn a_put_that_published_unread_and_was_then_left_unanswered_replies_with_its_pub
     assert!(!pairs(&put).contains_key("refused"), "{put}");
     let told = step(&mut service, &handle, "status");
     assert_eq!(pairs(&told)["session"], format!("{before},101.10:0:-:-"));
-    drop(runtime);
+    dropped(&gate, runtime);
 }
 
 /// The session is read ahead of the submit of the request that published and behind its completion, and that request can be a later submit than its attempt's first. The runtime starts beside an owner that takes no turn, so no session opens, and the case lends itself every entry of the table: the word's first submit is refused `Busy`, with no session standing. The owner then takes its turns, the client's session becomes active, and the case returns its entries once one more submit was refused behind that activation, so that each submit the table then takes read its rows with the session standing: a later submit of the same attempt is sent under that session and published. The status states the session the put was published under, endpoint 0 with the boot nonce and the tenure of its row, and the reply counts one attempt: the submits that the table refused stand inside it.
@@ -830,7 +835,9 @@ fn a_put_the_owner_refuses_is_put_again_and_its_reply_names_the_last_status() {
     let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
     assert!(attempts >= 2, "{put}");
     assert_eq!(pairs(&put).get("refused"), Some(&"30"), "{put}");
-    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    // The limit can fall inside the word's last attempt, whose entry can then still be in use here, as `dropped` states, so the stop runs on a thread and its return is bounded.
+    let report = stop_returned(&gate, thread::spawn(move || runtime.stop()));
+    assert_eq!(report.outcome, Outcome::Stopped);
 }
 
 /// THE WORDS HOLD NO REQUEST LOGIC: the reply of a put that did not publish names as `refused` the owner's status of the latest attempt that ended `Failed`, also where an attempt behind it ended undecided. The case fences the put's version as the case above does and holds the polling thread between two turns, so the link moves by the case's steps alone. It steps until the link has taken the word's first put, then submits the same put itself and steps until the owner has refused that one with status 30: the word's put went out first on the same road, so its refusal has come back. With the thread still held the case has the owner take no further turn, and opens the gate. No attempt behind the refused ones draws an answer, and the word ends at its limit of 1,500 ms with an ending the owner did not decide. Its reply reads `failed` with `check:put`, a put fact that is no `Failed`, two attempts or more, and `refused=30`.
@@ -888,7 +895,7 @@ fn a_put_refused_and_then_left_unanswered_names_the_status_of_its_latest_refusal
     let attempts: u32 = pairs(&put)["attempts"].parse().expect("a count");
     assert!(attempts >= 2, "{put}");
     assert_eq!(pairs(&put).get("refused"), Some(&"30"), "{put}");
-    drop(runtime);
+    dropped(&gate, runtime);
 }
 
 /// WHAT A STEP PASSES ON: the service takes a put published by another endpoint than the put before it as the first from an owner change on, whatever was read of the two sessions, as the check does. Over a loopback the owner holds the second of two objects alone, as a cold standby holds what was put behind its takeover. A service that kept the first under an owner read whole at endpoint 0 and then the second at endpoint 1 with no session read passes the `Missing` of the first object in its `get`, and its status states `first_hit_us`. At one endpoint a session that was not read shows no change: a service that kept the second at endpoint 0 with no session read fails the same `get` with `check:get` and states no first hit.
@@ -1011,7 +1018,7 @@ fn a_request_no_owner_answered_passes_as_no_miss_and_no_put() {
         check(Some(&status), SEED, CYCLE, (4, 100), Arm::Control),
         Some("check:fill")
     );
-    drop(runtime);
+    dropped(&gate, runtime);
 }
 
 /// The gets whose first frame the transport took, as the engine's counters of the last finished turn hold them.
@@ -1304,7 +1311,7 @@ fn a_concurrent_step_makes_no_get_behind_its_deadline() {
         made < 4000,
         "{made} gets were made under a limit of one millisecond"
     );
-    drop(runtime);
+    dropped(&gate, runtime);
 }
 
 /// The loaded stop's rule on its third count, with no runtime under it and every other fact passing: behind the release the count stands between the first less the end record's own share and the first, at each of the first count's page sizes. A third count one page short passes under a share of one page and fails under a share of none; one below that level, and one above the first, fail. A record with no share, a share that reads `unread`, `unasked` or a text that is no count, a share above the first, and a share or a third count that names one page size more or one less than the first, each fail. Every failure reads `check:freed`.
@@ -1454,7 +1461,8 @@ fn a_reply_that_passes_the_frame_is_answered_by_a_short_failed_line() {
         assert_eq!(last, Some("failed code=check:frame\n"));
         assert_eq!(status.as_deref(), Ok("failed code=check:frame"));
     });
-    drop(runtime);
+    // A put whose limit of one millisecond cut it behind the turn that started it can still hold its entry here.
+    dropped(&gate, runtime);
 }
 
 /// ONE LINE EACH WAY bounds what a start keeps: puts are answered until the fact that keeps them stands at the frame's length, and each put behind that is refused with `check:frame` ahead of its submit. The refused put, one the owner would publish, leaves the fact and the published objects at their size and its object out of the cache, and the status reads `check:frame`.
@@ -1953,6 +1961,7 @@ fn a_serial_get_starts_no_read_behind_its_deadline() {
         fact.starts_with("1.7:") && !fact.contains(','),
         "one get, of the first object: {fact}"
     );
+    // The gate stood shut from ahead of the get's submit until the step returned, so no turn started the get: its wait ended it in its entry and the step gave its completion back, and nothing is in use.
     drop(runtime);
 }
 

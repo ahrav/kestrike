@@ -48,6 +48,23 @@ fn scoped(args: Vec<OsString>) -> Result<Command, Error> {
     Ok(command)
 }
 
+/// Starts `command`, the `systemd-run` that [`scoped`] made.
+///
+/// # Errors
+///
+/// [`Error::Held`] where the program does not start, as on a search path
+/// that holds no `systemd-run`. Its text names `systemd-run`, the system's
+/// error and the two ways to name a cgroup root, since a command given a
+/// root starts no `systemd-run`.
+fn started(mut command: Command) -> Result<std::process::Child, Error> {
+    command.spawn().map_err(|error| {
+        Error::Held(format!(
+            "systemd-run did not start: {error}; the command given a delegated cgroup as \
+             --cgroup-root or CAMPAIGN_CGROUP_ROOT starts none"
+        ))
+    })
+}
+
 /// Runs this executable with `args` in a new delegated scope and returns
 /// its exit status. On the first SIGINT or SIGTERM this command receives,
 /// it sends SIGTERM to the inner command. The inner command writes to this
@@ -55,12 +72,14 @@ fn scoped(args: Vec<OsString>) -> Result<Command, Error> {
 ///
 /// # Errors
 ///
-/// A failed signal mask, resolution of this executable's path or spawn;
-/// or a failed wait, signal read or signal send, after which the inner
-/// command is sent SIGTERM and awaited.
+/// A failed signal mask or resolution of this executable's path; a
+/// `systemd-run` that does not start, which [`started`] holds with the
+/// two ways to name a cgroup root; or a failed wait, signal read or
+/// signal send, after which the inner command is sent SIGTERM and
+/// awaited.
 pub(super) fn run(args: Vec<OsString>) -> Result<ExitStatus, Error> {
     crate::sys::block_interruptions().map_err(held)?;
-    let mut inner = scoped(args)?.spawn().map_err(held)?;
+    let mut inner = started(scoped(args)?)?;
     let waited = awaited(&mut inner);
     if waited.is_err() {
         let _ = crate::sys::terminate_child(&mut inner);
@@ -146,7 +165,8 @@ fn awaited(inner: &mut std::process::Child) -> Result<ExitStatus, Error> {
 /// [`Error::Rejected`] for a run that exited rejected, a busy store for
 /// one that exited busy, and [`Error::Held`] for every other end than
 /// success: another exit code, a signal, or a `systemd-run` that fails
-/// before it runs the command.
+/// before it runs the command. An exit 1, which `systemd-run` gives when
+/// it starts no scope, is held with the two ways to name a cgroup root.
 pub(super) fn ended(command: &str, status: ExitStatus) -> Result<(), Error> {
     use crate::exit::{Exit, Supervisor};
     if status.success() {
@@ -157,6 +177,12 @@ pub(super) fn ended(command: &str, status: ExitStatus) -> Result<(), Error> {
         Error::Rejected(format!("the scoped {command} ended with {status}"))
     } else if exited(Supervisor::Busy) {
         Error::Store(crate::store::Error::Busy)
+    } else if status.code() == Some(1) {
+        Error::Held(format!(
+            "the scoped {command} ended with {status}, which is also the exit of a systemd-run \
+             that starts no user scope; a {command} given a delegated cgroup as --cgroup-root or \
+             CAMPAIGN_CGROUP_ROOT starts none"
+        ))
     } else {
         Error::Held(format!("the scoped {command} ended with {status}"))
     })

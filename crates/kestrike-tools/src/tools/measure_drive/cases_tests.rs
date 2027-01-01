@@ -2,8 +2,8 @@
 //! root declares this one module, so a case joins or leaves the directory here.
 
 use super::{
-    Admission, Bound, Cause, Client, Counters, Decided, Decision, Phase, Plan, Poll, Port, StandIn,
-    Stop,
+    Admission, Bound, Cause, Client, Counters, Decided, Decision, Phase, Plan, Poll, Port,
+    Readings, StandIn, Stop,
 };
 use super::{TURN_US, Tape, client, command, content, drive, driver, samples, tape};
 
