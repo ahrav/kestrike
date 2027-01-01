@@ -457,13 +457,15 @@ impl FindingRow {
         self.triage.as_ref()?["limit_hit"].as_str()
     }
 
-    /// The triage column: `none`, `held`, `pending`, a `diverged` or
+    /// The triage column: `none`, `held`, `pending`, `waiting`, a `diverged` or
     /// `unreproduced` latest status, `stalled`, then the latest step's
     /// status, `interrupted`, or `unknown`. A replay that shows
     /// nondeterminism outranks a stall. A latest step with an unrecognized
-    /// state or status label is `unknown`. A triage record outside the
-    /// producer's shapes is `held`: a verified row without a `triage`
-    /// member, or a latest-step record without a boolean `stalled`, a string
+    /// state or status label is `unknown`. A finding that automatic triage
+    /// starts no further step for is `waiting`, and its record gives the
+    /// `reason`. A triage record outside the producer's shapes is `held`: a
+    /// verified row without a `triage` member, a wait without a reason, or a
+    /// latest-step record without a boolean `stalled`, a string
     /// or null `limit_hit`, and a string `state`, with a string status for a
     /// `complete` state, a null status for an `interrupted` state, and a
     /// string or null status for any other state.
@@ -483,6 +485,9 @@ impl FindingRow {
         }
         if triage["state"] == "pending" {
             return "pending";
+        }
+        if triage["state"] == "waiting" && triage["reason"].is_string() {
+            return "waiting";
         }
         let latest = &triage["latest"];
         let limit = matches!(
@@ -712,6 +717,7 @@ mod tests {
         ));
         let malformed = [
             finding(serde_json::json!("complete")),
+            finding(serde_json::json!({"state": "waiting"})),
             finding(serde_json::json!({"stalled": false, "limit_hit": null})),
             no_status,
             no_limit,

@@ -1035,6 +1035,35 @@ fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resol
     assert!(missed.is_empty(), "{}", missed.join("\n"));
 }
 
+/// A targeted finding whose child kept no bundle waits, since no step can
+/// replay it, and one whose replay lacks a stored digest waits behind that
+/// step. The supervisor writes both shapes, also once the finding is resolved.
+/// Rejects a triage record of either shape that reads as held, and a cure that
+/// takes the signal of an open group with it.
+#[test]
+fn a_finding_that_the_supervisor_writes_as_waiting_is_a_sound_record() {
+    for triage in [
+        json!({"state": "waiting", "reason": "no retained child bundle"}),
+        json!({"state": "waiting", "reason": "stored replay digest or terminal is absent",
+               "latest": {"comparison": null, "elapsed_ms": 7, "finding": "a-0001", "number": 1,
+                          "state": "complete", "status": "insufficient-evidence"}}),
+    ] {
+        for (unresolved, wanted) in [(0, vec![]), (1, vec!["failure-group"])] {
+            let shown = snapshot(json!({
+                "findings": [{
+                    "id": "a-0001", "resolved": unresolved == 0, "triage": triage,
+                    "verified": {"kind": "incomplete",
+                                 "admission": {"job": {"experiment": {"profile": "get"}}}}}],
+                "failure_groups": [{
+                    "kind": "incomplete", "identity": null, "findings": ["a-0001"],
+                    "profiles": ["get"], "runs": [0], "unresolved": unresolved}],
+            }));
+            let signals = detect(&shown, &[]);
+            assert_eq!(detectors(&signals), wanted, "{triage}: {signals:?}");
+        }
+    }
+}
+
 /// Three queues that `dispatch` leaves as they are: free space under the need
 /// of one start, one unresolved failure pin at `backlog` 1, and the job of a
 /// stopped calibration. Rejects advice that opens with the start of
