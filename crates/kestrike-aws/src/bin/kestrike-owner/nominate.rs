@@ -69,8 +69,10 @@
 //!   look of its wait for the pair, and the shard's owner and active volume at each later read of the
 //!   target: a read that ends it there prints the same line behind what the nomination had written, the
 //!   attach record at the least, behind a retry as much as the end of the owner's attach entry, and at
-//!   the read once the child serves all that a nomination writes: that read ends the word at status 1
-//!   behind the mark, the takeover's commit and a serving child.
+//!   the read once the child serves whatever this call and a try ahead of it wrote: a second try can
+//!   reach that read with no mark of its own written. That read ends the word at status 1 on the path
+//!   where it fails, a record that holds another active volume for one, behind a child that was seen
+//!   serving, which is no receipt of the takeover's commit.
 //!   The line does not say which read printed it.
 //! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
 //!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
@@ -216,9 +218,11 @@ deadline ends it. Behind its attach record it reads the incarnation again at eac
 for the pair, and the shard's owner and active volume at each later read of the target: a read that ends \
 it there prints the line of the check ahead of the first write, or names the owner the record came to \
 hold, behind what the nomination had written, the attach record at the least, behind a retry as \
-much as the end of the owner's attach entry, and at the read once this host's child serves all that \
-a nomination writes: that read ends the word at status 1 behind the mark, the takeover's commit and \
-a serving child. The line does not say which read printed it: behind the \
+much as the end of the owner's attach entry, and at the read once this host's child serves whatever \
+this call and a try ahead of it wrote: a second try can reach that read with no mark of its own \
+written. That read ends the word at status 1 on the path where it fails, a record that holds another \
+active volume for one, behind a child that was seen serving, which is no receipt of the takeover's \
+commit. The line does not say which read printed it: behind the \
 volume's or the incarnation's line a cycle is untouched only where the volume's record holds no \
 attach entry of this host, and is discarded otherwise as behind a nominate that stops.
 A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
