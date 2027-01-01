@@ -765,9 +765,10 @@ them.
 ### Step R1: Stop the reconciler before the restore
 
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) takes this step as well, at its
-exit 4, for one unit that stays stopped across a boot of its host. There the exit's own branch stands in
+exit 4, for one unit that a boot of its host must not start again. There the exit's own branch stands in
 the place of the precondition, no restore follows, and the targets are that unit and the units that its hold
-file names. Behind exit 3 that step takes this step's disable, sync and read-back alone.
+file names. Behind exit 3 that step takes this step's disable, sync and read-back alone, and keeps the unit's
+boot setting in its own Evidence.
 
 For a withdrawal of the reconciler's own client the reads of that step behind exit 3 come first, whatever page,
 ticket or step sent here, `store-instance-change-reconciler` among them: they can show another table, another state

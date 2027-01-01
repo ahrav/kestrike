@@ -1759,9 +1759,9 @@
     the file stands. Over an older file that decodes it goes on, and no line says which marks the file lacks. So where a
     branch below keeps the unit stopped or escalates, make its reads, then stop and disable the unit by the Action of
     [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), for this
-    zone's unit alone, and name this step and the exit in that step's Evidence. Where the branch later gives a start,
-    end the hold by step R1's Rollback first, which returns the boot setting, and make the start by this step. Where
-    the journal shows a run behind an exit 4 that no record of a start names, a boot started it: take the same
+    zone's unit alone, and name this step and the exit in that step's Evidence. Where the branch later gives a start
+    and such a hold stands, end it by step R1's Rollback first, which returns the boot setting, and make the start by
+    this step. Where the journal shows a run behind an exit 4 that no record of a start names, a boot started it: take the same
     Action, and read the branch by the earlier run's line, since a later run that loads the file shows nothing of it.
   - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run, and take
     that run's lines by its id: `journalctl _SYSTEMD_INVOCATION_ID=<id> --no-pager` prints them and those of no other
