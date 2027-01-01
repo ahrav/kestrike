@@ -155,7 +155,7 @@
              "its document reads `holds.operator` true.",
              "leave the hosts `draining`, change neither the unit nor its boot setting, and escalate to `{escalation_owner}` with the reads and with the zone's hold as the running unit's document reads it: set, clear, or not known. It is not known where no fresh document of the running unit reads and where its `directory_version` is null, whatever `holds.operator` shows there.",
              "where the target proof holds beside `holds.operator` false, set the hold again by [RB-zone-hold step 1]",
-             "Set the hosts that item 2 of the way out wrote down from `draining` to `active` by one edit, and no other host. Leave one `draining` where the directory lists it with another instance or where an open host replacement names it;",
+             "Set the hosts that the second item of the way out wrote down from `draining` to `active` by one edit, and no other host. Leave one `draining` where the directory lists it with another instance or where an open host replacement names it;",
              "Without that list set none `active`, and escalate to `{escalation_owner}` with the hosts that read `draining`. The unit can end behind the reads of item 2, so item 4 waits for that edit's first end:",
              "Behind every other end, a repaired edit among them, the zone's hold stays set: escalate to `{escalation_owner}` with the reads."]},
   {"case": "the_committed_store_runbook_takes_a_ticket_for_refused_writes_and_for_failed_reads",

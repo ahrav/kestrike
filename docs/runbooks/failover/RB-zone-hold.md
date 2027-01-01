@@ -93,6 +93,8 @@ its quorum can still nominate it, also under the hold. A nomination takes no sha
 only once the volume's record bears the mark of a fence on the owner (TAKEOVER-FENCE of the takeover), and the hold
 permits a reconciler that actuates to make that fence; one that only reads makes none. So count neither the
 reports nor a nomination as a takeover, and read the owner in the shard's record.
+
+<!-- figures: simulated failover::zone_loop::tests::bad_build::a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host -->
 With the hold kept 400 seconds behind the first restart such a build stood on one host of a simulated zone of 8 hosts,
 and the four shards that it took out were taken over
 (`failover::zone_loop::tests::bad_build::a_zone_hold_of_40_ticks_behind_the_first_restart_keeps_a_fault_that_shows_at_300_s_to_one_host`).

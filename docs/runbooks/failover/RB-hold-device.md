@@ -1439,6 +1439,7 @@ The last line of a run that reached the bring-up opens `kestrike-owner: run: the
 `kestrike-owner: run: the start of the owners is refused:`. A start that ends ahead of the bring-up prints its cause
 behind `kestrike-owner: run:`, with status 1, 2 or 10. The status says which end it was:
 
+<!-- figures: bound -->
 | Exit status | What ended the process | What follows |
 | --- | --- | --- |
 | 0 | A stop was asked, and each device is shown stopped. | Nothing. |

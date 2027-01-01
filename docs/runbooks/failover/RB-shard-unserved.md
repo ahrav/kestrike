@@ -247,6 +247,7 @@ shard, and hears nothing of it while its clock stands still.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the volume record's `shard:` line as read, the line taken and the runbook opened.
 
+<!-- figures: bound -->
 | The row reads | What holds the shard | Open |
 | --- | --- | --- |
 | Blocker `ForeignVolume` | The active volume's record names another shard. No replacement is issued while that name stands, also where the row reads `Replacing` | [Step 3](#step-3-read-a-volume-record-that-names-another-shard) |

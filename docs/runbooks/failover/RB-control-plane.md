@@ -2470,7 +2470,7 @@ Bring the zone back in this order:
    running unit reads and where its `directory_version` is null, whatever `holds.operator` shows there. A clear hold
    keeps no new restart, attach or replacement of the zone back: where the target proof holds beside `holds.operator`
    false, set the hold again by [RB-zone-hold step 1](RB-zone-hold.md#step-1-set-or-clear-the-flag) and escalate then.
-3. Set the hosts that item 2 of the way out wrote down from `draining` to `active` by one edit, and no other host.
+3. Set the hosts that the second item of the way out wrote down from `draining` to `active` by one edit, and no other host.
    Leave one `draining` where the directory lists it with another instance or where an open host replacement names it;
    one that is `retired` returns by no edit. Without that list set none `active`, and escalate to `{escalation_owner}`
    with the hosts that read `draining`. The unit can end behind the reads of item 2, so item 4 waits for that edit's
