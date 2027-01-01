@@ -95,7 +95,7 @@ fn each_usage_refusal_exits_2_with_its_sentence_before_any_read() {
             vec!["bogus"],
             "argument command: invalid choice: 'bogus' (choose from 'cases', 'batches', \
              'arguments', 'identity', 'inventory', 'judge', 'record', 'compare', 'bands', \
-             'profiles', 'evidence-files', 'committed', 'derive')"
+             'profiles', 'evidence-files', 'committed', 'derive', 'counts')"
                 .to_owned(),
         ),
         (

@@ -278,7 +278,10 @@ pub(crate) fn verified(names: &[String], failing: Option<&str>) -> String {
             .to_string()
             .parse()
             .expect("a small pin");
-        let failed = u8::from(failing == Some(name.as_str()));
+        let (Some(checks), failed) = (&declared.checks, u8::from(failing == Some(name.as_str())))
+        else {
+            panic!("{name} has no count of checks");
+        };
         lines.push(format!("Thread {}: Checking harness {name}...", at % 2));
         lines.push(format!("Thread {}: ", at % 2));
         lines.push("VERIFICATION RESULT:".to_owned());
@@ -287,10 +290,7 @@ pub(crate) fn verified(names: &[String], failing: Option<&str>) -> String {
         } else {
             String::new()
         };
-        lines.push(format!(
-            " ** {failed} of {} failed{suffix}",
-            40.max(unreachable + 1)
-        ));
+        lines.push(format!(" ** {failed} of {checks} failed{suffix}"));
         lines.push(format!(
             " ** {0} of {0} cover properties satisfied",
             declared.covers
@@ -868,12 +868,16 @@ fn a_failed_check_in_a_later_batch_is_a_mismatch_that_names_the_batch_and_credit
         &fixture.host(),
     );
     let count = planned.len();
+    let checks = expected.harnesses[&failing]
+        .checks
+        .clone()
+        .expect("a count");
     match refused {
         Err(crate::genmc::refusal::Error::Refusal(refusal)) => {
             assert_eq!(refusal.code(), crate::genmc::refusal::Code::Mismatch);
             assert_eq!(
                 refusal.reason(),
-                format!("{failing} fails 1 of 40 checks (batch {count} of {count})")
+                format!("{failing} fails 1 of {checks} checks (batch {count} of {count})")
             );
         }
         other => panic!(

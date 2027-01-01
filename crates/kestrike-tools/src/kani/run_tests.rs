@@ -13,7 +13,8 @@ use crate::paths::tests::Scratch;
 const DECLARATION: &str = r#"{"kani": "0.68.0", "package": "kestrike",
  "cbmc": ["--max-field-sensitivity-array-size", "128"], "batch_budget": {"pr": 2, "scheduled": 2},
  "weights": {}, "sources": ["crates/kestrike/src/a.rs"], "singles": {"m::a": 1, "m::b": 1, "m::c": 1},
- "families": {}, "unreachable": {}, "compared": ["m::a", "m::b", "m::c"], "argument_only": {},
+ "families": {}, "unreachable": {}, "checks": {"m::a": 4, "m::b": 4, "m::c": 4},
+ "compared": ["m::a", "m::b", "m::c"], "argument_only": {},
  "pr": ["m::a"]}"#;
 const LOCK: &str = "[[package]]\nname = \"kestrike\"\n";
 

@@ -163,7 +163,25 @@ fn each_broken_member_of_the_declaration_is_refused_by_name() {
     );
     assert_eq!(
         refused(|d| d.insert("unreachable", Value::Array(Vec::new()))),
-        "the unreachable pins must map harness names to counts"
+        "the declaration's unreachable must map harness names to counts"
+    );
+    assert_eq!(
+        refused(|d| member(d, "checks").insert("net::absent::verification::proof", integer(1))),
+        "the check count of net::absent::verification::proof names no declared harness"
+    );
+    assert_eq!(
+        refused(|d| member(d, "checks").insert(single.as_str(), integer(0))),
+        format!("the check count of {single} is 0; a count is a positive count")
+    );
+    assert_eq!(
+        refused(|d| {
+            member(d, "checks").remove(single.as_str());
+        }),
+        format!(
+            "{single} has no count in checks: run `bash scripts/rust-lane.sh kani-compare {single}`, \
+             then `bash scripts/tool.sh judge-kani counts --evidence DIR` with that run's evidence \
+             directory, which prints the member"
+        )
     );
     assert_eq!(
         refused(|d| d.insert("kani", text("0.67.0"))),

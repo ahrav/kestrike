@@ -58,6 +58,7 @@ pub(super) fn unheard(command: &mut Command) {
 struct Harness {
     covers: u64,
     unreachable: u64,
+    checks: u64,
 }
 
 fn integer(value: &Value) -> u64 {
@@ -85,12 +86,14 @@ fn harnesses(declaration: &Value) -> BTreeMap<String, Harness> {
             .map(pairs)
             .and_then(|pins| pins.get(name.as_str()))
             .map_or(0, integer);
+        let checks = integer(member(member(declaration, "checks"), &name));
         assert!(
             all.insert(
                 name,
                 Harness {
                     covers,
-                    unreachable
+                    unreachable,
+                    checks,
                 }
             )
             .is_none()
@@ -225,7 +228,7 @@ impl BatchLane {
         written(&lane.path("listing.json"), json::line(&listing));
         let table: String = harnesses
             .into_iter()
-            .map(|(name, h)| format!("{name}\t{}\t{}\n", h.covers, h.unreachable))
+            .map(|(name, h)| format!("{name}\t{}\t{}\t{}\n", h.covers, h.unreachable, h.checks))
             .collect();
         written(&lane.path("harnesses"), table);
         let env = kani_toolchain(&lane);
@@ -474,9 +477,9 @@ for name in "${names[@]}"; do
         [ -s "$STUB_PIDS" ] || exit 92
     fi
 done
-declare -A covers unreachable
-while IFS=$'\t' read -r name cover unreachable_count; do
-    covers[$name]=$cover unreachable[$name]=$unreachable_count
+declare -A covers unreachable checks
+while IFS=$'\t' read -r name cover unreachable_count check_count; do
+    covers[$name]=$cover unreachable[$name]=$unreachable_count checks[$name]=$check_count
 done < "$STUB_HARNESSES"
 echo 'Kani Rust Verifier 0.68.0 (cargo plugin)'
 echo 'CBMC 6.11.0'
@@ -485,10 +488,9 @@ for index in "${!names[@]}"; do
     name=${names[index]} thread=$((index % 2)) bad=0
     [ "$name" != "${STUB_FAIL:-}" ] || bad=1
     failed=$((failed + bad))
-    total=40 extra=''
+    total=${checks[$name]} extra=''
     if [ "${unreachable[$name]}" -gt 0 ]; then
         extra=" (${unreachable[$name]} unreachable)"
-        if [ "$total" -le "${unreachable[$name]}" ]; then total=$((${unreachable[$name]} + 1)); fi
     fi
     printf 'Thread %d: Checking harness %s...\nThread %d: \n' "$thread" "$name" "$thread"
     printf 'VERIFICATION RESULT:\n ** %s of %s failed%s\n ** %s of %s cover properties satisfied\n' \

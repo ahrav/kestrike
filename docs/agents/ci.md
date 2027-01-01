@@ -2520,7 +2520,16 @@ when the step's test selection or the nightly pin changes.
   `compared` of `verification/kani/expected.json`, or in `argument_only`
   with the figures of a run without the argument that ran out of memory or
   time. The judge refuses a declared harness that is in neither list or in
-  both. A comparison holds for the harness and the code it reached when it
+  both. The change also gives the harness its count in `checks` of that file,
+  the checks that its run under the argument makes:
+  `bash scripts/tool.sh judge-kani counts --evidence DIR` prints the whole member
+  from the evidence directory of `kani-compare` or of a run of the lane. The judge
+  refuses a declared harness with no count, and a run of a harness that makes
+  another number of checks. A count that falls says that an assertion is gone or
+  that the code under proof holds fewer checks, and a change that means it states
+  the new count with its reason. The count does not see a narrower assumption, nor
+  an assertion whose condition is weaker or compares a value with itself: each
+  makes as many checks as before. A comparison holds for the harness and the code it reached when it
   was made; a paired run of both arms over the lane covers a later change
   of either. A change that alters a key or a row that the rule in
   [The Kani subject list](#the-kani-subject-list) gives changes

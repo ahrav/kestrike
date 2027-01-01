@@ -16,7 +16,7 @@
 //! [`stated`] turns a row's recorded result into the tool's side of each stated difference.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{self, Write};
@@ -28,6 +28,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use crate::json::{self, Object, Value};
+use crate::kani::EXPECTED;
 use crate::kani::built::{LISTED, is_batch_record};
 use crate::kani::command::command;
 use crate::kani::judge::judge_sources;
@@ -189,7 +190,38 @@ fn named_form(path: &str, recorded: &str) -> Option<String> {
     (named != recorded).then_some(named)
 }
 
-const CAUSES: [(u8, u8); 3] = [(1, LIBRARY), (2, KEYED), (4, NAMED)];
+const COUNTED: u8 = 21;
+
+/// `counted_form` gives a recorded declaration the member `checks`, which holds for each of its harnesses
+/// the count that each recorded result reports: 40, or one more than the harness's pin of unreachable checks
+/// where that is larger. Another text has no such form.
+fn counted_form(recorded: &str) -> Option<String> {
+    let rest = recorded.strip_prefix('{')?;
+    let declared = json::parse(recorded).ok()?;
+    let declared = object(&declared).ok()?;
+    let singles = object(declared.get("singles")?).ok()?;
+    let mut names: BTreeSet<String> = singles.iter().map(|(name, _)| name.to_string()).collect();
+    for (family, spec) in object(declared.get("families")?).ok()?.iter() {
+        let spec = object(spec).ok()?;
+        let module = text(spec.get("module")?).ok()?;
+        for band in list(spec.get("bands")?).ok()? {
+            let [lo, hi] = list(band).ok()? else {
+                return None;
+            };
+            let (lo, hi) = (count(lo).ok()?, count(hi).ok()?);
+            names.insert(format!("{module}::{family}_units_{lo}_{hi}"));
+        }
+    }
+    let pins = declared.get("unreachable").map(object)?.ok()?;
+    let reported = |name: &String| {
+        let pin = pins.get(name.as_str()).map_or(Ok(0), count);
+        Some(format!("\"{name}\": {}", 40.max(pin.ok()? + 1)))
+    };
+    let counts: Vec<String> = names.iter().map(reported).collect::<Option<_>>()?;
+    Some(format!("{{\"checks\": {{{}}}, {rest}", counts.join(", ")))
+}
+
+const CAUSES: [(u8, u8); 4] = [(1, LIBRARY), (2, KEYED), (4, NAMED), (8, COUNTED)];
 
 static BLOBS: LazyLock<HashMap<String, (Content, u8)>> = LazyLock::new(|| {
     let recorded = object(member(head(), "blobs").expect("the head holds the blobs"))
@@ -218,12 +250,18 @@ static BLOBS: LazyLock<HashMap<String, (Content, u8)>> = LazyLock::new(|| {
             other => panic!("a blob is a text or an object, not {other:?}"),
         };
         let formed = match &content {
-            Content::Text(recorded) => match (library_form(recorded), keyed_form(recorded)) {
-                (Some(formed), None) => Some((formed, 1)),
-                (None, Some(formed)) => Some((formed, 2)),
-                (None, None) => None,
-                (Some(_), Some(_)) => panic!("{name} takes both forms"),
-            },
+            Content::Text(recorded) => {
+                let mut forms = [
+                    (library_form(recorded), 1),
+                    (keyed_form(recorded), 2),
+                    (counted_form(recorded), 8),
+                ]
+                .into_iter()
+                .filter_map(|(formed, cause)| Some((formed?, cause)));
+                let one = forms.next();
+                assert!(forms.next().is_none(), "{name} takes two forms");
+                one
+            }
             _ => None,
         };
         blobs.insert(name, (content, formed));
@@ -252,6 +290,13 @@ fn changed_digests(blobs: &HashMap<String, (Content, Formed)>) -> BTreeMap<Strin
         let digests = (hexdigest(named.as_bytes()), 4);
         (hexdigest(recorded.as_bytes()), digests)
     });
+    let declared = text(member(top, EXPECTED).expect("the head holds the declaration"))
+        .expect("the declaration is a text");
+    let counted = counted_form(declared).expect("the declaration names its harnesses");
+    let declared = (
+        hexdigest(declared.as_bytes()),
+        (hexdigest(counted.as_bytes()), 8),
+    );
     blobs
         .values()
         .filter_map(|(content, formed)| match (content, formed) {
@@ -264,6 +309,7 @@ fn changed_digests(blobs: &HashMap<String, (Content, Formed)>) -> BTreeMap<Strin
             _ => None,
         })
         .chain(sources)
+        .chain([declared])
         .collect()
 }
 
@@ -694,8 +740,13 @@ impl Case {
                 .create(path.parent().expect("a file has a parent"))
                 .expect("the parents are made");
             let recorded = text(content).expect("a text");
-            let named = named_form(name.to_str().expect("a UTF-8 path"), recorded);
-            fs::write(&path, named.as_deref().unwrap_or(recorded)).expect("the file is written");
+            let name = name.to_str().expect("a UTF-8 path");
+            let formed = if name == EXPECTED {
+                counted_form(recorded)
+            } else {
+                named_form(name, recorded)
+            };
+            fs::write(&path, formed.as_deref().unwrap_or(recorded)).expect("the file is written");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).expect("the mode is set");
         }
         let crate_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -1029,7 +1080,7 @@ const USAGE_EDITS: [(&str, &str); 3] = [
     ("judge-kani.py", "judge-kani"),
     (
         "compare,bands}",
-        "compare,bands,profiles,evidence-files,committed,derive}",
+        "compare,bands,profiles,evidence-files,committed,derive,counts}",
     ),
 ];
 const DEEP: &str = "RecursionError('maximum recursion depth exceeded while decoding a JSON array from a unicode string')";
@@ -1136,7 +1187,7 @@ const RECEIPT: &str = "base/evidence/receipt.json";
 /// the numbers of the stated differences the row takes, in rising order.
 ///
 /// 14: the tool's usage refusal names the program `judge-kani` and lists the four document
-/// commands.
+/// commands and `counts`.
 /// 2: the tool formats an operating-system error as `PATH: WORDS (os error N)`.
 /// 1: for each matching [`WORDS`] row, `stated` replaces the row's third field with its fourth
 /// in plain and in JSON-escaped text.
@@ -1146,6 +1197,7 @@ const RECEIPT: &str = "base/evidence/receipt.json";
 /// 16: `LIBRARY` identifies the `--lib` transformation applied by [`library_form`].
 /// 17: [`keyed_form`] splits the `crates/kestrike/src/lib.rs` listing between the two file keys
 /// in [`PROVED`]: the first harness under `PROVED[0]`, the rest under `PROVED[1]`.
+/// 21: [`counted_form`] gives each recorded declaration its counts of checks.
 ///
 /// `stated` also sets three values of the run: the byte position in a recorded `pins.txt` UTF-8
 /// decoding error on byte `0xff` becomes the position of the first byte `0xff` in that file; each
@@ -1528,7 +1580,7 @@ fn replayed_here(case: &str, rows: &[&Object]) -> Checked<Tally> {
 type Listed = (&'static str, usize, &'static [(u8, usize)]);
 
 const COMMAND_CASES: [Listed; 9] = [
-    ("command_arguments", 2, &[]),
+    ("command_arguments", 2, &[(21, 1)]),
     ("command_bands", 2, &[(1, 1)]),
     ("command_batches", 2, &[]),
     ("command_cases", 2, &[]),
@@ -1538,7 +1590,7 @@ const COMMAND_CASES: [Listed; 9] = [
     (
         "command_judge",
         5,
-        &[(4, 4), (16, 4), (17, 4), (18, 4), (19, 4)],
+        &[(4, 4), (16, 4), (17, 4), (18, 4), (19, 4), (21, 4)],
     ),
     ("command_record", 10, &[(16, 3), (17, 1)]),
 ];
@@ -1609,37 +1661,37 @@ macro_rules! replays {
 
 replays! {
     rows_of_a_budget_of_a_profiles_summed_weight_runs_it_as_one_batch_in_the_one_file_form: "test_a_budget_of_a_profiles_summed_weight_runs_it_as_one_batch_in_the_one_file_form", 1, [];
-    rows_of_a_changed_or_other_kani_installation_is_refused: "test_a_changed_or_other_kani_installation_is_refused", 8, [(4, 6), (16, 6), (17, 6), (18, 6), (19, 6)];
+    rows_of_a_changed_or_other_kani_installation_is_refused: "test_a_changed_or_other_kani_installation_is_refused", 8, [(4, 6), (16, 6), (17, 6), (18, 6), (19, 6), (21, 6)];
     rows_of_a_judgment_on_the_host_hashes_only_the_provisioned_install: "test_a_judgment_on_the_host_hashes_only_the_provisioned_install", 2, [(14, 1), (16, 1), (17, 1)];
-    rows_of_a_package_whose_harnesses_differ_from_the_declaration_is_refused: "test_a_package_whose_harnesses_differ_from_the_declaration_is_refused", 3, [(4, 2), (16, 2), (17, 2), (18, 2), (19, 2)];
+    rows_of_a_package_whose_harnesses_differ_from_the_declaration_is_refused: "test_a_package_whose_harnesses_differ_from_the_declaration_is_refused", 3, [(4, 2), (16, 2), (17, 2), (18, 2), (19, 2), (21, 2)];
     rows_of_a_pr_profile_of_two_batches_is_judged_batch_by_batch_and_its_receipt_binds_both: "test_a_pr_profile_of_two_batches_is_judged_batch_by_batch_and_its_receipt_binds_both", 1, [];
-    rows_of_a_pr_run_never_stands_in_for_the_scheduled_domain: "test_a_pr_run_never_stands_in_for_the_scheduled_domain", 5, [(4, 4), (16, 4), (17, 4), (18, 4), (19, 4)];
-    rows_of_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone: "test_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone", 88, [(4, 87), (16, 86), (17, 87), (18, 87), (19, 87)];
+    rows_of_a_pr_run_never_stands_in_for_the_scheduled_domain: "test_a_pr_run_never_stands_in_for_the_scheduled_domain", 5, [(4, 4), (16, 4), (17, 4), (18, 4), (19, 4), (21, 4)];
+    rows_of_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone: "test_a_profile_of_several_batches_credits_only_when_every_batch_credits_alone", 88, [(4, 87), (16, 86), (17, 87), (18, 87), (19, 87), (21, 87)];
     rows_of_an_unreadable_listing_or_source_refuses_with_a_report_and_an_uncredited_receipt: "test_an_unreadable_listing_or_source_refuses_with_a_report_and_an_uncredited_receipt", 1, [];
-    rows_of_cargo_configuration_that_shapes_the_build_is_refused: "test_cargo_configuration_that_shapes_the_build_is_refused", 9, [(4, 8), (16, 8), (17, 8), (18, 8), (19, 8)];
+    rows_of_cargo_configuration_that_shapes_the_build_is_refused: "test_cargo_configuration_that_shapes_the_build_is_refused", 9, [(4, 8), (16, 8), (17, 8), (18, 8), (19, 8), (21, 8)];
     rows_of_cases_prints_each_profiles_harnesses_in_order: "test_cases_prints_each_profiles_harnesses_in_order", 2, [];
-    rows_of_complete_runs_credit_the_profile: "test_complete_runs_credit_the_profile", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1)];
+    rows_of_complete_runs_credit_the_profile: "test_complete_runs_credit_the_profile", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1), (21, 1)];
     rows_of_each_profile_runs_in_the_declared_batches_of_its_sorted_harnesses: "test_each_profile_runs_in_the_declared_batches_of_its_sorted_harnesses", 1, [];
-    rows_of_each_unusable_or_mismatched_run_is_refused: "test_each_unusable_or_mismatched_run_is_refused", 61, [(4, 60), (16, 60), (17, 60), (18, 60), (19, 60)];
-    rows_of_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report: "test_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report", 23, [(1, 5), (4, 22), (16, 22), (17, 15), (18, 22), (19, 22)];
-    rows_of_evidence_judged_away_from_its_host_reads_no_install: "test_evidence_judged_away_from_its_host_reads_no_install", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1)];
-    rows_of_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused: "test_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused", 7, [(4, 6), (16, 6), (17, 6), (18, 6), (19, 6)];
-    rows_of_only_the_repository_lse_target_table_is_admitted: "test_only_the_repository_lse_target_table_is_admitted", 19, [(4, 18), (16, 18), (17, 18), (18, 18), (19, 18)];
-    rows_of_pins_that_contradict_the_identity_are_refused_on_and_off_the_host: "test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1)];
+    rows_of_each_unusable_or_mismatched_run_is_refused: "test_each_unusable_or_mismatched_run_is_refused", 61, [(4, 60), (16, 60), (17, 60), (18, 60), (19, 60), (21, 60)];
+    rows_of_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report: "test_evidence_json_of_another_shape_or_nested_past_the_parser_is_refused_with_a_report", 23, [(1, 5), (4, 22), (16, 22), (17, 15), (18, 22), (19, 22), (21, 22)];
+    rows_of_evidence_judged_away_from_its_host_reads_no_install: "test_evidence_judged_away_from_its_host_reads_no_install", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1), (21, 1)];
+    rows_of_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused: "test_evidence_without_the_pins_or_lock_file_a_receipt_binds_is_refused", 7, [(4, 6), (16, 6), (17, 6), (18, 6), (19, 6), (21, 6)];
+    rows_of_only_the_repository_lse_target_table_is_admitted: "test_only_the_repository_lse_target_table_is_admitted", 19, [(4, 18), (16, 18), (17, 18), (18, 18), (19, 18), (21, 18)];
+    rows_of_pins_that_contradict_the_identity_are_refused_on_and_off_the_host: "test_pins_that_contradict_the_identity_are_refused_on_and_off_the_host", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1), (21, 1)];
     rows_of_record_refuses_a_record_or_option_it_cannot_judge_and_leaves_the_record: "test_record_refuses_a_record_or_option_it_cannot_judge_and_leaves_the_record", 73, [(1, 4)];
     rows_of_the_comparison_accepts_only_a_dropped_successful_unwinding_assertion: "test_the_comparison_accepts_only_a_dropped_successful_unwinding_assertion", 18, [(16, 4)];
     rows_of_the_comparison_reads_the_two_runs_the_lane_recorded: "test_the_comparison_reads_the_two_runs_the_lane_recorded", 17, [(2, 1), (16, 14)];
     rows_of_the_cut_follows_the_weights_and_a_run_of_another_cut_is_refused: "test_the_cut_follows_the_weights_and_a_run_of_another_cut_is_refused", 1, [];
     rows_of_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness: "test_the_inventory_command_refuses_a_listing_of_another_shape_or_with_a_contract_harness", 24, [(1, 1), (14, 4), (16, 1), (17, 10)];
     rows_of_the_judgment_refuses_a_kani_use_the_source_rule_refuses: "test_the_judgment_refuses_a_kani_use_the_source_rule_refuses", 1, [];
-    rows_of_the_judgment_takes_the_cbmc_version_from_the_identified_kani: "test_the_judgment_takes_the_cbmc_version_from_the_identified_kani", 8, [(4, 4), (16, 4), (17, 4), (18, 4), (19, 4)];
-    rows_of_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape: "test_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1)];
-    rows_of_boundary_a_manifest_that_configures_kani: "boundary_a_manifest_that_configures_kani", 3, [(4, 2), (16, 2), (17, 2), (18, 2), (19, 2)];
-    rows_of_boundary_a_kani_name_outside_the_source_rule: "boundary_a_kani_name_outside_the_source_rule", 4, [(4, 3), (16, 3), (17, 3), (18, 3), (19, 3)];
-    rows_of_boundary_a_declaration_the_loader_refuses: "boundary_a_declaration_the_loader_refuses", 9, [(3, 1), (16, 2), (17, 1), (20, 1)];
+    rows_of_the_judgment_takes_the_cbmc_version_from_the_identified_kani: "test_the_judgment_takes_the_cbmc_version_from_the_identified_kani", 8, [(4, 4), (16, 4), (17, 4), (18, 4), (19, 4), (21, 4)];
+    rows_of_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape: "test_the_pr_profile_keeps_its_declared_files_and_its_receipt_shape", 2, [(4, 1), (16, 1), (17, 1), (18, 1), (19, 1), (21, 1)];
+    rows_of_boundary_a_manifest_that_configures_kani: "boundary_a_manifest_that_configures_kani", 3, [(4, 2), (16, 2), (17, 2), (18, 2), (19, 2), (21, 2)];
+    rows_of_boundary_a_kani_name_outside_the_source_rule: "boundary_a_kani_name_outside_the_source_rule", 4, [(4, 3), (16, 3), (17, 3), (18, 3), (19, 3), (21, 3)];
+    rows_of_boundary_a_declaration_the_loader_refuses: "boundary_a_declaration_the_loader_refuses", 9, [(3, 1), (16, 2), (17, 1), (20, 1), (21, 3)];
     rows_of_boundary_an_installation_identity_refuses: "boundary_an_installation_identity_refuses", 4, [];
-    rows_of_boundary_an_identity_the_judgment_refuses: "boundary_an_identity_the_judgment_refuses", 6, [(4, 5), (16, 5), (17, 5), (18, 5), (19, 5)];
-    rows_of_boundary_the_lane_runs_its_commands_in_order: "boundary_the_lane_runs_its_commands_in_order", 33, [(4, 3), (16, 16), (17, 4), (18, 3), (19, 3)];
+    rows_of_boundary_an_identity_the_judgment_refuses: "boundary_an_identity_the_judgment_refuses", 6, [(4, 5), (16, 5), (17, 5), (18, 5), (19, 5), (21, 5)];
+    rows_of_boundary_the_lane_runs_its_commands_in_order: "boundary_the_lane_runs_its_commands_in_order", 33, [(4, 3), (16, 16), (17, 4), (18, 3), (19, 3), (21, 3)];
     rows_of_boundary_an_evidence_directory_that_is_absent: "boundary_an_evidence_directory_that_is_absent", 5, [(2, 3), (15, 1)];
 }
 
@@ -1782,12 +1834,12 @@ fn the_rows_replay_under_a_caller_whose_umask_is_077() {
         (
             "test_complete_runs_credit_the_profile",
             2,
-            &[(4, 1), (16, 1), (17, 1), (18, 1), (19, 1)],
+            &[(4, 1), (16, 1), (17, 1), (18, 1), (19, 1), (21, 1)],
         ),
         (
             "command_judge",
             5,
-            &[(4, 4), (16, 4), (17, 4), (18, 4), (19, 4)],
+            &[(4, 4), (16, 4), (17, 4), (18, 4), (19, 4), (21, 4)],
         ),
     ];
     for (case, count, taken) in cases {
@@ -1853,7 +1905,7 @@ fn the_rows_replay_below_a_temporary_directory_whose_name_holds_a_space() {
 }
 
 #[test]
-fn stated_takes_differences_16_17_and_19_from_its_caller_and_a_place_notes_the_causes_of_each_blob_read()
+fn stated_takes_each_difference_of_a_blob_from_its_caller_and_a_place_notes_the_causes_of_each_blob_read()
  {
     let places = Places::at("/base".to_owned(), "/top".to_owned(), "0".repeat(40));
     let named = |wanted: u8| {
@@ -1871,8 +1923,8 @@ fn stated_takes_differences_16_17_and_19_from_its_caller_and_a_place_notes_the_c
     places.blob(listed).unwrap();
     assert_eq!(places.causes.get(), 3, "{listed}");
     assert!(
-        named(7).is_some(),
-        "a receipt binds a command, a listing and the two proof sources"
+        named(15).is_some(),
+        "a receipt binds a command, a listing, the two proof sources and the declaration"
     );
     let rows = case_rows("command_arguments");
     let row = rows.first().expect("a row");
@@ -1883,6 +1935,7 @@ fn stated_takes_differences_16_17_and_19_from_its_caller_and_a_place_notes_the_c
         (3, &[LIBRARY, KEYED][..]),
         (4, &[NAMED][..]),
         (7, &[LIBRARY, KEYED, NAMED][..]),
+        (8, &[COUNTED][..]),
     ] {
         let recorded = recorded(row, &places).unwrap();
         let (_, taken) = stated(row, &places, &State::new(), recorded, causes).unwrap();
