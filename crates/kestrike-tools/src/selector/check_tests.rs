@@ -5041,20 +5041,18 @@ fn a_script_name_with_a_reserved_module_segment_is_read_whole() {
         with_storage(&scratch);
         append_to(&scratch.scratch.0.join(file), named);
         found.push((file, rule(&scratch, super::storage_unit_cited)));
-        let moved = format!(
-            "the test {test} of storage that a lane runs in the library's target by name builds in storage_unit"
-        );
-        expected.push((file, vec![moved]));
+        expected.push((file, vec![unread_in(file, test)]));
     }
     assert_eq!(found, expected);
 }
 
 /// The script readers capture a path of `storage` at every depth, as they capture one of `host`.
-/// `storage_unit` alone builds the tests of `storage::hit_tests`, so that module, its filter that
-/// ends in `::` and a longer name under it are refused on a line of the lane script and in a
-/// string of the keyops driver, and so is a test directly under `storage`, which no keeper holds.
-/// Each of those rows stands on a line the readers do not explain, which they read as a placement
-/// in the library's target. The root filter and the filter of `storage::device`, below which the
+/// The module `storage::hit_tests`, whose tests `storage_unit` alone builds, its filter that
+/// ends in `::`, a longer name under it, a test directly under `storage`, which no keeper holds, and a
+/// name of a keeper that the Loom build alone compiles stand on a line of the lane script or in a
+/// string of the keyops driver that the readers do not explain. Each is refused as such, and by no
+/// sentence on the target that builds it. The root filter and the filter of `storage::device`, below
+/// which the
 /// library's target keeps tests, select tests there: they pass in the lane's list of
 /// ThreadSanitizer filters and on a command of the library's target.
 #[test]
@@ -5066,6 +5064,7 @@ fn a_path_of_storage_one_segment_deep_is_held_to_the_target_that_builds_it() {
         (SCRIPT, "storage::hit_tests::"),
         (SCRIPT, "storage::hit_tests"),
         (SCRIPT, "storage::a_case_no_source_defines"),
+        (SCRIPT, "storage::credit_model::a_name"),
         (DRIVER, "storage::hit_tests::"),
         (SCRIPT, deep),
         (DRIVER, deep),
@@ -5080,10 +5079,7 @@ fn a_path_of_storage_one_segment_deep_is_held_to_the_target_that_builds_it() {
         };
         append_to(&scratch.scratch.0.join(file), &named);
         found.push((file, path, rule(&scratch, super::storage_unit_cited)));
-        let moved = format!(
-            "the test {path} of storage that a lane runs in the library's target by name builds in storage_unit"
-        );
-        expected.push((file, path, vec![moved]));
+        expected.push((file, path, vec![unread_in(file, path)]));
     }
     assert_eq!(found, expected);
     for line in [
@@ -5104,7 +5100,7 @@ fn a_path_of_storage_one_segment_deep_is_held_to_the_target_that_builds_it() {
 #[test]
 fn a_name_in_a_string_of_the_keyops_driver_is_read_by_the_string_s_value() {
     const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
-    let moved = "the test storage::hit_tests::a_case_no_source_defines of storage that a lane runs in the library's target by name builds in storage_unit";
+    let refused = unread_in(DRIVER, "storage::hit_tests::a_case_no_source_defines");
     for literal in [
         r#""storage::hit_tests::a_case_no_source_defines""#,
         r#""\u{73}torage::hit_tests::a_case_no_source_defines""#,
@@ -5126,7 +5122,7 @@ fn a_name_in_a_string_of_the_keyops_driver_is_read_by_the_string_s_value() {
         );
         assert_eq!(
             rule(&scratch, super::storage_unit_cited),
-            [moved],
+            [refused.as_str()],
             "{literal}"
         );
     }
@@ -8980,6 +8976,14 @@ const FAILOVER_UNIT_TESTS: [&str; 5] =
 /// name, no record cites it and no list of the committed inventory names it.
 const HOSTED: &str = "host::serve_tests::a_case_no_source_defines";
 
+/// `unread_in` is the refusal of `name`, a path of `file`, the lane script or the keyops driver, that
+/// neither a declaration nor a command explains.
+fn unread_in(file: &str, name: &str) -> String {
+    format!(
+        "{file} names {name} outside a Cargo test command and a declaration that this check reads"
+    )
+}
+
 /// The routing case of `failover_unit`'s second tree. On the checkout, [`super::Split::routing`]
 /// reads `host/mod.rs` as the root that hands the tests of `host` to `failover_unit`, finds no
 /// problem, and `failover_unit`'s committed entry lists each test of `host` that a record of the
@@ -9220,9 +9224,8 @@ fn a_name_that_places_a_test_of_failover_unit_s_own_tree_in_the_library_s_target
 }
 
 /// A path of `host` in the lane script or the keyops driver that neither a declaration nor a
-/// command explains is read as a placement in the library's target, so a test of `host` named in
-/// a further assignment of the script or constant of the driver is refused as one a lane's list
-/// names.
+/// command explains is refused as such, in a further assignment of the script as in a further
+/// constant of the driver, though the library's target builds no test of `host`.
 #[test]
 fn a_test_of_host_named_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
     let rows = [
@@ -9235,14 +9238,11 @@ fn a_test_of_host_named_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (file, named) in rows {
         let scratch = Top::new();
-        with_module(&scratch, "host");
-        assert_eq!(rule(&scratch, super::host_cited), [""; 0], "{file}");
+        with_storage(&scratch);
+        assert_eq!(rule(&scratch, super::storage_unit_cited), [""; 0], "{file}");
         append_to(&scratch.scratch.0.join(file), &named);
-        found.push((file, rule(&scratch, super::host_cited)));
-        let placed = format!(
-            "the test {HOSTED} of host that a lane runs in the library's target by name builds in failover_unit"
-        );
-        expected.push((file, vec![placed]));
+        found.push((file, rule(&scratch, super::storage_unit_cited)));
+        expected.push((file, vec![unread_in(file, HOSTED)]));
     }
     assert_eq!(found, expected);
 }
@@ -9252,7 +9252,9 @@ fn a_test_of_host_named_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
 /// that ends in `::` and a test directly under `host`, in an append to the lane's list of filters
 /// as in any other word. Each row holds its selector on a line of its own, ahead of the script's
 /// dispatch of the lanes or behind the driver's
-/// last line. Quotes that split the path on a line of no command hide none of it. The readers' left
+/// last line. A filter of the lane's list is refused with the target that builds it, and a path of any
+/// other line as one that no command explains. Quotes that split the path on a line of no command hide
+/// none of it. The readers' left
 /// boundary stands: `host` behind another segment or inside a longer word starts no path of the tree.
 #[test]
 fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem() {
@@ -9301,19 +9303,24 @@ fn a_short_selector_of_host_in_the_lane_script_or_the_keyops_driver_is_a_problem
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (file, text, captured) in rows {
         let scratch = Top::new();
-        if file == DRIVER {
-            with_module(&scratch, "host");
+        let problems = if file == DRIVER {
+            with_storage(&scratch);
             append_to(&scratch.scratch.0.join(file), &text);
+            rule(&scratch, super::storage_unit_cited)
         } else {
-            put_ahead(&scratch.scratch.0.join(file), &text);
-        }
-        found.push((text.clone(), rule(&scratch, super::host_cited)));
-        let placed = captured.map(|name| {
-            format!(
-                "the test {name} of host that a lane runs in the library's target by name builds in failover_unit"
-            )
+            judged(&text)
+        };
+        let refused = captured.map(|name| {
+            if text.starts_with("TSAN_FILTERS") {
+                format!(
+                    "the test {name} of host that a lane runs in the library's target by name builds in failover_unit"
+                )
+            } else {
+                unread_in(file, name)
+            }
         });
-        expected.push((text, placed.into_iter().collect::<Vec<_>>()));
+        found.push((text.clone(), problems));
+        expected.push((text, Vec::from_iter(refused)));
     }
     assert_eq!(found, expected);
 }
@@ -9363,7 +9370,9 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// those of `consumed` and the two that name a test of `storage` stand in one script, where `PATH`
 /// is a test name of the row's own; each of these others has a script of its own. The row of the
 /// form of the lane's step `lab-doc` alone keeps `host::lab`, the name that the step has in the
-/// lane. The first table says of each line whether its path is read.
+/// lane. The first table says of each line whether its path is read. A path that is read is refused:
+/// where `PLACED` stands in its place, the line's command or its declaration explains it, so the
+/// refusal names the target that builds it, and where `PATH` does, no command explains it.
 ///
 /// The rows of `read` up to the one with the word `--=oops` hold a line that the reader follows
 /// otherwise than Bash: a quote, a line's end, a `#` that starts no comment behind a form that the
@@ -9398,10 +9407,10 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
     let entry = "crates/kestrike/src/host/serve.rs -";
     let rows = [
         (format!("{step} --doc -- a_filter {HOSTED}\n"), false),
-        (format!("{step} --lib -- {HOSTED} # --doc x\n"), true),
-        (format!("{step} -- {HOSTED} --doc x\n"), true),
+        (format!("{step} --lib -- PLACED # --doc x\n"), true),
+        (format!("{step} -- PLACED --doc x\n"), true),
         (
-            format!("{step} --document-private-items -- {HOSTED}\n"),
+            format!("{step} --document-private-items -- PLACED\n"),
             true,
         ),
         (format!("{step} --lib \"a --doc b {HOSTED}\"\n"), true),
@@ -9409,13 +9418,13 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             format!("{step} --doc -- a_filter; {step} --lib -- {HOSTED}\n"),
             true,
         ),
-        (format!("{step} --lib -- {HOSTED}\n"), true),
+        (format!("{step} --lib -- PLACED\n"), true),
         (
             format!("LABEL=${{LABEL:- --doc }} {step} --lib -- {HOSTED}\n"),
             true,
         ),
         (format!("{step} --lib -- -- --doc {HOSTED}\n"), true),
-        (format!("{step} --lib -- tag\\ --doc {HOSTED}\n"), true),
+        (format!("{step} --lib -- tag\\ --doc PLACED\n"), true),
         (format!(" --doc b\" {HOSTED}\n"), true),
         (format!("EXTRA_CASES=(\"{entry} {HOSTED}:1\")\n"), false),
         (format!("cases=('x.rs - {HOSTED}')\n"), true),
@@ -9425,11 +9434,11 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         ),
         (format!("{step} --lib -- {entry} {HOSTED}:1\n"), true),
         (
-            format!("step --doc cargo test -p kestrike --lib -- {HOSTED}\n"),
+            "step --doc cargo test -p kestrike --lib -- PLACED\n".to_owned(),
             true,
         ),
         (
-            format!("LABEL=tag\\ --doc cargo test -p kestrike --lib -- {HOSTED}\n"),
+            "LABEL=tag\\ --doc cargo test -p kestrike --lib -- PLACED\n".to_owned(),
             true,
         ),
         (
@@ -9451,10 +9460,10 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             true,
         ),
         (format!("EXTRA_CASES=(\"{entry} {HOSTED}:1')\n"), true),
-        (format!("TSAN_FILTERS+=(tag\\ --doc {HOSTED})\n"), true),
+        ("TSAN_FILTERS+=(tag\\ --doc PLACED)\n".to_owned(), true),
         (format!("{step} tag\\ --doc {HOSTED}\n"), true),
         (
-            format!("LABEL=tag\\ --doc cargo test -p kestrike -- {HOSTED}\n"),
+            "LABEL=tag\\ --doc cargo test -p kestrike -- PLACED\n".to_owned(),
             true,
         ),
         (
@@ -9474,7 +9483,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             true,
         ),
         (
-            format!("TSAN_FILTERS+=(step --doc cargo test -p kestrike -- {HOSTED})\n"),
+            "TSAN_FILTERS+=(step --doc cargo test -p kestrike -- PLACED)\n".to_owned(),
             true,
         ),
         (
@@ -9495,11 +9504,11 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
             false,
         ),
     ];
-    let library = "the library's target";
     let refused = |name: &str, ran: &str| {
         format!("the test {name} of host that a lane runs in {ran} by name builds in failover_unit")
     };
-    let standing = rows.map(|(line, read)| (line.replace(HOSTED, "PATH"), read.then_some(library)));
+    let unexplained = |name: &str| unread_in(super::LANE_SCRIPT, name);
+    let standing = rows.map(|(line, read)| (line.replace(HOSTED, "PATH"), read));
     let read = [
         "step a deadline 1m cargo test -p kestrike <<< $'it\\'s' -- test --doc PATH\n",
         "step a deadline 1m cargo test -p kestrike --lib -- \\\n  test --doc PATH\n",
@@ -9527,10 +9536,10 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "step a deadline 1m cargo \"+$NIGHTLY\" run --doc PATH\n",
         "step a deadline 1m \"${build[@]}\" --skip --doc PATH\n",
         "set -- --lib -- --\nstep a deadline 1m cargo test -p kestrike \"$@\" --doc PATH\n",
-        "step a deadline 1m cargo test -p kestrike \"--\" --doc PATH\n",
-        "step a deadline 1m cargo test -p kestrike \\-- --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike \"--\" --doc PLACED\n",
+        "step a deadline 1m cargo test -p kestrike \\-- --doc PLACED\n",
         "step a deadline 1m cargo test -p kestrike {--,--nocapture} test --skip --doc PATH\n",
-        "step a deadline 1m cargo test -p kestrike -- --doc PATH\n",
+        "step a deadline 1m cargo test -p kestrike -- --doc PLACED\n",
         "step a deadline 1m cargo test -p kestrike PATH --doc --target-dir=target/host::serve_tests::beside\n",
         "step --doc deadline 1m cargo test -p kestrike --doc PATH\n",
         "step extra deadline 1m cargo test -p kestrike --lib --doc PATH\n",
@@ -9574,15 +9583,22 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
     ];
     let undated = "step a cargo test -p kestrike --doc -- PATH\n";
     let rows = (standing.into_iter())
-        .chain(read.map(|line| (line.to_owned(), Some(library))))
-        .chain(unread.map(|line| (line.to_owned(), None)))
-        .chain([(undated.to_owned(), Some("no test target"))]);
-    let (mut lines, mut expected) = (String::new(), Vec::new());
-    for (at, (line, ran)) in rows.enumerate() {
+        .chain(read.map(|line| (line.to_owned(), true)))
+        .chain(unread.map(|line| (line.to_owned(), false)))
+        .chain([(undated.to_owned(), true)]);
+    let (mut lines, mut expected, mut others) = (String::new(), Vec::new(), Vec::new());
+    for (at, (line, read)) in rows.enumerate() {
         let name = format!("host::serve_tests::row_{at:02}");
-        lines += &line.replace("PATH", &name);
-        expected.extend(ran.map(|ran| refused(&name, ran)));
+        lines += &line.replace("PATH", &name).replace("PLACED", &name);
+        if line.contains("PLACED") {
+            expected.push(refused(&name, "the library's target"));
+        } else if line == undated {
+            others.push(refused(&name, "no test target"));
+        } else if read {
+            others.push(unexplained(&name));
+        }
     }
+    expected.extend(others);
     let placed = "env -u test -u --doc cargo test -p kestrike --tests -- host::exit_tests::\n";
     let consumed = [
         (placed, None),
@@ -9612,7 +9628,7 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         ),
     ];
     let reported = consumed.map(|(line, name)| {
-        let problem = name.map(|name| refused(name, library));
+        let problem = name.map(unexplained);
         (line, Vec::from_iter(problem))
     });
     let scratch = Top::new();
@@ -9659,21 +9675,15 @@ fn judged(lines: &str) -> Vec<String> {
     rules.map(problems).concat()
 }
 
-/// `lane_lines` puts each row's line into the lane script of a scratch top of its own, ahead of the
-/// dispatch of the lanes, and
-/// returns what [`super::host_cited`] gives there beside what the row expects: the placement of
-/// `HOSTED` where the row says the line's name is read, and no problem where it says the name is
-/// unread.
+/// `lane_lines` returns what [`judged`] gives for each row's line beside what the row expects: the
+/// refusal of `HOSTED` as a path that no command explains where the row says the line's name is read,
+/// and no problem where it says the name is unread.
 fn lane_lines(rows: impl IntoIterator<Item = (String, bool)>) -> (Read, Read) {
-    let placed = format!(
-        "the test {HOSTED} of host that a lane runs in the library's target by name builds in failover_unit"
-    );
+    let refused = unread_in(super::LANE_SCRIPT, HOSTED);
     let (mut found, mut expected) = (Vec::new(), Vec::new());
     for (at, (line, read)) in rows.into_iter().enumerate() {
-        let scratch = Top::new();
-        put_ahead(&scratch.scratch.0.join("scripts/rust-lane.sh"), &line);
-        found.push((at, rule(&scratch, super::host_cited)));
-        expected.push((at, Vec::from_iter(read.then(|| placed.clone()))));
+        found.push((at, judged(&line)));
+        expected.push((at, Vec::from_iter(read.then(|| refused.clone()))));
     }
     (found, expected)
 }
@@ -10152,8 +10162,8 @@ fn a_plural_target_selector_selects_every_test_target_beside_the_library_s() {
 /// another word inside one pair of quotes is no word of its own; a path behind `=` in an
 /// option's word, also where the same path stands as a word of its own beside it, and a path
 /// ahead of the `--` are no such word either. Each stands unexplained
-/// and is refused as a placement in the library's target, though its command selects the target
-/// that builds it. Under `--exact` a name
+/// and is refused as such, though its command selects the target
+/// that builds it, and so is a filter beside a `--skip` with no `--exact`. Under `--exact` a name
 /// is a test's whole name, so a
 /// module filter is refused there as no test's name, on a command of the library's target and on
 /// one of the target that builds the module. A keeper's module without the closing `::` is
@@ -10187,6 +10197,7 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
         )]
     };
     let skipped = || unrun(IGNORED, "no ignored test", "the name is an ignored test's");
+    let unread = |name: &str| vec![unread_in(super::LANE_SCRIPT, name)];
     let in_library = |name: &str, target: &str| {
         let tree = name.split("::").next().unwrap_or(name);
         vec![format!(
@@ -10209,7 +10220,7 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
         ),
         (
             format!("-p kestrike --lib -- storage::hit_tests:: --skip {HOST_CASE}"),
-            in_library("storage::hit_tests::", "storage_unit"),
+            unread("storage::hit_tests::"),
         ),
         (
             format!("-p kestrike --lib -- a\\ --skip {HOST_CASE}"),
@@ -10221,15 +10232,15 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
         ),
         (
             format!("-p kestrike --test failover_unit -- --exact \"{HOST_CASE} x\""),
-            in_library(HOST_CASE, "failover_unit"),
+            unread(HOST_CASE),
         ),
         (
             format!("-p kestrike --test failover_unit -- --logfile={HOST_CASE} {HOST_CASE}"),
-            in_library(HOST_CASE, "failover_unit"),
+            unread(HOST_CASE),
         ),
         (
             format!("-p kestrike --test failover_unit {HOST_CASE}"),
-            in_library(HOST_CASE, "failover_unit"),
+            unread(HOST_CASE),
         ),
         (
             "-p kestrike --lib -- --exact storage::device::".to_owned(),
@@ -10291,13 +10302,11 @@ fn the_reader_takes_a_cargo_test_command_by_its_own_words() {
         ),
         (
             format!("-p kestrike --lib -- --ignored --include-ignored --exact {IGNORED}"),
-            vec![format!(
-                "scripts/rust-lane.sh names {IGNORED} outside a Cargo test command and a declaration that this check reads"
-            )],
+            unread(IGNORED),
         ),
         (
             format!("-p kestrike --lib -- --exact $X'{HOST_CASE}'"),
-            in_library(HOST_CASE, "failover_unit"),
+            unread(HOST_CASE),
         ),
     ];
     let split = ["'host'::", "ho\"st\"::", "h\\ost::"]
@@ -10398,14 +10407,12 @@ fn the_kernel_crate_s_manifest_keeps_the_library_a_target_of_benches() {
 /// A `--test` value names a target by a plain name. Cargo expands a pattern over the package's test
 /// targets, which the reader does not list, so it takes no command with one, in either form of the
 /// option and for each of a pattern's marks. The name of such a command is one that no command
-/// explains: a test of `failover_unit` is refused as a placement in the library's target, and a
+/// explains: a test of `failover_unit` is refused as such, and a
 /// library test beside `--lib` is refused and leaves its keeper's problem, whatever the pattern
 /// matches.
 #[test]
 fn a_command_whose_test_target_is_no_plain_name_explains_no_name() {
-    let refused = vec![format!(
-        "the test {HOST_CASE} of host that a lane runs in the library's target by name builds in failover_unit"
-    )];
+    let refused = vec![unread_in(super::LANE_SCRIPT, HOST_CASE)];
     for target in [
         "--test 'failover_*'",
         "--test 'failover_uni?'",
@@ -10455,8 +10462,8 @@ fn a_keeper_s_module_whole_on_a_command_of_the_library_s_target_answers_for_its_
     }
 }
 
-/// A command that the reader does not take explains no name, and the name is read as a placement
-/// in the library's target: no package, two packages, a package that is no plain name, a package
+/// A command that the reader does not take explains no name, and the name is refused as such: no
+/// package, two packages, a package that is no plain name, a package
 /// beside `--workspace` or `--all`, a package option glued to its value or to another short
 /// option, which
 /// Cargo reads as a second package, an expansion among the command's words, a brace list among
@@ -10467,79 +10474,74 @@ fn a_keeper_s_module_whole_on_a_command_of_the_library_s_target_answers_for_its_
 /// them, a backslash or an open quote at the line's end, which carries the command's words into
 /// the next line, an option of the test executable that takes the next word as its value
 /// directly ahead
-/// of `--skip`, which leaves the name behind it a filter, such an option other than `--skip`
-/// directly ahead of the path, which is then the option's value and no name, and a second `--`,
-/// behind which
+/// of `--skip`, which leaves the name behind it a filter, and a second `--`, behind which
 /// the test executable takes `--skip` and the name as filters. Each of the six options that
-/// take a value, and `-Z`, stands in a row of its own. A test of `host` is then refused
-/// as one the library's target does not build, though its command names `failover_unit`, and a
-/// keeper's test, which that target builds, is refused because nothing shows that its command
-/// selects the target. A word `cargo` that is an operand of the command the shell runs opens no
+/// take a value, and `-Z`, stands in a row of its own. Nor does the command of an option other than
+/// `--skip` explain the path directly behind it, which is the option's value. The refusal says nothing
+/// of a target: a test of `host` takes the same one on a command that names `failover_unit`, which
+/// builds it, and on one of the library's target, which does not, and so does a keeper's test, which
+/// that target builds. A word `cargo` that is an operand of the command the shell runs opens no
 /// command either: on a line where `env -u cargo -u test` stands ahead of the Cargo command, the
 /// words behind the first `cargo` would read as a command of another package, and the filter that
 /// the shell hands to the library's executable is refused.
 #[test]
 fn a_command_that_the_reader_does_not_take_explains_no_name() {
-    let placed = format!(
-        "the test {HOST_CASE} of host that a lane runs in the library's target by name builds in failover_unit"
-    );
-    let unread = format!(
-        "scripts/rust-lane.sh names {GATE_CASE} outside a Cargo test command and a declaration that this check reads"
-    );
+    let unread_host = unread_in(super::LANE_SCRIPT, HOST_CASE);
+    let unread = unread_in(super::LANE_SCRIPT, GATE_CASE);
     let valued = |option: &str| {
         (
             format!("-p kestrike --lib -- {option} --skip {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         )
     };
     let rows = [
         (
             format!("--test failover_unit -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike -p sim-host --test failover_unit -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike@0.1.0 --test failover_unit -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("--workspace -p sim-host --lib -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("--all -p sim-host --lib -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p sim-host -pkestrike --lib -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p sim-host -qp kestrike --lib -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-pkestrike -p sim-host --lib -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-qp kestrike -p sim-host --lib -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("{{--workspace,}} -p sim-host --lib -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --lib -- --skip --skip {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --lib -- --logfile --skip {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         valued("--test-threads"),
         valued("--color"),
@@ -10548,7 +10550,11 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
         valued("-Z"),
         (
             format!("-p kestrike --test failover_unit -- --logfile {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
+        ),
+        (
+            format!("-p kestrike --lib -- --logfile {HOST_CASE}"),
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --lib --config build.jobs=1 -- --exact {GATE_CASE}"),
@@ -10572,11 +10578,11 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
         ),
         (
             format!("-p kestrike --test \"$TARGET\" -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p sim-host {{-p,kestrike}} --lib -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike {{--test,storage_unit}} -- --exact {GATE_CASE}"),
@@ -10584,37 +10590,37 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
         ),
         (
             format!("-p kestrike --test failover_unit --target-dir t* -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --test failover_unit --target-dir t? -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --test failover_unit --target-dir t[0] -- --exact {HOST_CASE}"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!(
                 "-p kestrike --test failover_unit --target-dir ~/target -- --exact {HOST_CASE}"
             ),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --test failover_unit -- --exact {HOST_CASE} \\"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --test failover_unit -- --exact {HOST_CASE} 'x"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --test failover_unit -- --exact {HOST_CASE} > run.txt"),
-            vec![placed.clone()],
+            vec![unread_host.clone()],
         ),
         (
             format!("-p kestrike --lib -- -- --skip {HOST_CASE}"),
-            vec![placed],
+            vec![unread_host],
         ),
         (
             format!("-p kestrike@0.1.0 --lib -- --exact {GATE_CASE}"),
@@ -10631,10 +10637,8 @@ fn a_command_that_the_reader_does_not_take_explains_no_name() {
         "env -u cargo -u test -u -p -u x -- cargo test -p kestrike --tests host::exit_tests::\n";
     append_to(&scratch.scratch.0.join("scripts/rust-lane.sh"), line);
     assert_eq!(
-        rule(&scratch, super::host_cited),
-        [
-            "the test host::exit_tests:: of host that a lane runs in the library's target by name builds in failover_unit"
-        ],
+        rule(&scratch, super::storage_unit_cited),
+        [unread_in(super::LANE_SCRIPT, "host::exit_tests::")],
         "{line}"
     );
 }
@@ -10748,7 +10752,7 @@ fn a_command_that_runs_no_test_explains_no_name_and_answers_for_no_keeper() {
         (
             commands.to_vec(),
             vec![unnamed, unread(CHURN_CASE)],
-            vec!["the test storage::hit_tests:: of storage that a lane runs in the library's target by name builds in storage_unit".to_owned()],
+            vec![unread("storage::hit_tests::")],
         )
     );
 }
@@ -11696,13 +11700,13 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             SCRIPT,
             "native::hosted::)".to_owned(),
             format!("native::hosted::);TSAN_CONTROL={MOVED_CASE}"),
-            moved(MOVED_CASE),
+            vec![unread_of(MOVED_CASE)],
         ),
         (
             SCRIPT,
             format!("TSAN_POSITIVE={GATE_CASE}"),
             format!("TSAN_POSITIVE={GATE_CASE};TSAN_CONTROL={MOVED_CASE}"),
-            [moved(MOVED_CASE), vec![unread.clone()]].concat(),
+            vec![unread.clone(), unread_of(MOVED_CASE)],
         ),
         (
             SCRIPT,
@@ -11715,7 +11719,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             "\n)\nLITMUS_ROUNDS=".to_owned(),
             "\n)\nTSAN_FILTERS+=(storage::);TSAN_EXTRA=storage::hit_tests::\nLITMUS_ROUNDS="
                 .to_owned(),
-            [moved("storage::hit_tests::"), vec![unread_of("storage::")]].concat(),
+            vec![unread_of("storage::"), unread_of("storage::hit_tests::")],
         ),
         (
             DRIVER,
@@ -11727,7 +11731,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
             DRIVER,
             "\"storage::keyops_replay_tests::generated_keyops_traces_replay\"".to_owned(),
             format!("\"cargo test -p kestrike --test storage_unit -- --exact {MOVED_CASE}\""),
-            moved(MOVED_CASE),
+            vec![unread_in(DRIVER, MOVED_CASE)],
         ),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
@@ -11967,30 +11971,23 @@ fn a_segment_with_a_character_that_continues_an_identifier_is_read_whole() {
     const DRIVER: &str = "crates/kestrike-tools/src/quint_check/keyops.rs";
     let marked = "\u{915}\u{93f}\u{924}\u{93e}\u{92c}";
     let rows = [
-        (SCRIPT, "host", "host::a\u{b7}b::case".to_owned()),
-        (SCRIPT, "host", format!("host::{marked}::reads")),
-        (DRIVER, "host", "host::a\u{b7}b::case".to_owned()),
-        (SCRIPT, "storage", format!("storage::{marked}::reads")),
-        (SCRIPT, "storage", "storage::a\u{b7}b::reads".to_owned()),
+        (SCRIPT, "host::a\u{b7}b::case".to_owned()),
+        (SCRIPT, format!("host::{marked}::reads")),
+        (DRIVER, "host::a\u{b7}b::case".to_owned()),
+        (SCRIPT, format!("storage::{marked}::reads")),
+        (SCRIPT, "storage::a\u{b7}b::reads".to_owned()),
     ];
     let (mut found, mut expected) = (Vec::new(), Vec::new());
-    for (file, tree, name) in rows {
+    for (file, name) in rows {
         let scratch = Top::new();
-        with_module(&scratch, tree);
-        let (cited, target): (super::Rule, _) = match tree {
-            "host" => (super::host_cited, "failover_unit"),
-            _ => (super::storage_unit_cited, "storage_unit"),
-        };
+        with_storage(&scratch);
         let named = match file {
             SCRIPT => format!("MOUNT_EXTRA={name}\n"),
             _ => format!("const EXTRA: &str = \"{name}\";\n"),
         };
         append_to(&scratch.scratch.0.join(file), &named);
-        found.push((file, rule(&scratch, cited)));
-        let placed = format!(
-            "the test {name} of {tree} that a lane runs in the library's target by name builds in {target}"
-        );
-        expected.push((file, vec![placed]));
+        found.push((file, rule(&scratch, super::storage_unit_cited)));
+        expected.push((file, vec![unread_in(file, &name)]));
     }
     assert_eq!(found, expected);
 }

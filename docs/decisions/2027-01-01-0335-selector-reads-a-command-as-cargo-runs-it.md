@@ -96,3 +96,18 @@ would run it, as `exec`, `then` and an array ahead of `cargo`. The reader
 still judges each line alone. It sees no `printf` that an earlier line leaves
 open with a backslash, no here-document, and no list of a variable outside
 `DECLARED` that goes on over several lines.
+
+**A path that no command explains is refused as such, whichever target builds
+it.** The entry says that such a path "is read as a placement in the
+library's target: the rule of its tree refuses it where that target builds no
+test at or below it, and where the target builds one, the path is refused as
+one that no command explains". The second refusal now holds for both, and the
+path joins no set that a tree's rule reads. The decision of 2026-12-31 on a
+[litmus entry](2026-12-31-1658-litmus-entry-first-field.md) says the same of a
+path in a label, "where the library's target builds a test at or below it";
+that condition ends with it. Reason: on
+`--test failover_unit -- --logfile PATH` with a test of `host` the check said
+that a lane runs the test in the library's target and that `failover_unit`
+builds it. The line names `failover_unit`, and its author looked for a wrong
+target where the word is no name at all. Such a line was refused before as
+well; the reason that the check prints changes.

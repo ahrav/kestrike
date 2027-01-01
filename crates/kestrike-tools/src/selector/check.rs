@@ -7121,10 +7121,9 @@ struct Placed {
 /// - Refused on a command that does not select the library's target, the name is a problem of
 ///   `shapes` that names the targets the command selects and the ones that build the name.
 ///
-/// A name that no command explains is read as a filter that its line places in the library's
-/// target. Where that target builds no test at or below it, the rule of its tree refuses it;
-/// where the target builds one, nothing shows that the line's command selects the target, and the
-/// name is a problem of `shapes`.
+/// A name that no command explains is a problem of `shapes` in words of its own and nothing else: it
+/// joins no set that a tree's rule reads, whichever target builds it, since its line selects no
+/// target.
 ///
 /// A name of the kernel package that ends in `::` where its command takes a test's whole name is
 /// a problem of `shapes` ahead of every other judgment of such a name: no test's name ends so,
@@ -7157,17 +7156,25 @@ fn place(
 ) -> Result<(), Error> {
     let searched = matches!(script.reach, Reach::Searched);
     let ran = matches!(script.reach, Reach::Kernel { library: true, .. });
-    let (selected, tests, every, read) = match script.reach {
+    let name = script.name;
+    let (selected, tests, every) = match script.reach {
         Reach::Elsewhere => return Ok(()),
         Reach::Kernel {
             library,
             tests,
             every,
-        } => (library, tests, every, true),
-        Reach::Searched => (true, Vec::new(), false, true),
-        Reach::Unread => (true, Vec::new(), false, false),
+        } => (library, tests, every),
+        Reach::Searched => (true, Vec::new(), false),
+        Reach::Unread => {
+            shapes.push(text!(
+                script.file,
+                " names ",
+                name,
+                " outside a Cargo test command and a declaration that this check reads"
+            ));
+            return Ok(());
+        }
     };
-    let name = script.name;
     if script.exact && name.ends_with(&Text::from("::")) {
         shapes.push(text!(
             script.file,
@@ -7225,8 +7232,7 @@ fn place(
         ));
         return Ok(());
     }
-    if read
-        && !searched
+    if !searched
         && !script.exact
         && !asked.is_empty()
         && let Some(filter) = name.to_str()
@@ -7242,14 +7248,7 @@ fn place(
         return Ok(());
     }
     if selected && held.library {
-        if !read {
-            shapes.push(text!(
-                script.file,
-                " names ",
-                name,
-                " outside a Cargo test command and a declaration that this check reads"
-            ));
-        } else if let Some(kept) = held.kept.filter(|_| !searched) {
+        if let Some(kept) = held.kept.filter(|_| !searched) {
             outside.insert(kept);
         }
     } else if selected && !dedicated {
