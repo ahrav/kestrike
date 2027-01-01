@@ -11376,7 +11376,7 @@ fn two_shard_storage() -> Storage<TestPlatform> {
     crate::storage::owner_fixture::two_shard_sequence_storage(
         THREE_EXTENT_LENGTHS.0 as usize,
         RUN_WAIT_SHAPE,
-        1,
+        (PUTS, 1),
     )
 }
 
@@ -12332,7 +12332,10 @@ fn version_zero_and_named_version_fills_meet_coverage() {
 /// upload fills. On the wire slot of the upload that waits they are a generation that the slot refused already and the
 /// last one. With none of them the BEGIN takes that place and draws its authority, also where the client's GET fills
 /// its share of requests, on the wire slot of the upload that waits, and where the two uploads of another client leave
-/// the shard no free fill record.
+/// the shard no free fill record. Behind the end of the first it is granted, published and read.
+///
+/// One refusal ends the upload that waits: the shard of the BEGIN's key has no free fill record, and that upload holds
+/// its own in the other shard, so its end frees none there. The first is published all the same.
 #[test]
 fn a_begin_that_is_refused_ends_no_upload_that_waits_and_an_admitted_one_draws_its_authority() {
     use super::put_turn_tests::{THREE, Upload, piece, ready};
@@ -12346,8 +12349,10 @@ fn a_begin_that_is_refused_ends_no_upload_that_waits_and_an_admitted_one_draws_i
         Refused,
         /// Two uploads of the other client hold the last fill records.
         Crowd,
+        /// No record is free in the shard of the third key, and the upload that waits has its own in the other shard.
+        Elsewhere,
     }
-    use Ahead::{Crowd, Get, Nothing, Refused};
+    use Ahead::{Crowd, Elsewhere, Get, Nothing, Refused};
     let last = |slot| request(slot, crate::net::GENERATION_LIMIT);
     for (third, (third_key, version), ahead, refused) in [
         (request(2, 1), (8, 9), Nothing, Some(Status::Covered)),
@@ -12377,11 +12382,17 @@ fn a_begin_that_is_refused_ends_no_upload_that_waits_and_an_admitted_one_draws_i
         (request(2, 1), (8, 10), Get(2), None),
         (request(1, 2), (8, 10), Nothing, None),
         (request(2, 1), (8, 10), Crowd, None),
+        (
+            request(2, 1),
+            (8, 10),
+            Elsewhere,
+            Some(Status::StoragePressure),
+        ),
     ] {
         let case = format!("{third:#x}, {third_key} at {version}, {ahead:?}");
         let backlog = match ahead {
             Get(backlog) => Some(backlog),
-            Nothing | Refused | Crowd => None,
+            Nothing | Refused | Crowd | Elsewhere => None,
         };
         let config = OwnerConfig {
             caps: CAPS,
@@ -12394,21 +12405,34 @@ fn a_begin_that_is_refused_ends_no_upload_that_waits_and_an_admitted_one_draws_i
             },
             ..THREE
         };
-        let storage = lending_storage(6, 4, 4);
+        let storage = match ahead {
+            Elsewhere => {
+                let (slots, records) = (RUN_WAIT_SHAPE, (config.put.puts, 2));
+                crate::storage::owner_fixture::two_shard_sequence_storage(64, slots, records)
+            }
+            _ => lending_storage(6, 4, 4),
+        };
         scene_roomy_over(storage, config, &PRINCIPALS, |mut scene| {
             let _store = covering(&mut scene, 8, (0, 9));
-            let (at, name) = (request(1, 1), 6);
+            let stored = scene.storage;
+            let shard = stored.route(&key(third_key)).unwrap().shard().0;
+            let name = match ahead {
+                Elsewhere => names_in(stored, 1 - shard).next().unwrap(),
+                _ => 6,
+            };
+            let at = request(1, 1);
             let objects = [51, 52].map(|seed| payload(45_000, seed));
             let (held, count) = ready(&mut scene, 1, request(0, 1), 5, &objects[0]);
             let begin = named_begin(&mut scene, at, name, 0);
             let serial = scene.one(1, &begin).allocation;
-            let asks = |scene: &mut Scene<'_, '_>| {
+            let asks = |scene: &mut Scene<'_, '_>, (at, serial, name)| {
                 let lengths = prepare(serial, objects[1].len() as u32, 60_000);
                 let asks = scene.frame(1, Kind::PutPrepare, at, name, lengths);
                 let answers = scene.send(1, &asks);
                 answers.iter().map(|it| it.kind).collect::<Vec<_>>()
             };
-            assert_eq!(asks(&mut scene), [], "premise: the PREPARE waits");
+            let waiting = (at, serial, name);
+            assert_eq!(asks(&mut scene, waiting), [], "premise: the PREPARE waits");
             if backlog.is_some() {
                 let get = scene.get(1, request(3, 1), 1);
                 scene.inject(1, &get);
@@ -12421,11 +12445,20 @@ fn a_begin_that_is_refused_ends_no_upload_that_waits_and_an_admitted_one_draws_i
                 assert_eq!(error(&scene.one(1, &covered)), Some(Status::Covered));
             }
             if ahead == Crowd {
-                scene.begin(0, request(0, 1), 1);
-                scene.begin(0, request(1, 1), 2);
+                scene.begin(0, request(2, 1), 1);
+                scene.begin(0, request(3, 1), 2);
                 let mut budget = WorkBudget::new(1 << 12);
-                let full = (scene.storage).begin_fill(&key(9), CacheVersion(0), 1, &mut budget);
+                let full = stored.begin_fill(&key(9), CacheVersion(0), 1, &mut budget);
                 assert_eq!(full.err(), Some(BeginError::FillSlotsFull), "premise");
+            }
+            let mut fills = Vec::new();
+            if ahead == Elsewhere {
+                let full = names_in(stored, shard).find_map(|name| {
+                    let mut budget = WorkBudget::new(1 << 12);
+                    let begun = stored.begin_fill(&key(name), CacheVersion(0), 1, &mut budget);
+                    begun.map(|fill| fills.push(fill)).err()
+                });
+                assert_eq!(full, Some(BeginError::FillSlotsFull), "premise");
             }
             let begin = named_begin(&mut scene, third, third_key, version);
             scene.inject(1, &begin);
@@ -12436,36 +12469,39 @@ fn a_begin_that_is_refused_ends_no_upload_that_waits_and_an_admitted_one_draws_i
                 .collect();
             let kind = refused.map_or(Kind::PutAuthority, |_| Kind::PutError);
             assert_eq!(drawn, [(kind, third, refused)], "{case}: {answers:?}");
+            let next = match refused {
+                None => Some((third, answers[0].allocation, third_key)),
+                Some(_) => (ahead != Elsewhere).then_some(waiting),
+            };
             let waits = scene.owner.put_report().class_waiters;
-            assert_eq!(waits, u32::from(refused.is_some()), "{case}");
-            let mut store = |upload: Upload, object: &[u8]| {
+            assert_eq!(waits, u32::from(next == Some(waiting)), "{case}");
+            let store = |scene: &mut Scene<'_, '_>, upload: Upload, object: &[u8]| {
                 for index in 0..count {
-                    let (header, body) = piece(&mut scene, upload, object, index);
+                    let (header, body) = piece(scene, upload, object, index);
                     scene.inject_edited(1, &header, &body, |_| {});
                     scene.turns(4);
                 }
                 scene.turns(8);
                 scene.replies(1);
-                let granted = refused.is_some() && upload.at == held.at;
-                let asked = if granted {
-                    asks(&mut scene)
-                } else {
-                    Vec::new()
-                };
-                (asked, [5, name].map(|name| scene.visible(name)))
+                [5, name].map(|name| scene.visible(name))
             };
-            let (asked, seen) = store(held, &objects[0]);
+            let seen = store(&mut scene, held, &objects[0]);
             assert_eq!(seen, [true, false], "{case}: the first publishes");
-            if refused.is_some() {
-                assert_eq!(asked, [Kind::PutReady], "{case}");
-                let waited = Upload {
+            if let Some((at, serial, name)) = next {
+                assert_eq!(
+                    asks(&mut scene, (at, serial, name)),
+                    [Kind::PutReady],
+                    "{case}"
+                );
+                let upload = Upload {
                     at,
                     serial,
                     name,
                     ..held
                 };
-                let (_, seen) = store(waited, &objects[1]);
-                assert_eq!(seen, [true, true], "{case}: the one that waited");
+                let seen = store(&mut scene, upload, &objects[1]);
+                assert_eq!(seen, [true, waits == 1], "{case}: the one that waited");
+                assert_eq!(scene.fetch(name), objects[1], "{case}: the next one");
             }
         });
     }

@@ -163,13 +163,15 @@ fn sequence_config_reading(metadata_cap: usize, shape: Shape, read_ops: u32) -> 
     config
 }
 
-/// Each index shard can exhaust its `fills` fill records while the other shard still has free records.
+/// Each index shard can exhaust its `fills` fill records while the other shard still has free records. Its
+/// `low_units` is the structural floor of `puts` PUTs.
 pub(crate) fn two_shard_sequence_storage(
     metadata_cap: usize,
     shape: Shape,
-    fills: usize,
+    (puts, fills): (u32, usize),
 ) -> Storage<TestPlatform> {
-    let config = sequence_config(metadata_cap, shape);
+    let mut config = sequence_config(metadata_cap, shape);
+    config.volume.maintenance = Some(floor_marks(&config, puts, largest_charge(&config)));
     sharded(
         &config,
         super::publish_tests::BATCH_MAX,
