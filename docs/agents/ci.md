@@ -303,7 +303,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Ten modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 55 ignored commands a cell starts
+   `command_unit_test!`: they hold the 65 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -341,7 +341,12 @@ Pull requests and pushes to `main` run, in dependency order:
    of another package it places nothing, and one whose command the check does
    not read is refused; the entry of 2026-12-21 on `select-tests check` in
    `docs/DECISIONS.md` gives examples of the commands the check reads, what
-   it reads as no path, and its limits. The path of a documentation step is
+   it reads as no path, and its limits. Two decisions of 2027-01-01 replace
+   limits of that entry: the one on
+   [a lane line and a declaration](../decisions/2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+   and the one on
+   [a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md).
+   The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
    `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
    `"${NAME[@]}"`, where the script assigns the array once as a Cargo command up
@@ -355,7 +360,9 @@ Pull requests and pushes to `main` run, in dependency order:
    refused until its writer extends the form in `documented`
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
    [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
-   state that form, the one of a list's entry and their limits. The check reads
+   state that form, the one of a list's entry and their limits. The first of
+   the two decisions of 2027-01-01 replaces the limit on an array in the
+   command's place. The check reads
    the script as it is written: it sees no path that Bash builds by an expansion,
    as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
@@ -1486,7 +1493,7 @@ too and stand in the first table.
 | `--test storage_unit` | `storage::device::spdk::withheld_tests::the_owner_s_stage_refuses_no_short_grant_of_queue_pairs_and_its_connect_says_the_grant_once` |
 | `--test storage_unit` | `storage::readiness_tests::every_production_readiness_word_writer_is_named` |
 | `--test storage_unit` | `storage::volume::open::tests::every_code_has_a_row_and_every_row_names_a_test_that_exists` |
-| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_sixteen_holders_and_no_other` |
+| `--test storage_unit` | `storage::volume::warm::sim_tests::the_guard_of_an_unmaintained_owner_has_its_eighteen_holders_and_no_other` |
 
 Add a case here when it starts to read sources outside its own top
 directory, or to call `oracle::guard_tests::workspace`. Follow each
@@ -3229,7 +3236,7 @@ when the step's test selection or the nightly pin changes.
   journal command to two blocks, both of which a load can leave late, which took
   8,996 case-seconds at eight workers beside other runs on that host under the same
   versions, the two searches that share `safety` 740 and 755 seconds for 5,805,108
-  distinct states each. The family has 276 cases since. The 26 of
+  distinct states each. The family has 280 cases since. The 26 of
   `quint/attempt.qnt` took 967 seconds in a run with nothing beside it, 76 of them in
   the nine of a joined write. An earlier run, whose load left one block late at most,
   took 1,943 seconds for the twelve cases of the close of admission, 753 and 746 for
@@ -6044,7 +6051,10 @@ refuses one whose command it does not read, as the entry of 2026-12-21 on
 commands it reads, what it reads as no path, and its limits, with the two
 readings of a documentation case replaced by the
 [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
-of 2026-12-31,
+of 2026-12-31, and limits of both replaced by the decisions of 2027-01-01 on
+[a lane line and a declaration](../decisions/2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+and on
+[a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md),
 and requires in
 the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
 each test of that target a `workspace` record cites; the pre-push hook

@@ -1095,7 +1095,7 @@ fn a_search_gives_its_server_a_stack_and_logs_the_server_s_answer() {
 #[test]
 fn the_suffix_replay_s_result_states_each_trace_s_bounds_in_the_place_of_the_case_s_constants() {
     let bin = Scratch::new("quint-cargo");
-    let report = "core replay: traces=40 actions=308 agreement=all\ntest result: ok. 1 passed;";
+    let report = "core replay: traces=42 actions=323 agreement=all\ntest result: ok. 1 passed;";
     script(
         &bin.0.join("cargo"),
         &format!("#!/bin/sh\necho '{report}'\n"),
