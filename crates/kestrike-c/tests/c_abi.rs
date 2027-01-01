@@ -53,7 +53,10 @@ mod exports;
 mod records {
     use super::*;
 
-    const LAYOUT: &str = include_str!("abi/layout.aarch64");
+    fn committed_rows() -> String {
+        fs::read_to_string(crate_dir().join("tests/abi/layout.aarch64"))
+            .expect("read the checkout's AArch64 layout")
+    }
 
     fn compiled_rows(own: &Scratch, include: &Path) -> String {
         let binary = own.0.join("records");
@@ -69,8 +72,8 @@ mod records {
     }
 
     /// First unequal pair, keeping the newline and representing EOF by an empty slice.
-    fn compare(rows: &str) -> Result<(), (&'static str, &str)> {
-        let mut pinned = LAYOUT.split_inclusive('\n');
+    fn compare<'a>(pinned: &'a str, rows: &'a str) -> Result<(), (&'a str, &'a str)> {
+        let mut pinned = pinned.split_inclusive('\n');
         for row in rows.split_inclusive('\n') {
             let wanted = pinned.next().unwrap_or("");
             if wanted != row {
@@ -80,16 +83,34 @@ mod records {
         pinned.next().map_or(Ok(()), |missing| Err((missing, "")))
     }
 
-    pub(super) fn check_header() {
+    #[test]
+    fn c_records_match_the_committed_rows() {
         let rows = compiled_rows(&Scratch::new(), &crate_dir().join("include"));
-        assert_eq!(compare(&rows), Ok(()), "(committed row, C row)");
+        assert_eq!(
+            compare(&committed_rows(), &rows),
+            Ok(()),
+            "(committed row, C row)"
+        );
+    }
+
+    #[test]
+    fn a_missing_or_extra_last_row_is_reported() {
+        let pinned = committed_rows();
+        let last = pinned
+            .split_inclusive('\n')
+            .next_back()
+            .expect("a last row");
+        let shorter = pinned.strip_suffix(last).unwrap();
+        assert_eq!(compare(&pinned, shorter), Err((last, "")));
+        let longer = format!("{pinned}{last}");
+        assert_eq!(compare(&pinned, &longer), Err(("", last)));
     }
 
     fn check_plant(patch: &str, wanted: &str, changed: &str) {
         let own = Scratch::new();
         let header = own.plant("include/kestrike.h", patch);
         let rows = compiled_rows(&own, header.parent().unwrap());
-        assert_eq!(compare(&rows), Err((wanted, changed)));
+        assert_eq!(compare(&committed_rows(), &rows), Err((wanted, changed)));
     }
 
     #[test]

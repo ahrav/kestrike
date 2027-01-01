@@ -43,9 +43,7 @@ fn compare(names: &str) -> (Vec<&str>, Vec<&str>) {
 }
 
 #[test]
-fn compiled_records_and_shipped_exports_match_the_pins() {
-    #[cfg(target_arch = "aarch64")]
-    super::records::check_header();
+fn shipped_exports_match_the_declared_names() {
     let names = listing(shipped::library());
     assert_eq!(compare(&names), (vec![], vec![]), "(missing, extra)");
 }

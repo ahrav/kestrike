@@ -11269,9 +11269,11 @@
             "records"
           ],
           "tests": [
-            "exports::compiled_records_and_shipped_exports_match_the_pins",
+            "exports::shipped_exports_match_the_declared_names",
             "exports::a_lost_definition_is_reported_as_missing",
             "exports::one_more_export_is_an_extra_definition",
+            "records::c_records_match_the_committed_rows",
+            "records::a_missing_or_extra_last_row_is_reported",
             "records::a_wider_lifetime_changes_the_member_row",
             "records::exchanging_presence_members_changes_the_offset"
           ],
