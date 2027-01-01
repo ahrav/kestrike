@@ -1024,11 +1024,13 @@ where
     launched(reserved(config, reserve)?, rig)
 }
 
-/// A start between its two halves: the configuration that passed its checks, with the one debit of its table's entries, the reservation of the process's one environment, and the room reserved for what grows with its entries. No table, no shell and no polling thread stands yet, and no native step was taken. Between [`reserved`] and [`launched`] a caller may only prepare storage of its own. The value is made by [`reserved`] alone, is not `Clone` and has no default, so one validation and one reservation stand behind the one start [`launched`] builds from it. Dropped, it gives the reservation back by the reservation's own drop, and the process's start is unspent.
+/// A start between its two halves: the configuration that passed its checks, with the one debit of its table's entries, the room reserved for what grows with its entries, and the reservation of the process's one environment. No table, no shell and no polling thread stands yet, and no native step was taken. Between [`reserved`] and [`launched`] a caller may only prepare storage of its own. The value is made by [`reserved`] alone, is not `Clone` and has no default, so one validation and one reservation stand behind the one start [`launched`] builds from it. Dropped, it gives the reservation back by the reservation's own drop, and this start spent nothing of the process's one environment.
+///
+/// The members drop in the order they are declared, the reservation last, so a dropped value frees its room while the process's latch is still set. A start that takes the latch behind it finds none of this one's room standing, and is not refused its own room for the bytes this one held.
 pub(super) struct HeldStart {
     valid: Valid,
-    reservation: Reservation<'static>,
     storage: Reserved,
+    reservation: Reservation<'static>,
 }
 
 /// What a start reserves on its calling thread ahead of its polling thread and of every native stage: the room of the polling side's four blocks and the memory of the request driver's table, which together are the room of every block of the two that grows with the entries. It holds no value: each block is filled where it is built, on the polling thread.
