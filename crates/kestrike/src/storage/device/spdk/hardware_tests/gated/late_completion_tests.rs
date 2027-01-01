@@ -8430,7 +8430,9 @@ fn behind_a_refused_open_a_scan_that_finishes_fails_the_cycle_on_a_hit_with_othe
 /// Start 3's open is refused. The judgment cannot read whether start 3 stands behind a start that was armed
 /// with `late`, so it holds the hits of the scan to no rule and says so, and the same record refuses the
 /// history of the cycle. A failure that the cycle read stands ahead of that refusal as behind an accepted
-/// open: a hit with other bytes that a reuse record carries, and a standing failure of rule 2. The child writes
+/// open: a hit with other bytes that a reuse record carries, and a standing failure of rule 2. Where the scan
+/// does not finish, the same refusal ends the command with no report, and the words that name it name the key
+/// of a hit with other bytes that the scan read too. The child writes
 /// the cell's lines to its own descriptors, so its standard error holds what was told.
 #[test]
 fn behind_a_refused_open_a_refused_lookup_of_the_start_behind_it_hides_no_failure_that_the_cycle_read()
@@ -8444,7 +8446,7 @@ fn behind_a_refused_open_a_refused_lookup_of_the_start_behind_it_hides_no_failur
                 "cell: the hits that the standing check read behind the refused open of start 3 are held to \
                  no rule on a hit's bytes: {refusal}"
             );
-            let (carried, covered, tapped) = behind_a_refused_lookup();
+            let (carried, covered, tapped, (key, cut)) = behind_a_refused_lookup();
             // Row 1: the reuse record of start 1 carries a hit with other bytes.
             let ((exit, result), report, told) = carried;
             let read = ["ok", "open", "reason_code"].map(|member| result[member].clone());
@@ -8483,6 +8485,22 @@ fn behind_a_refused_open_a_refused_lookup_of_the_start_behind_it_hides_no_failur
                 "the report states the refusal and names no key under `other`: {report}"
             );
             assert_eq!(told, [unruled], "the lookup's refusal is told once");
+            // Row 4: the scan reads the same hit and ends at a read with no answer. The command publishes no
+            // report, and its words name the key beside the refusal, so the hit is not lost to the cycle.
+            let ((exit, result), report, told) = cut;
+            assert_eq!(
+                (exit, &result, &report),
+                (1, &Value::Null, &Value::Null),
+                "no RESULT and no report"
+            );
+            assert_eq!(
+                told,
+                [
+                    format!("cell: {refusal}"),
+                    format!("cell: the scan read keys {{{key}}} with other bytes"),
+                ],
+                "the words name the refusal and the key that the scan read with other bytes"
+            );
         },
     );
 }
@@ -8495,11 +8513,12 @@ type Unruled = (Checked, Value, Vec<String>);
 /// refusal of the judgment.
 type Judged = Result<Option<(Value, Verdict)>, String>;
 
-/// The three rows of the case above, each behind the refused open of start 3 with start 2's armed record
+/// The rows of the case above, each behind the refused open of start 3 with start 2's armed record
 /// unreadable: a check behind the reuse record of start 1 that names a hit with other bytes; with that record
 /// out of the directory, the judgment of a standing failure of rule 2, handed to `judged` as the standing
-/// check prints one; and a check whose scan reads a hit with other bytes.
-fn behind_a_refused_lookup() -> (Unruled, Judged, Unruled) {
+/// check prints one; a check whose scan reads a hit with other bytes; and, with the key of that hit, a check
+/// whose scan reads it and ends ahead of its last read, with the lines it told of the refusal and of the hit.
+fn behind_a_refused_lookup() -> (Unruled, Judged, Unruled, (u64, Unruled)) {
     use super::crash_tests::{Changing, later as opened_behind, refuse, second_session};
     let given = late(SCALED_TIMEOUT_US);
     let cycle = Cycle::new();
@@ -8591,13 +8610,38 @@ fn behind_a_refused_lookup() -> (Unruled, Judged, Unruled) {
         .map_err(|unjudged| unjudged.why);
         drop(held);
         let tapped = checked(Some(key));
+        // The same hit in a scan that ends at a bare error in answer to the read of the last filled key.
+        std::fs::remove_file(dir.join(record_name("check", 3))).unwrap();
+        let unread = filled(&ledger).last().map(|(key, _)| *key);
+        let session = second_session(dir);
+        let (ended, told) = heard(|| {
+            check_through(exercise, |exercise, acts, opening| {
+                let call = changing(Some(key))(exercise, acts, opening)?;
+                let (unfilled, failing, foreign) = (Vec::new(), None, None);
+                Ok(Erring {
+                    call,
+                    session,
+                    unread,
+                    unfilled,
+                    failing,
+                    foreign,
+                })
+            })
+        });
+        let report = state::read(dir, &record_name("check", 3)).unwrap();
+        let report = report.map_or(Value::Null, |report| {
+            serde_json::from_str(report.trim_end()).unwrap()
+        });
+        let spoken = |line: &&str| line.contains("cell-armed.2") || line.contains("other bytes");
+        let told = told.lines().filter(spoken).map(str::to_owned).collect();
+        let cut = (ended.expect("the check returned"), report, told);
         state::publish(dir, &reuse, named.as_bytes()).unwrap();
         state::publish(dir, &attempt, reserved.as_bytes()).unwrap();
         state::publish(dir, &armed, stood.as_bytes()).unwrap();
-        for name in planted.iter().chain([&record_name("check", 3)]) {
+        for name in &planted {
             std::fs::remove_file(dir.join(name)).unwrap();
         }
-        (carried, covered, tapped)
+        (carried, covered, tapped, (key, cut))
     });
     assert_eq!(second.open, Opened::Warm, "premise: {second:?}");
     rows
