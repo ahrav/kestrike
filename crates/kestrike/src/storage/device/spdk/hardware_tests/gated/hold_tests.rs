@@ -1485,6 +1485,57 @@ fn a_record_that_lacks_any_line_ahead_of_its_hold_s_does_not_replay() {
     }
 }
 
+/// A hold whose read the driver takes and never completes ends at the read's bound, here none, over a driver that
+/// reports no loss: the submit unwinds with the reason, the record stays latched, so no later command and no
+/// write's completion passes, and the read stays with the driver until its proven stop, behind which the buffer
+/// holds the write's bytes again. The device took no write, and the record states no hold.
+#[test]
+fn a_read_at_the_hold_that_no_completion_answers_ends_at_its_bound() {
+    let arena = arena();
+    let mut buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    buffer.bytes_mut()[..IO_UNIT].fill(0xa5);
+    let memory = buffer.range(UNIT as u32).unwrap();
+    let scratch = Scratch::new();
+    let begun = Header {
+        instant: Instant::SegmentLanded,
+        ..header()
+    };
+    let mut writes = Writes::begin(scratch.path(), &begun).unwrap();
+    let hold = writes.arm(&LAYOUT, Box::new(|| panic!("a hold parked")));
+    let hold = hold.expect("a record's hold");
+    hold.turn = Box::new(|| panic!("the wait goes on behind its bound"));
+    hold.patience = Duration::ZERO;
+    assert!(writes.regioned(), "the line of the hold's regions");
+    let (disk, control) = attached(config_for(29));
+    let writes = Rc::new(RefCell::new(writes));
+    let mut case = Holding {
+        held: HoldAt::new(disk, Rc::clone(&writes)),
+        scratch,
+        writes,
+        control,
+        parks: Rc::default(),
+    };
+    let word = case.held.loss_word().expect("the wrapper's word");
+    let submitted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the case proves; its bytes are read again only behind that stop.
+        unsafe { case.held.submit_write(token(1), units(40, 1), memory) }
+    }));
+    let payload = submitted.expect_err("the submit unwinds");
+    let why = "the driver gave the read at the hold no completion inside its bound";
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&why));
+    assert_eq!(case.stands(), (true, false, 0));
+    assert_eq!((word.is_lost(), case.control.gone()), (true, false));
+    assert_eq!(case.control.outstanding(), 1, "the read is the driver's");
+    assert_eq!(case.control.accepted(Operation::Write), 0);
+    let lines = case.lines();
+    let lined = ["write", "completed", "held"].map(|member| stated(&lines, member).len());
+    assert_eq!(lined, [0, 0, 0], "{lines:?}");
+    case.stopped();
+    let lent = buffer.bytes()[..IO_UNIT].iter().all(|byte| *byte == 0xa5);
+    assert!(lent, "the write's bytes stand in its buffer again");
+    let _driver = case.held.into_inner();
+}
+
 /// PASS-THROUGH across an inner pick that unwinds behind its pushes. The caller that catches the unwind finds in
 /// its sink what the bare driver left there, the write's completion and the read's, in the device's order. The
 /// write's completion stands there behind its durable line, and the next pick hands neither on a second time. A

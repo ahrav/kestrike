@@ -106,10 +106,12 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant as Clock};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::super::PATIENCE;
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::{LIFECYCLE, told};
 use super::super::cell::exercise::{
@@ -676,6 +678,7 @@ impl Writes {
             landing: None,
             behind: self.pointed.then(Behind::default),
             turn: Box::new(std::hint::spin_loop),
+            patience: PATIENCE,
             park,
         }));
         self.hold.as_deref_mut()
@@ -820,6 +823,9 @@ const UNWOUND: &str = "the submit of an earlier write unwound, and the driver ma
 /// If the driver loses its device while the read at the hold is outstanding, the owner reports `LOST` and the
 /// held write's submit unwinds with `LOST` as the payload.
 const LOST: &str = "the driver lost its device with the read at the hold outstanding";
+
+/// As [`LOST`], where the driver still reports its device and [`Hold::patience`] has passed.
+const UNANSWERED: &str = "the driver gave the read at the hold no completion inside its bound";
 
 /// One write the wrapper passed on whose completion it has not handed to its caller.
 #[derive(Debug, Clone, Copy)]
@@ -1495,6 +1501,8 @@ pub(crate) struct Hold {
     /// record is latched while it runs: it calls into no driver of the tenure, which would read the
     /// latch as the record's loss.
     pub(crate) turn: Box<dyn Fn()>,
+    /// How long the read at the hold waits for its completion, from its submit: [`PATIENCE`], but for a case.
+    pub(crate) patience: Duration,
     /// Runs once the trip record stands. A unit's never returns.
     park: Box<dyn FnMut()>,
 }
@@ -1564,6 +1572,7 @@ impl Hold {
             landing: None,
             behind,
             turn: Box::new(|| {}),
+            patience: PATIENCE,
             park: Box::new(|| {}),
         }
     }
@@ -2129,7 +2138,8 @@ impl<D: Disk> HoldAt<D> {
         });
         let kept = hold.of.instant.keeps();
         // SAFETY: The caller's preconditions for `token`, `device` and `memory` are those of the read.
-        let stood = unsafe { self.stood(token, device, memory, kept, &*hold.turn) };
+        let stood =
+            unsafe { self.stood(token, device, memory, kept, (&*hold.turn, hold.patience)) };
         std::mem::forget(lasting);
         self.writes.borrow_mut().latched = false;
         // SAFETY: The read above has ended, by its refusal or its picked completion, so no driver holds
@@ -2195,7 +2205,8 @@ impl<D: Disk> HoldAt<D> {
     /// for each piece of them. It returns once the driver refused the read or its completion is picked, so no
     /// command of the hold is outstanding behind it; `turn` runs between two looks for that completion. A
     /// completion of another command that a look picks is queued for the caller's next pick, in its order.
-    /// If a look finds the driver lost before the read completes, `stood` unwinds with [`LOST`], and the read
+    /// If a look finds the driver lost before the read completes, or `patience` has passed since the submit,
+    /// `stood` unwinds with [`LOST`] or [`UNANSWERED`], and the read
     /// stays outstanding until a later pick takes its completion or the driver's stop is proven.
     ///
     /// With `kept` unset the hold is a landed one, and `stood` also returns [`Trip::prefixes`] of the
@@ -2215,7 +2226,7 @@ impl<D: Disk> HoldAt<D> {
         device: DeviceRange,
         memory: DmaRange,
         kept: bool,
-        turn: &dyn Fn(),
+        (turn, patience): (&dyn Fn(), Duration),
     ) -> Result<(Vec<String>, Vec<Prefix>), String> {
         // SAFETY: The caller holds the inner driver's `submit_read` preconditions for `token`, `device` and
         // `memory`, and the buffer stays the caller's, unreferenced, until the loop below has picked the
@@ -2224,18 +2235,25 @@ impl<D: Disk> HoldAt<D> {
             let reason = refusal.reason;
             return Err(format!("the driver refused the read: {reason:?}"));
         }
+        let begun = Clock::now();
         let status = loop {
             let mut inner = CompletionSink::new(&mut self.fresh, 1);
             self.disk.pick_completions(&mut inner);
-            match self.fresh.pop() {
+            let ended = match self.fresh.pop() {
                 Some(read) if read.token == token => break read.status,
-                Some(other) => self.picked.push_back(other),
-                None if self.disk.lost() => {
-                    told(format_args!("{WRITES}: {LOST}; the record stays latched"));
-                    std::panic::resume_unwind(Box::new(LOST));
+                Some(other) => {
+                    self.picked.push_back(other);
+                    continue;
                 }
-                None => turn(),
-            }
+                None if self.disk.lost() => LOST,
+                None if begun.elapsed() >= patience => UNANSWERED,
+                None => {
+                    turn();
+                    continue;
+                }
+            };
+            told(format_args!("{WRITES}: {ended}; the record stays latched"));
+            std::panic::resume_unwind(Box::new(ended));
         };
         if status.classify(device.byte_len()) != Classification::Success {
             return Err(format!("the device failed the read: {status:?}"));

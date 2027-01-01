@@ -6627,6 +6627,52 @@ fn a_read_through_the_driver_gives_its_unit_or_its_refusal_and_keeps_an_outstand
     );
 }
 
+/// A read through the driver ends also where no completion comes. Over a healthy driver that gives none, it ends
+/// once its bound has passed, here none, and over one that loses its device, at the first look behind the loss.
+/// Both end by a panic that says which, with the read outstanding and its buffer out of the pool: the device may
+/// still write it, and the owner's adapter ends the process behind such a panic. A wait with no bound turns on,
+/// and the case's own count of turns ends it.
+#[test]
+fn a_read_that_the_driver_never_completes_ends_at_its_bound_or_at_a_loss() {
+    for lost in [false, true] {
+        let (mut disk, control) = attached(config_for(47));
+        let arena = arena_with(1, 1);
+        let free = || arena.report(PoolKind::Maintenance).free;
+        let (before, turns) = (free(), Cell::new(0_u32));
+        let turn = || {
+            turns.set(turns.get() + 1);
+            assert!(turns.get() < 4, "the wait goes on");
+            if turns.get() == 3 {
+                control.set_gone();
+            }
+        };
+        // SAFETY: the attached driver holds no command. Behind the read that unwinds, the case submits nothing to
+        // the driver and proves its stop ahead of the arena's drop.
+        let mut driven = unsafe { Driven::over(&mut disk, &arena, &turn) };
+        if !lost {
+            driven.patience = Duration::ZERO;
+        }
+        let mut into = Box::new([0_u8; PIECE]);
+        let read = std::panic::AssertUnwindSafe(|| driven.read(2 * UNIT, &mut into));
+        let unwound = std::panic::catch_unwind(read).unwrap_err();
+        let said = unwound.downcast_ref::<&str>().copied();
+        let (why, turned) = match lost {
+            true => (
+                "the driver lost its device with a read of the reading outstanding",
+                3,
+            ),
+            false => (
+                "the driver gave a read of the reading no completion inside its bound",
+                0,
+            ),
+        };
+        assert_eq!((said, turns.get()), (Some(why), turned));
+        assert_eq!(free(), before - 1, "its buffer stays out of the pool");
+        control.set_quiesce(QuiesceMode::Reset);
+        assert_eq!(disk.quiesce(), QuiesceStatus::Stopped);
+    }
+}
+
 /// The writes record is bound to the start that created it: its header states the digest of that start's own
 /// record. Beside another start's record at the writer's ordinal, which a start behind a wipe that left the
 /// writes record would leave there, the record is no standing start's. The admission of a start and of an

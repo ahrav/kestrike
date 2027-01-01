@@ -136,11 +136,10 @@ use std::mem::ManuallyDrop;
 use std::os::unix::fs::{FileExt, FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant as Clock};
 
 use serde_json::{Value, json};
 
-use super::super::AbortOnUnwind;
 use super::super::cell::binding::Host;
 use super::super::cell::cap::Capped;
 use super::super::cell::commands::told;
@@ -153,6 +152,7 @@ use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::sha256_of;
 use super::super::cell::units::digest_formed;
+use super::super::{AbortOnUnwind, PATIENCE};
 use super::hold::{
     Header, LINE_LIMIT, PIECE, PUBLICATION, Seal, TRIP, Taken, Trip, WRITES, attested, placed,
     publications, refuted, summary,
@@ -3829,6 +3829,8 @@ pub(crate) struct Driven<'d, D> {
     disk: &'d mut D,
     arena: &'d BufferArena<TestPlatform>,
     turn: &'d dyn Fn(),
+    /// How long a read waits for its completion, from its submit: [`PATIENCE`], but for a case.
+    pub(crate) patience: Duration,
     outstanding: bool,
 }
 
@@ -3850,6 +3852,7 @@ impl<'d, D: Disk> Driven<'d, D> {
             disk,
             arena,
             turn,
+            patience: PATIENCE,
             outstanding: false,
         }
     }
@@ -3857,15 +3860,16 @@ impl<'d, D: Disk> Driven<'d, D> {
 
 impl<D: Disk> Medium for Driven<'_, D> {
     /// A read returns once the driver refused it or its completion is picked, so no command of the reading is
-    /// outstanding when the driver passes on. A driver that never reports the completion holds the call, and
-    /// nothing in the owner ends it: the start that launched the owner stops the owner's unit once its wait
-    /// for the open record has ended, and that stop ends the call. A call that unwinds with the read
+    /// outstanding when the driver passes on. A driver that reports its device lost ahead of the completion, or
+    /// gives none inside [`Driven::patience`], ends the call by a panic: the device may still write the read's
+    /// buffer, so the call hands neither the buffer nor the driver on. A call that unwinds with the read
     /// outstanding leaves the
-    /// read's buffer out of its pool.
+    /// read's buffer out of its pool, and the owner's adapter ends the process behind it ([`Attached`]).
     ///
     /// # Panics
     ///
-    /// Where the driver reports a completion of another command than the read's: the driver came with a
+    /// For a loss and for a passed patience with the read outstanding, and
+    /// where the driver reports a completion of another command than the read's: the driver came with a
     /// command outstanding under another token, which [`Driven::over`] leaves to this panic.
     fn read(&mut self, start: u64, into: &mut [u8; PIECE]) -> Result<usize, String> {
         if self.outstanding {
@@ -3902,12 +3906,19 @@ impl<D: Disk> Medium for Driven<'_, D> {
             return Err(format!("the driver refused the read: {:?}", refusal.reason));
         }
         let mut picked = Vec::with_capacity(1);
+        let begun = Clock::now();
         let status = loop {
             let mut sink = CompletionSink::new(&mut picked, 1);
             self.disk.pick_completions(&mut sink);
             match picked.pop() {
                 Some(completion) if completion.token == token => break completion.status,
                 Some(_) => panic!("the driver reported a command the reading did not submit"),
+                None if self.disk.lost() => {
+                    panic!("the driver lost its device with a read of the reading outstanding")
+                }
+                None if begun.elapsed() >= self.patience => {
+                    panic!("the driver gave a read of the reading no completion inside its bound")
+                }
                 None => (self.turn)(),
             }
         };
