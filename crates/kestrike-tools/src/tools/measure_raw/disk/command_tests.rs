@@ -2535,6 +2535,33 @@ fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
     assert!(!cell.at("record").exists());
 }
 
+/// The command hands the fixture's clock the instant at which a run of fio began. Each clock of
+/// the fixture is asked here with an instant that lies 120 s back, and gives the seconds it
+/// states: none of them counts the time since that instant.
+#[test]
+fn the_fixture_s_clocks_give_their_stated_seconds_and_none_of_the_time_since_a_run_began() {
+    let begun = Instant::now().checked_sub(Duration::from_secs(120));
+    let begun = begun.expect("a clock of 120 s or more");
+    let seconds = Duration::from_secs;
+    let given = |clock: fn(Instant, Duration) -> Duration| {
+        [Duration::ZERO, seconds(12)].map(|asked| clock(begun, asked))
+    };
+    let mut cell = Cell::new("measure-raw-clocks");
+    assert_eq!(
+        given(cell.host.clock),
+        [seconds(1), seconds(12)],
+        "the seconds asked of fio, and one at the least"
+    );
+    assert_eq!(given(clock_that_notes_a_pass), [seconds(1), seconds(12)]);
+    assert_eq!(given(twenty_seconds), [seconds(20), seconds(20)]);
+    cell.timed(now_us, std::thread::sleep);
+    assert_eq!(
+        given(cell.host.clock),
+        [seconds(60), seconds(12)],
+        "60 s for a run of no seconds, and the seconds asked otherwise"
+    );
+}
+
 #[test]
 fn a_side_of_bytes_writes_the_burst_ahead_and_counts_the_rest_from_where_it_ended() {
     let mut cell = Cell::new("measure-raw-bytes");
