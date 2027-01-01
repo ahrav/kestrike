@@ -1,3 +1,9 @@
+//! The module replays the five committed traces of `quint/siblings.qnt` against a drive that lends its two ranges, over
+//! the scripted native layer.
+//!
+//! The read that a stop holds open is no step of the model. The driver submits it itself and counts it beside the owed
+//! writes by a tally of its own. A read lands no write.
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;

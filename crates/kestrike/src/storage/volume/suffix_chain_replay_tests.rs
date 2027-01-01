@@ -1,4 +1,7 @@
 //! The tests replay suffix-model traces against the simulated device and the shard's stored record.
+//!
+//! A split record's block is filled with REMOVEs of identities whose versions no trace holds. They change no compared
+//! membership and no lookup, so they are no step of the model.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
