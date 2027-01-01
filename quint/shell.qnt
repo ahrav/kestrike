@@ -114,10 +114,11 @@ module shell {
   /// leased port, and a later stop of the lost port asks nothing again: in its release, in the drop of a
   /// port that its unwinding thread still held started, in a recovery of the port while it serves, whose
   /// watchdog is read around each stop and not during it, and in the hand-back of a burst that is still
-  /// quarantined, which stops the port only where the recovery's watch has not expired. And behind a caught
-  /// unwind outside a turn it contains where its network function is still in reach and its rig holds no
-  /// starter's hold; a rig that holds one arms it there and tells no containment. One section sets the flag,
-  /// closes admission and ends the request that has no terminal `Contained`.
+  /// quarantined, which stops the port only where the recovery's watch has not expired. And behind the end
+  /// of its bring-up's call, by a return with no stop of a port proven or by a caught unwind outside a
+  /// turn, it contains where its network function is still in reach and its rig holds no starter's hold; a
+  /// rig that holds one arms it there and tells no containment. One section sets the flag, closes admission
+  /// and ends the request that has no terminal `Contained`.
   action contain = all {tick, not(st.ended), st.poll != "Ended",
     st' = {...section({...st, contained: true}, "Contained"), ev: event("contain", "Contained")}
   }

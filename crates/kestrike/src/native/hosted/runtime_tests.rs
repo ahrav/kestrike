@@ -6157,8 +6157,6 @@ fn a_polling_thread_that_unwinds_closes_admission() {
     const ID: &str =
         "native::hosted::runtime_tests::a_polling_thread_that_unwinds_closes_admission";
     run_in_scratch(ID, Duration::from_secs(120), || {
-        // A child another case forks while a lock's file is open here would hold the lock until it executes.
-        let _live = Live::enter();
         let bound = Bound::new("closed");
         let runtime = unwinding(&Scripted::new(), &bound);
         let handle = runtime.handle();
@@ -6360,8 +6358,6 @@ fn a_dropped_runtime_forgets_the_payload_of_a_panic_that_ended_its_polling_threa
 fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
     const ID: &str = "native::hosted::runtime_tests::a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process";
     run_in_scratch(ID, Duration::from_secs(120), || {
-        // A child another case forks while a lock's file is open here would hold the lock until it executes.
-        let _live = Live::enter();
         let bound = Bound::new("unwound");
         let scene = Scripted::new();
         resumed(unwinding(&scene, &bound));

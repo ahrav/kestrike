@@ -423,8 +423,8 @@ pub(crate) fn begun(shared: &Shared) -> bool {
 
 /// One watchdog worker that every recovery episode reuses by rearming its
 /// deadline. It runs [`Watchdog`]'s worker loop and contains at most once.
-/// Dropping it ends the worker after any containment the worker entered
-/// returns.
+/// Dropping it ends the worker, and a `contain` the worker entered has
+/// returned or unwound before the drop returns.
 pub(crate) struct Rearmable(Watchdog);
 
 impl Rearmable {

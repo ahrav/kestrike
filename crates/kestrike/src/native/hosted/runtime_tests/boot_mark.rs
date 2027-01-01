@@ -184,8 +184,6 @@ fn the_public_start_is_refused_by_a_mark_of_its_boot_and_removes_another_boot_s(
 fn a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark() {
     const ID: &str = "native::hosted::runtime_tests::boot_mark::a_start_whose_release_holds_or_whose_polling_thread_unwinds_keeps_its_mark";
     run_in_scratch(ID, Duration::from_secs(120), || {
-        // A child another case forks while a lock's file is open here would hold the lock until it executes.
-        let _live = Live::enter();
         let bound = Bound::new("mark-held");
         let stop = bringup_tests::Plant::Refuse(ReleaseStage::PortStop);
         let scene = Scripted {
