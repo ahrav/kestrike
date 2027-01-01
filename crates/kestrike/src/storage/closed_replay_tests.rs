@@ -21,8 +21,8 @@
 //! | `recover` | the parent's load, over the storage of a second tenure, which installs nothing |
 //!
 //! `fill`, `service` and `drain` are several calls where the model takes one step. A call of the drain that cannot pay for
-//! the removal at most moves the sweep's cursor. The one that pays has no allowance left for the slot service that
-//! `close_service` runs in a later stage, which would return the slot inside the drain: the driver refuses a drain of which
+//! the removal at most moves the sweep's cursor. The one that pays has no allowance left for the later stage of
+//! `close_service` that services the slots, so that stage stays out of the drain: the driver refuses a drain of which
 //! any call reached it. From the drain to the `service` the suffix driver holds the unit by an entry of its own, which no
 //! record of the log stands behind.
 //!
@@ -49,8 +49,9 @@
 //!
 //! # What is not reached
 //!
-//! The model's claims, its placements and a capture pass take no step here, so nothing shows a claim behind the close or a
-//! pass in flight at it. No second tenure takes the volume over, and the load installs nothing. The model
+//! The model's claims, its placements and a capture pass take no step here, so nothing shows a claim behind the close, a
+//! pass in flight at the close or at the drain, or the drain's bar on a later capture. No second tenure takes the volume
+//! over, and the load installs nothing. The model
 //! lets a retired unit return under an open admission once the durable prefix covers its removal. The storage waits for the
 //! certified end, and no such return is driven.
 
@@ -365,7 +366,7 @@ impl Closing {
                 Ok(())
             }
             Step::Drain => self.drain((host, tenure)),
-            Step::Service => self.service((host, tenure), states),
+            Step::Service => self.service((host, tenure), (before, after)),
         }
     }
 
@@ -397,15 +398,15 @@ impl Closing {
     }
 
     /// Returns the retired slot, and keeps what the medium held on its extent then where no durable record names the removal.
-    /// One service more returns nothing.
+    /// The storage is compared at the return, ahead of one service call more, which reports nothing returned.
     fn service(
         &mut self,
         (host, tenure): (&mut Host, &mut Tenure<'_, '_>),
-        states: (&suffix::State, &suffix::State),
+        (before, after): (&State, &State),
     ) -> Result<(), String> {
         let waited = retired(tenure, host)?;
         let durable = tenure.observed(host, |_, world| world.log().durable());
-        tenure.act(host, RELEASE, states)?;
+        tenure.act(host, RELEASE, (&before.suffix, &after.suffix))?;
         for Retired { unit, id, position } in &waited - &retired(tenure, host)? {
             host.suffix.freed(unit as u64);
             if !(0..durable as i64).contains(&position) {
@@ -417,6 +418,7 @@ impl Closing {
                 });
             }
         }
+        self.agree((host, tenure), after)?;
         let more = tenure.storage.service(&mut WorkBudget::new(ALLOWANCE));
         let more = more.map_err(|error| format!("service {error:?}"))?;
         let none = (more.serviced, more.partial, more.reclaimed_bytes) == (0, 0, 0);
@@ -609,8 +611,8 @@ fn a_retired_slot_returns_behind_the_close_alone() {
     }
 }
 
-/// The load reads the record's bytes on the returned extent: another key's record there, written behind the return, fails
-/// it.
+/// The load gives the entry, and the record reader reads its bytes on the returned extent: another key's record there,
+/// written behind the return, fails that read.
 #[test]
 fn another_record_on_the_returned_extent_fails_at_the_load() {
     for run in &RUNS {

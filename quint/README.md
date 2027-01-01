@@ -6060,9 +6060,11 @@ later one. For a joined run the one reading at `write` stands for two of the cod
 at the receive and at the submission. Each reading, the close and the return are
 single steps, so no memory ordering is checked.
 Slot rights, leases, grace and the planned exit's actions are absent. Two committed
-traces tie the return under a closed admission to the code
-([their replay](#replay-of-two-returns-under-a-closed-admission)). No trace ties a claim, a
-placement or a pass in flight at the close to it: the records `return-under-closed-admission-recovers-intact` and
+traces tie the return under a closed admission to the code on their two runs alone
+([their replay](#replay-of-two-returns-under-a-closed-admission)). No trace ties the
+model's claims, its placements, the drain's bar on a later capture, a pass in flight at
+the close or at the drain, or its return under an open admission to the code: the
+records `return-under-closed-admission-recovers-intact` and
 `placement-behind-a-close-writes-no-returned-unit` hold the code's histories.
 
 A case over `suffix` takes the text of that module alone, the file up to the line
@@ -6705,11 +6707,12 @@ through them over the world of
 [the replay of capture with suffix](#the-replay-of-capture-with-suffix). The
 table in the head of that file names the calls of each step. Beside the `fill`, two
 steps are several calls. A `service` is one certification of the readers' grace and then
-`Storage::service` until the slot returns; one call more returns nothing. A `drain`
-is `Storage::close_service` under an allowance that grows by one step a call, until a
-call removes the mapping. The same call under a larger allowance goes on to the slot
-service and can return the slot inside the drain, so the driver refuses a drain of
-which any call ran it.
+`Storage::service` until the slot returns; one call more reports no further slot,
+partial extent or reclaimed byte. A `drain` is `Storage::close_service` under an
+allowance that grows by one step a call, until a call removes the mapping. The same
+call under a larger allowance goes on to the stage that services the slots. The small
+allowance keeps that stage out of the drain, and the driver refuses a drain of which
+any call ran it.
 
 At each state the replay compares the observations that the record
 `suffix-closed-trace-correspondence` lists, of three kinds. While the tenure serves
@@ -6749,8 +6752,9 @@ The `suffix-closed-replay` case makes both traces again, requires each to equal 
 committed fixture byte for byte and replays them. Its result and its receipt state
 under `trace_bounds` the module's `BOUND` of 12 and `UNCERTIFIED` of 4, and the
 eight steps driven of each. The replay is a simulation result for these two
-schedules and no other. It shows nothing of a claim or a placement behind the
-close, of a pass in flight at it, of a takeover or of memory order.
+schedules and no other. It shows nothing of the model's claims, its placements, the
+drain's bar on a later capture, a pass in flight at the close or at the drain, or its
+return under an open admission, and nothing of a takeover or of memory order.
 
 ## Saturation model
 
