@@ -61,9 +61,12 @@ pub fn base_reason(leg: &mut Leg, options: &Options) -> Option<Text> {
             "the base is red for the wrong reason, a build failure: ",
             verdict
         ),
-        REJECTED if verdict.contains(&Text::from(runner::ABSENT)) => {
-            text!("the test is absent on the base: ", verdict)
-        }
+        REJECTED if verdict.contains(&Text::from(runner::ABSENT)) => text!(
+            "the test is absent on the base in the target ",
+            &options.target,
+            "; the head was not listed, so a wrong --target or --test reads the same: ",
+            verdict
+        ),
         CRASH => text!("the test crashed on the base: ", verdict),
         WATCHDOG if reported => text!("the test hung on the base: ", verdict),
         _ => text!(

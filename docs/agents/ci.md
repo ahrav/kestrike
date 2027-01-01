@@ -9451,6 +9451,9 @@ pull request that cites a mutation report, follow
   because the base crashes as the declared defect, the pull request cites the
   `red-green refused:` line, or the `red-green rejected:` line when the fixed
   file is the only changed path, and states the red and green runs in prose.
+  Where that line reads that the test is absent on the base, first show that
+  the head lists the ID in the named target, with the `--list` of its test
+  binary: a wrong `--target` or `--test` gives the same line.
 - Every ignored test of a target that `scripts/test-inventory.json` declares
   has one row in `scripts/test-registry.json` with a class
   and a cause that repeats the source attribute's text;

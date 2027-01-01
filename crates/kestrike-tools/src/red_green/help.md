@@ -145,7 +145,9 @@ leg and the outcome:
   failure, an absent integration target among them), exit 2 whose verdict holds
   `matched 0 listed` (the test is absent), exit 4 (a crash) and a reported
   exit 6 (a hang) each have their own reason; any other exit or verdict is
-  quoted in the reason;
+  quoted in the reason. The reason of an absent test names `--target` and says
+  that the head was not listed: the command lists the base alone, so an ID or a
+  target that is wrong on both commits gives the same refusal;
 - head: a reported exit 1 has its own reason; any other exit or verdict is
   quoted in the reason;
 - either leg: a red base or a green head whose own `artifact.json` or attempt

@@ -41,7 +41,8 @@ fn each_wrong_red_is_refused_by_its_own_reason() {
             "{}",
             Some("notes.txt"),
             None,
-            "the test is absent on the base: rejected input:",
+            "the test is absent on the base in the target lib; the head was not listed, so a wrong \
+             --target or --test reads the same: rejected input:",
         ),
         (
             "crash",

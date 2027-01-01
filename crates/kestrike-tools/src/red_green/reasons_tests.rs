@@ -93,7 +93,8 @@ fn base_reason_names_each_outcome_of_the_base_leg() {
         ("a build failure without a verdict", 3, "", Evidence::Absent,
          Some("the base is red for the wrong reason, a build failure: ".to_owned()), None),
         ("an absent test", 2, "rejected input: 'x' matched 0 listed and 0 ignored tests", Evidence::Absent,
-         Some("the test is absent on the base: rejected input: 'x' matched 0 listed and 0 ignored tests".to_owned()),
+         Some("the test is absent on the base in the target lib; the head was not listed, so a wrong --target or \
+               --test reads the same: rejected input: 'x' matched 0 listed and 0 ignored tests".to_owned()),
          None),
         ("another rejection", 2, "rejected input: cargo metadata exited 1", Evidence::Absent,
          Some(incomplete(2, "'rejected input: cargo metadata exited 1'")), None),
