@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 227 |
+| Revision | 228 |
 | Status | DRAFT |
 | Outcome | A compatible earlier artifact is deployed by a forward wave; or before any send step 1 cannot verify the release against its format comparison record, lacks a verified set for a fresh reported digest, cannot read one of its two lists or gets a verdict from no run of a comparison, or step 1's list of the builds that ran against `{store_table}` shows a build that declares writes of volume format 4 while volume format 4 lies outside the earlier artifact's declared volume read range, or a build that declares writes of shard record format 4 while shard record format 4 lies outside the earlier artifact's declared shard record read range, or a build that declares writes of a receipt format, 2, 3 or 4, that lies outside the declared receipt read range of the earlier artifact or of a reconciler of the zone, or step 1 cannot read that range of a reconciler of the zone, or step 1 reads a shard record stored in a format that lies outside the earlier artifact's declared shard record read range, or either of step 1's lists shows a build that declares writes of shard record format 5, 6 or 7 while the earlier artifact's declared row for the shard record reads below 7, or step 1's list of the builds that attached a device of the zone shows a possible writer of recovery block version `0x8005`, an entry whose kind reads unknown among them, while `0x8005` lies outside the earlier artifact's declared recovery block read range, or that list shows a build that declares writes of a record header or clock contract version outside the earlier artifact's declared read range of that family, or a retained shard record is stored in a format that lies outside the earlier artifact's declared shard record read range, or in a format that lies outside its declared shard record write range while `{approver}` has accepted no park list that holds the record's shard, or a shard record's format cannot be read, or the earlier artifact, a build of either of step 1's lists or a fresh reported digest is not shown to carry the closed-end rule, or, while a stored shard record states single reach, the earlier artifact or a build that a host of the zone runs or can start is not shown to carry the single-reach window rule, or a build of step 1's second list carries the unit total's rule and the earlier artifact's source revision does not, or one of those source revisions is unread, or step 1 finds a volume of the zone that the earlier artifact's plan refuses, by its entries, by its keys under the absent `engine_bytes` or by the limit that artifact holds the warm load's guard to, or step 1's run of the earlier artifact's clock probe on an AArch64 host does not pass or cannot be made, or step 1's comparison fails, and the procedure ends there, with the current artifact in place and no command sent; or a check in step 2 or on its return to step 1 stops the pending send, and the procedure ends there with that send not made; or the stop at a rebuild of unresolved result withholds a send and takes step 3's rebuild rule, and the procedure goes on from the step it left behind a recorded successful rebuild, or ends at that rule's escalation with the send not made; where a wave of the rollback's release is installed, or a `Rollback` or a `Start` of that release sent earlier has no decision read and can still install one, the procedure ends only once that wave is stopped: [RB-emergency-stop](RB-emergency-stop.md) step 1 stops its dispatch at the controller, the wave is escalated as not stopped at the gate, which can admit and deliver its restarts, and the block of step 2's end holds, whatever state the wave reads and behind a readback of its suspension (`TBD - BLOCKS EXECUTION`) as well, to its one exit: RB-emergency-stop's step 2 reads the end of the authorization the gate holds, with the decision of every command sent before the dispatch stop read and the dispatch stop standing, and from that reading that runbook goes on from its abandons (step 2's end); or a check ahead of a host's move outside the gate in step 3 leaves that host not moved and puts the installed wave under the same dispatch stop, escalation and end (step 3); or a color reads `Done` while a host of it gained a shard behind that point and stays on its build, with the host and the shard recorded and escalated (step 3), or a host of it that owns no shard stays on its build past step 3's timeout, with its move recorded as withheld, the rollout as partial, and escalated (step 3); or a refused `HostMove` keeps a host that owns no shard on its build past [RB-wave](RB-wave.md) step 3's bound for a refused move, or at once for a refusal that stands for the gate's life, with its move recorded as withheld with the refusal's reason, the rollout as partial, and escalated (step 3); or a `Rollback` for a later color waits for an escalation's answer past that step's bound and the procedure ends with that color unsent, the rollout partial, and the host, the shard and the unanswered escalation recorded (step 3); or the gate holds the wave `Held` with `incompatible` on a host that owns a shard of the accepted park list, and the procedure ends with that host on its build and its shards serving, the rollout partial, and the host, the shard and its stored format recorded and escalated (step 1); or the gate refuses an incompatible format set and the procedure ends before the rollback restarts any host. Where the procedure ends with no rollback installed, a wave already in flight goes on unless [RB-emergency-stop](RB-emergency-stop.md) stops it. |
 | Applies to / excludes | A return of one zone and color to a retained earlier artifact. Excludes a stop now ([RB-emergency-stop](RB-emergency-stop.md)), and the return of one host over a step of the mappings format: the gate refuses a `Rollback` between two builds whose declared mappings formats do not meet, step 1 reads the hosts' records where the gate admits one, and [RB-wave](RB-wave.md) step 9 carries that host's return, in which a build that reads the record's format releases it, since the earlier build's tool names no act for a record of a later format. |
@@ -69,7 +69,8 @@ format sets reads. Step 1 excludes such an artifact before it compares. The same
 an artifact whose declared volume read range leaves format 5 out, behind a build that declares writes of format 5.
 
 The shard record's write range holds every version a build's writers give a record, as the volume record's
-does (the same table). A build of this revision declares writes of shard formats 2 to 7: its create introduces
+does (the same table), and leaves out format 8, which a build of this revision stores only over a record that it
+read in that format. A build of this revision declares writes of shard formats 2 to 7: its create introduces
 formats 2 to 4, format 4 for a record of single reach at generation 1 alone, a successor write keeps a stored shard record of single reach in format 4, as the
 owner's bump does (`Client::bump_bound` of the store client), and a successor write of a record whose cut or a
 suffix end lies past `2^32 - 1` stores the wide format of the record's length. The gate refuses an artifact that reads
@@ -176,14 +177,19 @@ around the gate, a unit 0 damaged under a crc that holds, and the return from th
 Where no build that reads the slot can start, escalate the hold with the volume
 retained, as [step K1 of RB-blocker](RB-blocker.md#step-k1-read-the-hold-and-escalate) escalates a held load.
 
-A build of this revision declares reads and writes of shard formats 2 to 7.
+A build of this revision declares reads of shard formats 2 to 8 and writes of 2 to 7.
 Formats 5, 6 and 7 are the three wide formats, each the layout of one record length for a record whose cut or a
 suffix end lies past `2^32 - 1`: format 5 at the 259 bytes of format 2, format 6 at the 267 bytes of format 3
 and format 7 at the 313 bytes of format 4
 (`failover::records::width_tests::each_version_from_2_to_7_decodes_at_its_own_length_alone`).
-Its store client writes such a record exactly where a cut or a suffix end passes `2^32 - 1`, and a record whose
+Its store client writes such a record exactly where a cut or a suffix end passes `2^32 - 1`, and a record with no account whose
 values fit keeps the bytes of format 2, 3 or 4
-(`failover::records::width_tests::the_store_client_writes_each_golden_s_bytes_and_the_wide_version_exactly_past_two_to_the_32_less_one`). The gate
+(`failover::records::width_tests::the_store_client_writes_each_golden_s_bytes_and_the_wide_version_exactly_past_two_to_the_32_less_one`).
+Format 8 is the layout of format 4 with the refusal and the cause of a dropped load behind it, for a record of any
+reach that names no checkpoint. The build stores format 8 over a record that it reads in that format and introduces
+it on none, so its declared writes end at 7
+(`storage::store::client::successor_control_tests::each_exact_write_refuses_an_account_the_read_record_lacks_before_any_request`).
+The gate
 admits this build, by its shard rows, beside a build that reads shard formats 2 to 7 and writes 2 to 4, in both
 directions. The set of an earlier revision that writes shard formats 2 to 4 is refused beside this build's all
 the same, in both directions: its `Link` and `Report` rows write versions that this build's rows do not read.
@@ -225,13 +231,15 @@ of format 5, 6 or 7 its restart bumps `E` and stores the record in the wide form
 (`failover::restart::tests::a_restart_over_a_chain_past_the_last_lsn_refuses_before_its_bump_and_any_device_command`,
 whose last arm runs this build's check), and its sequence ends at `2^48 - 1` as that build's ends at `2^32 - 1`.
 
-Three checks of this revision keep a build away from a shard whose stored record it cannot rewrite, which is a
-record in a format outside the shard record write range the build declares. A build of this revision writes
-each shard format it reads, so no record that it decodes meets
-the reconciler's check or the waiting host's. The gate's check still meets one: it counts a digest with no
-listed set for formats 2 to 4, whatever that build writes, except for a standby on the build that the fresh
-report of its record's owner names ([RB-handoff](RB-handoff.md) step 2). The checks bind
-a build whose declared shard record writes end below a stored format, and the rest of this paragraph states them for a build that
+Three checks of this revision keep a build away from a shard whose stored record it cannot rewrite. For a restart of
+the owning host, the gate checks the stored format against the target's listed writes; for format 8 it also accepts a
+listed read of 8. A build of this revision writes back each shard record it decodes, one of format 8 with its account,
+so none meets the reconciler's check, the waiting host's or, for this build under its own listed ranges, the gate's
+(`failover::rollout::tests::wide::a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_that_list_reads_of_format_8`).
+A target that lists reads and writes of 2 to 7 fails the gate's check over a record of format 8. The gate counts a
+digest with no listed set for formats 2 to 4, whatever that build writes, except for a standby on the build that the
+fresh report of its record's owner names ([RB-handoff](RB-handoff.md) step 2). The rest of this
+paragraph states the checks for a build that
 writes shard formats 2 to 4 beside a record of format 5, 6 or 7.
 The reconciler plans no step for such a shard: no reservation, attach entry, attach request, designation, end,
 release or replacement (`Zone::unwritten` of the zone loop's plan), and each of its guarded entries refuses
@@ -595,9 +603,10 @@ The word for larger bodies, the high byte of the same count (`put_ahead_large`),
   An owner writes the cut and the suffix ends of its shard record, and it attaches its device before it writes them, so the second list holds each build that ran as an owner.
   `kestrike-inspect format-set`, which prints a build's declared format set, prints no line of the rule and would have to print one, as a line `closed-end-rule` read from the artifact itself: no row of a format set and no record version names the rule.
   The reconciler status is none of them: the comparison reads no status schema, as the paragraph on the status schema above states.
-  The earlier artifact stores no record of that format, and an owner's first write over the record keeps its format, so no owner under the earlier artifact takes a tenure over the record: the shard serves no hit behind its owner's restart, and each rerun ends the same way.
+  The earlier artifact stores no record of a wide format outside its listed writes, and an owner's first write over the record keeps its format, so no owner under the earlier artifact takes a tenure over the record: the shard serves no hit behind its owner's restart, and each rerun ends the same way.
   An owner under a build that holds this revision's limit check against a last LSN of `2^32 - 2` parks at its first record check with no write (What the code does).
   A record whose chain ends at `2^32 - 1` is stored in format 2, 3 or 4 and is no such record: it passes the earlier artifact's limit check.
+  Where a retained shard record's format lies inside the earlier artifact's declared read range and outside its declared write range, apply the following rule at step 1 and at each write-range-or-park proof: for stored format 8, the earlier artifact's listed read of 8 suffices; leave the shard off the park list on that ground. For another readable format outside the listed writes, put the shard on the park list.
   The stop on a record header or a clock contract version: where a build of the second list declares writes of a `family=RecordHeader` or `family=ClockContract` version outside the earlier artifact's read range, the procedure ends at step 1 as it does on the stop on the root versions, since a device that the zone retains may hold a cached record, a suffix block or a root's deadlines of that version, which the artifact does not decode.
   The read of the `checkpoint:` lines: where the earlier artifact reads fewer `family=CheckpointUnit` versions than a build of the second list writes, read each shard's record with `kestrike-record 'shard#<shard>'` ([reading a store record](README.md#reading-a-store-record)).
   The record's own session is its `generation:` times 4,294,967,296 plus twice its `attempts:`, and a `checkpoint:` line that names another session shows a slot that an earlier tenure wrote, whose version no record states: that shard's restart can start the artifact over a slot of a version it does not read, which it reads as a stale write, as the paragraph on the floor above states, with the shard's warm set lost where its cold fallback drops the checkpoint and the start held where a condition of that fallback fails ([RB-wave](RB-wave.md#the-code-at-step-1)).
@@ -835,12 +844,12 @@ Beside this step: [what the code does](#the-code-at-step-1).
   does for a set that reads shard formats 2 to 3 and as formats 5 to 7 do for a set that reads 2 to 4, the artifact
   does not decode that record: the procedure ends here the same way. Where a record's format lies inside the
   declared read range and outside the declared write range, as formats 5 to 7 do for a set that reads shard
-  formats 2 to 7 and writes 2 to 4, the artifact cannot rewrite that record: put the shard on the park list
+  formats 2 to 7 and writes 2 to 4, format 8 passes this stop; otherwise put the shard on the park list
   below, and the procedure ends here the same way unless `{approver}` has accepted, on record, a park list that
   holds that shard. A decode by `kestrike-record` is no pass of either comparison. This stop reads the stored record and
   neither list nor any report, so it holds also where the build that wrote the record no longer reports. Each
   later read of this step's stops, ahead of a send, a renewal, a `Resume` and a host's move outside the gate,
-  applies this stop again and reads the acceptance again: a shard that the accepted list does not hold ends the
+  applies this stop again and reads the acceptance again: a shard to park that the accepted list omits ends the
   pending act until `{approver}` accepts a list that holds it. Where
   a shard record or its format cannot be read, the procedure ends here the same way: a record that was not read
   shows no format. `kestrike-record 'shard#<shard>'` prints a stored shard record's format in its `format:` line
@@ -1153,7 +1162,7 @@ Beside this step: [the controller's rules](../../agents/deploy-controller.md#ste
   list showed such a build: a tenure of such a build can leave a shard record that the earlier artifact refuses at
   each start. The
   same hold stands on writes of a shard record in format 4 to `{store_table}`, where shard format 4 lies outside the shard record read range that the earlier artifact's set declares or that a reader of the zone declares, and on writes of a shard record in format 5, 6 or 7 for a shard that the accepted park list does not name, where that format lies outside the earlier artifact's declared shard record write range, and the read of the shard records counts for a send only where each such write admitted before the hold had ended before that read. A reader of the zone is a build that runs or can be started on a host of the zone, the build of this zone's reconciler service or a reconciler executable its deployment can start. The reconciler leaves a shard alone
-  by the write range its own build declares (`ShardRecord::storable` in `failover/records.rs`, which the zone
+  by the formats its own build stores back (`ShardRecord::storable` in `failover/records.rs`, which the zone
   loop's plan reads ahead of `Zone::unwritten`). So where the earlier artifact's declared range holds a format
   of 5, 6 or 7 that lies outside the shard record write range of this zone's reconciler build, or of a
   reconciler executable its deployment can start, a record can turn to that format behind the read of the
