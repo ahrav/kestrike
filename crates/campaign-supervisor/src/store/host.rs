@@ -986,7 +986,10 @@ pub fn replace_host(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 /// Syncs the directory that holds host path `path`, which makes an entry
-/// created or renamed there outlast a power loss.
+/// created or renamed there outlast a power loss. Success shows that the
+/// file system had not shut down when the sync answered: XFS can answer a
+/// directory's `fsync` with 0 after a shutdown, but it then fails the status
+/// query of the same descriptor that `sync_parent` makes behind the sync.
 pub fn sync_parent(path: &Path) -> io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -999,7 +1002,8 @@ pub fn sync_parent(path: &Path) -> io::Result<()> {
             .open(parent)
     };
     let parent = step::call(Step::Open, open)?;
-    step::call(Step::Sync, || parent.sync_all())
+    step::call(Step::Sync, || parent.sync_all())?;
+    step::call(Step::Stat, || parent.metadata()).map(drop)
 }
 
 /// Removes the file at host path `path` when one is there.

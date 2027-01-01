@@ -503,6 +503,25 @@ fn a_replacement_syncs_its_directory_after_the_rename() {
     assert_eq!(error.raw_os_error(), Some(libc::EIO));
 }
 
+/// A replacement queries the status of its open directory behind the
+/// directory's sync and reports a query that fails. XFS can answer that
+/// sync with 0 after it has shut down, and fails the query then.
+#[test]
+fn a_replacement_reports_a_failed_look_behind_its_directory_s_sync() {
+    let case = Case::new();
+    let path = case.root.join("sweep.json");
+    let (_, reached) = scripted([], || super::replace_host(&path, b"new"));
+    let sync = reached.iter().rposition(|&at| at == Step::Sync);
+    let sync = sync.expect("a directory sync");
+    let failed = [(sync + 1, Outcome::Errno(libc::EIO))];
+    let (replaced, reached) = scripted(failed, || super::replace_host(&path, b"newer"));
+    let error = replaced
+        .expect("the run completes")
+        .expect_err("the look behind the directory's sync fails");
+    assert_eq!(error.raw_os_error(), Some(libc::EIO));
+    assert_eq!(reached[sync..], [Step::Sync, Step::Stat]);
+}
+
 /// A trim cuts the file after its last newline, so a record left without
 /// one is gone: a whole file of one such record becomes empty, and a long
 /// one after a complete line leaves that line. A file that ends in a
