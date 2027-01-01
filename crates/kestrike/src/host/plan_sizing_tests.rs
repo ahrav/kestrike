@@ -150,9 +150,10 @@ fn a_plan_over_a_recorded_ebs_layout_rests_what_a_start_on_its_mapped_device_res
 /// volume follows the new values. By hand: 1,700,000 keys have 64 slots and 7,016 for removals above them, and a budget
 /// too small for the 7,016 lays a new volume out without them. 600,000 keys take four delta blocks a key up to 16,384
 /// with no rate stated, and 262,144 at 256,000 operations and 4,000,000,000 bytes a second. A start that planned the
-/// new values alone would meet another layout than the volume's in both.
+/// new values alone would meet another layout than the volume's in both. On `nvme` a plan that admits the recorded
+/// layout can lack the tables of shared tail pages, and a volume with a row on such a page opens under none of those.
 #[test]
-fn a_changed_budget_or_rate_opens_a_volume_that_stands_in_its_own_layout_or_not_at_all() {
+fn a_changed_budget_or_rate_plans_a_volume_that_stands_in_its_own_layout_or_not_at_all() {
     let ebs = crate::host::recover_reach_tests::mapped(DeviceKind::Ebs);
     let over = |keys, engine, rates, recorded: Option<&Layout>| {
         let kind = (Some(&ebs), recorded);
@@ -187,10 +188,22 @@ fn a_changed_budget_or_rate_opens_a_volume_that_stands_in_its_own_layout_or_not_
         let replaced = new(600_000, ENGINE_BYTES, stated).delta_blocks;
         assert_eq!((stands.delta_blocks, replaced), regions);
     }
+    let drive = crate::host::recover_reach_tests::mapped(DeviceKind::Nvme);
+    let on_drive = |engine: Option<u64>, recorded| {
+        let kind = (Some(&drive), recorded);
+        Sizing::over(64 * GIB, 1_700_000, 1_024, engine, None, kind).expect("the drive's plan")
+    };
+    let laid = on_drive(None, None);
+    let lowered = on_drive(Some(ENGINE_BYTES), Some(&laid.layout));
+    assert_eq!((lowered.layout, laid.tails_lack), (laid.layout, None));
+    assert!(lowered.tails_lack.is_some_and(|bytes| bytes > 0));
     let mut page = Page::read();
     page.states(
-        "its owner's start plans by the layout in the volume's record, opens warm where the new value holds that \
-         layout's charge and is refused where it does not. A new volume can take another layout under that value",
+        "its owner's start plans by the layout in the volume's record, and is refused where the new value does not hold \
+         that layout's charge. A new volume can take another layout under that value",
+    );
+    page.states(
+        "Exit 0 says that the plan admits the recorded layout, and not yet that the volume opens warm.",
     );
     page.states(
         "A new volume's delta region follows the two rates ([The delta region of a \

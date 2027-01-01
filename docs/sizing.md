@@ -650,15 +650,27 @@ stated, the engine charge is 3,110,305,136 bytes, the start's allowance about
 about 16,785 MB.
 
 **A volume that stands keeps its layout under a changed `engine_bytes`:** its
-owner's start plans by the layout in the volume's record, opens warm where the
-new value holds that layout's charge and is refused where it does not. A new
+owner's start plans by the layout in the volume's record, and is refused where the
+new value does not hold that layout's charge. A new
 volume can take another layout under that value: one too small for the slots of
 removed objects above `keys_max` lays none of them out. So plan the changed file over
-the recorded layout ahead of the restart. `kestrike-record 'volume#<volume id>'`
-prints that layout behind `layout:`
-([reading a store record](runbooks/failover/README.md#reading-a-store-record)),
-and with its words `kestrike-inspect plan --config <file> --layout '<words>'`
-exits 1 with the refusal where the changed file does not hold it.
+the recorded layout ahead of the restart. `kestrike-record` decodes the record's `val`
+bytes that a read of the store gave, here from the file `volume-record.val`, and reads no store
+([reading a store record](runbooks/failover/README.md#reading-a-store-record)):
+
+```sh
+kestrike-record 'volume#<volume id>' < volume-record.val
+kestrike-inspect plan --config <file> --layout '<words>'
+```
+
+The first prints the layout behind `layout:`, and the second takes those words. It
+exits 1 with the refusal where the changed file does not hold the layout. Exit 0
+says that the plan admits the recorded layout, and not yet that the volume opens
+warm. On `nvme` and `hdd` a smaller `engine_bytes` can leave the tables of shared tail pages
+out of an admitted plan, and a volume with an object on such a page is then refused
+as it loads. So read `tails_lack_bytes` in the second command's line as well: it is
+`-` where the plan has the tables
+([Tail pages that objects share](#tail-pages-that-objects-share)).
 
 On a simulated device, owners of 8,000,000 and of 20,000,000 keys started cold,
 loaded a checkpoint of every key, wrote a checkpoint of their own and started
@@ -1663,8 +1675,8 @@ plan of 32 puts may hold 12,092, and its low-unit mark is 16,435 units,
 
 With neither key the plan is the one this page states above: a table of 16
 commands, 8 gets and 4 puts. **A volume that stands keeps its layout under every
-rate and every queue:** its owner's start plans by the volume's record. So a
-volume laid out before a rate was stated opens under one, and the other way,
+rate and every queue:** its owner's start plans by the volume's record. So the plan admits
+a volume laid out before a rate was stated under one, and the other way,
 wherever the plan with the rate holds that layout and its marks, and a volume
 under the least size above is refused under the example's rates. A new volume's
 delta region follows the two rates
