@@ -23,8 +23,9 @@ outside the store's contract.
 - It would see that fault only between two reads of one start: a read,
   no acknowledged write of the page behind it, and a later read at the
   same version with another value. Whether the unacknowledged write
-  committed is not what the fence observes; where it did, the later read
-  shows another version. The same fault ahead of the start's first
+  committed is not what the fence observes: where it committed before
+  that read, the read shows another version, and a read at the same
+  version does not show that the write will not commit. The same fault ahead of the start's first
   read, or between two starts, goes unseen with it and without it.
 - The tenure has adopted nothing from a read it did not fence. It adopts
   a page only from the acknowledged success of its own write, which is

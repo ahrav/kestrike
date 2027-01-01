@@ -2543,11 +2543,17 @@ and a start can end refused that ended fenced while every pass offered
 the lowest pages: of 2,400 pages at 10 ms a store call whose first page
 the table takes from 20 s on and whose other pages from 35 s on, the
 fence offers 1,286 pages once each behind its first pass and ends refused
-at 30 s. Where every store call takes the same time, a throttle that
-lifts for a shard's pages together costs no such start; where calls
-differ in length, the round and the order of the lowest pages offer a
-page at different instants, and either can miss the instant the throttle
-lifts. While the limit changes in every pass no pass stalls, and each
+at 30 s. The round and the order of the lowest pages end alike under a
+throttle of the whole shard only where their passes, calls and waits fall
+at the same instants, and one time for every call does not give that: a
+throttled write that commits changes the pages the two orders read. Of
+seventeen pages at 65 ms a call, the first alone of format 1, whose every
+write the table throttles until 29.99 s and takes from then on, with one
+throttled write committed at 587 ms, the round ends refused at 30.053 s,
+where the order of the lowest pages ended fenced. A page gets its turn
+while it stays among the pages the passes choose from and stalled passes
+keep moving the place; a page that only some passes read can be passed
+over for a whole round. While the limit changes in every pass no pass stalls, and each
 choice begins where the last did: under the reading of every unfenced
 page a write refused on its version condition sets the limit to every
 page, as the first pass under that reading does where no write of the
@@ -2571,17 +2577,26 @@ page, the pass that ends the reading among them, the fence tests its
 there a read that returned no value and a write refused on its version
 condition spend it, four passes for one page of a shard of up to sixteen
 pages, and a throttled write ends the fence. So a fence that the table admits a page inside
-each 30 s keeps what it wrote and ends fenced, 600 s behind its first
-pass at the latest, and a fence that fences no page for 30 s ends
-refused. A refused start shows one of four ends, and its entry does not
-say which: 30 s with no page fenced, which each pass that fences a page
-renews; 600 s since the first pass, which nothing renews, also behind a
-pass that has just fenced pages; the count of charged store calls; or a
-wait that the store class refuses. The choice of pages can change which
-refusal a start ends with: where a later session has fenced a page that
-a narrowed pass reads in its turn, the start ends at that page's newer
-fence, where a loop that offered the lowest page alone ended unresolved
-at the lowest page. Where each refusal goes is unchanged. A start whose table throttles every page write asks every page
+each 30 s keeps what it wrote and goes on, and it ends fenced where its
+pages are fenced inside 600 s of its first pass; a fence that fences no
+page for 30 s ends
+refused. A start that ends with a page unresolved has taken one of four
+exits, and its entry does not say which: 30 s with no page fenced, which
+each pass that fences a page renews; 600 s since the first pass, which
+nothing renews, also behind a pass that has just fenced pages; too few
+charged store calls left for the next pass; or a wait that the store
+class refuses. The two time limits decide whether the passes go on; they
+are no deadlines by which a start completes. A withdrawal is another
+refusal and is told apart: a page under a newer fence, or a page the
+fence refuses, ends the start at that page's read, with no wait, no limit
+reached and calls left. The choice of pages can change which of these a
+start meets. Where a later session has fenced a page that a narrowed pass
+reads in its turn, the start ends at that page's newer fence, where a
+loop that offered the lowest page alone ended unresolved at the lowest
+page; and a start can end unresolved without reading again a page that a
+later session has fenced meanwhile, where that loop read it in its next
+pass. So a refused start alone shows neither its cause nor the next
+action; the host's entry does, and where each refusal goes is unchanged. A start whose table throttles every page write asks every page
 once and then one page a pass, each page in its turn, until those 30 s
 have passed, with one request in flight in the later passes: for 430
 pages that is 2,860 store calls at 10 ms a call and 20,018 at 1 ms, half
