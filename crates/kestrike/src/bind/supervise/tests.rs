@@ -679,7 +679,7 @@ fn no_child_stands(stage: &Stage) -> Result<(), String> {
 /// behind the number. The process of that number shows the keeper's command line, `sleep 90`, ahead of the
 /// open and once more behind it, and behind that the descriptor reads the process as not ended. A process
 /// that has not ended kept its process ID from the open on, so the second command line is the opened
-/// process's own. A caller signals the keeper through the descriptor, and by no process ID.
+/// process's own. A case that ends the keeper itself signals through the descriptor, and by no process ID.
 fn held_keeper(stage: &Stage, bound: Duration) -> Result<(u32, OwnedFd), String> {
     let held = || {
         let keeper: u32 = stage.text("keeper").strip_suffix('\n')?.parse().ok()?;
@@ -716,7 +716,8 @@ fn kill_first(stage: &Stage) -> io::Result<OwnedFd> {
 /// to [`REACHED`]. So the second launch stands behind the script's open: at the open the case's process has
 /// no other child that the shell started, and a process ID that came free names no child. The third value
 /// is the judge of the reap ([`reaped`]) over that descriptor, taken there on the shell's thread. A script
-/// that fails ahead of the handover drops its end of the channel, and the third value says so.
+/// that fails ahead of the handover drops its end of the channel: the shell's thread takes that as its
+/// judgment at once and does not panic, and the case ends with the script's own panic.
 fn killed(stage: &Stage) -> (Result<Stopped, Failed>, String, Result<(), String>) {
     let (handed, taken) = mpsc::channel();
     let judged = Mutex::new(Err("no second start asked for its words".to_owned()));
@@ -985,7 +986,8 @@ fn the_kill_history_s_open_turns_down_a_row_that_names_no_child_of_the_case() {
                 pid: keeper,
             };
             wrote.expect("premise: the case writes its row");
-            assert_eq!(rows, [row.clone()], "premise: the case's row stands alone");
+            let stands = std::slice::from_ref(&row);
+            assert_eq!(rows, stands, "premise: the case's row stands alone");
             let [gone] = gone.expect("the reading through the case's descriptor");
             assert!(!gone, "the keeper ended behind the open: {refused:?}");
             let refused = refused.expect_err("the open of a process that is no child of the case");
