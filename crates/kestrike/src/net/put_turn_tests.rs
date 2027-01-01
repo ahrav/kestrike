@@ -3341,10 +3341,7 @@ fn a_fragment_in_every_turn_leaves_the_verdicts_and_the_maintenance_call_four_tu
                 verdicts, left,
                 "{threads} threads: the turns that take verdicts"
             );
-            for _ in 0..200 {
-                checked(&scene);
-                scene.turns(1);
-            }
+            answered_turns(&mut scene, 200);
             assert_eq!(scene.owner.put_report().published, 1);
             scene.reopen(OTHER);
             assert_eq!(scene.fetch(5), object);
@@ -4366,6 +4363,15 @@ fn a_longer_body_that_stops_defers_the_maintenance_stage_for_32_us_from_its_read
     }
 }
 
+/// `turns` turns, each behind the checking threads' answers to all that earlier turns handed them, so the count of turns
+/// holds however late the host runs those threads.
+fn answered_turns(scene: &mut Scene<'_, '_>, turns: u32) {
+    for _ in 0..turns {
+        checked(scene);
+        scene.turns(1);
+    }
+}
+
 /// An owner follows a largest body from its PUT READY to its end and no further, with one checking thread and with
 /// none. A form that lets go of a body only where it asks for its write commands follows it for good on the owner with
 /// none, which asks for them in no turn.
@@ -4380,7 +4386,7 @@ fn an_owner_follows_a_longer_body_no_further_than_its_end() {
                 inject(&mut scene, upload, &object, from..from + 4);
                 scene.turns(1);
             }
-            scene.turns(10);
+            answered_turns(&mut scene, 10);
             assert_eq!(scene.owner.put_report().published, 1, "{threads} threads");
             assert!(!scene.owner.follows_body(), "{threads} threads");
         });

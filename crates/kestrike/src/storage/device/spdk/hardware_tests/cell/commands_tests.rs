@@ -82,14 +82,36 @@ impl Units for Fake {
     }
 }
 
-/// `launch_data` sets the two variables `start` gives its owner beside the starter's own: the ordinal 1 and the
-/// SHA-256 of `workload`, the bytes `start` chose the owner by.
+/// Sets the fixture's ordinal to 1 and records the SHA-256 digests of the workload and the test executable.
+/// Each call hashes its own workload. All fixtures in this process run the same executable.
+///
+/// # Panics
+///
+/// Panics if the first read of the test executable fails.
 pub(crate) fn launch_data(vars: &mut HashMap<String, String>, workload: &[u8]) {
+    static IMAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
     vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
     let chosen = super::tools::sha256_of(workload);
     vars.insert("KESTRIKE_CELL_WORKLOAD_SHA256".to_owned(), chosen);
+    let image =
+        IMAGE.get_or_init(|| super::tools::built().expect("the test executable is readable"));
+    vars.insert("KESTRIKE_CELL_IMAGE_SHA256".to_owned(), image.clone());
+}
+
+#[test]
+fn launch_data_pairs_each_workload_with_the_running_test_executable() {
     let image = super::tools::built().unwrap();
-    vars.insert("KESTRIKE_CELL_IMAGE_SHA256".to_owned(), image);
+    let mut vars = HashMap::new();
+    for workload in [b"first".as_slice(), b"second"] {
+        launch_data(&mut vars, workload);
+        assert_eq!(vars["KESTRIKE_CELL_ORDINAL"], "1");
+        assert_eq!(vars["KESTRIKE_CELL_IMAGE_SHA256"], image);
+        assert_eq!(
+            vars["KESTRIKE_CELL_WORKLOAD_SHA256"],
+            super::tools::sha256_of(workload)
+        );
+    }
 }
 
 fn vars(state: &std::path::Path) -> HashMap<String, String> {
@@ -9038,6 +9060,30 @@ fn a_child_s_limit_counts_from_its_start_where_another_case_holds_the_spawn_guar
     assert!(status.success(), "{status}");
 }
 
+/// The waiter's shell program. It waits up to `$2` turns of 10 milliseconds for the file `$1`, exits 3 where it saw
+/// that file, and exits 4 where its turns ran out without it.
+const WAITER: &str = "n=0; while [ ! -e \"$1\" ]; do [ $n -lt \"$2\" ] || exit 4; sleep 0.01; n=$((n + 1)); done; exit 3";
+
+fn waiter(marker: &Path, turns: &str) -> std::process::Command {
+    let mut waiter = std::process::Command::new("/bin/sh");
+    waiter.args(["-c", WAITER, "sh"]).arg(marker).arg(turns);
+    waiter
+}
+
+/// `released` runs the waiter for `marker` on scripted readings: the third makes `marker` and stands, as each later
+/// one does, one microsecond below the limit. It returns the waiter's exit code and the count of readings.
+fn released(marker: &Path) -> (Result<Option<i32>, super::units::Ran>, usize) {
+    let mut readings = 0;
+    let ended = ran_as_a_child("sh", waiter(marker, "3000"), false, || {
+        readings += 1;
+        if readings == 3 {
+            std::fs::write(marker, "").ok()?;
+        }
+        Some(if readings < 3 { 7 } else { 7 + 59_999_999 })
+    });
+    (ended.map(|(status, _)| status.code()), readings)
+}
+
 #[test]
 fn a_child_is_ended_60_000_000_microseconds_behind_its_start_and_not_a_microsecond_below() {
     assert_eq!(super::tools::children_awaited(), Ok(()));
@@ -9053,24 +9099,31 @@ fn a_child_is_ended_60_000_000_microseconds_behind_its_start_and_not_a_microseco
     assert_eq!((ended, readings), (Err(unfinished), script.len()));
 
     let scratch = Scratch::new();
-    let freed = scratch.path().join("freed");
-    let held = format!(
-        "n=0; while [ ! -e '{}' ] && [ $n -lt 3000 ]; do sleep 0.01; n=$((n + 1)); done; exit 3",
-        freed.display()
-    );
-    let mut waiter = std::process::Command::new("/bin/sh");
-    waiter.args(["-c", &held]);
-    let mut readings = 0;
-    let ended = ran_as_a_child("sh", waiter, false, || {
-        readings += 1;
-        if readings == 3 {
-            std::fs::write(&freed, "").ok()?;
-        }
-        Some(if readings < 3 { 7 } else { 7 + 59_999_999 })
-    });
-    let code = ended.map(|(status, _)| status.code());
+    let (code, readings) = released(&scratch.path().join("freed"));
     assert_eq!(code, Ok(Some(3)), "{readings}");
     assert!(readings > 3, "the exit showed ahead of the fourth reading");
+}
+
+/// The shell reads the waiter's marker as an argument and no character of its path as source. A marker below a
+/// directory whose name holds an apostrophe ends the waiter at 3, and a waiter whose turns run out with no marker
+/// ends at 4, so 3 stands for a marker seen. A program with the path written between apostrophes would end at a
+/// syntax error, and one that exits 3 behind its loop whatever it saw would end both rows at 3.
+#[test]
+fn a_waiter_sees_its_marker_below_a_directory_whose_name_holds_an_apostrophe_and_ends_apart_without_it()
+ {
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("it's");
+    std::fs::create_dir(&dir).unwrap();
+    let (code, readings) = released(&dir.join("freed"));
+    assert_eq!(
+        code,
+        Ok(Some(3)),
+        "the marker made at the third of {readings} readings"
+    );
+    let ended = ran_as_a_child("sh", waiter(&dir.join("absent"), "1"), false, || Some(7));
+    let code = ended.map(|(status, _)| status.code());
+    assert_eq!(code, Ok(Some(4)), "no marker");
 }
 
 const STALL_LIMIT: std::time::Duration = std::time::Duration::from_secs(20);

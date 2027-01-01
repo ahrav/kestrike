@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version-the-head-s-count",
+  "kind": "contract-change",
+  "changed": "In the invariant of damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version, the premise on the log's head narrows to the equality of two totals that it asserts. The premise read: \"counts the objects already published, one block each\". It now reads: \"equals the number of objects published before the removal\". The rest of the invariant, the tests and the controls stand.",
+  "property_action": {
+    "action": "none",
+    "reason": "The edit brings the record's words to what its premise compares, and adds no property."
+  }
+}

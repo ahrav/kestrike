@@ -99,7 +99,8 @@ pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std:
 pub(crate) type Unfilled<'p> = &'p dyn Fn(&Exercise, u64) -> bool;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
-/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
+/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold and the place
+/// where it leaves the boundary record that it judged by. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns. A caller whose records can show a
 /// cycle whose first tenure was held ahead of its open hands its witness of that ([`Seam::unfilled`]); every
@@ -107,16 +108,17 @@ pub(crate) type Unfilled<'p> = &'p dyn Fn(&Exercise, u64) -> bool;
 pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<(Ledger, Book)>>,
+    marked: Option<&'p mut Option<super::boundary::Record>>,
     unfilled: Option<Unfilled<'p>>,
 }
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let (kept, unfilled) = (None, None);
         Self {
             publisher,
-            kept,
-            unfilled,
+            kept: None,
+            marked: None,
+            unfilled: None,
         }
     }
 }
@@ -129,11 +131,22 @@ impl<'p> Seam<'p> {
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<(Ledger, Book)>) -> Self {
-        let (publisher, kept) = (Some(publisher), Some(kept));
         Self {
-            publisher,
-            kept,
+            publisher: Some(publisher),
+            kept: Some(kept),
+            marked: None,
             unfilled: None,
+        }
+    }
+
+    /// `stating` has `checked` leave in `marked`, where it exits 0, the boundary record as it read it for its own rules, or
+    /// `None` for a check that was given none. A caller whose further rules judge that record so judges the one that the
+    /// standing verdict rests on, whatever stands at its path by then.
+    #[cfg(test)]
+    pub(crate) fn stating(self, marked: &'p mut Option<super::boundary::Record>) -> Self {
+        Self {
+            marked: Some(marked),
+            ..self
         }
     }
 
@@ -3173,13 +3186,21 @@ pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
+    last_open_line(exercise, workload).map(|(last, opening, _)| (last, opening))
+}
+
+/// [`last_open`] with the line of the open record that it accepted.
+pub(crate) fn last_open_line(
+    exercise: &Exercise,
+    workload: &[u8],
+) -> Result<(u64, Opening, String), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
+    let (opening, line) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
     let given = (exercise.peer.is_some(), exercise.boundary.is_some());
     super::boundary::given(opening.composition, exercise.event, given)?;
     let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
@@ -3190,11 +3211,11 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
     }
     match super::units::ready_state(dir, last, base)? {
         Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
-        Some((_, true)) => Ok((last, opening)),
+        Some((_, true)) => Ok((last, opening, line)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
-        _ => Ok((last, opening)),
+        _ => Ok((last, opening, line)),
     }
 }
 
@@ -3869,6 +3890,7 @@ pub(crate) fn checked<'p, C: Call>(
     let Seam {
         publisher,
         kept,
+        marked: stated,
         unfilled,
     } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
@@ -3999,6 +4021,9 @@ pub(crate) fn checked<'p, C: Call>(
                 Ok(()) => {
                     if let (Some(kept), Some(read)) = (kept, read) {
                         *kept = Some((read, book));
+                    }
+                    if let Some(stated) = stated {
+                        *stated = marked;
                     }
                     0
                 }
