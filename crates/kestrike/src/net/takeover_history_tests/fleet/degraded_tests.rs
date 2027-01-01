@@ -366,14 +366,13 @@ fn exact(report: &Report) {
 }
 
 /// H5, standby of s2 and s4, crashes; once the loop reserved a replacement standby, zone 1's control plane goes
-/// down, and H0 crashes inside the outage. While the plane is down at least one standby the volume
-/// records enroll takes one of H0's shards over through the hosts' own detectors and the store, and neither lost
-/// host takes a shard over. The zone loop ticks inside the outage, its status reads its instance and volume
-/// listings incomplete on every tick, it names `LossUnconfirmed` for s2's need on a tick inside the outage, plans
-/// no step but the release of a census slot whose host took its shard over, sends no call, designates no host, and
-/// takes one instance listing and one volume listing a tick; no attach, detach or create reaches the zone double,
-/// and the census keeps every entry except a slot whose host became the shard's owner. The first recovery window
-/// holds the listings of one tick.
+/// down, and H0 crashes inside the outage. No takeover returns its session while the plane is down: each takeover of
+/// H0's shards waits for the fence's mark of H0's entry, which the loop writes once the heal completes its listings.
+/// A takeover follows the heal, and neither lost host takes a shard over. The zone loop ticks inside the outage, its
+/// status reads its instance and volume listings incomplete on every tick, it names `LossUnconfirmed` for s2's need
+/// on a tick inside the outage, plans no step, sends no call, designates no host, and takes one instance listing and
+/// one volume listing a tick; no attach, detach or create reaches the zone double, and the census keeps every entry.
+/// The first recovery window holds the listings of one tick.
 /// After the heal the loop attaches a fresh host for s2, which takes it over warm, designates a standby for each
 /// other need, and every shard ends served with an enrolled standby within the settle bound. Every tick of the run
 /// sends on each record exactly the requests of its survey and of its plan's steps, the reserve, record-attach,

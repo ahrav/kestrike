@@ -45,6 +45,14 @@ the guide's decision table, which names that procedure's index id.
   mark itself does, and escalates the same way. On this tree one shared read
   carries the mark: the file that holds a host's report
   ([reading a host report](#reading-a-host-report)).
+- **A reading that needs a host's report does not come on this tree.** The
+  reconciler service takes no host report
+  ([reading a host report](#reading-a-host-report)). So in `status.json` no
+  host reads live, no shard row reads the class `Served`, and the warm-up hold
+  stays on in a run whose every admitted directory listed a host of the zone.
+  A step that waits for one of these readings stops and escalates as the rule
+  above says; it does not wait out its Timeout. No alarm row whose `source` is
+  `report` fires on this tree, so its silence shows no health.
 - **An unknown ownership write is read, never retried.** After a shard-record
   write whose outcome is unknown, read the shard record before any other act,
   and act on what it names ([RB-unknown-write](RB-unknown-write.md)).
