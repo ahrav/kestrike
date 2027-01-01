@@ -1,0 +1,10 @@
+{
+  "id": "contract-change-a-confirm-refuses-a-suffix-under-no-checkpoint",
+  "kind": "contract-change",
+  "changed": "The Confirm of a shared-reach first acquisition and of its resume (Fresh::confirm of crates/kestrike/src/failover/fresh.rs) refuses a reread that finds the record of its own tenure with a suffix under no checkpoint, as Check::Named with the flip of that tenure, where it wrote the record back unchanged and returned the tenure. One record changes its invariant with it. fresh-first-acquisition-order-and-crash names that reread beside the one that names a checkpoint, among the refusals that request the flip and among those that are retained; and it states what a later restart and a later takeover do over such a record, as the code did before this change: each that gets as far as that check of the record refuses SuffixOnly there, ahead of its local-record step and with no flip.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fresh-first-acquisition-order-and-crash"
+  }
+}
