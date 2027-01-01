@@ -798,6 +798,8 @@ mod verification {
             grown_bytes: None,
             unanswered: None,
             get_refusals: crate::failover::report::GetRefusals::UNAVAILABLE,
+            thread_busy_us: None,
+            thread_wall_us: None,
         }
     }
 

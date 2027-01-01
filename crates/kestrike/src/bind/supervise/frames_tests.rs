@@ -13,7 +13,7 @@ use super::{
 };
 use crate::exact_child;
 use crate::failover::records::VolumeId;
-use crate::failover::report::{ENTRY_16, ENTRY_LEN, Ended, Phase};
+use crate::failover::report::{ENTRY_17, ENTRY_LEN, Ended, Phase};
 use crate::host::gone::{Gone, Named};
 use crate::host::link::{
     Inbound, Incarnation, LinkError, PEER_LEN, READS, STATUS_LEN, STATUS_MOST, Status, StatusCell,
@@ -118,7 +118,7 @@ fn refused_rows() -> Result<(), String> {
     foreign[..2].copy_from_slice(&(READS.1 + 1).to_be_bytes());
     let entry_at = STATUS_LEN - ENTRY_LEN - 8;
     let mut newest = whole[..entry_at].to_vec();
-    newest.extend([0; ENTRY_16]);
+    newest.extend([0; ENTRY_17]);
     newest.extend(&whole[entry_at + ENTRY_LEN..]);
     newest[..2].copy_from_slice(&READS.1.to_be_bytes());
     assert_eq!(newest.len(), STATUS_MOST);

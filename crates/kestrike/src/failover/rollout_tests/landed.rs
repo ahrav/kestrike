@@ -69,8 +69,8 @@ const TABLE: &[Row] = &[
     ("Frame", (5, 5), (5, 5)),
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
-    ("Link", (10, 17), (17, 17)),
-    ("Report", (9, 16), (16, 16)),
+    ("Link", (10, 18), (17, 17)),
+    ("Report", (9, 17), (16, 16)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -665,7 +665,7 @@ const BREAKS: [Break; 47] = [
                 writes: (16, 16),
             },
             after: Versions {
-                reads: (10, 17),
+                reads: (10, 18),
                 writes: (17, 17),
             },
             work: "format-step-migrations",
@@ -680,7 +680,7 @@ const BREAKS: [Break; 47] = [
                 writes: (15, 15),
             },
             after: Versions {
-                reads: (9, 16),
+                reads: (9, 17),
                 writes: (16, 16),
             },
             work: "format-step-migrations",
@@ -843,8 +843,11 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     };
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
-    assert_eq!(current.versions(link), reads(written - 7, written, written));
-    assert_eq!(current.versions(report), reads(9, 16, 16));
+    assert_eq!(
+        current.versions(link),
+        reads(written - 7, written + 1, written)
+    );
+    assert_eq!(current.versions(report), reads(9, 17, 16));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
@@ -865,6 +868,8 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let reading_15 = with(reads(10, 16, 15), reads(9, 15, 14));
     let sealing_15 = with(reads(10, 16, 16), reads(9, 15, 15));
     let reading_16 = with(reads(10, 17, 16), reads(9, 16, 15));
+    let sealing_16 = with(reads(10, 17, 17), reads(9, 16, 16));
+    let sealing_17 = with(reads(10, 18, 18), reads(9, 17, 17));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
         (&readers, &one_form, true),
@@ -896,8 +901,21 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         );
     }
     for rollback in [false, true] {
-        assert_eq!(compatible(&reading_16, &current, rollback), Ok(()));
-        assert_eq!(compatible(&current, &reading_16, rollback), Ok(()));
+        for beside in [&reading_16, &sealing_16, &sealing_17] {
+            assert_eq!(compatible(beside, &current, rollback), Ok(()));
+            assert_eq!(compatible(&current, beside, rollback), Ok(()));
+        }
+    }
+    for earlier in [&reading_16, &sealing_16] {
+        assert_eq!(
+            compatible(earlier, &sealing_17, false),
+            Err(FormatRefusal::PresentReads(report)),
+            "a start onto a build that writes the time of the owner's thread, beside a reader that ends at 16"
+        );
+        assert_eq!(
+            compatible(&sealing_17, earlier, true),
+            Err(FormatRefusal::TargetReads(report))
+        );
     }
     for earlier in [Versions::one(written - 7), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
@@ -914,7 +932,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
             "a rollback onto this build, under the earlier build's agent"
         );
     }
-    let apart = with(Versions::one(written + 1), current.versions(report));
+    let apart = with(Versions::one(written + 2), current.versions(report));
     let neither = FormatRefusal::PresentReads(link);
     assert_eq!(compatible(&current, &apart, false), Err(neither));
     assert_eq!(compatible(&apart, &current, false), Err(neither));

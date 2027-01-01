@@ -3471,6 +3471,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             grown_bytes: device.notes.grown.map(|grown| grown.now),
             unanswered: None,
             get_refusals: GetRefusals::of(&self.serve.report(), &self.parked.report()),
+            thread_busy_us: None,
+            thread_wall_us: None,
         })
     }
 
