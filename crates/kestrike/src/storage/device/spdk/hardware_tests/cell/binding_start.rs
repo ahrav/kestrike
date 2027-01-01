@@ -3000,7 +3000,7 @@ pub(crate) fn filling_slots(_domain: &crate::storage::DomainReport) -> usize {
 /// Nothing: the start commit's `VolumeConfig` holds no word of shared tails, and the start form's `shares` answers false, so no plan shares them.
 pub(crate) fn shared_tail(_volume: &mut crate::storage::VolumeConfig, _shared: bool) {}
 
-/// Copies the next entry of the storage's capture into a clean stop's cut by the start commit's `capture_next` and `Cut::push`: its capture hands an entry alone, with no read mark and no tail unit beside it. The outer error is the capture's, and the inner one is the cut's refusal of the entry.
+/// Copies the next entry of the storage's capture into a clean stop's cut by the start commit's `capture_visit` over one slot and `Cut::push`, which takes the entry that the capture lends: its capture hands an entry alone, with no read mark and no tail unit beside it. The outer error is the capture's, and the inner one is the cut's refusal of the entry.
 pub(crate) fn cut_pushed(
     storage: &Storage<TestPlatform>,
     counter: u32,
@@ -3010,10 +3010,9 @@ pub(crate) fn cut_pushed(
     Result<(), crate::storage::recovery::checkpoint::EncodeRefusal>,
     crate::storage::CaptureError,
 > {
-    match storage.capture_next(counter)? {
-        Some(entry) => Ok(cut.push(&entry, budget)),
-        None => Ok(Ok(())),
-    }
+    let mut copied = Ok(());
+    storage.capture_visit(counter, 1, |entry| copied = cut.push(entry, budget))?;
+    Ok(copied)
 }
 
 /// Nothing: the start commit's simulated drive holds no call that ends a dropped driver's queue, so the queue stays as the drop left it.
