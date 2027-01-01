@@ -12,19 +12,19 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock, held_state};
 use super::super::cell::inputs::{Inputs, USAGE};
 use super::super::cell::measure::{Stopped, Untenured, finished_held};
+use super::super::cell::measure_tests::{on_low_cpus, variables};
 use super::super::cell::owner::{Cut, cpus_of};
 use super::super::cell::record::{Ended, RECORD, Released, SAMPLES};
 use super::super::cell::samples::Samples;
 use super::super::cell::tape::Header;
 use super::super::cell::tools::{Tools, sha256_of};
 use super::super::io2::admission::Io2;
-use super::super::io2::cell_form::device;
 use super::super::io2::tenure_tests::{Dir, names};
 use super::bound::Asked;
 use super::bound_tests::{PACE_NS, over_the_rig, small};
 use super::hit::Left;
 use super::measure::{
-    Behind, End, Entered, Entry, SERIAL, Stated, entered, mapped, retaken, targeted, vacant,
+    Behind, End, Entered, Entry, SERIAL, Stated, entered, mapped, probe, retaken, targeted, vacant,
 };
 use super::sizing::Plan;
 use super::span_tests::spanned;
@@ -200,8 +200,7 @@ fn a_volume_of_another_serial_than_the_caller_named_is_refused_ahead_of_the_run_
         shown(&host);
         let steps = Io2::over(Binder::new(host, state.path().to_owned()));
         let inputs = inputs(state.path(), "baseline");
-        let probe = |lock: &OwnerLock| device(Some(serial), &inputs, &steps, lock);
-        let entry = entered(&inputs.base(), user(), probe).map(drop);
+        let entry = entered(&inputs.base(), user(), probe(serial, &inputs, &steps)).map(drop);
         assert_eq!(entry, admits, "{serial}");
         let left = names(state.path());
         let identity = left.iter().any(|name| name == "cell-identity");
@@ -813,4 +812,57 @@ fn the_record_states_what_the_command_cannot_establish() {
     });
     let names: Vec<&str> = names.collect();
     assert_eq!(names, ["delivery", "commit", "workload", "mark"]);
+}
+
+/// Reads the entry of a run whose variables are `vars`, on the CPUs that the cell's input check takes, and returns its
+/// refusal.
+fn refusal(var: &(dyn Fn(&str) -> Option<OsString> + Sync)) -> Option<String> {
+    on_low_cpus(|| Entry::read(&|name| var(name)).err())
+}
+
+/// The variables of a run that the cell's input check admits, with the serial [`OWN`]: the cell's own variables of a
+/// run over the state directory `state` in `root`, with the tools crate's workload of its cases and a shell in the
+/// place of the tools binary, both in `root`.
+fn admissible(root: &Path) -> HashMap<String, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let workload =
+        include_bytes!("../../../../../../../kestrike-tools/tests/measure/workload.json");
+    let at = |name: &str| root.join(name).to_str().unwrap().to_owned();
+    std::fs::write(root.join("workload.json"), workload).unwrap();
+    std::fs::copy("/bin/sh", root.join("sh")).unwrap();
+    std::fs::set_permissions(root.join("sh"), PermissionsExt::from_mode(0o755)).unwrap();
+    let mut whole = variables(&root.join("state"));
+    for (name, value) in [
+        ("KESTRIKE_CELL_WORKLOAD", at("workload.json")),
+        ("KESTRIKE_CELL_TOOLS", at("sh")),
+        (SERIAL, OWN.to_owned()),
+    ] {
+        whole.insert(name.to_owned(), value);
+    }
+    whole
+}
+
+/// A run admits its volume on one serial. The entry takes the first reading of the serial's variable, and the cell's
+/// input check reads the variable again: a later reading that names another serial refuses the run by the variable's
+/// name, and a run whose every reading names one serial is read whole. An entry that keeps the first reading and lets
+/// the input check validate another admits the run, and fails here.
+#[test]
+fn a_later_reading_of_the_serial_that_names_another_refuses_the_run() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    let scratch = Dir::new();
+    let whole = admissible(scratch.path());
+    let plain = |name: &str| whole.get(name).cloned().map(OsString::from);
+    assert_eq!(refusal(&plain), None);
+    let reads = AtomicU32::new(0);
+    let crossed = |name: &str| match name == SERIAL && reads.fetch_add(1, Ordering::SeqCst) > 0 {
+        true => Some(ANOTHER.into()),
+        false => plain(name),
+    };
+    let differ =
+        format!("{SERIAL}: its readings differ, and the run admits a volume on one serial alone");
+    assert_eq!(refusal(&crossed), Some(differ));
+    assert!(
+        reads.load(Ordering::SeqCst) >= 2,
+        "one reading of the serial"
+    );
 }

@@ -204,7 +204,23 @@ impl Entry {
     pub(super) fn read(var: Var<'_>) -> Result<Self, String> {
         let serial = named(var)?;
         let first = var("KESTRIKE_CELL_WORKLOAD").and_then(|path| regular(Path::new(&path)).ok());
-        let checked = checked(var)?;
+        // The first reading of the serial selects the volume. Each later reading of its variable, the input check's own
+        // where the cell's check takes one, is held to it: a reading that differs is a contradiction, and the run admits
+        // no volume on it, whatever else the input check says.
+        let crossed = std::cell::Cell::new(false);
+        let held = |name: &str| {
+            let value = var(name);
+            let same = value.as_deref().and_then(|value| value.to_str()) == Some(serial.as_str());
+            crossed.set(crossed.get() || (name == SERIAL && !same));
+            value
+        };
+        let checked = checked(&held);
+        if crossed.get() {
+            return Err(format!(
+                "{SERIAL}: its readings differ, and the run admits a volume on one serial alone"
+            ));
+        }
+        let checked = checked?;
         class_admitted(&checked.inputs.class)?;
         let workload = reread(&checked.inputs, &checked.workload, first.as_deref())?;
         if let Some(targets) = &checked.inputs.targets {
@@ -221,6 +237,16 @@ impl Entry {
             workload,
         })
     }
+}
+
+/// The probe of the run's device under the owner lock, held to `serial`, the one that the run's caller named: the cell's
+/// probe refuses a volume of another serial.
+pub(super) fn probe<'p>(
+    serial: &'p str,
+    inputs: &'p Inputs,
+    steps: &'p Io2,
+) -> impl FnOnce(&OwnerLock) -> Result<Device, String> + 'p {
+    move |lock| device(Some(serial), inputs, steps, lock)
 }
 
 /// A run in its state directory: the guard and the lifecycle lock, which it holds to its end, and the cell's admission
@@ -598,11 +624,8 @@ fn measured(var: Var<'_>) -> i32 {
     };
     let manifest = Manifest::read(&inputs.wc_manifest, 0);
     let base = inputs.base();
-    let entered = settled(&inputs.state, 0).and_then(|()| {
-        entered(&base, 0, |lock| {
-            device(Some(&serial), &inputs, &steps, lock)
-        })
-    });
+    let entered =
+        settled(&inputs.state, 0).and_then(|()| entered(&base, 0, probe(&serial, &inputs, &steps)));
     let Entered {
         guard,
         cycle,
