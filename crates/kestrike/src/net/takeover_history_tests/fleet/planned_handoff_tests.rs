@@ -1675,6 +1675,30 @@ fn control_a_fill_dropped_behind_its_replay_from_the_journal_fails_the_retained_
     }
 }
 
+/// The credit of a planned handoff reads the retained set. The fault cell whose outgoing process crashes after fills
+/// stop passes on root 1 with its retained set passed. With that verdict set to the one that a shard whose history
+/// the oracle left undecided gives, the credit is that verdict and no pass. A credit that leaves the retained set
+/// out of a planned handoff's verdicts passes the run over the undecided shard.
+#[test]
+fn the_credit_of_a_planned_handoff_reads_an_undecided_retained_set() {
+    use super::handoff_faults::{Boundary, HandoffFault};
+    let fault = HandoffFault::Crash(Boundary::FillsStopped);
+    let config = Config::handoff_fault(1, fault);
+    let mut report = run_shared(&config).expect("a run inside the limits");
+    assert_eq!(report.verdicts.retained, Verdict::Pass);
+    assert_eq!(report.credit(), Verdict::Pass);
+    let undecided = Verdict::Inconclusive(super::oracles::INCONCLUSIVE);
+    report.verdicts.retained = undecided.clone();
+    assert_eq!(report.credit(), undecided);
+    for scenario in [
+        Scenario::PlannedHandoff,
+        Scenario::PlannedHandoffEnded,
+        Scenario::HandoffFault(fault),
+    ] {
+        assert!(scenario.judges("retained set"), "{scenario:?}");
+    }
+}
+
 /// The witnesses of a recovery after the transfer read the handed shard's recoveries after its first: the first is
 /// the boot tenure's, on H0, the outgoing host, with a full sweep. Each passing run's report holds that boot row and
 /// one recovery more, and with the list cut to its boot row the report reads the witness of that recovery missing:
