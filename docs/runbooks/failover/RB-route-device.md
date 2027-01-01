@@ -9,7 +9,7 @@
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
 | Entry conditions | A device alarm fired, or an owner's record holds a line `standby-lacks`, which is recorded and read against the two configurations as below. |
 | Global abort | A step would act: every action is a step of the procedure the table names. |
-| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, granted with its handover. For step R1, read access to `{owner_config}` on the owner's host. For the line `standby-lacks`, read access to the three sizing keys `volume_bytes`, `keys_max` and `object_bytes` of `{owner_config}` on the owner's host and on the standby's. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{report_viewer}`; `{state_dir}`; `{ec2_read_role}`; `{store_read_role}`; for step G3, read access to the image, granted with its handover. For step R1, read access to `{owner_config}` on the owner's host. For the line `standby-lacks`, read access to the decoded standby pair and to `{owner_config}` on both hosts: compare `volume_bytes` for `payload_units`, `keys_max` for `slots` and `object_bytes` for `largest_units`. `admitted` has no key: record `states false wants true`, and read the standby's start refusal, if it is available, for the reason. The decoder `kestrike-record`, for each store record that this guide decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` |
 | Highest effect and overlays | READ-ONLY |
 | Execution ownership | `{oncall}` |
@@ -51,13 +51,13 @@ standby states a limit that fails against its own, or states none that fails any
 `standby-lacks g <g> a <a> host <host> limit <limit> states <value> wants <value> at <tick>` and
 `standby-holds g <g> a <a> host <host> at <tick>`. It compares the limits that the standby states in the volume
 record with its own storage's in each view that reads both records, and writes in the view in which the answer
-changes. A tenure that starts beside such a standby writes the line anew. The owner reads the shard record and the
-volume record one behind the other, so a line can be followed at once by its opposite where a record changed between
-the two reads: the last line for a host holds, with one exception. The owner keeps one host that it named short, and
-where it names a second one, the first gets no `standby-holds`. `limit` is the first one that fails,
-by its name in the pair's line of `kestrike-record`. `states` is the standby's value and `wants` is what the
-comparison asks: the owner's value, and for `admitted` always `true`. A standby that states no limits is not
-compared and gets no line: a target planned for `nvme` or `hdd` states none.
+changes. A tenure that starts beside such a standby writes the line anew. The two records that the owner compares
+need not describe the same instant. Opposite lines can follow each other at once: use the later line as that
+tenure's last observation of that host, with one exception. The owner keeps one host that it named short, and where
+it names a second one, the first gets no `standby-holds`. `limit` is the first one that fails, by its name in the
+pair's line of `kestrike-record`. `states` is the standby's value and `wants` is what the comparison asks: the
+owner's value, and for `admitted` always `true`. A standby that states no limits is not compared and gets no line: a
+target planned for `nvme` or `hdd` states none.
 
 Behind `standby-lacks` the owner serves as before, and a planned handoff to a standby that states
 such a limit resumes `resumed-target` where this comparison decides it: another end, as the deadline, can come
