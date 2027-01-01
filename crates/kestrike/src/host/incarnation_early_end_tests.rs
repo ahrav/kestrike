@@ -408,10 +408,11 @@ fn a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_r
 /// completed takeover, two attempts, and the time from 999, the witness clock's reading at the second takeover's
 /// start, to the turn clock's reading that dates the status.
 ///
-/// Where the load is refused for the clock, that entry is the held load's. It stands unchanged past its status's
-/// freshness bound with no sync, under a sync that names C owner and under one that names the former owner its
-/// standby, which alone turns the host unhealthy. Where the load is accepted, the entry is the serving tenure's,
-/// in the status of its stop turn, the first turn whose owner has an entry.
+/// Where the load is refused for the clock, that entry is the held load's. It first appears in the stop's report,
+/// while its status is fresh, under the stale last sync. It stands unchanged in three later reports: one with no
+/// sync, sealed past that status's freshness bound, one under a sync that names C owner, and one under a sync that
+/// names the former owner its standby, which alone turns the host unhealthy. Where the load is accepted, the entry
+/// is the serving tenure's, in the status of its stop turn, the first turn whose owner has an entry.
 #[test]
 fn a_standby_s_own_entry_behind_its_takeovers_takes_the_place_of_its_wait_s_entry() {
     for held in [true, false] {
