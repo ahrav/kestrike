@@ -75,16 +75,17 @@ pub struct Derived {
 }
 
 impl Derived {
-    /// Records the snapshot's sample (a file write for a file-backed
-    /// history, which can wait for another writer's lock and reloads what
-    /// another monitor wrote), detects signals in `snapshot` against the
-    /// samples `history` then holds, sanitizes the snapshot and signal
-    /// text, and derives the rest from the sanitized text. Detection and the
-    /// sample read the text as fetched; both history-reading detectors skip
-    /// samples at or after the snapshot's own time, so neither compares with
-    /// the sample recorded first. In a full history that sample takes the
-    /// place of the oldest visible one, and where that was the one old enough
-    /// for the forecast of a full disk, there is no forecast.
+    /// Attempts to record the snapshot's sample (a possible file write for a
+    /// file-backed history, which can wait for another writer's lock and
+    /// reloads what another monitor wrote), detects signals in `snapshot`
+    /// against the samples `history` then holds, sanitizes the snapshot and
+    /// signal text, and derives the rest from the sanitized text. Detection
+    /// and the sample read the text as fetched; both history-reading
+    /// detectors skip samples at or after the snapshot's own time, so neither
+    /// compares with the sample recorded first. Appending to a full history
+    /// displaces the oldest visible sample; if that was the only sample with
+    /// free bytes at least an hour older than the snapshot, there is no fill
+    /// forecast.
     ///
     /// While the record and detection run, the `FromJobs` values and a scan
     /// for the jobs whose text sanitizing changes each derive from the

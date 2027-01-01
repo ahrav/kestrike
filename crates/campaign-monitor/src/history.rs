@@ -37,11 +37,12 @@ use crate::source::printable;
 /// at least an hour older than the snapshot; without one there is no
 /// forecast and no notice. The current observation normally takes one of
 /// the places. While the snapshot's clock runs with the wall clock, a watch
-/// of one poll a second records at most 3,600 samples an hour. Watches that
-/// share a history record the same stamp only once; for three that each see
-/// stamps of their own, the most is 10,800. A source whose clock runs
-/// slower fills the hour sooner. The remedy is fewer samples in each
-/// history: a history file for each watch, or fewer polls.
+/// of one poll a second records at most 3,600 samples an hour. Between
+/// history resets, watches that share a history record each stamp at most
+/// once; for three that each see stamps of their own, the most is 10,800.
+/// At the same rate of accepted samples per wall second, a slower clock
+/// leaves less snapshot time visible. Poll less often, or split histories if
+/// the watches add different stamps.
 pub const KEPT: usize = 10_000;
 
 /// The longest history line, newline included. Loading skips a longer line
