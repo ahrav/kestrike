@@ -104,7 +104,6 @@ fn colliding(body: &[u8], syndrome: &dyn Fn(&[u8]) -> Vec<u8>) -> Vec<u8> {
     unreachable!("more flips than syndrome bits hold a dependency")
 }
 
-/// The owner has consumed the first `sent` fragments of `object`; a pending write or a fragment still to come keeps the upload live and unpublished.
 fn consumed_upload(scene: &mut Scene<'_, '_>, object: &[u8], sent: u32) -> (u64, u64) {
     let (at, serial) = ready_upload(scene, object);
     let count = object.len().div_ceil(FRAGMENT_LEN as usize) as u32;
@@ -118,13 +117,13 @@ fn consumed_upload(scene: &mut Scene<'_, '_>, object: &[u8], sent: u32) -> (u64,
     assert_eq!(
         acks(&replies).last().copied(),
         Some((sent, 0, count)),
-        "premise: the owner consumed {sent} fragments"
+        "premise: the owner acknowledged {sent} fragments"
     );
     assert_eq!(scene.live(), 1, "premise: the upload lives");
     assert_eq!(
         scene.owner.put_ready_lanes(),
         [(0, 0)],
-        "premise: the fill consumed the {sent} fragments the ring took, so the lane holds none that waits"
+        "premise: none of the {sent} acknowledged fragments waits in the lane for the fill"
     );
     (at, serial)
 }
