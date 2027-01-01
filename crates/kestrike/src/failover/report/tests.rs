@@ -1439,7 +1439,9 @@ fn the_contract_s_volume_of_two_owners_reads_as_its_view_and_reseals_to_its_byte
 
 /// The contract's sealed report of schema 17, whose bytes and tag were formed outside this codec from the header and
 /// the host part of the case `owner-serving`, reads as its value and as its view with the gauge's two numbers, reads
-/// at the gauge's row behind the host rows, and reseals to its bytes.
+/// at the gauge's row behind the host rows, and reseals to its bytes. Its copy with 2 and 3 written by hand in the
+/// gauge's two words prints 2 of 3 and reseals to the copy, so a swap of the words or a print of one of them twice,
+/// which 3 of 3 hides, fails.
 #[test]
 fn the_contract_s_report_of_schema_17_reads_with_the_gauge_s_two_numbers_and_reseals_to_its_bytes()
 {
@@ -1469,6 +1471,18 @@ fn the_contract_s_report_of_schema_17_reads_with_the_gauge_s_two_numbers_and_res
     let slot = (report.sequence, report.sealed_at_us);
     let resealed = super::form_tests::sealed_as::<ENTRY_16>(17, id, &host, &[], slot);
     assert_eq!(resealed, bytes);
+    let two_of_three = [1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3];
+    let unequal = edited(&bytes, |frame| {
+        frame[331..348].copy_from_slice(&two_of_three)
+    });
+    let report = Reader::default().accept(&unequal, key_of).unwrap();
+    assert_eq!(
+        view(&report)["detector"]["declared"],
+        json!({ "used": 2, "limit": 3 })
+    );
+    host.detector.declared = known(2, 3);
+    let resealed = super::form_tests::sealed_as::<ENTRY_16>(17, id, &host, &[], slot);
+    assert_eq!(resealed, unequal);
 }
 
 /// The decoder refuses a volume field whose length byte counts the digits alone, so the contract's identity rule

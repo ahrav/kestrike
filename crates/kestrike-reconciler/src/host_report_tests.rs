@@ -23,12 +23,19 @@ fn unhex(text: &str) -> Vec<u8> {
 
 /// The contract's case `name` as its reader accepts it under the contract's report key.
 fn accepted(contract: &Value, name: &str) -> HostReport {
+    read(contract, sealed(contract, name))
+}
+
+fn sealed<'a>(contract: &'a Value, name: &str) -> &'a str {
+    contract["cases"][name]["bytes"].as_str().unwrap()
+}
+
+fn read(contract: &Value, bytes: &str) -> HostReport {
     let key: [u8; 32] = unhex(contract["report_key"].as_str().unwrap())
         .try_into()
         .unwrap();
-    let bytes = unhex(contract["cases"][name]["bytes"].as_str().unwrap());
     Reader::default()
-        .accept(&bytes, |_| Some(ReportKey(key)))
+        .accept(&unhex(bytes), |_| Some(ReportKey(key)))
         .unwrap()
 }
 
@@ -107,8 +114,10 @@ fn a_volume_of_two_owners_prints_both_readings_with_their_refused_gets_as_the_co
     assert_eq!(alone["second_owners"], json!([]));
 }
 
-/// A report of schema 17 prints the gauge's two numbers, and the word of a gauge with no reading where its writer
-/// states none. A report of schema 16 has no place for the gauge and prints no member for it.
+/// A report of schema 17 prints the gauge's two numbers, each from its own word of the wire, and the word of a gauge
+/// with no reading where its writer states none. A report of schema 16 has no place for the gauge and prints no
+/// member for it. The second report is the contract's with the gauge written by hand as 2 of 3, and `openssl`
+/// formed its tag under the contract's report key.
 #[test]
 fn a_report_of_schema_17_prints_the_declared_gauge_and_one_of_schema_16_no_member_for_it() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
@@ -116,6 +125,15 @@ fn a_report_of_schema_17_prints_the_declared_gauge_and_one_of_schema_16_no_membe
     assert_eq!(report.schema, 17);
     let declared = |report: &HostReport| view(report)["detector"].get("declared").cloned();
     assert_eq!(declared(&report), Some(json!({ "used": 3, "limit": 3 })));
+    let three_of_three = sealed(&contract, "three-declarations");
+    let unequal = [
+        &three_of_three[..2 * (48 + 283)],
+        "0100000000000000020000000000000003",
+        "e43e7d35073f08bf38fdcfdac54eecc9eefafe7733b450837079cf008c169408",
+    ]
+    .concat();
+    let two_of_three = json!({ "used": 2, "limit": 3 });
+    assert_eq!(declared(&read(&contract, &unequal)), Some(two_of_three));
     report.host.detector.declared = Gauge::Unavailable;
     assert_eq!(declared(&report), Some(json!("unavailable")));
     assert_eq!(declared(&accepted(&contract, "owner-serving")), None);
