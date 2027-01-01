@@ -15,6 +15,22 @@ ends ahead of its first case, a refusal among them, writes no word and
 leaves an `end` event with none, as before, and the fault controller's
 observer is given none.
 
+The word is drawn where the lane is made and not at the open of the run
+directory. A release is a case, so a run that starts no case has no
+release for the judge to hold to a word: such a run has no word and no
+release, and a word there would only change what the run leaves. Two
+recorded rows hold what it leaves. The case
+`hardware_lane_command::each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launcher`
+of `crates/kestrike-tools/tests/hardware_lane_command.rs` compares the
+whole tree that the launcher's commands write with the tree recorded
+from the lane's script, and two of its rows open a run directory and
+end ahead of any case: a `run` of an admitted role on an unsupported
+platform row, which is not credited, and a `sweep` of one provisioned
+role on such a row, which is not credited either. With the word drawn
+at the directory's open each of the two trees held one file more than
+its record; drawn at the lane's start both hold the recorded tree, and
+no recorded file changes.
+
 The judge's reads of a run's files
 (`crates/kestrike-tools/src/hardware_lane/judge/run_files.rs`) hold a
 case that is a release by its declaration to three checks more, behind

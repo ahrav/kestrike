@@ -1134,7 +1134,9 @@ fn unworded(event: &Value) -> Value {
 }
 
 /// A release is credited only where its run left its word: the file `invocation` in the run
-/// directory and the member `invocation` of each event the run appended. A run of the release
+/// directory and the member `invocation` of each event the run appended. The three rows stand
+/// over a role that ran its case: a role that ends ahead of its first case draws no word and
+/// records no release. A run of the release
 /// role is credited as the lane left it, and each of its five events, the role's `end` event
 /// among them, holds the one line of its directory's file. Three forms of the same run are then
 /// refused. In the

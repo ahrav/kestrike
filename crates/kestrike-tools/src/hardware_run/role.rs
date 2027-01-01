@@ -8,7 +8,12 @@
 //! where it makes the role's lane, ahead of that case, writes it into the run directory as the
 //! file `invocation`, and gives it to the role's observer and to the lane's, so each event the
 //! run appends from then on holds it as `invocation`. A role that ends ahead of its first case
-//! writes no word, and its `end` event holds none. The
+//! writes no word, and its `end` event holds none. The word is drawn there and not at the open
+//! of the run directory: such a role records no case, so the judge has no release of it to hold
+//! to a word, and the tree it writes stays the one that two recorded rows of the lane's
+//! commands hold whole (`tests/hardware_lane_command_recorded.json`): a `run` of an admitted
+//! role on an unsupported platform row, and a `sweep` of one provisioned role on such a row,
+//! each of which opens a run directory and ends ahead of any case. The
 //! judge's reads of a run's files (`hardware_lane/judge/run_files.rs`) take the word from that
 //! file and hold the events of a release to it, so the member's name and the file's are the
 //! judge's as well.

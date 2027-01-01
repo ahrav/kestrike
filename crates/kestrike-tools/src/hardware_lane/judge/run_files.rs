@@ -211,8 +211,10 @@
 //! one word of its own, 32 hexadecimal digits that it draws from the kernel's random source
 //! ahead of the role's first case, and writes it in two places: as the one line of the file
 //! [`INVOCATION`] in the run's directory, which it creates new there, and as the member
-//! `invocation` of each event the run appends to the log from then on. A role that ends ahead
-//! of its first case writes neither. The
+//! `invocation` of each event the run appends to the log from then on. The lane draws the word
+//! where it makes the role's lane and not at the open of the run's directory: a role that ends
+//! ahead of its first case has no word, and it has no release either, since it records no case
+//! for the reads to credit. The
 //! reads
 //! take the word from that file of the receipt's own directory, which must open as a regular
 //! file and hold, within [`WORD_BYTES`] bytes, one line of text with its line feed. The start
