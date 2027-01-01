@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-suffix-closed-admission-model-names-the-two-traces-of-its-return",
+  "kind": "contract-change",
+  "changed": "The invariant of suffix-closed-admission-model said that no trace ties the model to the code. It now says that two committed traces of eight steps tie its return under a closed admission to the code, and that no trace ties its claims, its placements or a pass in flight at the close. The model, its cases, its bounds and its controls stay as they were, and no production code changes with this row.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "suffix-closed-trace-correspondence",
+    "reason": "The new record compares the model's return of a retired slot under a closed admission with the storage's along those two traces and no other schedule, a simulation result."
+  }
+}

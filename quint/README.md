@@ -6726,11 +6726,11 @@ Behind the loss no storage serves, and the replay holds `closed` to false and
 
 The return rests on the close. The calls of the `service` made ahead of the close
 return no slot and leave the state as it stands, and a driver that leaves the close
-out fails at state 6 with `release returned no slot`. In both runs the certified
-end is 0 ahead of the loss, so an open admission returns nothing on either bound,
-the durable prefix or the certified end. Another key's record on the returned
-extent fails at state 8 on the record's bytes, and one edit of each of the six
-variables fails at the edited state.
+out fails at state 6 with `release returned no slot`. State 4 of the first run is the
+one state at which a retired slot waits under an open admission. The certified end is
+0 there and the REMOVE's block is not durable, so neither bound lets the slot return.
+Another key's record on the returned extent fails at state 8 on the record's bytes,
+and one edit of each of the six variables fails at the edited state.
 
 The `suffix-closed-replay` case makes both traces again, requires each to equal its
 committed fixture byte for byte and replays them. Its result and its receipt state
