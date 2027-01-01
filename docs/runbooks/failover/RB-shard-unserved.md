@@ -29,11 +29,15 @@ not end in a run whose every admitted directory listed a host in the zone: no cl
 fire. In a run that admitted a directory with no host in the zone the warm-up can end, and the clocks that run then are
 those of the shards whose owner's host the directory lists as retired and whose instance the listing shows shutting down
 or terminated, stopping or stopped for at least `stopped_dwell_us`, or absent from `absent_ticks` complete listings in a
-row. They run only while the last survey that could tell read the store table as this zone's. A survey on which the
-census, or a record that it asks for a shard, stays unanswered cannot tell. An earlier reading as this zone's then
-stands. A survey that can tell reads the table as this zone's also where no active volume's record that it reads holds a
-live attach entry that binds an instance, as where this build decodes none of them. In both cases a page can name
-another fleet's shard.
+row. They run only while the last survey that could tell read the store table as this zone's. A survey can tell whose
+the table is where the store answers every read of it, those of its count of unnamed volumes aside, and, of the shards
+whose records it read whole, a live attach entry of an active volume's record binds an instance: this zone's where the
+directory lists one of those instances in the zone, another fleet's where it lists none. On every other survey the last
+such reading stands. While no survey of the run has read the table as this zone's, a shard of this zone whose owner's
+host is gone and whose owner's report is unread or refused does not count. Its row then reads `unserved_us` null, also
+beside `holds.warm_up` false, and no page comes for it: do not take that null for a served shard. Where the table is
+another fleet's and the last such reading ahead of a shard's listing was as this zone's, the page can be for a shard of
+that fleet.
 
 The loop keeps one clock a shard (`failover/zone_loop/unserved.rs`). The shard is served while the last report of its
 record's owner is fresh and holds a serving entry, with no refusal and nothing withheld, for the active volume at the
@@ -136,11 +140,11 @@ asks for that last record under a receipt that states the volume as created: und
 is recorded yet, and the record that the create left on a listed disk is read with the listed disks, whose failed read
 stops no clock. A failed read of one of them stops the clock of that shard, since a survey that lacks a record cannot
 say which volume the owner has to serve. One case differs: the shard record itself reads, and the host of the owner that
-it names is gone. The loop takes such a host to serve no volume, so the clock runs also where the loop refused that
-host's last report, and where that report or another record of the shard did not read. A failed read of the zone's census
-stops the clock of every shard. Such a row reads `state` `Unobserved` with `source` `Store`, and
-`store-unread` tickets it: find the key that its `error` stands for as [a record that does not
-decode](RB-route-store.md#a-record-that-does-not-decode) states.
+it names is gone. The loop takes such a host to serve no volume, so while the last survey that could tell read the store
+table as this zone's, the clock runs also where the loop refused that host's last report, and where that report or
+another record of the shard did not read. A failed read of the zone's census stops the clock of every shard. Such a row
+reads `state` `Unobserved` with `source` `Store`, and `store-unread` tickets it: find the key that its `error` stands
+for as [a record that does not decode](RB-route-store.md#a-record-that-does-not-decode) states.
 
 A host is gone where its verdict reads lost, no fresh report of it stands, and the instance listing shows one of these:
 its instance shutting down or terminated; stopping or stopped for at least `stopped_dwell_us`; absent from
@@ -160,29 +164,30 @@ writer can be had. Where that check cannot be proved, the service stays unproven
 the refusal. A pass of it does not end the count. Thirty surveys end it that read the shard served on a report that
 advanced, with none between them that reads it down.
 
-Behind the start's own wait, while the run has not yet tied the store table to the directory or last read it as another
-fleet's, an unread and a refused report of the owner leave the clock of such a shard as it stands, since the owner's
-number can belong to another fleet. A survey whose read of that report is answered counts as before, also where the
-answer is that no report stands, so a page for such an owner does not show whose table it is. Where that is in doubt,
-settle it first by [the reconciler guide](../../agents/reconciler.md#state-directory), and add no row to the directory
-ahead of it. The journal line `no live attach entry in store table` reports a survey that read the table as another
-fleet's while that hold stood, once a run at the most: an old line beside `holds.warm_up` true does not show why the
-hold stands now.
+Behind the start's own wait, while no survey of the run could tell yet whose the store table is, or the last that could
+read it as another fleet's, an unread and a refused report of the owner leave the clock of such a shard as it stands,
+since the owner's number can belong to another fleet. A survey whose read of that report is answered counts as before,
+also where the answer is that no report stands, so a page for such an owner does not show whose table it is. Where that
+is in doubt, settle it first by [the reconciler guide](../../agents/reconciler.md#state-directory), and add no row to
+the directory ahead of it. The journal line `no live attach entry in store table` reports a survey that read the table
+as another fleet's while that hold stood, once a run at the most: an old line beside `holds.warm_up` true does not show
+why the hold stands now.
 
 A survey in the loop's warm-up, one with no admitted directory, one on which no host of the zone has a fresh report, and
 one that does not read the shard change neither the count nor the run of served surveys. The third and the fourth have
-one exception: a shard whose own record reads and whose owner's host is gone counts there too, so a zone whose every
-host is gone pages at the bound. A zone whose hosts are all silent beside running instances, none of them impaired past
-the dwell, pages for no shard: the loop cannot tell whether they serve, and
-`host-silent` is its row. The next survey that reads the shard down adds one fresh window at most for such a stretch, as
-for two surveys in a row that both read it down and stand further apart than that window, so the page can come later
-than the bound by the time left uncounted. The clocks live in the loop's memory, and a loop that restarts counts from
-zero. While no loop runs, no clock counts and this page cannot fire: `status-late` and `status-absent` are then the
-zone's rows, and [RB-control-plane](RB-control-plane.md#what-the-code-does) says what a lost host's shards wait for. For
-a shard that was down at the stop, the page comes no sooner than one bound behind the new run's first survey that reads
-it down, whatever the ended run had counted, and a loop whose every run ends inside one bound pages for no shard.
-[RB-control-plane](RB-control-plane.md#what-the-code-does) says which rows to read behind a start. A directory that
-leaves the shard out drops its clock, and a shard that returns counts from zero.
+one exception: a shard whose own record reads and whose owner's host is gone counts there too, where the last survey
+that could tell read the store table as this zone's or the read of the owner's report was answered and not refused. So a
+zone whose every host is gone can page as well, on the first tick past the bound. A zone whose hosts are all silent
+beside running instances, none of them impaired past the dwell, pages for no shard: the loop cannot tell whether they
+serve, and `host-silent` is its row. The next survey that reads the shard down adds one fresh window at most for such a
+stretch, as for two surveys in a row that both read it down and stand further apart than that window, so the page can
+come later than the bound by the time left uncounted. The clocks live in the loop's memory, and a loop that restarts
+counts from zero. While no loop runs, no clock counts and this page cannot fire: `status-late` and `status-absent` are
+then the zone's rows, and [RB-control-plane](RB-control-plane.md#what-the-code-does) says what a lost host's shards wait
+for. For a shard that was down at the stop, the page comes no sooner than one bound behind the new run's first survey
+that reads it down, whatever the ended run had counted, and a loop whose every run ends inside one bound pages for no
+shard. [RB-control-plane](RB-control-plane.md#what-the-code-does) says which rows to read behind a start. A directory
+that leaves the shard out drops its clock, and a shard that returns counts from zero.
 
 The page names the zone and no shard. `zones.events.begun.unserved` rises by one for each shard that passes the bound,
 also while another shard's alarm stands, and by one more for each hour a shard stays past it, on a survey that reads
