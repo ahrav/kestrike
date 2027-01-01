@@ -2247,9 +2247,11 @@ complete listing follows that one. On such a tick the count stands beside a row 
 that shard: take the shard
 from an earlier or later document whose row reads the blocker. A tick
 whose own judgement reads the volume lost, whose row reads `Protected` and
-on which the owner's fresh report holds a serving entry for the shard at
-the record's tenure, as for a shard of single reach whose owner serves
-again, ends that count, and a later loss of the same tenure fires the row
+on which the owner's fresh report holds an entry in present service for
+the shard at the record's tenure, which reads serving under no phase or
+under a phase other than held and parked, as for a shard of single reach
+whose owner serves again, ends that count, and a later loss of the same
+tenure fires the row
 again. On the second and the third road no volume is lost, and
 `volume-lost` does not fire beside the page: a shard of single reach at
 that generation reads `ReplacementExhausted` on the evidence of its
