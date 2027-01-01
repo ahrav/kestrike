@@ -66,9 +66,10 @@ impl Clocks {
         }
     }
 
-    /// `warming` leaves every clock as it stands. `foreign` says that the last survey that could tell read the store
-    /// table as another fleet's, or that none could yet: the host that the directory lists under an owner's number can
-    /// then be another host than the owner, so a survey that did not read the owner's report counts nothing for it.
+    /// `warming` leaves every clock as it stands. `foreign` says that the last survey that read a binding of the store
+    /// table read it as another fleet's, or that none read one yet: the host that the directory lists under an owner's
+    /// number can then be another host than the owner, so a survey on which no read of the owner's report was answered
+    /// counts nothing for it.
     pub(super) fn survey(
         &mut self,
         observation: &Observation,

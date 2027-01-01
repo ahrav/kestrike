@@ -317,7 +317,7 @@ pub(crate) fn active_in(shards: &[&ShardView], shard: Shard) -> Option<ActiveVol
 }
 
 impl ZoneView {
-    fn records_foreign(&self) -> bool {
+    fn records_foreign(&self) -> Option<bool> {
         let read = (self.shards.iter()).filter_map(|shard| shard.records.as_ref().ok()?.as_ref());
         let mut bound = read
             .flat_map(|records| {
@@ -325,12 +325,10 @@ impl ZoneView {
                 live.filter_map(|(_, host)| records.active.latest(host)?.1.instance)
             })
             .peekable();
-        if bound.peek().is_none() {
-            return false;
-        }
+        bound.peek()?;
         let hosts = self.directory.zone_hosts();
         let listed: BTreeSet<InstanceId> = hosts.map(|entry| entry.instance).collect();
-        !bound.any(|instance| listed.contains(&instance))
+        Some(!bound.any(|instance| listed.contains(&instance)))
     }
 
     /// Given an `Ok` volume listing, `listing` returns the first matching row's attachments if all rows matching
@@ -375,9 +373,13 @@ pub struct Observation {
 }
 
 impl Observation {
+    /// Whose the store table reads, by the instances that the live attach entries of the active volumes' records bind:
+    /// `Some(false)`, this zone's, where the directory lists one of them in its zone, and `Some(true)`, another
+    /// fleet's, where it lists none there. `None` where no entry that the survey read binds an instance, or the store
+    /// left a read of the survey unanswered.
     pub fn records_foreign(&self) -> Option<bool> {
         let view = self.zone.as_ref().ok().filter(|_| self.answered)?;
-        Some(view.records_foreign())
+        view.records_foreign()
     }
 
     /// The source that left the whole zone unobserved: the directory, or the census.

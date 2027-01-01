@@ -5350,8 +5350,9 @@ pub(crate) struct Memory {
     /// `Observation::complete`, and `store` from `Observation::answered`.
     seen: Completeness,
     own: bool,
-    /// True where the last survey that could tell read the store table as this zone's own
-    /// ([`Observation::records_foreign`]). A later reading of another fleet's table ends it, and `own` stands.
+    /// True where the last survey that read a binding ([`Observation::records_foreign`]) read the store table as this
+    /// zone's own. A later reading of another fleet's table ends it, and `own` stands. An answered survey that reads no
+    /// binding sets `own` and leaves this as it is.
     tied: bool,
     starts: BTreeMap<(Shard, Host, VolumeId), u64>,
     pub(super) exposure: Exposure,
@@ -5633,8 +5634,9 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         seen.instances |= instances;
         seen.volumes |= volumes;
         seen.store |= observation.answered;
-        memory.own = memory.own || observation.records_foreign() == Some(false);
-        memory.tied = (observation.records_foreign()).map_or(memory.tied, |foreign| !foreign);
+        let foreign = observation.records_foreign();
+        memory.own = memory.own || (observation.answered && foreign != Some(true));
+        memory.tied = foreign.map_or(memory.tied, |foreign| !foreign);
         let Completeness {
             reports: seen_reports,
             instances: seen_instances,
