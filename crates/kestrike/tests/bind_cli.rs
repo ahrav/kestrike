@@ -1749,6 +1749,7 @@ fn move_kept_prints_each_name_escaped_on_one_line_for_a_directory_named_with_a_l
 )]
 fn move_kept_ends_at_0_inside_its_deadline_over_an_empty_file_a_fifo_with_no_writer_a_socket_a_directory_and_a_link()
  {
+    use std::os::fd::AsRawFd;
     use std::os::unix::fs::{DirBuilderExt, symlink};
     for round in 0..20 {
         let dir = move_scratch("move-types");
@@ -1759,7 +1760,14 @@ fn move_kept_ends_at_0_inside_its_deadline_over_an_empty_file_a_fifo_with_no_wri
         let fifo = fifo.unwrap();
         // SAFETY: `fifo` is a NUL-terminated path that outlives the call.
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        let socket = std::os::unix::net::UnixListener::bind(state.join("ready.tmp")).unwrap();
+        // The bind goes through the open directory, so its path fits a socket address whatever the scratch root's length.
+        let held = fs::File::open(&state).unwrap();
+        let through = format!("/proc/self/fd/{}/ready.tmp", held.as_raw_fd());
+        let socket = std::os::unix::net::UnixListener::bind(&through).unwrap_or_else(|error| {
+            let (kind, length) = (error.kind(), through.len());
+            panic!("the socket's bind at a path of {length} bytes, {through}: {kind:?}: {error}")
+        });
+        drop(held);
         fs::DirBuilder::new()
             .mode(0o700)
             .create(state.join("end.tmp"))
