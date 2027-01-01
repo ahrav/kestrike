@@ -7256,9 +7256,11 @@ fn a_named_protocol_replayed_after_a_numbered_route_that_is_appended_keeps_its_o
 
 /// A type of service that is hexadecimal digits alone, where the host's
 /// table holds no such name. `ip` reads `c` in base 16 there and never
-/// prints one so: it prints a name, or `0x` and two digits. A record that
-/// holds `tos c` between two routes at `tos bulk` therefore comes from no
-/// bind of this tool, and a release refuses it ahead of any command: it
+/// prints one so: it prints a name, or `0x` and two digits. For a record
+/// that holds `tos c` between two routes at `tos bulk`, the release cannot
+/// tell the word's value now: the host's table named `c` at the capture
+/// and no longer does, or another hand wrote the record. The release
+/// refuses the record ahead of any command: it
 /// starts no `ip` program, feeds none a command and writes no driver file,
 /// and the record stays byte for byte. The hazard of a number between two
 /// routes under one name stays with the case below, which replays `0x0c`
