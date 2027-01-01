@@ -225,7 +225,7 @@ pub struct Upload {
     phase: Phase,
     serial: u64,
     shape: Option<Shape>,
-    /// The first fragment's length. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
+    /// The limit on the first fragment's length; an object shorter than it has a shorter first fragment. A PUT READY accepted in `Phase::Prepared` sets `cut` to [`FRAGMENT_LEN`] minus `header.offset`.
     cut: u32,
     ahead: u32,
     lead: bool,

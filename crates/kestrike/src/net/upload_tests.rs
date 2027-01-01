@@ -526,7 +526,7 @@ fn an_upload_core_refuses_another_namespace() {
     core.tick(&mut theirs, 0, &0);
 }
 
-/// The upload core's two readers that take a namespace and hand the transport nothing refuse another namespace as `tick` does, with the pairing's panic and on empty tables too: `first`, which without the check reads another namespace's upload, and `holds_share`, which without it holds another table's census against the core's own count of uploads. Over the core's own namespace both return, so each panic is the pairing's.
+/// `first` and `holds_share` refuse another namespace as `tick` does, with the pairing's panic and on empty tables too: `first`, which without the check reads another namespace's upload, and `holds_share`, which without it holds another table's census against the core's own count of uploads. Over the core's own namespace both return, so each panic is the pairing's.
 #[test]
 fn the_upload_cores_readers_refuse_another_namespace() {
     let board = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
