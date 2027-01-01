@@ -3,6 +3,9 @@ use super::*;
 use crate::failover::standbys::Entry;
 use crate::failover::zone_loop::evidence::HostEvidence;
 
+#[path = "settled_slot.rs"]
+mod settled_slot;
+
 /// Each `Wait` defers the relisted instance's detach for one tick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Wait {
