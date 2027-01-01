@@ -1622,7 +1622,7 @@ pub(crate) fn row_unit(named: NamedCheckpoint, index: usize) -> u32 {
 /// The entries the units of checkpoint `named` of `shard` hold on `store`, in capture order: the named slot's units
 /// decoded by [`SlotDecode`](super::super::super::recovery::checkpoint::SlotDecode) as one destination, for a reader
 /// of the capturing session under `storage`'s geometry, with no suffix replayed. Panics when a unit fails its identity
-/// or crc check, the load guard refuses the entries, or the decode withholds one.
+/// or crc check, the load guard refuses the entries, or the decode withholds one, and unless `storage` is live.
 pub(crate) fn checkpoint_entries(
     storage: &Storage<TestPlatform>,
     store: &Media,
@@ -1630,7 +1630,10 @@ pub(crate) fn checkpoint_entries(
 ) -> Vec<CaptureEntry> {
     use super::super::super::recovery::checkpoint::SlotDecode;
     use super::super::super::recovery::checkpoint_tests::{no_suffix, routing, settle};
-    let descriptor = storage.pool().descriptor();
+    let pool = (storage.live_pool()).expect(
+        "a live storage whose control mapping holds the geometry of its checkpoint entries",
+    );
+    let descriptor = pool.descriptor();
     let limits = super::super::super::recovery::LoadLimits {
         payload_start: 0,
         payload_end: descriptor.geometry.payload_units(),

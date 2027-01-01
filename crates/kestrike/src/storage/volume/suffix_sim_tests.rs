@@ -43,6 +43,7 @@ use super::super::super::gate::GateError;
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
+use super::super::super::owner_fixture::captured_writes_from;
 use super::super::super::publication::FillPublishError;
 use super::super::super::publication_tests::drain as serve;
 use super::super::super::publish_tests::key;
@@ -55,7 +56,7 @@ use super::super::super::recovery::suffix_tests::take;
 use super::super::super::recovery::{LSN_SHIFT, position};
 use super::super::super::store_tests::{client, shard};
 use super::super::super::test_platform::{IN_SAMPLE, TestPlatform};
-use super::super::super::volume_fixture::{Device, arena_with, read_back};
+use super::super::super::volume_fixture::{Device, ample_io, arena_with, read_back};
 use super::super::super::{
     AllocationId, BeginError, CacheVersion, HeaderMismatch, IO_UNIT, MetadataOutcome, ReadStatus,
     ReserveError, SlotState, Storage,
@@ -210,31 +211,124 @@ pub(super) fn expiring<'s, 'a>(
 }
 
 /// Ticks at most eight times and reads the journal cell behind each tick. At the first reading that holds the
-/// command of the block of LSN `lsn`, staged or submitted, returns the token of the last write in the device's
-/// capture, of any region. Returns `None` when none of the eight readings holds that command; a tick can stage the
-/// command and clear it ahead of its reading, where its submit is refused for another reason than a full command
-/// table or device queue. In a capture that has not overflowed, that write is the last the device accepted. Where
-/// the device accepted no write of the block before the call, the unit that write names shows whether it is the
-/// block's first write, still pending; the callers outside this module check it.
+/// command of the block of LSN `lsn` submitted, returns the token of the last write the device accepted at that
+/// command's own place. A command that a full command table or device queue refused stays staged with its buffer and
+/// is no such reading. Returns `None` when none of the eight readings holds the command submitted; a tick can stage
+/// the command and clear it ahead of its reading, where its submit is refused for another reason.
 ///
 /// # Panics
 ///
-/// When the journal cell holds the block's command and the capture holds no write.
+/// When the journal cell holds the block's command submitted and the capture overflowed or holds no write at the
+/// command's place. An overflowed capture can lack that write and hold an older one at the same place.
 pub(in crate::storage::volume) fn first_write(
     dev: &mut Device<'_, '_>,
     lsn: u64,
 ) -> Option<super::super::super::device::CommandToken> {
     for _ in 0..8 {
         tick(&mut dev.volume, &dev.control);
-        let staged = dev.volume.metadata.commands[JOURNAL]
-            .as_ref()
-            .map(|c| c.target);
-        if staged == Some(Target::Delta(lsn)) {
-            let (token, _) = *submitted(&dev.control, Operation::Write).last().unwrap();
-            return Some(token);
+        let place = (dev.volume.metadata.commands[JOURNAL].as_ref())
+            .filter(|command| command.target == Target::Delta(lsn) && command.outstanding())
+            .map(|command| command.recorded.range.start());
+        if let Some(place) = place {
+            let own = captured_writes_from(&dev.control.capture(), place)
+                .filter(|(_, device)| device.start() == place)
+                .last();
+            return Some(
+                own.expect("the capture holds the submitted command's write")
+                    .0,
+            );
         }
     }
     None
+}
+
+/// [`one_resident`] with its object's removal recorded in the log's head block, which no command writes yet. Returns
+/// that block's LSN.
+fn removal_recorded<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+) -> (Device<'s, 'a>, u64) {
+    let (dev, head, _) = one_resident(storage, buffers);
+    let removed = storage.invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20));
+    assert!(
+        removed.unwrap().removed.is_some(),
+        "premise: the log's head block records the removal"
+    );
+    (dev, head)
+}
+
+/// A full device queue refuses the first submit of a removal's block, which leaves the command staged while the
+/// capture's last write is still the earlier block's. The token is that of the block's own write, which the device
+/// accepted behind the refusal.
+#[test]
+fn first_write_returns_the_block_s_own_write_behind_a_busy_refusal() {
+    use super::super::super::device::sim::Origin;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
+    let earlier = submitted(&dev.control, Operation::Write).len();
+    (dev.control).refuse_next(super::super::volume_tests::queue_full());
+    let token = first_write(&mut dev, head).expect("the block's write is submitted");
+    assert_eq!(
+        dev.control.refused(Origin::Script),
+        1,
+        "premise: the device refused a submit ahead of the write"
+    );
+    assert_eq!(
+        submitted(&dev.control, Operation::Write)[earlier..],
+        [(token, (DELTA + head) * IO_UNIT as u64)],
+        "the token names the one write accepted behind the call, at the block's own unit"
+    );
+}
+
+/// While a block's write is at the device, the device accepts a fill's write at another place, which is then the
+/// capture's last. The token stays that of the block's own write.
+#[test]
+fn first_write_returns_the_block_s_own_write_ahead_of_a_later_one_at_another_place() {
+    use super::super::super::publication_tests::reserved;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
+    let own = first_write(&mut dev, head).expect("the block's write is submitted");
+    dev.control.hold(own);
+    let payload = bytes(&key(2), &[2; 40]);
+    let mut fill = reserved(&storage, &key(2), &[2; 40]).expect("a fill");
+    let taken = fill.receive(&mut dev.volume, &payload, &mut ample_io());
+    assert_eq!(taken, Ok(payload.len()));
+    let writes = submitted(&dev.control, Operation::Write);
+    let unit = (DELTA + head) * IO_UNIT as u64;
+    assert!(
+        matches!(writes[..], [.., (token, start), (_, later)] if token == own && start == unit && later != unit),
+        "premise: the device accepted the fill's write behind the block's, at another place"
+    );
+    assert_eq!(first_write(&mut dev, head), Some(own));
+}
+
+/// A block's first write fails, and the device accepts its second at the same unit behind the capture's bound. The
+/// capture's last write at that unit is then the failed one, and `first_write` refuses the capture.
+#[test]
+fn first_write_refuses_a_capture_that_dropped_the_block_s_own_write() {
+    use super::super::super::attempt_tests::refusal;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
+    fail_first_write(&mut dev, head);
+    let accepted = dev.control.accepted(Operation::Write);
+    (dev.control).set_capture_bound(dev.control.capture().events.len());
+    assert_eq!(
+        refusal(|| first_write(&mut dev, head)),
+        "the device's capture overflowed"
+    );
+    let last = submitted(&dev.control, Operation::Write).pop();
+    assert_eq!(
+        (
+            dev.control.accepted(Operation::Write),
+            last.map(|(_, start)| start)
+        ),
+        (accepted + 1, Some((DELTA + head) * IO_UNIT as u64)),
+        "premise: the device accepted the block's second write, and the last one the capture holds is the failed \
+         one at the same unit"
+    );
 }
 
 /// Ticks until the block of LSN `lsn` is submitted, then faults that first write.
@@ -9622,11 +9716,11 @@ fn in_flight_row(
     let ahead = if invalidated { 2 } else { 0 };
     let _run = invalidated.then(|| HeldRun::of(2));
     if ahead > 0 && first_write(&mut dev, first).is_none() {
-        return Err("the first two blocks were not staged".to_owned());
+        return Err("the first two blocks were not submitted".to_owned());
     }
     let out = first + ahead as u64;
     let Some(token) = first_write(&mut dev, out) else {
-        return Err("no command from the durable end was staged".to_owned());
+        return Err("no command from the durable end was submitted".to_owned());
     };
     dev.control.fault(token, Fault::DropCompletion);
     for _ in 0..8 {

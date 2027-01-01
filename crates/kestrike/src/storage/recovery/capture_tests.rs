@@ -68,10 +68,13 @@ pub(crate) fn limits() -> LoadLimits {
         tails: false,
     }
 }
+/// Every entry the open capture of `s` still copies, its saved entries last. Panics unless `s` is live.
 pub(crate) fn drain(s: &Storage<TestPlatform>) -> Vec<CaptureEntry> {
-    let counter = s.pool().capture_lock().unwrap().counter();
+    let pool = (s.live_pool())
+        .expect("a live storage whose control mapping holds the slot records a capture drains");
+    let counter = pool.capture_lock().unwrap().counter();
     let mut entries = Vec::new();
-    for _ in 0..s.pool().records().len() {
+    for _ in 0..pool.records().len() {
         if let Some(e) = s.capture_next(counter).unwrap() {
             entries.push(e);
         }
