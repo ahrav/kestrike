@@ -1285,6 +1285,20 @@ fn a_start_of_two_owners_names_each_owner_whose_blocks_outrun_two_passes_over_it
             })
             .collect();
         assert_eq!(said, expected, "{sizes}");
+        let held = OwnerLock::acquire(&state).expect("another process holds the drive's lock");
+        let (status, lines) = several_run(&sized, &drive, (cpus, 0), &table);
+        drop(held);
+        let refused = "kestrike-owner: run: refused: the state directory's lock is held";
+        let mut ahead = lines.lines().skip(1);
+        assert!(
+            status == 1
+                && lines.starts_with("kestrike-owner: run: 2 owners of the mapped nvme device ")
+                && expected
+                    .iter()
+                    .all(|line| ahead.next() == Some(line.as_str()))
+                && (ahead.next(), ahead.next()) == (Some(refused), None),
+            "the cost and each warning stand ahead of the first lock: {status}: {lines}"
+        );
         std::fs::remove_file(two).expect("the case's own file");
         std::fs::remove_file(sized).expect("the case's own file");
     }
