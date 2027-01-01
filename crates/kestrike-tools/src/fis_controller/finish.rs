@@ -25,12 +25,32 @@
 //! carries the receipt's own first failure. That reason goes to the section through `fail` of
 //! the section, which keeps a failure that stands, of whatever verdict. A
 //! credited receipt goes to the judge, which compares the four itself.
+//!
+//! A credited receipt is judged against the hardware manifest under one name. The finish
+//! resolves the path the invocation gives once, ahead of the judgment, and strictly, through
+//! [`bound`]: the kernel looks up the path's pure spelling, every name of it; the seam resolves
+//! the path only where that lookup finds an entry; and the entry at the resolved path is held
+//! to the one the lookup found, by device and inode. The judge reads the manifest at the
+//! resolved path, and a credited section records that path beside the digest the receipt
+//! holds, which the judge held to the bytes it read there. A link on the given path that moves
+//! behind the resolution changes neither the file judged nor the path recorded.
+//!
+//! A path that does not resolve gives no credit and no error of the finish: one with an absent
+//! name, a link that loops or a name the system cannot traverse, one whose resolution fails,
+//! and one whose resolved path names another entry than the lookup found. The judge is not
+//! asked and the proof is withheld. The refusal, that the receipt cannot be judged against the
+//! manifest, with the path as given and the lookup's error or the resolved path that differs,
+//! goes to the section through `fail` of the section: it sets the inconclusive verdict and the
+//! first failure only where no failure stands, and a failure that stands keeps its place. The
+//! proof is withheld either way.
 
-use std::fs::File;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Duration;
 
+use super::bound::{Unbound, bound};
 use super::deadline::duration;
 use super::episode::{Episode, field};
 use super::failure::{Failure, SystemError};
@@ -47,7 +67,6 @@ use crate::hardware_lane::HELD;
 use crate::host_stop::{Files, Record};
 use crate::json::{self, Integer, Object, Value};
 use crate::ownership::{Opened, open_regular};
-use crate::paths;
 use crate::python::{equal, hexdigest, repr, str_of, truthy};
 use crate::text::{Text, text};
 
@@ -316,9 +335,49 @@ impl<C: Case> Episode<'_, C> {
             return Ok(Proof::Due);
         }
         let manifest = self.invocation.hardware_manifest;
+        let unjudged = |why: Text| {
+            text!(
+                "the case's lane receipt cannot be judged against the hardware manifest ",
+                manifest,
+                ": ",
+                why
+            )
+        };
+        // One resolution of the manifest's path serves the judgment and the record: the judge
+        // reads the manifest at the resolved path, and the section names that path beside the
+        // digest the judge held to the file there. `bound` looks the path up in the kernel as
+        // spelled, every name of it, ahead of the resolution, and holds the entry at the
+        // resolved path to the device and the inode that lookup found. A path the system
+        // cannot traverse, or one whose resolved name is another entry, so resolves to no
+        // file, and the receipt is then one that cannot be judged.
+        let spelled = pure(manifest);
+        let identity =
+            |path: &Path| fs::metadata(path).map(|found| ((found.dev(), found.ino()), ()));
+        let resolved = bound(&spelled, identity, |path| seam.resolve(path));
+        record.read()?;
+        let resolved = match resolved {
+            Ok((resolved, ())) => resolved,
+            Err(unbound) => {
+                let why = match unbound {
+                    Unbound::Unresolved(error) => Text::from(error.to_string()),
+                    Unbound::Unseen(resolved, error) => text!(
+                        "the resolved path ",
+                        resolved.as_path(),
+                        " cannot be looked up: ",
+                        error.to_string()
+                    ),
+                    Unbound::Another(resolved) => text!(
+                        "the resolved path ",
+                        resolved.as_path(),
+                        " names another file than the path as given"
+                    ),
+                };
+                return self.rejected(record, unjudged(why));
+            }
+        };
         let judgment = judge::Judgment {
             top: self.invocation.top,
-            hardware_manifest: manifest,
+            hardware_manifest: &resolved,
             identity: self.launch_identity.as_ref().unwrap_or(&Value::Null),
             receipt: &reading.data,
         };
@@ -326,29 +385,16 @@ impl<C: Case> Episode<'_, C> {
         record.read()?;
         let defect = match judged {
             Judged::Reasons(reasons) => reasons.into_iter().next(),
-            Judged::Unjudged(why) => Some(text!(
-                "the case's lane receipt cannot be judged against the hardware manifest ",
-                manifest,
-                ": ",
-                why
-            )),
+            Judged::Unjudged(why) => Some(unjudged(why)),
         };
         if let Some(defect) = defect {
-            let reason = text!(
-                "the hardware judge rejects the case's lane receipt: ",
-                defect
-            );
-            self.fail(record, inconclusive, reason, None)?;
-            return Ok(Proof::Withheld);
+            return self.rejected(record, defect);
         }
         let Some(digest) = reading.manifest_sha256 else {
             return Err(Failure::Unreadable(Text::from(
                 "the credited lane receipt holds no manifest_sha256",
             )));
         };
-        let resolved = paths::resolve(manifest).map_err(system);
-        record.read()?;
-        let resolved = resolved?;
         let mut named = Object::new();
         named.insert("path", Value::String(Text::from_os(resolved.as_os_str())));
         named.insert("sha256", digest);
@@ -394,6 +440,18 @@ impl<C: Case> Episode<'_, C> {
         record.read()?;
         self.section.disprove(reason);
         Ok(())
+    }
+
+    /// Withholds the proof for `defect`, for which the hardware judge rejects the case's lane
+    /// receipt. The refusal goes to the section through [`Episode::fail`]: it sets the
+    /// inconclusive verdict and the first failure only where no failure stands.
+    fn rejected(&mut self, record: &mut Record<'_>, defect: Text) -> Result<Proof, Failure> {
+        let reason = text!(
+            "the hardware judge rejects the case's lane receipt: ",
+            defect
+        );
+        self.fail(record, Verdict::Inconclusive, reason, None)?;
+        Ok(Proof::Withheld)
     }
 }
 
