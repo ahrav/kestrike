@@ -58,8 +58,9 @@ nothing to `PollReport::failed`, where it wrote `EIO`, and
 counts a failed poll by `failed`, so the refusal alone no longer moves its
 `failed_polls` and `last_failure`, which a hosted service reads through
 its counters; a failure that the same turn recorded beside the refusal
-still moves both. The fetch report counts no retry for a GET that
-leaves behind such a refusal.
+still moves both. The refusal and the next offer count no retry of their
+own; a GET whose retry had fallen due ahead of the refusal keeps that one
+counted.
 
 Limits: the refusal gives no send sequence back. A frame that is put back
 takes a new sequence when it is staged again, as behind `Ok(0)`, so the
