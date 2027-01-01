@@ -20,7 +20,7 @@
 //! version, so each case judges the bytes surfaced by the first GET of each start.
 
 use super::held_write::durable;
-use super::hold_order::{acknowledge, covered};
+use super::hold_order::{acknowledged, covered};
 use super::readmitted::{fill_as, relabelled, restart_of};
 use super::*;
 use crate::storage::warm_sim::{block_unit, region};
@@ -62,14 +62,6 @@ struct Start {
     covers: (bool, bool),
     /// Bytes surfaced by the start's first GET of the member.
     surfaced: Vec<u8>,
-}
-
-#[derive(Debug)]
-struct Shown {
-    /// Counts the entries C's coverage page writes acknowledged.
-    acknowledged: usize,
-    /// D's start, then D's restart.
-    starts: Vec<Start>,
 }
 
 /// `get` includes member bytes the client received before a cut or failure.
@@ -121,7 +113,8 @@ fn first_answer(world: &mut World, serving: &mut Serving<'_>, named: u64) -> Sta
     }
 }
 
-fn run(named: u64) -> Shown {
+/// Runs the history with an INVALIDATE of the version `named`; returns D's start, then D's restart.
+fn run(named: u64) -> Vec<Start> {
     let mut world = World::new(CUT_OBJECTS, false);
     let (taken, _) = world.takeover(c_host());
     let taken = taken.expect("premise: C's takeover");
@@ -154,7 +147,11 @@ fn run(named: u64) -> Shown {
             held.is_some_and(|ended| ended.removed.is_none()),
             "premise: C's index holds version 8, and the INVALIDATE removes no entry"
         );
-        let acknowledged = acknowledge(world, c);
+        assert_eq!(
+            acknowledged(world, c),
+            [(object_key(MEMBER), interval)],
+            "premise: C's owner hands out the INVALIDATE's key and interval as acknowledged"
+        );
         assert_eq!(
             c.owner.held_invalidations(),
             0,
@@ -173,9 +170,9 @@ fn run(named: u64) -> Shown {
         );
         c.capture_pass();
         c.run_until_quiet();
-        (intact..durable(c), replaced_in, acknowledged)
+        (intact..durable(c), replaced_in)
     };
-    let (flipped, replaced_in, acknowledged) = serve(&mut world, taken, Source::Named, writer);
+    let (flipped, replaced_in) = serve(&mut world, taken, Source::Named, writer);
     let published_in = (world.journaled.iter()).find(|(_, n, _)| *n == MEMBER);
     let published_in = published_in.map(|&(_, _, lsn)| lsn);
     assert!(
@@ -223,10 +220,7 @@ fn run(named: u64) -> Shown {
         first_answer(world, d, named)
     };
     starts.push(serve(&mut world, restarted, Source::Named, again));
-    Shown {
-        acknowledged,
-        starts,
-    }
+    starts
 }
 
 /// C acknowledges an INVALIDATE of version 7 while its index holds version 8, and D's load restores version 7 from
@@ -238,15 +232,15 @@ fn run(named: u64) -> Shown {
 #[test]
 fn no_start_behind_a_flipped_last_block_serves_a_replaced_version_that_an_acknowledged_invalidate_names()
  {
-    let shown = run(PUBLISHED);
+    let starts = run(PUBLISHED);
     let purged = content(MEMBER, first(MEMBER));
-    for (at, start) in shown.starts.iter().enumerate() {
+    for (at, start) in starts.iter().enumerate() {
         let surfaced = &start.surfaced;
         assert!(
             surfaced.is_empty() || !purged.starts_with(surfaced),
             "start {at} behind the flipped block surfaced bytes of version 7, which C's acknowledged INVALIDATE \
              names (an owner that acknowledges with no coverage page write while its index holds version 8 \
-             fails here): {shown:?}"
+             fails here): {starts:?}"
         );
     }
 }
@@ -256,22 +250,18 @@ fn no_start_behind_a_flipped_last_block_serves_a_replaced_version_that_an_acknow
 #[test]
 fn each_start_behind_a_flipped_last_block_serves_the_replaced_version_when_the_invalidate_names_the_version_below()
  {
-    let shown = run(PUBLISHED - 1);
-    assert_eq!(
-        shown.acknowledged, 1,
-        "premise: one coverage page write acknowledges the INVALIDATE of version 6: {shown:?}"
-    );
+    let starts = run(PUBLISHED - 1);
     let published = content(MEMBER, first(MEMBER));
-    for (at, start) in shown.starts.iter().enumerate() {
+    for (at, start) in starts.iter().enumerate() {
         assert_eq!(
             start.covers,
             (true, false),
-            "premise: start {at}'s fenced coverage covers version 6 and admits version 7: {shown:?}"
+            "premise: start {at}'s fenced coverage covers version 6 and admits version 7: {starts:?}"
         );
         assert_eq!(
             start.surfaced, published,
             "start {at} behind the flipped block serves the bytes of version 7, which no INVALIDATE names: \
-             {shown:?}"
+             {starts:?}"
         );
     }
 }
