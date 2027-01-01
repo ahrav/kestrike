@@ -202,6 +202,18 @@ impl<'r> Asked<'r> {
             limit_us: cell.limit_us,
         })
     }
+
+    /// The bytes of the two arenas that the run's tenure stands on, the plan's and the stand's own, in that order, for the
+    /// run's check of the host's pages of 2 MiB. The stand maps the pools of the tenure's shape from those pages. The
+    /// plan's packets stand in the fixture's heap arena in this tree, which maps none of them, so the plan's figure is 0
+    /// here, and takes the packets' bytes with the change that maps them.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the shape's pools.
+    pub(super) fn arenas(&self) -> Result<[usize; 2], String> {
+        Ok([0, self.shape.pools()?.backing_len()])
+    }
 }
 
 /// The tenure's shape for a workload that is planned as `cell`: its population under the module's shape record.

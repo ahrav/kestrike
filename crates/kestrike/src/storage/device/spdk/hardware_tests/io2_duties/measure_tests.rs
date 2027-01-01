@@ -30,6 +30,7 @@ use super::sizing::Plan;
 use super::span_tests::spanned;
 use super::tenure_tests::shape;
 use crate::storage::CpuSet;
+use crate::storage::owner_fixture::TestPlatform;
 
 /// The serial of the volume that [`shown`] shows, and another volume's.
 const OWN: &str = "vol0123456789abcdef0";
@@ -99,18 +100,35 @@ fn once_free<T>(mut ask: impl FnMut() -> Option<T>) -> Option<T> {
     }
 }
 
-/// A run starts where its host holds a page of 2 MiB free for each that the two arenas map, a page begun counted whole:
-/// 70 for 146,800,640 bytes and 1 for one byte. One page fewer refuses the run by both figures, and so does a count that
-/// did not read.
+/// A run starts where its host holds a page of 2 MiB free for each that the two arenas map, a page begun counted whole
+/// and each arena rounded by itself: 70 for 146,800,640 bytes and 1 for one byte, and 2 and 2 for two arenas of 3 MiB,
+/// whose sum would round to 3. One page fewer refuses the run by both figures, and so does a count that did not read,
+/// and a share of the cell's pages that the two arenas pass. The run's tenure states its two arenas for that check: the
+/// plan's, which maps no page in this tree, and the stand's, which is the arena that the rig holds.
 #[test]
 fn a_run_whose_host_cannot_map_both_arenas_is_refused_by_both_figures() {
     let arenas = [146_800_640, 1];
-    let line = r#"HUGEPAGES {"asked":71,"free":71,"plan":70,"stand":1}"#;
-    assert_eq!(mapped(arenas, Some(71)).as_deref(), Ok(line));
+    let figures = json!({"asked": 71, "free": 71, "plan": 70, "stand": 1, "share": null});
+    assert_eq!(mapped(arenas, None, Some(71)), Ok(figures));
     let short = "hugepages: 70 free pages of 2 MiB, fewer than the 71 that the plan's arena and the stand's map";
-    assert_eq!(mapped(arenas, Some(70)), Err(short.to_owned()));
+    assert_eq!(mapped(arenas, None, Some(70)), Err(short.to_owned()));
     let unread = "hugepages: the host's count of free pages of 2 MiB does not read";
-    assert_eq!(mapped(arenas, None), Err(unread.to_owned()));
+    assert_eq!(mapped(arenas, None, None), Err(unread.to_owned()));
+    let apart = json!({"asked": 4, "free": 4, "plan": 2, "stand": 2, "share": 4});
+    assert_eq!(mapped([3 << 20, 3 << 20], Some(4), Some(4)), Ok(apart));
+    assert!(mapped([3 << 20, 3 << 20], None, Some(3)).is_err());
+    let above =
+        "hugepages: the plan's arena and the stand's map 4 pages of 2 MiB, above the share of 3";
+    assert_eq!(
+        mapped([3 << 20, 3 << 20], Some(3), Some(9)),
+        Err(above.to_owned())
+    );
+    let (cell, tape) = small();
+    let asked = Asked::of(&cell, &tape).unwrap();
+    let held = asked.shape.arena(TestPlatform::heap(4096));
+    let stand = held.config().backing_len();
+    assert_eq!(asked.arenas(), Ok([0, stand]));
+    assert!(stand > 0);
 }
 
 /// A run that names no serial is refused by the variable's name, and it asked for no other variable by then: so it read no

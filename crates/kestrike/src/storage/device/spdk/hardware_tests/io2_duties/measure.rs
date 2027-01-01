@@ -33,9 +33,9 @@ use super::super::cell::binding::{self, Binder, HeldLog, Host, Manifest, OwnerLo
 use super::super::cell::commands::lifecycle;
 use super::super::cell::inputs::{Base, Inputs, USAGE};
 use super::super::cell::measure::{
-    Admitted, Checked, Device, MARK_PAUSE, Standing, Stopped, Untenured, WHOLE_READ, admit,
-    approved, begun, bind, checked, clock_us, finished_held, inside, mark_written, parted, queued,
-    regular, runnable, sealing_inputs, settled, staged, state_rule, timely,
+    Admitted, Checked, Device, FREE_PAGES, MARK_PAUSE, Standing, Stopped, Untenured, WHOLE_READ,
+    admit, approved, begun, bind, checked, clock_us, finished_held, inside, mark_written, parted,
+    queued, regular, runnable, sealing_inputs, settled, staged, state_rule, timely,
 };
 use super::super::cell::owner::Cpus;
 use super::super::cell::record::{Ended, IDENTITY, RECORD, Released, SAMPLES, identity, membered};
@@ -596,24 +596,44 @@ impl End<'_> {
     }
 }
 
-/// The run's start line: the pages of 2 MiB that the host holds free, beside those that the plan's arena and the stand's
-/// own map together, whose bytes `arenas` states in that order. The environment draws from the same pages and is not
-/// counted here. No arena is made smaller to fit.
+/// The pages of 2 MiB that the host holds free, beside those that the plan's arena and the stand's own map together, whose
+/// bytes `arenas` states in that order, each rounded up by itself, and beside the share of pages that the run's caller
+/// stated for the cell, where it stated one. The environment draws from the same pages and is not counted here. No arena
+/// is made smaller to fit. The run holds its arenas to it ahead of its tenure, states the figures in its start line
+/// `HUGEPAGES` and in `RECORD`, and refuses on a host that cannot map both.
 ///
 /// # Errors
 ///
-/// Both figures, where the host holds fewer pages free than the two arenas map, or its count that did not read.
-pub(super) fn mapped(arenas: [usize; 2], free: Option<u64>) -> Result<String, String> {
+/// Both figures, where the two arenas map more pages than the share or than the host holds free, or the host's count
+/// that did not read.
+pub(super) fn mapped(
+    arenas: [usize; 2],
+    share: Option<u64>,
+    free: Option<u64>,
+) -> Result<Value, String> {
     let [plan, stand] = arenas.map(|bytes| bytes.div_ceil(HugepageSize::TwoMiB.bytes()) as u64);
     let asked = plan + stand;
+    if let Some(share) = share.filter(|share| asked > *share) {
+        return Err(format!(
+            "hugepages: the plan's arena and the stand's map {asked} pages of 2 MiB, above the share of {share}"
+        ));
+    }
     let free = free.ok_or("hugepages: the host's count of free pages of 2 MiB does not read")?;
     if free < asked {
         return Err(format!(
             "hugepages: {free} free pages of 2 MiB, fewer than the {asked} that the plan's arena and the stand's map"
         ));
     }
-    let line = json!({"free": free, "asked": asked, "plan": plan, "stand": stand});
-    Ok(format!("HUGEPAGES {line}"))
+    Ok(json!({"free": free, "asked": asked, "plan": plan, "stand": stand, "share": share}))
+}
+
+/// The host's count of free pages of 2 MiB, and none where its file does not read as a count.
+fn free_pages() -> Option<u64> {
+    let count = std::fs::read_to_string(FREE_PAGES).ok()?;
+    let count = count.strip_suffix('\n').unwrap_or(&count);
+    let plain = count == "0" || !count.starts_with('0');
+    let digits = !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit());
+    (plain && digits).then(|| count.parse().ok()).flatten()
 }
 
 /// Holds each line of the run, and each line that SPDK and DPDK log, until the run returns.
@@ -678,7 +698,7 @@ fn measured(var: Var<'_>) -> i32 {
         ..inputs
     };
     let steps = Io2::over(Binder::new(host, inputs.state.clone()));
-    let stated = Stated {
+    let mut stated = Stated {
         executable_sha256,
         workload_sha256: sha256_of(&bytes),
         manifest_sha256: manifest.as_ref().ok().map(|read| read.sha256().to_owned()),
@@ -689,6 +709,7 @@ fn measured(var: Var<'_>) -> i32 {
     };
     let mut now = clock_us;
     let mut custody = None;
+    let mut mapping = None;
     let bound = begun(&binding::held_state(&lock), &device, left)
         .and_then(|()| timely(&mut now, limit_us, &device, lock))
         .and_then(|lock| {
@@ -715,6 +736,13 @@ fn measured(var: Var<'_>) -> i32 {
             let ran = staged(tape, &mut now, limit_us, |tape| {
                 let cell = workload.sized(&plan, tape).map_err(Untenured::refused)?;
                 let asked = Asked::of(&cell, tape).map_err(Untenured::refused)?;
+                // The host's free pages are held to the run's arenas ahead of the tenure: on a host that cannot map
+                // them the run maps none, zeroes nothing and writes nothing to the volume.
+                let pages = (asked.arenas())
+                    .and_then(|arenas| mapped(arenas, inputs.hugepages, free_pages()))
+                    .map_err(Untenured::refused)?;
+                said::said(format_args!("HUGEPAGES {pages}"));
+                mapping = Some(pages);
                 let of = host_form::tenures(
                     (&inputs.state, guard.identity()),
                     (&binding, &asked.shape),
@@ -748,6 +776,10 @@ fn measured(var: Var<'_>) -> i32 {
         },
     };
     let unstopped = behind.unstopped;
+    // The figures of the run's own check of its arenas stand in the place of the input check's, which read another shape.
+    if mapping.is_some() {
+        stated.hugepages = mapping;
+    }
     let sealing = custody.or_else(|| retaken(&inputs.state, &guard));
     let publishing = sealing.as_ref().filter(|lock| vacant(lock, &line));
     let end = End {
