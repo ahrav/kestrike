@@ -1133,17 +1133,23 @@ fn a_damaged_unit_costs_its_own_entries_and_no_other() {
         assert_eq!(retained(edit), failed("damage-account"), "{what}");
     }
 
-    let opened = |open: &str, code: &str| {
+    let opened = |open: &str, code: &str, session: u64| {
         let edit = |text: &str| {
             edited(text, |record| {
                 (record["open"], record["reason_code"]) = (open.into(), code.into());
+                record["session"] = ((1_u64 << 32) | session).into();
             })
         };
         behind.changed(&[("open", 2, &edit)], &behind.served)
     };
-    assert_eq!(opened("cold", "opened cold"), failed("damage-open"));
+    assert_eq!(opened("cold", "opened cold", 4), failed("damage-open"));
     let refusal = "LoadRefusal::StaleWrite cause=Saved";
-    assert_eq!(opened("refused", refusal), failed("open"));
+    assert_eq!(opened("refused", refusal, 2), failed("open"));
+    assert_eq!(
+        opened("refused", refusal, 4),
+        (2, None),
+        "a refused open that names its own tenure as the one ahead of it"
+    );
     let unnamed = behind.changed(&[("gated", 2, &naming(false))], &behind.served);
     assert_eq!(
         unnamed,
@@ -1304,6 +1310,7 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
                 "refused".into(),
                 "LoadRefusal::StaleWrite cause=Saved".into(),
             );
+            open["session"] = ((1_u64 << 32) | 4).into();
         });
         let refusal = |_: &str| {
             behind.status(3, |status, _| {
@@ -1439,6 +1446,17 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             under(2, &behind.served),
             failed("damage-session"),
             "{word:?}: a cold start under the session of the start ahead of the step"
+        );
+        assert_eq!(
+            under(4, &behind.served),
+            failed("damage-session"),
+            "{word:?}: a cold start under the session of the refused start ahead of it"
+        );
+        let elsewhere = refused(|open| open["session"] = ((1_u64 << 32) | 4).into());
+        assert_eq!(
+            judged(&[("open", 2, &elsewhere)]),
+            (2, None),
+            "{word:?}: a refused start behind another tenure than the one that the step followed"
         );
         assert_eq!(
             under(8, &behind.served),

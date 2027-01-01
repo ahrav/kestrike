@@ -3840,7 +3840,7 @@ states them for each start, with `bare`, whether the status is the one that a co
 | `check:damage-lost` | `checkpoint-unit` and `none`: another key whose last ledger line is a fill answered no hit |
 | `check:damage-revived` | a journal word: a key answered a fill that stands in the ledger's rows ahead of the step, whatever session the second start names |
 | `check:damage-refill` | under every word: a key that the check filled again, and whose fill the owner acknowledged, answers no hit behind it. The standing check fills again behind a kill, where the last start opened cold |
-| `check:damage-session` | under every word: the last start opened under a session that is not above that of the accepted open ahead of the step |
+| `check:damage-session` | under every word: the last start opened under a session that is not above that of the tenure ahead of its own, which is the accepted open's ahead of the step and behind a journal word the refused start's |
 
 The entry of a warm start states open metadata and no refusal. Of its losses it states one failed unit of the class
 `Chunk` behind `checkpoint-unit` and none behind `none`, and no more: no unread unit, no damaged suffix, no suffix
@@ -3887,6 +3887,7 @@ starts it judges:
   another tenure than the start's, and one that is not its status's own by the host agent's rule (`own_entry` in
   `crates/kestrike/src/host/agent.rs`). An accepted open names its session. The refused start's tenure is the one
   behind the accepted open ahead of the step;
+- a refused open names the session of another tenure than the one ahead of its own, where it names one;
 - the last start's session leaves a tenure between it and the accepted open ahead of the step that no judged start
   took: which one was the refused start's is then not told;
 - a judged start's gated record does not read or does not go with its open record. An accepted open needs one, and a

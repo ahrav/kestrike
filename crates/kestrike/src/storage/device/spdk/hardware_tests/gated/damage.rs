@@ -1729,6 +1729,8 @@ struct Account {
     bare: bool,
     /// The session of the accepted open ahead of the step.
     ahead: Option<u64>,
+    /// The session of the tenure ahead of this start's own. Each start behind the step takes one tenure.
+    behind: Option<u64>,
 }
 
 impl Account {
@@ -1776,29 +1778,46 @@ impl Account {
             entry,
             bare,
             ahead: None,
+            behind: None,
         })
     }
 
-    /// Takes the entry away where its tenure is not this start's. An accepted open names its session. A refused one
-    /// names that of the tenure ahead of its own: its tenure is the one behind the accepted open `ahead` of the step.
-    fn tenured(&mut self, ahead: Option<u64>) {
+    /// Places the start behind `place` others of the cycle and the accepted open `ahead` of the step, and takes its entry
+    /// away where the entry's tenure is not this start's. An accepted open names its session. A refused one names that of
+    /// the tenure ahead of its own: its tenure is the next one.
+    ///
+    /// # Errors
+    ///
+    /// The reason, for a refused open that names the session of another tenure than the one ahead of it: it is none of
+    /// this start's.
+    fn tenured(&mut self, ahead: Option<u64>, place: u64) -> Result<(), String> {
         self.ahead = ahead;
+        self.behind = ahead.map(|ahead| ahead + TENURE * place);
+        let (ordinal, open) = (self.ordinal, &self.open);
+        let refused = open.open == Opened::Refused;
+        if refused && open.session.is_some() && open.session != self.behind {
+            return Err(format!(
+                "start {ordinal} is refused behind session {:?}, and the tenure ahead of it has {:?}",
+                open.session, self.behind
+            ));
+        }
         let Ok(entry) = &self.entry else {
-            return;
+            return Ok(());
         };
         let tenure = entry.tenure;
         let session =
             tenure.map(|(generation, epoch)| session_of(generation.get() as u32, epoch.get()));
-        let judged = match self.open.open {
-            Opened::Refused => ahead.map(|ahead| ahead + TENURE),
-            Opened::Warm | Opened::Cold => self.open.session,
+        let judged = match refused {
+            true => self.behind.map(|behind| behind + TENURE),
+            false => open.session,
         };
         if session.is_none() || session != judged {
-            let name = record_name(status::STATUS, self.ordinal);
+            let name = record_name(status::STATUS, ordinal);
             self.entry = Err(format!(
                 "{name} holds the entry of another tenure: {tenure:?}"
             ));
         }
+        Ok(())
     }
 
     /// # Errors
@@ -1849,15 +1868,15 @@ impl Account {
         (self.open.open != open || !over).then_some(("check:damage-open", why))
     }
 
-    /// The failure of a start that opened under a session which is not above that of the accepted open ahead of the
-    /// step.
+    /// The failure of a start that opened under a session which is not above that of the tenure ahead of its own: the
+    /// accepted open's ahead of the step, or the refused start's behind it. It took a session again.
     fn again(&self) -> Failing {
-        let (own, ahead) = (self.open.session, self.ahead);
+        let (own, behind) = (self.open.session, self.behind);
         let why = format!(
-            "start {} opened under session {own:?}, and the start ahead of the step under {ahead:?}",
+            "start {} opened under session {own:?}, and the tenure ahead of it has {behind:?}",
             self.ordinal
         );
-        (own <= ahead).then_some(("check:damage-session", why))
+        (own <= behind).then_some(("check:damage-session", why))
     }
 
     /// The failure of a start whose entry states another load than `load`, or a count that its own load rules out.
@@ -2200,8 +2219,9 @@ impl Judging<'_> {
 /// of the step with no [`accepted`] open, a record of the step that is absent, that [`Damaged::read`] refuses or that
 /// does not stand ahead of the starts its word asks for, another record of the step in the cycle, an attempt of the
 /// step other than the one that its record states, a start whose open record does not read or whose gated record does
-/// not go with it, a last start that leaves a tenure between it and the start ahead of the step that no judged start
-/// took, and a warm start over a reading of the clock by which the cache holds no entry of an earlier process.
+/// not go with it, a refused open behind another tenure than the one ahead of it, a last start that leaves a tenure
+/// between it and the start ahead of the step that no judged start took, and a warm start over a reading of the clock by
+/// which the cache holds no entry of an earlier process.
 fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     plain(exercise)?;
@@ -2245,8 +2265,8 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
     let starts = (first..=last).map(|ordinal| Account::read(exercise, ordinal, &record));
     let mut starts: Vec<Account> = starts.collect::<Result<_, _>>()?;
     // Each start takes one tenure, so a last start further on leaves one between them that no judged start's record
-    // shows, and which of the two was the refused start's nothing tells. One no further on than the start ahead of the
-    // step took a session again, which the check fails.
+    // shows, and which of the two was the refused start's nothing tells. One no further on than the tenure ahead of its
+    // own took a session again, which the check fails.
     let furthest = ahead.session.map(|ahead| ahead + TENURE * word.starts());
     let session = starts.last().and_then(|last| last.open.session);
     if session > furthest {
@@ -2256,8 +2276,8 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
             ahead.session
         ));
     }
-    for start in &mut starts {
-        start.tenured(ahead.session);
+    for (place, start) in (0..).zip(&mut starts) {
+        start.tenured(ahead.session, place)?;
     }
     match starts.iter().find(|start| start.open.emptied()) {
         Some(start) => Err(format!(
