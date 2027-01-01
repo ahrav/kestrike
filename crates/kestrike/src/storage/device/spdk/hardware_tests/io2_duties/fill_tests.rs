@@ -24,7 +24,7 @@ use super::log::{Sample, Sampling, gate};
 use super::log_tests::{SESSION, sample};
 use super::passes::{Flight, Passes, Requests};
 use super::rows::FILL;
-use super::sizing::{Plan, RECORD};
+use super::sizing::{Plan, RECORD, TIME_CEILING_NS};
 use super::sizing_tests::small;
 use super::span::Spanned;
 use super::span_tests::spanned;
@@ -839,6 +839,10 @@ enum Holds {
 /// The case reads the passes itself, beside the span, in the same turns. It opens a span of its own at the naming, and
 /// closes it 10 ms behind the next view or later, at a turn in which the storage still shows no start. So no pass stood in
 /// flight for any of that time, and the count gives the whole of it. A count that the view ends is 10 ms short or more.
+///
+/// The capture is one whose Publish reached the store two of the policy's ceilings or more behind the naming ahead of it.
+/// So the view behind its own naming stands more than a ceiling behind the start of its pass, and a count that takes that
+/// for the next start ends there as well.
 #[test]
 fn a_view_ahead_of_a_start_that_refused_steps_hold_back_ends_no_gap() {
     let sized = (small(400, &[(0, 8_076)], RECORD).unwrap(), vec![400]);
@@ -866,7 +870,7 @@ fn held_back(play: &Play<'_>) -> Option<Flight> {
     let (mut clients, mut named, mut age, mut plays) = (None, None, None, 0);
     let (mut passes, mut stands) = (Passes::default(), Holds::Waits);
     let writes = Arc::new((AtomicBool::new(false), AtomicBool::new(false)));
-    let mut flight = None;
+    let (mut named_us, mut flight) = (None, None);
     played(play, &mut |(turn, at_us), lock, span| {
         plays += u32::from(turn.client.borrow().in_flight() > 0);
         let over = span();
@@ -897,8 +901,12 @@ fn held_back(play: &Play<'_>) -> Option<Flight> {
         let last = std::mem::replace(&mut age, turn.view_age_us);
         let fell = (age.zip(last)).is_some_and(|(age_us, last_us)| age_us < last_us);
         let naming = named.replace(next) != Some(next);
+        if naming {
+            named_us = Some(at_us);
+        }
+        let long = named_us.is_some_and(|named_us| at_us >= named_us + 2 * TIME_CEILING_NS / 1_000);
         let stored = match stands {
-            Holds::Waits if plays > 50 => {
+            Holds::Waits if plays > 50 && long => {
                 let read = reader.read::<ShardRecord>(*key).unwrap();
                 read.value().checkpoint.map(|named| named.capture)
             }
