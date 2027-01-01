@@ -29,6 +29,12 @@
 //!   Two returns leave an entry it found at the record's name at the displaced name instead, kept and named
 //!   in the write's error: a swap back that fails, and a swap back that moves a file other than the written
 //!   file from the record's name to the displaced name.
+//! - REMOVES-READ: a removal by a caller that decoded the record ([`Mappings::discard_read`]) unlinks the file
+//!   that caller read and no other. It compares the entry at the record's displaced name, where its own move
+//!   took it, and every other entry goes back to the record's name with its inode and its bytes. A move back
+//!   that fails leaves the entry at the displaced name, and the removal's error names that name. A removal that
+//!   ended between its move and its unlink leaves the record there, and the next bind or release of the
+//!   directory moves it back ahead of its first look at the record ([`Mappings::returned_in`]).
 //!
 //! Each read of [`Mappings`] that opens the record's file decodes the file's bytes in one call that also takes
 //! their SHA-256 (`Mappings::decoded`), so the digest such a read returns is that of the bytes its record came
@@ -75,6 +81,13 @@ pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 /// that ends in the suffix, in any ASCII case, so a record's name differs from every record's displaced name,
 /// and [`staged_record`] maps no such name, so no staging sweep lists or removes an entry under one.
 pub(crate) const DISPLACED_SUFFIX: &str = ".displaced";
+
+/// The displaced name of the record `name`.
+fn displaced(name: &OsStr) -> OsString {
+    let mut displaced = name.to_owned();
+    displaced.push(DISPLACED_SUFFIX);
+    displaced
+}
 
 /// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
 /// `staged_record` matches the suffix case-insensitively.
@@ -2161,8 +2174,7 @@ impl Mappings {
             }
             Err(error) => return Err(error),
         }
-        let mut displaced = name.to_owned();
-        displaced.push(DISPLACED_SUFFIX);
+        let displaced = displaced(name);
         let moved = step(RecordStep::Rename, || {
             directory.rename_noreplace(staging, &displaced)
         });
@@ -2370,6 +2382,86 @@ impl Mappings {
     pub(crate) fn discard_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
         step(RecordStep::Unlink, || directory.unlink(name))?;
         Self::sync_in(directory)
+    }
+
+    /// REMOVES-READ: removes the entry `name` of `directory` durably where it is `read`, the file whose bytes the
+    /// caller decoded. An unlink takes what its name links at the call, so one of `name` behind a look at it can
+    /// take an entry that came between the two. The removal therefore looks at `name`, moves the entry to the
+    /// record's displaced name with no entry replaced, looks at it there and unlinks it there. An entry that is
+    /// another file, or that the look or the unlink fails on, goes back to `name` with no entry replaced.
+    ///
+    /// The comparison is of the file and not of its bytes: a change of `read` in place is removed with it. A process
+    /// that ends between the move and the unlink leaves the entry at the displaced name, and
+    /// [`returned_in`](Self::returned_in) moves it back.
+    ///
+    /// # Errors
+    ///
+    /// With every entry where it stood: [`Unconfirmed::Displaced`] where `name` links another file than `read` or
+    /// none, `AlreadyExists` with [`DisplacedTaken`] under it where an entry stands at the displaced name, and the
+    /// error of a look, of the move or of the unlink. Behind the move, the error of a move back that failed, with a
+    /// text that names the displaced name, where the entry may stand. An error from opening or syncing `directory`
+    /// follows a completed unlink or a completed move back.
+    pub(crate) fn discard_read(
+        directory: &HeldDirectory,
+        name: &OsStr,
+        read: &File,
+    ) -> io::Result<()> {
+        step(RecordStep::Unlink, || {
+            Self::unlink_read(directory, name, read)
+        })?;
+        Self::sync_in(directory)
+    }
+
+    fn unlink_read(directory: &HeldDirectory, name: &OsStr, read: &File) -> io::Result<()> {
+        let holds = |at: &OsStr| match directory.links(at, read) {
+            Ok(true) => Ok(()),
+            Err(unread) if unread.kind() != io::ErrorKind::NotFound => Err(unread),
+            _ => Err(Unconfirmed::Displaced.error()),
+        };
+        holds(name)?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("recordMove");
+        let displaced = displaced(name);
+        let moved = directory.rename_noreplace(name, &displaced);
+        moved.map_err(|refused| match refused.kind() {
+            io::ErrorKind::AlreadyExists => DisplacedTaken::refusal(&displaced, refused),
+            _ => unflagged(refused),
+        })?;
+        let removed = holds(&displaced).and_then(|()| directory.unlink(&displaced));
+        if removed.is_err() {
+            let back = directory.rename_noreplace(&displaced, name);
+            back.map_err(|failed| {
+                let text = format!(
+                    "the move back from the displaced name {displaced:?} to the record's name failed: the entry \
+                     that stood at the record's name may stand at the displaced name"
+                );
+                Precondition::error(text, failed)
+            })?;
+            Self::sync_in(directory)?;
+        }
+        removed
+    }
+
+    /// REMOVES-READ: moves the entry at the displaced name of the record `name` back to `name`, where a
+    /// [`discard_read`](Self::discard_read) that ended between its move and its unlink left it, and syncs the
+    /// directory. An entry that stands at `name` stays, and the one at the displaced name with it. The caller holds
+    /// the directory's owner lock, so no removal is under way.
+    ///
+    /// # Errors
+    ///
+    /// The error of the look at the displaced name or of the move, with nothing moved, and the error of opening or
+    /// syncing `directory` behind the move.
+    pub(crate) fn returned_in(directory: &HeldDirectory, name: &OsStr) -> io::Result<()> {
+        let displaced = displaced(name);
+        let moved = (directory.link_metadata(&displaced))
+            .and_then(|_| directory.rename_noreplace(&displaced, name));
+        match moved {
+            Ok(()) => Self::sync_in(directory),
+            Err(left) => match left.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::AlreadyExists => Ok(()),
+                _ => Err(left),
+            },
+        }
     }
 
     /// Removes the entry `name` of `directory` durably. An absent entry counts as removed only behind a sync of

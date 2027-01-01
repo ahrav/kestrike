@@ -4990,7 +4990,7 @@
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",
    "region": [{"flat": true}, {"after": "fn released("}, {"before": "fn check_clear("}],
-   "order": ["self.check_clear(&devices, mappings.nvme.as_ref().filter(|_| detached))?;", "false => match self.restore_checked(&mappings, &devices, detached, identified, left)? {", "left if left.is_empty() => Released::Restored,", "left => Released::Skipped { left },", "let (directory, record) = (lock.directory(), OsStr::new(MAPPINGS_NAME));", "Mappings::discard_in(directory, record)", "step: \"mappings\","],
+   "order": ["self.check_clear(&devices, mappings.nvme.as_ref().filter(|_| detached))?;", "false => match self.restore_checked(&mappings, &devices, detached, identified, left)? {", "left if left.is_empty() => Released::Restored,", "left => Released::Skipped { left },", "let (directory, record) = (lock.directory(), OsStr::new(MAPPINGS_NAME));", "Mappings::discard_read(directory, record, &pin)", "step: \"mappings\","],
    "count": {"step: \"mappings\",": 1}},
   {"case": "a_committed_bind_runbook_states_the_precondition_its_read_and_what_a_miss_costs",
    "document": "crates/kestrike/src/bind/binder.rs",

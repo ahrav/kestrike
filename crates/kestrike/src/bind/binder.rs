@@ -46,6 +46,10 @@
 //! locks and the release returns the `mappings` step. A release that finds its record absent syncs the
 //! directory before it answers, and returns the sync's failure as a refusal. The thread drops the retained
 //! locks after a successful sync of that directory, or when the thread ends.
+//!
+//! A release acts on what it judged under its owner lock. The record that it removes is the file whose bytes it
+//! decoded ([`Mappings::discard_read`]): another file that takes the record's name behind that read stays, and
+//! the release refuses at its `mappings` step with its devices restored.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -243,6 +247,15 @@ pub enum Released {
 }
 
 type ReleaseRead = Result<(Released, String), io::Error>;
+
+/// The one read of the state directory's own record under the owner lock: the record, the SHA-256 of exactly the
+/// bytes it was decoded from, and the pin of the file that held them, which tells that file from every other one
+/// that takes the record's name behind the read.
+struct OwnRecord {
+    mappings: Mappings,
+    sha256: String,
+    pin: File,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Left {
@@ -1995,13 +2008,20 @@ impl<K: Kernel> Binder<K> {
         Ok((earlier.boot, mappings))
     }
 
-    fn own_record(&self, lock: &OwnerLock) -> Result<(Mappings, String), MappingsError> {
-        let directory = lock.directory();
-        let pin = directory.pinned(OsStr::new(MAPPINGS_NAME));
-        let pin = pin.map_err(MappingsError::Io)?;
+    /// Reads the state directory's own record. One that an ended removal set aside goes back to the record's name
+    /// first ([`Mappings::returned_in`]), so the read finds the record that the directory held at that end.
+    fn own_record(&self, lock: &OwnerLock) -> Result<OwnRecord, MappingsError> {
+        let (directory, name) = (lock.directory(), OsStr::new(MAPPINGS_NAME));
+        Mappings::returned_in(directory, name).map_err(MappingsError::Io)?;
+        let pin = directory.pinned(name).map_err(MappingsError::Io)?;
         let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
         let named = mappings_path(&self.state_dir);
-        trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&pin, rule))
+        let read = trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&pin, rule));
+        read.map(|(mappings, sha256)| OwnRecord {
+            mappings,
+            sha256,
+            pin,
+        })
     }
 
     fn earlier_record(
@@ -2009,8 +2029,9 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         lock: &OwnerLock,
     ) -> Result<Mappings, BindError> {
-        let (record, _) = checkpoint::step("readRecord", "", || self.own_record(lock))
-            .map_err(BindError::Mappings)?;
+        let record = checkpoint::step("readRecord", "", || self.own_record(lock))
+            .map_err(BindError::Mappings)?
+            .mappings;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         match record.check_current(&instance, &boot) {
             Ok(()) => return Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
@@ -2037,6 +2058,9 @@ impl<K: Kernel> Binder<K> {
     ) -> Result<Mappings, BindError> {
         let record = OsStr::new(MAPPINGS_NAME);
         let (controller, mut eni) = checkpoint::step("bindPreflight", "", || {
+            // A record that an ended removal set aside is one this directory holds, and refuses the bind as one.
+            Mappings::returned_in(lock.directory(), record)
+                .map_err(|error| BindError::Mappings(MappingsError::Io(error)))?;
             match lock.directory().link_metadata(record) {
                 Ok(entry) if entry.file_type().is_symlink() => {
                     let link = io::Error::from_raw_os_error(libc::ELOOP);
@@ -2216,7 +2240,7 @@ impl<K: Kernel> Binder<K> {
                 return Err(unkept(error));
             };
             let error = earlier_again(earlier, &error).err().unwrap_or(error);
-            let kept = (self.own_record(lock)).is_ok_and(|(kept, _)| kept.boot == earlier.boot);
+            let kept = (self.own_record(lock)).is_ok_and(|kept| kept.mappings.boot == earlier.boot);
             return Err(match kept {
                 true => BindError::EarlierKept {
                     error,
@@ -3169,7 +3193,10 @@ impl<K: Kernel> Binder<K> {
     /// `vfio-pci` without a guard or any third driver, which then writes
     /// nothing for it; `Network` when the device of an ENI selected for restoration fails to
     /// return; or the failed step with the device's actual state. The
-    /// unlink runs only after the restore or the clear returns `Ok`. Every
+    /// unlink runs only after the restore or the clear returns `Ok`, and it
+    /// takes the file whose bytes the release decoded and no other: where
+    /// another file stands at the record's name by then, that file stays
+    /// and the release returns the `mappings` step. Every
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
@@ -3363,9 +3390,7 @@ impl<K: Kernel> Binder<K> {
                 let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
                 let ended = match read {
-                    Ok((mappings, digest)) => self
-                        .released(others, expected, named, lock, mappings, digest)
-                        .map(Ok),
+                    Ok(read) => self.released(others, expected, named, lock, read).map(Ok),
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
                     {
@@ -3401,9 +3426,13 @@ impl<K: Kernel> Binder<K> {
         expected: Option<&str>,
         named: Option<Named<'_>>,
         lock: OwnerLock,
-        mappings: Mappings,
-        record_sha256: String,
+        read: OwnRecord,
     ) -> Result<(Released, String), BindError> {
+        let OwnRecord {
+            mappings,
+            sha256: record_sha256,
+            pin,
+        } = read;
         if expected.is_some_and(|expected| expected != record_sha256) {
             return Err(BindError::RecordChanged {
                 state_dir: self.state_dir.clone(),
@@ -3539,12 +3568,14 @@ impl<K: Kernel> Binder<K> {
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
         let (directory, record) = (lock.directory(), OsStr::new(MAPPINGS_NAME));
-        let discarded = checkpoint::step("unlink", "", || Mappings::discard_in(directory, record))
-            .map_err(|error| BindError::Step {
-                step: "mappings",
-                error: Some(error),
-                state: self.state(mappings.first_bdf()),
-            });
+        let discarded = checkpoint::step("unlink", "", || {
+            Mappings::discard_read(directory, record, &pin)
+        })
+        .map_err(|error| BindError::Step {
+            step: "mappings",
+            error: Some(error),
+            state: self.state(mappings.first_bdf()),
+        });
         // If removal and the record's metadata lookup both fail, the thread retains the device locks because an
         // unlink may still await a directory sync.
         if discarded.is_err() && directory.link_metadata(record).is_err() {
