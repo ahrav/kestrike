@@ -252,7 +252,7 @@ fn a_slot_of_an_owner_and_its_standby_answers_a_put_and_a_get_behind_the_takeove
 /// The case rejects a runtime that reads the clock anew for the admission it reports, and a stop that stamps the admissions it carries with its own reading: each passes a case that holds the stamp for presence alone.
 #[cfg_attr(
     miri,
-    ignore = "the packet layout comes from a native size computation"
+    ignore = "the owners' packet pools stand over leaked arenas, which the interpreter's leak check refuses"
 )]
 #[test]
 fn a_get_the_stop_ends_carries_the_reading_of_the_turn_that_admitted_it() {
