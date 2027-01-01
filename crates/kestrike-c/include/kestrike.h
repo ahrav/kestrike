@@ -78,9 +78,13 @@
  * shows no start and no stop under way. Ahead of each of the two notices, and
  * where its attempt is skipped, the parking thread sets the action of SIGINT,
  * SIGHUP and SIGQUIT to ignore for the whole process, over an action the
- * program set. From then on none of the three ends the process and no
- * handler of the program runs for them; SIGTERM keeps the action the program
- * gave it. The polling thread writes
+ * program set. The containment's notice is the parking supervisor's: the
+ * controller supervisor writes none, and each thread that asks it sets the
+ * three the same way as its first act, ahead of its exchange with the
+ * controller. From then on none of the three ends the process and no
+ * handler of the program runs for them, behind the controller's
+ * acknowledgement as well: the library sets none of them back. SIGTERM keeps
+ * the action the program gave it. The polling thread writes
  * none of the native libraries' lines: the queue takes a line without a
  * wait or drops and counts it, and a stop waits for that thread and, for at
  * most two seconds, for the queue's; a start that returns
@@ -1063,7 +1067,9 @@ uint32_t kestrike_version(void);
  * the port's stop itself stays unproven, or where a step of the release
  * passed the teardown watchdog's deadline. That binds the process the same
  * way, also where the controller supervisor read its acknowledgement and
- * the release then ran on.
+ * the release then ran on. Each thread the supervisor holds there first
+ * sets the action of SIGINT, SIGHUP and SIGQUIT to ignore, as kestrike_stop
+ * states for its first case.
  *
  * Returns KESTRIKE_REFUSED for a record that holds, beside a count or a
  * length above zero, a null list or path or a list off its element's
@@ -1115,9 +1121,7 @@ int32_t kestrike_start(const kestrike_config *config,
  * thread tells the containment and parks because the network function
  * could not be shown stopped, its bus mastering off and no request of its
  * own pending, behind a release with no proven stop of the port, or where
- * the polling thread unwound outside a turn and shows no release. In these
- * two cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
- * to ignore for the whole process, as the head of this file states. The
+ * the polling thread unwound outside a turn and shows no release. The
  * third is a turn's unwind: a turn of the polling thread's request driver
  * panicked, and the polling thread caught the unwind and contained the
  * runtime, with no supervisor asked and no thread parked. Its release
@@ -1127,6 +1131,20 @@ int32_t kestrike_start(const kestrike_config *config,
  * call returns so as well on a runtime that was contained before it.
  * Behind each the process stays alive until the host or the device is
  * confirmed contained from outside.
+ *
+ * In the first two cases the held thread first sets the action of SIGINT,
+ * SIGHUP and SIGQUIT to ignore for the whole process, as the head of this
+ * file states: a thread that parks ahead of its notice, and a thread that
+ * asks the controller supervisor ahead of its exchange, where it then
+ * waits for the acknowledgement with no bound. Nothing sets the three
+ * back, behind the controller's acknowledgement either. The third case
+ * changes no action by itself. The call can return ahead of the held
+ * thread's act, and its report reads the same in all three cases, so a
+ * program does not read the three actions off a stop's report: it sets the
+ * actions it needs ahead of kestrike_start. A program that wants a handler
+ * for one of the three behind a contained return installs it again itself,
+ * and a thread held later sets the three to ignore again; SIGTERM keeps
+ * the action the program gave it in every case.
  *
  * A program ends through this call: the library stops no runtime at the
  * process's exit.
