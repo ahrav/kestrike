@@ -31,10 +31,10 @@ use crate::failover::restart;
 use crate::failover::restart::tests::{host as owner_host, own, shard_now, store, volume_id};
 use crate::failover::retire::Target;
 use crate::failover::takeover::tests::{
-    a_holds_c_registered, b_host, bound_record, c_host, c_pair, card_after_cas, d_host, designate,
-    end_of, fence_among, fence_owner, fence_page_zero, holder_of, holder_on, instance_of, mark_of,
-    marked, rewrite, rewrite_volume, shard_record, stored_b, stored_c, successor_record, taken,
-    takeover_of, volume_now, with_c, with_c_and_b,
+    a_holds_c_registered, attach_b, b_host, bound_record, c_host, c_pair, card_after_cas, d_host,
+    designate, end_of, fence_among, fence_owner, fence_page_zero, holder_of, holder_on,
+    instance_of, mark_of, marked, rewrite, rewrite_volume, shard_record, stored_b, stored_c,
+    successor_record, taken, takeover_of, volume_now, with_c, with_c_and_b,
 };
 use crate::failover::takeover::{Check, Next};
 use crate::host::cause::Cause;
@@ -5842,7 +5842,7 @@ fn designate_former_owner(store: &Shared) {
 }
 
 /// The handoff's target raises the `E` of `store`'s record, which names it owner, as its restart does ahead of its
-/// Register.
+/// Register; where another host has taken the record since, that host does.
 fn target_raises(store: &Shared) {
     let mut target = client(store);
     let read = target.read::<ShardRecord>(Key::Shard(shard())).unwrap();
@@ -5855,7 +5855,8 @@ fn target_raises(store: &Shared) {
 /// once behind the wait's return, as a reader that comes late finds it. With `sampled` it is also taken at each period
 /// signal and at each call of the vetting step. That step runs behind a role read's publication and ahead of the
 /// takeover the read starts, and once more inside the started takeover, ahead of its write. A status that a later one
-/// replaced between two takes is not among them. A stop request in the third period ends a wait that nothing ended
+/// replaced between two takes is not among them. At its first call the step runs `behind_read`, which so stands between
+/// the role read and the takeover's own reads. A stop request in the third period ends a wait that nothing ended
 /// before it.
 fn former_owner_waits(
     store: &Shared,
@@ -5864,9 +5865,11 @@ fn former_owner_waits(
     found: crate::failover::report::RecoveryStatus,
     sampled: bool,
     nominate: &dyn Fn() -> Option<Revalidated>,
+    behind_read: impl FnOnce(),
 ) -> (Stood, Vec<super::Status>) {
     let (now, link) = (Cell::new(at), super::Link::default());
     let published = RefCell::new(Vec::new());
+    let behind_read = Cell::new(Some(behind_read));
     let take = || published.borrow_mut().extend(link.status.take());
     let sample = || {
         if sampled {
@@ -5879,6 +5882,9 @@ fn former_owner_waits(
         on_wait: Some(&|_| sample()),
         vet: &|_, _| {
             sample();
+            if let Some(behind_read) = behind_read.take() {
+                behind_read();
+            }
             Ok(())
         },
         pid,
@@ -5994,6 +6000,7 @@ fn a_former_owner_designated_behind_a_handoff_takes_the_shard_back_through_its_w
             RecoveryStatus::NO_ATTEMPT,
             true,
             &|| Some(witness),
+            || (),
         );
         let refused = arm != "preempted";
         let class = (RecoveryCheck::Holder, RecoveryNext::Restart);
@@ -6105,14 +6112,16 @@ fn a_former_owner_designated_behind_a_handoff_takes_the_shard_back_through_its_w
 /// itself: no tenure, and each field of its recovery part absent, the count of attempts among them.
 /// Where the write did not commit, the record still names the handoff's target, which raises its `E` here before the
 /// next wait. The recovery status that the first wait left keeps the whole target the takeover aimed at, its owner
-/// among it. The next wait is another run on a later reading of the clock: its status names that run, is sampled at
-/// that reading, and gives the attempt's age from the first wait's reading. That status carries the unknown write at
-/// the target the takeover aimed at, and not at the raised
-/// one, and the row fires once over its entry; the wait takes the shard over in the record at the fence's mark, with no
-/// nomination, and reruns on its own holder as the second attempt. Where the write committed, the record names the
-/// former owner, and its restart acquires the tenure as the second attempt; the row fires once over an entry of the
-/// owner's role in the phase `Recovering` that carries the attempt's part. Each arm runs with the cell taken through
-/// the wait, and once more with the cell read behind its return alone.
+/// among it. In one arm that is not the target of the role read: the nomination names B at one `E` above C's, the
+/// record moves to B between the role read and the takeover's own reads, and B is the one that raises its `E`. The
+/// next wait is another run on a later reading of the clock: its status names that run, is sampled at that reading, and
+/// gives the attempt's age from the first wait's reading. That status carries the unknown write at the target the
+/// takeover aimed at, and not at the raised one, and the row fires once over its entry; the wait takes the shard over
+/// in the record at the fence's mark, with no nomination, saves the raised target for it and reruns on its own holder
+/// as the second attempt. Where the write committed, the record names the former owner, and its restart acquires the
+/// tenure as the second attempt; the row fires once over an entry of the owner's role in the phase `Recovering` that
+/// carries the attempt's part. Each arm runs with the cell taken through the wait, and the arms in which the record
+/// stays once more with the cell read behind its return alone.
 ///
 /// The firings read two kinds of entry. Over a wait's status it is the entry that the status carries, with the status's
 /// own phase and exit label stamped on it. Over the committed write it is an entry that this case builds: its phase is
@@ -6137,31 +6146,54 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
         }
     };
     let fires = |entry: VolumeEntry| fired_on_entries("unknown-recovery-write", &[entry]);
-    for (arm, commit, sampled) in [
-        ("lost", false, true),
-        ("landed", true, true),
-        ("lost, read at the end", false, false),
-        ("landed, read at the end", true, false),
+    for (arm, commit, sampled, moved) in [
+        ("lost", false, true, false),
+        ("landed", true, true, false),
+        ("lost, read at the end", false, false, false),
+        ("landed, read at the end", true, false, false),
+        (
+            "lost, at a newer target than the role read's",
+            false,
+            true,
+            true,
+        ),
     ] {
         let store = handed_off();
         designate_former_owner(&store);
         // The handoff's target stopped ahead of its registration, so the former owner's pair is the table's one row.
         let registry = shared_table(vec![registrant(own(), 1, true)]);
-        let (standing, witness) = (c_standing(&store), witness_of(&store));
-        let armed = store.clone();
+        let (standing, read) = (c_standing(&store), witness_of(&store));
+        // The role read sees C at `E = 6`. Where the record moves, the nomination names B at `E = 7`, and the record
+        // comes to name B so, attached and marked as fenced, between that read and the takeover's own.
+        let (owner, attempts) = if moved { (b_host(), 7) } else { (c_host(), 6) };
+        let target = Target {
+            owner,
+            attempts,
+            ..read.target
+        };
+        let witness = Revalidated { target, ..read };
         let (waited, published) = former_owner_waits(
             &store,
             &registry,
             (7, 0),
             RecoveryStatus::NO_ATTEMPT,
             sampled,
-            &|| {
-                // The period's role read and the takeover's step-1 reads pass; its write times out.
-                for pass in [Arm::Pass; 4] {
-                    armed.schedule(pass);
+            &|| Some(witness),
+            || {
+                if moved {
+                    attach_b(&store);
+                    rewrite(&store, |record| ShardRecord {
+                        owner,
+                        attempts,
+                        ..record
+                    });
+                    fence_owner(&store);
                 }
-                armed.schedule(Arm::Timeout { commit });
-                Some(witness)
+                // The takeover's step-1 reads pass; its write times out.
+                for pass in [Arm::Pass; 2] {
+                    store.schedule(pass);
+                }
+                store.schedule(Arm::Timeout { commit });
             },
         );
         let rerun = Some(Exit::Rerun(Rerun::Takeover));
@@ -6207,7 +6239,7 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
         let next = role(&mut client(&store), shard(), &holder_of(owner_host()));
         let (record, held) = match commit {
             true => ((owner_host(), None, 7), Role::Restart),
-            false => ((c_host(), Some(owner_host()), 6), standby_role(&store)),
+            false => ((owner, Some(owner_host()), attempts), standby_role(&store)),
         };
         assert_eq!(
             (named(&store), next),
@@ -6239,25 +6271,35 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
             continue;
         }
 
-        // The recovery status keeps the whole target that the takeover aimed at, C at `E = 6`. The next wait's entry
-        // shows that target's `g` and `2E` alone, so its owner is read here, ahead of that wait.
-        let kept = waited.status.takeover(0).map(|(_, target)| target);
+        // The recovery status keeps the whole target that the takeover aimed at, which is the nomination's and, where
+        // the record moved, not the one that the role read gave. The next wait's entry shows that target's `g` and `2E`
+        // alone, so its owner is read here, ahead of that wait.
+        let kept = |status: RecoveryStatus| status.takeover(0).map(|(_, target)| target);
         assert_eq!(
-            kept.map(|target| (target.generation, target.owner, target.attempts)),
-            Some((witness.target.generation, c_host(), 6)),
+            kept(waited.status),
+            Some(target),
             "{arm}: the target that the recovery status kept"
         );
         target_raises(&store);
+        let raised = Target {
+            attempts: attempts + 1,
+            ..target
+        };
         // The next wait is another run, of process 8, and its clock reads 700 where the first wait's read 0.
-        let (next, published) =
-            former_owner_waits(&store, &registry, (8, 700), waited.status, sampled, &|| {
-                None
-            });
-        // The status names the target that the wait's own role read gives, C at `E = 7`. Its entry names the target the
-        // takeover aimed at, C at `E = 6`, by its tenure of `g = 3` and `2E = 12`, and the age of that takeover's
-        // attempt, which started at the first wait's reading of 0.
+        let (next, published) = former_owner_waits(
+            &store,
+            &registry,
+            (8, 700),
+            waited.status,
+            sampled,
+            &|| None,
+            || (),
+        );
+        // The status names the target that the wait's own role read gives, the raised one, and is sampled at that read.
+        // Its entry names the target the takeover aimed at by its tenure of `g = 3` and `2E`, and the age of that
+        // takeover's attempt, which started at the first wait's reading of 0.
         let entry = VolumeEntry {
-            tenure: ShardGeneration::new(3).zip(ActivatedEpoch::new(12)),
+            tenure: ShardGeneration::new(3).zip(ActivatedEpoch::new(2 * attempts)),
             recovery: Recovery {
                 age_us: Some(700),
                 ..unknown
@@ -6265,10 +6307,7 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
             ..standing.entry.expect("a standby's status has an entry")
         };
         let carrying = super::Status {
-            target: Some(Target {
-                attempts: 7,
-                ..witness.target
-            }),
+            target: Some(raised),
             entry: Some(entry),
             sampled_us: Some(700),
             ..super::Status::idle(shard(), volume_id(), run(8), Phase::Standby)
@@ -6294,7 +6333,7 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
         );
         assert_eq!(
             (commands(&registry), next.periods, named(&store)),
-            (vec!["report"], 1, (owner_host(), None, 8)),
+            (vec!["report"], 1, (owner_host(), None, attempts + 2)),
             "{arm}: the next wait's commands and periods, and the record behind it"
         );
         let part = Recovery {
@@ -6306,6 +6345,11 @@ fn a_takeover_write_of_unknown_outcome_leaves_the_wait_s_entry_without_its_recov
             (next.recovery, next.status.holds_slot()),
             (part, true),
             "{arm}: the recovery status the next wait left"
+        );
+        assert_eq!(
+            kept(next.status),
+            Some(raised),
+            "{arm}: the target that the next wait's takeover saved"
         );
     }
 }
