@@ -1538,10 +1538,13 @@ int32_t kestrike_take(kestrike_handle_token handle, kestrike_ticket ticket,
  * KESTRIKE_TAKEN_PENDING. A stop that gave its outcome, a containment and
  * a cancel of the request wake it. A wait that a containment woke writes
  * the completion with KESTRIKE_OUTCOME_CONTAINED, as kestrike_take does; a
- * stop whose report holds that outcome is such a containment. The
- * runtime's polling thread makes the wake of a caller that slept for its
- * completion, at the end of the turn that published it, and every other
- * request of the runtime waits for that wake. A caller that polls
+ * stop whose report holds that outcome is such a containment. The end
+ * of a turn of the runtime's polling thread makes the wake of each
+ * completion that the turn's end publishes and that a caller slept for,
+ * and every other request of the runtime waits for that wake. The start
+ * of a turn makes one more wake, that of a queued request, one that
+ * still waits in its entry, that reached its deadline and ends there
+ * unsent. A caller that polls
  * kestrike_take spares itself its own wake and not another caller's. A
  * program held to the product's latency has every caller of the runtime
  * poll kestrike_take, on every thread that uses the runtime's handle. A
