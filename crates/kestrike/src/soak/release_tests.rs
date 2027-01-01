@@ -7,7 +7,7 @@ use super::bound::{
 };
 use super::bound_tests::marked_tests::{HELD_ACT, Place};
 use super::release::{Releasing, released};
-use super::{AT_FLUSH, FillCause, SERVED, SMOKE, SoakConfig, SoakFailure};
+use super::{AT_FLUSH, FillCause, SERVED, SMOKE, SoakFailure};
 use crate::bind::{DeviceKind, HeldStart};
 use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, Registrant};
@@ -804,8 +804,8 @@ struct Soaked {
     /// The completion polls that each Report waits from the first flush of the close's cut on.
     late: Option<usize>,
     refuses_stop: bool,
-    /// The run's patience, where the controller's stop outlasts it.
-    outlasted: Option<Duration>,
+    /// Whether the controller's stop outlasts its patience. That ends at the disconnect, and the run keeps its own.
+    outlasted: bool,
 }
 
 struct Ended {
@@ -843,13 +843,11 @@ fn soaked(soak: &Soaked) -> Ended {
     let _second = (soak.refuses_stop).then(|| registration.device_attached());
     scripted_registers(false);
     scripted_medium();
-    if let Some(patience) = soak.outlasted {
-        Scripted::on_disconnect(Box::new(move || std::thread::sleep(patience)));
+    if soak.outlasted {
+        Scripted::on_disconnect(Box::new(|| {
+            connect::STOP_PATIENCE.set(Some(Duration::from_nanos(1)));
+        }));
     }
-    let config = SoakConfig {
-        patience: soak.outlasted.unwrap_or(SMOKE.patience),
-        ..SMOKE
-    };
     let own = disk.own();
     let host = soak.device_applies_commands;
     let host = host.then(|| (own.exhid.bytes(), 0));
@@ -891,7 +889,7 @@ fn soaked(soak: &Soaked) -> Ended {
             &arena,
             registration,
             disk,
-            config,
+            SMOKE,
             (serving, crate::storage::next_session()),
             &bound,
             receipt,
@@ -919,7 +917,7 @@ const CLEAN: Soaked = Soaked {
     device_applies_commands: true,
     late: None,
     refuses_stop: false,
-    outlasted: None,
+    outlasted: false,
 };
 const HEAD: &str =
     "{\"envelope\": {\"version\": 1, \"section\": \"soak\"}, \"soak\": {\"concluded\": ";
@@ -1063,7 +1061,7 @@ fn a_park_of_the_stop_behind_a_completed_release_says_that_a_report_showed_the_r
             let Parked { why, rows, printed } = parked("stop-park-lines", || {
                 let _ = soaked(&Soaked {
                     address: "scripted:soak-run-parked",
-                    outlasted: Some(Duration::from_secs(2)),
+                    outlasted: true,
                     ..CLEAN
                 });
             });
