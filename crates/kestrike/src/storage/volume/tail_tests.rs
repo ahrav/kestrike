@@ -1640,6 +1640,46 @@ fn a_panic_in_a_paged_fill_s_recorded_replacement_poisons_captures_even_during_u
     }
 }
 
+/// A paged fill of a vacant key records nothing at its publication and takes no member out: it leaves its own row pending for its page. A panic between its index store and its commit leaves that change part way all the same, so no capture starts behind it and the open log is closed with its next record's number as it stood, in a plain call and in a fill published by a destructor of an unwinding thread. Behind the panic the case takes no guard of the capture ahead of its read of the log, so the log reads closed only where the panic's unwind closed it.
+#[test]
+fn a_panic_in_a_paged_fill_of_a_vacant_key_poisons_captures_even_during_unwinding() {
+    let _kind = OfKind::hold(|facts| facts.kind = DeviceKind::Nvme);
+    let mut ends = Vec::new();
+    for unwinding in [false, true] {
+        let (storage, arena) = (answering(64), buffers());
+        let mut dev = tenure(&storage, &arena, 8);
+        dev.control.clear_capture();
+        let fill = sent(&storage, &mut dev, 1);
+        let (slot, own) = (fill.id().slot_index(), writes(&dev.control)[0].0);
+        end(&mut dev, own);
+        let (pool, before) = (storage.pool(), records(&storage));
+        let open = storage.with_suffix(|log| log.is_open());
+        assert_eq!(open, Ok(true), "premise: an open log of a usable capture");
+        CUT.set(Some(Cut::MidStores));
+        let volume = &mut dev.volume;
+        let publication = move || drop(fill.publish(volume, DEADLINE, TRIES, &mut budget()));
+        let ended = from_a_destructor(unwinding, Box::new(publication));
+        assert_eq!(
+            (
+                panicked("the fill", ended).as_str(),
+                pool.tail_places().pends(slot)
+            ),
+            ("publication cut at MidStores", true),
+            "premise: the panic stands behind a paged fill's change"
+        );
+        let started = storage.start_capture(1024, true, 1024);
+        let left = pool.capture_membership_lock().unwrap();
+        let appended = left.suffix.next_seq() - before;
+        ends.push((unwinding, started, left.suffix.is_open(), appended));
+    }
+    let poisoned = |unwinding: bool| (unwinding, Err(CaptureError::Poisoned), false, 0);
+    assert_eq!(
+        ends,
+        [poisoned(false), poisoned(true)],
+        "(unwinding, start, open log, records appended) behind each panic"
+    );
+}
+
 #[test]
 fn a_failed_page_takes_its_answered_objects_out_of_the_index() {
     failed_page(64);
