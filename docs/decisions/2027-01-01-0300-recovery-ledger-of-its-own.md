@@ -21,12 +21,13 @@ before the 33 rows came, with one path more, 25 in all:
 change of it opens each credited row of the older ledger.
 
 At its first landing, with 33 rows, the new contract froze 195 paths, and with
-the rows that followed, 65 in all, it freezes 338. Fifteen of the 195 belonged
+the rows that followed, 65 in all, it freezes 331. Fifteen of the 195 belonged
 to no one row: the row judge with its launcher and its lane, the tool
 `reproduce-test` by which it runs a row's test again under the mutant, the
 readers of that test's outcome and of its text, the files of the toolchain with
 the manifest that names the test targets, and the contract's own policy and
-project file. They are 33 today, by the eighteen that are named below. The other
+project file. They are 26 today: twelve came, which are named below, and one of
+the fifteen, a file of the test selector, went into its directory. The other
 180, which are 305 today, come from the rows: the file of each row's statement
 and of its mutant, which the ledger names, and the files that were found under
 the row's tests, which
@@ -41,7 +42,7 @@ the row's tests, which
   statement nor its mutant names;
 - `texts`: the traces, models, contracts and sources that a test reads as text.
 
-Eighteen files that belong to no one row came later. Four are the roots of the
+Twelve entries that belong to no one row came later. Four are the roots of the
 targets that hold the rows' tests, `lib.rs`, `net_unit.rs`, `failover_unit.rs`
 and `storage_unit.rs` of `crates/kestrike/src/`: their macros choose the tests
 that a target keeps. Two route the attributed unit tests among these four
@@ -52,16 +53,16 @@ the list, such as a `mod` line or a macro between one of these roots and a test,
 can take a test out of its target as well: then the lane's listing refuses the
 run, and not this list.
 
-The other twelve judge a run of the lane `long-run`, all under
-`crates/kestrike-tools/src/`. Nine are of `selector/`: `command.rs`, which reads
-the run and refuses it for a row that is not credited; `judges.rs`, which judges
-the run as a whole; `rows.rs`, `lane.rs` and `fleet_scenarios.rs`, which judge
-the lines of a row and read its members; `pattern.rs`, which matches a witness
-or a member in a line; and `input.rs`, `listing.rs` and `report.rs`, which read
-the run's text and the names of its cases. Three are what those read a line by:
-`classes.rs`, `python.rs` and `text.rs`. A change of one of the twelve can give
-the same output another verdict. The reader of the inventory's JSON is left out,
-as the inventory is.
+The other six are of the judge, all under `crates/kestrike-tools/src/`. Two are
+directories. `selector/` judges a run of the lane `long-run`: it reads the run's
+text and the names of its cases, matches each witness and each member, and gives
+the verdict on a row's lines and on the run. `tools/lane_read/` reads from the
+inventory the target, the flag and the exact tests that the lane starts. They
+stand as directories because a list of their files fell short twice: each of two
+readings found more files by which the same output can get another verdict.
+`classes.rs`, `python.rs` and `text.rs` are what the selector reads a line by.
+`red_green/runner.rs` holds the ceiling that `reproduce-test` puts on the output
+of a rerun. The reader of JSON is left out, as the inventory that it reads is.
 
 A change that adds a row, or changes what a row's tests are built from, updates
 that table and computes the list again. The list changes only where the set
@@ -76,7 +77,7 @@ cd verification/recovery-and-handoff && jq -r -n --slurpfile l ledger.json --slu
 The list is this wide since width costs little. Of the last 470 landings on
 `main` ahead of the first landing, 135 touched one of the 53 paths that the
 statements, the mutants, the traces and the judge alone would give, and 200
-touched one of the 195. Of the same 470, 222 touched one of the 338.
+touched one of the 195. Of the same 470, 237 touched one of the 331.
 
 A row of either ledger states one of the six invariants of the entry of
 2026-12-15 in [Decisions](../DECISIONS.md) which opens "The agreed properties of
@@ -118,7 +119,7 @@ a credit says what ran at its own commit.
 Left out by name are `scripts/test-inventory.json`,
 `scripts/test-registry.json` and `verification/atomics/census.json`, which the
 row judge reads: a later change of a row's own entry there opens nothing by
-itself. A row over a record of the lane `long-run` is the exception: with a
-base, `admit` compares the inventory's entry of that lane, its shared fields and
-the rows that hold a test of the record or of its controls, and refuses a change
-of them under a credit.
+itself. Each record of the lane `long-run` that the row selects or assumes is
+the exception: with a base, `admit` compares the inventory's entry of that lane,
+its shared fields and the rows that hold a test of the record or of its
+controls, and refuses a change of them under a credit.

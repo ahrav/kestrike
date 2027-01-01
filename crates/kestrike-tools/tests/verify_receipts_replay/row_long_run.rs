@@ -2,9 +2,10 @@
 //! workflow, its `qualified` entry in the inventory, one record of the lane in the catalog, and
 //! the lane's own run in the place of the recorded one.
 //!
-//! The lane's target is the package's integration test, whose one case is ignored, as the
-//! repository's own lane has it: a rerun that builds another target, builds over the workspace's
-//! packages or leaves `--ignored` out ends with no verdict on the mutant.
+//! The lane's target is the package's integration test, whose two cases are ignored, as the
+//! repository's own lane has its own. A rerun that builds another target, or builds over the
+//! workspace's packages, ends with no verdict on the mutant. In a rerun that leaves `--ignored`
+//! out the second case passes, so the mutant reads as survived.
 
 use std::fs;
 use std::path::Path;

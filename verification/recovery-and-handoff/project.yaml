@@ -47,18 +47,11 @@ frozen_paths:
   - crates/kestrike-tools/src/classes.rs
   - crates/kestrike-tools/src/python.rs
   - crates/kestrike-tools/src/red_green/expected.rs
-  - crates/kestrike-tools/src/selector/command.rs
-  - crates/kestrike-tools/src/selector/fleet_scenarios.rs
-  - crates/kestrike-tools/src/selector/input.rs
-  - crates/kestrike-tools/src/selector/judges.rs
-  - crates/kestrike-tools/src/selector/lane.rs
-  - crates/kestrike-tools/src/selector/listing.rs
-  - crates/kestrike-tools/src/selector/pattern.rs
-  - crates/kestrike-tools/src/selector/report.rs
-  - crates/kestrike-tools/src/selector/rows.rs
-  - crates/kestrike-tools/src/selector/summaries.rs
+  - crates/kestrike-tools/src/red_green/runner.rs
+  - crates/kestrike-tools/src/selector/
   - crates/kestrike-tools/src/test_run/
   - crates/kestrike-tools/src/text.rs
+  - crates/kestrike-tools/src/tools/lane_read/
   - crates/kestrike-tools/src/tools/reproduce_test.rs
   - crates/kestrike-tools/src/tools/verify_receipts.rs
   - crates/kestrike-tools/src/verify_receipts/
