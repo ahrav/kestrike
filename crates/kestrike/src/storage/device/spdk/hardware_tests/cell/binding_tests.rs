@@ -2,7 +2,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::binding::{
     BOOT, Binder, Check, DISCARD, HANDING, Handing, Host, INSTANCE, Kernel, Manifest, OwnerLock,
@@ -887,13 +887,13 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let expected: std::collections::BTreeMap<String, usize> = [
         ("binding_tests.rs".to_owned(), 2),
         ("clocked_tests.rs".to_owned(), 1),
-        ("commands_tests.rs".to_owned(), 1),
+        ("commands_tests.rs".to_owned(), 2),
         ("commands_tests/replaced.rs".to_owned(), 1),
         ("counted.rs".to_owned(), 1),
         ("counted/sealed.rs".to_owned(), 1),
         ("counted/sealed_tests.rs".to_owned(), 1),
         ("device.rs".to_owned(), 1),
-        ("device_tests.rs".to_owned(), 6),
+        ("device_tests.rs".to_owned(), 7),
         ("exercise_tests.rs".to_owned(), 1),
         ("holds_tests/gone.rs".to_owned(), 1),
         ("journal_tests.rs".to_owned(), 1),
@@ -15263,8 +15263,8 @@ fn the_cleanup_leaves_an_entry_that_took_the_handoff_s_name_and_empties_the_held
 }
 
 const UNSHARE: [&str; 3] = ["--user", "--map-root-user", "--mount"];
-const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
-const LENT_TO: &str = "a handoff on another mount";
+/// The variable under which `in_namespaces` names the root that it lends its child.
+pub(super) const LENT: &str = "KESTRIKE_CELL_CASE_NAMESPACE_ROOT";
 
 const PROBE: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -15311,9 +15311,8 @@ fn namespaced(mut probe: std::process::Command, limit: std::time::Duration) -> R
     }
 }
 
-/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. For the caller whose `what` is `LENT_TO`, and for no other, the parent makes a root of its own and lends its path to the child under `LENT`, since the crate's rule admits no scratch base inside the user namespace; it keeps the root until `in_namespaces` returns or panics, behind the return of `finish` where the child was started.
-/// Once the probe has passed, the parent of that caller makes the root through `Scratch::new`, which in the head's tree panics with the selection's refusal where the selection refuses. The parent of any other caller makes no root, runs no selection and adds no `LENT` to its child's environment.
-pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<(), String>) {
+/// `unshare` starts a child for case `id` in its own user and mount namespaces. The child runs `body`. If the `unshare` probe fails or `body` returns `Err(premise)`, the parent prints `skipped: <what>: <premise>` to stderr and the test passes. The crate's rule admits no scratch base inside the user namespace, so the parent makes a root of its own once the probe has passed and lends it to the child, which reads its path from `LENT` once and hands it to `body`. The parent keeps the root until `in_namespaces` returns or panics, behind the return of `finish` where the child was started. In the head's tree the parent panics with the selection's refusal where `Scratch::new` finds no base, and a child with no `LENT` panics ahead of `body`.
+pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce(&Path) -> Result<(), String>) {
     use crate::exact_child::{Outcome, entered, is_child, report};
     let caller = std::thread::current();
     assert_eq!(
@@ -15324,7 +15323,8 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
     let passed = format!("passed {id}");
     if is_child(id) {
         report(&entered(id));
-        match body() {
+        let lent = std::env::var_os(LENT).expect("the parent lends its namespace child a root");
+        match body(Path::new(&lent)) {
             Ok(()) => report(&passed),
             Err(premise) => report(&format!("skipped {premise}")),
         }
@@ -15338,9 +15338,8 @@ pub(super) fn in_namespaces(id: &str, what: &str, body: impl FnOnce() -> Result<
         return skipped(&premise);
     }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(600);
-    let lent = (what == LENT_TO).then(Scratch::new);
-    let env = lent.as_ref().map(|lent| (LENT, lent.path().as_os_str()));
-    let env = super::tools_tests::child_env(env.as_slice());
+    let lent = Scratch::new();
+    let env = super::tools_tests::child_env(&[(LENT, lent.path().as_os_str())]);
     let child =
         crate::exact_child::ExactChild::spawn_under("unshare", &UNSHARE, id, env.as_slice());
     let child = child.unwrap_or_else(|error| panic!("spawn {id} under unshare: {error}"));
@@ -15363,7 +15362,7 @@ fn the_namespace_helper_refuses_an_id_its_calling_thread_does_not_carry() {
         "storage::device::spdk::hardware_tests::cell::binding_tests::",
         "the_namespace_helper_refuses_an_id_its_calling_thread_does_not_carry",
     );
-    let unentered = || -> Result<(), String> { panic!("the body runs in a child of the case") };
+    let unentered = |_: &Path| panic!("the body runs in a child of the case");
     let misnamed = std::thread::Builder::new().name("another-case".to_owned());
     let ended = std::thread::scope(|scope| {
         let call = || in_namespaces(NAME, "a misnamed caller", unentered);
@@ -15373,6 +15372,23 @@ fn the_namespace_helper_refuses_an_id_its_calling_thread_does_not_carry() {
     let refused = refused.err().flatten().unwrap_or_default();
     let another = "the test on this thread declares another ID";
     assert!(refused.contains(another), "the helper's end: {refused:?}");
+}
+
+/// A namespace's child that no parent lent a root ends with its entry's own message. Rejects an entry that hands the body a root from elsewhere, which would stand under a base that nobody checked.
+#[test]
+fn a_namespace_child_with_no_lent_root_ends_with_its_own_message_ahead_of_its_body() {
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::binding_tests::",
+        "a_namespace_child_with_no_lent_root_ends_with_its_own_message_ahead_of_its_body",
+    );
+    super::tools_tests::in_a_child_this_process_reaps(ID, || {
+        let unentered = |_: &Path| panic!("the body ran with no lent root");
+        let entry = || in_namespaces(ID, "a child with no lent root", unentered);
+        let ended = std::panic::catch_unwind(entry);
+        let ended = ended.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
+        let own = "the parent lends its namespace child a root".to_owned();
+        assert_eq!(ended, Err(Some(own)));
+    });
 }
 
 #[test]
@@ -15498,17 +15514,16 @@ fn a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_w
         "storage::device::spdk::hardware_tests::cell::binding_tests::",
         "a_handoff_on_another_mount_than_the_state_directory_is_refused_ahead_of_any_write",
     );
-    let what = LENT_TO;
+    let what = "a handoff on another mount";
     in_namespaces(id, what, a_mounted_handoff_is_refused);
 }
 
-fn a_mounted_handoff_is_refused() -> Result<(), String> {
+fn a_mounted_handoff_is_refused(lent: &Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::MetadataExt;
     let _quiet = spawn_quiet();
-    let lent = std::env::var_os(LENT).expect("the parent lends its child a root");
-    let bound = Bound::under(Scratch::under(std::path::Path::new(&lent)), "nvme");
-    let (under, lent) = (bound.scratch.path().parent(), std::path::Path::new(&lent));
+    let bound = Bound::under(Scratch::under(lent), "nvme");
+    let under = bound.scratch.path().parent();
     assert_eq!(under, Some(lent), "the fixture stands under the lent root");
     let (handoff, binder) = (bound.state.join(HANDOFF), bound.binder());
     let aside = bound.scratch.path().join("aside");

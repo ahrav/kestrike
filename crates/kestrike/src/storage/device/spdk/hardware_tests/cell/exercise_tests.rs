@@ -4753,7 +4753,7 @@ fn a_read_that_ends_in_the_drain_keeps_no_bytes_for_its_discarded_reply() {
 }
 
 /// The entries that the draw and the take of one authority add to a state directory that holds a mappings file
-/// and the owner lock. The directory stands beside the test executable, where the store admits it.
+/// and the owner lock. The directory stands on a disk, where the store admits it.
 fn drawn_names() -> Vec<String> {
     use super::binding::{OwnerLock, Record};
     let scratch = super::device_tests::BuildScratch::new();
