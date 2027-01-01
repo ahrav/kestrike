@@ -423,6 +423,19 @@ impl Order {
         ahead.find(ends)?;
         Some(ahead.filter(|step| **step == Step::Pause).count())
     }
+
+    /// The pauses between the first KILL attempt and the first state reading behind it. A stop
+    /// reads the state of its command behind the KILL ahead of each pause of the wait that
+    /// follows, so a stop that waits first makes such a pause, however long the host takes for a
+    /// call. `None` says that the run attempted no KILL or read no state behind one.
+    fn pauses_between_the_kill_and_the_reading_behind_it(&self) -> Option<usize> {
+        let killed = |step: &Step| matches!(step, Step::Signal(libc::SIGKILL, _));
+        let kill = self.0.iter().position(killed)?;
+        let behind = &self.0[kill + 1..];
+        let read = behind.iter().position(|step| *step == Step::Held)?;
+        let ahead = behind[..read].iter();
+        Some(ahead.filter(|step| **step == Step::Pause).count())
+    }
 }
 
 /// `ordered` runs `run` under `kernel` and records each `held`, `live`, `pause` and `signal`
@@ -477,6 +490,8 @@ struct Outlasted {
     pauses_between_the_line_and_the_term: Option<usize>,
     /// [`Order::pauses_behind_the_end_of_the_grace`] of the run.
     pauses_behind_the_end_of_the_grace: Option<usize>,
+    /// [`Order::pauses_between_the_kill_and_the_reading_behind_it`] of the run.
+    pauses_between_the_kill_and_the_reading_behind_it: Option<usize>,
     /// The passes that began `REAP` or more behind the first state reading that follows the
     /// `SIGKILL` attempt, and each pass behind that attempt where no such reading followed. The
     /// tool reads the clock for its wait ahead of that reading, so its bound stands no later.
@@ -496,7 +511,9 @@ struct Outlasted {
 /// the run has attempted no signal. Such a line counts only where the run said it ahead of its
 /// first signal attempt, so a run that first says it behind its TERM gives `None` for that count,
 /// as a run with no such line does. The pauses behind the end of the grace are those of the
-/// recorded [`Order`], whose `None` says that the order shows no end of the grace.
+/// recorded [`Order`], whose `None` says that the order shows no end of the grace, and so are
+/// the pauses between the KILL and the first state reading behind it, whose `None` says that the
+/// order shows no KILL or no such reading.
 fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlasted {
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let (group, killed, read) = (Cell::new(0), Cell::new(None), Cell::new(None));
@@ -573,6 +590,8 @@ fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlas
             .collect(),
         pauses_between_the_line_and_the_term: (stopping.get() && termed).then(|| ahead.get()),
         pauses_behind_the_end_of_the_grace: order.pauses_behind_the_end_of_the_grace(),
+        pauses_between_the_kill_and_the_reading_behind_it: order
+            .pauses_between_the_kill_and_the_reading_behind_it(),
         passes_behind_the_bound: bound.map_or(passes.len(), |bound| late(&passes, bound)),
         from_the_kill_to_the_return: behind,
         reaped: left(group.get().unsigned_abs()) == Some(Held::Gone),
@@ -591,8 +610,12 @@ fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlas
 /// row. The grace ends with no pause behind a refused SIGTERM or behind the first pass that
 /// finds no member. The count of those pauses reads `None` for a row whose calls show neither
 /// ahead of the KILL, as a grace that pauses to its bound with no such pass does, and every row
-/// requires `Some(0)`. The wait behind the SIGKILL lasts `REAP` where it runs to its bound and
-/// takes at most two passes that began at or behind that bound.
+/// requires `Some(0)`. The stop reads the state of its command behind the KILL with no pause
+/// ahead of that reading. The count of those pauses reads `None` for a row whose calls show no
+/// KILL or no state reading behind it, and every row requires `Some(0)`: this count alone holds
+/// a stop that pauses there first, whatever its pass behind the KILL finds. The wait behind the
+/// SIGKILL lasts `REAP` where it runs to its bound and takes at most two passes that began at or
+/// behind that bound.
 #[test]
 fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit() {
     let rows: [(&[&str], bool, bool, Pass); 4] = [
@@ -658,6 +681,11 @@ fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit()
             Some(0),
             "pauses ahead of the KILL, behind a refused TERM or the first pass that found no \
              member: {said:?}"
+        );
+        assert_eq!(
+            left.pauses_between_the_kill_and_the_reading_behind_it,
+            Some(0),
+            "pauses between the KILL and the first state reading behind it: {said:?}"
         );
         let late = left.passes_behind_the_bound;
         assert!(
@@ -1557,6 +1585,8 @@ struct Seen {
     passes_between_the_term_and_the_kill: usize,
     member_ran_at_the_kill: Option<bool>,
     member_runs: Option<bool>,
+    /// [`Order::pauses_between_the_kill_and_the_reading_behind_it`] of the run.
+    pauses_between_the_kill_and_the_reading_behind_it: Option<usize>,
 }
 
 impl Seen {
@@ -1573,6 +1603,19 @@ impl Seen {
         assert_eq!(readings, 1, "state readings between the TERM and the KILL");
         let passes = self.passes_between_the_term_and_the_kill;
         assert_eq!(passes, 0, "passes between the TERM and the KILL");
+    }
+
+    /// `expect_no_pause_behind_the_kill` holds that the tool read the child's state behind the
+    /// group's KILL with no pause ahead of that reading.
+    ///
+    /// # Panics
+    ///
+    /// `expect_no_pause_behind_the_kill` panics where the count of those pauses is above 0, and
+    /// where it reads `None`: the run attempted no KILL or read no state behind one.
+    fn expect_no_pause_behind_the_kill(&self) {
+        let pauses = self.pauses_between_the_kill_and_the_reading_behind_it;
+        let counted = "pauses between the group's KILL and the first state reading behind it";
+        assert_eq!(pauses, Some(0), "{counted}");
     }
 }
 
@@ -1729,7 +1772,7 @@ fn cut(placed: Cutting) -> (Cut, Seen) {
         ..requested(Duration::from_secs(600), "600", &command)
     };
     let began = Instant::now();
-    let code = supervised(&request, &kernel, &interrupt);
+    let (code, order) = ordered(&kernel, |kernel| supervised(&request, kernel, &interrupt));
     let took = began.elapsed();
     // A report that arrived behind the tool's last pause is read here.
     let arrived = reporter();
@@ -1762,14 +1805,18 @@ fn cut(placed: Cutting) -> (Cut, Seen) {
         passes_between_the_term_and_the_kill: passes.get(),
         member_ran_at_the_kill: ran_at_the_kill.get(),
         member_runs: member.get().map(runs),
+        pauses_between_the_kill_and_the_reading_behind_it: order
+            .pauses_between_the_kill_and_the_reading_behind_it(),
     };
     (run, seen)
 }
 
 /// The first pause that finds the child's report records SIGTERM while the child stalls ahead of
 /// its `execve`. The tool ends the child by `SIGKILL` ahead of its `execve`, gives its group no
-/// grace between the TERM and the KILL and returns 143. The end file reads `signal 9` while the
-/// code 143 is that of the recorded SIGTERM.
+/// grace between the TERM and the KILL, reads the child's state behind the KILL with no pause
+/// ahead of that reading and returns 143. The count of those pauses reads `None` for a run with
+/// no KILL or no state reading behind it, and the case requires `Some(0)`. The end file reads
+/// `signal 9` while the code 143 is that of the recorded SIGTERM.
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
     if !alone("a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code") {
@@ -1782,6 +1829,7 @@ fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
     seen.expect_no_grace();
+    seen.expect_no_pause_behind_the_kill();
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
@@ -1805,7 +1853,10 @@ fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
 
 /// The child stalls ahead of its `execve` under a launch bound of 300 milliseconds. At the bound
 /// the tool says so, the child gets its KILL, the tool gives its group no grace between the TERM
-/// and the KILL, reaps it and returns `UNREAD`, and the command's program never ran.
+/// and the KILL, reads the child's state behind the KILL with no pause ahead of that reading,
+/// reaps it and returns `UNREAD`, and the command's program never ran. The count of those pauses
+/// reads `None` for a run with no KILL or no state reading behind it, and the case requires
+/// `Some(0)`.
 #[test]
 fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_an_unread_exit() {
     if !alone(
@@ -1820,6 +1871,7 @@ fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_a
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
     assert!(took >= launch, "{took:?}");
     seen.expect_no_grace();
+    seen.expect_no_pause_behind_the_kill();
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
@@ -2750,9 +2802,13 @@ fn a_starter_thread_that_ends_behind_its_fork_leaves_the_command_to_the_tool_s_k
 
 /// The stop is recorded once the tool has prepared the command, and the start forks the child
 /// behind the cut. The child stalls ahead of its `execve`: the tool reads a writer at the mark
-/// and ends the child by `SIGKILL`, and the child's group gets no grace between its TERM and its
-/// KILL. The code 143 with no line shows that the start returned inside the wait of `REAP`
-/// behind the cut: a start that stays out to that bound gives `UNREAD` and a line.
+/// and ends the child by `SIGKILL`, the child's group gets no grace between its TERM and its
+/// KILL, and the tool reads the child's state behind that KILL with no pause ahead of the
+/// reading. The count of those pauses reads `None` for a run with no KILL or no state reading
+/// behind it, and the case requires `Some(0)`. The code 143 with no line shows that a reading of
+/// the wait behind the cut found the start's answer. That wait reads once more at or behind its
+/// bound of `REAP`, so the answer may have come at that last reading; a start whose answer no
+/// reading of the wait finds gives `UNREAD` and a line.
 #[test]
 fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_inside_the_reap() {
     if !alone(
@@ -2767,6 +2823,7 @@ fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_ins
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
     seen.expect_no_grace();
+    seen.expect_no_pause_behind_the_kill();
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
