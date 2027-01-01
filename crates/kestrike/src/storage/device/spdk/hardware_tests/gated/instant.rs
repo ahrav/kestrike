@@ -45,11 +45,14 @@ use std::time::Duration;
 use super::super::cell::binding::{Host, Manifest, OwnerLock, Recorded};
 use super::super::cell::channel::Call;
 use super::super::cell::commands::{
-    self, BUSY, LIFECYCLE, Owner, Var, admitted_start, exit_told, exited, held_or_kept,
-    idle_with_room, inputs, launch_of, lifecycle, once_each, opened_by, outside_state, own_euid,
-    pinned, prelaunch, released, spelled, state_held, stated_as, submitted, usage, within,
+    self, BUSY, LIFECYCLE, Owner, PATTERN, Var, admitted_start, blank, exit_told, exited,
+    held_or_kept, idle_with_room, inputs, launch_of, lifecycle, once_each, opened_by,
+    outside_state, own_euid, patterned, pinned, prelaunch, released, roomed, spelled, state_held,
+    stated_as, submitted, usage, within,
 };
-use super::super::cell::exercise::{Exercise, acted, last_start, record_name, start_record};
+use super::super::cell::exercise::{
+    Exercise, FILL_RESERVE, acted, last_start, record_name, reserved, start_record,
+};
 use super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::cell::ledger::Book;
 use super::super::cell::measure::{
@@ -598,21 +601,32 @@ pub(super) struct Look<'l> {
 /// from: the `HELD` of a held start and the `INSTANT` of a fill. It writes the line `tag` with the state's
 /// name to `out` and returns `true` only where the records stand and fit: the confirmed trip record of the
 /// start and of `instant`, beside the writes record of its tenure and that start's tenure record
-/// ([`point::credited`]).
+/// ([`point::credited`]), and, for a fill's line, the cycle's pattern record, which the cell's check asks
+/// of an open that it accepts.
 ///
 /// It returns `false`, with no line, where no trip record stands.
 ///
 /// # Errors
 ///
-/// As [`point::credited`], and the failure of the line's write. Each gives no line.
+/// As [`point::credited`]; a fill's line beside no pattern record; and the failure of the line's write.
+/// Each gives no line.
 fn lined_behind(
     tag: &str,
     (dir, start, instant): (&Path, (&Base, u64), Instant),
-    _look: &Look<'_>,
+    look: &Look<'_>,
     out: &mut impl Write,
 ) -> Result<bool, String> {
     if !point::credited(dir, start, instant)? {
         return Ok(false);
+    }
+    if look.fill {
+        let pattern = state::read(dir, PATTERN);
+        let pattern = pattern.map_err(|error| format!("{PATTERN}: {:?}", error.kind()))?;
+        if pattern.is_none() {
+            return Err(format!(
+                "no {PATTERN} stands beside {TRIP}: the cycle's check takes no open beside none"
+            ));
+        }
     }
     lined(tag, instant, out).map(|()| true)
 }
@@ -726,8 +740,8 @@ pub(super) fn held_printed<C: Call>(
 /// `held_filled` is the fill of `exercise` under the state `instant`, run by the user `owner`. It prints
 /// `INSTANT` with the state's name to `out` behind the last look at the hold of the cycle's last start
 /// and of that state ([`lined_behind`]): for a
-/// state whose write the open issues ([`Instant::opens`]) it sends no act
-/// and looks once ([`at_open`]), and for a state of a fill it sends the pattern through the cell's
+/// state whose write the open issues ([`Instant::opens`]) it sends no act, lays the cycle's pattern
+/// record and looks once ([`at_open`]), and for a state of a fill it sends the pattern through the cell's
 /// fill and reads for the record beside it ([`held_fill`]). It reads the state directory through the
 /// directory it holds, whatever the configured path names later.
 ///
@@ -773,26 +787,62 @@ fn unreached(ordinal: u64, instant: Instant) -> String {
     )
 }
 
+/// The refusal of a fill at a state of the open over a cycle whose pattern record stands.
+const LAID: &str = "the cycle's pattern record stands: an earlier fill of the cycle laid it, and a \
+                    cycle's fill prints its line once";
+
 /// `at_open` is the fill of `exercise` at `instant`, a state whose hold stands in the cycle's first start.
 /// The held start left its unit at that hold and no open record, so this fill connects to no owner and
-/// sends no act. It writes the line behind the last look at the hold of the state directory's last start
-/// and of that state ([`lined_behind`]).
+/// sends no act. It judges its input as the cell's fill does ahead of its connection, by the steps of
+/// that fill that read no open record: the room of the state directory, no unfinished replacement, the
+/// workload with its shape and pattern, a ledger that holds no act and a pattern record that does not
+/// stand. Where the hold of the state directory's last start and of that state stands
+/// ([`point::credited`]), it lays the cycle's pattern record durably, under the lifecycle lock and the
+/// reserve of the cell's fill, and then writes the line behind the last look ([`lined_behind`]). The
+/// cycle's second start opens with no fill ahead of it, and the
+/// cell's check refuses an open that it accepts beside no pattern record: the record this fill lays is
+/// the one that check reads.
 ///
 /// # Errors
 ///
-/// With 1, the start history that does not read, the errors of [`lined_behind`], and [`unreached`] where
-/// no confirmed trip record stands.
+/// With 2, the refusals of the cell's fill's steps named above and [`LAID`]. With 1, the start history
+/// that does not read, the errors of [`point::credited`] and of
+/// [`lined_behind`], [`unreached`] where no confirmed trip record stands, and the failure of the pattern
+/// record's publish.
 fn at_open(
     exercise: &Exercise,
     instant: Instant,
     (out, now): (&mut impl Write, Shared<'_>),
     sync: Synced<'_>,
 ) -> Result<(), (i32, String)> {
-    let failure = |why: String| (1, why);
+    let (refusal, failure) = (|why: String| (2, why), |why: String| (1, why));
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
+    reserved(dir, "fill", FILL_RESERVE).map_err(refusal)?;
+    replace::unfinished(base).map_err(refusal)?;
+    let workload = exercise.snapshot().map_err(refusal)?;
+    exercise.shaped(&workload, None).map_err(refusal)?;
+    blank(dir, &exercise.header()).map_err(refusal)?;
+    if patterned(exercise, &workload).map_err(refusal)?.1 {
+        return Err(refusal(LAID.to_owned()));
+    }
     let last = last_start(dir)
         .map_err(|error| failure(format!("the start history: {:?}", error.kind())))?;
     let held = (dir, (base, last), instant);
+    if !point::credited(dir, held.1, instant).map_err(failure)? {
+        return Err(failure(unreached(last, instant)));
+    }
+    let admitted = roomed(base, "fill", FILL_RESERVE)?;
+    let laid = patterned(exercise, &workload)
+        .map_err(refusal)
+        .and_then(|(record, stands)| {
+            if stands {
+                return Err(refusal(LAID.to_owned()));
+            }
+            state::publish(dir, PATTERN, record.as_bytes())
+                .map_err(|error| failure(format!("the pattern record: {:?}", error.kind())))
+        });
+    drop(admitted);
+    laid?;
     let look = Look {
         fill: true,
         sync,
