@@ -47,10 +47,21 @@
 //!   no effect takes it out.
 //! - The tenure restores each member from the cut, unless recorded damage accounts
 //!   for its loss ([`damages`]), or the rows record ahead of the activation that the
-//!   entry was removed ([`removed`]) and the tenure left it out: no row of it finds
-//!   the entry or ends it. Such a removal is no damage, and the capture keeps its
-//!   place in the order. A member that the tenure evicts ahead of its first
-//!   restore from the cut is a stale refusal standing in for a recorded eviction.
+//!   entry was removed ([`removed`]) and the tenure left it out. A live lookup of the
+//!   tenure that finds the entry, a hit or an expired one, shows that the tenure held
+//!   it, as an end of the entry there does. A miss shows nothing, whatever label it
+//!   names. Such a removal is no damage, and the capture keeps its place in the order.
+//!   A member that the tenure evicts ahead of its first restore from the cut is a stale
+//!   refusal standing in for a recorded eviction.
+//! - So an invalidation can account for one omission in two ways, and one of the two has
+//!   to do it alone. The recorded removal answers first: the rows decide it ahead of
+//!   the search, and it holds in every order. It asks for an exclusion that is evidence
+//!   of the judged load and for an attempt that nobody answered and that was sent ahead
+//!   of the activation, whatever versions that attempt names. A cover answers behind it,
+//!   in each order by its own place and its own versions, and asks for no fact. An
+//!   exclusion lends nothing to an acknowledged attempt that was sent behind the
+//!   activation or that spares the entry's version, and such an attempt makes no
+//!   exclusion a removal.
 //! - An entry whose landing carries the witness is live-only: its provider read
 //!   untrusted, so the publication stored no portable expiry and no load can honor
 //!   its deadline. The tenure leaves it out. A restore, a hit, an expired lookup or
@@ -619,8 +630,9 @@ pub(super) struct Joined {
 
 impl Joined {
     /// Searches the orders of each key of `rows`, which stand in the order of their
-    /// response ordinals, each search in the steps of `budget`. With `account`, each
-    /// claim's membership is read from every order of its key.
+    /// response ordinals, each search in the steps of `budget`. `counted` holds the fact
+    /// rows that the recovery ledger counts. With `account`, each claim's membership is
+    /// read from every order of its key.
     pub(super) fn of(
         rows: &[&Row],
         counted: &[&Row],
@@ -691,16 +703,16 @@ fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
 
 /// Each claim's membership in the orders of `key`, with each effect of unknown
 /// outcome that `refuses` picks refused. These orders are a part of those that the
-/// account read, so a search of them stops nowhere that the account's did not.
+/// account read, so a search of them stops nowhere that the account's did not. An order
+/// that loses an entry counts here as well, so no fact is asked for.
 pub(super) fn refusing(
     rows: &[&Row],
-    counted: &[&Row],
     log: &ActivationLog,
     key: Option<KeyId>,
     refuses: &dyn Fn(&Row) -> bool,
 ) -> Vec<Member> {
     let drops = drops(rows, log);
-    let keys = each_key(rows, counted, log, &drops, key, |orders| {
+    let keys = each_key(rows, &[], log, &drops, key, |orders| {
         orders.refusing(refuses)
     });
     Joined { drops, keys }.claims().copied().collect()
@@ -890,24 +902,27 @@ fn claims<'r>(
         };
         let captured = captured_in(rows, activation, cut);
         for &entry in &captured {
-            let mut in_tenure = rows.iter().filter(|row| {
+            let in_tenure = |row: &Row| {
                 row.records_event()
                     && log.tag(row) == activation.tenure
                     && row.acquired_key() == entry.key()
                     && row.label == entry.label
+            };
+            let restored = rows.iter().any(|row| {
+                row.kind == ActionKind::Restore && row.cut == Some(cut) && in_tenure(row)
             });
-            let restored = (in_tenure.clone())
-                .any(|row| row.kind == ActionKind::Restore && row.cut == Some(cut));
-            // A removal accounts for an entry that the tenure left out. One that a lookup
-            // of the tenure found, or that ended there, was not left out.
-            let held = in_tenure.any(|row| {
-                matches!(
-                    row.kind,
-                    ActionKind::Lookup
-                        | ActionKind::Evict
-                        | ActionKind::Expire
-                        | ActionKind::VisibilityEnded
-                )
+            // A removal accounts for an entry that the tenure left out. A live lookup that
+            // found the entry, or an end of it, shows that the tenure held it. A miss shows
+            // nothing, also where it names the entry's label.
+            let held = live.iter().any(|row| {
+                let shows = match row.kind {
+                    ActionKind::Lookup => {
+                        matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired))
+                    }
+                    ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded => true,
+                    _ => false,
+                };
+                shows && in_tenure(row)
             });
             claims.push(Claim {
                 activation: index,

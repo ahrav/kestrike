@@ -2094,6 +2094,8 @@ enum Step {
     PublishedInEvidence(Label),
     Excluded(Label),
     ExcludedFrozen,
+    /// The same, read under another hypothesis than the capture and the activation.
+    ExcludedElsewhere,
     Bound,
     Damaged,
     VolumeLost,
@@ -2106,7 +2108,11 @@ enum Step {
     Hit,
     /// A lookup that finds the entry past its deadline.
     Expired,
+    /// An end of the entry by its expiry.
+    Ended,
     Missed,
+    /// A miss that names the entry's label all the same.
+    MissedNamed,
 }
 
 /// A fact row of a captured entry decides it under an unanswered invalidation
@@ -2128,9 +2134,14 @@ enum Step {
 /// the binding to decide.
 ///
 /// An invalidation of one version that is not the entry's takes it out only
-/// where an exclusion records it, and `check` then asks for no restore of it,
-/// with or without damage. Where the exclusion is absent, or the tenure hits
-/// the entry all the same, `check` itself fails the entry as lost.
+/// where an exclusion of the judged recovery records it, and `check` then asks a
+/// tenure that left the entry out for no restore of it, with or without damage. No
+/// miss shows that the tenure held it, also where the miss names the entry's label.
+/// `check` itself fails an owed entry that is neither restored nor excused, by a
+/// loss at the capture: with no fact, with a binding, with an exclusion of another
+/// hypothesis, and with the exclusion where a lookup finds the entry, a hit or an
+/// expired one, or where the entry ends in the tenure. Beside a binding of the same
+/// fence the exclusion is in dispute, so `check` passes and the entry is unknown.
 ///
 /// Another entry is captured ahead in every case, under a cancelled
 /// invalidation. An exclusion takes it out beside a timed-out publication of
@@ -2161,7 +2172,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     // The members, the served and the excused over every account, or the violated rule, or `None` for an unknown
     // exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 43] = [
+    let cases: [(&[Step], Expected); 49] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2406,6 +2417,27 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             Err(Some(lost)),
         ),
         (&[InvalidatedAt(1), Activated, Missed], Err(Some(lost))),
+        (&[InvalidatedAt(7), Activated, Missed], Err(Some(lost))),
+        (
+            &[InvalidatedAt(7), ExcludedElsewhere, Activated, Missed],
+            Err(Some(lost)),
+        ),
+        (
+            &[InvalidatedAt(7), ExcludedFrozen, Activated, Expired],
+            Err(Some(lost)),
+        ),
+        (
+            &[InvalidatedAt(7), ExcludedFrozen, Activated, Ended],
+            Err(Some(lost)),
+        ),
+        (
+            &[InvalidatedAt(7), ExcludedFrozen, Bound, Activated, Missed],
+            Err(None),
+        ),
+        (
+            &[InvalidatedAt(7), ExcludedFrozen, Activated, MissedNamed],
+            Ok((0, 0, 0)),
+        ),
         (
             &[InvalidatedAt(7), ExcludedFrozen, Activated, Hit],
             Err(Some(lost)),
@@ -2482,6 +2514,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 }
                 Excluded(label) => s.fact(RECOVERED, K, label, excluded),
                 ExcludedFrozen => s.exclusion(RECOVERED, K, A, 1),
+                ExcludedElsewhere => s.exclusion(Hypothesis("another-recovery"), K, A, 1),
                 Bound => s.fact(RECOVERED, K, A, bound),
                 Damaged => s.damaged(RECOVERED, Some(1)),
                 VolumeLost => s.damaged(RECOVERED, None),
@@ -2507,8 +2540,12 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                     let op = s.end_lookup(open, Outcome::Expired, Some(A));
                     shown.get_or_insert(op);
                 }
+                Ended => s.expire(K, A, 5),
                 Missed => {
                     s.lookup(K, MISSING, None);
+                }
+                MissedNamed => {
+                    s.lookup(K, MISSING, Some(A));
                 }
             }
         }
@@ -2518,12 +2555,14 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 row.evidence = Evidence::Abstract(RECOVERED);
             }
         });
-        let verdict = check(&history);
-        assert_eq!(
-            matches!(verdict, Verdict::Pass(_)),
-            expected != Err(Some(lost)),
-            "{steps:?}: {verdict:?}"
-        );
+        let verdict = match check(&history) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(of) => Some((of.obligation, of.op, of.rule.text())),
+            verdict => panic!("{steps:?}: {verdict:?}"),
+        };
+        let loss = (Obligation::Restart, captured, lost);
+        let due = (expected == Err(Some(lost))).then_some(loss);
+        assert_eq!(verdict, due, "{steps:?}");
         let judged = preserved(&history)
             .map(|accounts| {
                 let excused = || accounts.iter().flat_map(|account| &account.excused);
@@ -2548,6 +2587,87 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             "{steps:?}"
         );
     }
+}
+
+/// An omission passes by the recorded removal or by a cover, and one of the two has to
+/// account for it alone. The removal takes an exclusion ahead of the activation and a
+/// request that nobody answered, whatever version it names. The cover takes an
+/// acknowledged request for the entry's version that was sent ahead of the activation,
+/// wherever it was answered. In each combination of their parts no part of one stands in
+/// for a part of the other: `check` names the loss at the capture where neither is whole,
+/// and the account holds no member where one is.
+#[test]
+fn an_omission_passes_only_where_one_of_its_two_excuses_is_whole() {
+    let (cut, t1) = (CutId(1), Tenure { g: 1, a: 0 });
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    // Whether the acknowledged request was sent ahead of the activation, and whether it was
+    // answered there.
+    let places = [
+        None,
+        Some((true, true)),
+        Some((true, false)),
+        Some((false, false)),
+    ];
+    let mut judged = [0, 0];
+    for unanswered in [false, true] {
+        for excluded in [None, Some(true), Some(false)] {
+            for version in [3, 7] {
+                for cover in places {
+                    let mut s = Script::new();
+                    let mut publication = s.begin_publish(K, A, BODY, None);
+                    publication.set_version(3);
+                    s.close(publication, Some(ACK));
+                    let op = s.captured(RECOVERED, (K, A), cut, (0, 1));
+                    if unanswered {
+                        let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+                        invalidate_version(&mut s, 7, timed_out);
+                    }
+                    let send = |s: &mut Script| {
+                        let mut open = s.begin_invalidate(K);
+                        open.set_covers(Cover::Range {
+                            lo: version,
+                            hi: version,
+                        });
+                        open
+                    };
+                    let mut open = cover.is_some_and(|of| of.0).then(|| send(&mut s));
+                    if cover == Some((true, true)) {
+                        s.close(open.take().expect("a sent one"), Some(ACK));
+                    }
+                    if excluded == Some(true) {
+                        s.exclusion(RECOVERED, K, A, 1);
+                    }
+                    s.activate(RECOVERED, Some(t1), Some(cut));
+                    if excluded == Some(false) {
+                        s.exclusion(RECOVERED, K, A, 1);
+                    }
+                    s.in_tenure(Some(t1));
+                    if cover == Some((false, false)) {
+                        open = Some(send(&mut s));
+                    }
+                    if let Some(open) = open {
+                        s.close(open, Some(ACK));
+                    }
+                    s.lookup(K, MISSING, None);
+                    let history = s.finish();
+                    let removal = unanswered && excluded == Some(true);
+                    let covered = version == 3 && cover.is_some_and(|of| of.0);
+                    let of = (unanswered, excluded, version, cover);
+                    judged[usize::from(removal || covered)] += 1;
+                    if removal || covered {
+                        assert_eq!(accounts(&history, op), Ok(vec![(0, 0)]), "{of:?}");
+                        continue;
+                    }
+                    let Verdict::Violation(violation) = check(&history) else {
+                        panic!("{of:?} passes");
+                    };
+                    assert_eq!((violation.op, violation.rule.text()), (op, lost), "{of:?}");
+                }
+            }
+        }
+    }
+    // The removal is whole in 8 of the 48, and a cover in 12, of which 2 hold both.
+    assert_eq!(judged, [30, 18]);
 }
 
 /// The members and the served of each account, or the violated rule, or `None` where

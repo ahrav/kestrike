@@ -41,7 +41,9 @@
 //! read behind, the one of the first tenure activated behind the row. A
 //! `RecoveryExclusion` row, on either side of the invalidation, states that a
 //! committed coverage page covers the entry or that the load applies a whole
-//! record of its removal: the entry is no member. An exclusion row that the
+//! record of its removal: the entry is no member, also where its version lies
+//! outside each interval, and [`check`](super::checker::check) asks a tenure
+//! that left it out for no restore of it ([`removed`]). An exclusion row that the
 //! ledger did not count is evidence for nobody and certifies no omission. Yet
 //! each exclusion row of the entry, counted or not, forbids it: in the activated
 //! tenure a restore of it from the activated cut fails, as does a lookup that
@@ -49,12 +51,17 @@
 //! unless that very tenure acknowledged a live publication or replacement of its
 //! key and label invoked ahead of the lookup's answer. An unanswered one stands
 //! behind the capture of its label, so it did not land and explains no such
-//! lookup. A `Binding` row states that neither holds for the invalidations
+//! lookup. `check` speaks ahead of this rule: an entry that the tenure owed and
+//! restored nowhere, and that a lookup or an end of the tenure shows it held, fails
+//! there, as lost or as a stale refusal, unless damage accounts for it. A `Binding`
+//! row states that neither holds for the invalidations
 //! invoked ahead of the row: with no exclusion beside it, an entry that the
 //! retained set holds once those of them that can take hold below its fence
 //! alone are left out is a member. A binding of the exclusion's fence or of a
-//! later one disputes the exclusion. One of an earlier fence does not, since
-//! what removed the entry can have landed behind that fence. An entry that
+//! later one disputes the exclusion, and an entry that some order keeps is then
+//! unknown, also where no interval holds its version. One of an earlier fence
+//! does not, since what removed the entry can have landed behind that fence. An
+//! entry that
 //! unknown outcomes alone remove stays inconclusive with no row that decides,
 //! with a binding that leaves an unknown removal of it standing, and with an
 //! exclusion that a binding disputes, where neither that restore
@@ -223,11 +230,10 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             if let Some(removed) = removed_by {
                 let disputes = |bound: Observed| bound.fence >= removed.fence && speaks(bound.at);
                 if bound_by.is_some_and(disputes) {
-                    unknown = unknown.or(doubt);
+                    unknown = unknown.or(ever.then_some(entry.op));
                 }
             } else if always
-                || bound_by
-                    .is_some_and(|read| bound(&rows, &counted, &live, &log, index, entry, read))
+                || bound_by.is_some_and(|read| bound(&rows, &live, &log, index, entry, read))
             {
                 members.push(entry);
             } else {
@@ -378,7 +384,6 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
 /// removed nothing and the entry stays owed.
 fn bound(
     rows: &[&Row],
-    counted: &[&Row],
     live: &[&Row],
     log: &ActivationLog,
     index: usize,
@@ -390,7 +395,7 @@ fn bound(
     if settled.is_empty() {
         return false;
     }
-    let known = refusing(rows, counted, log, entry.key(), &|row| among(&settled, row));
+    let known = refusing(rows, log, entry.key(), &|row| among(&settled, row));
     let held = |of: &Member| (of.activation, of.capture) == (index, entry.responded) && of.always;
     known.iter().any(held)
 }
