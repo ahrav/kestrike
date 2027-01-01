@@ -1030,7 +1030,8 @@ fn new_loop(unread: bool) -> NewLoop {
 ///
 /// A new loop holds no count and names `third`. The heartbeats of `first` read healthy under that mark (HOST-HEALTH in
 /// `host::agent`), `third` takes each of them in, and it sends no nomination, to whatever volume, shard or target. The
-/// same walk with the mark unread in its last tick differs in that tick alone, and there `third` nominates.
+/// same walk with the mark unread in its last tick reads the same up to that tick, in each nomination sent and each
+/// heartbeat of `first`, and in that tick `third` nominates.
 ///
 /// Three readings rest on the run alone: the 59 minutes, one heartbeat a window, and one tick as enough for that
 /// nomination.
@@ -1086,11 +1087,14 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
 
     let [mut marked, unread] = [false, true].map(new_loop);
     let end = last_us + HOUR;
+    let cut = end - TICK;
     let history = |new: &NewLoop| {
         let walk = &new.back.walk;
-        let ahead = walk.beats.iter().filter(|&&(at, ..)| at < end - TICK);
+        let ahead = walk.beats.iter().filter(|&&(at, ..)| at < cut);
         let beats: Vec<(u64, Beat, bool)> = ahead.copied().collect();
-        (walk.now, walk.moves.clone(), new.named_us, beats)
+        let ahead = walk.sent.iter().filter(|&&(at, ..)| at < cut);
+        let sent: Vec<(u64, Host, Target)> = ahead.copied().collect();
+        (walk.now, walk.moves.clone(), new.named_us, sent, beats)
     };
     assert_eq!(history(&marked), history(&unread));
     assert_eq!(marked.back.walk.moves, moves);
@@ -1118,7 +1122,10 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     let replies = beats.iter().map(|&(window, beat, _)| (window + 1, beat));
     assert_eq!(acks, Vec::from_iter(replies));
 
+    // `Walk::attempt` takes a nomination that names the stored record's shard, volume and target and is in time.
     let nominated = unread.back.walk.nominated.iter();
-    let by_third = nominated.filter(|&&(_, by, _)| by == third).count();
+    let by_third = nominated
+        .filter(|&&(at, by, _)| by == third && (cut..end).contains(&at))
+        .count();
     assert!(unread.fired && by_third > 0, "with the mark unread");
 }
