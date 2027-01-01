@@ -809,16 +809,32 @@ fn a_thread_outside_a_scene_reads_the_host_s_monotonic_clock() {
 
 /// A peer's thread that gets no processor between a get's whole answer and its receipt leaves the owner with no receipt
 /// for longer than the owner sends that answer again. The owner of a scene keeps the scene's clock, which stands with that
-/// thread, so it ends no get that its client counts as a hit, and the order runs whole.
+/// thread, so it ends no get that its client counts as a hit, and the order runs whole. The peer's thread stands until the
+/// owner has looked at its clock through a longer stretch of the host's time than all its tries of one answer take, so an
+/// owner on the host's clock has used them up by then.
 #[test]
 fn the_owner_of_a_scene_ends_no_get_whose_client_stands_still_ahead_of_its_receipt() {
+    // 50 tries and the end behind the last, each due at most 16 ms behind the one ahead of it and met at a look at most
+    // one gap later.
+    const TRIES: std::time::Duration = std::time::Duration::from_millis(51 * 32);
     for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
         let _turns = turns::begin(STEP_NS);
-        turns::plant(std::time::Duration::from_secs(2));
+        turns::plant(TRIES);
         let _supplied = crate::storage::device::assume_supplies(kind);
         let (_, _, read) = ordered(kind, false);
-        assert!(!turns::planted(), "premise: {kind:?}: a peer's thread stood");
+        let looked = turns::looked_through();
+        assert!(
+            looked >= Some(TRIES),
+            "premise: {kind:?}: the owner looked at its clock through {looked:?} of the host's time beside a peer's thread \
+             that stood, and {TRIES:?} are needed"
+        );
         let lives = &read.records;
+        let phases = lives.iter().filter_map(|life| life["phases"].as_array()).flatten();
+        let apart: Vec<_> = phases
+            .map(|phase| (&phase["phase"], &phase["turned_away"]))
+            .filter(|(_, sums)| sums["client"] != sums["owner"])
+            .collect();
+        assert!(apart.is_empty(), "{kind:?}: the owner counts other refusals than the client: {apart:?}");
         assert_eq!(lives.last().unwrap()["failed"], Value::Null, "{kind:?}: {lives:?}");
     }
 }

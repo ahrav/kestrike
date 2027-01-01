@@ -61,21 +61,37 @@ pub(super) fn boot_clock() -> Box<dyn crate::storage::ServingClock> {
 pub(super) mod turns {
     use std::cell::RefCell;
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const READS: u32 = 8;
     const LOOK: Duration = Duration::from_millis(1);
     const IDLE_NS: u64 = 500_000;
     const CLOSE_NS: u64 = 3_000;
     const FINE_NS: u64 = 200;
+    /// The seat of the thread that began the scene, on which each of its owners runs.
+    const OWNER: usize = 0;
+    /// The most of one gap between two looks of the owner that counts as looked through.
+    const GAP: Duration = Duration::from_millis(16);
+    /// The host's time at which a planted stand ends with too few looks of the owner.
+    const STANDS: Duration = Duration::from_secs(60);
 
     struct Clock {
         now: u64,
         step_ns: u64,
         idle_until: u64,
         reads: Vec<Option<u32>>,
-        /// How long a peer's thread stands still at its next whole answer, on the host's clock.
+        /// A planted stand, by the host's time that the owner has to look through while it lasts.
         stands: Option<Duration>,
+        stood: Option<Stood>,
+    }
+
+    /// The stand of a peer's thread: the host's time that the owner looked at its clock through, and its last look while
+    /// the stand lasts.
+    #[derive(Default)]
+    struct Stood {
+        through: Duration,
+        last: Option<Instant>,
+        over: bool,
     }
 
     #[derive(Clone)]
@@ -109,6 +125,13 @@ pub(super) mod turns {
         fn read(&self) -> u64 {
             let mut clock = self.turns.clock();
             let now = clock.now;
+            if self.at == OWNER
+                && let Some(stood) = clock.stood.as_mut().filter(|stood| !stood.over)
+            {
+                let look = Instant::now();
+                let gap = stood.last.replace(look).map(|last| look - last);
+                stood.through += gap.unwrap_or_default().min(GAP);
+            }
             if clock.reads[self.at] >= Some(READS) {
                 let moved = &self.turns.0.1;
                 let waited = moved.wait_timeout_while(clock, LOOK, |clock| clock.now == now);
@@ -153,6 +176,7 @@ pub(super) mod turns {
             idle_until: 0,
             reads: Vec::new(),
             stands: None,
+            stood: None,
         };
         hold(Some(
             Turns(Arc::new((Mutex::new(clock), Condvar::new()))).seat(),
@@ -177,31 +201,46 @@ pub(super) mod turns {
         SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
     }
 
-    /// Plants one stand for the scene of the calling thread: the next of its peers' threads that holds a get's whole
-    /// answer, and has yet to send its receipt, sleeps for `stands`.
-    pub(in super::super) fn plant(stands: Duration) {
+    /// Plants one stand for the scene of the calling thread. The next of its peers' threads that holds a get's whole
+    /// answer, and has yet to send its receipt, stands still until the scene's owner has looked at its clock through
+    /// `stretch` of the host's time.
+    pub(in super::super) fn plant(stretch: Duration) {
         SEAT.with_borrow(|seat| {
             let seat = seat.as_ref().expect("a scene");
-            seat.turns.clock().stands = Some(stands);
+            seat.turns.clock().stands = Some(stretch);
         });
     }
 
-    /// Whether the planted stand of the calling thread's scene is left.
-    pub(in super::super) fn planted() -> bool {
+    /// The host's time that the owner of the calling thread's scene looked at its clock through while the planted stand
+    /// lasted, a gap between two looks counted up to [`GAP`], or `None` where no peer's thread stood.
+    pub(in super::super) fn looked_through() -> Option<Duration> {
         SEAT.with_borrow(|seat| {
             let seat = seat.as_ref().expect("a scene");
-            seat.turns.clock().stands.is_some()
+            (seat.turns.clock().stood.as_ref()).map(|stood| stood.through)
         })
     }
 
-    /// Takes the planted stand of the calling thread's scene, if one is left.
+    /// Takes the planted stand of the calling thread's scene, if one is left, and ends it by what the owner did, or at
+    /// [`STANDS`].
     pub(in super::super) fn stand() {
-        let stands = SEAT.with_borrow(|seat| {
-            let seat = seat.as_ref()?;
-            seat.turns.clock().stands.take()
-        });
-        if let Some(stands) = stands {
-            std::thread::sleep(stands);
+        let turns = SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.clone()));
+        let Some(turns) = turns else {
+            return;
+        };
+        let Some(stretch) = turns.clock().stands.take() else {
+            return;
+        };
+        turns.clock().stood = Some(Stood::default());
+        let begun = Instant::now();
+        let through = || {
+            let clock = turns.clock();
+            clock.stood.as_ref().map(|stood| stood.through)
+        };
+        while through() < Some(stretch) && begun.elapsed() < STANDS {
+            std::thread::sleep(LOOK);
+        }
+        if let Some(stood) = &mut turns.clock().stood {
+            stood.over = true;
         }
     }
 

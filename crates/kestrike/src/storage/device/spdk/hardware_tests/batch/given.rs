@@ -156,7 +156,8 @@ Exit 0: the batch ran whole, both lines were printed, every teardown step ended,
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published. A publication that fails is said. Where it fails ahead of its rename,
 the entry at the record's name stays as it is. Where it fails behind it, the rename has replaced any file that stood
-there, and the command tries to remove the file it installed and unlinks no other file that it sees there.
+there, and the command tries to remove the file it wrote, if that still stands at the name, and unlinks no other
+file that it sees there.
 In two cases that record can stand all the same, and the checker then reads it: where its removal fails, which is
 said, and where another process puts a further link of the file back at the record's name during the removal, which
 is not seen and not said. A removal that fails at its unlink can leave the file at the record's name with .PID.aside

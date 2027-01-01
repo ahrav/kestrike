@@ -1438,8 +1438,9 @@ unlink of the mark, leaves a trip record that a reader takes with no call of the
 park behind it; the device stands as the hold left it. An owner that ends there ahead of that unlink, or
 a removal whose unlink fails, can leave the mark aside as `cell-trip-pending.<pid>.aside`: every reader
 refuses the trip record while that entry stands. Nobody takes the mark alone away, since a reader would then take the
-trip record, and no entry shows that a park was called behind it. The two are kept together, or the wipe takes the
-state directory's records.
+trip record, and no entry shows that a park was called behind it. The two are kept together, or a completed wipe
+takes the state directory's records. A wipe that stopped halfway can have taken the mark alone, so its directory
+stays out of use until a wipe has ended.
 The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is

@@ -1900,7 +1900,7 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 ///
 /// A directory that is not opened and a link that is not made, each with no entry made at `samples`. A
 /// removal that fails behind the link, with what became of the final name. A sync
-/// that fails behind the removal, with the file at `samples` alone.
+/// that fails behind the second name's removal, with the final name not withdrawn.
 fn named(
     (second, file): (&Path, &std::fs::File),
     samples: &Path,
@@ -1917,7 +1917,7 @@ fn named(
         removal => removal,
     };
     let Err(error) = removal else {
-        // The final name is the file's one name from here on: a sync that fails leaves it standing.
+        // The final name can be the file's one name from here on, so a sync that fails does not withdraw it.
         return synced(&directory).map_err(|unsynced| {
             format!(
                 "the samples file's final name is not settled: the second name is gone, the final name was \

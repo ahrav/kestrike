@@ -228,6 +228,8 @@ thread_local! {
     /// runs it before the rename back to `dir/name`.
     pub(crate) static RETURNING: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// `UNSEEN` fails the next look by which an attempt takes a reported file, with this errno.
+    pub(crate) static UNSEEN: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
 }
 
 /// A held install's key: the device and inode of its directory, and its name.
@@ -324,9 +326,12 @@ thread_local! {
 ///
 /// The whole call runs on one thread, its publisher included, as each caller does: a write on another thread reports to
 /// no attempt of this one, and the cleanup then leaves its file. The path `dir` names one directory for the whole call:
-/// behind another directory that took the path the cleanup finds no file and reports none. A publisher that publishes the
+/// where another directory took the path, the cleanup judges the entry that stands in that one and says nothing of the
+/// file that was written. A publisher that publishes the
 /// same record once more inside itself, by a call whose attempt has ended, and has installed no file of its own yet
-/// leaves that file with this attempt. An attempt that is dropped ahead of a later one closes that one's slot with its own.
+/// leaves that file with this attempt. So does one that reports another record's file while a further link of that file
+/// stands at this record's name, and no publisher makes such a link. An attempt that is dropped ahead of a later one
+/// closes that one's slot with its own.
 #[must_use = "the attempt ends where this value drops"]
 pub(crate) struct Attempt {
     /// The place of this attempt's slot among the thread's.
@@ -357,7 +362,7 @@ impl Attempt {
     ///
     /// # Panics
     ///
-    /// Where an attempt that began later still stands open.
+    /// Where an attempt that began later still stands open, and where one that began earlier was dropped ahead of this one.
     pub(crate) fn withdrawn(self) -> io::Result<()> {
         let (dir, name, file) = ATTEMPTS.with_borrow_mut(|open| {
             assert_eq!(open.len(), self.depth + 1, "the innermost attempt");
@@ -379,14 +384,22 @@ impl Drop for Attempt {
 
 /// `reported` returns the result of a write and leaves the file that it installed with the innermost [`Attempt`] of this
 /// thread, where that one holds no file yet and the entry at its own directory and name is that file, by device and
-/// inode and however the write spelled its target. Else it closes the file, and the cleanup of the attempt finds an
-/// entry that it does not know.
+/// inode and however the write spelled its target. A look at that entry that fails says nothing of the write, so the
+/// attempt takes the file there too, and its cleanup looks again. Otherwise the returned file is closed and the slot is
+/// unchanged: a publisher that installs two files of its own leaves the first one.
 pub(crate) fn reported((file, written): (Option<fs::File>, io::Result<()>)) -> io::Result<()> {
     if let Some(file) = file {
         ATTEMPTS.with_borrow_mut(|open| {
-            if let Some(slot) = open.last_mut().filter(|slot| slot.file.is_none())
-                && installed(&slot.dir.join(&slot.name), &file).is_ok()
-            {
+            let Some(slot) = open.last_mut().filter(|slot| slot.file.is_none()) else {
+                return;
+            };
+            let looked = installed(&slot.dir.join(&slot.name), &file);
+            #[cfg(test)]
+            let looked = match UNSEEN.take() {
+                Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+                None => looked,
+            };
+            if !looked.is_err_and(|error| gone(&error)) {
                 slot.file = Some(file);
             }
         });
