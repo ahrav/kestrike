@@ -2050,7 +2050,7 @@ fn the_clients_fetch_boxes_together_are_refused_at_load_above_the_receive_pool_s
         Err(standby),
         "the standby's own check stands ahead"
     );
-    // Every client's own checks stand ahead of the sum, also where an earlier client's boxes alone pass the bound: the owner's 37 boxes are above the pair's 36 data buffers, and the standby's too few bootstrap resends are the refusal all the same.
+    // Each client's checks from its principal through the session policy's two values stand ahead of the sum, also where an earlier client's boxes alone pass the bound: the owner's 37 boxes are above the pair's 36 data buffers, and the standby's too few bootstrap resends are the refusal all the same. The entries against each client's request slots stand behind the sum.
     let alone = pair(4, |config| {
         config.clients[0].fetch.boxes = 37;
         config.clients[1].bootstrap_attempts = CONFIRM_REPEATS;

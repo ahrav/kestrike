@@ -3653,7 +3653,7 @@ fn the_build_of_a_driver_for_several_owners() {
         (Some(DriverError::Boxes), 0),
         "boxes that together pass the data capacity"
     );
-    // The view's data capacity is its count less the reserve and less each retired buffer: 32 - 24 - 1 = 7 for the eight boxes that built over the fresh pool above.
+    // The view's data capacity is the pool's count less the reserve and less each retired buffer of the pool: 32 - 24 - 1 = 7 for the eight boxes that built over the fresh pool above.
     let retired = Stand {
         retired: 1,
         ..shared(24)
@@ -3661,7 +3661,7 @@ fn the_build_of_a_driver_for_several_owners() {
     assert_eq!(
         build(&four, &apart, retired),
         (Some(DriverError::Boxes), 0),
-        "boxes within the count less the reserve, over a view that retired a buffer"
+        "boxes within the count less the reserve, over a pool with a retired buffer"
     );
 }
 

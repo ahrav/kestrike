@@ -176,7 +176,7 @@ impl Display for Worded<'_, DriverError> {
                 "`silence_floor_us` lies below the larger retry interval of a client's fetch and upload",
             ),
             DriverError::Boxes => f.write_str(
-                "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve` and less each buffer the view retired",
+                "the clients' fetch boxes, `clients.fetch.boxes`, together pass the data capacity of the receive view, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve` and less each retired buffer of that pool, and no less than zero",
             ),
             DriverError::Routes => f.write_str(
                 "the shard route table holds fewer routes than the slots need, or no place for a slot's declared shard",

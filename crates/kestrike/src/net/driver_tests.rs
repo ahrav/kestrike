@@ -4168,7 +4168,7 @@ fn config<'c>() -> DriverConfig<'c> {
     }
 }
 
-/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the count of those buffers the view retired ahead of the build, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
+/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the count of those buffers retired ahead of the build, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
 #[derive(Debug, Clone, Copy)]
 struct Stand {
     buffers: u32,
@@ -4215,7 +4215,7 @@ fn refusal_and_table(
         drop(control.expect("a control lease"));
     }
     let retired = packets.report(kind).retired;
-    assert_eq!(retired, stand.retired, "premise: the view's retirements");
+    assert_eq!(retired, stand.retired, "premise: the pool's retirements");
     let mut spare = EngineBudget::new(1 << 20);
     let boards: Vec<Releases> = (0..endpoints)
         .map(|_| Releases::new(SHAPE.request_slots, &mut spare).unwrap())
