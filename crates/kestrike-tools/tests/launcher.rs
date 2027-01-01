@@ -603,9 +603,10 @@ fn inheriting(command: &mut Command, end: impl AsRawFd + Send + Sync + 'static) 
 }
 
 /// The code of an end's type can take a lock that another thread held at the fork, so the child runs
-/// none of it. The end of this case gives its number to the first call alone: a hook that asks it
-/// again gets no descriptor's number, and the call does not start. The case reads what the stand-in
-/// wrote to the inherited descriptor, so it also fails where the end was dropped ahead of the spawn.
+/// none of it. The end of this case gives its number to the first call alone. Another call in the
+/// child ends the child there with status 9, whatever the hook does with the answer. The case reads
+/// what the stand-in wrote to the inherited descriptor, so it also fails where the end was dropped
+/// ahead of the spawn.
 ///
 /// The stand-in has ended behind the helper's return, so its line stands in the pipe, and the case
 /// takes what stands there and waits for no end of the pipe: a process that another case forks
@@ -613,11 +614,13 @@ fn inheriting(command: &mut Command, end: impl AsRawFd + Send + Sync + 'static) 
 /// such a fork, and a read to the pipe's end never returns beside it.
 #[test]
 fn an_inherited_end_gives_its_number_ahead_of_the_spawn_alone() {
-    struct Once(io::PipeWriter, AtomicUsize);
+    struct Once(io::PipeWriter, AtomicUsize, u32);
     impl AsRawFd for Once {
         fn as_raw_fd(&self) -> libc::c_int {
             match self.1.fetch_add(1, Ordering::SeqCst) {
                 0 => self.0.as_raw_fd(),
+                // SAFETY: `_exit` ends the calling process, the child, and returns to no code of it.
+                _ if std::process::id() != self.2 => unsafe { libc::_exit(9) },
                 _ => -1,
             }
         }
@@ -629,7 +632,8 @@ fn an_inherited_end_gives_its_number_ahead_of_the_spawn_alone() {
         .args(["-c", r#"echo inherited >&"$1""#, "bash"])
         .env_clear()
         .env("PATH", PATH_TAIL);
-    inheriting(&mut command, Once(sink, AtomicUsize::new(0)));
+    let end = Once(sink, AtomicUsize::new(0), std::process::id());
+    inheriting(&mut command, end);
     let output = finish(command, b"");
     let read = ids.pipe.read_to_end(&mut ids.taken);
     assert_eq!(

@@ -534,12 +534,7 @@ pub(crate) fn opened(pid: libc::pid_t) -> io::Result<OwnedFd> {
 }
 
 fn opened_beneath(pid: libc::pid_t) -> io::Result<(fs::File, OwnedFd)> {
-    if pid < 1 {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("{pid} is no id of one process"),
-        ));
-    }
+    names_one_process(pid)?;
     let root = proc_root()?;
     let device = own_namespace(&root)?;
     // SAFETY: `pidfd_open` takes both `pid` and its flags by value.
@@ -572,6 +567,18 @@ fn opened_beneath(pid: libc::pid_t) -> io::Result<(fs::File, OwnedFd)> {
     // descriptor of that call, and the result alone owns it.
     let held = unsafe { OwnedFd::from_raw_fd(opened) };
     Ok((root, held))
+}
+
+/// `InvalidInput` for an id below 1. `/proc` shows the id 0 for a pidfd whose process the reader's PID
+/// namespace does not number.
+fn names_one_process(pid: libc::pid_t) -> io::Result<()> {
+    if pid < 1 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{pid} is no id of one process"),
+        ));
+    }
+    Ok(())
 }
 
 /// Whether the process of the pidfd `held` has exited: the pidfd then polls readable.
@@ -633,12 +640,14 @@ impl Pinned {
     ///
     /// # Errors
     ///
-    /// The error of a record's read, an error for an `id` that `pid_t` does not hold, and
+    /// The error of a record's read, an error for an `id` that `pid_t` does not hold, `InvalidInput`
+    /// for an `id` of 0, and
     /// `InvalidData` for a `/proc` of another PID namespace and for a `held` that is no pidfd or
     /// whose process has another id or is reaped. A refusal closes `held` and sends its process no
     /// signal.
     pub(crate) fn handed(id: u32, held: OwnedFd) -> io::Result<Self> {
         let pid = libc::pid_t::try_from(id).map_err(io::Error::other)?;
+        names_one_process(pid)?;
         let root = proc_root()?;
         let device = own_namespace(&root)?;
         if !shows(&root, held.as_raw_fd(), pid, device)? {
@@ -1561,7 +1570,8 @@ impl Drop for Reaped {
 }
 
 /// [`opened`] owns a pidfd of a child and of a live process that is no child, and refuses an id
-/// below 1. The test bind-mounts a directory containing the copied `fdinfo` record over
+/// below 1, as [`Pinned::handed`] refuses 0. The test bind-mounts a directory containing the copied
+/// `fdinfo` record over
 /// `/proc/thread-self/fdinfo`, and a copy of the caller's status over that status, in a mount
 /// namespace of its own: a read by path takes each copy, and the reads beneath the held `/proc`
 /// refuse each with `EXDEV`. The test bind-mounts a copy of a carrier's environment, which holds
@@ -1588,6 +1598,10 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
             let refused = opened(none).expect_err("an id of no one process gives a pidfd");
             assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
         }
+        let own = opened(pid).expect("a child's pidfd is owned");
+        let refused = Pinned::handed(0, own).map(Pinned::released);
+        let refused = refused.expect_err("an id of no one process gives a pin");
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidInput, "{refused}");
         let held = opened(pid);
         // SAFETY: `getppid` takes no argument.
         let parent = opened(unsafe { libc::getppid() });
@@ -2273,16 +2287,19 @@ fn a_start_whose_handle_is_refused_leaves_no_child() {
 }
 
 /// Gives [`Pinned::handed`] `held`, which is no handle on the process `id`, and requires that it is
-/// refused by what `/proc` shows of it and closed. A caller runs in a process of its own, where no
-/// other case takes the closed number.
+/// refused and closed. A handle on that process passes right ahead of it, so the reads of `/proc` that
+/// both share hold, and the refusal is of `held` itself. A caller runs in a process of its own, where
+/// no other case takes the closed number.
 fn refused_and_closed(id: u32, held: OwnedFd) {
+    let own = opened(libc::pid_t::try_from(id).expect("a process id fits pid_t"));
+    let own = own.and_then(|own| Pinned::handed(id, own));
+    own.expect("premise: a handle on the process passes")
+        .released();
     let number = held.as_raw_fd();
     let refused = Pinned::handed(id, held).map(Pinned::released);
     let left = closed(number);
     let refused = refused.expect_err("a descriptor that is no handle on the process is pinned");
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
-    let told = format!("does not show the given descriptor as a pidfd of the process {id}");
-    assert!(refused.to_string().contains(&told), "{refused}");
     assert!(left, "the refusal left the descriptor {number} open");
 }
 
