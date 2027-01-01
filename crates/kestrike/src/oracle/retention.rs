@@ -797,16 +797,19 @@ fn under_activation(rows: &[&Row], log: &ActivationLog, tenure: Tenure, row: &Ro
 /// it from the cut, a hit or an expired lookup of it, or an end of it, as an
 /// eviction is.
 ///
-/// The `Loaded` row states how many entries the load left out, for their
-/// coverage or for an absent pair. Where more entries than that would count,
-/// the load lost one of them for another cause and the rows do not tell which,
-/// so none counts. An entry counts once by its key and label, however many
-/// capture rows of the cut name it, and it counts also where recorded damage
-/// of its payload excuses it: the load reads no payload, so it left that entry
-/// out like any other. Damage of the entry's row unit, or of the whole volume,
-/// takes the entry from the load ahead of its rules, so such an entry is not
-/// counted ([`row_lost`]). A row that states no figure counts for none and
-/// takes nothing from one that does.
+/// The `Loaded` row is its recorder's word that the load saw every entry its
+/// cut captured and left out as many as the row states, for their coverage or
+/// for an absent pair. The rows of a history cannot bear that out: they hold
+/// no count of what a load installed, and a history holds the entries of two
+/// keys at most. The recorder decides it once over all its keys and hands the
+/// row to no history of a load that it cannot bear out. So a history with such
+/// a row credits the page of every entry above, whatever damage, invalidation
+/// or later service the rows hold of any of them, and this reads the rows for
+/// three faults of the row alone, each of which leaves no entry credited. No
+/// other informative `Loaded` row names the tenure, wherever it stands and
+/// whatever it states. The row states a count. And the entries above are no
+/// more than that count, an entry counting once by its key and label however
+/// many capture rows of the cut name it.
 pub(super) fn omitted<'r>(
     rows: &[&Row],
     log: &ActivationLog,
@@ -821,8 +824,15 @@ pub(super) fn omitted<'r>(
             && in_span(row, log, activation)
             && scoped(row)
     };
-    let ends = (rows.iter()).filter(|row| row.kind == ActionKind::Loaded && of_the_load(row));
-    let left_out = ends.filter_map(|row| row.left_out).min();
+    let mut ends = rows.iter().filter(|row| {
+        row.kind == ActionKind::Loaded
+            && row.records_event()
+            && row.tenure == Some(activation.tenure)
+    });
+    let left_out = match (ends.next(), ends.next()) {
+        (Some(end), None) if of_the_load(end) => end.left_out,
+        _ => None,
+    };
     let given_up = rows.iter().any(|row| {
         matches!(row.kind, ActionKind::LoadRefused | ActionKind::Dropped) && of_the_load(row)
     });
@@ -856,9 +866,7 @@ pub(super) fn omitted<'r>(
         })
     };
     let mut omitted = members.to_vec();
-    omitted.retain(|entry| {
-        saturated(entry) && !resident(entry) && !row_lost(rows, log, activation, entry)
-    });
+    omitted.retain(|entry| saturated(entry) && !resident(entry));
     let entries: std::collections::HashSet<_> = (omitted.iter())
         .map(|entry| (entry.key(), entry.label))
         .collect();
@@ -866,20 +874,6 @@ pub(super) fn omitted<'r>(
         omitted.clear();
     }
     omitted
-}
-
-/// Whether recorded damage took `entry`'s row from `activation`'s load: it
-/// names the whole volume, or the entry's row unit where nothing retired it
-/// ([`damages`]). A load fails such a unit whole and never reaches its rules
-/// for the entry. An entry captured with one unit for its row and its payload
-/// has its row in a suffix record, which that unit does not hold.
-fn row_lost(rows: &[&Row], log: &ActivationLog, activation: &Activation, entry: &Row) -> bool {
-    let row_unit =
-        (entry.captured_units).and_then(|(row, payload)| (row != payload).then_some(row));
-    damaged_before_serving(rows, log, activation, entry.responded, |damage| {
-        damage.damaged_unit.is_none()
-            || damage.damaged_unit == row_unit && damages(rows, log, activation, &[], damage, entry)
-    })
 }
 
 /// Whether `set` holds `row` itself, and no other row of the same fields.

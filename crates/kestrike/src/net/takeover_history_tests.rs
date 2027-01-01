@@ -241,7 +241,8 @@ enum Event {
     /// `tenure`'s warm load of cut `cut` committed. A load that refused its cut never commits, whatever row tells of the
     /// refusal, and gets none ([`activate`]). `left_out` counts the entries that the load's conversion left out for an
     /// absent pair or for their coverage, by its report ([`report_match::Load::left_out`]): an entry that the load lost
-    /// ahead of the conversion stands in no count.
+    /// ahead of the conversion stands in no count. The oracle's histories hold the row of a load that has its credit
+    /// alone ([`World::credited`]).
     Loaded {
         tenure: Tenure,
         cut: CutId,
@@ -1828,10 +1829,39 @@ impl World {
         }
     }
 
+    /// The index of each row of a load's commit whose load has its credit ([`report_match::credited`]). The decision
+    /// is taken once, over the whole history and its notes, and each history and each window that the oracle judges
+    /// of this world reads it.
+    fn credited(&self) -> BTreeSet<usize> {
+        report_match::credited(&self.events, &self.loads)
+    }
+
+    /// The rows of a load's commit that a history of this world holds: those of [`World::credited`], and each one
+    /// beside which a drop or a refusal of the same tenure and cut stands, so that admission refuses that history.
+    fn kept_commits(&self) -> BTreeSet<usize> {
+        let given_up = |at: &usize| {
+            let Event::Loaded { tenure, cut, .. } = self.events[*at] else {
+                return false;
+            };
+            self.events.iter().any(|of| {
+                matches!(of, Event::Dropped { tenure: by, cut: from, .. } | Event::LoadRefused { tenure: by, cut: from, .. }
+                    if (*by, *from) == (tenure, cut))
+            })
+        };
+        let mut kept = self.credited();
+        kept.extend((0..self.events.len()).filter(given_up));
+        kept
+    }
+
     /// The history of the objects of `group`, or of every object when `group` is `None`, beside the rows that name
     /// no object ([`World::key_groups`]). A drop or a refusal of a cut that its tenure used is a row without
     /// information. Beside the tenure's own row of a commit of that cut it keeps its information, so that admission
     /// sees that the world holds both and refuses the history.
+    ///
+    /// The row of a load's commit stands in the history only where the load has its credit ([`World::credited`]), or
+    /// where a drop or a refusal of the same tenure and cut stands beside it, which admission refuses. So every
+    /// group reads one decision, taken over the whole history, and a load without its credit is judged in each of them
+    /// as it is with no row of a saturated page.
     ///
     /// # Panics
     ///
@@ -1851,6 +1881,7 @@ impl World {
         );
         let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
+        let kept = self.kept_commits();
         let committed = |event: &Event| match event {
             Event::Dropped { tenure, cut, .. } | Event::LoadRefused { tenure, cut, .. } => {
                 let own = |of: &Event| matches!(of, Event::Loaded { tenure: by, cut: from, .. } if (by, from) == (tenure, cut));
@@ -1861,6 +1892,9 @@ impl World {
         for (at, event) in self.events.iter().enumerate() {
             let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
             let used = row && used.next() == Some(true) && !committed(event);
+            if matches!(event, Event::Loaded { .. }) && !kept.contains(&at) {
+                continue;
+            }
             if event
                 .object()
                 .is_none_or(|n| group.is_none_or(|group| group.contains(&n)))
@@ -2011,8 +2045,8 @@ impl World {
     /// device capture passed its bound. An ownership verdict's op indexes the volume's step list, not a history row;
     /// for an empty step list the monitor returns `Malformed` at op 0.
     /// When the monitor passes, the legs of [`report_match`] judge each load [`activate`] noted against the
-    /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text and whose op indexes
-    /// the load's `Activate` row in the world's events.
+    /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text. Its op indexes the
+    /// load's `Activate` row in the world's events, and for the leg of a load's commit the row of that commit.
     /// A pass returns the summed accounts.
     /// Call `judged` after all tenures end so `world` holds their guard records.
     ///
@@ -2041,7 +2075,7 @@ impl World {
         let total = self.judged_history()?;
         self.ownership()?;
         report_match::judge(&self.events, &self.loads)?;
-        report_match::judge_omitted(&self.events, &self.loads, &total)?;
+        report_match::judge_committed(&self.events, &self.loads)?;
         assert!(
             !write_guard::armed(),
             "a history is judged after its tenures end, when their guard records are in the world"
@@ -2118,7 +2152,6 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
         served_bytes,
         excused,
         omitted,
-        left_out,
         dropped,
     } = account;
     assert_eq!(sum.tenure, tenure, "one activation's accounts");
@@ -2127,7 +2160,6 @@ fn add_account(sum: &mut Preserved, account: Preserved) {
     sum.served_bytes += served_bytes;
     sum.excused.extend(excused);
     sum.omitted.extend(omitted);
-    sum.left_out.extend(left_out);
     sum.dropped += dropped;
 }
 
@@ -4341,8 +4373,9 @@ fn activate(world: &mut World, serving: &mut Serving<'_>, source: Source) -> Met
             outcome != MetadataOutcome::Open || serving.owner.warm_decided(),
             "an open activation of tenure {tenure:?} names a cut whose warm load the owner did not decide"
         );
-        if serving.owner.warm_committed() {
-            let left_out = note.left_out();
+        if serving.owner.warm_committed()
+            && let Some(left_out) = note.left_out()
+        {
             let ended = Event::Loaded {
                 tenure,
                 cut,

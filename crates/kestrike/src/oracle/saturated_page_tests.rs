@@ -403,10 +403,12 @@ fn a_load_that_restored_nothing_omitted_its_members_only_where_the_history_holds
     assert_eq!(accounts(&ended.finish()), [(T1, 2, 0, both)]);
 }
 
-/// The row of the load's end states how many entries the load left out, and it credits no more than that. A load can
-/// lose an entry ahead of the rule that leaves it out, while the row of the entry's page stands: every other row is
-/// that of a load that left it out. Where the figure is below the members with a page row, the rows do not tell which
-/// one was lost, so none counts; and a row with no figure credits none.
+/// The row of the load's end states how many entries the load left out, and a history holds no more entries than that
+/// as left out. A load can lose an entry ahead of the rule that leaves it out, while the row of the entry's page
+/// stands: every other row is that of a load that left it out. Where the figure is below the members with a page row,
+/// the row does not agree with the rows beside it and the rows do not tell which one was lost, so none counts; and a
+/// row with no figure credits none. The recorder that writes the row decides over all its keys whether the load saw
+/// every entry of its cut, which no history of two keys can.
 #[test]
 fn a_load_omitted_no_more_members_than_it_left_out() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
@@ -605,45 +607,52 @@ fn a_drop_under_the_qualified_evidence_of_its_activation_releases_the_cut() {
     assert_eq!(counts.collect::<Vec<_>>(), [(0, 2)]);
 }
 
-/// Two rows of one commit do not add up. The smallest count that one of them states holds, and a row that states none
-/// takes nothing from it, in either order.
+/// One row tells of one commit. A second informative row of the tenure's commit leaves the load no credit, whatever
+/// each states and in either order: the recorder wrote one of them wrongly, and the rows do not tell which. The
+/// history of the first two scripts is sound where the row with a count is the true one, a load that restored `J` and
+/// left `K` out, and it fails all the same.
 #[test]
-fn a_row_with_no_count_takes_nothing_from_a_row_with_one() {
-    for counts in [[Some(1), None], [None, Some(1)]] {
+fn a_second_row_of_one_commit_leaves_the_load_no_credit() {
+    let lost = rule!("a retained entry outside every damage set was lost on host loss");
+    for counts in [
+        [Some(1), None],
+        [None, Some(1)],
+        [Some(2), Some(1)],
+        [Some(1), Some(1)],
+    ] {
         let mut s = Script::new();
-        activated_on_saturated_pages(&mut s);
+        let first = activated_on_saturated_pages(&mut s);
         for left_out in counts {
             s.load_ended(RECOVERED, (T1, CUT), left_out);
         }
         s.restore(J, C, CUT);
         hit(&mut s, J, C);
-        assert_eq!(
-            accounts(&s.finish()),
-            [(T1, 2, 1, vec![(K, A)])],
-            "{counts:?}"
-        );
+        assert_lost(&s.finish(), lost, first, &format!("{counts:?}"));
     }
 
-    let lost = rule!("a retained entry outside every damage set was lost on host loss");
     let mut s = Script::new();
-    let first = activated_on_saturated_pages(&mut s);
-    for left_out in [2, 1] {
-        s.load_ended(RECOVERED, (T1, CUT), left_out);
-    }
-    assert_lost(&s.finish(), lost, first, "the smallest count");
+    activated_on_saturated_pages(&mut s);
+    s.load_ended(RECOVERED, (T1, CUT), 1);
+    s.restore(J, C, CUT);
+    hit(&mut s, J, C);
+    assert_eq!(accounts(&s.finish()), [(T1, 2, 1, vec![(K, A)])], "one row");
 }
 
 /// A load reads no payload, so it leaves a member with a damaged payload out for its page like any other, and that
-/// member stands in the load's count though damage excuses it. A member whose row unit is damaged never reaches the
-/// load's rules, and it stands in no count.
+/// member stands in the load's count though damage excuses it. A member whose row unit is damaged stands in the count
+/// as well: no damage row takes an entry out of it. The third script is sound where the load lost `J` with its row
+/// unit and left `K` out, and it fails: a load that lost an entry ahead of its conversion has no credit, since its
+/// recorder cannot tell that entry from one lost unrecorded, and a row of one beside two such members is one that no
+/// recorder with that rule writes.
 #[test]
-fn a_member_that_damage_excuses_counts_among_those_left_out_unless_its_row_is_lost() {
+fn a_member_that_damage_excuses_counts_among_those_left_out() {
     let lost = rule!("a retained entry outside every damage set was lost on host loss");
     let (row, payload) = (1, 11);
-    let cases: [(&str, u32, u64, bool); 4] = [
+    let cases: [(&str, u32, u64, bool); 5] = [
         ("K lost beside J left out", payload, 1, false),
         ("both left out", payload, 2, true),
-        ("K left out beside J's row", row, 1, true),
+        ("K left out beside J's row", row, 1, false),
+        ("both left out beside J's row", row, 2, true),
         ("K lost beside J's row", row, 0, false),
     ];
     for (what, unit, left_out, passes) in cases {
@@ -665,7 +674,6 @@ fn a_member_that_damage_excuses_counts_among_those_left_out_unless_its_row_is_lo
         };
         assert_eq!(account.excused, [(J, C)], "{what}");
         assert_eq!(account.omitted, [(K, A)], "{what}");
-        assert_eq!(account.left_out.len() as u64, left_out, "{what}");
     }
 }
 

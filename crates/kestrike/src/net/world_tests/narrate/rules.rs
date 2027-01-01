@@ -86,7 +86,6 @@ const ORACLE: &[&str] = &[
     "a load's commit row differs from the report noted for the load",
     "a load's failed units differ from the damaged units of its slot",
     "a load's installed count differs from the restores of its tenure",
-    "a load's omitted members are more than the entries its report left out",
     "a lookup answered after the cache closed",
     "a production report disagreed with the independent count",
     "a publication acknowledged without a clock sample",

@@ -5,7 +5,7 @@
 //! row of a load's commit copies, so a change of a figure of the report alone leaves its verdict as it was. [`activate`]
 //! notes each load it records with a copy of the
 //! owner's recovery report ([`Load`]), and [`World::judged`] runs [`judge`] over the history's rows and the notes,
-//! behind the oracle and the ownership monitor. The legs read three figures of the report's warm report:
+//! behind the oracle and the ownership monitor. The legs read the figures of the report's warm report:
 //!
 //! - [`INSTALLED`]: the `Restore` rows of the load's tenure number the report's `installed` less the slots an
 //!   invalidation retired ahead of the look at the resident slots that wrote the rows.
@@ -13,11 +13,20 @@
 //!   that a damage row of the load names and that neither a later restore read whole nor a later repair of the
 //!   harness restored. Of those units, one that a read of the load's own bootstrap lied about counts ahead of
 //!   both: no restore and no repair takes it out of the count.
-//! - [`OMITTED`]: the members that the oracle's account of the load's activation holds as left out for a saturated
-//!   coverage page, summed over the key groups and each entry once, are no more than the entries that the load left
-//!   out by the row of its commit. The account holds each such member, also one that a later tenure served or that
-//!   damage excuses. The oracle holds each group's history to that count alone, and a group does not see what the load
-//!   left out of another one ([`judge_omitted`]). The row's count is held to the report's ([`COMMITTED`]).
+//! - [`COMMITTED`]: each row of a load's commit is the one such row of its tenure, and the one note of that tenure
+//!   bears it out ([`judge_committed`]).
+//!
+//! The credit of a load ([`credited`]) is decided here as well, once over the whole history and its notes, since the
+//! notes alone say what a load saw: a load's conversion puts each entry that it reads into one of three counts of its
+//! report, installed, omitted or expired, and an entry that the load lost ahead of the conversion stands in none. A
+//! load has its credit where the note bears its commit row out, where those three counts together are the distinct
+//! entries that its cut captured, over all keys, and where the captured entries that it did not restore and whose
+//! page a row ahead of its activation records as saturated are no more than the row's count. One entry lost ahead of
+//! the conversion leaves the sum one short, whatever damage, invalidation or later service the rows hold of any
+//! entry, and no row behind the commit moves it. The world hands the commit row of a load without its credit to no
+//! history that the oracle judges ([`World::history`], and the cycles' window), so the oracle judges each entry of
+//! such a load as it does with no row of a saturated page. A short sum is no fault: a load that lost an entry to
+//! recorded damage has one, and so has one whose cut captured an entry that left ahead of the load.
 //!
 //! A load's damage rows are those behind the cut record of its cut and ahead of its `Activate` row, and those
 //! `activate` wrote directly behind that row for the reads that lied to the load's own bootstrap. The leg counts
@@ -137,9 +146,6 @@ use crate::storage::warm_sim::{block_unit, region};
 const INSTALLED: &str = "a load's installed count differs from the restores of its tenure";
 /// The rule of the failed-units leg.
 const FAILED_UNITS: &str = "a load's failed units differ from the damaged units of its slot";
-/// The rule of the omitted leg.
-pub(super) const OMITTED: &str =
-    "a load's omitted members are more than the entries its report left out";
 /// The rule that ties the row of a load's commit to the load's note.
 const COMMITTED: &str = "a load's commit row differs from the report noted for the load";
 
@@ -402,10 +408,11 @@ impl Load {
     }
 
     /// The entries that the load's conversion left out for an absent pair or for their coverage, by its report. The
-    /// report counts a tail member that found no place among them and apart, and this takes those off.
-    pub(super) fn left_out(&self) -> u64 {
+    /// report counts a tail member that found no place among them and apart, and this takes those off. None where
+    /// the report counts more tail members with no place than entries left out: such a report bears no count out.
+    pub(super) fn left_out(&self) -> Option<u64> {
         let warm = &self.report.warm;
-        warm.omitted.saturating_sub(warm.omitted_places)
+        warm.omitted.checked_sub(warm.omitted_places)
     }
 
     /// For a refused load, `unread_on` returns the needed units the device failed when the report counts exactly those
@@ -737,48 +744,105 @@ pub(super) fn judge(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
     Ok(())
 }
 
-/// Holds each [`Event::Loaded`] row of `events` against `loads` and `accounts`, the oracle's accounts of the history of
-/// `events`, each summed over the key groups.
+/// Holds each [`Event::Loaded`] row of `events` against `loads`.
 ///
 /// # Errors
 ///
-/// A `Restart` violation at the first row that breaks a rule, whose op is the row's index in `events`: [`COMMITTED`]
-/// where no load of `loads` is noted for the row's tenure and cut, or its report states another count
-/// ([`Load::left_out`]), and [`OMITTED`] where the account of the tenure's activation holds more entries as left out
-/// than the row's count.
-pub(super) fn judge_omitted(
-    events: &[Event],
-    loads: &[Load],
-    accounts: &[Preserved],
-) -> Result<(), Verdict> {
-    for (at, event) in events.iter().enumerate() {
+/// A `Restart` violation of [`COMMITTED`] at the first row that its load's note does not bear out ([`borne_out`]),
+/// whose op is the row's index in `events`: the row or the note is missing, doubled or contradicted.
+pub(super) fn judge_committed(events: &[Event], loads: &[Load]) -> Result<(), Verdict> {
+    let ended = |at: &usize| matches!(events[*at], Event::Loaded { .. });
+    let unborne = |at: &usize| borne_out(events, loads, *at).is_none();
+    match (0..events.len()).filter(ended).find(unborne) {
+        Some(at) => Err(violation(at, rule!(COMMITTED))),
+        None => Ok(()),
+    }
+}
+
+/// The note that bears out the commit row at index `at` of `events`, and the index of the `Activate` row of the
+/// row's tenure. The row and the note are each the one of their load: no other `Loaded` row names the tenure,
+/// whatever cut it names; the tenure has one `Activate` row, ahead of the commit row and naming its cut; and `loads`
+/// holds one note of the tenure, which names that cut, whose account the owner decided ([`Load::staged`]) and whose
+/// report leaves out as many entries as the row states ([`Load::left_out`]). None where one of these fails, and for
+/// a row of another kind.
+fn borne_out<'l>(events: &[Event], loads: &'l [Load], at: usize) -> Option<(&'l Load, usize)> {
+    let Some(Event::Loaded {
+        tenure,
+        cut,
+        left_out,
+    }) = events.get(at)
+    else {
+        return None;
+    };
+    let ends =
+        (events.iter()).filter(|of| matches!(of, Event::Loaded { tenure: by, .. } if by == tenure));
+    let mut activations = (events.iter().enumerate())
+        .filter(|(_, of)| matches!(of, Event::Activate { tenure: by, .. } if by == tenure));
+    let mut notes = loads.iter().filter(|load| load.tenure == *tenure);
+    let (Some((activated, Event::Activate { cut: named, .. })), None) =
+        (activations.next(), activations.next())
+    else {
+        return None;
+    };
+    let (Some(note), None) = (notes.next(), notes.next()) else {
+        return None;
+    };
+    let borne = ends.count() == 1
+        && activated < at
+        && *named == Some(*cut)
+        && note.cut == Some(*cut)
+        && note.staged
+        && note.left_out() == Some(*left_out);
+    borne.then_some((note, activated))
+}
+
+/// The index of each commit row of `events` whose load has its credit, as the module states it: its note bears the
+/// row out ([`borne_out`]); the note's installed, omitted and expired counts together are the distinct entries, by
+/// object and label, that the row's cut captured ahead of the tenure's `Activate` row; and the captured entries with
+/// no `Restore` row of the tenure from the cut and with a `PageSaturated` row of their object ahead of that
+/// `Activate` row are no more than the row's count. It reads no damage row, no invalidation and no read, so no row
+/// that accounts for an entry otherwise moves the decision, and of the rows behind the commit it reads the restores
+/// alone.
+pub(super) fn credited(events: &[Event], loads: &[Load]) -> BTreeSet<usize> {
+    let credit = |at: &usize| {
+        let Some((note, activated)) = borne_out(events, loads, *at) else {
+            return false;
+        };
         let Event::Loaded {
             tenure,
             cut,
             left_out,
-        } = event
+        } = events[*at]
         else {
-            continue;
+            return false;
         };
-        let own = |load: &&Load| (load.tenure, load.cut) == (*tenure, Some(*cut));
-        if loads.iter().find(own).map(Load::left_out) != Some(*left_out) {
-            return Err(violation(at, rule!(COMMITTED)));
-        }
-        if accounts
-            .iter()
-            .any(|of| of.tenure == *tenure && past(of, *left_out))
-        {
-            return Err(violation(at, rule!(OMITTED)));
-        }
-    }
-    Ok(())
-}
-
-/// Whether `account`, summed over the key groups, holds more entries as left out by its load than `left_out`, the count
-/// of the load's commit.
-pub(super) fn past(account: &Preserved, left_out: u64) -> bool {
-    let entries: std::collections::HashSet<_> = account.left_out.iter().collect();
-    entries.len() as u64 > left_out
+        let ahead = &events[..activated];
+        let captured = ahead.iter().filter_map(|of| match *of {
+            Event::Captured {
+                n,
+                label,
+                cut: under,
+                ..
+            } if under == cut => Some((n, label)),
+            _ => None,
+        });
+        let captured: std::collections::HashSet<(u8, Label)> = captured.collect();
+        let warm = &note.report.warm;
+        let seen = (warm.installed.checked_add(warm.omitted))
+            .and_then(|sum| sum.checked_add(warm.expired));
+        let restored = |entry: (u8, Label)| {
+            events.iter().any(|of| {
+                matches!(*of, Event::Restore { n, label, tenure: by, cut: from }
+                    if ((n, label), by, from) == (entry, tenure, cut))
+            })
+        };
+        let saturated = |object: u8| {
+            (ahead.iter()).any(|of| matches!(*of, Event::PageSaturated { n, .. } if n == object))
+        };
+        let missing = (captured.iter()).filter(|&&entry| saturated(entry.0) && !restored(entry));
+        seen == Some(captured.len() as u64) && missing.count() as u64 <= left_out
+    };
+    (0..events.len()).filter(credit).collect()
 }
 
 /// The row-unit arms of the injected-damage history under the reader's `plant`: tenure A's cut of 50 objects, the

@@ -96,7 +96,8 @@
 //! misses, it fails unless recorded damage excuses it, as it does with no such
 //! page. A row of the load's commit states how many entries the load left out
 //! for their coverage or for an absent pair, and where more members than that
-//! would count, none is omitted. A planned handoff
+//! would count, or a second row of a commit names the tenure, none is omitted.
+//! A planned handoff
 //! whose account lists an omitted member is not exact.
 //!
 //! A lookup counts as a lookup of the member's key when the lookup asks for
@@ -154,10 +155,6 @@ pub(crate) struct Preserved {
     /// coverage page and that recorded damage does not account for: one for
     /// each capture row, as `members` counts them.
     pub(crate) omitted: Vec<(KeyId, Label)>,
-    /// Each member that the activation's load left out for its page and that
-    /// its count holds ([`omitted`]), whatever a later tenure served of it and
-    /// whatever damage excuses it: the omitted ones and these.
-    pub(crate) left_out: Vec<(KeyId, Label)>,
     /// The entries the activation's cut captured before it, where the
     /// activation's own tenure dropped that cut, and 0 otherwise. A dropped
     /// cut has no member, so `members` alone reads it like a cut that
@@ -237,7 +234,6 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             served_bytes: 0,
             excused: Vec::new(),
             omitted: Vec::new(),
-            left_out: Vec::new(),
             dropped: dropped_count(&rows, &log, activation),
         };
         let refused = refusals(&rows, &log, activation);
@@ -246,7 +242,6 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             named.expect("a member of a retained set names its key and label")
         };
         let left_out = omitted(&rows, &log, activation, &members);
-        account.left_out = left_out.iter().map(|entry| named(entry)).collect();
         for entry in members {
             account.members += 1;
             if let Some(delivery) = served_by(&rows, &log, activation, entry) {

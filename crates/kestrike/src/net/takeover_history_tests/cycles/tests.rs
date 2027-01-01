@@ -2074,15 +2074,19 @@ fn a_window_behind_a_recorded_drop_is_refused() {
 }
 
 /// The window of a tenure leaves an earlier tenure's activation out and keeps the pages that it stored saturated, as
-/// pages stored below every activation: the later tenure omitted both members for them.
+/// pages stored below every activation: the later tenure omitted both members for them. Each load's note counts two
+/// entries installed and two omitted, the four of the cut, so the later load has its credit.
 #[test]
 fn a_window_keeps_the_pages_that_an_earlier_tenure_stored_saturated() {
-    use crate::net::takeover_history_tests::account;
+    use crate::net::takeover_history_tests::{account, report_match};
     let mut world = World::new(4, false);
     let (cut, before) = (CUT, world.events.len());
     let [earlier, later] = [10, 12].map(|a| Tenure { g: 3, a });
     for tenure in [earlier, later] {
         let (named, left_out) = (Some(cut), 2);
+        let mut load = report_match::note(tenure, world.events.len());
+        (load.report.warm.installed, load.report.warm.omitted) = (2, left_out);
+        world.loads.push(load);
         world.events.push(Event::Activate { tenure, cut: named });
         let ended = Event::Loaded {
             tenure,
@@ -2100,15 +2104,22 @@ fn a_window_keeps_the_pages_that_an_earlier_tenure_stored_saturated() {
     assert_eq!(account.omitted.len(), 2);
 }
 
-/// Each window of a tenure holds one group of objects and the whole count of the tenure's load. The members that the
-/// groups together hold as left out are held to that count, as the whole-history judgment holds them.
+/// Each window of a tenure reads the one decision on its load's credit, which the world takes over its whole history.
+/// D's load lost object 3, so its report is one entry short of its cut and no window holds its commit row: D's
+/// windows fail as a loss and give D no account, where each alone would hold no more members with a page row than
+/// the row's count.
 #[test]
-fn windows_that_together_pass_a_loads_count_fail_retention() {
-    use crate::net::takeover_history_tests::{hold_order, report_match};
+fn the_windows_of_a_load_without_its_credit_fail_retention() {
+    use crate::net::takeover_history_tests::hold_order;
     let world = hold_order::lost_beside_left_out();
     let judgment = judged(&world);
-    assert_eq!(judgment.retained, Some(report_match::OMITTED));
-    assert_eq!(judgment.accounts.len(), 2, "each window passed alone");
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(judgment.retained, Some(lost));
+    assert_eq!((judgment.other, judgment.uncaptured), (None, None));
+    let d = Tenure { g: 3, a: 12 };
+    assert_eq!(judgment.partial, BTreeSet::from([d]), "D's windows");
+    let tenures: Vec<Tenure> = judgment.accounts.iter().map(|of| of.tenure).collect();
+    assert_eq!(tenures, [Tenure { g: 3, a: 10 }], "C's windows passed");
 }
 
 #[test]

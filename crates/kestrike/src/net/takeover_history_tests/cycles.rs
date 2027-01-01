@@ -2830,7 +2830,10 @@ fn sampled(
 /// activation, then the
 /// tenure's own events. The oracle admits at most `MAX_KEYS` keys and a bounded number of rows a history, so a run
 /// is judged one tenure and one group at a time: an earlier tenure's activation, load end, restores and reads are left
-/// out, and its effects stay as effects below the judged tenure, which is how the retained set reads them.
+/// out, and its effects stay as effects below the judged tenure, which is how the retained set reads them. The row of
+/// the judged tenure's own commit stands in the window only where its load has its credit, which the world decides
+/// once over its whole history and its notes ([`World::credited`]), so no window decides it from the rows that it
+/// keeps.
 ///
 /// # Panics
 ///
@@ -2842,6 +2845,7 @@ fn windowed(
     window: &std::ops::Range<usize>,
 ) -> crate::oracle::History {
     let mut script = Script::new();
+    let credited = world.credited();
     for (at, event) in world.events[..window.end].iter().enumerate() {
         if event.object().is_some_and(|n| !group.contains(&n)) {
             continue;
@@ -2849,7 +2853,9 @@ fn windowed(
         let left = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
         assert!(!left, "{UNWINDOWED}");
         if at >= window.start {
-            event.record(&mut script);
+            if !matches!(event, Event::Loaded { .. }) || credited.contains(&at) {
+                event.record(&mut script);
+            }
             continue;
         }
         match *event {
@@ -2990,20 +2996,6 @@ fn judged(world: &World) -> Judgment {
                     note(&mut judgment, verdict);
                 }
             }
-        }
-        // Each group's window reads the whole count of the tenure's load, so the groups together are held to it here.
-        let left_out = world.events[window[0]..window[1]]
-            .iter()
-            .find_map(|event| match event {
-                Event::Loaded { left_out, .. } => Some(*left_out),
-                _ => None,
-            });
-        if let (Some(sum), Some(left_out)) = (&sum, left_out)
-            && super::report_match::past(sum, left_out)
-        {
-            judgment
-                .retained
-                .get_or_insert(super::report_match::OMITTED);
         }
         judgment.accounts.extend(sum);
     }

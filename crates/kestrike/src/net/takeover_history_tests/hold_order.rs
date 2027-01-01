@@ -455,9 +455,9 @@ fn control_a_saturated_page_with_its_rule_taken_out_fails_as_lost_on_host_loss()
 }
 
 /// The history of [`PAST_THE_CAP`] in which D's load lost object 3 beside objects 1 and 2, which it left out for their
-/// page: object 3 has a page row laid by hand ahead of D's activation, and D neither restored nor read it. The history
-/// of each group of two objects holds no more members as left out than the two of D's count, and both together hold
-/// three.
+/// page: object 3 has a page row laid by hand ahead of D's activation, D neither restored nor read it, and D's report
+/// counts one installed entry fewer. The report's three counts are then three entries, against the four that the cut
+/// captured.
 pub(super) fn lost_beside_left_out() -> World {
     let (mut world, seen) = saturating(PAST_THE_CAP);
     assert_eq!(seen.successor, (2, vec![3, 4]), "{seen:?}");
@@ -481,46 +481,100 @@ pub(super) fn lost_beside_left_out() -> World {
     });
     let load = world.loads.last_mut().expect("D's load");
     load.report.warm.installed -= 1;
-    for group in world.key_groups() {
-        let judged = world.judged_group(&group);
-        assert!(judged.is_ok(), "{group:?}: {judged:?}");
-    }
     world
 }
 
-const MORE: (Obligation, &str) = (
+const LOST: (Obligation, &str) = (
     Obligation::Restart,
-    "a load's omitted members are more than the entries its report left out",
+    "a retained entry outside every damage set was lost on host loss",
 );
 
-/// The load's count holds over the whole history: each group passes alone, and the world's judgment fails. The report
-/// also counts a tail member that found no place, which the load's count takes off.
+/// The indices of the rows of a load's commit in `world`'s events, in their order.
+fn commits(world: &World) -> Vec<usize> {
+    let ended = |at: &usize| matches!(world.events[*at], Event::Loaded { .. });
+    (0..world.events.len()).filter(ended).collect()
+}
+
+/// A load's credit is decided once over the whole history. D's load lost object 3, so its report's three counts are
+/// one short of the cut's four entries, D's commit row reaches no group's history, and the history fails as a loss,
+/// where each group alone would hold no more members with a page row than the row's count of two. The second arm has
+/// the report count object 3 as a tail member that found no place, which the row's count takes off: the three counts
+/// are then the cut's four entries, and the three missing entries with a page row stand against a count of two.
 #[test]
-fn a_member_lost_beside_those_left_out_of_another_group_fails_the_omitted_leg() {
+fn a_member_lost_beside_those_left_out_of_another_group_leaves_the_load_no_credit() {
     let mut world = lost_beside_left_out();
+    let [writer, _] = commits(&world)[..] else {
+        panic!("one commit row of C and one of D");
+    };
+    assert_eq!(world.credited(), BTreeSet::from([writer]), "short");
+    assert_eq!(violated(world.judged()), LOST, "short");
     let load = world.loads.last_mut().expect("D's load");
     load.report.warm.omitted += 1;
     load.report.warm.omitted_places += 1;
-    assert_eq!(violated(world.judged()), MORE);
+    assert_eq!(world.credited(), BTreeSet::from([writer]), "no place");
+    assert_eq!(violated(world.judged()), LOST, "no place");
 }
 
-/// The leg reads the count of the row that the oracle reads, and holds the load's note to it: a note that states
-/// another count and a row with no note both fail, though the note's own count would hold the three members.
+/// A commit row that its load's note does not bear out gives the load no credit and fails the world's judgment by
+/// name. No sound run writes one: a load's one activation writes its commit row and its note together, the row's
+/// count from the note's report. The forms are a note that states another count, no note, a second note and a second
+/// row. Past the cap the page's two objects need the credit and are lost, which the oracle reports first; below the
+/// cap no entry needs it, and the leg of the commit names the row.
 #[test]
 fn a_row_of_a_commit_that_no_noted_report_bears_out_fails_by_name() {
     let differs = "a load's commit row differs from the report noted for the load";
-    let mut world = lost_beside_left_out();
-    let load = world.loads.last_mut().expect("D's load");
-    load.report.warm.omitted += 1;
-    assert_eq!(violated(world.judged()), (Obligation::Restart, differs));
-    world.loads.pop();
-    assert_eq!(violated(world.judged()), (Obligation::Restart, differs));
+    let below = Fill {
+        planted: false,
+        others: 42,
+    };
+    type Forged = fn(&mut World);
+    let forms: [(&str, Forged); 4] = [
+        ("another count", |world| {
+            let load = world.loads.last_mut().expect("D's load");
+            load.report.warm.omitted += 1;
+        }),
+        ("no note", |world| {
+            world.loads.pop();
+        }),
+        ("a second note", |world| {
+            let twin = world.loads.last().expect("D's load").clone();
+            world.loads.push(twin);
+        }),
+        ("a second row", |world| {
+            let at = *commits(world).last().expect("D's commit row");
+            let Event::Loaded {
+                tenure,
+                cut,
+                left_out,
+            } = world.events[at]
+            else {
+                panic!("a commit row");
+            };
+            let twin = Event::Loaded {
+                tenure,
+                cut,
+                left_out,
+            };
+            world.events.insert(at, twin);
+        }),
+    ];
+    for (fill, expected) in [
+        (PAST_THE_CAP, LOST),
+        (below, (Obligation::Restart, differs)),
+    ] {
+        for (form, forged) in forms {
+            let (mut world, _) = saturating(fill);
+            assert!(world.judged().is_ok(), "premise: the history is sound");
+            forged(&mut world);
+            assert_eq!(violated(world.judged()), expected, "{form}");
+        }
+    }
 }
 
-/// A later load that restores and serves the lost member takes it out of the members that D's account lists as omitted,
-/// and not out of those that D's load left out.
+/// No row behind a load's commit gives the load its credit back. A later load restores and serves the member that D's
+/// load lost and has its own credit; D's report stays one entry short, and the history fails as D's loss.
 #[test]
-fn a_later_load_that_serves_a_lost_member_leaves_it_in_the_earlier_loads_count() {
+fn a_later_load_that_serves_a_lost_member_gives_the_earlier_load_no_credit() {
     let mut world = lost_beside_left_out();
     let (tenure, cut, left_out) = (Tenure { g: 3, a: 14 }, CUT, 2);
     let at = world.events.len();
@@ -553,13 +607,11 @@ fn a_later_load_that_serves_a_lost_member_leaves_it_in_the_earlier_loads_count()
     let mut load = report_match::note(tenure, at);
     (load.report.warm.installed, load.report.warm.omitted) = (2, left_out);
     world.loads.push(load);
-    let accounts = world.judged_history();
-    let accounts = accounts.unwrap_or_else(|verdict| panic!("{verdict:?}"));
-    let lists = accounts
-        .iter()
-        .map(|of| (of.omitted.len(), of.left_out.len()));
-    assert_eq!(lists.collect::<Vec<_>>(), [(0, 0), (2, 3), (2, 2)]);
-    assert_eq!(violated(world.judged()), MORE);
+    let [writer, _, later] = commits(&world)[..] else {
+        panic!("one commit row of each of three tenures");
+    };
+    assert_eq!(world.credited(), BTreeSet::from([writer, later]));
+    assert_eq!(violated(world.judged()), LOST);
 }
 
 /// The world's list holds a commit and a drop of one load, which no load makes. A miss of the tenure is a use of the
