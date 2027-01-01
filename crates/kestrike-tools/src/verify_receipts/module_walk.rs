@@ -434,8 +434,10 @@ impl ModuleWalk {
     ///
     /// # Errors
     ///
-    /// The `Unreadable` fault of a file on a way and of a `path` value with an escape on an item
-    /// the walk reaches, and a `RecursionError` fault for a way that
+    /// The `Unreadable` fault of a file on a way and, on an item the walk reaches, of a `path`
+    /// value with an escape, of a `path` attribute whose value is no plain string literal and of
+    /// an attribute that can supply a `path` and whose text gives no tokens, and a
+    /// `RecursionError` fault for a way that
     /// descends through more than [`WALK_NAMES`] declared modules.
     pub fn module_walks(
         &self,

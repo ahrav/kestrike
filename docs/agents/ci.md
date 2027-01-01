@@ -9536,7 +9536,15 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   `path` value with a backslash, inside `cfg_attr` too: the compiler decodes
   the escape and `admit` decodes none, so the value names another file. A raw
   value is read as written. A `path` that a `cfg_attr`'s predicate compares,
-  or that another attribute takes as data, is no `path` value. It
+  or that another attribute takes as data, is no `path` value. It refuses
+  the ID as well where such an item has a `path` attribute whose value is no
+  plain string literal, as one with a suffix, a macro's call or no value, and
+  where the tools' reader of Rust tokens refuses the text of an attribute
+  that can supply a `path`: one named `path`, or a `cfg_attr` that holds the
+  word outside a literal. Where the compiler builds the module all the same,
+  as it builds the default file behind a `cfg_attr` whose condition the
+  build does not meet, the refusal is `admit`'s own rule and stricter than
+  the compiler. It
   weighs no `cfg` inside a `cfg_attr`, no `cfg` other than `cfg(any())` and
   `cfg(false)` on an `include!` call, no feature against a manifest, no
   option against a target and no macro that drops a test, so review checks
