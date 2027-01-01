@@ -1,0 +1,40 @@
+{
+  "key": {
+    "row": "i5-nvme-served-where-written",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i5-nvme-served-where-written",
+      "--job",
+      "tlc",
+      "--module",
+      "pr",
+      "--record",
+      "saved-state-is-served-only-on-its-device-in-its-generation"
+    ],
+    "inputs": {
+      "tla/Device.tla": "857b35f9708c47a15a7e11ef63b56caa5a5f30f71d38222652710d8575e79ed5"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "mismatch",
+    "detail": "control kept-label-serves-old-state: Error: Invariant ServedWhereWritten is violated."
+  },
+  "run": {
+    "started": "2026-12-31T15:30:11Z",
+    "seconds": 17.258,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "3ba5af6611a4b8ee7edd974dc9b8251f4b21440a82132058004851f77d0979df"
+  }
+}

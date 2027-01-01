@@ -75,14 +75,23 @@
 //! library does not export the macro: a module of the library could expand
 //! it from such a file, and a source of a binary cannot. The scan of the
 //! built binaries searches each for the marks.
+//!
+//! The case that judges the attempts of the checkout holds `ONE_TREE` of
+//! the closed-clients guard from its first statement to its end:
+//! [`attempt_sources`] takes that guard's map, a copy of the workspace's
+//! sources of the case's own, and the lock bounds how many of those copies
+//! stand at once in the test process, whose peak resident memory the
+//! workspace lane holds to `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`,
+//! to the copies of one case. A new case that holds such a copy takes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
+use std::sync::PoisonError;
 
 use super::chaos::{ADMITTED_MAX, Attempt, CATALOG, Candidate, DECLINED, Disposition, Point, Row};
 use crate::clients_closed_tests::{
-    BENCHED, DROPPED_LINE, dropped_line, follows, string_fields, walk_files,
+    BENCHED, DROPPED_LINE, ONE_TREE, dropped_line, follows, string_fields, walk_files,
 };
 use crate::oracle::guard_tests::{
     UNTERMINATED, attribute_names_path, raw_identifier, sources, string_value, tokens,
@@ -2318,6 +2327,7 @@ fn the_declined_table_admits_the_credit_exchange_alone() {
 
 #[test]
 fn every_attempt_is_cataloged_or_declined() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let manifest =
         std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml")).unwrap();
     let files = attempt_sources();

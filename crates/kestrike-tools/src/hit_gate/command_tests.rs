@@ -12,7 +12,8 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use super::{
-    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, usage, verdict_exit,
+    CHECK_HELP, HELP, JUDGE_HELP, SCHEDULE_HELP, Unbuffered, command, lane, parse_command_unique,
+    usage, verdict_exit,
 };
 use crate::hardware_lane::ENVELOPE;
 use crate::heap::{asked, limited};
@@ -21,12 +22,12 @@ use crate::hit_gate::run_support::{
     counts, integer_value as integer, text,
 };
 use crate::hit_gate::test_support::{
-    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_LIMIT, file, fitting, padded, placed_again,
-    repeated, top,
+    CANDIDATE, DIGEST, MAIN, REQUESTS, SEED, UNFIT_BUFFER, UNFIT_LIMIT, file, fitting, padded,
+    placed_again, repeated, top,
 };
 use crate::hit_gate::{
     Form, Kind, MANIFEST, OBLIGATIONS, Refusal, admit, campaign_id, campaign_seed, obligation_ids,
-    parse, schedule,
+    schedule,
 };
 use crate::json::{self, Object, Value};
 use crate::judges;
@@ -2829,23 +2830,27 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
             "\u{e9}".repeat(length)
         )
     };
-    let campaign = named(3_000_000);
-    let (args, output) = judged_to(&scratch.0, &named(2_000_000));
+    let campaign = named(UNFIT_LIMIT / r"\u00e9".len() + 1);
+    let (args, output) = judged_to(&scratch.0, &named(UNFIT_BUFFER / 8));
+    let longest = UNFIT_LIMIT + (1 << 14);
+    fitting(&output, longest);
     let fitting = ran_within(UNFIT_LIMIT, &top(), &args, &dir);
     assert_eq!(
         (fitting.exit, fitting.out.as_str(), fitting.err.as_str()),
         (1, "", ""),
-        "a campaign of two thirds the length is read, judged and rendered under the limit"
+        "a shorter campaign is read, judged and rendered under the limit"
     );
     let rendered = fs::read(&output).expect("the receipt reads").len();
     assert!(
-        rendered > UNFIT_LIMIT / 2 && rendered < UNFIT_LIMIT,
+        rendered > UNFIT_BUFFER / 2 && rendered < UNFIT_BUFFER,
         "{rendered} bytes"
     );
     placed_again(&scratch.0.join("campaign.json"), campaign.as_bytes());
     placed_again(&output, b"earlier\n");
     let what = Text::from("the campaign");
-    let read = limited(UNFIT_LIMIT, || parse(campaign.as_bytes(), &what).is_ok());
+    let read = limited(UNFIT_LIMIT, || {
+        parse_command_unique(campaign.as_bytes(), &what).is_ok()
+    });
     assert!(
         read,
         "the campaign of the full length is read under the limit, so the refusal is the render's"
@@ -2866,8 +2871,11 @@ fn a_receipt_whose_text_finds_no_room_is_refused_and_the_earlier_receipt_stays()
         (passed.exit, passed.out.as_str(), passed.err.as_str()),
         (1, "", "")
     );
-    let written = fs::read(&output).expect("the receipt reads");
-    assert!(written.len() > UNFIT_LIMIT, "{} bytes", written.len());
+    let written = fs::read(&output).expect("the receipt reads").len();
+    assert!(
+        written > UNFIT_LIMIT && written <= longest,
+        "{written} bytes"
+    );
     assert!(
         campaign.len() < UNFIT_LIMIT / 2,
         "the campaign's bytes fit twice"
