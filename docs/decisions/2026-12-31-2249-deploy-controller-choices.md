@@ -31,11 +31,12 @@ behind these choices, clause by clause.
    no part wires a shipped binary to `ZoneLoop::open_deploy`,
    `ZoneLoop::rebuild_deploy`, `ZoneLoop::command` or `ZoneLoop::actuate`. The
    cfg is not the whole of it. RB-activation's three conditions bind each lab
-   build (A:57-63: held): its environment names a recognized setter; "Every
-   artifact of the build stays on the test host that built it and runs there
-   alone"; and "None is shipped, released or enabled as a production artifact".
-   A build "that does not meet all three, or is not known to meet them, is
-   moved, released and run nowhere".
+   build (A:57-63: held): "A setter of the cfg built it", which no marker
+   proves (`host/gate.rs`:17-23: held); "Every artifact of the build stays on
+   the test host that built it and runs there alone"; and "None is shipped,
+   released or enabled as a production artifact". A build "that does not meet
+   all three, or is not known to meet them, is moved, released and run
+   nowhere".
 3. **The two-person step stays.** Step 13 of RB-activation stays as it is:
    "`{escalation_owner}` approves; `{approver}` checks each step's evidence"
    (A:13: held), and no program does either. A part may revise what a candidate
@@ -71,8 +72,8 @@ for one color. The reserved start is the `started_s` that an open phase's
 requests carry. A tenure is one owner's holding of a shard at one generation
 and attempt. The record is the controller's journal of its calls and their
 results, the log is its list of admitted actions, and a handover is the gate's
-private state as `ZoneLoop::handover` returns it. The zone's directory is the
-store's list of its shards; a state directory is a directory of one host.
+private state as `ZoneLoop::handover` returns it. The zone's directory lists
+hosts, shards and local disks; a state directory is a directory of one host.
 
 ## A. One process, or several
 
@@ -93,20 +94,23 @@ its four calls; its end is the loop's end and the gate's.
 *Cost.* "One reconciler runs in a zone at a time", and "nothing that is built
 refuses a second one" (P:991-992: held), so this process is the zone's
 reconciler, no service's loop runs beside it, and the lab keeps its status and
-its series apart from a service's. Three times follow each end of the process,
-an end in order included. While no process runs, no step of the plan is carried
-out at all. A named standby takes over only where its predecessor is already
-fenced and its own write of the shard succeeds, and only the loop writes that
-mark (takeover:48-58: held), so the shards of a host lost in that time can stay
-unserved. While the successor's phase waits for its rebuild, the loop reads
-every host as under a move and gives no new role and no replacement's flip
-(loop:90-94: held). Behind a rebuild the roles go on, and the gate stands under
-the presumed halt of matter C (loop:101-104: held). The queue of commands is
-lost for certain; what the gate recovers is matter C's. A first shipped service
-owes the field of its configuration (D:1605), the one unit and run whose status
-the procedures read, and a status that tells a closed phase from a loop that no
-controller serves (G:211: held). The option gives no person a new authority,
-and it leaves persons the stops of matter C behind each end.
+its series apart from a service's. Up to three times follow each end of the
+process, an end in order included. While no process runs, no step of the plan
+is carried out at all. A named standby takes over only where its predecessor is
+already fenced and its own write of the shard succeeds, and only the loop
+writes that mark (takeover:48-58: held), so the shards of a host lost in that
+time can stay unserved. While the successor's phase waits for its rebuild, the
+loop reads every host as under a move and gives no new role and no
+replacement's flip (loop:90-94: held). Behind a rebuild the roles go on
+(loop:101-104: held); the gate stands under the presumed halt of matter C where
+its open named the predecessor unread (loop:427-429: held), as behind every
+crash and behind every end that leaves no record of the gate's last state
+(W:1399: held), which the tree gives no stored form today. The queue of
+commands is lost for certain; what the gate recovers is matter C's. A first
+shipped service owes the field of its configuration (D:1605), the one unit and
+run whose status the procedures read, and a status that tells a closed phase
+from a loop that no controller serves (G:211: held). The option gives no person
+a new authority, and it leaves persons the stops of matter C behind each end.
 *Found against it.* Coupled lives rule out a restart beside a live gate and not
 a displaced outcome: one loop shows the displacement
 (`failover/zone_loop_tests/deploy.rs`:9847-9852: held), so under every option
@@ -119,13 +123,13 @@ foreign program from actuating (loop:90-100: held).
 form for it (W:12 marks the command path and its authentication: held).
 *Cost.* The loop, its status and its gate outlive a restart of the controller.
 The wire owes an authentication and a rule for a lost answer, which can mean a
-command queued and not yet decided; W:469-474 gives a call's rule and no leave
-to send again (held). The builds at its two ends can differ, so it is a format
-between builds. The rules of W step 3 on a controller that finds its phase open
-bind: it keeps the live gate and sends no probe (W:1413-1414, W:1394-1395:
-held). A service that outlives its caller actuates on only with a continuing
-owner of the log or a handoff of it; otherwise the plan waits here too (G:28:
-held).
+command queued and not yet decided, and the command's identity and order and
+the reconciliation, on which W:469-474's leave to send again depends (held).
+The builds at its two ends can differ, so it is a format between builds. The
+rules of W step 3 on a controller that finds its phase open bind: it keeps the
+live gate and sends no probe (W:1413-1414, W:1394-1395: held). A service that
+outlives its caller actuates on only with a continuing owner of the log or a
+handoff of it; otherwise the plan waits here too (G:28: held).
 *Found against it.* Those costs (reasoned).
 
 **(c) A controller task inside the one service that owns the loop.**
@@ -161,10 +165,10 @@ read enough, and if not, what is?
 actuation. A second controller writes a later start at the next version of the
 record, opens, rebuilds and sends. The first, paused ahead of one request's
 send, then sends it. The store's exact-version write covers the record and no
-send (store:4-8, 67-72: held). A tenure refuses a request at or below the
-highest sequence it has seen, and so only once the later start has reached it
-(req:367-371, 401-412: held). The fleet harness refuses a wave or a planned
-handoff under two reconcilers ahead of any draw
+send (store:4-8, 67-72: held). A tenure refuses a request of an operation it
+has not accepted at or below the highest sequence it has seen, and so only once
+the later start has reached it (req:362-372, 398-413: held). The fleet harness
+refuses a wave or a planned handoff under two reconcilers ahead of any draw
 (`net/takeover_history_tests/fleet/wave_tests.rs`:1156-1164: held), so no case
 of the fleet runs the shape.
 
@@ -229,11 +233,10 @@ successor's gate stands halted.
 *Found against it.* The bound holds for logged copies alone. Cancels are made
 from the gate's abandoned rows and sent apart (loop:623-642: held); calls of
 the plan and moves outside the gate follow no log (X:32-33, W:280-281: held). A
-bare rebuild returns each logged row unverified, so at a cap of one the kept
-restarts of two hosts can both count as in flight (gate:2465-2488, 5561-5573:
-held): that is a count and not two restarts, and it is no cap on the fleet. A
-wave's restart can leave the log ahead of the last color's `Done` (G:152:
-held).
+bare rebuild returns the distinct kept restarts of two hosts unverified, so at
+a cap of one both can count as in flight (gate:2465-2488, 5561-5573: held):
+that is a count and not two restarts, and it is no cap on the fleet. A wave's
+restart can leave the log ahead of the last color's `Done` (G:152: held).
 
 **The pairs of A and F: what can still send.** Each line is reasoned from svc
 `state.rs`:176-211, req:367-371, loop:501-523 and loop:602-642, all held.
@@ -286,9 +289,9 @@ actuation, a rebuild with the rows it leaves out) it holds the intent, and
 behind it the result and the rows that changed, at a tick that admits nothing
 as well (W:12: held). Otherwise a stop on either side of an `Abandon`'s
 decision leaves one and the same record for a live row and an ended one
-(reasoned from loop:501-523 and gate:4250-4256, held); an open intent lets a
-successor refuse, and it replays nothing. An intent ahead of a `Start` is new:
-today "The record writes ahead each `Resume` and each `Rollback` and no
+(reasoned from loop:501-523, 602-603, gate:4250-4265, held); an open intent
+lets a successor refuse, and it replays nothing. An intent ahead of a `Start`
+is new: today "The record writes ahead each `Resume` and each `Rollback` and no
 `Start`" (G:150, W:1117: held), a limit that stands unless a ruling changes it.
 The ceiling is 400 KiB less the record's other attributes (store:87-89: held).
 The gate bounds rows and not bytes (gate:1630-1639: held), and a release alone
@@ -380,12 +383,12 @@ First, W lets the log go in with no record only on two tests together: "only
 where the log names each action that the lost gate can still have in flight and
 none that a command ended", and behind an open that passed `Read` only where
 the record holds no halt (W:1390: held). An empty log meets the second test and
-not the first. Where the record shows neither that way nor the way by the
-record, "the controller sends no further rebuild, leaves the phase in its
-rebuild wait and escalates" (W:1390: held). So the record of matter B has to
-prove both tests ahead of the rebuild, on histories it accounts for, and a cut
-that it cannot tell apart ends in the rebuild wait, where the loop gives no new
-role.
+does not by itself prove the first. Where the record shows neither that way nor
+the way by the record, "the controller sends no further rebuild, leaves the
+phase in its rebuild wait and escalates" (W:1390: held). So the record of
+matter B has to prove both tests ahead of the rebuild, on histories it accounts
+for, and a cut that it cannot tell apart ends in the rebuild wait, where the
+loop gives no new role.
 Second, each open that named its predecessor unread owes two reads ahead of a
 `Resume` and ahead of a `Rollback` that would install (W:1899, W:1918, R:992:
 held). W says of this tree: "A loop in a new process meets this stop on this
