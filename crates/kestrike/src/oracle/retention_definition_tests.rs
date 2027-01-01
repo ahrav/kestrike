@@ -16,19 +16,20 @@ use super::action::ActionKind;
 use super::checker::{check, check_keeping, in_order};
 use super::golden::{A, B, J, K};
 use super::history::History;
-use super::ids::Tenure;
+use super::ids::{KeyId, Label, OpId, Tenure};
+use super::preservation::{NEVER_SERVED, preserved};
 use super::retention::sparing;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
-    COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LIVE_ONLY, LOST,
-    Membership, NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE, UNCAPTURED, UNRECORDED_CUT,
-    UNSAMPLED, judged, memberships,
+    COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LATE_PUBLICATION,
+    LIVE_ONLY, LOST, Membership, NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE, UNCAPTURED,
+    UNPUBLISHED_HIT, UNRECORDED_CUT, UNSAMPLED, given_up, judged, memberships,
 };
-use super::retention_notation::{Step, line, rows, steps, stored};
+use super::retention_notation::{Act, Step, line, rows, steps, stored};
 use super::retention_order::Member;
 use super::row::Row;
 use super::tenure::ActivationLog;
-use super::verdict::{Verdict, Violation};
+use super::verdict::{Inconclusive, Verdict, Violation};
 use std::collections::HashSet;
 use std::panic::catch_unwind;
 
@@ -161,7 +162,7 @@ fn hold(named: &[Named]) -> usize {
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    assert_eq!(hold(NAMED), 1);
+    assert_eq!(hold(NAMED), 2);
 }
 
 #[test]
@@ -257,12 +258,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 5_984,
+        histories: 6_117,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 194,
+        other_key_rule: 212,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -636,6 +637,12 @@ const NAMED: &[Named] = &[
     // The other key's sample: one that is open beside an end, and one that alone orders a
     // row against the capture or the restore that it is open across.
     ("A1<5 0<A (1C3@9 nxA )1 T<0", PASS, 0),
+    // What the end read of the other key's sample holds for each row behind the end, and a
+    // sample answered ahead of an attempt whose tenure no row records for that attempt.
+    ("A1<5 0<A (1C3@9 nxA B2<5 )1 T<0", LATE_PUBLICATION, 5),
+    ("A1<5 0<A (1C3@9 nxA B2<10 )1 T<0", PASS, 0),
+    ("B1 0<B fA (1hA@1 C3@9 pA2?~ )1", UNPUBLISHED_HIT, 4),
+    ("B1 0<B fA (1hA@1 C3@1 pA2?~ )1", PASS, 0),
     ("A1<5 (1dA@9 C3@10 0<A )1 T<0", LOST, 4),
     ("A1<5 (1eA C3@10 0<A )1 T<0", PASS, 0),
     ("A1 0<A T<0 eA (1hA C3@9 rA )1", REMOVED_HIT, 5),
@@ -675,6 +682,11 @@ const NAMED: &[Named] = &[
     // No capture bars the attempt above the drop. Where it lands, the first one did not,
     // and the capture ahead of it is no landing of it that the earlier tenure could lose.
     ("A1w? 0<A T<0 T<0 D0 T A2?", PASS, 0),
+    // A later cut that did capture the second landing is owed it all the same.
+    ("A1w? 0<A T<0 T<0 D0 T A2? 1<A T<1", LOST, 8),
+    ("A1w? 0<A T<0 T<0 D0 T 1<A T<1", PASS, 0),
+    // A tenure that dropped its cut beside an invalidation of unknown outcome.
+    ("A1 0<A x1? T<0 D0", PASS, 0),
     // A refused load with damage on the unit that it names, recorded behind the capture and
     // ahead of the refusal, while the tenure made no use of the cut.
     ("A1 0<A J T<0 L0", PASS, 0),
@@ -688,17 +700,21 @@ const NAMED: &[Named] = &[
 
 /// How many memberships the account and the definition part on, over the histories that
 /// the check passes: as the rows stand, and with the binding of each entry that settles
-/// the key's unanswered invalidations.
+/// the key's unanswered invalidations. `told` counts the whole accounts that are asked, as the
+/// rows stand and with a binding of either label ahead of the first activation, and
+/// `told_parted` those that say another thing than the definition ([`tells`]).
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Accounts {
     histories: usize,
     parted: usize,
     bound: usize,
     bound_parted: usize,
+    told: usize,
+    told_parted: usize,
 }
 
 impl Accounts {
-    fn take(&mut self, rows: &[Row]) {
+    fn take(&mut self, steps: &[Step], rows: &[Row]) {
         let (Verdict::Pass(_), Some(joined)) = check_keeping(&stored(rows)) else {
             return;
         };
@@ -727,6 +743,84 @@ impl Accounts {
             let due = memberships(rows, K, Some((label, ops))).unwrap_or_default();
             self.bound_parted += usize::from(sorted(&said) != sorted_due(due));
         }
+        self.told += 1;
+        self.told_parted += usize::from(!tells(rows, None));
+        let start = |step: &Step| matches!(step, Step::Whole(op) if op.act == Act::Activate);
+        let settled = |step: &Step| match step {
+            Step::Whole(op) => !op.unplaced,
+            _ => false,
+        };
+        let Some(at) = steps.iter().position(start) else {
+            return;
+        };
+        if !steps[..at].iter().all(settled) {
+            return;
+        }
+        for (label, bind) in [(A, "bA"), (B, "bB")] {
+            let bind = super::retention_notation::steps(bind);
+            let bound = [&steps[..at], &bind, &steps[at..]].concat();
+            let bound = super::retention_notation::rows(&bound).expect("a script");
+            self.told += 1;
+            self.told_parted += usize::from(!tells(&bound, Some(label)));
+        }
+    }
+}
+
+/// Whether the account of `rows` tells what the definition does, where a binding of `bound`
+/// settles the invalidations invoked ahead of it: the members and the dropped entries of each
+/// activation, an unknown exclusion where a membership is open, and an unserved member only
+/// where there is a member. An activation that dropped its cut has no member, and no doubt
+/// either.
+fn tells(rows: &[Row], bound: Option<Label>) -> bool {
+    let ahead = |row: &&Row| {
+        let read = rows.iter().find(|row| row.kind == ActionKind::Persistence);
+        row.kind == ActionKind::Invalidate
+            && row.pending_effect()
+            && row.key() == Some(K)
+            && read.is_some_and(|read| row.invoked < read.responded)
+    };
+    let settled: Vec<OpId> = rows.iter().filter(ahead).map(|row| row.op).collect();
+    let spared = bound.filter(|_| !settled.is_empty());
+    let spared = spared.map(|label| (label, memberships(rows, K, Some((label, settled)))));
+    let (mut members, mut unknown) = (HashSet::new(), false);
+    for key in [K, J] {
+        for of in memberships(rows, key, None).unwrap_or_default() {
+            let named = |row: &&Row| row.responded.is_some_and(|at| at.0 == of.at);
+            let label = rows.iter().find(named).and_then(|row| row.label);
+            let doubt = of.ever && !of.always;
+            let (member, doubt) = match &spared {
+                Some((bound, _)) if of.always || Some(*bound) != label => (of.always, doubt),
+                Some((_, None)) => (false, true),
+                Some((_, Some(left))) => {
+                    let held = left
+                        .iter()
+                        .any(|by| (by.by, by.at, by.always) == (of.by, of.at, true));
+                    (held, !held && doubt)
+                }
+                None => (of.always, doubt),
+            };
+            unknown |= doubt;
+            if member {
+                members.insert((of.by, key, label));
+            }
+        }
+    }
+    let given_up = given_up(rows);
+    match preserved(&stored(rows)) {
+        Ok(accounts) => {
+            let named = rows.iter().filter(|row| row.kind == ActionKind::Restart);
+            let named = named.enumerate().filter(|(_, row)| row.cut.is_some());
+            !unknown
+                && accounts.iter().zip(named).all(|(account, (by, _))| {
+                    let of = |of: &&(usize, KeyId, Option<Label>)| of.0 == by + 1;
+                    let dropped = given_up.iter().find(|of| of.0 == by + 1);
+                    account.members as usize == members.iter().filter(of).count()
+                        && account.dropped as usize == dropped.map_or(0, |of| of.1)
+                })
+        }
+        Err(Verdict::Violation(said)) => said.rule.text() == NEVER_SERVED && !members.is_empty(),
+        Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. })) => unknown,
+        Err(verdict) => panic!("{verdict:?}"),
     }
 }
 
@@ -749,13 +843,15 @@ fn sorted_due(mut due: Vec<Membership>) -> Vec<Membership> {
 fn the_account_against_the_definition_over_every_history_of_four_operations() {
     let mut accounts = Accounts::default();
     each(4, &mut |steps| {
-        accounts.take(&rows(steps).expect("a script"));
+        accounts.take(steps, &rows(steps).expect("a script"));
     });
     let registered = Accounts {
         histories: 43_572,
         parted: 0,
         bound: 8_920,
         bound_parted: 0,
+        told: 68_286,
+        told_parted: 0,
     };
     assert_eq!(accounts, registered);
 }
@@ -769,15 +865,17 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
             if let Some(rows) = rows(edited)
                 && met.insert(format!("{rows:?}"))
             {
-                accounts.take(&rows);
+                accounts.take(edited, &rows);
             }
         });
     }
     let registered = Accounts {
-        histories: 1_840,
+        histories: 1_904,
         parted: 0,
-        bound: 491,
+        bound: 503,
         bound_parted: 0,
+        told: 4_778,
+        told_parted: 0,
     };
     assert_eq!(accounts, registered);
 }

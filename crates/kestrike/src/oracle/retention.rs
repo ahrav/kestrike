@@ -71,7 +71,7 @@
 //! and never a pass. Any proved violation stands ahead of it: one of another key, of a
 //! tenure's start, or of the same key by the search of its live rows alone.
 //!
-//! An end by expiry stands on the latest second that its tenure is known to have read
+//! An end by expiry stands on a second that its tenure is known to have read
 //! and that it can have read in the order: where the order takes an operation behind the
 //! end, and that one comes ahead of a sample, the end has not read the sample. Where a
 //! later second rests on a sample that two tenures could hold, the key is judged without
@@ -82,11 +82,12 @@
 //! key's clock samples alone. The seconds of one tenure are read from one clock that does
 //! not go back, so an operation that is requested behind a reply stands at no less than the
 //! second which that reply read. Each tenure has a clock of its own, so a sample of another
-//! tenure binds nothing. An end by expiry can have read a sample that is open beside it. An
+//! tenure binds nothing. An end by expiry can have read a sample that is open beside it. It
+//! takes the least second that explains it, and what stands behind it stands at no less. An
 //! acknowledged publication is held to its deadline by the samples whose tenure their own
 //! rows record. A key that no capture and no recovered cut reaches is judged by the key
-//! search alone. That search gives an end by expiry no sample that is open beside it, so
-//! there such an end can fail wrongly.
+//! search alone. That search gives an end by expiry no sample of the other key that is still
+//! open at the end's answer, so there such an end can fail wrongly.
 //!
 //! # What a recorder has to keep
 //!

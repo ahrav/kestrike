@@ -178,7 +178,9 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             continue;
         };
         let mut members = Vec::new();
-        for entry in captured_in(&rows, activation, cut) {
+        let dropped = dropped_count(&rows, &log, activation);
+        let captured = captured_in(&rows, activation, cut).into_iter();
+        for entry in captured.filter(|_| dropped == 0) {
             let last = |fact| last_read(&rows, activation, entry, fact);
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
             let read = last(DurableFact::Binding);
@@ -214,7 +216,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             served: 0,
             served_bytes: 0,
             excused: Vec::new(),
-            dropped: dropped_count(&rows, &log, activation),
+            dropped,
         };
         let refused = refusals(&rows, &log, activation);
         let mut counted = HashSet::new();

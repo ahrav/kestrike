@@ -8,12 +8,14 @@ use super::Geometry;
 use super::action::ActionKind;
 use super::bounds::{SEARCH_BOUND, SearchBudget};
 use super::checker::{check, check_within};
-use super::golden::{A, BODY, HIT, J, K, MISSING, RECOVERED};
-use super::ids::{CutId, OpId, Ordinal, Tenure};
+use super::golden::{A, ACK, B, BODY, HIT, J, K, MISSING, RECOVERED};
+use super::ids::{ClockSample, CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
-use super::outcome::LoadCause;
+use super::outcome::{LoadCause, VisibilityCause};
 use super::preservation::{NEVER_SERVED, preserved};
-use super::retention_definition::{LIVE_ONLY, LOST, STALE, UNCAPTURED, definition};
+use super::retention_definition::{
+    LIVE_ONLY, LOST, STALE, UNCAPTURED, UNRECORDED_CUT, definition, judged,
+};
 use super::retention_notation::{Act, Step, rows, steps, stored};
 use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
@@ -442,6 +444,70 @@ fn a_sample_open_beside_an_end_explains_the_restore_of_what_expired() {
         let rows = rows(&steps(history)).expect(history);
         assert!(definition(&rows, K).is_none(), "{history}");
     }
+}
+
+/// Two lookups of the other key are open beside the end and read seconds 5 and 9. Second 5
+/// explains the end, so a publication behind it with a deadline at second 7 stands. A rule
+/// that hands the latest second on would refuse it, and one that hands none on would pass the
+/// deadline at second 5.
+#[test]
+fn an_end_by_expiry_hands_on_the_least_second_that_explains_it() {
+    for (deadline, due) in [
+        (7, None),
+        (5, Some("a publication at or past its deadline")),
+    ] {
+        let mut s = Script::new();
+        let first = s.begin_publish(K, A, BODY, Some(5));
+        s.close(first, Some(ACK));
+        s.captured(RECOVERED, (K, A), CutId(0), (0, 1));
+        let late = s.begin_lookup(J, ClockSample::Seconds(9));
+        let early = s.begin_lookup(J, ClockSample::Seconds(5));
+        let end = s.begin_ended(K, A, VisibilityCause::Expiry);
+        s.close(end, None);
+        let next = s.begin_publish(K, B, BODY, Some(deadline));
+        s.close(next, Some(ACK));
+        s.end_lookup(early, MISSING, None);
+        s.end_lookup(late, MISSING, None);
+        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), Some(CutId(0)));
+        let history = s.finish();
+        let defined = judged(history.rows(), &[K, J]).map(|fault| fault.text);
+        assert_eq!(defined, due, "{deadline}");
+        let passes = matches!(check(&history), Verdict::Pass(_));
+        assert_eq!(passes, due.is_none(), "{deadline}");
+    }
+}
+
+/// The first tenure records generation 2 and the second one none, so the second is
+/// generation 3. The drop is the first tenure's, which used its cut, and it excuses nothing of
+/// the second.
+#[test]
+fn a_start_with_no_recorded_tenure_follows_the_generation_ahead_of_it() {
+    let (first, cut) = (Tenure { g: 2, a: 0 }, CutId(0));
+    let mut s = Script::new();
+    s.publish(K, A, BODY);
+    s.captured(RECOVERED, (K, A), cut, (0, 1));
+    s.activate(RECOVERED, Some(first), Some(cut));
+    s.in_tenure(Some(first));
+    s.restore(K, A, cut);
+    s.in_tenure(None);
+    s.activate(RECOVERED, None, Some(cut));
+    s.dropped(RECOVERED, (first, cut), LoadCause::Saved);
+    let history = s.finish();
+    let defined = judged(history.rows(), &[K]).map(|fault| fault.text);
+    assert_eq!(defined, Some(LOST));
+    let Verdict::Violation(said) = check(&history) else {
+        panic!("the later tenure dropped no cut");
+    };
+    assert_eq!(said.rule.text(), LOST);
+}
+
+/// The rows name no key, and the second start takes up a cut that the first one dropped.
+#[test]
+fn a_start_is_judged_where_no_key_is() {
+    let rows = rows(&steps("T<0 D0 T<0")).expect("a script");
+    let defined = judged(&rows, &[]).map(|fault| fault.text);
+    assert_eq!(defined, Some(UNRECORDED_CUT));
+    assert_eq!(word(&steps("T<0 D0 T<0")), Ok(defined));
 }
 
 /// The captures take the joined search past a bound that the key search of the live rows

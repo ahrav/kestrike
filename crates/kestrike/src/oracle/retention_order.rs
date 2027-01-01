@@ -261,9 +261,9 @@ pub(super) struct Orders<'r, 'l> {
     readings: Vec<Vec<Reading>>,
     /// The entry that a fact row says was left alone, where the orders are read for it.
     spared: Option<Spared>,
-    /// For each operation, the latest second that a row of its tenure, of whichever key,
-    /// read and answered ahead of it.
-    read_ahead: Vec<u64>,
+    /// For each operation and each activation, the latest second that a row of that
+    /// activation's tenure, of whichever key, read and answered ahead of the operation.
+    read_ahead: Vec<Vec<u64>>,
     /// For each operation, the later activations that it stands behind, itself among
     /// them where it is one.
     passed: Vec<u128>,
@@ -318,6 +318,9 @@ impl<'r, 'l> Orders<'r, 'l> {
     /// The transition of `step`'s operation from `state`, behind the end of each
     /// tenure below it. An order that breaks a rule of a retained set ends there, or
     /// goes on where `all`. `refused` takes what the key model refuses.
+    ///
+    /// An end by expiry takes the least second that explains it. The order's clock stands
+    /// at no less behind it, since the end read that second.
     fn step(
         &self,
         state: &Order,
@@ -328,22 +331,33 @@ impl<'r, 'l> Orders<'r, 'l> {
         let mut from = self.entered(state, step.at, all).ok_or(None)?;
         from.passed |= self.passed[step.i];
         let later = self.constraints[step.i].published_later;
-        let key = from.key.step(self.dated(step), step.at, later);
+        let taken = |row: &Row| {
+            let second = match row.clock {
+                Some(ClockSample::Seconds(second)) => second,
+                _ => 0,
+            };
+            (second, from.key.step(row, step.at, later))
+        };
+        let mut dated = self.dated(step);
+        let least = dated.clone().rev().map(taken).find(|of| of.1.is_ok());
+        let latest = || taken(dated.next().unwrap_or(self.ops[step.i]));
+        let (second, key) = least.unwrap_or_else(latest);
         let key = key.map_err(|failure| {
             refused(&from, failure);
             None
         })?;
-        let read = self.read_ahead[step.i];
+        let read = self.read_ahead[step.i][self.index(step.at)].max(second);
         let key = key.map(&from.key, |key| key.past(read));
         self.take(&from, step, key, all).ok_or(None)
     }
 
-    /// `step`'s operation. An end by expiry has the latest second that it can have read in
-    /// this order: one whose row stands behind no operation that the order has yet to take.
-    fn dated(&self, step: Step) -> &Row {
+    /// `step`'s operation at each second that an end by expiry can have read in this order,
+    /// the latest first: one whose row stands behind no operation that the order has yet to
+    /// take. None for an operation of another kind.
+    fn dated(&self, step: Step) -> impl DoubleEndedIterator<Item = &Row> + Clone {
         let readings = self.readings.get(step.i).into_iter().flatten();
-        let mut read = readings.filter(|of| of.ahead & !step.done == 0);
-        read.next().map_or(self.ops[step.i], |of| &of.end)
+        let read = readings.filter(move |of| of.ahead & !step.done == 0);
+        read.map(|of| &of.end)
     }
 
     /// What `key`, the key's transition at `step`, makes of `from`.
@@ -639,6 +653,9 @@ impl<'r, 'l> Orders<'r, 'l> {
         }
         for (of, fault) in losses {
             state.breaks(fault);
+            if self.hollow(state, of) {
+                continue;
+            }
             let refused = state.refused[of.label].map(|_| Broken::Stale);
             let lost = (fault.0, fault.1, refused.unwrap_or(fault.2));
             state.lost[of.label] = state.lost[of.label].or(Some(lost));
@@ -805,8 +822,7 @@ impl<'r, 'l> Orders<'r, 'l> {
             }
             for label in 0..self.labels.len() {
                 let landed = order.landed[label].filter(|_| !self.witnessed(&order, label));
-                let held = order.lost[label].filter(|of| order.hollow & (1 << of.1) == 0);
-                if let (Some(op), Some(fault), false) = (landed, held, order.other) {
+                if let (Some(op), Some(fault), false) = (landed, order.lost[label], order.other) {
                     word.lost.push((op, fault));
                 }
             }
@@ -902,8 +918,7 @@ impl<'r, 'l> Orders<'r, 'l> {
         })
     }
 
-    /// Refuses a key with more operations or more activations than a search has places
-    /// for, which no history that admission takes has.
+    /// Refuses a key with more operations or more activations than a search has places for.
     fn bounded(&self, limit: u32) -> Result<(), Inconclusive> {
         if self.ops.len().max(self.bounds.len()) > WIDTH {
             return Err(Inconclusive::SearchBound { limit });
@@ -967,12 +982,9 @@ impl<'r, 'l> Orders<'r, 'l> {
                 .into_iter()
                 .map(|(second, row)| (Some(second), ahead(row)));
             for (second, ahead) in latest.chain([(None, 0)]) {
-                // A later second that fewer operations come ahead of serves in its place.
-                if readings.iter().all(|of| of.ahead & !ahead != 0) {
-                    let mut end = (*end).clone();
-                    end.clock = second.map(ClockSample::Seconds);
-                    readings.push(Reading { ahead, end });
-                }
+                let mut end = (*end).clone();
+                end.clock = second.map(ClockSample::Seconds);
+                readings.push(Reading { ahead, end });
             }
             readings
         });
@@ -1082,14 +1094,20 @@ pub(super) fn orders<'r, 'l>(
             placements: Vec::new(),
         });
     }
-    let read_ahead = ops.iter().zip(&constraints).map(|(row, constraint)| {
-        let Place::In(tenure) = constraint.place else {
-            return 0;
+    let read_ahead = ops.iter().map(|row| {
+        let ahead = live
+            .iter()
+            .filter(|read| read.interval().1 < row.interval().0);
+        let of = |tenure| {
+            let read = ahead
+                .clone()
+                .filter(|read| log.clock_domain(read) == Some(tenure));
+            read.filter_map(|read| read.sample()).max().unwrap_or(0)
         };
-        let read = live.iter().filter(|read| {
-            log.clock_domain(read) == Some(tenure) && read.interval().1 < row.interval().0
-        });
-        read.filter_map(|read| read.sample()).max().unwrap_or(0)
+        activations
+            .iter()
+            .map(|activation| of(activation.tenure))
+            .collect()
     });
     let read_ahead = read_ahead.collect();
     let mask = |picked: &dyn Fn(&Row) -> bool| {

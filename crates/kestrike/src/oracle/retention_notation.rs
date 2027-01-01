@@ -16,6 +16,7 @@
 //! | `D0`, `L0` | the last tenure gives up cut 0, which its load refused; its load of cut 0 refuses whole and names the unit of a journal block |
 //! | `rA` | the tenure restores A from its cut |
 //! | `uA`, `qA`, `J` | damage of A's payload unit, of its row unit, of that journal block's unit |
+//! | `bA` | a fact row that binds A: no invalidation ahead of it took A out |
 //!
 //! Behind an operation stand its marks:
 //!
@@ -41,6 +42,7 @@
 
 use super::action::ActionKind;
 use super::coverage::Cover;
+use super::evidence::DurableFact;
 use super::golden::{A, ACK, B, BODY, C, CONTENDED, J, K, MISSING, RECOVERED, REFUSED};
 use super::history::History;
 use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
@@ -73,6 +75,7 @@ pub(super) enum Act {
     PayloadDamage,
     RowDamage,
     JournalDamage,
+    Bind,
 }
 
 impl Act {
@@ -89,6 +92,7 @@ impl Act {
                 | Self::PayloadDamage
                 | Self::RowDamage
                 | Self::JournalDamage
+                | Self::Bind
         )
     }
 }
@@ -239,6 +243,7 @@ fn head(rest: &mut Rest<'_>) -> Op {
         ('r', Act::Restore),
         ('u', Act::PayloadDamage),
         ('q', Act::RowDamage),
+        ('b', Act::Bind),
     ];
     if rest.take('T') {
         op.act = Act::ColdStart;
@@ -378,6 +383,7 @@ fn shown(op: &Op) -> String {
         Act::Restore => format!("r{label}"),
         Act::PayloadDamage => format!("u{label}"),
         Act::RowDamage => format!("q{label}"),
+        Act::Bind => format!("b{label}"),
     };
     let tenure = op
         .tenure
@@ -458,6 +464,7 @@ impl Recording {
             Act::JournalDamage => s.damaged(RECOVERED, Some(JOURNAL)),
             Act::RowDamage => s.damaged(RECOVERED, Some(units(op).0)),
             Act::PayloadDamage => s.damaged(RECOVERED, Some(units(op).1)),
+            Act::Bind => s.fact(RECOVERED, key, label, DurableFact::Binding),
             _ => return false,
         }
         true

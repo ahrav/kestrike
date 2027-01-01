@@ -124,7 +124,7 @@ pub(super) const UNCAPTURED: &str = "a recovery restored an entry its cut never 
 const UNNAMED: &str = "a recorded restore from a checkpoint the store did not name";
 const UNPUBLISHED_RESTORE: &str = "a recorded restore of a version never published";
 pub(super) const COVERED_RESTORE: &str = "a recorded restore of a covered version";
-const UNPUBLISHED_HIT: &str = "a hit of a version no linearized fill published";
+pub(super) const UNPUBLISHED_HIT: &str = "a hit of a version no linearized fill published";
 const LATER_HIT: &str = "a tenure served a version only a later tenure published";
 pub(super) const COVERED_HIT: &str = "a hit of a version an acknowledged invalidation covered";
 pub(super) const REMOVED_HIT: &str =
@@ -141,7 +141,7 @@ pub(super) const UNSAMPLED: &str = "a publication acknowledged without a clock s
 pub(super) const REVOKED: &str = "a fill revoked by an invalidation or a tenure change published";
 const UNFILLED: &str = "a publication without an acknowledged fill";
 const TWICE: &str = "a publication label was published twice";
-const LATE_PUBLICATION: &str = "a publication at or past its deadline";
+pub(super) const LATE_PUBLICATION: &str = "a publication at or past its deadline";
 pub(super) const REVIVED: &str = "a recovery-safe exclusion was revived after restart";
 pub(super) const UNRECORDED_CUT: &str = "host loss activated a cut no capture recorded";
 pub(super) const COLD_START: &str = "host loss replaced a retained cut with a cold start";
@@ -350,8 +350,9 @@ impl<'r> Judge<'r> {
             found
         };
         for row in recorded(ActionKind::Restart) {
+            let last = started.last().map_or(Tenure::INITIAL, |of| of.tenure);
             let next = Tenure {
-                g: started.len() as u64,
+                g: last.g + 1,
                 a: 0,
             };
             started.push(Started {
@@ -1213,11 +1214,33 @@ pub(super) fn memberships(
     Some(members.collect())
 }
 
+/// Each activation whose own tenure gave its cut up, by its number, with the number of
+/// entries that the cut captured ahead of it: each key and label once.
+pub(super) fn given_up(rows: &[Row]) -> Vec<(usize, usize)> {
+    let judge = Judge::of(rows, KeyId(0));
+    let entries = |of: &GivenUp| {
+        let started = &judge.started[of.by];
+        let captured = rows.iter().filter(|row| {
+            row.kind == ActionKind::Captured
+                && row.records_event()
+                && row.cut == started.cut
+                && row.responded.is_some_and(|at| at.0 < started.at)
+        });
+        let mut entries: Vec<_> = captured.map(|row| (row.key(), row.label)).collect();
+        entries.sort_unstable_by_key(|of| (of.0.map(|key| key.0), of.1.map(|label| label.0)));
+        entries.dedup();
+        entries.len()
+    };
+    let given_up = judge.given_up.iter();
+    given_up.map(|of| (of.by, entries(of))).collect()
+}
+
 /// The first of the failures that stand in the history: that of an activation that it
 /// forbids, or that of the first of `keys` whose orders do not bear it out. Of the two the
-/// one that shows first counts, and the activation where both show at one ordinal.
+/// one that shows first counts, and the activation where both show at one ordinal. A start is
+/// judged where no key is as well.
 pub(super) fn judged(rows: &[Row], keys: &[KeyId]) -> Option<Fault> {
-    let start = Judge::of(rows, *keys.first()?).forbidden_start();
+    let start = Judge::of(rows, KeyId(0)).forbidden_start();
     let key = keys.iter().find_map(|&key| definition(rows, key));
     let faults = start.into_iter().chain(key);
     faults.min_by_key(|fault| fault.at.0)

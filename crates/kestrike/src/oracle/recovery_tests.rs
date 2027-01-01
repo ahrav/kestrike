@@ -2730,11 +2730,12 @@ fn a_binding_settles_no_acknowledged_cover_that_only_some_orders_place_behind_th
 fn a_binding_holds_a_settled_invalidation_from_its_own_entry_alone() {
     use super::preservation::{NEVER_SERVED, preserved};
     let (first, second) = (Cover::Range { lo: 1, hi: 1 }, Cover::Range { lo: 2, hi: 2 });
-    for (covers, bound, settled) in [
-        (&[first, second][..], true, true),
-        (&[first, second][..], false, false),
-        (&[second][..], true, true),
-        (&[Cover::All][..], true, false),
+    for (covers, bound, answered, settled) in [
+        (&[first, second][..], true, true, true),
+        (&[first, second][..], false, true, false),
+        (&[second][..], true, true, true),
+        (&[Cover::All][..], true, true, false),
+        (&[Cover::All][..], true, false, false),
     ] {
         let mut s = Script::new();
         let mut earlier = s.begin_publish(K, B, BODY, Some(5));
@@ -2742,7 +2743,8 @@ fn a_binding_holds_a_settled_invalidation_from_its_own_entry_alone() {
         s.close(earlier, Some(ACK));
         let mut later = s.begin_publish(K, A, BODY, None);
         later.set_version(2);
-        s.close(later, Some(ACK));
+        let timed_out = Outcome::NoInformation(NoInformation::TimedOut);
+        s.close(later, Some(if answered { ACK } else { timed_out }));
         let op = s.captured(RECOVERED, (K, A), CutId(0), (0, 1));
         for (at, &cover) in covers.iter().enumerate() {
             let mut unanswered = s.begin_invalidate(K);
