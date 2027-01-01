@@ -17512,6 +17512,7 @@
         "oracle::recovery_tests::an_effect_after_the_restore_leaves_an_unserved_member_failing",
         "oracle::recovery_tests::the_client_judgment_refuses_a_label_under_keys_of_two_groups",
         "oracle::recovery_tests::damage_behind_the_place_of_the_first_answered_lookup_excuses_nothing",
+        "oracle::recovery_tests::a_delivery_or_a_bound_that_nothing_places_leaves_the_damage_in_force",
         "oracle::refused_load_tests::a_restore_retires_no_damage_where_it_may_have_read_a_capture_that_a_refusal_excuses"
       ],
       "controls": [

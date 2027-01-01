@@ -2189,6 +2189,8 @@ enum Step {
     Published(Label),
     /// The same, with a deadline that had passed ahead of it.
     PublishedLapsed(Label),
+    /// An acknowledged publication of the entry's own label.
+    Republished,
     /// A timed-out publication of a label of the key, as recovery evidence
     /// and no live request.
     PublishedInEvidence(Label),
@@ -2210,6 +2212,8 @@ enum Step {
     Expired,
     VisiblyExpired,
     MissedExpired,
+    /// An eviction of the entry by the tenure, which can be its load's refusal of it.
+    Evicted,
 }
 
 /// A fact row of a captured entry decides it under an unanswered invalidation
@@ -2222,8 +2226,8 @@ enum Step {
 /// invalidation makes it a member where retention holds it once the
 /// invalidations that the binding settles are left out. The judgment of an
 /// entry that some legal orders alone take out stays inconclusive with the fact
-/// behind the activation or on another label, with both facts and neither
-/// that restore nor that hit, and with a binding beside another unanswered
+/// behind the activation or on another label, with both facts and no such
+/// revival, and with a binding beside another unanswered
 /// effect that may have removed the entry or may still remove it. A further
 /// invalidation that cannot cover the entry, a replacement whose deadline had
 /// passed and one that stands as recovery evidence with no live request leave
@@ -2248,7 +2252,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     let (excluded, bound) = (DurableFact::RecoveryExclusion, DurableFact::Binding);
     // The members, the served and the excused, or the violated rule, or `None` for an unknown exclusion.
     type Expected = Result<(u32, u32, usize), Option<&'static str>>;
-    let cases: [(&[Step], Expected); 33] = [
+    let cases: [(&[Step], Expected); 38] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok((0, 0, 0)),
@@ -2329,6 +2333,54 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         (
             &[Invalidated, Excluded(A), Damaged, Activated, MissedExpired],
             Err(Some(revived)),
+        ),
+        (
+            &[Invalidated, Excluded(A), VolumeLost, Activated, Evicted],
+            Ok((0, 0, 0)),
+        ),
+        (
+            &[
+                Invalidated,
+                Excluded(A),
+                VolumeLost,
+                Activated,
+                Republished,
+                Hit,
+            ],
+            Ok((0, 0, 0)),
+        ),
+        (
+            &[
+                Invalidated,
+                Excluded(A),
+                VolumeLost,
+                Activated,
+                Republished,
+                Expired,
+            ],
+            Ok((0, 0, 0)),
+        ),
+        (
+            &[
+                Invalidated,
+                Excluded(A),
+                VolumeLost,
+                Activated,
+                Republished,
+                VisiblyExpired,
+            ],
+            Ok((0, 0, 0)),
+        ),
+        (
+            &[
+                Invalidated,
+                Excluded(A),
+                VolumeLost,
+                Activated,
+                Republished,
+                MissedExpired,
+            ],
+            Ok((0, 0, 0)),
         ),
         (
             &[InvalidatedInEvidence, Excluded(A), Activated, Restored, Hit],
@@ -2440,7 +2492,9 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
         // An interval invalidation needs the entry's version, and a later publication of the entry's label can
         // take hold only where the first one is unanswered.
         let versioned = steps.iter().any(|step| matches!(step, InvalidatedAt(_)));
-        let retried = steps.contains(&Published(A));
+        let retried = [Published(A), Republished]
+            .iter()
+            .any(|step| steps.contains(step));
         let mut s = Script::new();
         s.publish(J, C, BODY);
         let ends = [Expired, VisiblyExpired, MissedExpired];
@@ -2496,6 +2550,10 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                     let open = s.begin_publish(K, label, BODY, lapsed);
                     s.close(open, Some(timed_out));
                 }
+                Republished => {
+                    let open = s.begin_publish(K, A, BODY, deadline);
+                    s.close(open, Some(ACK));
+                }
                 PublishedInEvidence(label) => {
                     let open = s.begin_publish(K, label, BODY, None);
                     evidence = Some(s.close(open, Some(timed_out)));
@@ -2529,6 +2587,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                     let end = s.begin_expire(K, A, 9);
                     shown = Some(s.close(end, None));
                 }
+                Evicted => s.evict(K, A),
                 VisiblyExpired => {
                     let sampled = s.begin_lookup(J, ClockSample::Seconds(9));
                     s.end_lookup(sampled, MISSING, None);
@@ -2942,5 +3001,108 @@ fn damage_behind_the_place_of_the_first_answered_lookup_excuses_nothing() {
         };
         let judged = judged.map_err(|verdict| verdict.violated());
         assert_eq!(judged, due, "{restored}, {second}");
+    }
+}
+
+/// Damage goes on excusing an entry where no order places the read or the lookup behind it. Each pair parts by the one
+/// fact that places the two. An eviction across the lookup leaves the tenure's own copy on another unit as one that can
+/// have answered, and one ahead of the lookup does not. A miss of the recovery's own evidence that read an earlier
+/// second puts no lookup behind the damage, and a live one does. And a later tenure's lookup of another key ends no
+/// excuse of a key that the same tenure looks up behind the damage, where one of the key itself does.
+#[test]
+fn a_delivery_or_a_bound_that_nothing_places_leaves_the_damage_in_force() {
+    use super::preservation::{NEVER_SERVED, preserved};
+    let (cut, second, later) = (CutId(1), CutId(2), CutId(3));
+    let (t1, t2) = (Tenure { g: 1, a: 0 }, Tenure { g: 2, a: 0 });
+    let start = || {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), cut, (0, 1));
+        s
+    };
+    let whole = |s: &mut Script, lookup| {
+        let op = s.end_lookup(lookup, HIT, Some(A));
+        s.deliver(op, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
+    };
+    let omitted = |mut s: Script| {
+        s.activate(RECOVERED, Some(t2), Some(cut));
+        s.lookup(K, MISSING, None);
+        s.finish()
+    };
+    let evicted = |ahead: bool| {
+        let mut s = start();
+        s.damaged(RECOVERED, Some(1));
+        s.activate(RECOVERED, Some(t1), Some(cut));
+        s.captured(RECOVERED, (K, A), second, (2, 3));
+        let end = s.begin_evict(K, A);
+        let begin = |s: &mut Script| s.begin_lookup(K, ClockSample::Seconds(1));
+        let lookup = if ahead {
+            s.close(end, None);
+            begin(&mut s)
+        } else {
+            let lookup = begin(&mut s);
+            s.close(end, None);
+            lookup
+        };
+        s.restore(K, A, cut);
+        whole(&mut s, lookup);
+        omitted(s)
+    };
+    let sampled = |recovered: bool| {
+        let mut s = start();
+        s.activate(RECOVERED, Some(t1), Some(cut));
+        s.restore(K, A, cut);
+        let lookup = s.begin_lookup(K, ClockSample::Seconds(2));
+        s.damaged(RECOVERED, Some(1));
+        if recovered {
+            s.recovered_lookup(RECOVERED, K, MISSING, None);
+        } else {
+            let between = s.begin_lookup(J, ClockSample::Seconds(1));
+            s.end_lookup(between, MISSING, None);
+        }
+        whole(&mut s, lookup);
+        omitted(s)
+    };
+    let looked_up = |key| {
+        let mut s = start();
+        s.cut_recorded(RECOVERED, later);
+        s.activate(RECOVERED, Some(t1), Some(cut));
+        s.in_tenure(Some(t1));
+        s.restore(K, A, cut);
+        s.in_tenure(None);
+        s.activate(RECOVERED, Some(t2), Some(later));
+        s.in_tenure(Some(t2));
+        s.lookup(key, MISSING, None);
+        s.in_tenure(Some(t1));
+        s.damaged(RECOVERED, Some(1));
+        s.in_tenure(Some(t2));
+        s.lookup(K, MISSING, None);
+        s.finish()
+    };
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    for (name, history, at, due) in [
+        ("an eviction across the lookup", evicted(false), 1, None),
+        ("an eviction ahead of it", evicted(true), 1, Some(lost)),
+        (
+            "a recovered miss of an earlier second",
+            sampled(true),
+            1,
+            None,
+        ),
+        (
+            "a live miss of an earlier second",
+            sampled(false),
+            1,
+            Some(lost),
+        ),
+        ("a lookup of another key", looked_up(J), 0, None),
+        ("a lookup of the key", looked_up(K), 0, Some(NEVER_SERVED)),
+    ] {
+        let judged = preserved(&history).map(|accounts| accounts[at].excused.clone());
+        let judged = judged.map_err(|verdict| verdict.violated());
+        let due = due.map_or(Ok(vec![(K, A)]), |rule| {
+            Err(Some((Obligation::Restart, rule)))
+        });
+        assert_eq!(judged, due, "{name}");
     }
 }
