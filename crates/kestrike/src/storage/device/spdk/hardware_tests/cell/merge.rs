@@ -72,7 +72,13 @@ Optional:
                                250000 where unset
 The merge first removes every cell-record and cell-samples that stands in the run's directory, with the
 staging file an interrupted merge left beside each, behind a check
-that both are regular files or absent. The two files are published one behind the other: a merge that ends
+that both are regular files or absent. An entry at either name with .PID.aside behind it, PID being the
+merge's process number, refuses the merge with exit 2 ahead of that removal and is named: an earlier merge of this
+number that was killed inside a removal can have left it, and it can be another writer's only file. The process that
+left it has ended, since this merge has its number, and fuser on the file says whether another one holds it open.
+Look at what it holds: a
+record or a samples file of an earlier merge can be removed, and any other file goes back to its writer. Then run
+the merge again. The two files are published one behind the other: a merge that ends
 between them leaves a cell-samples with no cell-record, which the next merge removes. A cell-record that stands
 in the run's directory is a merge's where it is one line of the form the merge writes, a JSON object of the
 merge's twenty-four keys, and of volume_rates beside them where its units state the rates of their volumes,
@@ -139,7 +145,9 @@ every rule above, and holds a cell-record that lists a unit to the bounds and ru
 merge: where that executable_sha256 is not that build's digest, or the merge's read of its own
 executable fails, the run's directory is refused with a text that names both digests, or the failure, and
 nothing in it is removed; the operator clears such a record with a merge by the executable it names, or
-removes its cell-record and cell-samples by hand. The merge writes no cell-record above that length: a run whose record would pass it
+removes its cell-record and cell-samples by hand. A cell-record whose refusal says that another writer's entry
+stays at cell-samples refuses the run's directory as well while an entry stands there, and nothing in it is
+removed: once that file is moved to its writer or removed, the next merge goes on. The merge writes no cell-record above that length: a run whose record would pass it
 is refused with a record that states no unit, and where that record would pass it too, with one whose refusal
 states the limit in the place of its causes.
 The merge tells an earlier merge's files from a unit's by that record alone. It holds the owner lock of
@@ -261,27 +269,29 @@ whose removal fails, and an entry of another writer at either name. Behind a
 record's write that failed, or
 a print of RECORD that failed, the merge writes the record again
 with exit 1, or removes it, before it removes the samples
-file; the record written again holds the refusal the first one held, then the failure, or the limit in the
+file. It removes the samples file only where no record can name it: behind the record of exit 1, written and
+synced, or behind the removal of its own record, synced as well. Behind another file at the record's name, which can
+be a copy of that record, and behind a write and a removal of the record that both failed, a failed sync among the
+causes, the samples file stays, and standard error says so. The record written again holds the refusal the first one
+held, then the failure, or the limit in the
 place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
 and its file may stand. A removal renames the entry to its name with .PID.aside behind it, PID being the merge's
 process number, and unlinks it there: where that unlink fails, or the merge is killed ahead of it, the file
-stands at that name, which a later merge of the same process number clears and no other does.
+stands at that name, which refuses a later merge of the same process number until a person removes it.
 The merge removes a record and a samples file only as the files it wrote, by device and
 inode: an entry of another writer that it finds at either name stays there, whatever its bytes, and is named
 in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
-An entry that stands at a name whose writes handed the merge no file, as behind an unlock that failed after the
-rename, can be the merge's or another writer's: the merge leaves it and names it as a removal that failed with
+An entry that stands at a name whose writes handed the merge no file is one whose writer it cannot tell: the merge
+leaves it and names it as a removal that failed with
 AlreadyExists. Behind its removal of the samples file the merge lets that file go where its count of links
 reads zero, and keeps it where the count does not read. An entry that it finds at the name once that file is
 gone is another writer's, stays, and is named in the same way.
-Where an earlier write of the record handed it a file and a later one none, an entry that is
-none of its files is named as another writer's, and it can be the merge's own record of exit 1.
 Ahead of each write of the record behind the first the merge looks at the name in the same way, where an
 earlier write handed it a file; where none did, it has nothing to compare an entry with, takes no look and
 writes over a regular file at the name. Where a write
 of the record, that look or the record's removal finds such an entry, the merge writes no record again and
-removes its samples file, and the entry stands in the place of the merge's record; where that look fails, the
+keeps its samples file, and the entry stands in the place of the merge's record; where that look fails, the
 merge writes no record again either, and names the look's failure on standard error as a rewrite that failed.
 An entry of another writer at cell-record.tmp refuses a write of the record as well, with AlreadyExists. At the
 first write the merge removes its samples file, and the printed refusal alone names that entry, as cell-record:
@@ -306,14 +316,11 @@ written again and the samples file's removal then fails, the merge writes the re
 refusal. Where the failed record can be neither written again nor removed, it stands as the failed write or
 the failed print left it, a record of exit 0 among the cases, or is absent, where no write of it landed or
 its removal failed behind the unlink; the samples file stays, and the
-command ends with exit 1 and names the record's failed removal on standard error; where the record that then
-stands is the exit 1 line the merge prepared last, whose write failed behind its rename, the merge tries the
-samples file's removal as well. A record whose write failed at the unlock behind its rename is one of these:
-where the rewrite fails as well, it stands as that write left it, one of exit 0 among the cases, with its
-samples file beside it. Exit 2: this text, for a
+command ends with exit 1 and names the record's failed removal on standard error. Exit 2: this text, for a
 standard output that is not open for writing, which the merge checks ahead of its variables and every directory, a
 variable, the run's directory, a unit's directory whose device and inode are unread for another reason than a
-missing directory, two units of one directory, the run's owner lock or the removal of an earlier file. A
+missing directory, two units of one directory, the run's owner lock, an entry at a name aside or the removal of an
+earlier file. A
 standard output that is closed when the merge starts reaches the merge as /dev/null, which the Rust runtime
 opens in the place of a closed standard descriptor: the merge prints RECORD there, as under >/dev/null.";
 
@@ -1679,6 +1686,13 @@ impl Merged {
         distinct(&self.devices(), self.volumes()).is_ok() && shaped && paged(&pages).is_ok()
     }
 
+    /// Whether the refusal names an entry of another writer at the samples' name.
+    fn leaves_another_s_samples(&self) -> bool {
+        let left = Note::Another(SAMPLES).text(&io::ErrorKind::Other);
+        let refusal = self.refusal.as_deref().unwrap_or_default();
+        refusal.split("; ").any(|note| note == left)
+    }
+
     fn caused(&self, refusal: &str) -> bool {
         if self.units.is_empty() {
             return !refusal.is_empty();
@@ -2688,6 +2702,17 @@ pub(crate) fn unmarked(
     let Some(merged) = merged.filter(Merged::written) else {
         return Err(foreign());
     };
+    if merged.leaves_another_s_samples() {
+        match std::fs::symlink_metadata(state.join(SAMPLES)) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(stated(format!("{SAMPLES}: {:?}", error.kind()))),
+            Ok(_) => {
+                return Err(stated(format!(
+                    "its {RECORD} says that the {SAMPLES} beside it is another writer's, and the merge removes an earlier merge's files alone"
+                )));
+            }
+        }
+    }
     let run = placed(state).map_err(|error| stated(format!("{:?}", error.kind())))?;
     for (k, Keyed(unit)) in merged.units.iter().enumerate() {
         let dir = Path::new(&unit.state);
@@ -2810,22 +2835,23 @@ fn noted(text: &str) -> bool {
 }
 
 fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
-    // An entry at a name aside of this process would refuse the merge's own removals. An absent name alone is left
-    // out: any other error of this look comes back at the check below, ahead of every removal.
-    let absent = |name: &String| match std::fs::symlink_metadata(state.join(name)) {
-        Err(error) => error.kind() == io::ErrorKind::NotFound,
-        Ok(_) => false,
+    let stands = |name: &String| match std::fs::symlink_metadata(state.join(name)) {
+        Ok(meta) => Ok(Some(meta)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
     };
-    let asides = [RECORD, SAMPLES].map(state::aside_name);
+    // An entry at a name aside of this process would refuse the merge's own removals, and it can be the only link of a
+    // file that an earlier process of this number took there and did not return.
+    for name in &[RECORD, SAMPLES].map(state::aside_name) {
+        if stands(name)?.is_some() {
+            return Err(state::left_aside(name));
+        }
+    }
     let staged = [RECORD, SAMPLES].map(|name| [format!("{name}.tmp"), name.to_owned()]);
-    let names = asides.into_iter().filter(|name| !absent(name));
-    let names: Vec<String> = names.chain(staged.into_iter().flatten()).collect();
+    let names: Vec<String> = staged.into_iter().flatten().collect();
     for name in &names {
-        match std::fs::symlink_metadata(state.join(name)) {
-            Ok(meta) if meta.is_file() => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Ok(_) => return Err(format!("{name}: no regular file")),
-            Err(error) => return Err(format!("{name}: {:?}", error.kind())),
+        if stands(name)?.is_some_and(|meta| !meta.is_file()) {
+            return Err(format!("{name}: no regular file"));
         }
     }
     for name in &names {
@@ -2839,8 +2865,8 @@ fn cleared(state: &Path, remove: &mut Remove<'_>) -> Result<(), String> {
 /// through [`state::unlinked`], by device and inode and under the limit that its doc states. Where `retired`
 /// removed no file of `held`, it makes one further sync of `dir`, since the publication's rename may have no sync
 /// behind it. Where `held` is empty no publication handed a file back, or the samples file that one handed back has no
-/// link left, and `retired` removes nothing. An entry that then stands at the name can be a record whose publication
-/// failed at the unlock behind its rename or a file of another writer, and `retired` returns an error of kind
+/// link left, and `retired` removes nothing. An entry that then stands at the name is one whose writer the merge
+/// cannot tell, and `retired` returns an error of kind
 /// `AlreadyExists` for it.
 ///
 /// Returns the errors it met. Where another writer's entry stands at the name, which stays there, the first is
@@ -2886,15 +2912,6 @@ pub(crate) struct Effects<'e> {
     pub(crate) told: &'e mut dyn FnMut(&str),
 }
 
-/// What a retirement leaves at the name it was asked for: no file of the merge, another writer's entry, or an
-/// unknown entry, behind a removal that failed or where the merge holds no file to compare the entry with.
-#[derive(PartialEq, Eq)]
-enum Left {
-    Gone,
-    Another,
-    Unknown,
-}
-
 struct Closing<'c, 'e> {
     given: &'c Given,
     state: &'c Path,
@@ -2917,10 +2934,16 @@ struct Closing<'c, 'e> {
     /// Set once a write of the record, the look ahead of a further one or its removal finds an entry that the
     /// merge did not write, or that look fails. It is never cleared, and `put` publishes nothing while it is set.
     foreign: bool,
+    /// Set once a record that names the merge's samples file by its digest was handed to `publish`.
+    named: bool,
+    /// Set where the last retraction left that samples file in place, since such a record may stand.
+    kept: bool,
 }
 
 impl Closing<'_, '_> {
-    fn discard(&mut self, name: &str) -> Left {
+    /// `discard` retires the merge's files at `name`, notes each error and returns whether it met none: no entry then
+    /// stood at the name, and the removal of the merge's own is synced.
+    fn discard(&mut self, name: &str) -> bool {
         let held = match name == RECORD {
             true => &self.records,
             false => &self.samples,
@@ -2941,14 +2964,8 @@ impl Closing<'_, '_> {
             };
             self.left.push(note.text(&error.kind()));
         }
-        match errors.first() {
-            None => Left::Gone,
-            Some(error) if state::replaced(error) => {
-                self.foreign |= name == RECORD;
-                Left::Another
-            }
-            Some(_) => Left::Unknown,
-        }
+        self.foreign |= name == RECORD && errors.first().is_some_and(state::replaced);
+        errors.is_empty()
     }
 
     fn refusal(&self) -> String {
@@ -2994,6 +3011,7 @@ impl Closing<'_, '_> {
             self.foreign = true;
             return Err(another);
         }
+        self.named |= !self.written["samples_sha256"].is_null();
         let (wrote, put) = (self.publish)(self.state, RECORD, self.sent.as_bytes());
         self.records.extend(wrote);
         let foreign = |error: &io::Error| state::foreign_staging(error) || state::replaced(error);
@@ -3036,11 +3054,15 @@ impl Closing<'_, '_> {
             self.left.push(Note::Rewrite.text(&error.kind()));
         }
         let rewritten = rewrite.is_ok();
-        let retracted = rewritten || self.discard(RECORD) != Left::Unknown || self.stands();
-        let kept = retracted && self.discard(SAMPLES) != Left::Gone;
+        // The samples go only where no record can name them: behind the record of exit 1, written and synced, or behind
+        // the removal of the merge's own record. Another file at the record's name can be a copy of that record, and a
+        // write or a removal whose sync failed leaves either record behind a crash.
+        let unnamed = rewritten || self.discard(RECORD);
+        let left = unnamed && !self.discard(SAMPLES);
+        self.kept = !unnamed && self.named;
         self.written["refusal"] = self.refusal().into();
         if rewritten
-            && kept
+            && left
             && let Err(error) = self.put()
         {
             let kind = error.kind();
@@ -3128,6 +3150,8 @@ pub(crate) fn command(
         left: Vec::new(),
         unstated: false,
         foreign: false,
+        named: false,
+        kept: false,
     };
     let (phases, samples_sha256) = match outcome {
         Ok((text, phases)) => {
@@ -3165,6 +3189,11 @@ pub(crate) fn command(
     drop(lock);
     let notes = unprinted.iter().chain(&closing.left);
     notes.for_each(|note| told(note));
+    if closing.kept {
+        told(&format!(
+            "{SAMPLES}: the merge's file stays, since a {RECORD} that names it may stand"
+        ));
+    }
     i32::from(closing.written["exit"] != 0)
 }
 

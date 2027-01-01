@@ -156,11 +156,14 @@ Exit 0: the batch ran whole, both lines were printed, every teardown step ended,
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published; a publication that fails is said and removes the file it installed
 and no other: a file that stood at the record's name ahead of it, or that another writer put there, stays.
-In two cases that record can stand all the same, and the checker then reads it: where its removal fails, which is
-said, and where the unlock of the written file fails behind its rename, which leaves the command no file to remove
-it by. A removal that fails at its unlink leaves the file at the record's name with .PID.aside behind it, PID being
-the command's process number: the checker does not read it there, and only a later run of the same run, cycle and
-process number clears it.
+In one case that record can stand all the same, and the checker then reads it: where its removal fails, which is
+said. A removal that fails at its unlink leaves the file at the record's name with .PID.aside behind it, PID being
+the command's process number: the checker does not read it there. An entry at that name refuses a later run of the
+same run, cycle and process number with exit 2, which names it: it can be another writer's only file. The process
+that left it has ended, since the later run has its number, and fuser on the file says whether another one holds it
+open. Look at what it
+holds: a record of an earlier batch of this run and cycle can be removed, and any other file goes back to its
+writer.
 Exit 2: this text, with no act on the device. A refusal of the inputs leaves nothing. Behind the state
 directory's creation the command takes the directory's lifecycle lock, cell-lifecycle.lock, without waiting, as
 the cell's measure command does, and keeps it until its tenure holds the owner lock, or until it has handed the
@@ -170,7 +173,7 @@ directory, of the admission or of an input walked again against the admitted dir
 directory made with its lock files and its identity record, and leaves cell-record, cell-samples and the record
 of an earlier run of this run and cycle as they stood: the checker then still reads that earlier record. So
 does a retirement of that earlier record that is refused ahead of its unlink, as at an entry that is no regular
-file. Two refusals with exit 2 leave that earlier record gone, and the checker then reads none. One is a
+file or beside an entry at the name aside. Two refusals with exit 2 leave that earlier record gone, and the checker then reads none. One is a
 retirement that fails behind its unlink, at the directory's sync. The other stands under KESTRIKE_CELL_STATE
 behind that retirement and behind the removal of cell-record and cell-samples, with no run made: the admitted
 directory does not open or is not read, or its entry at cell-identity, cell-identity.tmp, cell-record or

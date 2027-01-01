@@ -661,7 +661,7 @@ pub(crate) use lock::{OtherDirectory, OwnerLockShare, open_directory, overflow_u
 pub(crate) use mappings::DISPLACED_SUFFIX;
 #[cfg(test)]
 pub(crate) use mappings::{
-    CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER,
+    CLEANUP_LOOK_ERRNO, CLEANUP_UNLINK_ERRNO, LINKED, MODE_KEPT, PROCFS_USER, UNLOCK_ERRNO,
 };
 pub use mappings::{
     CROSSING, EniBinding, KEPT_ACT, KeptStaging, Mappings, MappingsError, Marks, NOT_THE_WRITER,

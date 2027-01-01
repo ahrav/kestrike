@@ -342,28 +342,58 @@ fn a_retirement_that_fails_behind_its_unlink_leaves_no_record() {
     assert_eq!(judged(dir), Err(cut.clone()), "the checker reads no record");
 }
 
-/// A retirement clears the record's name aside of its own process, at which the rollback of this run's publication takes the record: a file that an earlier batch of this process number left there would refuse that rollback, and the record would stand behind the refused publication. An entry there that is no regular file refuses the retirement, with the earlier record as it stood.
+/// A retirement refuses beside an entry at the record's name aside of its own process, whatever its kind, and names it: an earlier batch of this process number that stopped inside a rollback can have left another writer's only link there. The entry and the earlier record stay as the files they were. Once the entry has left, the retirement removes the record.
 #[test]
-fn a_retirement_clears_the_name_aside_that_would_refuse_the_rollback() {
+fn a_retirement_refuses_beside_an_entry_at_the_name_aside_and_removes_nothing() {
+    let scratch = Scratch::new();
+    let (dir, name) = (scratch.path(), record::name(RUN, 4));
+    let aside = state::aside_name(&name);
+    assert_eq!(published(dir, &name, &line_of(dir)), Ok(()));
+    let refused =
+        format!("{aside}: an entry stands there that a removal took aside and did not return");
+    let recorded = inode(&dir.join(&name));
+    for directory in [true, false] {
+        match directory {
+            true => std::fs::create_dir(dir.join(&aside)).unwrap(),
+            false => std::fs::write(dir.join(&aside), "another writer's\n").unwrap(),
+        }
+        let stood = inode(&dir.join(&aside));
+        assert_eq!(retired(dir, &name), Err(refused.clone()), "{directory}");
+        assert_eq!(inode(&dir.join(&aside)), stood, "{directory}: it stays");
+        assert_eq!(inode(&dir.join(&name)), recorded, "{directory}: the record");
+        match directory {
+            true => std::fs::remove_dir(dir.join(&aside)).unwrap(),
+            false => std::fs::remove_file(dir.join(&aside)).unwrap(),
+        }
+    }
+    assert_eq!(retired(dir, &name), Ok(()));
+    assert_eq!(judged(dir), Err(cut_of(&name)), "no record stands");
+}
+
+/// A publication whose unlock of the written file fails behind its rename leaves no record: the rollback removes the file that the rename installed, and the checker finds none. The line is a whole record, which would read ok.
+#[test]
+fn a_publication_whose_unlock_fails_behind_its_rename_leaves_no_record() {
     let scratch = Scratch::new();
     let (dir, name) = (scratch.path(), record::name(RUN, 4));
     let line = line_of(dir);
-    let aside = state::aside_name(&name);
-    assert_eq!(published(dir, &name, &line), Ok(()));
-    std::fs::create_dir(dir.join(&aside)).unwrap();
-    let refused = Err(format!("{aside}: no regular file"));
-    assert_eq!(retired(dir, &name), refused);
-    assert_eq!(judged(dir), Ok(true), "the earlier record stands");
-    std::fs::remove_dir(dir.join(&aside)).unwrap();
-    std::fs::write(dir.join(&aside), "an earlier batch's\n").unwrap();
-    assert_eq!(retired(dir, &name), Ok(()));
-    let unsynced = vec![(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-    let observe = Box::new(|_: RecordStep| {});
-    let (refused, _) = scripted(unsynced, observe, || published(dir, &name, &line));
-    let failed = format!("{:?}", std::io::Error::from_raw_os_error(libc::EIO).kind());
-    assert_eq!(refused, Err(failed), "the rollback is not refused");
+    crate::bind::UNLOCK_ERRNO.set(Some(libc::EBUSY));
+    assert_eq!(
+        published(dir, &name, &line),
+        Err("ResourceBusy".to_owned()),
+        "the unlock's error, and no failed removal"
+    );
     assert_eq!(judged(dir), Err(cut_of(&name)), "no record stands");
-    assert!(!dir.join(&aside).exists(), "the name aside");
+    assert_eq!(
+        std::fs::read_dir(dir).unwrap().count(),
+        0,
+        "nor an entry aside"
+    );
+    assert_eq!(published(dir, &name, &line), Ok(()));
+    assert_eq!(
+        judged(dir),
+        Ok(true),
+        "the same line behind an unlock that passes"
+    );
 }
 
 /// An observer that runs `act` the first time the script reaches `at`, and nothing at any other step.

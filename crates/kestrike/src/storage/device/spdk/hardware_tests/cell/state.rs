@@ -40,13 +40,13 @@ pub(crate) fn publish(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
 /// `published` is the write of [`publish`] with the written file returned beside its result. The file is the
 /// one this call wrote, returned where the writer handed it back: beside success, beside an error of this
 /// call's own look behind the writer's return, and beside an error of the writer that follows its rename. It is
-/// `None` behind an error ahead of a completed rename and, in the head form, behind a failed unlock of the
-/// written file, which follows the rename. An error that [`replaced`] reads true for says that one
+/// `None` behind an error ahead of a completed rename. An error that [`replaced`] reads true for says that one
 /// look at `dir/name` behind the rename, the writer's or this call's own, read another device or inode than the
 /// returned file's; it says nothing of the entry at `dir/name` when the call returns.
 ///
 /// This call looks at `dir/name` wherever the writer handed the file back. Behind an error of the writer that
-/// follows its rename, a failed directory sync's among them, a mismatch is returned in that error's place, so
+/// follows its rename, that of a failed directory sync or a failed unlock among them, a mismatch is returned in that
+/// error's place, so
 /// the caller does not learn of the writer's error. An absent name and a look that fails are no mismatch: the
 /// writer's error is returned behind them, a mismatch that the writer saw included. Where the writer's look
 /// itself failed, that error is the look's, or the directory sync's where that failed as well.
@@ -435,10 +435,18 @@ pub(crate) fn unlinked_unsynced(dir: &Path, name: &str, file: &fs::File) -> io::
 
 /// `aside_name` is the name of this process that a removal takes the entry `name` aside to,
 /// `<name>.<pid>.aside`. The removals of this module rename to it without replacing, so an entry that an
-/// earlier process of this number left there refuses each of them, and the measure's sweep ahead of a run
-/// removes the record's and the samples' through this name.
+/// earlier process of this number left there refuses each of them. The measure's sweep ahead of a run
+/// removes the record's and the samples' through this name, and the merge and the batch refuse their start
+/// beside one ([`left_aside`]).
 pub(crate) fn aside_name(name: &str) -> String {
     format!("{name}.{}.aside", std::process::id())
+}
+
+/// The refusal of a start beside an entry at the name aside `name`. That entry can be the only link of a file that an
+/// earlier process of this number took there and did not return, its own or another writer's, and a process that
+/// starts holds no file to tell the two apart.
+pub(crate) fn left_aside(name: &str) -> String {
+    format!("{name}: an entry stands there that a removal took aside and did not return")
 }
 
 fn unlinked_by(
