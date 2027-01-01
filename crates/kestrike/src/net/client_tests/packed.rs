@@ -1119,9 +1119,38 @@ fn a_put_begin_behind_eight_datagrams_is_handed_by_a_later_call_refused_as_recov
         (&ahead, vec![8, 8, 7, 6, 5, 4, 3, 2, 1]),
         "premise: the first call stopped before the BEGIN, and one call followed for each datagram behind its first"
     );
-    // The BEGIN is this put's: it carries the put's wire ID and the sequence 29, behind the six GETs of the first poll and the sixteen GETs and six CANCELs of this one. The first call carried no BEGIN, and each call behind it carried that one BEGIN as its last frame.
-    let begin = (Kind::PutBegin, client.put_wire(put).unwrap(), 29);
+    // The BEGIN is this put's: it carries the put's wire ID, slot and generation 22 behind the six and the sixteen GETs admitted ahead of it, and the sequence 29, behind the six GETs of the first poll and the sixteen GETs and six CANCELs of this one. The first call carried no BEGIN, and each call behind it carried that one BEGIN as its last frame.
+    let begin = (Kind::PutBegin, 22 << 48 | 22, 29);
+    assert_eq!(
+        client.put_wire(put),
+        Some(begin.1),
+        "premise: the put's wire ID"
+    );
     let refused = limits.refused.borrow().clone();
+    // The frames of each refused call, by kind: the sixteen GETs and the six CANCELs ahead of the BEGIN in the first, eight GETs, the six CANCELs and the BEGIN in the second, and one CANCEL fewer ahead of the BEGIN in each call behind it.
+    let kinds: Vec<Vec<Kind>> = refused
+        .iter()
+        .map(|call| call.iter().map(|frame| frame.0).collect())
+        .collect();
+    let call = |gets: usize, cancels: usize, begins: usize| {
+        [
+            vec![Kind::Get; gets],
+            vec![Kind::Cancel; cancels],
+            vec![Kind::PutBegin; begins],
+        ]
+        .concat()
+    };
+    let mut expected = vec![call(16, 6, 0), call(8, 6, 1)];
+    expected.extend((0..7).rev().map(|cancels| call(0, cancels, 1)));
+    assert_eq!(
+        kinds, expected,
+        "premise: the kinds of the frames each call was given"
+    );
+    assert_eq!(
+        refused.iter().map(Vec::len).collect::<Vec<_>>(),
+        [22, 15, 7, 6, 5, 4, 3, 2, 1],
+        "premise: the frames that stood ahead of the BEGIN in each call"
+    );
     let begins = |call: &[(Kind, u64, u64)]| -> Vec<(Kind, u64, u64)> {
         let begin = |frame: &&(Kind, u64, u64)| frame.0 == Kind::PutBegin;
         call.iter().filter(begin).copied().collect()
@@ -1163,6 +1192,73 @@ fn a_put_begin_behind_eight_datagrams_is_handed_by_a_later_call_refused_as_recov
     assert_eq!(client.put_outcome(put), Some(UploadOutcome::Unknown));
 }
 
+/// What [`put_data_behind_sixteen_gets`] prepares: a throttled client whose next poll, at `now`, hands the transport two packed datagrams of eight GETs and the PUT DATA datagram of the upload's first fragment.
+struct PreparedData<'m> {
+    client: Client<'m, Throttled<'m>>,
+    limits: Rc<Limits>,
+    net: Rc<RefCell<Net<'m>>>,
+    /// The time of the poll that hands the fragment out.
+    now: u64,
+    /// The upload's wire ID.
+    wire: u64,
+    /// The supplied bytes of fragment 0.
+    fragment: Vec<u8>,
+}
+
+/// A throttled client whose upload of key `[7; 32]` is prepared and granted two fragments, with fragment 0 supplied and sixteen GETs admitted behind it, and the owner's end of its link.
+fn put_data_behind_sixteen_gets<'m>(
+    pool: &'m PacketPool<'m>,
+    releases: &'m Releases,
+    shared: &'m crate::storage::BufferArena<crate::storage::test_platform::TestPlatform>,
+    owner: &mut Owner,
+) -> (PreparedData<'m>, LinkEnd<'m>) {
+    let (mut client, limits, mut owner_end, net, mut turn) =
+        throttled(pool, releases, four_sources(shared), owner, 29);
+    let key = [7; 32];
+    let put = client
+        .put(key, CacheVersion(0), turn * 100, 1 << 40)
+        .unwrap();
+    let wire = client.put_wire(put).unwrap();
+    quiet(&mut client, &net, turn);
+    let (authority, _) = put_frame(Kind::PutAuthority, &header(Kind::PutAuthority, wire, key));
+    deliver(&mut client, owner, &mut owner_end, &net, authority, turn);
+    client.prepare(put, 0, PUT_TOTAL, 60_000).unwrap();
+    turn += 1;
+    quiet(&mut client, &net, turn);
+    let prepared = Manifest {
+        allocation: PUT_SERIAL,
+        metadata_len: 0,
+        body_len: PUT_TOTAL,
+    };
+    let ready = Header {
+        status: 0,
+        grant: 2,
+        ..super::super::serve::manifest_header(Kind::PutReady, wire, key, &prepared)
+    };
+    turn += 1;
+    assert_eq!(
+        deliver(&mut client, owner, &mut owner_end, &net, ready, turn).dropped,
+        0,
+        "premise: the READY is taken"
+    );
+    take_toward(&net, 1);
+    let fragment = object(8192, 29);
+    assert!(client.supply(put, 0, &fragment).is_ok());
+    let now = turn * 100;
+    for _ in 0..16 {
+        client.get([1; 32], 0, 1 << 20, now, 1 << 40).unwrap();
+    }
+    let prepared = PreparedData {
+        client,
+        limits,
+        net,
+        now,
+        wire,
+        fragment,
+    };
+    (prepared, owner_end)
+}
+
 /// A PUT DATA fragment behind two packed datagrams of eight GETs leaves in a datagram of its own with its payload,
 /// the supplied bytes under the upload's wire request and fragment index, and once the transport took all three datagrams the next poll sends nothing: the taken fragment is not sent again.
 /// With a transport that takes every datagram one call carries the three. With one that takes two datagrams a call,
@@ -1179,49 +1275,16 @@ fn a_taken_put_data_fragment_behind_packed_datagrams_is_not_sent_again() {
         let shared = crate::storage::owner_fixture::arena(4);
         let (pool, releases) = (wide_pool(), wide_releases());
         let mut owner = Owner::wide(vec![]);
-        let (mut client, limits, mut owner_end, net, mut turn) =
-            throttled(&pool, &releases, four_sources(&shared), &mut owner, 29);
-        let key = [7; 32];
-        let put = client
-            .put(key, CacheVersion(0), turn * 100, 1 << 40)
-            .unwrap();
-        let wire = client.put_wire(put).unwrap();
-        quiet(&mut client, &net, turn);
-        let (authority, _) = put_frame(Kind::PutAuthority, &header(Kind::PutAuthority, wire, key));
-        deliver(
-            &mut client,
-            &mut owner,
-            &mut owner_end,
-            &net,
-            authority,
-            turn,
-        );
-        client.prepare(put, 0, PUT_TOTAL, 60_000).unwrap();
-        turn += 1;
-        quiet(&mut client, &net, turn);
-        let prepared = Manifest {
-            allocation: PUT_SERIAL,
-            metadata_len: 0,
-            body_len: PUT_TOTAL,
-        };
-        let ready = Header {
-            status: 0,
-            grant: 2,
-            ..super::super::serve::manifest_header(Kind::PutReady, wire, key, &prepared)
-        };
-        turn += 1;
-        assert_eq!(
-            deliver(&mut client, &mut owner, &mut owner_end, &net, ready, turn).dropped,
-            0,
-            "premise: the READY is taken"
-        );
-        take_toward(&net, 1);
-        let fragment = object(8192, 29);
-        assert!(client.supply(put, 0, &fragment).is_ok());
-        let now = turn * 100;
-        for _ in 0..16 {
-            client.get([1; 32], 0, 1 << 20, now, 1 << 40).unwrap();
-        }
+        let (prepared, _owner_end) =
+            put_data_behind_sixteen_gets(&pool, &releases, &shared, &mut owner);
+        let PreparedData {
+            mut client,
+            limits,
+            net,
+            now,
+            wire,
+            fragment,
+        } = prepared;
         limits.per_call.set(per_call);
         limits.offered.borrow_mut().clear();
         let report = client.poll(now);
@@ -1241,6 +1304,57 @@ fn a_taken_put_data_fragment_behind_packed_datagrams_is_not_sent_again() {
         assert_eq!(client.poll(now + 100).sent, 0, "nothing is due again");
         assert!(take_toward(&net, 1).is_empty());
     }
+}
+
+/// A transport that refuses each call as `RecoveryDue` is given a PUT DATA datagram like any other, and refuses it: the datagram is a header with its payload, which the transport's contract takes, and the test transport records it as one frame of each offer and takes nothing. With two packed datagrams of eight GETs ahead of the fragment the poll makes three calls: all three datagrams, then the second pack and the fragment, then the fragment alone.
+#[test]
+fn a_put_data_fragment_refused_as_recovery_due_is_recorded_in_each_offer_and_not_taken() {
+    let shared = crate::storage::owner_fixture::arena(4);
+    let (pool, releases) = (wide_pool(), wide_releases());
+    let mut owner = Owner::wide(vec![]);
+    let (prepared, _owner_end) =
+        put_data_behind_sixteen_gets(&pool, &releases, &shared, &mut owner);
+    let PreparedData {
+        mut client,
+        limits,
+        net,
+        now,
+        wire,
+        ..
+    } = prepared;
+    let data = HEADER_LEN + 16 + 8192;
+    limits.offered.borrow_mut().clear();
+    limits.recovery_due.set(true);
+    let report = client.poll(now);
+    assert_eq!(
+        (report.sent, report.blocked, report.failed),
+        (0, false, Some(Some(libc::EIO))),
+        "the transport answered each call with its refusal"
+    );
+    assert_eq!(
+        *limits.offered.borrow(),
+        [vec![1536, 1536, data], vec![1536, data], vec![data]],
+        "one call for each datagram, each given the datagrams that are left"
+    );
+    let refused = limits.refused.borrow().clone();
+    let kinds: Vec<Vec<Kind>> = refused
+        .iter()
+        .map(|call| call.iter().map(|frame| frame.0).collect())
+        .collect();
+    let offer = |gets: usize| [vec![Kind::Get; gets], vec![Kind::PutData]].concat();
+    assert_eq!(
+        kinds,
+        [offer(16), offer(8), offer(0)],
+        "each offer's record holds its GETs and the fragment once, as its last frame"
+    );
+    let fragments: Vec<_> = refused.iter().filter_map(|call| call.last()).collect();
+    assert!(
+        fragments
+            .iter()
+            .all(|frame| (frame.0, frame.1, frame.2) == (Kind::PutData, wire, fragments[0].2)),
+        "each offer's fragment is the upload's, under one sequence: {fragments:?}"
+    );
+    assert!(take_toward(&net, 1).is_empty(), "the transport took none");
 }
 
 /// A call that takes a prefix of its datagrams is followed, in the same poll, by a call that starts at the first
@@ -1459,6 +1573,11 @@ fn a_lone_get_refused_by_a_transport_whose_recovery_is_due_is_lost_and_retried()
         *limits.offered.borrow(),
         [vec![192]],
         "one call for the one datagram"
+    );
+    assert_eq!(
+        *limits.refused.borrow(),
+        [vec![(Kind::Get, 0, 1)]],
+        "the refused call was given the one GET, of request 0 at sequence 1, and no other frame"
     );
     assert!(sent(&net).is_empty(), "the transport took none");
     assert!(
