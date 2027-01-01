@@ -3653,32 +3653,34 @@ fn write_paths(sources: &[(String, String)]) -> Vec<(String, &'static str)> {
     found
 }
 
-/// The non-test sources that name `HostReport` or `VolumeEntry`: the report module, the readers that take a candidate
-/// host, its headroom or its entries from an accepted report, the owner that builds an entry, the population proofs
-/// that build a candidate's report, the host agent and link that build and carry a host's entries, the standby's
-/// wait that builds its own entry, and the deploy gate and its phase, which grade admitted actions from accepted
-/// reports.
-const READERS: [&str; 20] = [
-    "failover/report.rs",
-    "failover/report/status/build.rs",
-    "failover/standbys.rs",
-    "failover/standbys/population_kani.rs",
-    "failover/loss.rs",
-    "failover/loss_kani.rs",
-    "failover/reconcile.rs",
-    "net/owner.rs",
-    "failover/zone_loop/evidence.rs",
-    "failover/zone_loop/observe.rs",
-    "failover/zone_loop/plan.rs",
-    "failover/zone_loop/actuate.rs",
-    "host/link.rs",
-    "host/gone.rs",
-    "host/agent.rs",
-    "host/recover.rs",
-    "host/incarnation.rs",
-    "failover/rollout/gate.rs",
-    "failover/rollout/grade.rs",
-    "failover/zone_loop/deploy.rs",
+/// The non-test sources that name `HostReport` or `VolumeEntry`, each by its path from the workspace's root: the
+/// report module, the readers that take a candidate host, its headroom or its entries from an accepted report, the
+/// owner that builds an entry, the population proofs that build a candidate's report, the host agent and link that
+/// build and carry a host's entries, the standby's wait that builds its own entry, the deploy gate and its phase,
+/// which grade admitted actions from accepted reports, and the reconciler's renderer, which prints the report that
+/// its word `report` accepted.
+const READERS: [&str; 21] = [
+    "crates/kestrike/src/failover/report.rs",
+    "crates/kestrike/src/failover/report/status/build.rs",
+    "crates/kestrike/src/failover/standbys.rs",
+    "crates/kestrike/src/failover/standbys/population_kani.rs",
+    "crates/kestrike/src/failover/loss.rs",
+    "crates/kestrike/src/failover/loss_kani.rs",
+    "crates/kestrike/src/failover/reconcile.rs",
+    "crates/kestrike/src/net/owner.rs",
+    "crates/kestrike/src/failover/zone_loop/evidence.rs",
+    "crates/kestrike/src/failover/zone_loop/observe.rs",
+    "crates/kestrike/src/failover/zone_loop/plan.rs",
+    "crates/kestrike/src/failover/zone_loop/actuate.rs",
+    "crates/kestrike/src/host/link.rs",
+    "crates/kestrike/src/host/gone.rs",
+    "crates/kestrike/src/host/agent.rs",
+    "crates/kestrike/src/host/recover.rs",
+    "crates/kestrike/src/host/incarnation.rs",
+    "crates/kestrike/src/failover/rollout/gate.rs",
+    "crates/kestrike/src/failover/rollout/grade.rs",
+    "crates/kestrike/src/failover/zone_loop/deploy.rs",
+    "crates/kestrike-reconciler/src/host_report.rs",
 ];
 
 /// Whether the tokens of `text` include `HostReport` or `VolumeEntry`. A token is a slice of its source, so a source
@@ -3690,22 +3692,25 @@ fn names_report(text: &str) -> bool {
             .any(|token| matches!(token, "HostReport" | "VolumeEntry"))
 }
 
-/// The sources of `sources`, given by their path under the crate's `src`, outside [`READERS`] whose tokens include
-/// `HostReport` or `VolumeEntry`.
+/// The non-test sources of `sources`, given by their path from the workspace's root, outside [`READERS`] whose
+/// tokens include `HostReport` or `VolumeEntry`.
 fn unlisted_readers(sources: &[(String, String)]) -> Vec<String> {
     sources
         .iter()
-        .filter(|(path, text)| !READERS.contains(&path.as_str()) && names_report(text))
+        .filter(|(path, text)| {
+            !test_source(path) && !READERS.contains(&path.as_str()) && names_report(text)
+        })
         .map(|(path, _)| path.clone())
         .collect()
 }
 
-/// The paths of [`READERS`] that `sources` lacks or holds with no `HostReport` or `VolumeEntry` token.
+/// The paths of [`READERS`] that `sources` lacks, holds as a test source or holds with no `HostReport` or
+/// `VolumeEntry` token.
 fn stale_readers(sources: &[(String, String)]) -> Vec<&'static str> {
     let reads = |listed: &str| {
         sources
             .iter()
-            .any(|(path, text)| path == listed && names_report(text))
+            .any(|(path, text)| path == listed && !test_source(path) && names_report(text))
     };
     READERS
         .into_iter()
@@ -3721,32 +3726,39 @@ fn test_source(path: &str) -> bool {
     name == "tests.rs" || name.ends_with("_tests.rs") || parts.any(|dir| dir.ends_with("_tests"))
 }
 
-/// REPORTS-CONFER-NO-AUTHORITY at the readers: no non-test source outside the allowlist names `HostReport` or
-/// `VolumeEntry` as a token, so a new source that names a report type joins the list in review, and every listed
-/// source names one, so the list holds exactly the sources that do. A comment and a longer identifier name no type,
-/// a planted source that names `VolumeEntry` outside the list fails the check, and a listed source that is absent
-/// or names a type only in a comment reads as stale. A file that a binary takes from outside the `src` trees by a
-/// followed `path` attribute (`clients_closed_tests::reached`) is read as a source outside the list, under its path
-/// from the workspace's root. The check reads type names, so a source that holds an accepted report through an
-/// inferred type passes it.
+/// REPORTS-CONFER-NO-AUTHORITY at the readers: among the workspace's `src` trees no non-test source outside the
+/// allowlist names `HostReport` or `VolumeEntry` as a token, so a new source that names a report type joins the
+/// list in review, and every listed source names one, so the list holds exactly the sources that do. The scan
+/// reads every crate's `src`: it holds the reconciler's renderer, and a planted reader in a sibling crate's `src`
+/// fails the check, also at the path that a listed reader has under the kernel crate's, which a scan of the
+/// kernel crate's `src` alone passes. A comment and a longer identifier name no type, a planted source that names
+/// `VolumeEntry` outside the list fails the check, and a listed source that is absent or names a type only in a
+/// comment reads as stale. A file that a binary takes from outside the `src` trees by a followed `path` attribute
+/// (`clients_closed_tests::reached`) is read as a source outside the list. The check reads type names, so a
+/// source that holds an accepted report through an inferred type passes it, as the source of the reconciler's
+/// word `report` does.
 #[test]
 fn report_types_appear_only_in_the_allowed_readers() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = Vec::new();
-    crate::oracle::guard_tests::sources(&root, &root, &mut sources);
-    sources.retain(|(path, _)| !test_source(path));
-    assert!(sources.iter().any(|(path, _)| path == "failover/report.rs"));
-    assert!(
-        !sources
-            .iter()
-            .any(|(path, _)| path == "failover/report/tests.rs")
-    );
-    // The unlisted readers among the crate's sources and `outside`, the files that a binary takes from outside
+    let _memory = crate::host::plan::tests::holding_mib(350);
+    let sources = crate::oracle::guard_tests::workspace();
+    // The scan holds the report module, the reconciler's renderer and this file, a test source that names both
+    // types and stands in no list.
+    for read in [
+        "crates/kestrike/src/failover/report.rs",
+        "crates/kestrike-reconciler/src/host_report.rs",
+        "crates/kestrike/src/failover/report/tests.rs",
+    ] {
+        assert!(
+            sources
+                .iter()
+                .any(|(path, text)| path == read && names_report(text)),
+            "the scan reads {read}, which names a report type"
+        );
+    }
+    // The unlisted readers among the workspace's sources and `outside`, the files that a binary takes from outside
     // the `src` trees.
     let unlisted = |outside: &[(String, String)]| {
-        let outside = outside.iter().filter(|(path, _)| !test_source(path));
-        let outside: Vec<_> = outside.cloned().collect();
-        [unlisted_readers(&sources), unlisted_readers(&outside)].concat()
+        [unlisted_readers(sources), unlisted_readers(outside)].concat()
     };
     assert_eq!(unlisted(reached()), Vec::<String>::new());
     assert_eq!(
@@ -3754,44 +3766,55 @@ fn report_types_appear_only_in_the_allowed_readers() {
             "fn plan(entry: &VolumeEntry) {}"
         ))),
         [REACHED],
-        "control: a reader that a binary takes from outside `src`, which a check of the crate's `src` alone passes"
+        "control: a reader that a binary takes from outside `src`, which a check of the `src` trees alone passes"
     );
-    assert_eq!(stale_readers(&sources), Vec::<&str>::new());
-    let plant = |text: &str| ("failover/zone_loop/unlisted.rs".to_owned(), text.to_owned());
+    assert_eq!(stale_readers(sources), Vec::<&str>::new());
+    let plant = |path: &str, text: &str| [(path.to_owned(), text.to_owned())];
+    let planted = "crates/kestrike/src/failover/zone_loop/unlisted.rs";
     for named in [
         "// a VolumeEntry in prose",
         "fn count(entries: VolumeEntryCount) {}",
     ] {
         assert_eq!(
-            unlisted_readers(&[plant(named)]),
+            unlisted_readers(&plant(planted, named)),
             Vec::<String>::new(),
             "{named}"
         );
     }
-    let unread: Vec<_> = sources
-        .iter()
-        .filter(|(path, _)| path != "net/owner.rs")
-        .map(|(path, text)| match path.as_str() {
-            "failover/standbys.rs" => (path.clone(), "// a HostReport in prose".to_owned()),
-            _ => (path.clone(), text.clone()),
+    let owner = "crates/kestrike/src/net/owner.rs";
+    let standbys = "crates/kestrike/src/failover/standbys.rs";
+    let unread: Vec<_> = (sources.iter())
+        .filter(|(path, _)| READERS.contains(&path.as_str()) && path != owner)
+        .map(|(path, text)| match path == standbys {
+            true => (path.clone(), "// a HostReport in prose".to_owned()),
+            false => (path.clone(), text.clone()),
         })
         .collect();
     assert_eq!(
         stale_readers(&unread),
-        ["failover/standbys.rs", "net/owner.rs"],
+        [standbys, owner],
         "control: a listed source that names no report type, and one that is absent"
     );
     let reader = "fn plan(entry: &VolumeEntry) {}";
-    let child = ("failover/report/publish.rs".to_owned(), reader.to_owned());
+    let child = "crates/kestrike/src/failover/report/publish.rs";
     assert_eq!(
-        unlisted_readers(&[child]),
-        ["failover/report/publish.rs"],
+        unlisted_readers(&plant(child, reader)),
+        [child],
         "control: a production child of the report module is outside the allowlist"
     );
-    sources.push(plant(reader));
+    for sibling in [
+        "crates/kestrike-reconciler/src/unlisted.rs",
+        "crates/kestrike-reconciler/src/failover/report.rs",
+    ] {
+        assert_eq!(
+            unlisted_readers(&plant(sibling, reader)),
+            [sibling],
+            "control: a reader in a sibling crate's `src`, which a check of the kernel crate's `src` alone passes"
+        );
+    }
     assert_eq!(
-        unlisted_readers(&sources),
-        ["failover/zone_loop/unlisted.rs"],
+        unlisted(&plant(planted, reader)),
+        [planted],
         "control: a reader outside the allowlist"
     );
 }
