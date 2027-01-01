@@ -529,9 +529,12 @@ The guarantee rests on a rule that the code keeps on when service may return a r
 holds no right. While admission is open, a slot whose position names a block of the suffix returns only once
 that block lies below both the durable prefix and the certified end that the store acknowledged; a lost reply, an
 issued request and a deadline return none. Where the certifying write committed and its reply was lost, the
-tenure's own later read of the shard record returns the raised end, and the tenure's next store step over that
-read adopts it (`certain_end` in `crates/kestrike/src/storage/checkpoint.rs`, called by `lends` in
-`crates/kestrike/src/host/duties.rs`). A slot at `NO_RECORD`, the position of a retirement while the
+tenure's own later read of the shard record returns the raised end. In the tree that holds this sentence, where
+the write was a suffix step's, the turn that takes the next such read for the tenure's own adopts the end from it
+(`viewed` in `crates/kestrike/src/host/duties.rs`); behind a planned exit's certification, and where the write
+committed behind that read, the tenure's next store step over a read that holds the end adopts it (`certain_end`
+in `crates/kestrike/src/storage/checkpoint.rs`, called by `lends` in `crates/kestrike/src/host/duties.rs`).
+A slot at `NO_RECORD`, the position of a retirement while the
 suffix holds no recorded removal, waits on no block and returns at any prefix, and the reserved word
 `UNSTAGED` does not return (`crates/kestrike/src/storage/recovery/durable.rs`, the module's documentation:
 "[`NO_RECORD`] marks a slot that waits on no block, and [`UNSTAGED`] is a reserved word that [`reusable`] refuses while admission is open").
