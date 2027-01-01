@@ -6144,7 +6144,8 @@ const NOMINATE_MINUTE: &str = "KESTRIKE_NOMINATE_MINUTE";
 
 /// The most seconds the standby's case of the form with no stop waits at its waiting point, from its
 /// readiness line to the first second of the minute that [`NOMINATE_MINUTE`] names: what its row's
-/// deadline leaves beside two rounds of the fence, the serve time and the reserve.
+/// deadline leaves beside a wake of up to 59 s inside the minute, two rounds of the fence, the serve
+/// time and a reserve of 61 s.
 const NOMINATE_WAIT_SECONDS: u64 = 472;
 
 /// The first second of the minute that [`NOMINATE_MINUTE`] names, as `word` gives it; `None` where the
@@ -9039,9 +9040,10 @@ fn a_takeover_s_cases_name_the_unit_of_a_conf_file_and_read_a_waiting_child_by_i
 /// is read from its own profile and held to the kill form's two numbers, which the hold rests on: a
 /// read that took the first line that names the standby's case would read the kill profile's row twice.
 /// The standby's row of the form with no stop holds the same two numbers, and its deadline holds the
-/// most that its case waits at its waiting point, [`NOMINATE_WAIT_SECONDS`], beside two rounds of the
+/// most that its case waits at its waiting point, [`NOMINATE_WAIT_SECONDS`], beside a wake of up to
+/// 59 s inside the minute, two rounds of the
 /// fence, each the witness's time and two settle times by the nomination's two constants, the serve
-/// time and the orderly forms' reserve: a wait of 600 s leaves a second round no room. The
+/// time and 61 s of the orderly forms' reserve: a wait of 600 s leaves a second round no room. The
 /// owner's row of that form holds its hold, its look for a child at work of [`STOP_LOOK_SECONDS`], the
 /// unit's stop timeout and the reserve, and the look stands above the supervisor's backoff at its cap
 /// and the bound of a start, 18 s: a look of 10 s could end inside one wait of the supervisor.
@@ -9163,16 +9165,21 @@ fn the_owner_s_hold_covers_a_standby_s_case_inside_the_start_margin_and_fits_its
         (600, 150, 2_820, 120)
     );
     assert_eq!(stopped, (serve + timeout + HOLD_SECONDS + reserve, owner.1));
-    // The form with no stop: the standby's wait at its waiting point, two rounds of the fence, the
-    // serve time and the orderly forms' reserve end inside its row's deadline.
+    // The form with no stop: the standby's wait at its waiting point, a late wake inside the minute,
+    // two rounds of the fence and the serve time end inside its row's deadline.
     let beside = budget(
         "owner-standby-takeover-unstopped",
         "the_standby_of_a_takeover_is_nominated_beside_an_owner_that_runs_serves_and_releases_its_volume",
     );
     let settle = crate::failover::zone_loop::config::DETACH_SETTLE_US;
     let round = (crate::bind::supervise::WITNESS_US + 2 * settle) / 1_000_000;
-    assert_eq!((beside, NOMINATE_WAIT_SECONDS, round), (standby, 472, 604));
-    assert!(NOMINATE_WAIT_SECONDS + 2 * round + serve + reserve <= beside.0);
+    // A wake up to 59 s behind the minute's first second still nominates: the sum counts it, and the
+    // deadline leaves 61 s of the orderly forms' reserve behind it.
+    let left = beside.0 - (NOMINATE_WAIT_SECONDS + 59 + 2 * round + serve);
+    assert_eq!(
+        (beside, NOMINATE_WAIT_SECONDS, round, left),
+        (standby, 472, 604, 61)
+    );
     // The owner's side of that form: its hold, its look for a child at work, the unit's stop timeout and
     // the reserve end inside its row's deadline, and the look stands above the supervisor's longest wait.
     let runs = budget(
@@ -9264,6 +9271,10 @@ fn the_standby_beside_an_owner_that_runs_skips_its_nomination_at_the_limit_of_it
     assert_eq!(woke(minute + 60), (skipped("the minute has passed"), 9));
     let early = skipped("the wait ended ahead of the minute");
     assert_eq!(woke(minute - 1), (early, 9));
+    // The limit is held ahead of the pause: a first reading beyond it asks for no wait.
+    let mut waits = 0;
+    let ahead = nominate_in(minute, &mut || minute - 473, &mut |_| waits += 1);
+    assert_eq!((ahead, waits), (Err(beyond.to_owned()), 0));
 }
 
 /// Behind its mask a unit is held down only where it reads `masked` and `inactive` and the kernel shows
