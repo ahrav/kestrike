@@ -9,7 +9,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use super::super::cell::ops::{Class, Op, Outcome, Request, content};
+use super::super::cell::ops::{Class, Op, Outcome, Request, content, key_bytes};
 use super::super::cell::owner::{Cut, Shape};
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::boot_ticks;
@@ -717,11 +717,44 @@ fn a_fill_outlasts_a_silent_owner_and_an_acknowledgment_read_past_its_deadline_i
     assert_eq!(ends, [in_time, late]);
 }
 
+/// Whether an end that a turn hands out of one of two fills is that fill's own. `asked` holds the wire ID of each BEGIN that
+/// the link showed toward the owner, with its key, and `stood` the wire ID and the kind of each `PutResult` and `PutError`
+/// that stood in the link toward the client ahead of the turn. An acknowledgment is a fill's own where the `PutResult` of
+/// its one request stood there, and a refusal where the `PutError` of that request did. No other end is.
+///
+/// # Errors
+///
+/// The text names a key with no request of its own, an end that is neither an acknowledgment nor a refusal, or the frame
+/// that did not stand.
+fn own_end(
+    asked: &BTreeMap<u64, [u8; 32]>,
+    stood: &[(u64, Kind)],
+    key: u64,
+    outcome: Outcome,
+) -> Result<(), String> {
+    let named = key_bytes(key);
+    let mut ids = asked.iter().filter(|(_, asked)| **asked == named);
+    let (Some((&id, _)), None) = (ids.next(), ids.next()) else {
+        return Err(format!("key {key} has not the one request of its own"));
+    };
+    let kind = match outcome {
+        Outcome::Acked => Kind::PutResult,
+        Outcome::Refused => Kind::PutError,
+        other => return Err(format!("key {key} ended {other:?}")),
+    };
+    match stood.contains(&(id, kind)) {
+        true => Ok(()),
+        false => Err(format!(
+            "key {key} ended {outcome:?} with no {kind:?} of its request {id} among {stood:?}"
+        )),
+    }
+}
+
 /// Hands `case` a client with two fills in flight, of keys 3 and 7, whose `PutResult` frames both stand in the link unread,
 /// one of each fill by the wire IDs of their BEGINs, and the fills' common deadline. The two are of one fragment and leave
 /// together, so the client takes no turn while one of the frames stands alone. Where the owner refuses one, as it does ahead
 /// of its log's opening, or answers apart, both are sent again under a next version, once each has had its one end. That end
-/// is a refusal, or an acknowledgment in a turn ahead of which a result stood alone: any other fails the case.
+/// is the fill's own ([`own_end`]): any other fails the case.
 fn two_results(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
     let sized = mixed(8);
     let objects = Objects {
@@ -729,7 +762,7 @@ fn two_results(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
         classes: &sized.0.classes,
     };
     let (mut begun_us, mut version, mut waits) = (0, 0, 0);
-    let (mut open, mut asked) = (BTreeSet::new(), BTreeSet::new());
+    let (mut open, mut asked) = (BTreeSet::new(), BTreeMap::new());
     watched(&sized, &mut |turn| {
         let client = &mut *turn.client.borrow_mut();
         let now = now_us();
@@ -747,9 +780,11 @@ fn two_results(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
             }
         }
         let stand = frames(&client.net, 0).into_iter();
-        let results = stand.filter(|frame| frame.kind == Kind::PutResult);
-        let results = results.map(|frame| frame.request);
-        let results: BTreeSet<u64> = results.filter(|id| asked.contains(id)).collect();
+        let ends = stand.filter(|frame| matches!(frame.kind, Kind::PutResult | Kind::PutError));
+        let ends = ends.filter(|frame| asked.contains_key(&frame.request));
+        let stood: Vec<(u64, Kind)> = ends.map(|frame| (frame.request, frame.kind)).collect();
+        let results = stood.iter().filter(|(_, kind)| *kind == Kind::PutResult);
+        let results: BTreeSet<u64> = results.map(|(id, _)| *id).collect();
         if open.len() == 2 && results.len() == 2 {
             case(client, begun_us + WAIT_US, objects);
             return true;
@@ -759,17 +794,56 @@ fn two_results(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
             return false;
         }
         let end = &mut |flight: Flight, outcome, _| {
-            assert!(open.remove(&flight.request.key), "a second end");
-            let answered = outcome == Outcome::Acked && !results.is_empty();
-            assert!(answered || outcome == Outcome::Refused, "{outcome:?}");
+            let key = flight.request.key;
+            assert!(open.remove(&key), "a second end");
+            own_end(&asked, &stood, key, outcome).unwrap();
             Ok(())
         };
         client.turn(&mut || Some(now), end).unwrap();
+        // A BEGIN names its fill's version, so each wire ID here is of a fill of this attempt.
         let sent = frames(&client.net, 1).into_iter();
-        let sent = sent.filter(|frame| frame.kind == Kind::PutBegin);
-        asked.extend(sent.map(|frame| frame.request));
+        let sent = sent.filter(|frame| frame.kind == Kind::PutBegin && frame.offset == version);
+        asked.extend(sent.map(|frame| (frame.request, frame.key)));
         false
     });
+}
+
+/// The helper of the two fills takes an end for the frame of the fill's own request alone. The link showed the BEGIN of the
+/// fill of key 3 under one wire ID and that of key 7 under another. Where the result of key 3 alone stood ahead of a turn,
+/// an acknowledgment of key 3 is its own. One of key 7 is not, though a result stood, and neither is a refusal of either
+/// key, since no `PutError` stood. Where the refusal of key 7 stood beside that result, a refusal of key 7 is its own, and
+/// an acknowledgment of it and a refusal of key 3 are not. An end that is neither kind, and one of a key that no BEGIN
+/// named, are no fill's own.
+#[test]
+fn an_end_of_one_of_two_fills_is_taken_for_the_frame_of_its_own_request_alone() {
+    let asked = BTreeMap::from([(11, key_bytes(3)), (12, key_bytes(7))]);
+    let result_of_3 = [(11, Kind::PutResult)];
+    assert_eq!(own_end(&asked, &result_of_3, 3, Outcome::Acked), Ok(()));
+    for (key, outcome) in [
+        (7, Outcome::Acked),
+        (3, Outcome::Refused),
+        (7, Outcome::Refused),
+    ] {
+        let taken = own_end(&asked, &result_of_3, key, outcome);
+        assert!(
+            taken.is_err(),
+            "key {key} {outcome:?} on the result of key 3"
+        );
+    }
+    let refusal_of_7 = [(11, Kind::PutResult), (12, Kind::PutError)];
+    assert_eq!(own_end(&asked, &refusal_of_7, 7, Outcome::Refused), Ok(()));
+    for (key, outcome) in [
+        (7, Outcome::Acked),
+        (3, Outcome::Refused),
+        (3, Outcome::Error),
+        (5, Outcome::Acked),
+    ] {
+        let taken = own_end(&asked, &refusal_of_7, key, outcome);
+        assert!(
+            taken.is_err(),
+            "key {key} {outcome:?} beside a refusal of key 7"
+        );
+    }
 }
 
 /// One poll reads the acknowledgments of two fills, both a microsecond ahead of their deadline, and the caller cuts the turn
