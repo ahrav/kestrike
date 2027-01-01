@@ -131,6 +131,9 @@ mod owners;
 #[path = "incarnation_owner_body_tests.rs"]
 mod owner_body;
 
+#[path = "incarnation_parked_entry_tests.rs"]
+pub(crate) mod parked_entry;
+
 /// The records, the reservation and the media one incarnation runs over: the warm volume its owner restarts on,
 /// or a volume that awaits its fresh first acquisition.
 struct World {
