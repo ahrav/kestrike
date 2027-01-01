@@ -192,6 +192,9 @@ impl Host {
     ///
     /// Limit: the writer looks the address's own path up once more, so over a product that writes by it a function that comes to the address behind this look gets the write. The comparison tells no mount over the attribute itself.
     fn names_override(&self, bdf: &str, path: &Path) -> bool {
+        if !path.ends_with("driver_override") {
+            return false;
+        }
         let function = self.0.pci(bdf);
         let directory = |at: &Path| fs::metadata(at).ok().map(|at| (at.dev(), at.ino()));
         let Some(stands) = directory(&function) else {
@@ -206,8 +209,7 @@ impl Host {
                     .is_ok_and(|fd| fd.to_string() == number)
             }) && directory(at) == Some(stands)
         };
-        path == function.join("driver_override")
-            || (path.ends_with("driver_override") && path.parent().is_some_and(held))
+        path == function.join("driver_override") || path.parent().is_some_and(held)
     }
 
     /// `holds` returns `true` when the serial of `record` resolves to the address in `record` with the recorded namespace number, sector size and capacity.

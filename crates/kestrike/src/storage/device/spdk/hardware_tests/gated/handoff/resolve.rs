@@ -14,8 +14,8 @@
 //!
 //! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Role`]). Where its launch made that
 //! start, it exits 0 if the launch knows of no failed or late print of its `OPEN` line and of no fault as it hands the
-//! device back, and 1 behind every other end, a start that serves among them. A launch that made no start keeps its own
-//! exit, 2 of a use error among them. Its host's `stop` reads the records: it asks for that refusal and a failed end
+//! device back, and 1 behind every other end, a start that serves among them. With no identified start, a nonzero exit is
+//! kept and zero becomes 1. Its host's `stop` reads the records: it asks for that refusal and a failed end
 //! record, beside the conditions of the cell's own `stop`. It certifies neither what the start printed nor how the start
 //! exited, since no record states either.
 //!
