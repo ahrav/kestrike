@@ -50,11 +50,12 @@
   `PutCore::reserve_status`). A PUT that meets that end first at its publication, one whose PREPARE lost its
   one try of the capture mutex or one behind whose grant the log filled, keeps its place with its bytes
   written: the report counts it once under `record_waits` and, while it waits, under `record_waiters`. It
-  publishes once the journal has room for its record, and where none came by its deadline it ends with
-  status 5 (`ObjectPressure`) as well, counted under `failed_publish` and `record_refused`. The host's
-  report adds that count to `refused_journal` in `entries.put_refusals.journal`. That field also counts each
-  PUT that gets status 3 (`Contended`) because the last observed reason of its wait was a required log that had
-  not opened. The end of a wait reads the log no further, so the log can have opened by then. The
+  tries its publication again once the owner observes room for its record, and where the owner observed none
+  before it ended the wait, the PUT ends refused, counted under `failed_publish` and `record_refused`. The host's
+  report adds that count to `refused_journal` in `entries.put_refusals.journal`. Its status names the last
+  observed reason of the wait: 5 (`ObjectPressure`) for too little room, and 3 (`Contended`) for a required log
+  that had not opened. The end of a wait reads the log no further, so the log can have gained room or opened by
+  then. The
   tenure ends at the first INVALIDATE it holds: the store denies that INVALIDATE's coverage page write, the
   denial withdraws the tenure (`Owner::cover_commit` in `net/owner.rs`), and the incarnation ends
   `Rerun::Withdrawn`. Where that end comes ahead of the tenure's third refused write, `store-refused-rate`
