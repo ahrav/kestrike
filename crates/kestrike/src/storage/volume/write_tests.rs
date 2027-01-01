@@ -1742,7 +1742,8 @@ fn commands_on(capture: &Capture, extent: &Range<usize>) -> Vec<(CommandToken, R
 }
 
 /// A fill whose extent lies below a neighbour's has three write commands on its own extent, where a selection with
-/// no upper bound counts the neighbour's write as well.
+/// no upper bound holds the neighbour's write as well. The neighbour's write precedes the fill's three, so a
+/// selection of the first three holds it in the place of the fill's last.
 #[test]
 fn a_fill_s_write_commands_leave_out_a_neighbour_s_above_its_extent() {
     use super::super::volume_fixture::BUFFER;
@@ -1753,18 +1754,42 @@ fn a_fill_s_write_commands_leave_out_a_neighbour_s_above_its_extent() {
     let mut a = reserve_at(&storage, &key(A_KEY), FILL_VERSION, 4, len - 4).expect("fill A");
     let mut near = reserve_at(&storage, &key(9), NEAR_VERSION, 4, 296).expect("the neighbour");
     dev.fill(&mut near, &bytes(300, 9));
+    let behind_near = dev.control.capture().events.len();
     let taken = a.receive(&mut dev.volume, &bytes(len, 1), &mut ample_io());
     assert_eq!(taken, Ok(len), "premise: fill A takes its whole payload");
-    let locator = storage.pool().records()[a.id().slot_index()].locator();
-    let start = device_byte(&storage, locator);
+    let extent_of = |slot: usize| {
+        let locator = storage.pool().records()[slot].locator();
+        let start = device_byte(&storage, locator);
+        start..start + locator.len_units() as usize * IO_UNIT
+    };
+    let extent = extent_of(a.id().slot_index());
+    assert!(
+        extent_of(near.id().slot_index()).start >= extent.end,
+        "premise: the neighbour's extent lies above fill A's"
+    );
     let capture = dev.control.capture();
     assert_eq!(
-        captured_writes_from(&capture, start as u64).count(),
+        captured_writes_from(&capture, extent.start as u64).count(),
         4,
         "premise: the neighbour's one write lies above fill A's three"
     );
-    let extent = start..start + locator.len_units() as usize * IO_UNIT;
-    assert_eq!(commands_on(&capture, &extent).len(), 3);
+    let own: Vec<_> = (capture.events[behind_near..].iter())
+        .filter_map(|event| match *event {
+            Captured::Submitted {
+                token,
+                operation: Operation::Write,
+                device,
+                ..
+            } => Some((token, device.start() as usize..device.end() as usize)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        own.len(),
+        3,
+        "premise: the writes behind the neighbour's are fill A's"
+    );
+    assert_eq!(commands_on(&capture, &extent), own);
     settle(&mut dev.volume, &dev.control);
 }
 
