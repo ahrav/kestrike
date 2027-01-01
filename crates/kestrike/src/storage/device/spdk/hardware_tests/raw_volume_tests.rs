@@ -2783,10 +2783,16 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
         assert_eq!(refused(&removes), gone);
         assert_eq!((inode(&samples), inode(&second)), (None, own), "{gone}");
         let unsynced = refused_by(&removes, |_| Err(std::io::Error::other("no sync")));
-        assert_eq!(unsynced, format!("{unsettled}no sync"));
+        let failed = "that name had gone already, and the sync of the directory failed: no sync";
+        assert_eq!(unsynced, failed);
 
-        let way = format!(".raw-samples.{}.{}.aside", own.unwrap(), std::process::id());
+        let way = format!(
+            ".raw-samples.{}.{}.pending.pending",
+            own.unwrap(),
+            std::process::id()
+        );
         let way = dir.join(way);
+        assert!(placed_below(&way, |_| Ok(())).is_err(), "no output's name");
         std::fs::create_dir(&way).unwrap();
         let blocked = refused(&|| {});
         assert!(blocked.starts_with(unsettled), "{blocked}");
@@ -2806,8 +2812,8 @@ fn a_step_that_fails_behind_the_link_takes_the_final_name_back_and_says_what_bec
 
 /// A sync that fails behind the second name's removal leaves the samples file under its final name, its one
 /// name: a run that passed keeps its samples. The removal is the file system's, and the directory's sync is the
-/// case's own, which fails. The refusal says that the file stands under that name alone with its directory
-/// not synced, the file holds its bytes there, and its second name is gone. A step that took the final name
+/// case's own, which fails. The refusal says that the second name is gone, that the final name was not withdrawn and
+/// that the sync failed. The file holds its bytes there, and its second name is gone. A step that took the final name
 /// back there would remove the file's only name.
 #[test]
 fn a_sync_that_fails_behind_the_removal_keeps_the_samples_file_under_its_final_name() {
@@ -2822,8 +2828,8 @@ fn a_sync_that_fails_behind_the_removal_keeps_the_samples_file_under_its_final_n
     let refused = named((&second, &file), &samples, removed, unsynced).unwrap_err();
     assert_eq!(
         refused,
-        "the samples file's final name is not settled: the directory takes no sync; the file stands under \
-         that name alone, and its directory is not synced"
+        "the samples file's final name is not settled: the second name is gone, the final name was not \
+         withdrawn, and the sync of the directory failed: the directory takes no sync"
     );
     assert_eq!(
         std::fs::read(&samples).unwrap(),

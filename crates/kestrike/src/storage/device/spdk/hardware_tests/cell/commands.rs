@@ -149,11 +149,10 @@ pub(crate) enum Put {
 /// `put` writes the record `name` of `dir` in the form `form` and leaves the file that it installed with the
 /// `state::Attempt` of its caller, so a cleanup of that call finds the file of its own write.
 pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::Result<()> {
-    let written = match form {
+    state::reported(match form {
         Put::Replacing => state::published(dir, name, bytes),
         Put::First => state::first_published(dir, name, bytes),
-    };
-    state::reported((dir, name), written)
+    })
 }
 
 pub(crate) fn closed(why: &str, usage: &str) -> String {

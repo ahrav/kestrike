@@ -11866,37 +11866,53 @@ fn a_ready_publication_that_installed_nothing_leaves_the_line_that_an_earlier_ca
     assert!(!name.exists(), "the later call's own file is removed");
 }
 
-/// A publisher that confirms another record inside itself and then fails leaves the cleanup the file of its own write.
-/// The open record that it installed goes, and the refusal takes its name beside the confirmed ready record.
+/// A publisher that confirms another record inside itself, ahead of its own write or behind it, and then fails leaves
+/// the cleanup the file of its own write. So does one that spells its target otherwise than its caller, beside a ready
+/// record that stands. The open record that each installed goes, and the refusal takes its name beside the confirmed
+/// ready record.
 #[test]
-fn a_publisher_that_confirms_another_record_inside_itself_leaves_its_own_file_to_the_cleanup() {
-    let cell = Cell::new(Opened::Warm).unannounced();
-    let (base, dir) = (&cell.exercise.base, cell.dir());
-    let (mut confirmed, digest) = (false, loaded_digest());
-    let mut nesting = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
-        put(dir, name, bytes, form)?;
-        let (mut publish, mut admitted) = (put, || true);
-        let by = (
-            &mut publish as super::commands::Publish<'_>,
-            &mut admitted as super::commands::Admission<'_>,
-        );
-        confirmed = super::commands::ready_confirmed(dir, (base, 1, &digest), by, &mut Vec::new());
-        Err(std::io::Error::other("behind the link"))
-    };
-    assert!(!open_published(
-        base,
-        1,
-        &opened(Opened::Warm),
-        &mut nesting
-    ));
-    assert!(
-        confirmed,
-        "premise: the ready record inside the open record's publisher"
-    );
-    assert_eq!(ready_digest(dir, 1, base), Ok(Some(loaded_digest())));
-    let refused = open_record(base, 1, &super::commands::refusal("publication"));
-    let stands = std::fs::read_to_string(dir.join(record_name("open", 1))).unwrap();
-    assert_eq!(stands, refused);
+fn a_publisher_that_nests_or_respells_its_record_leaves_its_own_file_to_the_cleanup() {
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Row {
+        NestsAhead,
+        NestsBehind,
+        Respells,
+    }
+    for row in [Row::NestsAhead, Row::NestsBehind, Row::Respells] {
+        let cell = Cell::new(Opened::Warm).unannounced();
+        let (base, dir) = (&cell.exercise.base, cell.dir());
+        let digest = loaded_digest();
+        let ready = || {
+            let (mut publish, mut admitted) = (put, || true);
+            let by = (
+                &mut publish as super::commands::Publish<'_>,
+                &mut admitted as super::commands::Admission<'_>,
+            );
+            super::commands::ready_confirmed(dir, (base, 1, &digest), by, &mut Vec::new())
+        };
+        let mut confirmed = row == Row::Respells && ready();
+        let mut failing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
+            match row {
+                Row::NestsAhead => {
+                    confirmed = ready();
+                    put(dir, name, bytes, form)?;
+                }
+                Row::NestsBehind => {
+                    put(dir, name, bytes, form)?;
+                    confirmed = ready();
+                }
+                Row::Respells => put(dir, &format!("./{name}"), bytes, form)?,
+            }
+            Err(std::io::Error::other("behind the link"))
+        };
+        let warm = opened(Opened::Warm);
+        assert!(!open_published(base, 1, &warm, &mut failing), "{row:?}");
+        assert!(confirmed, "premise: {row:?}: the ready record");
+        assert_eq!(ready_digest(dir, 1, base), Ok(Some(loaded_digest())));
+        let refused = open_record(base, 1, &super::commands::refusal("publication"));
+        let stands = std::fs::read_to_string(dir.join(record_name("open", 1))).unwrap();
+        assert_eq!(stands, refused, "{row:?}");
+    }
 }
 
 /// A record's publication keeps no file open behind its call: not the open record's, the ready record's or the end

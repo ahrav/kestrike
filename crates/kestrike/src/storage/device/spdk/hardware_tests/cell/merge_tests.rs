@@ -6581,8 +6581,10 @@ fn a_merge_refuses_its_start_beside_an_entry_at_a_name_aside_and_removes_nothing
             drop(deferred);
             assert_eq!((exit, printed), (2, Value::Null), "{name}, {directory}");
             let pid = std::process::id();
-            let refusal = format!("merge: {name}.{pid}.aside: an entry stands at this name");
-            assert!(said.starts_with(&refusal), "{name}, {directory}: {said}");
+            let refusal = format!(
+                "merge: {name}.{pid}.aside: an entry stands at this name, which a removal of this process would use; it is left as it is"
+            );
+            assert_eq!(said.lines().next(), Some(refusal.as_str()), "{directory}");
             assert_eq!(identities(), stood, "{name}, {directory}");
             match directory {
                 true => std::fs::remove_dir(&aside).unwrap(),
@@ -6998,7 +7000,7 @@ fn a_refusal_s_record_whose_print_fails_stands_as_written_or_as_a_failed_write_h
 fn a_record_written_again_whose_directory_sync_failed_and_that_can_not_be_removed_keeps_the_samples_file()
  {
     use super::binding::{RecordStep, eio_on};
-    use super::measure_steps_tests::held_identity;
+    use super::measure_steps_tests::{held_identity, identity_of};
     let pair = Pair::golden();
     let (mut wrote, mut asked) = (Vec::new(), Vec::new());
     let mut scripted = |dir: &Path, name: &str, bytes: &[u8]| {
@@ -7020,8 +7022,10 @@ fn a_record_written_again_whose_directory_sync_failed_and_that_can_not_be_remove
         wrote.push(file.as_ref().map(held_identity));
         Some((file, published))
     };
-    let mut retire = |_: &Path, name: &str, held: &[std::fs::File]| {
+    let mut retire = |dir: &Path, name: &str, held: &[std::fs::File]| {
         let held: Vec<_> = held.iter().map(|file| Some(held_identity(file))).collect();
+        let stands = Some(identity_of(&dir.join(name)));
+        assert_eq!(held.last(), Some(&stands), "the newest file stands there");
         asked.push((name.to_owned(), held));
         vec![std::io::ErrorKind::PermissionDenied.into()]
     };

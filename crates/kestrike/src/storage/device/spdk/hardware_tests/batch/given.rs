@@ -155,14 +155,15 @@ the run refuses another ahead of its environment, with a reason that starts with
 Exit 0: the batch ran whole, both lines were printed, every teardown step ended, the volume was released inside the
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
 behind the inputs, with no record published. A publication that fails is said. Where it fails ahead of its rename,
-the entry at the record's name stays as it is. Where it fails behind it, the rename has replaced a file that stood
-there, and the command removes the file it installed and unlinks no other file that it sees there.
+the entry at the record's name stays as it is. Where it fails behind it, the rename has replaced any file that stood
+there, and the command tries to remove the file it installed and unlinks no other file that it sees there.
 In two cases that record can stand all the same, and the checker then reads it: where its removal fails, which is
 said, and where another process puts a further link of the file back at the record's name during the removal, which
-is not seen and not said. A removal that fails at its unlink leaves the file at the record's name with .PID.aside
-behind it, PID being the command's process number, and so does a command that is killed ahead of that unlink: the
+is not seen and not said. A removal that fails at its unlink can leave the file at the record's name with .PID.aside
+behind it, PID being the command's process number, and so can a command that is killed ahead of that unlink: the
 checker does not read it there. Where the admission of a later run of the
-same run, cycle and process number reaches that name, an entry there refuses the run with exit 2 and is named, ahead
+same run, cycle and process number reaches that name and an entry still stands there, the run is refused with exit 2
+and the entry named, ahead
 of the bind and behind the locks, the probe of the volume and the identity record: it can be another writer's only
 file. Leave it where it is until you know who
 wrote it and that nobody uses it: neither what it holds nor that no process has it open shows that. Where it has to

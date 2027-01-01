@@ -72,8 +72,9 @@ Optional:
                                250000 where unset
 The merge first removes every cell-record and cell-samples that stands in the run's directory, with the
 staging file an interrupted merge left beside each, behind a check
-that both are regular files or absent. An entry at either name with .PID.aside behind it, PID being the
-merge's process number, refuses the merge with exit 2 ahead of that removal and is named. The merge holds the run's
+that both are regular files or absent. Where the merge reaches that removal and an entry stands at either name with
+.PID.aside behind it, PID being the
+merge's process number, the merge is refused with exit 2 ahead of it and the entry is named. The merge holds the run's
 owner lock by then. An earlier merge of this number can have left the entry: by an end behind the rename to that
 name and ahead of the unlink there, by an unlink there that failed, or by a failed return of another's entry. It
 can be another writer's only file. Leave it where it is until you know who wrote it and
@@ -145,8 +146,9 @@ nothing in it is removed. The merge reads a cell-record's executable_sha256 of 6
 every rule above, and holds a cell-record that lists a unit to the bounds and rules of the build that runs the
 merge: where that executable_sha256 is not that build's digest, or the merge's read of its own
 executable fails, the run's directory is refused with a text that names both digests, or the failure, and
-nothing in it is removed; the operator clears such a record with a merge by the executable it names. By hand its
-cell-record and cell-samples go out of the way only once it is known that one earlier merge wrote both: a refusal
+nothing in it is removed. A merge by the executable that the record names clears both files by their names as well,
+as a removal by hand does. So ahead of either, the operator makes sure that one earlier merge wrote both files and
+that nobody uses them: a refusal
 that names another writer's entry at cell-samples says that it did not. A cell-record whose refusal says that another writer's entry
 stays at cell-samples refuses the run's directory as well while an entry stands there, and nothing in it is
 removed: once that file has gone to its writer, the next merge goes on. The merge writes no cell-record above that length: a run whose record would pass it
@@ -281,7 +283,7 @@ place of both where its causes are left out; a removal that
 fails is named on standard error and, where RECORD is printed and states its causes, in the printed refusal,
 and its file may stand. A removal renames the entry to its name with .PID.aside behind it, PID being the merge's
 process number, and unlinks it there: where that unlink fails, or the merge is killed ahead of it, the file
-stands at that name, which refuses a later merge of the same process number until it has gone from there.
+can stay at that name, where it refuses a later merge of the same process number until it has gone from there.
 The merge removes a record and a samples file only as the files it wrote, by device and
 inode: an entry of another writer that it finds at either name stays there, whatever its bytes, and is named
 in the same two places, and a sync of the directory that fails beside it is named there as a failed removal.
@@ -297,9 +299,10 @@ of the record, that look or the record's removal finds such an entry, the merge 
 skips the removal of its samples file, and the entry stands in the place of the merge's record; where that look fails, the
 merge writes no record again either, and names the look's failure on standard error as a rewrite that failed.
 An entry of another writer at cell-record.tmp refuses a write of the record as well, with AlreadyExists. At the
-first write the merge removes its samples file, and the printed refusal alone names that entry, as cell-record:
-AlreadyExists. At the write that follows a failed print or a failed first write it writes no record again, removes
-its record and its samples file, and names the refusal on standard error as a rewrite that failed. At the one
+first write the merge tries to retire its record and, where that succeeds, to remove its samples file, and the
+printed refusal alone names that entry, as cell-record:
+AlreadyExists. At the write that follows a failed print or a failed first write it writes no record again, tries the
+same two removals in the same order, and names the refusal on standard error as a rewrite that failed. At the one
 write more that follows where cell-samples could not be cleared, the merge names it there as well, and the record
 of exit 1 and the entry at cell-samples stay.
 Where its write of

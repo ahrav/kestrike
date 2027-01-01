@@ -1436,10 +1436,10 @@ publish that made it, behind its own return, and a wipe; nothing promotes a trip
 beside one. An owner that ends inside the mark's removal, behind a publish that returned and behind the
 unlink of the mark, leaves a trip record that a reader takes with no call of the
 park behind it; the device stands as the hold left it. An owner that ends there ahead of that unlink, or
-a removal whose unlink fails, leaves the mark aside as `cell-trip-pending.<pid>.aside`: every reader
-refuses the trip record until that entry is taken away, by a wipe or, where the trip record is to be
-read, by an operator who removes that one entry once it is known to be that owner's mark and no owner of the state
-directory runs.
+a removal whose unlink fails, can leave the mark aside as `cell-trip-pending.<pid>.aside`: every reader
+refuses the trip record while that entry stands. Nobody takes the mark alone away, since a reader would then take the
+trip record, and no entry shows that a park was called behind it. The two are kept together, or the wipe takes the
+state directory's records.
 The record is latched from the `held`
 line on, so no later command reaches the device and no write's completion reaches the cache. The hold owns
 its write's range: while a landed write's completion is outstanding, a later write over that range is

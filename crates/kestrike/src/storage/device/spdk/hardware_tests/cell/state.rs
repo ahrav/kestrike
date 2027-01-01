@@ -323,10 +323,16 @@ thread_local! {
 /// file is closed with that call.
 ///
 /// The whole call runs on one thread, its publisher included, as each caller does: a write on another thread reports to
-/// no attempt of this one, and the cleanup then leaves its file. A publisher that publishes the same record once more
-/// inside itself, by a call whose attempt has ended, leaves that file with this attempt.
+/// no attempt of this one, and the cleanup then leaves its file. The path `dir` names one directory for the whole call:
+/// behind another directory that took the path the cleanup finds no file and reports none. A publisher that publishes the
+/// same record once more inside itself, by a call whose attempt has ended, and has installed no file of its own yet
+/// leaves that file with this attempt. An attempt that is dropped ahead of a later one closes that one's slot with its own.
 #[must_use = "the attempt ends where this value drops"]
-pub(crate) struct Attempt(std::marker::PhantomData<*const ()>);
+pub(crate) struct Attempt {
+    /// The place of this attempt's slot among the thread's.
+    depth: usize,
+    _thread: std::marker::PhantomData<*const ()>,
+}
 
 impl Attempt {
     pub(crate) fn begin(dir: &Path, name: &str) -> Self {
@@ -335,43 +341,53 @@ impl Attempt {
             name: name.to_owned(),
             file: None,
         };
-        ATTEMPTS.with_borrow_mut(|open| open.push(slot));
-        Self(std::marker::PhantomData)
+        let depth = ATTEMPTS.with_borrow_mut(|open| {
+            open.push(slot);
+            open.len() - 1
+        });
+        Self {
+            depth,
+            _thread: std::marker::PhantomData,
+        }
     }
 
     /// `withdrawn` removes the record where it is the file that this attempt's write installed, as [`unlinked`] does. An
     /// attempt whose write installed nothing removes nothing. Another entry stays at the name, with the error that
     /// [`replaced`] reads true for.
+    ///
+    /// # Panics
+    ///
+    /// Where an attempt that began later still stands open.
     pub(crate) fn withdrawn(self) -> io::Result<()> {
-        let own = ATTEMPTS.with_borrow_mut(|open| {
-            let slot = open.last_mut()?;
-            Some((slot.dir.clone(), slot.name.clone(), slot.file.take()))
+        let (dir, name, file) = ATTEMPTS.with_borrow_mut(|open| {
+            assert_eq!(open.len(), self.depth + 1, "the innermost attempt");
+            let slot = &mut open[self.depth];
+            (slot.dir.clone(), slot.name.clone(), slot.file.take())
         });
-        match own {
-            Some((dir, name, Some(file))) => unlinked(&dir, &name, &file).map(drop),
-            Some((dir, name, None)) => vacant(&dir, &name),
-            None => Ok(()),
+        match file {
+            Some(file) => unlinked(&dir, &name, &file).map(drop),
+            None => vacant(&dir, &name),
         }
     }
 }
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        ATTEMPTS.with_borrow_mut(|open| drop(open.pop()));
+        ATTEMPTS.with_borrow_mut(|open| open.truncate(self.depth));
     }
 }
 
-/// `reported` returns the result of a write of `dir/name` and leaves the file that it installed with the innermost
-/// [`Attempt`] of this thread that is to publish that record. With none it closes the file.
-pub(crate) fn reported(
-    (dir, name): (&Path, &str),
-    (file, written): (Option<fs::File>, io::Result<()>),
-) -> io::Result<()> {
-    if file.is_some() {
+/// `reported` returns the result of a write and leaves the file that it installed with the innermost [`Attempt`] of this
+/// thread, where that one holds no file yet and the entry at its own directory and name is that file, by device and
+/// inode and however the write spelled its target. Else it closes the file, and the cleanup of the attempt finds an
+/// entry that it does not know.
+pub(crate) fn reported((file, written): (Option<fs::File>, io::Result<()>)) -> io::Result<()> {
+    if let Some(file) = file {
         ATTEMPTS.with_borrow_mut(|open| {
-            let own = |slot: &&mut Slot| slot.dir == dir && slot.name == name;
-            if let Some(slot) = open.iter_mut().rev().find(own) {
-                slot.file = file;
+            if let Some(slot) = open.last_mut().filter(|slot| slot.file.is_none())
+                && installed(&slot.dir.join(&slot.name), &file).is_ok()
+            {
+                slot.file = Some(file);
             }
         });
     }
