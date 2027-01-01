@@ -271,11 +271,12 @@ fn a_file_over_the_read_limit_is_a_crash_and_one_at_the_limit_is_decoded() {
     assert_eq!(over, format!("{prefix}it holds more than 1073741824 bytes"));
 }
 
-/// Both readers refuse a file over their limit by its size, ahead of any byte. The file is one
-/// byte over a limit of 1 MiB and is read under a thread limit of 256 KiB on the heap, so a
-/// reader that filled its buffer up to its own limit would end at the buffer's refusal. A second
-/// descriptor of each open file shares its position, which a reader that took one byte ahead of
-/// the judgment would have moved.
+/// Both readers refuse a file over their limit by its size, and neither moves the position of the
+/// open file. The file is one byte over a limit of 1 MiB and is read under a thread limit of 256 KiB
+/// on the heap, so a reader that filled its buffer up to its own limit would end at the buffer's
+/// refusal. A second descriptor of each open file shares its position, which an ordinary read ahead
+/// of the judgment would have moved, even one of a single byte. A read at an offset, or one that seeks
+/// back, would leave it, so the case does not hold that no byte is read.
 #[test]
 fn a_file_over_the_limit_is_refused_by_its_size_with_no_buffer() {
     use super::shared::{NUMBER_BYTES, read_opened};
@@ -296,7 +297,7 @@ fn a_file_over_the_limit_is_refused_by_its_size_with_no_buffer() {
     let refusal = Err(Unread::Refused(refused.into()));
     assert_eq!((sentence(read), bounded), (sentences, refusal));
     let read = held.map(|mut file| file.stream_position().unwrap());
-    assert_eq!(read, [0, 0], "no byte is read");
+    assert_eq!(read, [0, 0], "the position stands");
 }
 
 /// A regular file that tells no position is judged by the bound of its read, whatever its status
