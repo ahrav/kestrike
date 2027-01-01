@@ -91,11 +91,11 @@ module shell {
   }
   /// The polling side stalls in a call that does not return, as a recovery of the port in place or a stage
   /// of the release can, and takes no further step. A watchdog bounds a recovery and, where its thread
-  /// started, the release's stages from its first, the port's stop among them, to the environment's
-  /// finish, and its expiry is a `contain`. A stall outside those, as in a turn of the request driver, in
-  /// the stop by which the body's hand-back settles a quarantined chain, in the stops of a release whose
-  /// watchdog could not start, or behind the environment's finish, has none, and each waiting caller
-  /// returns at its own deadline.
+  /// started, the release's stages from its first, the port's stop among them, through the checkpoint of
+  /// the environment's finish, and its expiry is a `contain`. A stall outside those, as in a turn of the
+  /// request driver, in the stop by which the body's hand-back settles a quarantined chain, in the stops
+  /// of a release whose watchdog could not start, or behind the finish's checkpoint, has none, and each
+  /// waiting caller returns at its own deadline.
   action stall = all {tick, st.poll == "Running", not(st.contained),
     st' = {...st, poll: "Parked", ev: event("stall", "Parked")}
   }
