@@ -3,7 +3,6 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::RangeInclusive;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
@@ -80,8 +79,8 @@ struct Asked {
     key: [u8; 32],
     /// The version that a fill's BEGIN names. A get names none.
     version: Option<u64>,
-    /// The readings of the clock in the step that sent the frame, from its first to its last.
-    sent_us: RangeInclusive<u64>,
+    /// The readings of the clock that the step which sent the frame took, each of them and no time between two of them.
+    sent_us: Vec<u64>,
 }
 
 /// A request whose end was seen: what it asked, by its first frame, and the kind of the frame that ended it.
@@ -180,12 +179,12 @@ impl Wired {
     /// `sent_us`. No two of one operation and key stand at once, so a sample's operation and key name one request: a case
     /// that asks a key twice asks it in two stretches. A first frame that comes again under a wire ID, while its request
     /// stands or behind its end, names the operation, the key and the version that the first one named.
-    fn behind(&mut self, net: &RefCell<Net<'_>>, sent_us: &RangeInclusive<u64>) {
+    fn behind(&mut self, net: &RefCell<Net<'_>>, sent_us: &[u64]) {
         self.sent(frames(net, 1), sent_us);
     }
 
     /// [`behind`](Self::behind) over `frames`, those that stand toward the owner.
-    fn sent(&mut self, frames: Vec<Header>, sent_us: &RangeInclusive<u64>) {
+    fn sent(&mut self, frames: Vec<Header>, sent_us: &[u64]) {
         for frame in frames {
             let (op, version) = match frame.kind {
                 Kind::Get => (Op::Get, None),
@@ -213,7 +212,7 @@ impl Wired {
                 op,
                 key,
                 version,
-                sent_us: sent_us.clone(),
+                sent_us: sent_us.to_vec(),
             };
             self.standing.insert(id, asked);
         }
@@ -255,7 +254,10 @@ impl Wired {
         let (request, _) = self.due.remove(&id).expect("the request that ended");
         let sent_us = request.sent_us;
         let started = sent_us.contains(&sample.start_us);
-        assert!(started, "{sample:?} was sent in {sent_us:?}");
+        assert!(
+            started,
+            "{sample:?} was sent in a step that read {sent_us:?}"
+        );
     }
 
     /// Holds what a step of a load counted, from `before` to `after`, to the frames that ended its requests: each one that
@@ -321,7 +323,7 @@ fn framed(kind: Kind, (request, key): (u64, u64), version: u64, status: u16) -> 
 /// another version does not pass either, behind the end and while the fill stands.
 #[test]
 fn the_observer_holds_a_repeat_of_an_end_and_of_a_begin_to_the_request_that_it_first_saw() {
-    let sent_us = 1..=2;
+    let sent_us = [1, 2];
     let begin = |key, version| framed(Kind::PutBegin, (9, key), version, 0);
     let result = |key| framed(Kind::PutResult, (9, key), 0, 0);
     let error = |status: Status| framed(Kind::PutError, (9, 3), 0, status as u16);
@@ -437,15 +439,17 @@ fn played_over(plan: &Planned, flights: u32, population: u64, tape: &[Vec<Row>])
             "a duties' turn ahead of the first call"
         );
         newest = newest.max(capture);
-        let before_us = clock.last_us.get();
         let wired = &mut left.wired[usize::from(!left.stretches.is_empty())];
         let net = Rc::clone(&client.net);
         wired.ahead(&net);
         let received = || net.borrow().report(0).delivered;
-        let readings = Cell::new(0);
+        // Each reading that this call's step takes of the clock. The clock can jump between two of them, and a time
+        // between them is no reading.
+        let readings = RefCell::new(Vec::new());
         let read = &mut || {
-            readings.set(readings.get() + 1);
-            clock.read(received())
+            let at = clock.read(received());
+            readings.borrow_mut().extend(at);
+            at
         };
         let ended = match left.stretches.last_mut() {
             None => {
@@ -460,7 +464,7 @@ fn played_over(plan: &Planned, flights: u32, population: u64, tape: &[Vec<Row>])
                 let take = &mut |sample: Sample| {
                     assert!(!turn.behind, "read behind the duties' turn: {sample:?}");
                     wired.sampled(&net, &sample);
-                    assert_eq!(readings.get(), 2, "read a poll late: {sample:?}");
+                    assert_eq!(readings.borrow().len(), 2, "read a poll late: {sample:?}");
                     let read = (clock.last_us.get(), clock.received.get());
                     assert_eq!((sample.end_us, received()), read, "read behind the end");
                     stretch.samples.push(sample);
@@ -476,7 +480,7 @@ fn played_over(plan: &Planned, flights: u32, population: u64, tape: &[Vec<Row>])
                 ended
             }
         };
-        wired.behind(&net, &(before_us + 1..=clock.last_us.get()));
+        wired.behind(&net, &readings.borrow());
         wired.gathers(&net);
         if !ended {
             return false;

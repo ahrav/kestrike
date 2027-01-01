@@ -415,26 +415,43 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
 /// ahead of any arena. Each slot has 32 source buffers and as many receive boxes as the window has fragments.
 /// 2,048 slots take the last of 65,536 source buffers and are configured,
 /// and one more is refused. Three slots are configured at the longest window of the wire, 4,096 fragments, and refused at one
-/// more, at one whose boxes pass 32 bits, at one whose boxes leave no batch under them, and at a window of none.
+/// more, at one whose boxes pass 32 bits, at one whose boxes leave no batch under them, and at a window of none. A client of
+/// no slot is refused. So is one whose slots and window are each taken and whose boxes, three, leave no room for its batch
+/// in 32 bits, where a batch of three fewer is configured: the refusal is of the sum and of no member.
 #[test]
 fn a_client_with_more_buffers_than_it_can_number_is_refused_ahead_of_its_arenas() {
     let endpoint = endpoint(&planned(&mixed(4)));
     let refused = |slots: u32, window: u32| {
         let caps = Caps { slots, window };
-        config(&OwnerConfig { caps, ..endpoint }, slots - 2).err()
+        config(&OwnerConfig { caps, ..endpoint }, slots.saturating_sub(2)).err()
     };
     let own = endpoint.caps.window;
     for (slots, window) in [(2_048, own), (3, 4_096)] {
         assert_eq!(refused(slots, window), None);
     }
     let windows = [4_097, u32::MAX / 2, u32::MAX / 3, 0];
-    for (slots, window) in [(2_049, own)]
+    for (slots, window) in [(2_049, own), (0, own)]
         .into_iter()
         .chain(windows.map(|window| (3, window)))
     {
         let why = format!("client: the buffers of {slots} slots of {window} fragments");
         assert_eq!(refused(slots, window), Some(Cut::new(why)));
     }
+    let batched = |batch: u32| {
+        let caps = Caps {
+            slots: 3,
+            window: 1,
+        };
+        let owner = OwnerConfig {
+            caps,
+            batch,
+            ..endpoint
+        };
+        config(&owner, 1).map(|configured| (configured.fetch.boxes, configured.batch))
+    };
+    assert_eq!(batched(u32::MAX - 3), Ok((3, u32::MAX - 3)));
+    let why = Cut::new("client: the buffers of 3 slots of 1 fragments");
+    assert_eq!(batched(u32::MAX - 2), Err(why));
 }
 
 /// A request that no tape holds starts no flight and is a cut that names it: one of a class that the objects lack, and an

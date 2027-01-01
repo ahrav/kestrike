@@ -676,8 +676,10 @@ impl<'m> TapeClient<'m> {
     /// of which no turn has handed a frame to a send. A fill of which one has, also one that the link then refused, sends no
     /// more of its data, and the client asks the owner to cancel it. It ends by the owner's answer, which can still be that it
     /// published, or at its deadline. A later turn hands each such end out, and one that a turn has read already stays as it
-    /// was read. That is no bounded flush: a turn that is a cut hands out no end, so over a link that stays failed, or behind
-    /// an opening that failed, the count never falls. The caller leaves the client at such a cut.
+    /// was read. That is no bounded flush: a turn that is a cut ahead of its hand-out hands out no end, and each turn over a
+    /// link that stays failed, or behind an opening that failed, is such a cut, so there the count never falls. The caller
+    /// leaves the client at such a cut. A cut that the caller's own `ended` returns in a turn comes behind the hand-out of
+    /// that one end, whose flight the client counts no more.
     pub(super) fn withdraw(&mut self) {
         for flight in self
             .flights
