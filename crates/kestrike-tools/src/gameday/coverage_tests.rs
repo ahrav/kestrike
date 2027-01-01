@@ -1229,11 +1229,23 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
     let unverified = "the collection of origin.jsonl covers 50 to 100 of the baseline window [0, 100), so the \
                       excess above the baseline's rate is unverified";
     judging.assert_pair(&planted(&[&low_bound, &both]), "COMPLETED", "HELD");
-    let arms: [(&str, Plants<'_>, _); 5] = [
+    let (two_early, error) = (requested_at(&[0.1, 0.2, 200.0, 201.0]), error());
+    let from_half = collected_from("origin.jsonl", float(0.5));
+    let arms: [(&str, Plants<'_>, _); 6] = [
         (
             "collected from inside the baseline window, without its two requests",
             vec![&low_bound, &both, &from_50],
             origin_unobserved(&[short, unverified]),
+        ),
+        (
+            "collected from within the clock error behind the baseline window's start, without its two \
+             requests",
+            vec![&low_bound, &error, &two_early, &from_half],
+            origin_unobserved(&[
+                "the collection of origin.jsonl spans [0.5, 400], short of [0, 400)",
+                "the collection of origin.jsonl covers 0.5 to 100 of the baseline window [0, 100), so the \
+                 excess above the baseline's rate is unverified",
+            ]),
         ),
         (
             "collected whole, with no request in the baseline window",
@@ -1277,10 +1289,11 @@ fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
 fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_excess_unverified() {
     let judging = Judging::blocked_alone();
     let (before, after) = (requested_at(&[50.0, 51.0]), requested_at(&[200.0, 201.0]));
-    let unstopped = |fixture: &mut Fixture| {
-        fixture.drop_file("injection/stop.json");
-        fixture.drop_file("injection/stopped.json");
-    };
+    let (two_late, to_99_and_a_half) = (
+        requested_at(&[50.0, 51.0, 99.6, 99.7]),
+        collected("origin.jsonl", "to", float(99.5)),
+    );
+    let error = error();
     let rate = "[40, 70) holds 2 origin requests in 30 s against the baseline's 0 in 30 s";
     let (to_99, to_100) = (
         collected("origin.jsonl", "to", int(99)),
@@ -1300,7 +1313,7 @@ fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_exce
         &before,
     ];
     let from_110 = collected_from("origin.jsonl", int(110));
-    let rows: [(&str, Plants<'_>, _); 3] = [
+    let rows: [(&str, Plants<'_>, _); 4] = [
         (
             "to the baseline window's end",
             [run_from_40.as_slice(), &[&to_100]].concat(),
@@ -1309,6 +1322,18 @@ fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_exce
         (
             "to just inside the baseline window",
             [run_from_40.as_slice(), &[&to_99]].concat(),
+            origin_unobserved(&[UNMET]),
+        ),
+        (
+            "to within the clock error ahead of the baseline window's end, without its two requests",
+            vec![
+                &run_from_before_the_baseline,
+                &unstopped,
+                &low_bound,
+                &error,
+                &two_late,
+                &to_99_and_a_half,
+            ],
             origin_unobserved(&[UNMET]),
         ),
         (
