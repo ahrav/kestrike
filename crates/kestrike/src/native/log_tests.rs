@@ -656,6 +656,77 @@ fn a_line_whose_copy_the_allocator_refuses_is_dropped_and_counted_with_the_next_
     });
 }
 
+#[cfg(debug_assertions)]
+const ALONE: &str =
+    "native::log_tests::a_count_offered_alone_under_a_refusal_stands_and_goes_out_once";
+
+/// A count of dropped lines that is offered by itself, with no line
+/// behind it, stands where the allocator refuses its copy, and goes out
+/// once. The wait for the queue offers the count alone where no line
+/// follows, on a start's own thread behind an initialization that was
+/// refused, which can stand behind a bus probe. In a child process of the
+/// case's own, over a queue of one slot whose writer the case holds at
+/// each line: the writer holds `a`, the slot holds `b`, and `c` is dropped
+/// and counted. The reader takes `a`, so the writer holds `b` and the slot
+/// stands free. The test allocator refuses the next allocation of the
+/// thread, and the count is offered alone: it is formed with no
+/// allocation, so the refusal meets the queue's copy of it, and the count
+/// stands. Offered again with nothing refused, it goes into the slot;
+/// offered a third time, no count stands to offer. The case reads the
+/// offering thread's requests of the allocator and its refusals across
+/// each of the three offers: one request, refused; one request, granted;
+/// none. The writer's next write is the count of one, and the one behind
+/// it is `d`, with no second count.
+///
+/// The case rejects a count that is formed on the heap where it is
+/// offered alone, which meets the refusal and ends the child, and a count
+/// that a refused copy drops or doubles. It rejects a count formed in a
+/// string the allocator may refuse and carried to the next offer, which
+/// asks twice on the second offer, and an offer tried again at once
+/// behind a refusal, which asks twice on the first.
+#[cfg(debug_assertions)]
+#[test]
+fn a_count_offered_alone_under_a_refusal_stands_and_goes_out_once() {
+    use crate::instrument::{allocations, refusals, refuse_next};
+    crate::exact_child::run(ALONE, CHILD, || {
+        let (given, lines) = mpsc::channel();
+        let (admit, admitted) = mpsc::channel();
+        let sink = Gated { given, admitted };
+        let writer = Handoff::over(sink, "kestrike-log-case", 1, LINE_BYTES);
+        let queue = Queue::over(writer.expect("the queue's thread starts"));
+        let held = || {
+            lines
+                .recv_timeout(ARRIVAL)
+                .expect("the writer holds a line")
+        };
+        let taken = || admit.send(()).expect("the writer lives");
+        queue.offer(b"a\n");
+        assert_eq!(held(), "a\n");
+        for line in [b"b\n", b"c\n"] {
+            queue.offer(line);
+        }
+        taken();
+        assert_eq!(held(), "b\n");
+        // Each offer of the count alone, with the thread's requests of the allocator and its refusals across the call: one request, refused, which is the queue's copy; one request, granted, which is that copy again; and none, since no count stands.
+        let offers = [(true, (1, 1)), (false, (1, 0)), (false, (0, 0))];
+        for (offer, (refused, asked)) in offers.into_iter().enumerate() {
+            let (calls, fired) = (allocations(), refusals());
+            if refused {
+                refuse_next();
+            }
+            queue.count();
+            let across = (allocations() - calls, refusals() - fired);
+            assert_eq!(across, asked, "offer {offer}: requests and refusals");
+        }
+        taken();
+        assert_eq!(held(), "kestrike: dropped 1 native log lines\n");
+        queue.offer(b"d\n");
+        taken();
+        assert_eq!(held(), "d\n");
+        taken();
+    });
+}
+
 const BEHIND_A_PART: &str = "native::log_tests::an_echo_behind_an_unfinished_line_on_the_destination_s_stream_starts_a_line";
 
 /// An echo's first line starts a line on the destination's stream as it

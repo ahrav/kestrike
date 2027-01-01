@@ -92,7 +92,7 @@ use super::arrivals::Arrivals;
 use super::burst::{Health, Port, PortCounts, Prepared, TxBurst, Unproven};
 use super::egress::EgressRead;
 use super::ena_reset::{DeviceRegisters, PortRegisters, kernel_reset_behind, reset_behind};
-use super::env::{Environment, Registrations, capture, echo};
+use super::env::{Environment, LOST, Registrations, capture_copy, echo};
 use super::handoff::Handoff;
 use super::mempool::PacketMempool;
 use super::pci::{BUS_MASTER, Function};
@@ -334,8 +334,8 @@ enum Driver {
         /// returns the driver's result.
         stop: Box<dyn FnMut(&Function) -> c_int>,
         /// Returns the re-initialization's result and the log its probe
-        /// wrote.
-        reset: Box<dyn FnMut() -> (c_int, String)>,
+        /// wrote, `None` for a log whose copy the allocator refused.
+        reset: Box<dyn FnMut() -> (c_int, Option<String>)>,
         /// Returns the close's result.
         close: Box<dyn Fn() -> c_int>,
         registers: std::rc::Rc<dyn DeviceRegisters>,
@@ -1497,15 +1497,18 @@ impl EnaPort<'_> {
         self.allowance_ids.set([None; ALLOWANCES.len()]);
         let table = self.shared.map(Registrations::table);
         let (rc, log) = match &mut self.driver {
+            // The function's bus mastering is back on ahead of this call, where an allocation that fails would end the process ahead of the stop behind a failed restart: the capture sets nothing aside and allocates nothing ahead of the call, and gives no log where the allocator refuses its copy.
             // SAFETY: the port is stopped and its function was reset, so no stale queue survives re-initialization.
-            Driver::Native => capture(|| unsafe { sys::rte_eth_dev_reset(self.id) }),
+            Driver::Native => capture_copy(|| unsafe { sys::rte_eth_dev_reset(self.id) }),
             #[cfg(test)]
             Driver::Scripted { reset, .. } => reset(),
         };
         drop(table);
-        self.replay(&log);
+        // The function's bus mastering is back on, so a log whose copy the allocator refused is read as the fixed line of a lost log, with no text formed for it.
+        let log = log.as_deref().unwrap_or(LOST);
+        self.replay(log);
         native("reset", rc)?;
-        if llq(&log) != Some(self.report.llq) {
+        if llq(log) != Some(self.report.llq) {
             return Err(PortError::Llq);
         }
         self.configure()
@@ -1657,7 +1660,7 @@ impl EnaPort<'_> {
             supervisor,
             driver: Driver::Scripted {
                 stop: Box::new(|_| 0),
-                reset: Box::new(|| (-libc::ENODEV, String::new())),
+                reset: Box::new(|| (-libc::ENODEV, Some(String::new()))),
                 close: Box::new(|| 0),
                 registers: std::rc::Rc::new(super::ena_reset::tests::Card::default()),
                 wire: None,
@@ -1728,6 +1731,20 @@ impl EnaPort<'_> {
         self
     }
 
+    /// Runs `step` on the port with the native driver in the scripted one's
+    /// place and puts the scripted driver back behind it, so a stop behind
+    /// the step is the scripted one. As for
+    /// [`native_driver`](Self::native_driver), the port's ID names no port
+    /// of the native layer, so the step's native calls reach no device.
+    /// The exchange asks the allocator for nothing.
+    pub(crate) fn natively<T>(&mut self, step: impl FnOnce(&mut Self) -> T) -> T {
+        assert_eq!(self.id, u16::MAX, "a detached port's ID names no port");
+        let scripted = std::mem::replace(&mut self.driver, Driver::Native);
+        let out = step(self);
+        self.driver = scripted;
+        out
+    }
+
     /// Makes the port's driver re-initialization return `rc` and `log` as
     /// the log its probe wrote, and gives the port `attached` as its
     /// attach-time placement. A detached port's re-initialization otherwise
@@ -1737,7 +1754,18 @@ impl EnaPort<'_> {
             unreachable!("a detached port's driver is scripted");
         };
         let log = log.to_owned();
-        *reset = Box::new(move || (rc, log.clone()));
+        *reset = Box::new(move || (rc, Some(log.clone())));
+        self.report.llq = attached;
+        self
+    }
+
+    /// Makes the port's driver re-initialization return `rc` and no log, as a re-initialization whose log's
+    /// copy the allocator refused, and gives the port `attached` as its attach-time placement.
+    pub(crate) fn driver_reset_uncopied(mut self, attached: Llq, rc: c_int) -> Self {
+        let Driver::Scripted { reset, .. } = &mut self.driver else {
+            unreachable!("a detached port's driver is scripted");
+        };
+        *reset = Box::new(move || (rc, None));
         self.report.llq = attached;
         self
     }
@@ -1778,12 +1806,15 @@ impl<'e> EnaPort<'e> {
     pub(crate) fn reinitializing(
         mut self,
         attached: Llq,
-        reinitialize: impl FnMut() -> (c_int, String) + 'static,
+        mut reinitialize: impl FnMut() -> (c_int, String) + 'static,
     ) -> Self {
         let Driver::Scripted { reset, .. } = &mut self.driver else {
             unreachable!("a detached port's driver is scripted");
         };
-        *reset = Box::new(reinitialize);
+        *reset = Box::new(move || {
+            let (rc, log) = reinitialize();
+            (rc, Some(log))
+        });
         self.report.llq = attached;
         self
     }

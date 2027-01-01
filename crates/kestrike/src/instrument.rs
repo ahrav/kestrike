@@ -175,22 +175,35 @@ pub(crate) fn refusals() -> usize {
 fn refused() -> bool {
     let fired = REFUSE_NEXT.with(|armed| armed.replace(false));
     let order = std::sync::atomic::Ordering::SeqCst;
-    // The process's refusal grants what a case set ahead of it, one allocation a count.
+    // The process's refusal grants what a case set ahead of it, one allocation a count. One update reads whether the refusal stands and takes the grant, so an allocation beside a lift is granted on either side of it.
     let spent = || {
-        let grant = GRANTED.try_update(order, order, |left| left.checked_sub(1));
-        grant.is_err()
+        let grant = REFUSAL.try_update(order, order, |left| match left {
+            LIFTED | 0 => None,
+            left => Some(left - 1),
+        });
+        grant == Err(0)
     };
-    let fired = fired || (REFUSE_EVERY.load(order) && spent());
+    let fired = fired || spent();
     if fired {
         REFUSALS.with(|count| count.set(count.get() + 1));
     }
     fired
 }
 
-/// Whether every thread's allocations are refused ([`refuse_every`]).
+/// The refusal of every thread's allocations as one word: [`LIFTED`] while
+/// none stands ([`refuse_every`]), and else the allocations the refusal
+/// still grants ahead of its first refused one ([`refuse_behind`]). An
+/// allocation reads it and takes its grant in one update, and a case sets
+/// or lifts it in one store, so no allocation reads a refusal that one
+/// case set with the grants another left.
 #[cfg(test)]
 #[cfg(debug_assertions)]
-static REFUSE_EVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static REFUSAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(LIFTED);
+
+/// [`REFUSAL`]'s word while no refusal stands.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+const LIFTED: usize = usize::MAX;
 
 /// Sets or lifts the refusal of every allocation of the process: while it
 /// stands, each `alloc`, `alloc_zeroed` and `realloc` of every thread
@@ -202,28 +215,21 @@ static REFUSE_EVERY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBo
 #[cfg(test)]
 #[cfg(debug_assertions)]
 pub(crate) fn refuse_every(refused: bool) {
-    let order = std::sync::atomic::Ordering::SeqCst;
-    GRANTED.store(0, order);
-    REFUSE_EVERY.store(refused, order);
+    let word = if refused { 0 } else { LIFTED };
+    REFUSAL.store(word, std::sync::atomic::Ordering::SeqCst);
 }
-
-/// The allocations the process's refusal still grants ahead of its first
-/// refused one ([`refuse_behind`]).
-#[cfg(test)]
-#[cfg(debug_assertions)]
-static GRANTED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Sets the refusal of every allocation of the process, as
 /// [`refuse_every`] sets it, behind the next `granted` allocations of any
 /// thread, which go through. A case that sets it with one count after
 /// another meets the refusal at each allocation of a path in turn, and
-/// lifts it with [`refuse_every`].
+/// lifts it with [`refuse_every`]. A lift with grants left refuses no
+/// allocation.
 #[cfg(test)]
 #[cfg(all(debug_assertions, not(loom)))]
 pub(crate) fn refuse_behind(granted: usize) {
-    let order = std::sync::atomic::Ordering::SeqCst;
-    GRANTED.store(granted, order);
-    REFUSE_EVERY.store(true, order);
+    assert_ne!(granted, LIFTED, "a count of grants");
+    REFUSAL.store(granted, std::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(test)]
@@ -237,9 +243,8 @@ static GLOBAL: CountingAlloc = CountingAlloc;
 // `System`, and while `refuse_every` holds its refusal set, each such call
 // of every thread does, behind the allocations `refuse_behind` grants. Null is the `GlobalAlloc` contract's report of a failed
 // allocation, and a `realloc` that returns null leaves its block valid. The
-// counter and refusal updates touch only thread-local `Cell`s and two
-// atomics and never
-// allocate.
+// counter and refusal updates touch only thread-local `Cell`s and one
+// atomic and never allocate.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         bump(layout.size());
@@ -374,5 +379,55 @@ mod tests {
         let granted = second.try_reserve_exact(64).is_ok();
         assert_eq!(super::refusals(), fired + 3);
         assert!(refused && granted && second.capacity() == 64);
+    }
+
+    /// A lift of the process's refusal with grants left refuses no
+    /// allocation. In a child process of the case's own, one thread sets
+    /// the refusal behind more grants than the case spends and lifts it,
+    /// a million times, while a second thread asks the allocator for a
+    /// byte again and again, each request one the allocator may refuse.
+    /// Whichever side of a lift a request falls on, it is granted: ahead
+    /// of the lift a grant is left, and behind it no refusal stands. The
+    /// premise is that the second thread asked while the first lifted.
+    ///
+    /// The case rejects a refusal kept as two words, a flag and a count of
+    /// grants, whose lift clears the count ahead of the flag: a request
+    /// between the two stores reads the flag set and no grant left, and is
+    /// refused.
+    #[cfg(all(debug_assertions, not(loom)))]
+    #[test]
+    fn a_lift_of_the_process_s_refusal_with_grants_left_refuses_no_allocation() {
+        use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+        crate::exact_child::run(
+            "instrument::tests::a_lift_of_the_process_s_refusal_with_grants_left_refuses_no_allocation",
+            std::time::Duration::from_secs(60),
+            || {
+                let (lifting, asked) = (AtomicBool::new(true), AtomicU64::new(0));
+                let (refused, during) = std::thread::scope(|scope| {
+                    let asking = scope.spawn(|| {
+                        let fired = super::refusals();
+                        while lifting.load(Ordering::Acquire) {
+                            let mut byte: Vec<u8> = Vec::new();
+                            let _ = std::hint::black_box(byte.try_reserve_exact(1));
+                            asked.fetch_add(1, Ordering::AcqRel);
+                        }
+                        super::refusals() - fired
+                    });
+                    while asked.load(Ordering::Acquire) == 0 {
+                        std::thread::yield_now();
+                    }
+                    let began = asked.load(Ordering::Acquire);
+                    for _ in 0..1_000_000 {
+                        super::refuse_behind(usize::MAX / 2);
+                        super::refuse_every(false);
+                    }
+                    let during = asked.load(Ordering::Acquire) - began;
+                    lifting.store(false, Ordering::Release);
+                    (asking.join().expect("the asking thread"), during)
+                });
+                assert!(during > 0, "the premise: requests beside the lifts");
+                assert_eq!(refused, 0, "of {during} requests beside the lifts");
+            },
+        );
     }
 }

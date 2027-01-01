@@ -897,36 +897,31 @@ pub(crate) unsafe fn held_start(
     unsafe { Environment::held_with(&config(&[]), files, script, reservation, kept) }.map(drop)
 }
 
-/// The report the scripted initialization of [`captured_start`] writes: the bus's call of a driver for the first device the start is allowed, and a last line that ends with no line feed.
-#[cfg(all(debug_assertions, not(loom)))]
-const REPORT: &CStr = c"PCI_BUS: Probe PCI driver: net_ena (1d0f:ec20) device: 0000:1f:00.0 (socket 0)\nEAL: a last line with no line feed";
-
-/// The line a start of [`captured_start`] under a hold of the native log has held where its initialization begins.
-#[cfg(all(debug_assertions, not(loom)))]
-const AHEAD: &CStr = c"EAL: ahead of the init\n";
-
-/// A start over scripted steps that is allowed two devices and keeps its native log in `kept`: under a hold of the native log where `hold` says so, as [`Environment::initialize_held`] runs it, with [`AHEAD`] held ahead of the initialization, and else as a start that keeps its log with no hold runs it. The scripted initialization writes [`REPORT`] to DPDK's log stream under the capture, as the native one writes its report, calls `at_return` as its last act there, and returns `rc`. Behind that return the steps allocate nothing of their own: their list has room for the two steps behind an initialization that returned 0.
+/// A start over scripted steps that is allowed two devices and keeps its native log in `kept`. With `held`, the start runs under a hold of the native log, as [`Environment::initialize_held`] runs it, and the hold has buffered that text where the initialization begins; without, it runs as a start that keeps its log with no hold. The scripted initialization writes `report` to DPDK's log stream under the capture, as the native one writes its report, calls `at_return` as its last act there, and returns `rc`. Behind that return the steps allocate nothing of their own: their list has room for the two steps behind an initialization that returned 0. Such an initialization gives its environment back, with the log it keeps.
 ///
 /// # Safety
 ///
 /// The caller must meet the contract of `Hold::begin`.
 #[cfg(all(debug_assertions, not(loom)))]
 pub(crate) unsafe fn captured_start(
-    hold: bool,
+    held: Option<&'static CStr>,
+    report: &'static CStr,
     rc: i32,
     kept: &mut String,
     at_return: impl FnOnce() + 'static,
-) -> Result<(), EnvError> {
+) -> Result<Environment, EnvError> {
     let mut script = Script::healthy(CORE);
     script.steps.reserve(8);
     script.hook = Some(Box::new(move |step| {
-        if hold && step == Step::PreInit {
-            logged(AHEAD);
+        if let (Some(held), Step::PreInit) = (held, step) {
+            logged(held);
+            // SAFETY: DPDK's log stream is open. The flush hands the hold a text that ends with no line feed.
+            unsafe { libc::fflush(sys::rte_log_get_stream().cast()) };
         }
     }));
     script.returns = Some(Box::new(move || {
         super::capture(|| {
-            logged(REPORT);
+            logged(report);
             at_return();
             rc
         })
@@ -934,13 +929,12 @@ pub(crate) unsafe fn captured_start(
     let latch = Arc::clone(&script.latch);
     let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
     let config = config(&ALLOWED);
-    if hold {
+    if held.is_some() {
         // SAFETY: `captured_start`'s caller meets the contract of `Hold::begin`.
-        let started = unsafe { Environment::held_with(&config, None, script, reservation, kept) };
-        return started.map(drop);
+        return unsafe { Environment::held_with(&config, None, script, reservation, kept) };
     }
     let reserved = Some(&mut Some(reservation));
-    Environment::initialize_with(&config, &mut script, reserved, Some(kept)).map(drop)
+    Environment::initialize_with(&config, &mut script, reserved, Some(kept))
 }
 
 /// The premise of a refusal that covers the process: the harness's own thread allocates where it begins its wait for the case and not behind it, and its state reads `S` once it waits.
@@ -962,11 +956,13 @@ const TAKEN: &str = "native::env::init_tests::a_refused_growth_of_the_held_lines
 ///
 /// The buffer holds 65,536 bytes, so it holds 65 of the lines, and the taken bytes grow by 4096 at a time, which ends inside a line. Every take leaves the log's own line, then held lines that are each whole, then the count of the five refused lines or nothing. Written out by hand: into an empty log, a take that is granted its first growth and no second keeps the four lines that 4096 bytes hold whole, with the count, which fits the room those bytes have; a take that meets no refusal keeps the 65 lines and the count.
 ///
-/// The case rejects a take that grows its bytes, its text or its count line with no leave of the allocator, which ends the child at the count that refuses it, and one that keeps the cut line of the part that found no room.
+/// Two further takes stand behind the sweep. One goes into a log that ends inside a line, with the take's first growth alone refused: no held line is kept, the count is granted, and it stands on a line of its own behind the log's text. The other takes two held lines, a whole one and one with a byte that is no text. Refused nothing, the take leaves both, the byte as U+FFFD. Granted the growth of its bytes and refused the text's own memory, it leaves neither: the loss of a refused conversion takes the whole line ahead of the byte with it.
+///
+/// The case rejects a take that grows its bytes, its text or its count line with no leave of the allocator, which ends the child at the count that refuses it, and one that keeps the cut line of the part that found no room. It rejects a count that is joined to the log's last line where the take kept no held line, and a conversion that is made with no leave of the allocator.
 #[cfg(all(debug_assertions, not(loom)))]
 #[test]
 fn a_refused_growth_of_the_held_lines_keeps_whole_lines_and_loses_the_rest() {
-    use crate::instrument::{refusals, refuse_behind, refuse_every};
+    use crate::instrument::{refusals, refuse_behind, refuse_every, refuse_next};
     crate::exact_child::run(TAKEN, std::time::Duration::from_secs(120), || {
         harness_waits();
         let line = format!("{}\n", "l".repeat(999));
@@ -1001,6 +997,77 @@ fn a_refused_growth_of_the_held_lines_keeps_whole_lines_and_loses_the_rest() {
             });
             assert!(ended.is_some(), "own {own:?}: a take met no refusal");
         }
+        // The count behind a log that ends inside a line: the take's first growth alone is refused, so it keeps no held line and is granted the count.
+        let tail = "EAL: a log that ends with no line feed";
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let hold = unsafe { super::Hold::begin() };
+        (0..70).for_each(|_| logged(&offered));
+        drop(hold);
+        let mut log = String::from(tail);
+        let fired = refusals();
+        refuse_next();
+        super::held(&mut log);
+        assert_eq!(refusals() - fired, 1, "the take's first growth is refused");
+        assert_eq!(log, [tail, "\n", count].concat(), "the count's own line");
+        // Held bytes that are no text, the second line's `0xff`: each row is the allocations granted ahead of the refusal, or none for no refusal, and what the take leaves in an empty log.
+        let held = [
+            c"EAL: a whole line\n",
+            c"EAL: a byte \xff that is no text\n",
+        ];
+        let text = "EAL: a whole line\nEAL: a byte \u{FFFD} that is no text\n";
+        for (granted, left) in [(None, text), (Some(1), "")] {
+            // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+            let hold = unsafe { super::Hold::begin() };
+            held.iter().for_each(|line| logged(line));
+            drop(hold);
+            let mut log = String::new();
+            let fired = refusals();
+            if let Some(granted) = granted {
+                refuse_behind(granted);
+            }
+            super::held(&mut log);
+            refuse_every(false);
+            let fired = refusals() - fired;
+            let refused = usize::from(granted.is_some());
+            assert_eq!(
+                (log.as_str(), fired),
+                (left, refused),
+                "granted {granted:?}"
+            );
+        }
+    });
+}
+
+#[cfg(all(debug_assertions, not(loom)))]
+const SHARED: &str = "native::env::init_tests::a_line_that_finds_the_hold_s_room_full_behind_an_empty_capture_is_counted_and_not_kept";
+
+/// Under a hold, an initialization whose capture shows nothing leaves the held lines in the hold's buffer, so a line that a step behind it writes shares the buffer's room with them. In a child process of the case's own, a start under a hold writes lines of 1000 bytes ahead of its initialization until the buffer, of 65,536 bytes, holds 65 of them and has refused five; its initialization returns 0 with an empty capture; and its timers' step writes one more such line. No allocation is refused. The start comes up with an empty probe log, and the log it keeps holds the 65 lines and the count of six refused lines: the timers' line found no room, and it is counted with the five.
+///
+/// The case states the cost of a capture that goes back alone, and rejects a start that loses the late line with no count of it, and one that puts held lines into the probe log of a capture that shows nothing.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_line_that_finds_the_hold_s_room_full_behind_an_empty_capture_is_counted_and_not_kept() {
+    crate::exact_child::run(SHARED, std::time::Duration::from_secs(120), || {
+        let line = format!("{}\n", "l".repeat(999));
+        let offered = std::ffi::CString::new(line.clone()).unwrap();
+        let mut script = Script::healthy(CORE);
+        script.hook = Some(Box::new(move |step| match step {
+            Step::PreInit => (0..70).for_each(|_| logged(&offered)),
+            Step::Timers => logged(&offered),
+            _ => {}
+        }));
+        script.returns = Some(Box::new(|| super::capture(|| 0)));
+        let latch = Arc::clone(&script.latch);
+        let reservation = Reservation::of(&latch).expect("a fresh latch reserves");
+        let mut kept = String::new();
+        // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+        let started = unsafe {
+            Environment::held_with(&config(&ALLOWED), None, script, reservation, &mut kept)
+        };
+        let env = started.expect("the start comes up");
+        assert_eq!(env.probe_log(), "", "the capture's own log");
+        let count = "kestrike: the held log's buffer refused 6 lines\n";
+        assert_eq!(kept, [line.repeat(65).as_str(), count].concat());
     });
 }
 
