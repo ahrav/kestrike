@@ -2905,6 +2905,42 @@ fn a_reread_below_the_known_version_answers_the_form_check_first() {
     }
 }
 
+/// A re-read at exactly the version the tenure knows answers the newer fence and the form check ahead of the compare
+/// with the known page. The store lost the tenure's acknowledged write and then took, at that write's version, a page
+/// under the tenure's own fence that reads saturated and holds an entry (row one), or a page under a later tenure's
+/// fence that is valid in every other respect (row two). Each differs from the known page at its version, and the
+/// tenure refuses the first as malformed and answers the second with the newer fence: a compare with the known page
+/// that stood ahead of the fence and the form would answer a store regression for both. The road is the one behind a
+/// size rejection, since a write on the version the store holds passes its condition, and a client with no mark of
+/// the page carries it. As evidence the first page shows nothing, its refusal being the step's, and the second shows
+/// the newer fence.
+#[test]
+fn a_reread_at_the_known_version_answers_the_newer_fence_and_the_form_check_first() {
+    let (own, fence) = (earlier().get(), later().get());
+    let malformed = Withdraw::Malformed { page: 0 };
+    let newer = Withdraw::NewerFence { page: 0, fence };
+    for (row, planted, answer, shown) in [
+        ("malformed", saturated_with_an_entry(own), malformed, None),
+        ("newer fence", with_an_entry(fence), newer, Some(newer)),
+    ] {
+        let store = seeded();
+        let (fencing, lost) = fenced_over_a_lost_write(&store);
+        plant(&store, &planted);
+        let known = fencing.known(0).unwrap();
+        assert_eq!(
+            (known.version(), known.value() == &planted),
+            (stored_version(&store), false),
+            "{row}: premise, the planted page stands at the known version and differs from the known page"
+        );
+        store.0.borrow_mut().limit = page_len(0);
+        let mut evidence = fencing.clone();
+        let mut lane = process(&store, &MemLog::default());
+        let reply = refused_then_reread(row, &mut evidence, &mut lane, entry(0, 5, 9), || {});
+        assert_eq!(evidence.shown(&reply), shown, "{row}: as evidence");
+        reread_withdraws(row, &record(), &store, fencing, &[lost], answer);
+    }
+}
+
 /// A re-read under the tenure's own fence that reads saturated and holds no entry is a store regression below the
 /// version the tenure knows, on each road. The form check accepts the page, and it keeps the successor rule over the
 /// known page, since it keeps the fence and blocks every pair there; the version alone refuses it. The held coverage
