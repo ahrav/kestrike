@@ -1570,7 +1570,7 @@ impl<'m, D: Datagrams<'m>> Client<'m, D> {
         spent
     }
 
-    /// Cancels every undecided request, discards any pending HELLO or CONFIRM, and sends the CANCELs in turns of at most `batch` until every one went out or the transport refuses a send, then closes and returns the report of those sends, where `blocked` means CANCELs stayed unsent, with the transport, whose device the caller stops. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
+    /// Cancels every undecided request, discards any pending HELLO or CONFIRM, and sends the CANCELs, with each final ACK the client still keeps for a completed GET, in turns of at most `batch` until none is due or the transport refuses a send, then closes and returns the report of those sends with the transport, whose device the caller stops. In the report `blocked` means that the transport refused a send of the close, so that a frame the close held due stayed unsent: a CANCEL, a PUT CANCEL or the final ACK of a completed GET. `dropped` and `failed` tell of the frames that the close dropped unsent or that a failed call lost. Leases already taken stay valid until dropped. The close consumes the client with the fetch report its cancels update, so callers read [`fetch_report`](Self::fetch_report) before the call.
     #[must_use = "the report's `blocked` says whether every CANCEL went out"]
     pub fn close(mut self, now_us: u64) -> (PollReport, D) {
         self.fetch.cancel_all(&mut self.requests);

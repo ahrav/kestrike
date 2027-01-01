@@ -7,7 +7,7 @@ and those behind it stay unsent, and the report reads `blocked`, with `sent`
 counting the datagrams that earlier calls of the close took. The refusal
 records no failure of its own: `failed` still holds what another call of
 the close, or a frame that failed to encode or tag, recorded there. A
-close whose every CANCEL the transport takes reads unblocked, as before.
+close of which the transport takes every frame reads unblocked, as before.
 
 The close sends through the client's two sends of request frames, whose
 reading of the answer
@@ -18,7 +18,10 @@ where a client's close met the refusal. Each client's pass ends alone, so
 a close over several endpoints makes one refused call for each endpoint at
 most.
 
-Reason: `blocked` is what tells the caller whether every CANCEL went out.
+Reason: `blocked` tells the caller that the transport refused a send of
+the close, so that a frame the close held due stayed unsent: a CANCEL, a
+PUT CANCEL or the final ACK of a completed GET. `dropped` and `failed` tell
+of the frames that the close dropped unsent or that a failed call lost.
 Read as a failed send, the refusal left `blocked` false and `failed` at
 `EIO`, and the driver's close reads a failed CANCEL as one that went out
 and was lost. The report so said that the transport had been handed every
