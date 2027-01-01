@@ -27,7 +27,7 @@ use kestrike_tools::text::Text;
 
 use crate::pre_push_checks::push::{Run, signal, top, which};
 use crate::process_support::{Pinned, Stat};
-use crate::restart::{bounded, executable, own_proc, waitable};
+use crate::restart::{Start, bounded, executable, own_proc, started_again, waitable};
 use crate::rust_lane::tool::supervising;
 use crate::rust_lane::tree::{EVIDENCE_LIMIT, Tree};
 use crate::rust_lane::{Lane, scanned};
@@ -142,7 +142,12 @@ fn joined(reader: Option<JoinHandle<Vec<u8>>>) -> String {
 ///
 /// `waited` panics where [`waitable`] fails, where the shell cannot start or be waited for, where
 /// a stream contains invalid UTF-8, and when a poll reads `limit` as elapsed.
-fn waited(command: Command, streams: Streams, limit: Duration, reason: &str) -> Run {
+fn waited(
+    command: Command,
+    streams: Streams,
+    limit: Duration,
+    reason: &(impl Display + ?Sized),
+) -> Run {
     watched(command, streams, limit, reason, None)
 }
 
@@ -555,11 +560,18 @@ fn logged(tree: &Tree, name: &Path) -> String {
     }
 }
 
+/// `LOGGED` names the environment variable for the start's directory of the process that reads
+/// the FIFO in [`a_log_that_is_a_fifo_reads_as_a_refusal_in_a_wait_s_reason`].
+const LOGGED: &str = "KESTRIKE_TOOLS_RUST_LANE_LOGGED_FIFO";
+
 /// A FIFO at a log's name reads as the reader's refusal. The read runs in a restart of this case
-/// under [`Lane::run`], whose bound ends a read that waits for a writer.
+/// under [`Lane::run`], whose bound ends a read that waits for a writer. The restart is the
+/// process that claims the start [`LOGGED`] names, so a run that inherits the two words of the
+/// tree and no such start runs the case's own rows.
 #[test]
 fn a_log_that_is_a_fifo_reads_as_a_refusal_in_a_wait_s_reason() {
-    if let Some(root) = std::env::var_os("LOGGED_TREE") {
+    if started_again(LOGGED).is_some() {
+        let root = std::env::var_os("LOGGED_TREE").expect("the tree's place");
         let identity = std::env::var_os("LOGGED_TREE_ID").expect("the tree's identity");
         let tree = Tree::from_parent_fd(Path::new(&root), &identity).expect("the tree is held");
         println!("logged: {}", logged(&tree, Path::new("said")));
@@ -581,8 +593,10 @@ fn a_log_that_is_a_fifo_reads_as_a_refusal_in_a_wait_s_reason() {
             "LOGGED_TREE_ID",
             lane.tree().identity().expect("the tree's identity"),
         );
+    let start = Start::of(&mut restart, LOGGED);
     let run = lane.run(restart);
     assert_eq!(run.code, Some(0), "{run:?}");
+    assert!(start.taken(), "the restart claimed no start: {run:?}");
     assert!(
         run.stdout
             .contains("logged: a file the lane's reader refuses: "),
@@ -734,9 +748,10 @@ fn a_stop_kills_no_process_an_inherited_copy_pid_names() {
 
 /// `/proc/thread-self/children` lists the unreaped children of the test's own thread, a zombie
 /// among them, so an equal list behind the panic shows the guard's reap of the shell. The reason
-/// records when it is formatted: [`watched`] formats it at the poll that fails, past the limit
-/// from a reading ahead of the start, so a reason that reads a case's state shows that state as
-/// it stands at the failure.
+/// records the first time it is formatted: the wait formats it at the poll that fails and at no
+/// earlier one, past the limit from a reading ahead of the start, so a reason that reads a
+/// case's state shows that state as it stands at the failure. The case calls [`waited`], whose
+/// limit is the caller's: under a longer one the shell runs to its own end and no wait fails.
 #[test]
 fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
     let lane = Lane::new();
@@ -750,11 +765,13 @@ fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
     let begun = Instant::now();
     let formatted = Cell::new(None);
     let reason = fmt::from_fn(|formatter| {
-        formatted.set(Some(begun.elapsed()));
+        if formatted.get().is_none() {
+            formatted.set(Some(begun.elapsed()));
+        }
         formatter.write_str("the planted hang")
     });
     let failed = panic::catch_unwind(AssertUnwindSafe(|| {
-        watched(command, Streams::Null, limit, &reason, None)
+        waited(command, Streams::Null, limit, &reason)
     }));
     let Err(payload) = failed else {
         panic!("the shell past its limit fails the wait");
@@ -766,7 +783,7 @@ fn a_shell_past_its_limit_fails_with_its_reason_and_is_reaped() {
     assert!(message.starts_with("the planted hang: "), "{message:?}");
     assert!(
         formatted.get().is_some_and(|at| at >= limit),
-        "the wait formats its reason at its failure: {:?}",
+        "the wait first formats its reason at its failure: {:?}",
         formatted.get()
     );
     assert!(
@@ -1021,14 +1038,20 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
 /// The stubborn command then runs on to the tool's `KILL` and ends by no clock of its own, so
 /// its row lasts the tool's grace of thirty seconds: a command that left at a sign of the stop
 /// would leave by itself, and the row would pass a tool that drops its group at the lane's
-/// `TERM`. The cooperative command waits for `forwarded`, which the fixture's `kill` writes once
-/// the lane's handler has sent the tool its `TERM`, and then exits 0. The tool's grace so ends
-/// early, at the command's own end with the lane's stop pending, and a process that the tool
-/// leaves behind that early end stands in the scan for what remains. The tool's end record,
-/// `end`, says how each command ended: `signal 9` for the stubborn one, `exit 0` for the
-/// cooperative one. The cooperative row shows the command's own end and not that the tool
-/// returned early: a tool that waited its whole grace on an empty group would pass it, and the
-/// cases of `lane_supervise` hold that early return.
+/// `TERM`. Its `deadline` is called bare, as a lane's step calls it, so the row holds the stop
+/// of a tool that writes no end record. The cooperative command waits for `forwarded`, which
+/// the fixture's `kill` writes once the lane's handler has sent the tool's job its `TERM`, and
+/// then exits 0. The tool's grace so ends early, at the command's own end with the lane's stop
+/// pending, and a process that the tool leaves behind that early end stands in the scan for
+/// what remains. That row asks for the tool's end record, `end`, which reads `exit 0` for a
+/// command that left by itself and `signal 9` for one that ran on to the `KILL`. The
+/// cooperative row shows the command's own end and not that the tool returned early: a tool
+/// that waited its whole grace on an empty group would pass it, and the cases of
+/// `lane_supervise` hold that early return. No row tries a stubborn command under an end
+/// record.
+///
+/// The fixture's `kill` returns what the builtin returned, whatever becomes of its mark, so the
+/// lane's handler takes the branch it takes in a lane; the case checks the mark by itself.
 ///
 /// The shell's `EXIT` trap writes `leaving`: whether the tool's job still runs as the lane
 /// exits. That record is the case's observation at the lane's exit. The scan follows
@@ -1036,8 +1059,10 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
 ///
 /// The trap's action names its files through the exported `EVIDENCE`. That directory's name
 /// holds a space, and `with`, the sibling of `with space`, keeps its bytes. The
-/// case's launcher hands `lane-supervise` to Cargo's own build of the tool, so its shell starts
-/// no build of the checkout's launcher, which would carry no marker of the lane.
+/// case's launcher hands `lane-supervise` to Cargo's own build of the tool, so the row's shell
+/// starts no build of the checkout's launcher, which would carry no marker of the lane. The
+/// fixture's own warm-up, ahead of the row and outside its bound, still starts the checkout's
+/// launcher once.
 ///
 /// The call of `deadline` writes to the file `said` and the command to `/dev/null`, so neither
 /// holds a pipe of the shell and [`watched`] returns at the shell's exit. The case compares the
@@ -1051,17 +1076,19 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
     let rows = [
         (
-            "a command that runs on to the tool's KILL",
+            "a command that runs on to the tool's KILL, under a bare `deadline`",
+            "deadline 1",
             "",
-            "signal 9\n",
+            None,
         ),
         (
             "a command that leaves once the lane has sent the tool its TERM",
+            "deadline --end \"$EVIDENCE/end\" 1",
             "; until [ -e \"$EVIDENCE/forwarded\" ]; do sleep 0.05; done; exit 0",
-            "exit 0\n",
+            Some("exit 0\n"),
         ),
     ];
-    for (name, then, ended) in rows {
+    for (name, deadline, then, ended) in rows {
         let lane = Lane::new();
         let evidence = directory(&lane, "with space");
         fs::write(lane.path("with"), "kept\n").expect("the neighbor is written");
@@ -1074,11 +1101,12 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
         );
         let text = format!(
             "{}EVIDENCE={}\nLAUNCHER={}\n\
-             kill() {{ builtin kill \"$@\" || return; \
-             [ \"$1\" != -TERM ] || : > \"$EVIDENCE/forwarded\"; }}\n\
+             kill() {{ local status=0; builtin kill \"$@\" || status=$?; \
+             if [ \"$status\" = 0 ] && [ \"$*\" = '-TERM %?lane-supervise' ]; then \
+             true 2>/dev/null > \"$EVIDENCE/forwarded\" || :; fi; return \"$status\"; }}\n\
              leaving() {{ if builtin kill -0 '%?lane-supervise' 2>/dev/null; then echo running; \
              else echo ended; fi > \"$EVIDENCE/leaving\"; }}\ntrap leaving EXIT\n\
-             deadline --end \"$EVIDENCE/end\" 1 bash -c {} > \"$EVIDENCE/said\" 2>&1\n",
+             {deadline} bash -c {} > \"$EVIDENCE/said\" 2>&1\n",
             prelude(&lane, &bodies),
             quoted_path(&evidence),
             quoted_path(&launcher),
@@ -1110,11 +1138,21 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
             (Some(143), "", ""),
             "{name}"
         );
-        assert_eq!(
-            lane.read("with space/end"),
-            ended,
-            "{name}: the command's end as the tool read it"
+        assert!(
+            evidence.join("forwarded").is_file(),
+            "{name}: the fixture's `kill` wrote no mark behind the `TERM` to the tool's job"
         );
+        match ended {
+            Some(ended) => assert_eq!(
+                lane.read("with space/end"),
+                ended,
+                "{name}: the command's end as the tool recorded it"
+            ),
+            None => assert!(
+                !present(&evidence.join("end")),
+                "{name}: a bare `deadline` asks for no end record"
+            ),
+        }
         let written = lane.read("with space/said");
         assert!(
             ["", "deadline: bash passed 1; stopping it\n"].contains(&written.as_str()),
@@ -1276,7 +1314,7 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
     // the two traps must carry whole.
     let marks = directory(&lane, "with space");
     let (ready, termed) = (marks.join("ready"), marks.join("termed"));
-    let (struck, release) = (marks.join("struck"), lane.path("release"));
+    let (struck, beat) = (marks.join("struck"), marks.join("beat"));
     let standing = format!(
         "exec > /dev/null 2>&1\ntrap {} TERM\n: > {}\n\
          while :; do sleep 0.05; [ -d \"$EVIDENCE\" ] || exit; done\n",
@@ -1287,10 +1325,10 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
     let left = format!(
         "disown() {{ return 0; }}\n\
          ( : lane-supervise COPY; exec > /dev/null 2>&1; trap {} TERM\n\
-         echo \"$BASHPID\" > {}; until [ -e {} ]; do sleep 0.05; done ) &\n",
+         echo \"$BASHPID\" > {}; while :; do : > {}; sleep 0.05; done ) &\n",
         quoted(&format!(": > {}; exit", quoted_path(&struck))),
         quoted_path(&lane.path("left")),
-        quoted_path(&release)
+        quoted_path(&beat)
     );
     fs::write(&startup, left).expect("the startup file is written");
     let text = format!(
@@ -1310,6 +1348,12 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
         lines_of(&lane.read("kills")),
         ["-TERM %?lane-supervise", "-KILL %?COPY"]
     );
+    // The job's loop writes `beat` behind its published number, and Bash runs a pending trap ahead
+    // of the loop's next command. A fresh beat behind each of two removals, with no `struck`, so
+    // shows the number published and the job at its loop with no `TERM` of the lane's pending.
+    for _ in 0..2 {
+        beaten(&beat, &struck, "the startup file's job behind the lane");
+    }
     let other = lane.read("left");
     assert!(
         Path::new("/proc").join(other.trim()).exists() && !struck.exists(),
@@ -1521,7 +1565,7 @@ fn a_stop_whose_tool_returns_125_ends_the_lane_with_125_and_the_interrupted_reco
 }
 
 /// Bash runs a pending trap before the script's next command. The stand-in can finish writing a
-/// beat after a `TERM` arrives, so the case calls `beaten` twice. A fresh beat after the second
+/// beat after a `TERM` arrives, so a case calls `beaten` twice. A fresh beat after the second
 /// removal shows that the stand-in reached its next command.
 fn beaten(beat: &Path, stopped: &Path, reason: &str) {
     let begun = Instant::now();
