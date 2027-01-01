@@ -253,12 +253,17 @@ fn the_admission_judges_the_upload_of_the_workflow_it_read_for_its_jobs() {
     let read = || fs::read_to_string(&path).expect("the workflow reads");
     let listing = read();
     super::unlisted(&top, &SAVED);
+    // `QUINT_JOB` opens the job and the fixture's upload is a further step behind it, so the second
+    // job stands ahead: in both versions the upload is a step of `quint`.
     let extra = pointer::QUINT_JOB.replace("quint", "extra");
-    let unlisting = read().replace(
-        pointer::QUINT_JOB,
-        &(pointer::QUINT_JOB.to_owned() + &extra),
-    );
-    assert_eq!(unlisting.matches(&extra).count(), 1);
+    let unlisting = read().replace(pointer::QUINT_JOB, &(extra + pointer::QUINT_JOB));
+    let (ahead, _) = unlisting
+        .split_once("evidence-quint-")
+        .expect("the upload stands");
+    let job = ahead
+        .lines()
+        .rfind(|line| line.starts_with("  ") && !line.starts_with("   "));
+    assert_eq!(job, Some("  quint:"), "the upload is a step of its job");
     committed(&top).expect("the fixture is committed as the base");
     let ended = [(&listing, &unlisting), (&unlisting, &listing)].map(|(first, second)| {
         pointer::write(&top, WORKFLOW, first);
