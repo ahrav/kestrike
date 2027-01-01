@@ -131,7 +131,7 @@ fn away_in(away: &[(u64, u64)], from: u64, to: u64) -> u64 {
 
 /// An admission needs a Report that can cover it, wherever it stands in the history: one that the owner received, whose [`bounds`] leave it in time, from its earliest push to the window's length behind its latest submission. The computed end counts from the submission of the last Report that two readings show in time ahead of the first late one. The return is the first push of a Report in time that was submitted behind that late one. These give a finding each: a Report at an unread time, with what its bounds show of it; one that the plan held and that never came; and in [`History::One`] a late one that the plan did not choose.
 ///
-/// `away` holds the stretches in which the owner picked no completion. An owner that waits for a `Report` picks completions in every turn, so a request's time in such a stretch is no wait for a `Report`, and neither the deadline nor [`ROAD_US`] counts it.
+/// `away` holds the gaps between two dated picks with no dated pick between them. An owner that waits for a `Report` picks completions in every turn, so a request's time in such a stretch is no wait for a `Report`, and neither the deadline nor [`ROAD_US`] counts it.
 ///
 /// Limits: a Report's submission is dated behind the driver's take of it, so a window reads longer by that time. A Report that the plan chose and whose submission is unread has no release, so one that never came is not named. A refusal is held against the stretch from the computed end to the return alone, so one in another gap gives a finding, also where no Report covered it. The return can come ahead of the last late push, so an admission behind it shows no service behind that push. Two readings that are equal at the return count as ahead of it, so an admission that ends in the microsecond of the return is no recovery. An answer in the microsecond in which the window closes counts as ahead of the close, so a refusal there gives a finding where it can have been right. A caller that runs again for want of the history's shape throws the findings of that run away.
 pub(crate) fn judged(
@@ -166,7 +166,7 @@ pub(crate) fn judged(
         let number = line.number;
         findings.push(match can_be_in_time(bounds) {
             true => format!(
-                "Report {number} reached the owner at an unread time, so no reading shows whether it was late"
+                "Report {number} reached the owner at an unread time, and its bounds do not exclude a delivery in time"
             ),
             false => format!(
                 "Report {number} reached the owner, its time is unread, and it cannot have come in time"

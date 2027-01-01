@@ -2255,8 +2255,9 @@ true where the tenure's stop reads clean and the environment's teardown succeede
 
 A Report whose completion the tenure took and whose time it could not read stands as `ended` with its status and
 its bytes. Where the reading unwound, both members of its `at` are null. Where one of the two clocks failed, that
-member alone is. Where a write is recorded, a missing `boot_us` fails the check of its order behind the Report. Where
-none is, no order is judged, and the record fails on the command and on the write that it lacks. A null `wall_us` fails
+member alone is. Where a write is recorded, a missing `boot_us` fails the check of its order behind the Report. Without
+a write no order is judged, and the missing write fails. A command that did not succeed, `unsent` among them, fails
+separately. A null `wall_us` fails
 nothing. Where that order is the record's one fault, the cycle shows nothing of the device
 and is run again. Any other fault beside it stands and is looked into. The record states the Report's instant twice,
 at its command and in `report`. The judge reads the one in `report` and does not compare the two.
@@ -4014,8 +4015,9 @@ command, and the open record reads `"open":"refused"` with the `reason_code` `en
 
 Each run takes a run name of its own that holds the first eight digits of the head it runs: the service
 manager names the owner's unit by the run and keeps an earlier run's lines under the same name. Its load has to
-acknowledge more fills than a cut can take, which is 1,320 of them at the least, the 112 of the seeded keys among
-them; a record of fewer is `void`. Neither the steady time nor the count of the fills sent shows that: read it
+acknowledge more fills than a cut can take, which is 1,320 of them at the least, however many first fills of the
+keys are among them. Fewer supplies a void reason: the verdict is `void` unless a rule that was reached fails.
+Neither the steady time nor the count of the fills sent shows the count: read it
 from the fills that the load's log holds as acknowledged.
 A tenure under the record runs the suffix bounds that the host's plan gives an `ebs` owner whose delta
 region holds 8,192 blocks or more, which the gated sizing lays for every pattern under these bounds: 32 queue

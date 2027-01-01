@@ -23,9 +23,10 @@ in time covers from its push to the window's length behind its submission.
   in a closed window as well.
 
 On an otherwise judgeable history, a run whose one finding is an unread time
-that leaves the Report late or in time shows nothing and is run again. An
-unread time that cannot have been in time is looked into, as every other
-finding is.
+that its bounds leave open shows no single hit that no Report covers, and is
+run again. Two hits can still ask one Report for times that exclude each
+other, so look for that first. An unread time that cannot have been in time is
+looked into, as every other finding is.
 
 Reason: the judge took a release that the plan gave a Report for its late
 delivery, so a history whose owner received every Report in time passed.
@@ -52,7 +53,8 @@ load.
 The returned owner's record (`gated/returned.rs`) states a Report whose
 time is unread as ended, with its status and its bytes. Where a write is
 recorded and the boot time is the unread one, it fails on the order of the
-two. Where no write is, it fails on the command and on the missing write. It
+two. Without a write no order is judged, and the missing write fails. A
+command that did not succeed, `unsent` among them, fails separately. It
 stated such a Report as pending. Its reader takes the status `unsent`, which
 its writer states for a command that the driver took in part.
 
@@ -77,9 +79,10 @@ Limits of the late judge:
   return count as ahead of it. An answer in the microsecond in which the
   window closes counts as ahead of the close, so a refusal there gives a
   finding where it can have been right.
-- The cases run a history again only where a run did not take its shape, the
-  owner picked no completion for more than half the deadline, and runs are
-  left. They throw away what that run found. That is none of the runs again
+- The cases run a history again only where a run did not take its shape, a
+  recorded gap between two dated picks exceeds half the deadline, and runs are
+  left. A pick whose time was not read can lie in such a gap. They throw away
+  what that run found. That is none of the runs again
   that a person makes behind an unread time.
 
 The ring's form does not say of an entry that its pick unwound. The
