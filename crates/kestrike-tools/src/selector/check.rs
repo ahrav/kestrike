@@ -6217,10 +6217,16 @@ struct ScriptName {
 /// A row of [`DECLARED`]: the declaration's name, the test targets that its command selects beside
 /// the library's target, or [`SEARCHED`] alone where the step hands the name to no test command,
 /// whether each name is a test's whole name, one that the command takes
-/// under `--exact` or one whose own line the step requires of a run's output, and whether the
+/// under `--exact` or one whose own line the step requires of a run's output, whether the
 /// declaration is a list in parentheses, where the step reads its value as an array, or one
-/// plain word.
-type Declared = (&'static str, &'static [&'static str], bool, bool);
+/// plain word, and the lane whose step reads the declaration.
+type Declared = (
+    &'static str,
+    &'static [&'static str],
+    bool,
+    bool,
+    &'static str,
+);
 
 /// `SEARCHED` stands in a row of [`DECLARED`] in the place of its test targets, and is no target:
 /// the step searches a report for the row's name and hands the name to no test command.
@@ -6243,11 +6249,23 @@ const SEARCHED: &str = "a report";
 /// A row gives its command to a path that is an element's [`first_field`] and to no other. The table
 /// holds no row for a target that the lane script hands no name to.
 const DECLARED: [Declared; 5] = [
-    ("TSAN_FILTERS", &["storage_unit", "cell_unit"], false, true),
-    ("TSAN_POSITIVE", &["storage_unit", "cell_unit"], true, false),
-    ("TSAN_CONTROL", &[], true, false),
-    ("TSAN_FRAME", &[SEARCHED], false, false),
-    (LITMUS, &[], true, true),
+    (
+        "TSAN_FILTERS",
+        &["storage_unit", "cell_unit"],
+        false,
+        true,
+        "tsan",
+    ),
+    (
+        "TSAN_POSITIVE",
+        &["storage_unit", "cell_unit"],
+        true,
+        false,
+        "tsan",
+    ),
+    ("TSAN_CONTROL", &[], true, false, "tsan"),
+    ("TSAN_FRAME", &[SEARCHED], false, false, "tsan"),
+    (LITMUS, &[], true, true, "litmus"),
 ];
 
 /// The lane script's list of its litmus step's loops, as a row of [`DECLARED`] names it.
@@ -6278,9 +6296,8 @@ const REPLAY: &str = "REPLAY_TEST";
 
 /// `declared` returns the row of [`DECLARED`] whose declaration holds words of `code`, one line's
 /// code, with the offset at which those words end. A declaration is an assignment that Bash
-/// keeps, in the form of its row, with the row's name as the line's first word. Every such
-/// assignment is read, wherever it stands in the script: the reader follows no order of the
-/// script's lines.
+/// keeps, in the form of its row, with the row's name as the line's first word. [`script_names`]
+/// asks whether the lane reads it where it stands.
 /// - A row of one plain word takes `=` and a word that is text alone, with no expansion, no
 ///   operator, no parenthesis and no quote left open, and every later word of the line is an
 ///   assignment that is text alone. Ahead of a command's word Bash sets the value for that
@@ -6596,24 +6613,57 @@ fn cargo_test(words: &[Word]) -> Option<CargoTest> {
 /// its name. The replay's command passes `--ignored`, so the name is held to the ignored tests.
 /// Every other path is [`Reach::Unread`].
 ///
+/// A declaration counts only where its lane reads it. The script dispatches a lane by the first line
+/// whose first two words are the lane's name closed with `)` and that name, as `tsan) tsan ;;`. A
+/// declaration behind that line, one in a script with no such line, and an assignment with `=` behind
+/// an earlier declaration of the same name are refused: each gives one of the problems returned
+/// beside the names, and each path of it, on every line of a list, is [`Reach::Unread`]. The reader
+/// sees no function and no compound command around a declaration, and no value that `unset`,
+/// `declare`, `local` or `read` changes.
+///
 /// A string of the driver is searched by its value, each escape and each continued line taken by
 /// [`cfg_value`]. A `concat!` of literals there ([`joined`]) is a fault: each of its pieces would be
 /// judged as a name of its own.
-fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
-    let mut names = Vec::new();
-    let mut open = None;
+fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
+    let (mut names, mut problems) = (Vec::new(), Vec::new());
+    let (mut open, mut refused) = (None, false);
+    let mut assigned = BTreeSet::new();
     let script = read(&top.join(LANE_SCRIPT))?;
     let crlf = script
         .match_indices('\n')
         .all(|(at, _)| script[..at].ends_with('\r'));
-    for line in script.split(if crlf { "\r\n" } else { "\n" }) {
-        let (code, kept) = shell_code(line);
-        let words = shell_words(code);
-        let row = declared(code, &words, &mut open);
+    let lines = script.split(if crlf { "\r\n" } else { "\n" });
+    let lines: Vec<_> = lines
+        .map(|line| {
+            let (code, kept) = shell_code(line);
+            (code, kept, shell_words(code))
+        })
+        .collect();
+    let dispatch = |lane: &str| {
+        let arm = format!("{lane})");
+        lines.iter().position(|(_, _, words)| {
+            matches!(&words[..], [first, second, ..] if first.text == arm && second.text == lane)
+        })
+    };
+    for (place, (code, kept, words)) in lines.iter().enumerate() {
+        let opens = open.is_none();
+        let row = declared(code, words, &mut open);
+        if let Some((row, _)) = row.filter(|_| opens) {
+            let earlier = !assigned.insert(row.0);
+            let again = earlier && code[words[0].range.start + row.0.len()..].starts_with('=');
+            let why = match dispatch(row.4) {
+                None => Some(" and holds no line that dispatches its lane"),
+                Some(line) if line < place => Some(" behind the line that dispatches its lane"),
+                _ if again => Some(" a second time with ="),
+                _ => None,
+            };
+            refused = why.is_some();
+            problems.extend(why.map(|why| text!(LANE_SCRIPT, " declares ", row.0, why)));
+        }
         // Bash can take a `#` that [`shell_code`] keeps for a comment's start, so a command and its
         // names are taken ahead of it alone, and the words behind it are no reason to take one.
-        let ahead = words.partition_point(|word| word.range.end <= kept);
-        let command = cargo_test(&words).and_then(|_| cargo_test(&words[..ahead]));
+        let ahead = words.partition_point(|word| word.range.end <= *kept);
+        let command = cargo_test(words).and_then(|_| cargo_test(&words[..ahead]));
         let written: Vec<_> = placed_tests(code).collect();
         for (at, word) in words.iter().enumerate() {
             let listed = row.filter(|(_, end)| word.range.end <= *end);
@@ -6631,15 +6681,13 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
             }
             for path in paths {
                 let same = |case: &&regex::Match<'_>| case.as_str() == path.as_str();
-                let case = own()
-                    .filter(same)
-                    .any(|case| documented(code, &words, case));
+                let case = own().filter(same).any(|case| documented(code, words, case));
                 let named = command.as_ref().filter(|command| {
                     (command.names..ahead).contains(&at) && word.text == path.as_str()
                 });
                 let (reach, exact, ignored) = match (listed, named) {
                     (None, _) if case => continue,
-                    (Some((row, _)), _) if first_field(&row, word, &path) => {
+                    (Some((row, _)), _) if !refused && first_field(&row, word, &path) => {
                         (Reach::library(row.1), row.2, None)
                     }
                     (_, Some(_)) if words[at - 1].text == "--skip" => continue,
@@ -6705,7 +6753,7 @@ fn script_names(top: &Path) -> Result<Vec<ScriptName>, Error> {
             });
         }
     }
-    Ok(names)
+    Ok((names, problems))
 }
 
 /// `joined` returns the name of the first `concat!` among `all`, the tokens of `text`, whose arguments
@@ -7060,9 +7108,11 @@ fn library_placed(loaded: &Loaded) -> Result<Placed, Error> {
         .filter(|key| key.cfg == "ordinary")
         .map(|key| key.id.clone())
         .collect();
-    for script in script_names(loaded.top)? {
+    let (scripts, misplaced) = script_names(loaded.top)?;
+    for script in scripts {
         place(loaded, script, &ignored, &mut outside, &mut shapes)?;
     }
+    shapes.extend(misplaced);
     named.extend(outside.iter().cloned());
     Ok(Placed {
         named,

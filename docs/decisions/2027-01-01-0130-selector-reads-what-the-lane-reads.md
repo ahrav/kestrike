@@ -44,3 +44,27 @@ runs them" for every row, as the decision of 2026-12-31 on a
 Reason: Bash hands on `storage::churn_tests-old` whole. The check took the
 path at its front for the module's filter, and the module's keeper read as
 placed by a filter that opens no test of it.
+
+**A declaration counts only where its lane reads it.** Each row of
+`DECLARED` names its lane. The check refuses three declarations, each by
+its variable's name, and takes each of their paths as one that no command
+explains:
+
+- one behind the line that dispatches the lane, which is the first line
+  whose first two words are the lane's name closed with `)` and that name,
+  as `tsan) tsan ;;`;
+- each one of a lane for which the script holds no such line;
+- an assignment with `=` behind an earlier declaration of the same name.
+
+This replaces "Every such assignment is read wherever it stands: the reader
+follows no order of the script's lines." Reason: a line behind the dispatch
+changes nothing that the lane has read, and a second `=` drops the value
+ahead of it. Either gave a keeper the witness of a run that no lane makes.
+Two widths were open, one assignment of a plain value and no declaration
+behind the dispatch. The check takes the second, and with it the refusal of
+a second `=`, for a list as well. An addition with `+=` ahead of the
+dispatch keeps its credit. An arm of the script's `case` that is worded
+otherwise is refused with every declaration of its lane, so its editor
+changes the check in the same change. The check sees no function and no
+compound command around a declaration, and no value that `unset`,
+`declare`, `local` or `read` changes.
