@@ -303,7 +303,7 @@ Pull requests and pushes to `main` run, in dependency order:
    SPDK hardware tests, `batch`, `cell` and `gated`,
    each of whose `mod.rs` defines the tree's `unit_test!`. Ten modules of
    those trees define their own and hand their tests to
-   `command_unit_test!`: they hold the 55 ignored commands a cell starts
+   `command_unit_test!`: they hold the 65 ignored commands a cell starts
    by name, `cell::commands::*`, `cell::measure::*`, `cell::merge::merge`,
    `cell::binding::kinds::*`, `cell::plan_tests::composed::measure::measure`,
    `gated::commands::*`, `gated::crash::*`,
@@ -3239,7 +3239,7 @@ when the step's test selection or the nightly pin changes.
   journal command to two blocks, both of which a load can leave late, which took
   8,996 case-seconds at eight workers beside other runs on that host under the same
   versions, the two searches that share `safety` 740 and 755 seconds for 5,805,108
-  distinct states each. The family has 276 cases since. The 26 of
+  distinct states each. The family has 280 cases since. The 26 of
   `quint/attempt.qnt` took 967 seconds in a run with nothing beside it, 76 of them in
   the nine of a joined write. An earlier run, whose load left one block late at most,
   took 1,943 seconds for the twelve cases of the close of admission, 753 and 746 for
