@@ -2565,14 +2565,12 @@ fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
         "{words}"
     );
     let record = cell.record();
-    let started = match of(&record, "fio_start_us") {
-        Value::Integer(started) => *started,
-        other => panic!("{other:?}"),
-    };
-    assert!(
-        (at..at + 5_000_000).contains(&started),
-        "{started} for {at}"
-    );
+    // The clock stands still but for the command's own pauses, so the wait shows exactly: the
+    // pauses moved the clock to the instant and no further, and fio's start was read there. A
+    // wait that is rounded up moves the clock past the instant, and a start that is written
+    // down with no wait leaves the clock short of it.
+    assert_eq!(NOW_US.get(), at, "the wait ends at the instant");
+    assert_eq!(*of(&record, "fio_start_us"), Value::Integer(at));
     for (path, value) in [
         ("length.seconds", Value::Integer(30)),
         ("length.bytes", Value::Null),
@@ -2595,6 +2593,11 @@ fn a_raw_side_waits_for_its_instant_and_counts_its_seconds_behind_the_burst() {
     let edge = line.replace("--burst-s 20", "--burst-s 25");
     cell.run(Word::Point, &edge).expect("five seconds of count");
     assert_eq!(*of(&cell.record(), "settled.burst_s"), Value::Integer(25));
+    assert_eq!(
+        NOW_US.get(),
+        at + 1_000_000,
+        "an instant in the past is not waited for"
+    );
     fs::remove_file(cell.at("record")).expect("the record goes");
     let starts = cell.starts();
     let short = line.replace("--burst-s 20", "--burst-s 26");
