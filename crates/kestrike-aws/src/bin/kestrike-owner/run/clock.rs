@@ -91,8 +91,8 @@ pub(crate) fn clocks(
                 || stop.load(Ordering::Acquire),
                 contract.max_uncertainty_ns,
             )?;
-            // The restart's judgment takes one reading and never waits. On AArch64 a reader sets its floor at
-            // its first ordered snapshot that is judged with a usable bracket, and trusts a snapshot whose
+            // The restart's judgment takes one reading and never waits. On every host a reader sets its floor
+            // at its first ordered snapshot that is judged with a usable bracket, and trusts a snapshot whose
             // `as_of` lies at or after that floor. This reading, which is let go, gives the restart's reader
             // the chance to set its floor ahead of that one judgment. It needs no audited writer to run, and
             // it makes no later reading trusted.
