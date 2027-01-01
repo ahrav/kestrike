@@ -2045,7 +2045,7 @@ pub(crate) fn start_kinded<U: super::super::cell::units::Units>(
 /// start that was given the timeout of [`late_completion::TIMEOUT`] names no state of the write path, by a word
 /// of the instant's variable or by a point. Under the event arm such a word arms the writes record, a point
 /// arms it under either arm, and the tenure that begins the record holds the first write the
-/// state names ([`holding`]); the read at the hold waits on the driver alone, under no bound. A tenure that
+/// state names ([`holding`]); the read at the hold waits on the driver for ten seconds at the most. A tenure that
 /// was given a timeout runs under the late adapter, whose driver takes that timeout ([`under_timeout`]), so
 /// the pair would stand the hold's wrapper inside a driver that was started with the timeout, and no tenure
 /// is specified for that. The rule reads the two settings and no record of the state directory: it refuses
@@ -2071,7 +2071,7 @@ pub(super) fn untimed_hold(var: Var<'_>, crash: &Given) -> Result<(), String> {
     let refusal = |kind: &str, state: Instant, short: &str| {
         format!(
             "{}: a start takes no timeout beside the {kind} {} of {}: the {kind} arms the writes record, whose \
-             hold reads through the driver under no bound",
+             hold is specified for no driver under a timeout",
             late_completion::TIMEOUT,
             state.name(),
             Reader::name(short),
