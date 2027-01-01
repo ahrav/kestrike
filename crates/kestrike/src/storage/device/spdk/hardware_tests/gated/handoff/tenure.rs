@@ -317,13 +317,22 @@ impl Tenure {
 impl Of {
     /// `own` names the start `ordinal` of `base`'s cycle under `session`, or `None` where its start record does not read.
     pub(super) fn own(base: &Base, ordinal: u64, session: u64) -> Option<Self> {
-        Some(Self {
+        Some(Self::of_record(
+            base,
+            ordinal,
+            (launched(&base.state, ordinal)?, session),
+        ))
+    }
+
+    /// [`Of::own`] of the start whose record has the SHA-256 `started`.
+    pub(super) fn of_record(base: &Base, ordinal: u64, (started, session): (String, u64)) -> Self {
+        Self {
             form: FORM,
             run: base.run.clone(),
             cycle: base.cycle,
             ordinal,
-            started: launched(&base.state, ordinal)?,
+            started,
             session,
-        })
+        }
     }
 }

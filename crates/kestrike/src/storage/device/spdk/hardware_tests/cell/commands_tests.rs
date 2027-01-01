@@ -25299,7 +25299,8 @@ mod refused;
 mod replaced;
 mod takeover;
 
-/// The three lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base.
+/// The five lines are written out here by hand, for the run `made-run-1` and cycle 4 of the base. The last two are those of
+/// an owner that holds its launch: each of its ends names it, as its open record does.
 #[test]
 fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_other_end_reads_as_before()
  {
@@ -25356,4 +25357,44 @@ fn an_owner_s_failed_end_record_states_the_cause_its_tenure_hands_and_every_othe
         (0, Some(clean)),
         "a clean tenure states no cause"
     );
+
+    let launch = super::inputs::Launch {
+        id: "0123456789abcdef0123456789abcdef".to_owned(),
+        state: (1, 1),
+    };
+    let launched = super::inputs::Base {
+        launch: Some(launch),
+        ..base.clone()
+    };
+    for (ordinal, ends_clean, line) in [
+        (
+            6,
+            true,
+            concat!(
+                "{\"cycle\":4,\"form\":1,\"launch\":\"0123456789abcdef0123456789abcdef\",\"ordinal\":6,",
+                "\"run\":\"made-run-1\",\"status\":0}\n"
+            ),
+        ),
+        (
+            7,
+            false,
+            concat!(
+                "{\"cycle\":4,\"form\":1,\"launch\":\"0123456789abcdef0123456789abcdef\",\"ordinal\":7,",
+                "\"run\":\"made-run-1\",\"status\":1}\n"
+            ),
+        ),
+    ] {
+        started(&scratch.held_at(dir), ordinal);
+        let open = open_record(&launched, ordinal, &opened(Opened::Warm));
+        let exit = owned(&launched, ordinal, None, |lock| {
+            let held = scratch.held_at(dir);
+            state::publish(&held, &record_name("open", ordinal), open.as_bytes()).unwrap();
+            drop(lock);
+            ends_clean
+        });
+        assert_eq!(
+            (exit, end(ordinal).as_deref()),
+            (i32::from(!ends_clean), Some(line))
+        );
+    }
 }

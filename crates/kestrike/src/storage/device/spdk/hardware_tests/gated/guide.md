@@ -3418,9 +3418,9 @@ record, and `check` reads it as the table below states: `check:6-silent`, or `ch
 nothing exit 1 and leave the record as `mark` left it.
 
 Where nobody listened at the socket at the case's first look and at its second, the case asked nothing, and
-it reads the end record of the last start, `cell-end.<ordinal>`. The gated owner's end record of a tenure
-that ended by another exit than a stop holds `cause` beside the members of the cell's failed line, and `launch`,
-the launch that the start's open record states, where that record states one. The cause states
+it reads the end record of the last start, `cell-end.<ordinal>`. Each end record holds `launch`, the launch that the
+start's open record states, where that record states one. The gated owner's end record of a tenure
+that ended by another exit than a stop holds `cause` beside those members. The cause states
 the words of the tenure's end, then `: ` and the kind of the first controller event that the owner's driver
 held when the owner handed it back for its stop, `Reset`, `Abort`, `QueueDelete` or `DeviceRequest`, then
 `; a stop was requested` where the owner had read a stop request of its unit by its tenure's end. A tenure
@@ -4115,7 +4115,9 @@ the sibling that hold lasts to `stop`, so a sibling shows no later Publish.
   that record. The line states `outcome` as `landed`, the start, its session, B's instance, the boundary and the tries, and
   the owner, the generation and the attempt of the shard record. It exits 2 for a word or a state directory that it cannot
   take. It exits 1 with no line where that state does not come inside the limit, where the owner ended otherwise or refused
-  the ask, for a second ask of one start, and where a `fill` holds the ledger.
+  the ask, for a second ask of one start, and where a `fill` holds the ledger. An end record that names another launch than
+  A's open record, or none beside an open record that names one, is no end of A: `handoff` waits behind it while A's unit
+  runs, and once that unit is gone exits 1 and says whose it is.
 
   `left` proves what A left, and not that the command exited 0: its line can fail behind the record. So the caller copies
   the record and the store, and counts the cycle, only with that call's own `HANDOFF` line and its exit 0. A `handoff` that

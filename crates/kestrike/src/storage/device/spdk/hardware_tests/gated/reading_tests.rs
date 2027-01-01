@@ -2190,7 +2190,9 @@ fn evidenced(path: &Path, report: Option<&Report>) {
 /// a check report that an earlier check left, and one
 /// of another result, start or run each read `check:reading` beside a whole report. So does a directory the
 /// cell's rule does not admit: of another mode, or named through a link. The cell's own text is held to what
-/// the tie reads of it: the report's members and its publish ahead of the `RESULT` line.
+/// the tie reads of it: the report's members, its publish ahead of the `RESULT` line, and one call of
+/// `last_start` on the way to the last open. That counts how often the text spells the call, and no listing of
+/// a run: a second one under another name passes here.
 #[test]
 fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_check() {
     let (cell, whole) = (passing_cell(), whole_report());
