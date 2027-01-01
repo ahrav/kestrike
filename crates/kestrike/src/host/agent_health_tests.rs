@@ -8,9 +8,8 @@ use crate::failover::detect::tests::clock;
 use crate::failover::records::{ShardRecord, VolumeId};
 use crate::failover::report::{
     Ended, Gauge, Health, HostState, Members, Metadata, Phase, Reader, RecordedRole, VolumeEntry,
-    Withdrawal, held_tenure,
+    Withdrawal,
 };
-use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::host::link::{Incarnation, Status, StatusCell};
 use crate::host::supervise::{
@@ -1132,14 +1131,10 @@ fn above(attempts: u32) -> ShardRecord {
     }
 }
 
-/// The tenure of the attempt `attempts` above `prior`, in its generation.
-fn tenure_above(attempts: u32) -> (ShardGeneration, ActivatedEpoch) {
-    let prior = prior();
-    let target = Target {
-        attempts: prior.attempts + attempts,
-        ..Target::of(&prior)
-    };
-    held_tenure(target).unwrap()
+/// The tenure of `epoch` in `prior`'s generation. An attempt activates the epoch of twice its number, and each
+/// case writes that epoch out, so no status takes it from the conversion that the rule reads a target by.
+fn tenure_at(epoch: u32) -> (ShardGeneration, ActivatedEpoch) {
+    (prior().generation, ActivatedEpoch::new(epoch).unwrap())
 }
 
 /// An agent whose host stands by under `prior`, with its nomination of that tenure sent where `witnessed`. It
@@ -1223,12 +1218,12 @@ fn a_host_named_owner_with_no_nomination_of_its_own_for_that_tenure_is_read_as_a
 #[test]
 fn a_host_that_first_reads_its_takeover_two_or_three_attempts_above_its_nomination_reads_healthy_until_it_serves()
  {
-    let read = [2, 3].map(|attempts| {
+    let read = [(2, 8), (3, 10)].map(|(attempts, epoch)| {
         let mut agent = taken_over(true, attempts);
         let held = healthy_at_a_hold(&mut agent, 1);
         let silent = agent.healthy(60 + 10 * GRACE);
         let served = Status {
-            tenure: Some(tenure_above(attempts)),
+            tenure: Some(tenure_at(epoch)),
             ..start(2, Phase::Serving, Some(Ended::Held))
         };
         turn(&mut agent, 70, None, &[served]);
@@ -1249,7 +1244,7 @@ fn a_host_that_first_reads_its_takeover_two_or_three_attempts_above_its_nominati
 fn a_host_that_served_its_takeover_ahead_of_its_agent_s_first_read_is_read_as_any_owner() {
     let read = [1, 2].map(|attempts| {
         let served = Status {
-            tenure: Some(tenure_above(1)),
+            tenure: Some(tenure_at(6)),
             ..status(1, Phase::Serving)
         };
         let mut agent = gains(true, &[served], above(attempts));
@@ -1265,7 +1260,7 @@ fn a_host_that_served_its_takeover_ahead_of_its_agent_s_first_read_is_read_as_an
 #[test]
 fn a_takeover_that_published_its_tenure_while_recovering_and_never_served_keeps_its_mark() {
     let recovering = Status {
-        tenure: Some(tenure_above(1)),
+        tenure: Some(tenure_at(6)),
         ..status(1, Phase::Recovering)
     };
     let mut agent = gains(true, &[recovering], above(2));
@@ -1302,11 +1297,11 @@ fn a_host_that_served_the_shard_below_its_nomination_s_target_and_took_it_back_c
 #[test]
 fn a_served_tenure_outlasts_the_status_of_a_later_start_at_a_later_tenure() {
     let served = Status {
-        tenure: Some(tenure_above(1)),
+        tenure: Some(tenure_at(6)),
         ..status(1, Phase::Serving)
     };
     let recovering = Status {
-        tenure: Some(tenure_above(2)),
+        tenure: Some(tenure_at(8)),
         ..start(1, Phase::Recovering, Some(Ended::Fault))
     };
     let mut agent = gains(true, &[served, recovering], above(2));
@@ -1325,13 +1320,13 @@ fn a_served_tenure_above_the_nomination_outlasts_each_later_service_of_the_volum
         tenure: Some(tenure),
         ..start(number, Phase::Serving, None)
     };
-    let own = |number| serving(number, 1, tenure_above(1));
+    let own = |number| serving(number, 1, tenure_at(6));
     let waiting = |number| start(number, Phase::Standby, None);
     let next = ShardGeneration::new(prior().generation.get() + 1).unwrap();
     let later = [
-        (7, tenure_above(2)),
-        (1, tenure_above(0)),
-        (1, (next, tenure_above(2).1)),
+        (7, tenure_at(8)),
+        (1, tenure_at(4)),
+        (1, (next, tenure_at(8).1)),
     ];
     let read = later.map(|(shard, tenure)| {
         let other = |number| serving(number, shard, tenure);
@@ -1359,7 +1354,7 @@ fn a_served_tenure_above_the_nomination_outlasts_each_later_service_of_the_volum
 #[test]
 fn a_tenure_served_ahead_of_its_store_s_erasure_bars_no_mark_behind_it() {
     let served = Status {
-        tenure: Some(tenure_above(4)),
+        tenure: Some(tenure_at(12)),
         ..status(1, Phase::Serving)
     };
     let read = [served.volume, status(2, Phase::Serving).volume].map(|erased| {
