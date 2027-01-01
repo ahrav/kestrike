@@ -1,4 +1,4 @@
-# 2026-12-31. A driver's file states the polling thread's two times under form 2, the CPU time at each bound of its three phases and the longest turn at the close of each phase that counted a turn, or neither on any line, and the handle gives them by two calls
+# 2026-12-31. The pair's reader accepts a driver's file that states the polling thread's two times under form 2, the CPU time at each bound of its three phases and the longest turn at the close of each phase that counted a turn, or neither on any line, and the handle gives them by two calls
 
 The repair by which a phase line and the pair's record state the CPU
 time and the longest turn of the hosted client's polling thread decided
@@ -108,7 +108,7 @@ folds the length into the maximum in a section of the report's lock. It
 then chooses the thread's period and returns the time to which the
 thread waits at the latest (`turn` of `runtime.rs`). A pass that finds
 admission closed returns ahead of the driver's turn and is no counted
-turn. It makes no second reading and folds no length. A turn's length
+turn. It makes no report and folds no length. A turn's length
 is wall time on the runtime's clock. It holds no wait for the table's
 lock ahead of the turn's time, no wait for the report's lock at that
 fold, no recovery of the port, no look at the port and no wait between
@@ -122,7 +122,8 @@ counted above that count, until another call opens a span; the opening
 snapshot itself states the longest turn of the span that stood until
 it. The member is `None`, and never 0 in a missing reading's place,
 where no snapshot has opened a span, where no turn has been counted in
-the span and where the last counted turn has not returned. The span is
+the span and where the last counted turn has not published its length.
+The span is
 the runtime's and no handle's: a second caller that opens one ends the
 first caller's. `Handle::poll_cpu_us()` reads the polling thread's CPU
 time from that thread's own CPU-time clock, whose id the thread names in
@@ -138,8 +139,8 @@ and its count of refused reports. Behind that reading and outside the
 turn's length it pays one section of the
 report's lock, a compare, and one or two stores (`Shell::turned`). For
 the CPU time a turn pays nothing: no turn reads that clock and no turn
-takes its lock. Reason: a measuring program states both readings for
-each phase, and the runtime alone can give them. A thread times its own
+takes its lock. Reason: the two calls make both readings available, and
+the runtime alone can give them. A thread times its own
 turns alone, and a span opened in the section that reads the count lets
 one snapshot state the count and the longest turn for one range of
 turns. The runtime alone knows which thread turns its poll, so the
