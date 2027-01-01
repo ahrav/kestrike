@@ -43,6 +43,7 @@ use super::super::super::gate::GateError;
 use super::super::super::ledger::EngineBudget;
 use super::super::super::lookup::LookupError;
 use super::super::super::lookup_tests::lookup;
+use super::super::super::owner_fixture::captured_writes_from;
 use super::super::super::publication::FillPublishError;
 use super::super::super::publication_tests::drain as serve;
 use super::super::super::publish_tests::key;
@@ -217,7 +218,8 @@ pub(super) fn expiring<'s, 'a>(
 ///
 /// # Panics
 ///
-/// When the journal cell holds the block's command submitted and the capture holds no write at its place.
+/// When the journal cell holds the block's command submitted and the capture overflowed or holds no write at the
+/// command's place. An overflowed capture can lack that write and hold an older one at the same place.
 pub(in crate::storage::volume) fn first_write(
     dev: &mut Device<'_, '_>,
     lsn: u64,
@@ -228,8 +230,9 @@ pub(in crate::storage::volume) fn first_write(
             .filter(|command| command.target == Target::Delta(lsn) && command.outstanding())
             .map(|command| command.recorded.range.start());
         if let Some(place) = place {
-            let writes = submitted(&dev.control, Operation::Write);
-            let own = writes.iter().rfind(|&&(_, start)| start == place);
+            let own = captured_writes_from(&dev.control.capture(), place)
+                .filter(|(_, device)| device.start() == place)
+                .last();
             return Some(
                 own.expect("the capture holds the submitted command's write")
                     .0,
@@ -237,6 +240,21 @@ pub(in crate::storage::volume) fn first_write(
         }
     }
     None
+}
+
+/// [`one_resident`] with its object's removal recorded in the log's head block, which no command writes yet. Returns
+/// that block's LSN.
+fn removal_recorded<'s, 'a>(
+    storage: &'s Storage<TestPlatform>,
+    buffers: &'a super::super::super::device::BufferArena<TestPlatform>,
+) -> (Device<'s, 'a>, u64) {
+    let (dev, head, _) = one_resident(storage, buffers);
+    let removed = storage.invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20));
+    assert!(
+        removed.unwrap().removed.is_some(),
+        "premise: the log's head block records the removal"
+    );
+    (dev, head)
 }
 
 /// A full device queue refuses the first submit of a removal's block, which leaves the command staged while the
@@ -247,12 +265,7 @@ fn first_write_returns_the_block_s_own_write_behind_a_busy_refusal() {
     use super::super::super::device::sim::Origin;
     let storage = storage(1);
     let buffers = arena_with(4, 9);
-    let (mut dev, head, _) = one_resident(&storage, &buffers);
-    let removed = storage.invalidate(&key(1), 4, &mut WorkBudget::new(1 << 20));
-    assert!(
-        removed.unwrap().removed.is_some(),
-        "premise: the log's head block records the removal"
-    );
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
     let earlier = submitted(&dev.control, Operation::Write).len();
     (dev.control).refuse_next(super::super::volume_tests::queue_full());
     let token = first_write(&mut dev, head).expect("the block's write is submitted");
@@ -265,6 +278,33 @@ fn first_write_returns_the_block_s_own_write_behind_a_busy_refusal() {
         submitted(&dev.control, Operation::Write)[earlier..],
         [(token, (DELTA + head) * IO_UNIT as u64)],
         "the token names the one write accepted behind the call, at the block's own unit"
+    );
+}
+
+/// A block's first write fails, and the device accepts its second at the same unit behind the capture's bound. The
+/// capture's last write at that unit is then the failed one, and `first_write` refuses the capture.
+#[test]
+fn first_write_refuses_a_capture_that_dropped_the_block_s_own_write() {
+    use super::super::super::attempt_tests::refusal;
+    let storage = storage(1);
+    let buffers = arena_with(4, 9);
+    let (mut dev, head) = removal_recorded(&storage, &buffers);
+    fail_first_write(&mut dev, head);
+    let accepted = dev.control.accepted(Operation::Write);
+    (dev.control).set_capture_bound(dev.control.capture().events.len());
+    assert_eq!(
+        refusal(|| first_write(&mut dev, head)),
+        "the device's capture overflowed"
+    );
+    let last = submitted(&dev.control, Operation::Write).pop();
+    assert_eq!(
+        (
+            dev.control.accepted(Operation::Write),
+            last.map(|(_, start)| start)
+        ),
+        (accepted + 1, Some((DELTA + head) * IO_UNIT as u64)),
+        "premise: the device accepted the block's second write, and the last one the capture holds is the failed \
+         one at the same unit"
     );
 }
 
