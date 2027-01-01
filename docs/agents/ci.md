@@ -414,7 +414,7 @@ Pull requests and pushes to `main` run, in dependency order:
    and gives the map's line in parentheses and the reason. A scope that
    opens in such a namespace is replayed whole. So a run of this target
    inside such a namespace shows nothing about the recorded whole runs
-   under a delegated cgroup: the lane in which the case has to run to its
+   under a delegated cgroup. The lane in which the case has to run to its
    end is the `workspace` job's suite, on a runner that stands outside
    such a namespace and has a user service manager. The case
    `chaos_recorded::whole::the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run`

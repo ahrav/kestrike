@@ -59,6 +59,11 @@ case of that file expects `/` among the reported entries exactly where
 that status reports it. Both read the status by the tool's rule for a
 directory of a lineage, which has no exemption for the sticky bit.
 
+A search of the target's cases for a further owner or mode of `/`, `/tmp`
+or `/home` that a case does not read found one:
+`red_green::children::an_unset_or_empty_temporary_directory_is_tmp` read
+the mode of `/tmp` and not its owner, and now reads both.
+
 What it costs: a run of the target inside a user namespace that maps one
 user ID alone shows nothing about the recorded whole runs under a
 delegated cgroup, and on a host whose `/tmp` the tools refuse the two

@@ -8,7 +8,7 @@ use kestrike_tools::text::Text;
 
 use super::signals::{stopped, stub_env};
 use super::support::{
-    BINARY, Call, Fixture, PROGRAM, Running, SPAWN, assert_alive, at, executable, pid_in,
+    BINARY, Call, Fixture, PROGRAM, Running, SPAWN, assert_alive, at, executable, me, pid_in,
     private_dir, real_git, state_of, text, wait_for, write,
 };
 use crate::pre_push_checks::file_size::started;
@@ -321,12 +321,14 @@ fn the_attempt_number_names_each_leg_directory() {
     }
 }
 
-/// With `TMPDIR` unset or empty the run judges `/tmp`: a `/tmp` that all users can write is rejected,
-/// and any other is used.
+/// With `TMPDIR` unset or empty the run judges `/tmp`: a `/tmp` that its group or other users can
+/// write, or that neither root nor the test's user owns, is rejected, and any other is used. The
+/// case reads which from the directory's own mode and owner.
 #[test]
 fn an_unset_or_empty_temporary_directory_is_tmp() {
     use std::os::unix::fs::MetadataExt;
-    let shared = fs::metadata("/tmp").expect("/tmp stats").mode() & 0o022 != 0;
+    let status = fs::metadata("/tmp").expect("/tmp stats");
+    let shared = status.mode() & 0o022 != 0 || ![0, me()].contains(&status.uid());
     for empty in [true, false] {
         let fx = Fixture::new();
         let env = if empty {
