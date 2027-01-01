@@ -235,7 +235,8 @@ fn objects_name_their_key_version_and_owner() {
 /// The broad profile on one retained world: several owners, faults
 /// delivered, a logical client reading across owners, every healthy phase's
 /// probes passing, and the bundle counting as a pass; a passing run
-/// that collects a failed upload outcome stays within `upload_attempts`.
+/// that collects a failed upload outcome stays within `upload_attempts`
+/// and counts by its own terminal, as a bundle judges it.
 #[test]
 fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     let broad = shape("cluster-broad").unwrap();
@@ -269,6 +270,11 @@ fn a_broad_cluster_run_crosses_owners_and_heals_on_one_world() {
     });
     assert_eq!(run.report.end, crate::sim::turn::End::Done);
     assert!(run.puts <= broad.upload_attempts());
+    assert!(
+        run.judged().counts(),
+        "the run that collects a failed upload outcome counts: {:?}",
+        run.judged()
+    );
     let manifest = raised(manifest("cluster-broad", root));
     let closed = traced(admit(&manifest).unwrap(), Vec::new());
     let loaded = load(&closed.sink, manifest.capacity().records()).unwrap();
@@ -4698,7 +4704,10 @@ fn a_lease_a_partitions_multiplexer_swallows_fails_the_datagram_accounts() {
 /// holds it to no failure beyond a shortfall of the profile's minima
 /// (`unbroken`) and passes over it. So the control shows the planted
 /// run's failure, and no assertion of that case shows root 3 passing
-/// without the plant.
+/// without the plant. The control holds the failure's class too: a first
+/// failure that carries the rule's text under another class than a
+/// violation of the history ends the case with no match of the expected
+/// panic.
 #[test]
 #[should_panic(expected = "a key was served from an owner its routing contract does not name")]
 fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_broad_run() {
@@ -4707,14 +4716,21 @@ fn negative_control_a_key_function_that_sends_key_0_to_the_next_owner_fails_the_
         ..PROFILES[0]
     };
     assert_eq!(MISROUTED.name, "cluster-broad");
-    assert_eq!(run_root(&MISROUTED, 3).failure, None);
+    let failure = run_root(&MISROUTED, 3).failure;
+    // A failure of another class that carries the rule's text ends the
+    // case here, under words that the expected panic does not match.
+    assert!(
+        failure.is_none() || failure == off_its_route(),
+        "the planted run's first failure is of another class than a violation of the history"
+    );
+    assert_eq!(failure, None);
 }
 
 /// The bytes an engine handed a GET that did not complete reach the
 /// checker through the driver's armed record alone. A swarm root holds an
 /// incomplete GET that exposed bytes: with the record armed, as every
 /// cluster world arms it, the checker reads those bytes as a prefix of an
-/// upload and the run passes; the same root under clients that arm no
+/// upload and the run passes and counts; the same root under clients that arm no
 /// record ends in the checker's rule on an incomplete GET that exposed
 /// none. So the rule still bites, and a record that noted nothing would
 /// fail every such history.
@@ -4726,7 +4742,13 @@ fn an_incomplete_gets_bytes_reach_the_checker_through_the_armed_record_alone() {
         unbroken(member, root, &mut incomplete);
         (incomplete.0 > 0).then_some(member)
     });
-    assert_eq!(run_root(member, root).failure, None, "swarm root {root}");
+    let armed = run_root(member, root);
+    assert_eq!(armed.failure, None, "swarm root {root}");
+    assert!(
+        armed.judged().counts(),
+        "swarm root {root}: {:?}",
+        armed.judged()
+    );
     let _unarmed = super::clients::unarmed();
     assert_eq!(
         run_root(member, root).failure,
@@ -6115,5 +6137,86 @@ fn a_probe_upload_that_another_endpoint_refused_starts_the_probe_over() {
             },
         );
         assert!(judged, "{named:?}");
+    }
+}
+
+/// A complete read counts only under a terminal that names the contract's
+/// owner as it stands: an endpoint is present, and its whole number is the
+/// owner's. The wrong form is a terminal of a complete read of key 0,
+/// which owner 0 holds and serves, that names no endpoint, and one that
+/// names endpoint 256, whose low eight bits read 0. Owner 0 publishes key
+/// 0's upload and serves client 1's read of it complete, and the clients
+/// hand the partition that terminal under the planted endpoint: under
+/// none and under 256 the read fails the routing rule, counts as no hit
+/// and leaves no exact read; under endpoint 0 it counts. A judge that put
+/// the endpoint whose engine handed the bytes, or the tracking partition,
+/// in the place of a missing endpoint, or narrowed the endpoint to eight
+/// bits, would count all three.
+#[test]
+fn a_complete_read_counts_under_no_missing_endpoint_and_under_no_number_above_the_owners() {
+    use crate::net::driver::Outcome as Ended;
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    for (named, counts) in [(None, false), (Some(256), false), (Some(0), true)] {
+        let mut judged = false;
+        super::partitioned(
+            (&setups[..2], &draws, false),
+            (4096, crate::net::link::UNBOUNDED),
+            crate::net::driver::key_number,
+            &mut |mut cells, mut clients| {
+                let mut checker = checker(2, 1);
+                let mut now = 0;
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[0].active(0) && cells[0].active(1),
+                );
+                let put = cells[0].put(0, 0, content(0, 0, 0, 2000), false, now);
+                assert_eq!(put, super::APPLIED);
+                checker.invoked(0, 0, 2000);
+                let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                cells[0].apply(&collection, now, &mut checker, Plant::None);
+                assert!(
+                    checker.keys[0].uploads[&0].published && checker.first.get().is_none(),
+                    "the premise: owner 0 published key 0's upload"
+                );
+                let get = cells[0].get(1, 0, (checker.floor(0), 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                let reads = |event: &super::Candidate| {
+                    event.0[0] == crate::sim::choice::Domain::Workload as u8
+                        && event.0[1] == super::READ
+                        && event.0[2] == 0
+                };
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |_, _, runnable| runnable.iter().any(reads),
+                );
+                let mut runnable = Vec::new();
+                cells[0].runnable(now, &mut runnable);
+                let read = (runnable.into_iter().find(reads)).expect("the read has its terminal");
+                let _witness = super::clients::witnessing();
+                let planted = super::clients::naming(named);
+                cells[0].apply(&read, now, &mut checker, Plant::None);
+                drop(planted);
+                assert_eq!(
+                    super::clients::witnessed(),
+                    vec![(Ended::Complete, Some(0))],
+                    "the premise: owner 0 served the read complete"
+                );
+                assert_eq!(
+                    (checker.first.get(), checker.reached.hits, checker.last),
+                    if counts {
+                        (None, 1, Some((0, 0, 0)))
+                    } else {
+                        (off_its_route(), 0, None)
+                    },
+                    "a complete read under endpoint {named:?}"
+                );
+                judged = true;
+            },
+        );
+        assert!(judged, "endpoint {named:?}");
     }
 }
