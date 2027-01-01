@@ -3896,8 +3896,11 @@ which an owner is dark across a restart.
   saturated page refuses its keys for the shard's life.
 - Move a shard to a standby or replace a volume in a program of this tree:
   both run in the crate's test builds alone.
-- Keep a client reading across a takeover, a handoff or a drain: the shard
-  then answers at another address than the one its clients name.
+- Keep a client that names its old owner alone reading across a takeover, a
+  handoff or a drain: the shard then answers at another address. A client that names
+  both owners sends its next requests to the new one with no restart
+  ([the client host's unit](client-host.md#the-unit)), and a request in flight at the move
+  can fail.
 
 ## How many owners a rate of changes takes
 
