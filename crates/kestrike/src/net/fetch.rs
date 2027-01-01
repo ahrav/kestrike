@@ -1472,7 +1472,7 @@ impl<'p> FetchCore<'p> {
         })
     }
 
-    /// Whether the transport took request `id`'s first GET frame: `Some` once the request's outcome is decided and until it retires, `None` before and after. The request holds its admission time until [`taken`](Self::taken) times that frame, so a decided request that still holds it was never sent.
+    /// Whether the transport took request `id`'s first GET frame: `Some` once the request's outcome is decided and until it retires, `None` before and after. The request holds its admission time until [`taken`](Self::taken) times that frame, so a decided request that still holds it was never reported taken. The record is the client's: a first GET that the `send` of [`poll`](Self::poll) took writes nothing here, so a request driven through `poll` alone reads `Some(false)`.
     pub(super) fn first_taken(&self, requests: &ClientRequests<'_>, id: RequestId) -> Option<bool> {
         self.check_pair(requests);
         let fetch = requests.fetch(id)?;
@@ -1752,7 +1752,7 @@ impl<'p> FetchCore<'p> {
         self.marked.set(frame.slot);
     }
 
-    /// Sends up to `budget` frames at `now_us` through `send`, which returns true for a frame the transport took and false once the transport takes no more: each request's CANCEL, GET or ACK, after folding in the grant its released leases add. A request's first GET that `send` takes drops the receipt its wire slot kept of the request ahead of it: the owner ends that request on the later GET, and a final ACK the slot keeps from then on is the later request's own. A caller whose `send` stages a frame ahead of the transport's verdict calls [`stage`](Self::stage).
+    /// Sends up to `budget` frames at `now_us` through `send`, which returns true for a frame the transport took and false once the transport takes no more: each request's CANCEL, GET or ACK, after folding in the grant its released leases add. A request's first GET that `send` takes drops the receipt its wire slot kept of the request ahead of it: the owner ends that request on the later GET, and a final ACK the slot keeps from then on is the later request's own. The crate's own client, whose `send` stages a frame ahead of the transport's verdict, hands out through [`stage`](Self::stage), which is private to the `net` module.
     /// The CANCELs due for requests the client ended reach `send` ahead of the scan, so each leaves ahead of a GET the same poll sends on its wire slot.
     /// The scan selects frames in request-table slot order from the cursor, wrapping. The first GET of a request that reaches `send` starts the request's retry clock at `now_us`. A frame reaches `send` when the scan selects it, except an ACK or CANCEL selected after a GET reached `send`: its slot waits in `behind`, and its frame is built and reaches `send` once the scan has ended, in selection order. The GET frames of one poll therefore reach `send` with no other frame between them. A lease that `send` releases for a request whose frame waits marks the slot on the release board. A scan that reaches the slot again folds the release and keeps the slot's one entry in `behind`, so a waiting ACK carries the raised grant and each waiting frame counts once in `budget`.
     /// Returns how many were sent.
@@ -2189,7 +2189,7 @@ impl Due {
 
 /// Builds the frame `due` of `fetch`, the request in table slot `slot`; an ACK carries `mask` as its receipt mask.
 ///
-/// Inlined into [`FetchCore::poll`], its one caller, so the frame is built where `poll` reads it. Out of line, the `Ask` returns through a stack slot that this function fills with stores of one width and `poll` reads back at once with loads of another, and such a load waits until the stores have left the store buffer.
+/// Inlined into the hand-out of [`FetchCore::poll`] and [`FetchCore::stage`], its one caller, so the frame is built where the hand-out reads it. Out of line, the `Ask` returns through a stack slot that this function fills with stores of one width and the hand-out reads back at once with loads of another, and such a load waits until the stores have left the store buffer.
 #[inline(always)]
 fn next_ask(fetch: &Fetch, due: Due, slot: u16, now_us: u64, mask: u64) -> Ask {
     let request = fetch.wire;

@@ -323,6 +323,19 @@ pub(super) fn datagram(
     bytes
 }
 
+/// One frame of an owner as a client's session admits it: `fragment` over `body`, encoded under the session epoch `epoch` and the owner's send sequence `sequence`, as its header parsed from those bytes and the bytes. A resend of a fragment is a frame of its own under a later sequence: a second copy of the same bytes repeats a sequence, which the session refuses ahead of the fetch core.
+pub(super) fn owner_frame(
+    crc: Crc32c,
+    fragment: Header,
+    epoch: u64,
+    sequence: u64,
+    body: &[u8],
+) -> (Header, Vec<u8>) {
+    let bytes = datagram(crc, fragment, epoch, sequence, [body, &[]]);
+    let header = parse(crc, &bytes, false).unwrap().header();
+    (header, bytes)
+}
+
 /// A history the oracle rejects.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Violation {
@@ -1532,7 +1545,7 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         .unwrap();
     let get = last_sent(&mut client, 0);
     let body = vec![7u8; 1000];
-    let header = Header {
+    let fragment = Header {
         kind: Kind::Data,
         allocation: 9,
         total: 1000,
@@ -1545,8 +1558,7 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         remaining_ms: 0,
         ..get
     };
-    let bytes = datagram(crc, header, 3, 1, [&body, &[]]);
-    let header = parse(crc, &bytes, false).unwrap().header();
+    let (header, bytes) = owner_frame(crc, fragment, SESSION.epoch, 1, &body);
     client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
     assert_eq!(client.outcome(id), Some(Outcome::Complete));
     drop(client.take(id).expect("the fragment"));
@@ -1571,7 +1583,9 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
         0,
         "the kept final ACK left the record when the transport took the GET"
     );
-    client.data(SESSION, &header, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
+    // The owner's resend of the fragment is a frame of its own, under its next send sequence.
+    let (resent, bytes) = owner_frame(crc, fragment, SESSION.epoch, 2, &body);
+    client.data(SESSION, &resent, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
     client.tick(2 * GAP_WAIT_US);
     assert_eq!(
         client.poll(2 * GAP_WAIT_US, 4, |_| true),
@@ -1676,6 +1690,95 @@ fn a_final_ack_behind_two_hits_on_one_wire_slot_names_the_second_hit_and_its_man
             "{arrives_us}: and it leaves once"
         );
     }
+}
+
+/// A GET that `poll`'s `send` refuses leaves its wire slot as it found it, with no report of a taken datagram and no put-back in the history. A hit finishes on the slot and retires while its final ACK waits. The next request takes the slot, and ahead of the final ACK's time one poll offers its GET to a `send` that returns false. The request is then cancelled: no GET of it stands with the transport, so it retires at once with no CANCEL. The slot sends the hit's final ACK at its time, under the hit's identity and manifest, and sends it once more for the owner's resend of the hit's fragment, which is a frame under a sequence of its own.
+///
+/// The case rejects a core that drops the slot's kept receipt where it offers a first GET to `send`, ahead of the verdict: the owner would be left neither the hit's final ACK nor a frame of the later request.
+#[test]
+fn a_get_that_the_poll_s_send_refuses_leaves_the_finished_hit_its_final_ack() {
+    let crc = Crc32c::detect();
+    let mut budget = EngineBudget::new(1 << 24);
+    let pool = pool8();
+    let releases = Releases::new(4, &mut budget).unwrap();
+    let mut client =
+        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+    let hit = client
+        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let hit_get = last_sent(&mut client, 0);
+    let fragment = hit_for(&hit_get, 1000);
+    let (header, bytes) = owner_frame(crc, fragment, SESSION.epoch, 1, &[7; 1000]);
+    client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
+    assert_eq!(client.outcome(hit), Some(Outcome::Complete));
+    drop(client.take(hit).expect("the fragment"));
+    assert!(
+        client.close(hit),
+        "premise: the hit retires while its final ACK waits"
+    );
+    let later = client
+        .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
+        .unwrap();
+    let mut offered = Vec::new();
+    client.tick(100);
+    let sent = client.poll(100, 4, |ask| {
+        offered.push((ask.header.kind, ask.header.request >> 48));
+        false
+    });
+    assert_eq!(
+        (sent, offered),
+        (0, vec![(Kind::Get, hit_get.request >> 48)]),
+        "premise: the poll offered the later GET on the hit's wire slot, and `send` refused it"
+    );
+    client.cancel(later);
+    assert_eq!(
+        client.outcome(later),
+        Some(Outcome::Failed(Status::Cancelled))
+    );
+    assert!(
+        client.close(later),
+        "a request of which no GET stands with the transport retires at once"
+    );
+    // Each frame one poll at a time hands over: its kind, wire ID and key, its manifest, and its receipt index.
+    type Frames = Vec<((Kind, u64, [u8; 32]), (u64, u32, u32), u32)>;
+    fn polled(client: &mut Fetcher<'_>, now_us: u64) -> Frames {
+        let mut frames = Vec::new();
+        client.tick(now_us);
+        client.poll(now_us, 4, |ask| {
+            let header = ask.header;
+            frames.push((
+                (header.kind, header.request, header.key),
+                (header.allocation, header.metadata_len, header.body_len),
+                header.index,
+            ));
+            true
+        });
+        frames
+    }
+    let final_ack = ((Kind::Ack, hit_get.request, [7; 32]), (9, 0, 1000), 1);
+    assert_eq!(
+        polled(&mut client, 100),
+        [],
+        "nothing leaves for the cancelled request, and the final ACK waits for its time"
+    );
+    assert_eq!(
+        polled(&mut client, GAP_WAIT_US),
+        [final_ack],
+        "the hit's final ACK leaves at its time, and no other frame"
+    );
+    let (resent, bytes) = owner_frame(crc, fragment, SESSION.epoch, 2, &[7; 1000]);
+    client.data(SESSION, &resent, lease_of(&pool, &bytes), 2 * GAP_WAIT_US);
+    assert_eq!(
+        polled(&mut client, 2 * GAP_WAIT_US),
+        [final_ack],
+        "the owner's resend of the hit's fragment draws the final ACK once more"
+    );
+    assert_eq!(
+        polled(&mut client, 3 * GAP_WAIT_US),
+        [],
+        "and no further frame"
+    );
+    client.check_timers();
 }
 
 #[test]
@@ -3928,7 +4031,7 @@ fn cross_every_call<'p>(
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
         .unwrap();
     let mut ask = None;
-    theirs.poll(0, 4, |sent| {
+    theirs.stage(0, 4, |sent| {
         ask = Some(sent);
         true
     });
@@ -4091,7 +4194,7 @@ fn cross_every_call<'p>(
     );
     assert_eq!(theirs.reserved(), 2, "the crossed calls changed nothing");
     assert_eq!(theirs.outcome(id), None);
-    // The other core's poll handed the GET over and no call recorded that a transport took it, so once its own core decides it, it reads as not taken: a crossed `taken` that recorded the first send ahead of its refusal would read as taken here.
+    // The other core's hand-out staged the GET and no call recorded that a transport took it, so once its own core decides it, it reads as not taken: a crossed `taken` that recorded the first send ahead of its refusal would read as taken here.
     theirs.cancel(id);
     assert_eq!(
         (
@@ -5908,18 +6011,30 @@ fn core_with_an_ack_a_get_a_cancel_and_a_get_due<'p>(
             .fetch(SESSION, [key; 32], 0, 1 << 20, 2 * GAP_WAIT_US, 1_000_000)
             .unwrap();
     }
-    // A CANCEL is owed only for a request of which a GET stands with the transport. The poll hands the three GETs over and its send refuses the ACK selected behind them, which leaves that ACK due and the cursor at slot 1. The first and the third GET are then put back, so the second request alone has a GET out when it is cancelled.
-    let mut gets = Vec::new();
-    client.stage(2 * GAP_WAIT_US, 4, |ask| {
-        let get = ask.header.kind == Kind::Get;
-        if get {
-            gets.push(Asked::from(&ask));
+    // A CANCEL is owed only for a request of which a GET stands with the transport. Four hand-outs with room for one frame each stage, in cursor order from slot 1, one frame as a datagram of its own, and the case reports the transport's verdict on each as the client does: it refuses the GET of slot 1, which is put back; takes the GET of slot 2; refuses the GET of slot 3; and refuses the gap ACK of slot 0, which leaves that ACK due and the cursor at slot 1. The request of slot 2 alone has a GET out when it is cancelled.
+    for (kind, slot, taken) in [
+        (Kind::Get, 1, false),
+        (Kind::Get, 2, true),
+        (Kind::Get, 3, false),
+        (Kind::Ack, 0, false),
+    ] {
+        let mut staged = None;
+        let sent = client.stage(2 * GAP_WAIT_US, 1, |ask| {
+            staged = Some((ask.header.kind, ask.slot, Asked::from(&ask)));
+            true
+        });
+        let (staged_kind, staged_slot, frame) = staged.expect("a frame was due");
+        assert_eq!(
+            (sent, staged_kind, staged_slot),
+            (1, kind, slot),
+            "premise: each hand-out stages the next frame in cursor order"
+        );
+        if taken {
+            client.taken(&[frame], 2 * GAP_WAIT_US);
+        } else {
+            client.unsend(frame);
         }
-        get
-    });
-    assert_eq!(gets.len(), 3, "premise: the three GETs were handed over");
-    client.unsend(gets[0]);
-    client.unsend(gets[2]);
+    }
     client.cancel(ids[2]);
     assert_eq!(ids.map(|id| id.slot()), [0, 1, 2, 3]);
     let wires = ids.map(|id| client.wire(id).unwrap());

@@ -4,8 +4,8 @@
 
 use super::datagram::PeerId;
 use super::fetch::{Asked, GAP_WAIT_US, Outcome, Releases};
-use super::fetch_tests::{Fetcher, client, datagram, hit_for, lease_of};
-use super::frame::{Header, Kind, Status, parse};
+use super::fetch_tests::{Fetcher, client, hit_for, lease_of, owner_frame};
+use super::frame::{Header, Kind, Status};
 use super::session::{Admitted, Caps};
 use crate::storage::{Crc32c, EngineBudget};
 
@@ -182,14 +182,7 @@ fn a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahea
         [],
         "the second request's end and its close made no frame due"
     );
-    let bytes = datagram(
-        crc,
-        hit_for(&get, 8192),
-        SESSION.epoch,
-        1,
-        [&[0; 8192], &[]],
-    );
-    let late = parse(crc, &bytes, false).unwrap().header();
+    let (late, bytes) = owner_frame(crc, hit_for(&get, 8192), SESSION.epoch, 1, &[0; 8192]);
     client.data(SESSION, &late, lease_of(&pool, &bytes), WAIT_US);
     let mut frames = Vec::new();
     client.stage(WAIT_US, 4, |ask| {
@@ -234,14 +227,8 @@ fn behind_a_hit(get: Get, end: End) -> Behind {
         .unwrap();
     let (hit_get, frame) = handed(&mut client);
     client.taken(&[frame], 0);
-    let bytes = datagram(
-        crc,
-        hit_for(&hit_get, 1000),
-        SESSION.epoch,
-        1,
-        [&[7; 1000], &[]],
-    );
-    let data = parse(crc, &bytes, false).unwrap().header();
+    let fragment = hit_for(&hit_get, 1000);
+    let (data, bytes) = owner_frame(crc, fragment, SESSION.epoch, 1, &[7; 1000]);
     client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     assert_eq!(client.outcome(hit), Some(Outcome::Complete));
     drop(client.take(hit).expect("the fragment"));
@@ -286,7 +273,9 @@ fn behind_a_hit(get: Get, end: End) -> Behind {
     if !retired_at_once {
         assert!(client.close(later), "the request retires behind its CANCEL");
     }
-    client.data(SESSION, &data, lease_of(&pool, &bytes), WAIT_US);
+    // The owner's resend of the hit's fragment is a frame of its own, under its next send sequence, as the session admits one.
+    let (resent, bytes) = owner_frame(crc, fragment, SESSION.epoch, 2, &[7; 1000]);
+    client.data(SESSION, &resent, lease_of(&pool, &bytes), WAIT_US);
     let replay = sent(&mut client, WAIT_US);
     (
         hit_get.request,
@@ -360,14 +349,8 @@ fn in_one_poll(verdict: Verdict) -> Together {
         .unwrap();
     let (hit_get, frame) = handed(&mut client);
     client.taken(&[frame], 0);
-    let bytes = datagram(
-        crc,
-        hit_for(&hit_get, 1000),
-        SESSION.epoch,
-        1,
-        [&[7; 1000], &[]],
-    );
-    let data = parse(crc, &bytes, false).unwrap().header();
+    let fragment = hit_for(&hit_get, 1000);
+    let (data, bytes) = owner_frame(crc, fragment, SESSION.epoch, 1, &[7; 1000]);
     client.data(SESSION, &data, lease_of(&pool, &bytes), 0);
     assert_eq!(client.outcome(hit), Some(Outcome::Complete));
     drop(client.take(hit).expect("the fragment"));
@@ -384,15 +367,15 @@ fn in_one_poll(verdict: Verdict) -> Together {
         handed.push((ask.header.kind, ask.header.request, Asked::from(&ask)));
         true
     });
-    let of = |kind: Kind| {
-        let frame = handed.iter().find(|frame| frame.0 == kind);
-        frame
-            .copied()
-            .expect("premise: the poll hands the final ACK and the GET over together")
-    };
-    let ((_, ack_wire, ack), (_, later_wire, get)) = (of(Kind::Ack), of(Kind::Get));
-    assert_eq!(handed.len(), 2, "premise: one final ACK and one GET");
-    assert_eq!(ack_wire, hit_get.request, "premise: the ACK is the hit's");
+    // One poll hands the slot's kept final ACK over ahead of the scan's GET, and a transport takes a prefix of what it is offered, so each verdict below is one on this ordered pair.
+    let later_wire = client.wire(later).expect("a live request");
+    let offered: Vec<(Kind, u64)> = handed.iter().map(|frame| (frame.0, frame.1)).collect();
+    assert_eq!(
+        offered,
+        [(Kind::Ack, hit_get.request), (Kind::Get, later_wire)],
+        "premise: the poll hands the hit's final ACK over first and the later GET behind it"
+    );
+    let (ack, get) = (handed[0].2, handed[1].2);
     let quiet = match verdict {
         Verdict::BothRefused => {
             client.unsend(ack);
@@ -401,7 +384,8 @@ fn in_one_poll(verdict: Verdict) -> Together {
         }
         Verdict::AckFailed => {
             client.taken(&[get], GAP_WAIT_US);
-            client.data(SESSION, &data, lease_of(&pool, &bytes), GAP_WAIT_US);
+            let (resent, bytes) = owner_frame(crc, fragment, SESSION.epoch, 2, &[7; 1000]);
+            client.data(SESSION, &resent, lease_of(&pool, &bytes), GAP_WAIT_US);
             Some(sent(&mut client, GAP_WAIT_US))
         }
         Verdict::AckTaken => {
@@ -416,7 +400,9 @@ fn in_one_poll(verdict: Verdict) -> Together {
     if !retired_at_once {
         assert!(client.close(later), "the request retires behind its CANCEL");
     }
-    client.data(SESSION, &data, lease_of(&pool, &bytes), GAP_WAIT_US);
+    // Each resend of the hit's fragment is a frame of its own, under a later send sequence of the owner's, as the session admits one.
+    let (resent, bytes) = owner_frame(crc, fragment, SESSION.epoch, 3, &[7; 1000]);
+    client.data(SESSION, &resent, lease_of(&pool, &bytes), GAP_WAIT_US);
     let replay = sent(&mut client, GAP_WAIT_US);
     (
         hit_get.request,
