@@ -477,11 +477,15 @@ fn each_row_gives_the_frozen_script_s_streams_exit_and_files_through_the_launche
 /// The case lays the document's manifest and its two paired receipts as a sweep's roles leave
 /// them: each receipt in a run directory of its own under one artifacts directory, beside the
 /// standard output and standard error transcripts of its case, which print what the receipt
-/// records, the case's summary lines on the one and each recorded witness on the other, and the
-/// exit event each case records under `end`, with the role's `end` event of the status 0 behind
-/// it, which names the exit event of the role's last case, in the observer's log
-/// `observer/<episode>.jsonl` of
-/// the artifacts directory.
+/// records, the case's summary lines on the one and each recorded witness on the other, and, in
+/// the observer's log `observer/<episode>.jsonl` of the artifacts directory, each event a case
+/// records and each role's `end` event of the status 0, which names the exit event of the
+/// role's last case. The log's lines stand in the order of their ordinals, as the lane's
+/// observer numbers the events it appends, and each `end` event holds the observer's stamp: the
+/// ordinal behind its role's last exit event, and that event's host and clock readings. The
+/// recorded receipts come from a lane that wrote no outcome of its read behind a case, so each
+/// exit event here holds, as `mappings_unchanged`, the one digest its case records ahead of
+/// the case and behind it, in the receipt and in the log alike.
 /// The launcher's `judge` credits the profile over the two receipt paths and leaves every laid
 /// file's bytes as they were laid, which a judge that truncates a transcript does not.
 #[test]
@@ -494,11 +498,40 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
     let options = ["judge", "--profile", "host-pair", "--manifest"];
     let mut argv: Vec<Value> = options.map(word).to_vec();
     argv.push(word("manifest.json"));
-    let (mut log, mut events) = (String::new(), String::new());
+    let ordinal = |event: &Value| {
+        let ordinal = json::text(member(event, "ordinal", "an event"));
+        ordinal.parse::<u64>().expect("an ordinal is a count")
+    };
+    let (mut log, mut events) = (String::new(), Vec::new());
     for role in ["owner", "client"] {
         let name = format!("paired-{role}");
         let text = string(member(&document, "inputs", "the document"), &name, "inputs");
-        let receipt = json::parse(text).expect("the receipt is JSON");
+        let mut receipt = json::parse(text).expect("the receipt is JSON");
+        let Value::Object(top) = &mut receipt else {
+            panic!("the receipt is an object")
+        };
+        let Some(Value::Object(section)) = top.get_mut("hardware") else {
+            panic!("the receipt holds its section")
+        };
+        let Some(Value::Array(cases)) = section.get_mut("cases") else {
+            panic!("the section holds its cases")
+        };
+        for case in cases {
+            let read = member(case, "mappings_after", "a case").clone();
+            let before = member(case, "mappings", "a case");
+            assert_eq!(
+                member(before, "sha256", "the mappings"),
+                &read,
+                "both reads gave one digest"
+            );
+            let Value::Object(case) = case else {
+                panic!("a recorded case is an object")
+            };
+            let Some(Value::Object(end)) = case.get_mut("end") else {
+                panic!("the case records its exit event")
+            };
+            end.insert("mappings_unchanged", read);
+        }
         let section = member(&receipt, "hardware", "the receipt");
         let run = format!("artifacts/{role}");
         if role == "owner" {
@@ -529,26 +562,49 @@ fn the_launcher_s_judge_credits_the_paired_receipts_beside_the_files_of_their_ru
                 );
                 files.insert(transcript, word(&text));
             }
-            events.push_str(&json::line_sorted(member(case, "end", "a case")));
-            events.push('\n');
+            let Value::Object(entry) = case else {
+                panic!("a recorded case is an object")
+            };
+            let observed: &[Value] = match entry.get("observed") {
+                Some(Value::Array(observed)) => observed,
+                _ => &[],
+            };
+            let marked = ["ack", "start", "ready", "killed", "end"];
+            let marked = marked.into_iter().filter_map(|key| entry.get(key));
+            for event in marked.chain(observed) {
+                if matches!(event, Value::Object(_)) {
+                    events.push((ordinal(event), json::line_sorted(event)));
+                }
+            }
         }
+        let last = array(section, "cases", "the section").last();
+        let last = member(last.expect("the receipt records a case"), "end", "a case");
         let mut end = Object::new();
         end.insert("kind", word("end"));
         for key in ["episode", "profile", "role"] {
             end.insert(key, member(section, key, "the section").clone());
         }
+        for key in ["host", "monotonic_ns", "wall_diagnostic"] {
+            end.insert(key, member(last, key, "an exit event").clone());
+        }
         end.insert("status", Value::Integer(0_u64.into()));
-        let last = array(section, "cases", "the section").last();
-        let last = member(last.expect("the receipt records a case"), "end", "a case");
         end.insert(
             "last_exit",
             member(last, "ordinal", "an exit event").clone(),
         );
-        events.push_str(&json::line_sorted(&Value::Object(end)));
-        events.push('\n');
-        files.insert(format!("{run}/receipt.json"), word(&format!("@{name}")));
+        let behind = ordinal(last) + 1;
+        end.insert("ordinal", Value::Integer(behind.into()));
+        events.push((behind, json::line_sorted(&Value::Object(end))));
+        files.insert(format!("{run}/receipt.json"), word(&json::text(&receipt)));
         argv.push(word(&format!("{run}/receipt.json")));
     }
+    events.sort_by_key(|(ordinal, _)| *ordinal);
+    let ordinals: Vec<u64> = events.iter().map(|(ordinal, _)| *ordinal).collect();
+    assert!(
+        ordinals.windows(2).all(|pair| pair[0] < pair[1]),
+        "each event has an ordinal of its own: {ordinals:?}"
+    );
+    let events: String = events.iter().map(|(_, line)| format!("{line}\n")).collect();
     files.insert(log, word(&events));
     let mut row = Object::new();
     row.insert(
