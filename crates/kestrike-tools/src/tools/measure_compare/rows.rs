@@ -93,9 +93,10 @@ fn sealed(bytes: &[u8], kind: &str) -> Result<Vec<Sealed>, String> {
 }
 
 /// The `MEASURE` lines of `bytes`, each as its target and its value, under the kind `kind`. A
-/// line is the word `MEASURE` and one JSON object that holds a text `target`, a number `value`
-/// and, where it holds `members`, an object: a line whose marks cannot be read is no
-/// `MEASURE` line, and a line with no `members` carries no mark.
+/// line is the word `MEASURE` and one JSON object that holds a text `target`, a `value` and,
+/// where it holds `members`, an object: a line whose marks cannot be read is no `MEASURE` line,
+/// and a line with no `members` carries no mark. A `value` that [`number`] refuses is refused by
+/// its own path and reason.
 fn lines(bytes: &[u8], kind: &str) -> Result<Vec<(String, Number)>, String> {
     let all = std::str::from_utf8(bytes).map_err(|_| "the file is no UTF-8 text")?;
     let mut read: Vec<(String, Number)> = Vec::new();
@@ -106,7 +107,7 @@ fn lines(bytes: &[u8], kind: &str) -> Result<Vec<(String, Number)>, String> {
         let measured = object.as_ref().and_then(|object| {
             let members = held(object, &path).ok()?;
             let target = text(member(members, "target")?, &path).ok()?;
-            let value = number(member(members, "value")?, &path).ok()?;
+            let value = member(members, "value")?;
             let marks = match member(members, "members") {
                 Some(marks) => held(marks, &path).ok()?,
                 None => &[],
@@ -115,6 +116,7 @@ fn lines(bytes: &[u8], kind: &str) -> Result<Vec<(String, Number)>, String> {
         });
         let (target, value, marks) =
             measured.ok_or_else(|| refused(&path, "is no MEASURE line"))?;
+        let value = number(value, &format!("{path}.value"))?;
         of_kind(target, kind).map_err(|why| refused(&path, why))?;
         if read.iter().any(|(earlier, _)| earlier == target) {
             return Err(refused(&path, "repeats the target of an earlier line"));

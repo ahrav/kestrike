@@ -1,8 +1,8 @@
 //! The cases of the comparison: a boundary table for both directions, worked by hand, whose
 //! rows are judged together and each alone; a property over drawn rows against a predicate
 //! over whole thousandths; two controls, each a planted comparison that a row of the table
-//! rejects; and the case that holds the two marks that refuse a line to the pair program's
-//! texts.
+//! rejects; the case that a refused number of a line is named as the record's is; and the case
+//! that holds the two marks that refuse a line to the pair program's texts.
 
 use super::{Compared, REFUSED_MARKS, compared};
 use crate::measure::tape::draw;
@@ -208,6 +208,40 @@ fn each_drawn_row_takes_the_word_of_the_predicate_over_whole_thousandths() {
             count >= 60,
             "premise: {word} is drawn 60 times or more: {count}"
         );
+    }
+}
+
+/// A number that the reader refuses is named by its path and its reason, in a run's line as in
+/// the record. It rejects a reader that says of such a line that it is no `MEASURE` line.
+#[test]
+fn a_refused_number_of_a_line_is_named_by_its_path_and_its_reason() {
+    let [lines, record, targets] = files("latency below 0.3,0.3,0.3,0.3,0.3 0.3 0 0.1 0.4 clear");
+    let refusal = |lines: &str, record: &str| {
+        compared(lines.as_bytes(), record.as_bytes(), targets.as_bytes()).map(|_| ())
+    };
+    let long = "0.4120000000000000001";
+    let reason = format!("the number {long} holds more digits than a double carries");
+    let recorded = record.replacen("\"k.latency\": 0.3", &format!("\"k.latency\": {long}"), 1);
+    assert_eq!(
+        refusal(&lines, &recorded),
+        Err((1, format!("runs[0].values.k.latency: {reason}")))
+    );
+    let stated = |value: &str| lines.replace("\"value\": 0.4}", value);
+    for (value, why) in [
+        (
+            format!("\"value\": {long}}}"),
+            format!("line 2.value: {reason}"),
+        ),
+        (
+            "\"value\": \"0.4\"}".to_owned(),
+            "line 2.value: is not a number".to_owned(),
+        ),
+        (
+            "\"valued\": 0.4}".to_owned(),
+            "line 2: is no MEASURE line".to_owned(),
+        ),
+    ] {
+        assert_eq!(refusal(&stated(&value), &record), Err((0, why)), "{value}");
     }
 }
 
