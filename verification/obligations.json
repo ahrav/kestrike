@@ -4447,6 +4447,7 @@
         "failover::report::alarm_tests::flat::an_unavailable_count_follows_the_missing_policy",
         "failover::report::alarm_tests::owner_states::each_owner_state_control_fires_its_row_alone_and_the_parked_twin_fires_the_request_row",
         "failover::report::alarm_tests::owner_states::each_owner_state_row_stays_silent_on_another_label_and_outside_its_phases",
+        "host::incarnation::tests::early_end::the_row_of_an_unsupported_root_fires_once_over_a_hold_s_own_entries_of_three_phases_and_on_no_held_back_format",
         "failover::report::alarm_tests::flat::a_boot_counter_s_run_holds_one_writer_boot",
         "failover::report::alarm_tests::emitters::an_incarnation_s_exit_and_the_attach_s_outcome_give_the_owner_state_rows",
         "host::recover_tests::a_fresh_acquisition_s_refusals_give_the_retirement_parked_fresh_and_fresh_refused_rows",
