@@ -301,6 +301,23 @@ fn a_later_drop_of_the_cut_excuses_no_earlier_tenure() {
     }
 }
 
+/// The other key's sample belongs to the clock of either tenure. In the later one it
+/// puts A past its deadline, and in the earlier one it says nothing, so the end of A
+/// proves no failure. The control records the sample's tenure.
+#[test]
+fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
+    let unplaced = "B1w 0<B T<0 A1<5 C2?~@10 nxA";
+    let said = failure(&steps(unplaced));
+    assert!(
+        matches!(said, Err(Inconclusive::UnplacedSample { .. })),
+        "{said:?}"
+    );
+    assert_eq!(failure(&steps("B1w 0<B T<0 A1<5 C2?@10 nxA")), Ok(None));
+    // Another failure of the key stands on no sample.
+    let lost = "B1 0<B T<0 A1<5 C2?~@10 nxA";
+    assert_eq!(word(&steps(lost)), Ok(Some(LOST)));
+}
+
 /// `history` with `misses` lookups that miss, each open from ahead of step `from` to
 /// behind step `to`, from one.
 fn beside_misses(history: &str, misses: u8, (from, to): (usize, usize)) -> Vec<Step> {

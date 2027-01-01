@@ -10,7 +10,7 @@ use std::ops::ControlFlow;
 
 use super::action::ActionKind;
 use super::bounds::{MAX_LABELS_PER_KEY, SEARCH_BOUND, SearchBudget};
-use super::candidates::{Derived, constraints, key_ops};
+use super::candidates::constraints;
 use super::coverage::Cover;
 use super::ids::{CutId, KeyId, Label, OpId, Ordinal, Tenure};
 use super::key_model::{KeyState, Transition};
@@ -842,17 +842,18 @@ impl<'r, 'l> Orders<'r, 'l> {
     }
 }
 
-/// The orders of `key` over `rows`, whose live rows are `live`, with the `claims`
-/// of every key, the `drops` of the history and its activations at their answers,
-/// `restarts`.
+/// The orders of the operations `searched` of `key` and of its captures. `rows` are the
+/// history's, `live` its live ones and `restarts` its activations at their answers,
+/// beside the `claims` of every key and the `drops`.
 pub(super) fn orders<'r, 'l>(
-    (rows, live, derived, restarts): (&'l [&'r Row], &[&'r Row], &'r Derived, &'r [Row]),
+    (live, rows, restarts): (&[&'r Row], &'l [&'r Row], &'r [Row]),
     log: &'l ActivationLog,
     key: KeyId,
+    searched: &[&'r Row],
     claims: &[Claim<'r>],
     drops: &[Dropped],
 ) -> Orders<'r, 'l> {
-    let mut ops = key_ops(live, derived, key);
+    let mut ops = searched.to_vec();
     let captured = rows.iter().copied().filter(|row| {
         row.kind == ActionKind::Captured
             && row.records_event()

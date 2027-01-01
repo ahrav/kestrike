@@ -172,6 +172,16 @@ pub(crate) struct Derived {
 
 impl Derived {
     pub(crate) fn of(rows: &[&Row], log: &ActivationLog) -> Self {
+        Self::branching(rows, log, |_, _| true)
+    }
+
+    /// As [`of`](Self::of), with a branch for the sample of an effect before an end
+    /// where `placed` leaves the effect a place in the end's tenure.
+    pub(super) fn branching(
+        rows: &[&Row],
+        log: &ActivationLog,
+        placed: impl Fn(&Row, &Row) -> bool,
+    ) -> Self {
         // The latest sample known to precede `row`, and the latest one a
         // branch may place before it, from one scan.
         let preceding = |row: &Row| {
@@ -180,11 +190,15 @@ impl Derived {
                 let Some(sample) = earlier.sample() else {
                     continue;
                 };
-                if log.may_sample_before(earlier, row, row.responded) {
+                if !log.may_sample_before(earlier, row, row.responded) {
+                    continue;
+                }
+                let unplaced = log.branch_samples_before(earlier, row, row.responded);
+                if !unplaced {
+                    known = known.max(Some(sample));
+                }
+                if !unplaced || placed(earlier, row) {
                     branched = branched.max(Some(sample));
-                    if !log.branch_samples_before(earlier, row, row.responded) {
-                        known = known.max(Some(sample));
-                    }
                 }
             }
             (known, branched)

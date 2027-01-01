@@ -131,7 +131,7 @@
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 
 use super::action::ActionKind;
-use super::candidates::{Derived, searched_keys};
+use super::candidates::{Derived, key_ops, placements, searched_keys};
 use super::history::History;
 use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
@@ -576,14 +576,15 @@ pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Act
     entries.len() as u32
 }
 
-/// What one key's orders keep, or its failure, or the reason of a search that stopped.
-type Judged = Result<Result<Kept, Failure>, Inconclusive>;
+/// What one key's orders keep, or its failure, or the reason of a judgment that gives
+/// neither.
+type Judged<T> = Result<Result<T, Failure>, Inconclusive>;
 
 /// What the orders of each key say that a rule of a retained set reaches.
 pub(super) struct Joined {
     /// Each activation whose own tenure dropped its cut, with the drop's ordinal.
     drops: Vec<(Activation, Ordinal)>,
-    keys: Vec<(KeyId, Judged)>,
+    keys: Vec<(KeyId, Judged<Kept>)>,
 }
 
 impl Joined {
@@ -592,9 +593,8 @@ impl Joined {
     /// claim's membership is read from every order of its key.
     pub(super) fn of(rows: &[&Row], log: &ActivationLog, limit: u32, account: bool) -> Self {
         let drops = drops(rows, log);
-        let mut keys = Vec::new();
-        each_key(rows, log, &drops, None, |key, orders| {
-            keys.push((key, orders.judge(limit, account)));
+        let keys = each_key(rows, log, &drops, None, |orders| {
+            orders.judge(limit, account)
         });
         Self { drops, keys }
     }
@@ -662,11 +662,14 @@ pub(super) fn refusing(
     key: Option<KeyId>,
     refuses: &dyn Fn(&Row) -> bool,
 ) -> Vec<Member> {
-    let mut members = Vec::new();
-    each_key(rows, log, &drops(rows, log), key, |_, orders| {
-        members.extend(orders.refusing(refuses).unwrap_or_default());
+    let drops = drops(rows, log);
+    let keys = each_key(rows, log, &drops, key, |orders| {
+        orders.refusing(refuses).map(Ok)
     });
-    members
+    let members = keys
+        .into_iter()
+        .filter_map(|(_, members)| members.ok()?.ok());
+    members.flatten().collect()
 }
 
 /// Judges the cut that each activation names, or the cold start where it names
@@ -701,20 +704,32 @@ fn judge_starts(
     Ok(())
 }
 
-/// Visits the orders of each key that a rule of a retained set reaches: one with a
-/// capture of a label of its own, and each key where a cut started a tenure,
-/// which can use the entry of a live-only landing.
-fn each_key(
+/// What `judge` says of the orders of each key that a rule of a retained set
+/// reaches: one with a capture of a label of its own, and each key where a cut
+/// started a tenure, which can use the entry of a live-only landing.
+fn each_key<T>(
     rows: &[&Row],
     log: &ActivationLog,
     drops: &[(Activation, Ordinal)],
     of: Option<KeyId>,
-    mut visit: impl FnMut(KeyId, &mut Orders<'_, '_>),
-) {
+    mut judge: impl FnMut(&mut Orders<'_, '_>) -> Judged<T>,
+) -> Vec<(KeyId, Judged<T>)> {
     let live: Vec<&Row> = (rows.iter().copied())
         .filter(|row| !row.evidence.is_recovery())
         .collect();
-    let derived = Derived::of(&live, log);
+    // A sample that the clock of a tenure refuses was not taken there.
+    let placed = |effect: &Row, end: &Row| {
+        let places = placements(&live, effect, log.place(effect), log.latest(effect), log);
+        let sample = effect.sample();
+        places.iter().any(|place| {
+            Some(place.tenure) == log.clock_domain(end)
+                && place.floor <= sample
+                && place
+                    .ceiling
+                    .is_none_or(|later| sample <= Some(later.sample))
+        })
+    };
+    let derived = Derived::branching(&live, log, placed);
     // An activation takes effect at its answer, whenever its request went out.
     let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
     let restarts = restarts.map(|&row| {
@@ -733,6 +748,7 @@ fn each_key(
     });
     let drops: Vec<Dropped> = drops.collect();
     let recovered = log.activations().iter().any(|of| of.cut.is_some());
+    let mut keys = Vec::new();
     for key in searched_keys(rows) {
         if of.is_some_and(|of| of != key) {
             continue;
@@ -741,18 +757,21 @@ fn each_key(
             row.kind == ActionKind::Captured && row.records_event() && row.key() == Some(key)
         });
         if recovered || captured {
-            visit(
-                key,
-                &mut orders(
-                    (rows, &live, &derived, &restarts),
-                    log,
-                    key,
-                    &claims,
-                    &drops,
-                ),
-            );
+            // As in the key search, a sample that two tenures could hold is no proof.
+            let mut at = Ordinal(0);
+            let judged = derived.judged(&key_ops(&live, &derived, key), |ops| {
+                let read = (&*live, rows, &*restarts);
+                let judged = judge(&mut orders(read, log, key, ops, &claims, &drops))?;
+                Ok(judged.map_err(|(failed, violation)| {
+                    at = failed;
+                    violation
+                }))
+            });
+            let judged = judged.map(|judged| judged.map_err(|violation| (at, violation)));
+            keys.push((key, judged));
         }
     }
+    keys
 }
 
 /// The captured entries that each activation is judged on: those that its cut
