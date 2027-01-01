@@ -1288,6 +1288,11 @@
      "path": "crates/kestrike/src/net/owner.rs",
      "symbol": "pub fn drain",
      "sha256": null
+    },
+    {
+     "path": "crates/kestrike/src/failover/records.rs",
+     "symbol": "pub(crate) fn preemptable",
+     "sha256": null
     }
    ],
    "alarms": [],
