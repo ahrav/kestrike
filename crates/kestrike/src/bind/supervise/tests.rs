@@ -7364,7 +7364,9 @@ fn a_reset_s_look_refuses_a_record_file_on_another_mount_than_the_state_director
     });
     fs::remove_dir_all(&dir).unwrap();
     let other = format!(
-        "supervisor's records: the entry {RECORD_NAME:?} does not open, and nothing is removed: the file \
+        "supervisor's records: the entry {RECORD_NAME:?} does not open at the check of the supervisor's files, \
+         which stands ahead of the installed records' removal, and the store and the installed records \
+         are not reset: the file \
          {RECORD_NAME} stands on another mount (mount ID 7) than its directory (mount ID 3)"
     );
     assert_eq!(
@@ -7374,7 +7376,9 @@ fn a_reset_s_look_refuses_a_record_file_on_another_mount_than_the_state_director
     );
     let unread = unread.expect_err("a record whose mount cannot be read");
     let words = format!(
-        "supervisor's records: the entry {RECORD_NAME:?} does not open, and nothing is removed: the mount of \
+        "supervisor's records: the entry {RECORD_NAME:?} does not open at the check of the supervisor's files, \
+         which stands ahead of the installed records' removal, and the store and the installed records \
+         are not reset: the mount of \
          the file {RECORD_NAME} or of its directory could not be read: "
     );
     assert!(unread.starts_with(&words) && read, "{unread}");

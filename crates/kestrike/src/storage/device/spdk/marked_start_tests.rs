@@ -1765,6 +1765,38 @@ fn a_lift_whose_read_fails_behind_the_open_of_a_recorded_owner_asks_no_card_and_
     assert!(stands, "the mark stays: {line}");
 }
 
+/// MARK-KEPT: an entry at a spare owner's name that is no directory can be the configuration or the key file,
+/// placed at that name. The lift refuses for it and keeps the mark and every file, and its line asks for the
+/// entry to be identified and kept, with no word of a removal. Rejects a line that tells the operator to remove
+/// the entry by its name.
+#[test]
+fn a_lift_over_a_file_at_a_spare_owner_s_name_keeps_the_mark_and_asks_for_no_removal() {
+    let lifted = lifted_over_ranges("0000:ec:08.0", 1, port::Scene::killed(), |place| {
+        let spare = place.rig.setup.state.join("owner.5");
+        fs::write(spare, "a configuration, placed at an owner's name").unwrap();
+        None
+    });
+    let kept = "/owner.5: a link or another entry that is no directory stands at its name; behind the reboot \
+                and ahead of the next start, identify that entry and keep it: it can be the key file or the \
+                configuration, so reconcile the layout with the configuration";
+    assert!(lifted.line.contains(kept), "{}", lifted.line);
+    assert!(
+        !lifted.line.contains("remove"),
+        "no word of a removal: {}",
+        lifted.line
+    );
+    assert!(
+        lifted.mark_kept && lifted.files == [["arena"]],
+        "{}",
+        lifted.line
+    );
+    assert!(
+        lifted.port_log.is_empty(),
+        "no function is touched: {}",
+        lifted.line
+    );
+}
+
 #[test]
 fn a_lift_over_an_owner_s_record_that_names_no_function_of_this_boot_keeps_the_files_and_the_mark()
 {
@@ -1797,7 +1829,8 @@ fn a_lift_over_an_owner_s_record_that_names_no_function_of_this_boot_keeps_the_f
         record.write(&path).unwrap();
     });
     let unlisted = "/owner.1: a link or another entry that is no directory stands at its name; \
-                    behind the reboot and ahead of the next start, remove that entry";
+                    behind the reboot and ahead of the next start, identify that entry and keep it: it can be \
+                    the key file or the configuration, so reconcile the layout with the configuration";
     for (lifted, why) in [
         (garbled, "owner 1 of the earlier process: its mappings: "),
         (opaque, unlisted),

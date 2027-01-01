@@ -13,6 +13,13 @@ reconcile the layout with the configuration and to keep the key file,
 the configuration and whatever shows a binding. A configuration of one
 owner counts no `owner.<k>`, so every such name is beyond its count.
 
+A count above the most that one drive takes is refused ahead of that
+look and of every owner's lock, and is not clamped: `owners=9` loads
+where the endpoints fit, the look beyond such a count visits no name,
+and the reset's loop took the lock of each of the nine directories and
+removed their local records, the one at `owner.8` among them, a name
+that no drive has. The line tells the operator to correct the count.
+
 Reason: a reset removes the local records of the owners that its
 configuration counts and empties the one store, which held every
 owner's shard. Behind a count that was lowered from four to two it left
@@ -64,3 +71,7 @@ with a record in each, and reads the refusal, every record and a staged
 file of a counted owner as they stood, and the two directories beyond
 the count unchanged; with the count at four the reset removes each
 record.
+`a_reset_under_a_count_above_the_drive_s_most_owners_refuses_and_removes_no_record`
+counts nine owners over nine directories and reads the refusal, every
+record of the root and of the two owners as it stood, and the ninth
+directory with its record's bytes and no lock file.

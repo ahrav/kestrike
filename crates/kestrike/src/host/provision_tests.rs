@@ -3372,6 +3372,45 @@ fn a_reset_of_a_root_that_holds_owners_beyond_its_configuration_s_count_removes_
     assert!(!fs::exists(&staged).unwrap(), "the staged file is swept");
 }
 
+/// A reset refuses a configuration that counts more owners than one drive takes, ahead of every owner's lock and
+/// with no clamp of the count. Nine owners are counted and nine directories stand below the root: the record in
+/// `owner.8`, a name that no drive has, keeps its bytes, and no lock file is made beside it. Rejects a reset whose
+/// look beyond such a count visits no name, and which then takes the lock of each of the nine directories and
+/// removes their local records.
+#[test]
+fn a_reset_under_a_count_above_the_drive_s_most_owners_refuses_and_removes_no_record() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    for beyond in 2..9 {
+        private_dir(&rig.owner(beyond, ""));
+    }
+    fs::write(
+        rig.owner(8, "authority"),
+        b"a record that no owner can hold",
+    )
+    .unwrap();
+    let text = rig.text(&rig.files.path("principals.1"), &[]);
+    fs::write(rig.files.path("owner.conf"), format!("{text}owners=9\n")).unwrap();
+    let ninth = || listed(&rig.owner(8, ""));
+    let (before, beyond) = (rig.all(), ninth());
+    owners_unheld(&rig);
+    let ended = rig.provision().0.reset(&mut rig.free(""));
+    let refused = "owners beyond the drive's: the configuration counts 9 owners, and one drive takes 8 at the most; \
+                   a reset takes no directory of an owner that no drive has, so correct the count of owners; the \
+                   store and the installed records are not reset";
+    assert_eq!(ended, Err(refused.to_owned()));
+    assert_eq!(
+        rig.all(),
+        before,
+        "each record of the root and of the two owners"
+    );
+    assert_eq!(
+        ninth(),
+        beyond,
+        "the ninth directory, with its record's bytes and no lock file"
+    );
+}
+
 /// A root that is not bound for the count of owners that the configuration names gets no file: an owner's directory
 /// that is absent, held or not bound, one that records a volume, a count above the kind's and a drive whose name
 /// takes no range.

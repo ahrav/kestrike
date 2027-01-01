@@ -104,8 +104,13 @@ fn cards(
         format!("the ranges of this state directory's earlier starts under {pool}: {error}")
     })?;
     let recorded = recorded_owners(lock).map_err(|error| {
+        // An entry at an owner's name that is no directory can be the key file or the configuration, placed at
+        // that name, so the line names no removal: the operator identifies the entry and keeps it.
         let act = match error.kind() {
-            io::ErrorKind::NotADirectory => format!("; {BEHIND_THE_REBOOT}, remove that entry"),
+            io::ErrorKind::NotADirectory => format!(
+                "; {BEHIND_THE_REBOOT}, identify that entry and keep it: it can be the key file or the \
+                 configuration, so reconcile the layout with the configuration"
+            ),
             _ => String::new(),
         };
         format!("the owners' records below this state directory did not list: {error}{act}")

@@ -7,7 +7,12 @@ pinned entry with the held directory's. A file on another mount than
 the state directory, as a file with one link that is mounted at either
 name is, one whose mount ID the kernel does not report and one whose
 mount does not read each refuse the reset, in the line of a record
-file that does not open and with no file emptied. Both names pass the
+file that does not open and with no file emptied. That line says that
+the supervisor's files are checked ahead of the installed records'
+removal and that
+the store and the installed records are not reset, and does not say
+that nothing is removed: the owners' locks have swept their
+directories' staging names ahead of it. Both names pass the
 comparison ahead of the first removal.
 
 This replaces, in the entry of 2026-12-28 in
@@ -28,8 +33,9 @@ place: bytes that are no record of the state directory.
 Limits:
 
 - `Record::open` holds the supervisor's record alone to the mount,
-  where it opens it for appending, and it replaces the open file by a
-  rename. The reset's look is the one place that holds both names.
+  where it opens it for appending, and `Record::opened` replaces the
+  open file by a rename. The reset's look is the one place that holds
+  both names.
 - The comparison is made once, at the look's open.
 - Not established: a reset against a real file mounted over a record
   name. That takes the right to mount, which the cases do not ask for.

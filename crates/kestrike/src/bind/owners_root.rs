@@ -106,8 +106,23 @@ fn record(directory: &Path) -> Result<Option<Mappings>, MappingsError> {
     }
 }
 
+/// OWN-DIRECTORY: the record of the owner's directory `state`, which [`own_directory`] opens below the held
+/// `above`, and none where the directory's name or the record's is absent at the lookup. A directory that the
+/// opener refuses, one of another mount among them, is an error and no absent record: what a mount shows at an
+/// owner's name says nothing of the record below it.
+fn record_below(above: &HeldDirectory, state: &Path) -> Result<Option<Mappings>, MappingsError> {
+    let opened = own_directory(above, state).map_err(MappingsError::Io);
+    match opened.and_then(|directory| Mappings::ruled_in(&directory, state)) {
+        Ok(record) => Ok(Some(record)),
+        Err(MappingsError::Io(absent)) if absent.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// `drive_above` returns the parent, `k`, and the parent's record when `directory` is named `owner.<k>`, `k` is
-/// a canonical `u8` below `AttachShape::NVME_OWNERS`, and the record names a controller.
+/// a canonical `u8` below `AttachShape::NVME_OWNERS`, and the record names a controller. It reads the record of
+/// the directory above by that directory's path: the parent is no owner's directory, and OWN-DIRECTORY holds
+/// nothing of it.
 pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsError> {
     let Some((root, index)) = directory.parent().zip(owner_index(directory)) else {
         return Ok(None);
@@ -214,7 +229,10 @@ pub(super) fn unmarked(lock: &OwnerLock, boot: Option<&str>) -> Result<(), BindE
 ///
 /// - `Root` with the directory whose record or request breaks the rule.
 /// - `OtherOwner` with the sibling directory that records the requested ENI.
-/// - `Mappings` propagates errors from reading records or inspecting ancestor mappings paths.
+/// - `Mappings` propagates errors from reading records or inspecting ancestor mappings paths, and the refusal of
+///   [`own_directory`] for an `owner.<k>` below the state directory or beside it (OWN-DIRECTORY): the census takes
+///   each such directory through the checked opener, below the lock's directory and below the drive's root,
+///   which it opens once.
 pub(super) fn check(
     host: &Host,
     lock: &OwnerLock,
@@ -226,7 +244,7 @@ pub(super) fn check(
         Err(BindError::Root { state_dir, rule })
     };
     for owner in owners(own) {
-        match record(&owner).map_err(BindError::Mappings)? {
+        match record_below(lock.directory(), &owner).map_err(BindError::Mappings)? {
             None => {}
             Some(held) if held.nvme.is_some() => return broken(&owner, RootRule::FunctionAlone),
             Some(_) if request.eni.is_some() => return broken(own, RootRule::DriveAlone),
@@ -251,8 +269,10 @@ pub(super) fn check(
     let Some(wanted) = request.eni.filter(|_| request.device.is_none()) else {
         return broken(own, RootRule::FunctionAlone);
     };
+    let above =
+        HeldDirectory::open(root).map_err(|error| BindError::Mappings(MappingsError::Io(error)))?;
     for sibling in owners(root).filter(|sibling| sibling != own) {
-        let held = record(&sibling).map_err(BindError::Mappings)?;
+        let held = record_below(&above, &sibling).map_err(BindError::Mappings)?;
         let Some((held, function)) = held
             .as_ref()
             .and_then(|held| Some((held, &held.eni.as_ref()?.eni)))

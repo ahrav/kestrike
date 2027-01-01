@@ -6,6 +6,7 @@ use std::io;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 
+use super::behind_open::STAND_IN_READ;
 use super::binder::{
     BindError, BindRequest, Binder, EniRequest, OtherRecord, Released, mappings_path,
 };
@@ -18,7 +19,7 @@ use super::fixture::{
     BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, neighbor_entry, owner_dir,
     record_at, temp_base,
 };
-use super::held_directory::{HeldDirectory, UNPLACED, UNREPORTED};
+use super::held_directory::{HeldDirectory, MOUNTED, UNPLACED, UNREPORTED};
 use super::kind::DeviceRequest;
 use super::lock::OwnerLock;
 use super::mappings::{MAPPINGS_NAME, Mappings};
@@ -527,4 +528,46 @@ fn the_list_of_recorded_owners_names_a_read_that_fails_behind_an_owner_s_open() 
     assert_eq!((busy.0, unspent), (io::ErrorKind::Other, false), "{busy:?}");
     let compared = "/owner.0: its mount cannot be compared with the root's: ";
     assert!(busy.1.contains(compared), "{busy:?}");
+}
+
+/// OWN-DIRECTORY: the binder's look at the owners below a state directory takes each `owner.<k>` through the
+/// checked opener. The directory at `owner.2` shows no record, as the empty view of a mount over a recorded
+/// owner's directory does: where it reads another mount than the state directory's the placement is refused, and
+/// where it reads the state directory's own mount the placement passes. Rejects a look that reads each owner's
+/// record by its path and takes the lack of one under a mount for an owner that records nothing.
+#[test]
+fn the_binder_s_look_refuses_a_placement_over_an_owner_s_directory_of_another_mount() {
+    let dir = crate::scratch::own_dir(&temp_base(), "placement-mount", 0o700);
+    fs::create_dir(dir.join("owner.2")).unwrap();
+    let root = Root::new();
+    let lock = OwnerLock::acquire(&dir);
+    let placed = |mounted: bool| {
+        let lock = lock.as_ref().ok()?;
+        STAND_IN_READ.set(Some(Box::new(move |read, opened| {
+            if mounted && read == "statx" && opened.to_string() == "owner.2" {
+                MOUNTED.set(Some((7, 3)));
+            }
+            None
+        })));
+        let placed = root.requested((Some(VOLUME), None), &[], |asked| {
+            super::owners_root::check(&root.fixture.host, lock, asked)
+        });
+        STAND_IN_READ.set(None);
+        let unspent = MOUNTED.take().is_some();
+        Some((placed.map_err(|error| format!("{error:?}")), unspent))
+    };
+    let (plain, covered) = (placed(false), placed(true));
+    let locked = lock.map(drop).map_err(|error| error.to_string());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(locked, Ok(()), "premise: the state directory's lock");
+    assert_eq!(
+        plain,
+        Some((Ok(()), false)),
+        "an empty directory of the state directory's mount"
+    );
+    let (covered, unspent) = covered.expect("the state directory's lock");
+    let refused = covered.expect_err("an owner's directory of another mount");
+    let words =
+        "a directory of another mount (mount ID 7) than the root's (mount ID 3) stands at its name";
+    assert!(refused.contains(words) && !unspent, "{refused}");
 }

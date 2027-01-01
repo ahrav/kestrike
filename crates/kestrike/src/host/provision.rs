@@ -1196,16 +1196,28 @@ impl Provision {
     /// store nor an installed record. An entry of any type at such a name refuses, a link that leads nowhere
     /// among them, and the name alone says nothing of what the entry is: it can be the key file or the
     /// configuration, placed there, or a directory whose record shows a binding. So the line names no removal.
-    /// It tells the operator to reconcile the layout with the configuration and to keep those.
+    /// It tells the operator to reconcile the layout with the configuration and to keep those. A count above
+    /// the most that one drive takes is refused first, and is not clamped: it names owners that no drive has,
+    /// and the reset's loop would take the lock of each such directory and remove its local records.
     ///
     /// # Errors
     ///
-    /// As a line for the operator, with neither the store nor an installed record reset: the names that stand,
-    /// and a name whose entry cannot be read.
+    /// As a line for the operator, with neither the store nor an installed record reset: a count above the most
+    /// that one drive takes, the names that stand, and a name whose entry cannot be read.
     fn uncounted(&self, lock: &OwnerLock) -> Result<(), String> {
         let counted = self.owners.len();
+        let most = usize::from(AttachShape::NVME_OWNERS);
+        // A count above the most that one drive takes names owners that no drive has: the look below would
+        // visit no name, and the reset would take the lock of each such directory and remove its records.
+        if counted > most {
+            return Err(format!(
+                "owners beyond the drive's: the configuration counts {counted} owners, and one drive takes \
+                 {most} at the most; a reset takes no directory of an owner that no drive has, so correct the \
+                 count of owners; the store and the installed records are not reset"
+            ));
+        }
         let mut beyond = Vec::new();
-        for owner in counted..usize::from(AttachShape::NVME_OWNERS) {
+        for owner in counted..most {
             let name = format!("owner.{owner}");
             match lock.directory().link_metadata(OsStr::new(&name)) {
                 Ok(_) => beyond.push(name),
@@ -1307,16 +1319,18 @@ impl Provision {
     ///
     /// # Errors
     ///
-    /// The line of `Lock` or of `Store`, with nothing removed; an entry at an owner's name beyond the owners the
+    /// The line of `Lock` or of `Store`, with nothing removed; a count of owners above the most that one drive
+    /// takes, an entry at an owner's name beyond the owners the
     /// configuration counts, or one that cannot be read, with neither the store nor an installed record reset
     /// ([`uncounted`](Self::uncounted)); an owner's lock that is refused, a directory at the owner's name on
     /// another mount than the root among the causes, with neither the store nor an installed record reset, behind
     /// the sweeps that the locks taken ahead of it made of their directories' staging names; a
     /// configuration that does not stand at its
-    /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
+    /// path, or a kept file that cannot be read, and a record file of the supervisor that
     /// is no regular file, has more than one link, stands on another mount than the state directory, as a file
-    /// with one link that is mounted at its name does, or is a kept file under another name, with nothing
-    /// removed; then the failures of [`emptied_with`], and behind them a record file that did not empty.
+    /// with one link that is mounted at its name does, or is a kept file under another name: these are checked
+    /// behind the owners' sweeps and ahead of the installed records' removal, so no installed record is removed;
+    /// then the failures of [`emptied_with`], and behind them a record file that did not empty.
     fn reset_swept(&self, lock: &mut OwnerLock, swept: &mut Swept) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
         self.stored(lock).map_err(|other| other.to_string())?;
@@ -1854,15 +1868,17 @@ impl LabProvision {
     /// # Errors
     ///
     /// As the text its caller prints to its operator: another directory's lock, with nothing removed; another
-    /// store directory than the admitted one under the lock, with nothing removed; an entry at an owner's name
+    /// store directory than the admitted one under the lock, with nothing removed; a count of owners above the
+    /// most that one drive takes, or an entry at an owner's name
     /// beyond the owners the configuration counts, with neither the store nor an installed record reset; a
     /// configuration that no
-    /// longer stands at its path, with nothing removed; an owner's lock that is refused, a directory at the
+    /// longer stands at its path; an owner's lock that is refused, a directory at the
     /// owner's name on another mount than the root among the causes, with neither the store nor an installed
     /// record reset; a
     /// record file of the supervisor that is no regular
     /// file with one link, stands on another mount than the state directory or is a kept file under another
-    /// name, with nothing removed; then
+    /// name, each checked behind the owners' sweeps and ahead of the installed records' removal, so with no
+    /// installed record removed; then
     /// the failures of [`emptied_with`], and behind them a record file that did not empty.
     pub fn reset(self, lock: &mut OwnerLock) -> (Result<usize, String>, Swept) {
         let mut swept = Vec::new();

@@ -16,10 +16,11 @@ A read that fails behind the open is no answer of the lookup. The
 opener makes the comparison's read through `Opened::read`, so a
 `NotFound` of that read, which `statx` can answer on a held descriptor,
 is an `Other` error that names the read behind its open and no absent
-name; a `WouldBlock` of that read is `Other` as well, and no held lock.
-`recorded_owners` and `recorded_volumes` skip an owner whose name is
-absent at the lookup and no other, and the reset's line for an owner's
-lock says that the lock is held for the lock's own `WouldBlock` alone.
+name; a `WouldBlock` of that read is `Other` as well. `recorded_owners`
+and `recorded_volumes` skip an owner whose name is absent at the lookup
+and no other. The reset's line for an owner's lock no longer reads a
+`WouldBlock` of the owner's directory's comparison as a held lock; what
+another read inside the lock's take answers is as it was.
 
 Every caller of the opener gets the refusal: `OwnerLock::acquire_below`,
 through which the provision of a root of several owners and the start
@@ -34,6 +35,36 @@ quiet and leaves the mark and the files as they were. A restart whose
 root does not read asks the store for the other layouts, as it does
 for a root that shows another. An owner whose directory the opener
 refuses reads as one whose assignment's name cannot be read.
+
+The binder's own look at the owners of a root takes the same opener
+(`owners_root::check`): the owners below the state directory through
+the lock's directory, and the owners beside it through the drive's
+root, which it opens once. It read each owner's record by the
+directory's path, so the empty view of a mount over a recorded owner's
+directory read as an owner that records nothing. A directory that the
+opener refuses now refuses the placement.
+
+One search of the crate's sources for each read that the code makes of
+an owner's directory by itself found six that go through the opener:
+`OwnerLock::acquire_below`, with its four callers, `recorded_owners`,
+`recorded_volumes`, the provision's words on the assignments, and the
+binder's look below the state directory and beside it. Five stay
+outside it, each for its reason. The reset's look beyond the count
+(`Provision::uncounted`) opens each name without following it, for its
+metadata alone, and reads nothing in it. `drive_above` and `unmarked`
+read the directory above an owner's directory, which is no owner's
+directory. A bind, a release and a start take the directory that their
+caller names as their own state directory, and a binder that is given
+a link reads no mark of the root, as OWN-DIRECTORY states. The names
+`owner.<k>` of `held_memory` are the ranges' directories in the pool.
+And the configuration builds each owner's path and reads nothing.
+
+The line of the start that lifts a mark, for an entry at an owner's
+name that is no directory, asks the operator to identify that entry and
+to keep it, where it asked for its removal: the entry can be the key
+file or the configuration, placed at that name. The reboot stays.
+`docs/runbooks/failover/RB-hold-device.md` and
+`docs/runbooks/failover/RB-bind-volume.md` say the same.
 
 This replaces, in the entry of 2026-12-29 in
 [Decisions](../DECISIONS.md) that opens "The process of a drive's
@@ -105,3 +136,11 @@ layout. Of `crates/kestrike/src/storage/device/spdk/marked_start_tests.rs`:
 `a_lift_whose_read_fails_behind_the_open_of_a_recorded_owner_asks_no_card_and_keeps_the_mark`
 reads the list's error in the start's line, no card asked and the mark
 as it stood.
+`a_lift_over_a_file_at_a_spare_owner_s_name_keeps_the_mark_and_asks_for_no_removal`
+reads the refusal for a file at a spare owner's name, the mark as it
+stood and no word of a removal in the line. Of
+`crates/kestrike/src/bind/owners_root_tests.rs`:
+`the_binder_s_look_refuses_a_placement_over_an_owner_s_directory_of_another_mount`
+reads the placement's refusal for an empty directory of another mount
+at an owner's name, and its pass for one of the state directory's own
+mount.

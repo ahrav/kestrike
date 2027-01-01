@@ -539,7 +539,9 @@ pub(crate) fn reset_files(
         // lose bytes that are no record of this directory.
         let file = state.regular_placed(name.as_ref(), true).map_err(|error| {
             format!(
-                "supervisor's records: the entry {name:?} does not open, and nothing is removed: {error}"
+                "supervisor's records: the entry {name:?} does not open at the check of the supervisor's files, \
+                 which stands ahead of the installed records' removal, and the store and the installed records are \
+                 not reset: {error}"
             )
         })?;
         let opened = file.metadata().map_err(unread)?;
