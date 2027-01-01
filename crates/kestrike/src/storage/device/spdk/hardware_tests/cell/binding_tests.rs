@@ -318,6 +318,18 @@ fn the_authority_pair_of_the_head_form_is_the_gate_fixture_s_read_and_of_the_sta
     }
 }
 
+/// A turn read from another row of the plan, or a copy budget of the batch alone, gives other counts.
+#[test]
+fn the_turn_of_a_kind_is_its_plan_s_receive_batch_and_the_bytes_of_that_batch_and_one_fragment() {
+    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
+    // The plan receives 32 datagrams a turn over nvme and 16 over ebs and hdd.
+    let planned = |batch: u32| (!start_form).then_some((batch, (batch as usize + 1) * 8192));
+    assert_eq!(super::binding::arrival_turn("nvme"), planned(32));
+    assert_eq!(super::binding::arrival_turn("ebs"), planned(16));
+    assert_eq!(super::binding::arrival_turn("hdd"), planned(16));
+    assert_eq!(super::binding::arrival_turn("made"), None);
+}
+
 fn group_entries(group: &str) -> Vec<&str> {
     let (mut depth, mut from, mut entries) = (0usize, 0usize, Vec::new());
     for (at, c) in group.char_indices() {
