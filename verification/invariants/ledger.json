@@ -39,7 +39,7 @@
         "expect": "left: [\"key\", \"allocation\", \"earlier session\", \"cache version\"]"
       },
       "oracle": "The test makes each record itself, with one field changed from the identity it read ahead of the draws, and fixes the refusal of each. The bytes are delivered or not; no expected value comes from the read.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i1-ebs-later-extent-of-another-identity-exposes-nothing",
@@ -78,7 +78,7 @@
         "expect": "left: [\"key\", \"allocation\", \"session\", \"cache version\"]"
       },
       "oracle": "The fixture writes the payload and changes one field of one extent. The delivered bytes are compared with the payload up to that extent's start, and the expected mismatch is fixed for each field.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i1-ebs-hit-is-retained-and-witnessed",
@@ -117,7 +117,7 @@
         "expect": "witness violated: a hit on a mapping removed before its sample"
       },
       "oracle": "The kernel's own record of whether the mapping was visible when the sample was taken, the count and the incarnation on the slot's word, and the published payload, each fixed by the kernel apart from the reader's verdict.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i1-ebs-serve-fresh",
@@ -156,7 +156,7 @@
         "expect": "control recover-invalidated: Error: Invariant ServeFresh is violated."
       },
       "oracle": "A ghost cursor that the model records when an invalidation is issued and the floor that the client's observed acknowledgment raises. Recover reads neither.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i1-ebs-model-hit-is-live",
@@ -195,7 +195,7 @@
         "expect": "control keyops-mutant-invalidate-keeps-mapping: violation HitIsLive"
       },
       "oracle": "The model records each publication and each end of visibility as it makes them, in two sets that the lookup does not read.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i1-nvme-hit-is-the-last-published-version",
@@ -236,7 +236,7 @@
         "expect": "nvme: a GET answers bytes of a record that another key's or changed bytes replaced"
       },
       "oracle": "The test keeps the version it published last for each key, in the order of its own steps, and removes a key at its acknowledged INVALIDATE. It places the damage itself, by the bytes it finds on the medium. No expected value is read from the product.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i1-hdd-hit-is-the-last-published-version",
@@ -277,7 +277,7 @@
         "expect": "hdd: a GET answers bytes of a record that another key's or changed bytes replaced"
       },
       "oracle": "The test keeps the version it published last for each key, in the order of its own steps, and removes a key at its acknowledged INVALIDATE. It places the damage itself, by the bytes it finds on the medium. No expected value is read from the product.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i2-ebs-acknowledged-across-a-crashed-successor",
@@ -316,7 +316,7 @@
         "expect": "the next tenure lost an entry acknowledged on the page the crashed successor had not fenced"
       },
       "oracle": "The test fixes both intervals, and the first tenure's own returned Done says that they are acknowledged. The later tenure's coverage is asked for every version of both.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i2-ebs-acknowledged-invalidation-misses-after-takeover",
@@ -355,7 +355,7 @@
         "expect": "the standby serves the entry whose INVALIDATE the predecessor acknowledged"
       },
       "oracle": "The test names the invalidated key and writes its coverage entry through the predecessor's session. Whether the key hits is read by a lookup, apart from the load's own count of omitted entries.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i2-ebs-model-recovery-keeps-observed-invalidation",
@@ -394,7 +394,7 @@
         "expect": "control feed-trims-acknowledged: Error: Invariant ServeFresh is violated."
       },
       "oracle": "A ghost cursor that the model records when an invalidation is issued and the floor that the client's observed acknowledgment raises. Recover reads neither.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i2-ebs-model-invalidation-not-reinstated",
@@ -434,7 +434,7 @@
         "expect": "control join-coverage-preserve-mutant-acknowledged-entry-stays-live: violation InvalidationNotReinstated"
       },
       "oracle": "The coverage model's own record of each acknowledged INVALIDATE, compared with the preservation model's live entries.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i2-nvme-invalidation-across-generation",
@@ -473,7 +473,7 @@
         "expect": "a fill of a version invalidated at g is admitted at g + 1"
       },
       "oracle": "The test's expected refusal is the fill of the version the earlier tenure acknowledged, read from coverage admission after the successor's fence, not from the fill's own return alone.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i2-hdd-invalidation-across-generation",
@@ -512,7 +512,7 @@
         "expect": "a fill of a version invalidated at g is admitted at g + 1"
       },
       "oracle": "The test's expected refusal is the fill of the version the earlier tenure acknowledged, read from coverage admission after the successor's fence, not from the fill's own return alone.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i3-ebs-deposed-page-write-withdraws",
@@ -550,7 +550,7 @@
         "expect": "the buffered reply is dropped"
       },
       "oracle": "The fixture chooses the two sessions and records the held invalidation and send count independently of the old owner’s page-write result.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i3-ebs-no-predecessor-effect-behind-the-boundary",
@@ -589,7 +589,7 @@
         "expect": "control tenure-mutant-restart-ready-ignores-held: violation NoPredecessorEffectAfterFB"
       },
       "oracle": "The model stamps each landed write of an ended incarnation with a time of its own and each start with the time of its FB, and the statement compares the two times.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i3-nvme-released-volume-refuses-reads",
@@ -628,7 +628,7 @@
         "expect": "step b: behind the first release the volume refuses a read as closed"
       },
       "oracle": "Each expected value is a literal of the test: the refusal, the count of outstanding commands, the readiness and the lock's error kind. The lock is asked through its own directory, and the window is read from the authority, apart from the volume's read path.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i3-nvme-mint-requires-own-ack",
@@ -667,7 +667,7 @@
         "expect": "control mint-mutant-mint-from-the-read-phase: violation MintAfterBump"
       },
       "oracle": "The model records each commit of the store and each acknowledgment a slot accepted, apart from the slot's phase, and states the epoch apart from the helper that mints it.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i3-hdd-non-naming-read-withdraws",
@@ -705,7 +705,7 @@
         "expect": "an owner the record no longer names admits nothing"
       },
       "oracle": "Each case writes a known independent record change and observes the resulting state, admission and flip fields. The expected order is generation before attempt; an admitted read after the owner field changed violates the same oracle.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i3-hdd-ended-incarnation-mints-nothing",
@@ -744,7 +744,7 @@
         "expect": "control mint-mutant-late-reply-acknowledges: violation EndedMintsNothing"
       },
       "oracle": "The model keeps the set of slots that ended ahead of their mint and the set of mints, each written where the step happens.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i4-ebs-checkpoint-chunk-damage-is-local",
@@ -782,7 +782,7 @@
         "expect": "a row changed under its unit's chunk crc loads with its unit"
       },
       "oracle": "The fixture starts from the captured pre-fault list and removes entries whose rows span the independently selected unit. Resealing supplies counterfeit checksum evidence for the changed row and leaves the expected pre-fault set unchanged.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i4-ebs-recovery-binds-durable-record",
@@ -821,7 +821,7 @@
         "expect": "control publish-without-evidence: Error: Invariant AdmissionNeedsEvidence is violated."
       },
       "oracle": "The extents' contents on the modelled media, which Land alone writes. The binding is compared with them, and no action that makes a binding writes them.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i4-ebs-replayed-unit-matches-payload",
@@ -860,7 +860,7 @@
         "expect": "control suffix-mutant-cut-at-publish: violation RecoveredIntact"
       },
       "oracle": "The model keeps the identity each unit's payload was written under, apart from the entries that a replay restores.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i4-nvme-mixed-sectors-refuse-on-identity",
@@ -898,7 +898,7 @@
         "expect": "the root block's reader reads the mixed landing as Ok("
       },
       "oracle": "The fixture constructs CRC-valid mixtures from differing write identities and records their origin independently of the readers. No complete source write holds the hybrid bytes, and each reader has a fixed refusal for them.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i4-hdd-mixed-sectors-refuse-on-identity",
@@ -936,7 +936,7 @@
         "expect": "the root block's reader reads the mixed landing as Ok("
       },
       "oracle": "The fixture constructs CRC-valid mixtures from differing write identities and records their origin independently of the readers. No complete source write holds the hybrid bytes, and each reader has a fixed refusal for them.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i5-ebs-state-of-an-earlier-generation-is-refused",
@@ -975,7 +975,7 @@
         "expect": "unit 0 of session 0x300000004 decoded alone by a reader of session 0x400000004"
       },
       "oracle": "The refusal is a literal with both session numbers, and the loaded entries are compared with none. The slot is the one that loads its 60 entries for its own session.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i5-nvme-superseded-device-refused",
@@ -1015,7 +1015,7 @@
         "expect": "Instance: the old device at the open behind the label"
       },
       "oracle": "The test copies the old device's bytes ahead of the first open and compares them behind the last. The expected refusal is a literal, and the label it compares is the one the blank device's own start committed.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i5-nvme-served-where-written",
@@ -1054,7 +1054,7 @@
         "expect": "control kept-label-serves-old-state: Error: Invariant ServedWhereWritten is violated."
       },
       "oracle": "Each save tags its state with the device and the generation that wrote it. The invariant compares the tag with the device and the record's generation at the serve, and no action of the open reads the tag.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i5-hdd-superseded-device-refused",
@@ -1094,7 +1094,7 @@
         "expect": "Attached: the old device at the open ahead of the label"
       },
       "oracle": "The test copies the old device's bytes ahead of the first open and compares them behind the last. The expected refusal is a literal, and the label it compares is the one the blank device's own start committed.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i5-hdd-served-where-written",
@@ -1133,7 +1133,7 @@
         "expect": "control kept-label-serves-old-state: Error: Invariant ServedWhereWritten is violated."
       },
       "oracle": "Each save tags its state with the device and the generation that wrote it. The invariant compares the tag with the device and the record's generation at the serve, and no action of the open reads the tag.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i6-ebs-warm-after-simulated-process-death",
@@ -1172,7 +1172,7 @@
         "expect": "left: Err(\"RetainedSetServed\")"
       },
       "oracle": "The object numbers independently generate S and each payload, with object 5 selected as the sole exclusion. The frozen input mutant withholds the warm source despite unchanged media, as in the adjacent control, and should fail assert_retained with RetainedSetServed.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i6-ebs-standby-opens-the-same-volume-warm",
@@ -1211,7 +1211,7 @@
         "expect": "the standby lost 49 other entries of S"
       },
       "oracle": "The entries and their bytes come from the first tenure's own capture and the fixture's content by object number. The manifest and the metadata prefix are copied ahead of the takeover and compared behind it.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i6-ebs-cold-behind-a-damaged-suffix",
@@ -1250,7 +1250,7 @@
         "expect": "the incarnation behind the drop opens cold, with no saved entry installed"
       },
       "oracle": "The test fixes the damaged volume and copies the shard record ahead of the first incarnation. The cleared record is stated member by member from the read the first incarnation returned.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i6-ebs-model-warm-after-successor-crash",
@@ -1290,7 +1290,7 @@
         "expect": "control preserve-mutant-total-eviction-behind-a-fenced-crash: violation LossIsFaultLocal"
       },
       "oracle": "The model computes the entries of the named cut that a recovery owes, by a definition of its own beside the one by which the recovery loads.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i6-nvme-warm-behind-a-power-cut",
@@ -1331,7 +1331,7 @@
         "expect": "nvme, landing 0: the start behind the cut loses an object whose insert was durable"
       },
       "oracle": "The test keeps the version it published last for each key and takes the last key out where the landing it chose is short of the whole block. No expected value comes from the product.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i6-nvme-cold-behind-a-failed-check",
@@ -1372,7 +1372,7 @@
         "expect": "nvme: the start behind the refused one opens cold: Warm("
       },
       "oracle": "The test damages the block itself, at the place the shard record certifies. The cold start's answers are compared with what the test published in that start alone.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i6-hdd-warm-behind-a-power-cut",
@@ -1413,7 +1413,7 @@
         "expect": "hdd, landing 0: the start behind the cut loses an object whose insert was durable"
       },
       "oracle": "The test keeps the version it published last for each key and takes the last key out where the landing it chose is short of the whole block. No expected value comes from the product.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "i6-hdd-cold-behind-a-failed-check",
@@ -1454,7 +1454,7 @@
         "expect": "hdd: the start behind the refused one opens cold: Warm("
       },
       "oracle": "The test damages the block itself, at the place the shard record certifies. The cold start's answers are compared with what the test published in that start alone.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "s2-ebs-acceptance-atomic-unit",
@@ -1492,7 +1492,7 @@
         "expect": "lbads 9, standard 0 on ebs: S2 is Sealed exactly for a unit of whole 512-byte sectors below 4,096 bytes on nvme and hdd"
       },
       "oracle": "The test computes the allowed byte interval and sector multiple independently of block_write, and checks literal byte counts and S2 verdicts in the second pass. The first pass also checks typed malformed readings and requires the 4096-byte boundary to be reached.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "s2-nvme-acceptance-atomic-unit",
@@ -1530,7 +1530,7 @@
         "expect": "lbads 9, standard 0 on nvme: S2 is Sealed exactly for a unit of whole 512-byte sectors below 4,096 bytes on nvme and hdd"
       },
       "oracle": "The test computes the allowed byte interval and sector multiple independently of block_write, and checks literal byte counts and S2 verdicts in the second pass. The first pass also checks typed malformed readings and requires the 4096-byte boundary to be reached.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "s2-hdd-acceptance-atomic-unit",
@@ -1568,7 +1568,7 @@
         "expect": "lbads 9, standard 0 on hdd: S2 is Sealed exactly for a unit of whole 512-byte sectors below 4,096 bytes on nvme and hdd"
       },
       "oracle": "The test computes the allowed byte interval and sector multiple independently of block_write, and checks literal byte counts and S2 verdicts in the second pass. The first pass also checks typed malformed readings and requires the 4096-byte boundary to be reached.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "s3-nvme-shared-namespace-refuses",
@@ -1606,7 +1606,7 @@
         "expect": "nvme on 1d0f:cd01: with the sharing bit set S3 reads Accepted(SingleReach)"
       },
       "oracle": "The test sets NMIC bit 0 and independently specifies a SingleReach verdict for the clear control, SharedNamespace for the set case, and equality for the remaining slots.",
-      "status": "credited"
+      "status": "open"
     },
     {
       "id": "s3-hdd-shared-namespace-refuses",
@@ -1644,7 +1644,7 @@
         "expect": "hdd on 1d0f:8061: with the sharing bit set S3 reads Accepted(SingleReach)"
       },
       "oracle": "The test sets NMIC bit 0 and independently specifies a SingleReach verdict for the clear control, SharedNamespace for the set case, and equality for the remaining slots.",
-      "status": "credited"
+      "status": "open"
     }
   ],
   "excluded": [
