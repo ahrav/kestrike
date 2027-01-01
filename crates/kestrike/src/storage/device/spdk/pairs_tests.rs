@@ -418,7 +418,7 @@ fn two_held_reads_on_the_two_pairs_stay_unsent_behind_a_withdrawn_registration()
 
 /// Every place of both pairs of a local drive's attach holds a kept read of the largest transfer, and the scripted layer refuses a submit that finds no request left of those its own pair was allocated with. It would split a longer command and take a request for each part, which no kept read makes it do.
 ///
-/// A third turn takes one request from one pair alone, so the two counts differ by one: that pair refuses its last read, and the other finds a request for each.
+/// A third turn takes one request from one pair alone, so the two counts differ by one: that pair refuses its last read, and the other finds a request for each. A refusal ends the turn's sends, and the read kept first is sent last, so that one stands on the short pair. Where that is the second pair, a read of the first has left ahead of it and is still out.
 #[test]
 fn on_nvme_a_kept_read_in_each_place_of_each_pair_finds_its_request() {
     for short in [0, 1] {
@@ -444,49 +444,52 @@ fn on_nvme_a_kept_read_in_each_place_of_each_pair_finds_its_request() {
         let mut pages = vec![0u8; (depth * len) as usize];
         let whole = NonNull::from(&mut pages[..]).cast::<u8>();
         disk.mark_verified(DmaRange::new(whole, 0, depth * len));
-        let refuses = SCRIPT.with_borrow(|script| script.live_pairs[short]);
+        let live = SCRIPT.with_borrow(|script| [script.live_pairs[0], script.live_pairs[1]]);
         for turn in 1..=3 {
+            let (mut taken, mut refuses) = ([6, 6], Vec::new());
             if turn == 3 {
-                SCRIPT.with_borrow_mut(|script| *script.requests.get_mut(&refuses).unwrap() -= 1);
-            }
-            for token in 0..depth {
-                let at = (token * len) as usize;
-                // SAFETY: each token's range lies inside `pages`, apart from every other's.
-                let memory = DmaRange::new(unsafe { whole.add(at) }, at, len);
-                let device = DeviceRange::new(u64::from(3 * token * len), len).unwrap();
-                let token = CommandToken::from_raw(token.into());
-                // SAFETY: no reference into `pages` is made while a read is out.
-                let taken = unsafe { disk.submit_read(token, device, memory) };
-                assert_eq!(taken, Ok(()), "turn {turn}, read {token:?}");
+                taken[short] -= 1;
+                refuses.push(live[short]);
+                SCRIPT.with_borrow_mut(|script| {
+                    *script.requests.get_mut(&live[short]).unwrap() -= 1;
+                });
             }
             let sent = count(Call::Submit);
+            for read in 0..depth {
+                let at = (read * len) as usize;
+                // SAFETY: each token's range lies inside `pages`, apart from every other's.
+                let memory = DmaRange::new(unsafe { whole.add(at) }, at, len);
+                let device = DeviceRange::new(u64::from(3 * read * len), len).unwrap();
+                let token = CommandToken::from_raw(read.into());
+                // SAFETY: no reference into `pages` is made while a read is out.
+                let kept = unsafe { disk.submit_read(token, device, memory) };
+                assert_eq!(kept, Ok(()), "turn {turn}, read {read}");
+                if (turn, short, read) == (3, 1, 0) {
+                    SCRIPT.with_borrow_mut(|script| script.finished.push_back(0));
+                    assert!(pick(&mut disk, 1).is_empty(), "premise: it left and is out");
+                }
+            }
             let mut picked = Vec::new();
             while picked.len() < depth as usize && !disk.lost() {
                 let more = pick(&mut disk, depth as usize);
                 assert!(disk.lost() || !more.is_empty(), "turn {turn}: {picked:?}");
                 picked.extend(more);
             }
-            let (mut pairs, refused) = SCRIPT.with_borrow(|script| {
-                let pairs = |refused: bool| {
-                    let sent = script.submits[sent..].iter();
-                    sent.filter(|submitted| (submitted.rc != 0) == refused)
+            let of = |refused: bool| {
+                SCRIPT.with_borrow(|script| {
+                    (script.submits[sent..].iter())
+                        .filter(|submitted| (submitted.rc != 0) == refused)
                         .map(|submitted| submitted.qpair)
                         .collect::<Vec<_>>()
-                };
-                (pairs(false), pairs(true))
-            });
-            if turn == 3 {
-                assert_eq!(
-                    refused,
-                    [refuses],
-                    "the pair one request short, and no other"
-                );
-                break;
-            }
-            assert_eq!((refused, disk.lost()), (Vec::new(), false), "turn {turn}");
-            pairs.sort_unstable();
-            let each: Vec<usize> = pairs.chunk_by(|a, b| a == b).map(<[_]>::len).collect();
-            assert_eq!(each, [6, 6], "turn {turn}: every place of each pair");
+                })
+            };
+            let (found, refused) = (of(false), of(true));
+            let found = live.map(|pair| found.iter().filter(|at| **at == pair).count());
+            assert_eq!(
+                (found, refused, disk.lost()),
+                (taken, refuses, turn == 3),
+                "short {short}, turn {turn}: the reads that found a request on each pair, and the pair of a refused one"
+            );
         }
         stop(disk, registration);
     }
