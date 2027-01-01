@@ -4355,10 +4355,11 @@ fn the_state_dir_rule_refuses_where_the_overflow_user_id_is_unread_or_malformed(
 /// A path through the process file system leads to another directory for another process, so the rule refuses
 /// the first entry it opens there by the file system type that the entry's descriptor reports, ahead of any
 /// owner: `/proc/self/root/<directory>` is refused at `/proc`, though the directory behind the link passes
-/// the rule by its own path.
+/// the rule by its own path. The walk stops there: it opens `/` and `/proc` and nothing behind them.
 #[test]
 fn a_path_through_procfs_is_refused_at_proc() {
     use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    use std::path::PathBuf;
     let scratch = private_scratch("procfs");
     let state = scratch.path().join("state");
     fs::DirBuilder::new().mode(0o700).create(&state).unwrap();
@@ -4378,9 +4379,18 @@ fn a_path_through_procfs_is_refused_at_proc() {
         place(&state),
         "the premise: the path through /proc/self/root leads to the same directory"
     );
+    let opened = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    super::binder::OPENED.set(Some(Box::new({
+        let opened = opened.clone();
+        move |entry: &Path| opened.borrow_mut().push(entry.to_owned())
+    })));
+    let refused = private_state_dir(&through, owner);
+    super::binder::OPENED.set(None);
+    assert_eq!(refused, Err(PathBuf::from("/proc")));
     assert_eq!(
-        private_state_dir(&through, owner),
-        Err(std::path::PathBuf::from("/proc"))
+        *opened.borrow(),
+        [PathBuf::from("/"), PathBuf::from("/proc")],
+        "the entries the walk opened"
     );
 }
 

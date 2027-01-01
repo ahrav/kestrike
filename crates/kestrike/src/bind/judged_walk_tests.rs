@@ -31,17 +31,28 @@ fn place(entry: &fs::Metadata) -> (u64, u64) {
     (entry.dev(), entry.ino())
 }
 
-/// `walked` runs `act` immediately after the first open at `at` during the walk of `path`.
+thread_local! {
+    /// How many entries the last [`walked`] walk on this thread opened behind its first open of `at`.
+    static OPENED_BEHIND: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `walked` runs `act` immediately after the first open at `at` during the walk of `path`, and counts the
+/// entries the walk opens behind that open into [`OPENED_BEHIND`].
 fn walked(
     path: &Path,
     at: &Path,
     act: impl FnOnce() + 'static,
 ) -> Result<(PathBuf, (u64, u64)), (PathBuf, PathFault)> {
     let (at, mut act) = (at.to_owned(), Some(act));
+    let mut behind = None;
+    OPENED_BEHIND.set(0);
     OPENED.set(Some(Box::new(move |opened: &Path| {
-        if opened == at {
+        behind = behind.map(|behind: usize| behind + 1);
+        if opened == at && behind.is_none() {
+            behind = Some(0);
             act.take().into_iter().for_each(|act| act());
         }
+        OPENED_BEHIND.set(behind.unwrap_or(0));
     })));
     let trusted = Trusted::read(euid()).unwrap();
     let walked = trusted.judged(path);
@@ -72,6 +83,11 @@ fn a_directory_swapped_behind_the_last_entry_s_open_is_judged_as_the_walk_reache
     let refused = walked(&state, &shared, swap(&shared, &private, &aside));
     assert!(aside.join("state").is_dir(), "the swap ran");
     assert_eq!(refused, Err((shared, PathFault::Writable(0o777))));
+    assert_eq!(
+        OPENED_BEHIND.get(),
+        0,
+        "the walk opens nothing behind the entry it refuses"
+    );
 }
 
 /// The path reaches the world-writable directory through a link, and the swap runs behind the walk's open of
@@ -90,6 +106,11 @@ fn a_link_s_target_swapped_behind_the_last_entry_s_open_is_judged_as_the_walk_re
     let refused = walked(&hop.join("state"), &shared, swap(&shared, &private, &aside));
     assert!(aside.join("state").is_dir(), "the swap ran");
     assert_eq!(refused, Err((shared, PathFault::Writable(0o777))));
+    assert_eq!(
+        OPENED_BEHIND.get(),
+        0,
+        "the walk opens nothing behind the entry it refuses"
+    );
 }
 
 #[test]
