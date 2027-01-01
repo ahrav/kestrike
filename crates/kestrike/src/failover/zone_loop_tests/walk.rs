@@ -29,10 +29,10 @@ use crate::failover::retire::Target;
 use crate::failover::serving::State;
 use crate::failover::sim::host;
 use crate::failover::standbys::room;
-use crate::failover::zone_loop::actuate::Outcome;
+use crate::failover::zone_loop::actuate::{Outcome, Verdict};
 use crate::failover::zone_loop::directory::{Directory, DirectoryState, HostProjection};
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::plan::Survey;
+use crate::failover::zone_loop::plan::{Step, Survey};
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, UNCOUNTED};
 use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
 use crate::host::HostGate;
@@ -1026,7 +1026,8 @@ fn new_loop(unread: bool) -> NewLoop {
 /// neither a standby that the record already names nor the fresh need of a lost owner. Ahead of each reading of the
 /// hold the case reads that `third` is admissible: the warm-up is over, every agent's report advanced on this tick,
 /// every host reads live, the census and the host have room, and the host is listed active and states itself healthy.
-/// The same loop with no change counted starts the enrollment of `third` on the first tick of that hour.
+/// The same loop with no change counted reserves `third` on the first tick of that hour, and the census then holds its
+/// slot.
 ///
 /// A new loop holds no count and names `third`. The heartbeats of `first` read healthy under that mark (HOST-HEALTH in
 /// `host::agent`), `third` takes each of them in, and it sends no nomination, to whatever volume, shard or target. The
@@ -1077,13 +1078,22 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
 
     UNCOUNTED.set(true);
     let mut uncounted = taken_back();
-    let (survey, _) = uncounted.walk.tick();
+    let (survey, outcomes) = uncounted.walk.tick();
     UNCOUNTED.set(false);
+    let slot = slot_host(&uncounted.walk.cell, 1);
     let uncounted = (uncounted.walk.moves, uncounted.last_us);
     assert_eq!(uncounted, (moves.clone(), last_us));
     let ((state, _), _) = row(&survey);
     let starts = matches!(state, ShardState::Enrolling { host, .. } if host == third);
-    assert!(starts && enrolls(&survey), "{state:?}");
+    let reserved = |outcome: &Outcome| {
+        let reserve = matches!(outcome.step, Step::Reserve { host, .. } if host == third);
+        reserve && outcome.verdict == Verdict::Advance
+    };
+    assert!(
+        starts && outcomes.iter().any(reserved),
+        "{state:?}: {outcomes:?}"
+    );
+    assert_eq!(slot, Some(third));
 
     let [mut marked, unread] = [false, true].map(new_loop);
     let end = last_us + HOUR;
