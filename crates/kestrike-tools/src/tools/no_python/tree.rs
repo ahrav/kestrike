@@ -1792,15 +1792,20 @@ mod tests {
     /// one byte behind it, by which `held_within` tells a listing above the cap, is refused, and
     /// where its cap is 65,538 bytes, which the refused byte would not fill. A stream of 65,536
     /// bytes is returned also where that is its cap: the piece fills the cap, and no byte stands
-    /// behind it. The case holds that kind and no word of the sentence that `held_within` writes
-    /// from the error. A read that takes a refusal for the end of the stream, at every piece or
-    /// only where it holds its cap already, gives an empty listing, which reads as a tree with no
-    /// entry, or the first 65,536 bytes of a longer one. A read that asks for the room of one byte
-    /// more as soon as it holds its cap refuses a listing whose length is the cap. A read that
-    /// reserves by an allocation that aborts, for its first piece, for a later one or for each
-    /// piece that ends below its cap, ends the test executable.
+    /// behind it. The 65,537 bytes under the cap of 65,536 come once more in pieces of 32,768,
+    /// 32,768 and 1, as a pipe may give them, and the error is the same. The case holds that kind
+    /// and no word of the sentence that `held_within` writes from the error. A read that takes a
+    /// refusal for the end of the stream, at every piece or only where it holds its cap already,
+    /// gives an empty listing, which reads as a tree with no entry, or the first 65,536 bytes of a
+    /// longer one. A read that takes a piece shorter than it has room for as the end of the stream
+    /// gives the first 32,768. A read that asks for the room of one byte more as soon as it holds
+    /// its cap refuses a listing whose length is the cap. A read that reserves by an allocation
+    /// that aborts, for its first piece, for a later one or for each piece that ends below its
+    /// cap, ends the test executable.
     #[test]
     fn a_refused_reservation_for_a_child_s_output_is_an_error_under_both_bounds() {
+        use std::io::Read;
+
         use super::{capped, ceiled};
 
         let stream = vec![b'a'; 65_536];
@@ -1825,6 +1830,11 @@ mod tests {
             .map(|held| held.map(|bytes| bytes.len()).map_err(|error| error.kind()));
         let (all, none) = (Ok(65_536), Err(memory));
         assert_eq!(lengths, [all, none, none, all, none]);
+        let pieces = longer[..32_768].chain(&longer[32_768..65_536]);
+        let pieces = pieces.chain(&longer[65_536..]);
+        let held = crate::heap::limited(65_536, || ceiled(pieces, 65_536));
+        let length = held.map(|bytes| bytes.len()).map_err(|error| error.kind());
+        assert_eq!(length, none);
         assert!(ceiled(&longer[..], 65_537).expect("the memory is given") == longer);
     }
 
