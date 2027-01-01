@@ -3121,9 +3121,33 @@ fn patch_names(directory: &Path) -> Vec<OsString> {
     entries(directory).into_iter().filter(taken).collect()
 }
 
-/// Beside one patch stand a copy an editor left, a hidden file and a directory: the scan names
-/// the patch alone. A scan that read each entry stops at the directory, and one that took each
-/// name that holds `.patch` counts the editor's copy as a second patch of the same file.
+/// The bytes of the patch `path`, read as the tool's words read a patch of the set (row P3 of
+/// the install script's table): the open does not wait for a writer, and the kind is read from
+/// the descriptor it gives, so an entry that is no regular file, a FIFO with no writer among
+/// them, is refused ahead of any read of its bytes.
+fn patch_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut options = fs::OpenOptions::new();
+    let mut opened = options
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    if !opened.metadata()?.is_file() {
+        return Err(std::io::Error::other("the entry is no regular file"));
+    }
+    let mut bytes = Vec::new();
+    opened.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Beside one patch stand a copy an editor left, a hidden file, a directory and a FIFO with no
+/// writer under a patch's name: the scan names the patch and the FIFO, the two entries the
+/// install takes by their names, and the read of each gives the patch's bytes and refuses the
+/// FIFO by its kind. A scan that read each entry stops at the directory, one that took each
+/// name that holds `.patch` counts the editor's copy as a second patch of the same file, and a
+/// read that opened the FIFO as a file waits for a writer that never comes: the read runs on a
+/// thread of its own, and the case fails where it has not answered within the lane's limit.
 #[test]
 fn the_scan_of_a_patch_directory_names_the_entries_the_install_takes_alone() {
     let lane = Lane::new();
@@ -3132,7 +3156,23 @@ fn the_scan_of_a_patch_directory_names_the_entries_the_install_takes_alone() {
     for name in ["0001-one.patch", "0001-one.patch.orig", ".0002-two.patch"] {
         written(&directory.join(name), "+++ b/dpdk/config/meson.build\n");
     }
-    assert_eq!(patch_names(&directory), [OsString::from("0001-one.patch")]);
+    let pipe = directory.join("0003-pipe.patch");
+    drop(ran("mkfifo", &[pipe.as_os_str()], None));
+    assert_eq!(
+        patch_names(&directory),
+        ["0001-one.patch", "0003-pipe.patch"].map(OsString::from)
+    );
+    let (answer, answered) = std::sync::mpsc::channel();
+    let scanned = directory.clone();
+    std::thread::spawn(move || {
+        let read = |name: &str| patch_bytes(&scanned.join(name)).map_err(|error| error.to_string());
+        let _ = answer.send([read("0001-one.patch"), read("0003-pipe.patch")]);
+    });
+    let [patch, fifo] = answered
+        .recv_timeout(LIMIT)
+        .expect("the read of a FIFO with no writer waits for one");
+    assert_eq!(patch, Ok(b"+++ b/dpdk/config/meson.build\n".to_vec()));
+    assert_eq!(fifo, Err("the entry is no regular file".to_owned()));
 }
 
 /// An install record's header digest covers `rte_build_config.h`, into which the pinned DPDK's
@@ -3170,7 +3210,8 @@ fn the_checkout_s_patches_hold_dpdk_s_lookups_of_five_unused_libraries_to_not_fo
     let patches = top().join(PATCHES);
     let mut changing = Vec::new();
     for name in patch_names(&patches) {
-        let text = bytes(&patches.join(&name));
+        let path = patches.join(&name);
+        let text = patch_bytes(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         if String::from_utf8_lossy(&text).contains("\n+++ b/dpdk/config/meson.build\n") {
             written(&root.join("patches").join(&name), &text);
             changing.push(name);
