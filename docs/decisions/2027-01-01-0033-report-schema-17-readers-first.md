@@ -21,18 +21,24 @@ entries, 8 an entry. That entry stands for schema 16, and this decision
 replaces nothing else of it.
 
 Two readers follow in the same release. The guard of the alarm rows
-`read-failed-byte` and `write-failed-byte` names schema 17, so a monitor that
-holds this release's catalog raises one row for one failed command of a later
-build's host. The word `report` of `kestrike-reconciler` prints the gauge of
-a report of schema 17, and prints a report of schema 16 as before.
+`read-failed-byte` and `write-failed-byte` names schema 17, so a rise in a
+report of schema 17 never fires both rows of a pair. The guard reads the
+report's schema and not the entry. An agent can carry the entry of an owner
+process at link version 13 in such a report, with the byte count and no wide
+one, and then a rise fires neither row: an operator reads the byte over two
+reports, and the silence of the two rows clears no fault. The word `report`
+of `kestrike-reconciler` prints the gauge of a report of schema 17, and prints
+a report of schema 16 as before.
 
-Reason: with three declared peers the detector part of a report reads 0
-suspected and no dwell, as it does with none, so a reader of reports cannot
-tell the two apart. With a reader ahead of the writer, the deploy gate admits
+Reason: with three declared peers the detector part of a report can read 0
+suspected and no dwell, as it can with none, so those two readings do not tell
+the cases apart. With a reader ahead of the writer, the deploy gate admits
 this build beside the build before it and beside the one that writes schema
 17. A build that moved both at once would be refused `incompatible` beside
 every build before it. The gauge stands at the end of the host part and not
-beside the detector's other members, so each earlier offset stays.
+beside the detector's other members, so each earlier member keeps its offset
+in the host part and in an entry. The entries and the tag stand 17 bytes later
+in the frame.
 
 The cost: one release in which no report holds the gauge. Limit: a zone that
 skips this release meets the gate's refusal `incompatible` at the build that
