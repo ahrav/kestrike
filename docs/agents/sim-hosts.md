@@ -664,7 +664,8 @@ records that SHA-256 in `state.json` after the copy is synced, then
 removes every other copy. A copy whose encoding would pass 1,052,672
 bytes (1 MiB plus 4 KiB), or that cannot be stored, is refused and the
 previous copy stays in force. A copy also waits for the
-[profile probe](#the-profile-probe) of its build and profiles, and a copy
+[profile probe](#the-profile-probe) of its build, profiles and counts, and
+a copy
 the probe refuses leaves the previous copy in force. A read that fails
 or does not parse changes neither the copy in force nor the last
 documents that parsed, which still take force once their build is
@@ -704,11 +705,13 @@ member given twice keeps the reader's own line, which names a
 another type; where its last value is of another type, that value is
 refused by the member's name. The build comes from
 `current.json`. The whole copy takes force together, once the pair of
-its build and its profiles has a verdict that admits it. With the build
-and the set of `profiles` of the copy in force, that verdict stands, so
+its build and what the probe asks of it, its profiles and its counts,
+has a verdict that admits it. With the build, the set of `profiles` and
+the `counts` of the copy in force, that verdict stands, so
 a change to any other field applies to the next stint. A change to the
-set of `profiles`, or a new build, applies to the first stint that
-starts after its probe admits the pair; while the pair is refused or
+set of `profiles` or to `counts`, or a new build, applies to the first
+stint that starts after its probe admits the pair; while the pair is
+refused or
 has no verdict, the previous copy stays in force with every field. Of
 an accepted copy, a change to the build, `name` or `counts` opens a new
 root, because a root binds one build, one campaign and one set of
@@ -727,8 +730,22 @@ text and exit 2: its copy comes into
 force unprobed, and a sweep that meets such a profile exits 2 before any worker
 starts, which counts as a failed stint.
 
+A sweep also holds its `counts` against the listing before its first run:
+against each profile, each control it schedules beside one and each
+history the archive lists. So a mistyped count, or one below what a new
+build's history needs, would end every sweep of every host that takes
+the document. The probe of a document with `counts` asks the build for
+this too, by the sweep's own rule, and the refusal names the count, as
+`unlisted count restart` or
+`history h6-get: actors lies outside 13..=18446744073709551615`. A build
+whose launcher takes `--profile` and no `--set` answers such a probe with
+its usage text. The probe then asks it once more without the counts: its
+profiles are judged, and a count it cannot sweep ends the sweep, as a
+failed stint, with no note ahead of it.
+
 A verdict belongs to a pair: the build and the document's profiles,
-sorted and distinct. The build is the one the runner would sweep the
+sorted and distinct, with its counts. The build is the one the runner
+would sweep the
 latest documents with: the build `current.json` names when it is on disk
 and no fetch of it runs, else the last fetched build under the same
 condition, else the build of the copy in force under the same condition.
@@ -740,16 +757,19 @@ against `builds/<build>/record.json` and runs
 
 ```sh
 builds/<build>/campaign sim capabilities --archive builds/<build>/archive \
-  --artifacts <state>/probe --profile <names>
+  --artifacts <state>/probe --profile <names> [--set KEY=COUNT]...
 ```
 
-with the names joined by commas, waits at most 600 seconds on the
-monotonic clock for the command, and tries to remove `probe/` when the
-command ends. A new pair waits for a running probe to end. The probe
-judges the profiles alone. The sweep's other refusals still end the
+with the names joined by commas and one `--set` for each count, waits at
+most 600 seconds on the
+monotonic clock for each command, and tries to remove `probe/` when the
+command ends. A new pair waits for a running probe to end. The probe of a
+document without `counts` judges the profiles alone. The sweep's other
+refusals then still end the
 sweep itself: another manifest version or other recorder constraints, a
-cluster line without its generator or minima, a count outside its listed
-range, a control that declares no failure, or, under a listing below
+cluster line without its generator or minima, a control that the archive
+does not list or
+that declares no failure, or, under a listing below
 version 4, a history that expects no pass: such a listing declares no
 failure for it. A listing of version 4 or later holds a `fails` line
 for each history that expects no pass. One that lacks the line does not
@@ -760,12 +780,13 @@ with a code other than 0 and 2, and the probe gives no verdict.
 | --- | --- |
 | exit 0 | the pair is admitted |
 | exit 2 with `usage: campaign sim` first on standard error | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
-| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses; a launcher that refuses the archive itself also exits 2, with that reason |
+| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses, or what the sweep at these counts would end on; a launcher that refuses the archive itself also exits 2, with that reason |
 | any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
 
 A verdict takes effect when the runner next builds the copy, which it
 does at its start and at the start of each stint. A document that names a
-new set of profiles therefore waits for its probe and for the next stint
+new set of profiles or other counts therefore waits for its probe and for
+the next stint
 after it, and a fetched build is probed when its fetch returns. While a
 probe runs, the previous copy stays in force and `assignment_error` reads
 as before. With no copy in force, as at a first start, the runner stays
@@ -789,9 +810,10 @@ field of the document waits for that verdict. A restart forgets
 every verdict. After a restart the pair of the copy
 that `state.json` names counts as admitted without a probe while its
 build is on disk as that copy's commit records it. A probe that
-returns after the runner's pair changed, to another build or another
-set of profiles, is dropped, whatever it says, with one exception: a
-refusal of the fetched build under the latest document's profiles is
+returns after the runner's pair changed, to another build, another
+set of profiles or other counts, is dropped, whatever it says, with one
+exception: a
+refusal of the fetched build under the latest document is
 kept where that build stopped being the runner's choice because it
 fails its check, so that the next stint
 [forgets the build](#fetching-a-build).
@@ -2430,6 +2452,10 @@ needs more than its limit can be killed on the host, which the sweep
 lists as a suspect of class `out of memory`. The
 [measured partition](#measured-partition) says how its `memory` was
 chosen from a worker's measured peak.
+
+`check` asks no build either: a profile or a count that the build cannot
+sweep passes it, and the [profile probe](#the-profile-probe) of each host
+refuses the copy.
 
 ## Fuzz host
 

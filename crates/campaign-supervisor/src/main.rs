@@ -158,7 +158,7 @@ mod launcher {
     pub(super) const USAGE: &str = "usage: campaign sim archive --output DIR [--cargo PATH]
        campaign sim run --archive DIR --manifest PATH [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim inspect BUNDLE --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
-       campaign sim capabilities --archive DIR [--profile NAME[,NAME...]] [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
+       campaign sim capabilities --archive DIR [--profile NAME[,NAME...] [--set KEY=COUNT]...] [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim replay BUNDLE --archive DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim replay --from-run DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
        campaign sim reduce --from-run DIR --output DIR [--artifacts DIR] [--run-id ID] [--watchdog SECONDS]
@@ -200,7 +200,8 @@ mod launcher {
     }
 
     /// Unknown, repeated, empty or missing required flags, stray arguments and
-    /// a refused watchdog value return `None`.
+    /// a refused watchdog value return `None`. `--set` alone may repeat, and
+    /// it needs `--profile`.
     /// Parses one launcher command with its frozen input and output paths.
     pub(super) fn launcher_args(args: &[OsString]) -> Option<Command> {
         let (command, mut rest) = args.split_first()?;
@@ -237,6 +238,7 @@ mod launcher {
             "capabilities" => &[
                 "--archive",
                 "--profile",
+                "--set",
                 "--artifacts",
                 "--run-id",
                 "--watchdog",
@@ -284,14 +286,17 @@ mod launcher {
             _ => return None,
         };
         let mut values = BTreeMap::new();
+        let mut settings = Vec::new();
         while let [flag, value, more @ ..] = rest {
             let flag = flags.iter().find(|known| flag == **known)?;
-            if value.is_empty() || values.insert(*flag, value.clone()).is_some() {
+            if *flag == "--set" {
+                settings.push(value.to_str()?.to_owned());
+            } else if value.is_empty() || values.insert(*flag, value.clone()).is_some() {
                 return None;
             }
             rest = more;
         }
-        if !rest.is_empty() {
+        if !rest.is_empty() || (!settings.is_empty() && !values.contains_key("--profile")) {
             return None;
         }
         let archive = values.remove("--archive").map(PathBuf::from);
@@ -345,6 +350,7 @@ mod launcher {
                     }
                     None => Vec::new(),
                 },
+                settings,
             },
             "reduce" => match (positional, path("--from-run")) {
                 (Some(bundle), None) => Input::Reduce {
@@ -503,12 +509,14 @@ mod launcher {
         }
 
         #[test]
-        fn capabilities_take_their_profiles_as_one_comma_separated_value() {
-            let capabilities = |profiles: &[&str]| {
+        fn capabilities_take_their_profiles_as_one_value_and_each_count_as_its_own() {
+            let counted = |profiles: &[&str], settings: &[&str]| {
+                let owned = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect();
                 Some(Command::Launch(
                     Input::Capabilities {
                         archive: "a".into(),
-                        profiles: profiles.iter().map(|name| (*name).to_owned()).collect(),
+                        profiles: owned(profiles),
+                        settings: owned(settings),
                     },
                     Options {
                         artifacts: "target/kestrike-sim".into(),
@@ -517,6 +525,10 @@ mod launcher {
                     },
                 ))
             };
+            let capabilities = |profiles: &[&str]| counted(profiles, &[]);
+            let set = ["--set", "turns=64", "--profile", "a", "--set", "taps=8"];
+            let line = [&["capabilities", "--archive", "a"][..], &set].concat();
+            assert_eq!(parsed(&line), counted(&["a"], &["turns=64", "taps=8"]));
             assert_eq!(
                 parsed(&["capabilities", "--archive", "a"]),
                 capabilities(&[])
@@ -547,6 +559,9 @@ mod launcher {
                 ],
                 &["inspect", "b", "--archive", "a", "--profile", "a"],
                 &["run", "--archive", "a", "--manifest", "m", "--profile", "a"],
+                &["capabilities", "--archive", "a", "--set", "turns=64"],
+                &["capabilities", "--archive", "a", "--profile", "a", "--set"],
+                &["run", "--archive", "a", "--manifest", "m", "--set", "b=1"],
             ] {
                 assert_eq!(parsed(refused), None, "{refused:?}");
             }

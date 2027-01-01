@@ -213,21 +213,34 @@ impl Args {
             .unwrap_or(Ok(default))
     }
     fn settings(&self, canonical: bool) -> Result<BTreeMap<crate::record::Text, u64>, Error> {
-        self.settings
-            .iter()
-            .map(|setting| {
-                let (key, value) = setting
-                    .split_once('=')
-                    .ok_or_else(|| Error::Rejected("setting requires KEY=COUNT".into()))?;
-                if key == "root" {
-                    return Err(Error::Rejected(format!(
-                        "--set {setting} is refused: a run's root is its seed, which admission derives"
-                    )));
-                }
-                Ok((text(key)?, decimal(value, canonical)?))
-            })
-            .collect()
+        settings(&self.settings, canonical)
     }
+}
+
+/// The counts that the `--set KEY=COUNT` values `settings` give. `canonical`
+/// refuses a count with a leading zero.
+///
+/// # Errors
+///
+/// [`Error::Rejected`] for a value of another form and for the key `root`.
+pub(crate) fn settings(
+    settings: &[String],
+    canonical: bool,
+) -> Result<BTreeMap<crate::record::Text, u64>, Error> {
+    settings
+        .iter()
+        .map(|setting| {
+            let (key, value) = setting
+                .split_once('=')
+                .ok_or_else(|| Error::Rejected("setting requires KEY=COUNT".into()))?;
+            if key == "root" {
+                return Err(Error::Rejected(format!(
+                    "--set {setting} is refused: a run's root is its seed, which admission derives"
+                )));
+            }
+            Ok((text(key)?, decimal(value, canonical)?))
+        })
+        .collect()
 }
 
 fn decimal(value: &str, canonical: bool) -> Result<u64, Error> {

@@ -72,6 +72,9 @@ pub enum Input {
         /// `capabilities` reports the first profile that fails the
         /// `assignable` check.
         profiles: Vec<String>,
+        /// The `KEY=COUNT` values of a sweep of `profiles`. With one or more,
+        /// `capabilities` refuses what that sweep would refuse to freeze.
+        settings: Vec<String>,
     },
     /// A fresh replay of a raw bundle.
     Replay { archive: PathBuf, bundle: PathBuf },
@@ -160,9 +163,14 @@ pub fn sim(input: &Input, options: &Options) -> Ended {
     let (name, ran) = match input {
         Input::Manifest { archive, manifest } => ("run", command.run(archive, manifest)),
         Input::Bundle { archive, bundle } => ("inspect", command.inspect(archive, bundle)),
-        Input::Capabilities { archive, profiles } => {
-            ("capabilities", command.capabilities(archive, profiles))
-        }
+        Input::Capabilities {
+            archive,
+            profiles,
+            settings,
+        } => (
+            "capabilities",
+            command.capabilities(archive, profiles, settings),
+        ),
         Input::Replay { archive, bundle } => {
             ("replay", command.replay_bundle(archive, bundle, None))
         }
@@ -482,12 +490,23 @@ pub(super) struct Command {
 }
 
 impl Command {
-    fn capabilities(&mut self, path: &Path, profiles: &[String]) -> Result<Stop, Stop> {
+    fn capabilities(
+        &mut self,
+        path: &Path,
+        profiles: &[String],
+        settings: &[String],
+    ) -> Result<Stop, Stop> {
         let mut archive = self.load(path)?;
         let listing = self.listing(&mut archive)?;
+        let refused = |error: crate::campaign::Error| rejected(error.to_string());
         for name in profiles {
-            crate::campaign::assignable(&listing, name)
-                .map_err(|error| rejected(error.to_string()))?;
+            crate::campaign::assignable(&listing, name).map_err(refused)?;
+        }
+        if !settings.is_empty() {
+            let counts = crate::campaign::settings(settings, true).map_err(refused)?;
+            let profiles: Vec<Text> = profiles.iter().map(|name| text(name)).collect();
+            crate::campaign::sweepable(&profiles, &counts, &archive.pins(), &listing)
+                .map_err(refused)?;
         }
         Ok(Stop(
             Sim::Counts,

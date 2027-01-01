@@ -102,6 +102,14 @@ pub const CASES: &[(&str, fn())] = &[
         a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it,
     ),
     (
+        "a_refused_count_keeps_the_old_copy_and_the_stored_record_names_it",
+        a_refused_count_keeps_the_old_copy_and_the_stored_record_names_it,
+    ),
+    (
+        "a_launcher_without_the_set_flag_still_judges_the_profiles",
+        a_launcher_without_the_set_flag_still_judges_the_profiles,
+    ),
+    (
         "a_launcher_without_the_profile_flag_admits_the_copy_unprobed",
         a_launcher_without_the_profile_flag_admits_the_copy_unprobed,
     ),
@@ -2327,6 +2335,93 @@ fn a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it() {
     );
 }
 
+/// A count that the build refuses costs no stint, as a refused profile costs none. The document here
+/// names a count that no listing of the build holds, as a mistyped key does: the copy in force goes on,
+/// no sweep takes the count, and the stored record names it. The repaired document is swept.
+fn a_refused_count_keeps_the_old_copy_and_the_stored_record_names_it() {
+    let case = Case::new("probe-count");
+    let build = case.build("one");
+    let counted = |key: &str, count: u64| {
+        let mut assignment = Case::assignment(&build, &["a"], 1);
+        assignment["counts"] = json!({key: count});
+        case.write_assignment(&assignment);
+    };
+    let took = |case: &Case, count: &str| {
+        let starts = case.events("sweep", "start");
+        starts
+            .iter()
+            .any(|start| args_of(start, "--set") == [count])
+    };
+    case.script("counts.refused", "restart");
+    counted("restarts", 20);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let digest = case.runner_state()["assignment"].clone();
+    counted("restart", 20);
+    let refusal =
+        format!("the profile probe of builds/{build} refused the copy: unlisted count restart");
+    let named = |case: &Case| stored_assignment_error(case).as_deref() == Some(refusal.as_str());
+    case.wait_for("a refusal or a sweep of the count", |case| {
+        named(case) || took(case, "restart=20")
+    });
+    let record = case.health_now();
+    assert!(
+        !took(&case, "restart=20"),
+        "the refused counts took force: {record:#}"
+    );
+    let refused = case.events("sweep", "start").len();
+    case.wait_for("two stints behind the refusal", |case| {
+        case.events("sweep", "start").len() >= refused + 2
+    });
+    assert_eq!(
+        case.runner_state()["assignment"],
+        digest,
+        "the old copy stays recorded"
+    );
+    counted("restarts", 21);
+    case.wait_for("a stint of the repaired count", |case| {
+        took(case, "restarts=21")
+    });
+    stop(runner);
+    assert!(!took(&case, "restart=20"), "a sweep took the refused count");
+}
+
+/// A launcher that predates `--set` answers a probe of counts with its usage. It is asked again about
+/// the profiles alone, so its counts are swept with no note, and a profile that it cannot sweep is
+/// still refused ahead of a stint.
+fn a_launcher_without_the_set_flag_still_judges_the_profiles() {
+    let case = Case::new("probe-no-set");
+    let build = case.build("one");
+    let counted = |profile: &str| {
+        let mut assignment = Case::assignment(&build, &[profile], 1);
+        assignment["counts"] = json!({"restarts": 20});
+        case.write_assignment(&assignment);
+    };
+    case.script("capabilities.no_set", "");
+    case.script("capabilities.refused", "x");
+    counted("a");
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let first = case.events("sweep", "start")[0].clone();
+    assert_eq!(args_of(&first, "--set"), ["restarts=20"]);
+    assert_eq!(stored_assignment_error(&case), None);
+    counted("x");
+    let refusal = format!(
+        "the profile probe of builds/{build} refused the copy: profile x has no listed held bounds"
+    );
+    case.wait_for("the refused profile", |case| {
+        stored_assignment_error(case).as_deref() == Some(refusal.as_str())
+    });
+    stop(runner);
+    assert!(!swept_profiles(&case).contains(&"x".to_owned()));
+    let asked: Vec<(String, usize)> = probes(&case)
+        .iter()
+        .map(|probe| (arg(probe, "--profile"), args_of(probe, "--set").len()))
+        .collect();
+    let twice = |name: &str| [(name.to_owned(), 1), (name.to_owned(), 0)];
+    assert_eq!(asked, [twice("a"), twice("x")].concat());
+}
+
 fn a_launcher_without_the_profile_flag_admits_the_copy_unprobed() {
     const NOTE: &str = "the build's launcher takes no --profile; its profiles went unprobed";
     let case = Case::new("probe-usage");
@@ -2344,7 +2439,11 @@ fn a_launcher_without_the_profile_flag_admits_the_copy_unprobed() {
     assert_eq!(stopped["assignment_error"], NOTE, "{stopped:#}");
     let swept = swept_profiles(&case);
     assert!(swept.iter().all(|profiles| profiles == "a"), "{swept:?}");
-    assert_eq!(probed(&case), ["a"]);
+    assert_eq!(
+        probed(&case),
+        ["a", "a"],
+        "one probe asks with the counts and once more without them"
+    );
 }
 
 fn a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint() {

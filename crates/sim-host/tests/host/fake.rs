@@ -310,20 +310,34 @@ fn archive(case: &Path, args: &[String]) -> u64 {
     0
 }
 
+/// The first count of `args`' `--set KEY=COUNT` values that the case's `counts.refused` names, as a
+/// listing that holds no such count refuses it.
+fn unlisted<'a>(case: &Path, args: &'a [String]) -> Option<&'a str> {
+    let refused = fs::read_to_string(case.join("counts.refused")).unwrap_or_default();
+    args.windows(2)
+        .filter(|pair| pair[0] == "--set")
+        .filter_map(|pair| pair[1].split_once('='))
+        .map(|(key, _)| key)
+        .find(|key| refused.split_whitespace().any(|listed| listed == *key))
+}
+
 fn capabilities(case: &Path, args: &[String]) -> u64 {
     let archive = PathBuf::from(flag(args, "--archive").unwrap_or_default());
     let profile = flag(args, "--profile");
     log(
         case,
         &json!({"event": "capabilities", "command": "campaign", "t": now_ms(),
-                "archive": archive, "profile": profile}),
+                "archive": archive, "profile": profile, "args": args}),
     );
     if fs::read(archive.join("worker")).ok().as_deref() != Some(b"worker".as_slice()) {
         eprintln!("campaign sim capabilities: the archive's worker differs from its record");
         return 2;
     }
     if let Some(names) = &profile {
-        if case.join("capabilities.usage").exists() {
+        let set = args.iter().any(|arg| arg == "--set");
+        if case.join("capabilities.usage").exists()
+            || (set && case.join("capabilities.no_set").exists())
+        {
             eprintln!("usage: campaign sim archive --output DIR [--cargo PATH]");
             return 2;
         }
@@ -348,6 +362,10 @@ fn capabilities(case: &Path, args: &[String]) -> u64 {
                 "rejected",
                 format!("profile {name} has no listed held bounds"),
             );
+            return 2;
+        }
+        if let Some(key) = unlisted(case, args) {
+            ended("rejected", format!("unlisted count {key}"));
             return 2;
         }
     }
@@ -390,6 +408,10 @@ fn lines(campaign: &str, index: usize, count: u64) -> String {
 }
 
 fn sweep(case: &Path, args: &[String], root: &Path, index: usize, code: u64) -> u64 {
+    if let Some(key) = unlisted(case, args) {
+        eprintln!("campaign sweep: unlisted count {key}");
+        return 2;
+    }
     if (2..=4).contains(&code) {
         eprintln!("campaign sweep: a scripted failure with code {code}");
         return code;

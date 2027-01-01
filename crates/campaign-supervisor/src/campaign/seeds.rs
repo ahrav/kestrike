@@ -2406,31 +2406,30 @@ fn stored(plan: &Plan, build: &Text) -> Result<Option<Progress>, Error> {
     Ok(Some(progress))
 }
 
-/// The progress of the sweep root of `plan` and the path of the manifest
-/// of each of its profiles, of `controls` and of `histories`, frozen
-/// against `listing` and written under the root. A root without `stored` progress is bound here to the build of
-/// `pins` and the plan's campaign and counts, once every profile's
-/// request has frozen: a sweep the listing refuses binds no root, and
-/// `sweep.json` is written before a manifest and before the sweep's
-/// first worker starts.
+/// What a sweep freezes for one profile: its manifest, the class that the
+/// listing gives it and whether it is a history that declares a failure.
+type Manifest<'a> = (String, Option<&'a Class>, bool);
+
+/// The manifest of each of `profiles` at `counts`, frozen against `listing`
+/// for the sweep of `campaign`. Nothing is written.
 ///
 /// # Errors
 ///
 /// [`Error::Rejected`] for a profile or count `listing` refuses, for a
 /// listed control that declares no failure, for a control with a
 /// declared failure that `listing` holds with another class and for a
-/// listed history that expects no pass and declares no failure, before
-/// anything is written;
-/// [`Error::Held`] for a failed write under the root.
-fn bound(
-    plan: &Plan,
+/// listed history that expects no pass and declares no failure;
+/// [`Error::Held`] where `stored` holds a control's totals for a profile
+/// that is none.
+fn manifests_of<'a, 'b>(
+    profiles: impl Iterator<Item = &'b Text>,
+    (campaign, counts): (&Text, &BTreeMap<Text, u64>),
     pins: &Pins,
-    listing: &Listing,
-    (controls, histories): (&[Text], &[Text]),
-    stored: Option<Progress>,
-) -> Result<(Progress, BTreeMap<String, PathBuf>), Error> {
+    listing: &'a Listing,
+    stored: Option<&Progress>,
+) -> Result<BTreeMap<String, Manifest<'a>>, Error> {
     let mut frozen = BTreeMap::new();
-    for profile in plan.profiles.iter().chain(controls).chain(histories) {
+    for profile in profiles {
         if frozen.contains_key(profile.as_str()) {
             continue;
         }
@@ -2451,8 +2450,7 @@ fn bound(
         // agree. A history is counted as a history.
         let control = class == Some(&Class::Control);
         let declared = controls::named(profile.as_str()).is_some();
-        let kept = stored.as_ref();
-        let kept = kept.and_then(|progress| progress.profiles.get(profile.as_str()));
+        let kept = stored.and_then(|progress| progress.profiles.get(profile.as_str()));
         let earned = |totals: &Totals| totals.caught > 0 || totals.missed > 0;
         if !declared && !failing_history && kept.is_some_and(earned) {
             return Err(Error::Held(format!(
@@ -2474,10 +2472,10 @@ fn bound(
         }
         let request = Request {
             profile: profile.clone(),
-            campaign: plan.campaign.clone(),
+            campaign: campaign.clone(),
             run: 0,
             attempts: ATTEMPTS,
-            counts: plan.counts.clone(),
+            counts: counts.clone(),
         };
         let (_, manifest) = super::freeze::freeze(listing, pins.clone(), &request).map_err(
             |error| match error {
@@ -2492,6 +2490,57 @@ fn bound(
             (manifest, class, failing_history),
         );
     }
+    Ok(frozen)
+}
+
+/// Whether a sweep of `profiles` at `counts` freezes every manifest that it
+/// needs from the archive of `pins`: a count applies to the profiles, to
+/// their scheduled controls and to every listed history.
+///
+/// # Errors
+///
+/// [`Error::Rejected`] with the reason that the sweep itself ends with.
+pub(crate) fn sweepable(
+    profiles: &[Text],
+    counts: &BTreeMap<Text, u64>,
+    pins: &Pins,
+    listing: &Listing,
+) -> Result<(), Error> {
+    let controls = controls_of(profiles, listing)?;
+    let histories = histories_of(listing)?;
+    let every = profiles.iter().chain(&controls).chain(&histories);
+    // The campaign of a manifest shows in its derived seed alone.
+    let campaign = super::text("probe")?;
+    manifests_of(every, (&campaign, counts), pins, listing, None)?;
+    Ok(())
+}
+
+/// The progress of the sweep root of `plan` and the path of the manifest
+/// of each of its profiles, of `controls` and of `histories`, frozen
+/// against `listing` and written under the root. A root without `stored` progress is bound here to the build of
+/// `pins` and the plan's campaign and counts, once every profile's
+/// request has frozen: a sweep the listing refuses binds no root, and
+/// `sweep.json` is written before a manifest and before the sweep's
+/// first worker starts.
+///
+/// # Errors
+///
+/// The errors of [`manifests_of`], before anything is written, and
+/// [`Error::Held`] for a failed write under the root.
+fn bound(
+    plan: &Plan,
+    pins: &Pins,
+    listing: &Listing,
+    (controls, histories): (&[Text], &[Text]),
+    stored: Option<Progress>,
+) -> Result<(Progress, BTreeMap<String, PathBuf>), Error> {
+    let frozen = manifests_of(
+        plan.profiles.iter().chain(controls).chain(histories),
+        (&plan.campaign, &plan.counts),
+        pins,
+        listing,
+        stored.as_ref(),
+    )?;
     let mut progress = match stored {
         Some(progress) => progress,
         None => {
