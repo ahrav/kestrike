@@ -5114,7 +5114,9 @@ pub(super) fn stood(result: &Value) -> Option<&'static str> {
 /// also where that read found the key: `reuse` read the miss behind the same recovery, and a miss of an owed
 /// fill fails the cycle at whichever of the two reads it was met. The report counts such a key in
 /// `missed_failing` or `missed_passing` and outside `missed_noted`, which holds what the standing check's own
-/// reads missed. [`misses`] takes the rows
+/// reads missed. A key that both reads missed is judged by each read's own rows, the standing check's miss by
+/// the whole ledger and the record's by the rows ahead of its first count: it fails where one of the two
+/// fails, and it is counted once. [`misses`] takes the rows
 /// of each interrupted start's session inside its `owed`, and every row of the session of a clean start: a start
 /// of `opens` below the latest interrupted one that is no interrupted start, whose tenure ended in a clean stop
 /// that settled each act its owner acknowledged. A fill of a tenure that stopped clean so stays owed behind each
@@ -5231,8 +5233,19 @@ pub(super) fn ruled(
         .filter(|key| !missed.contains(key))
         .collect();
     let read = reused.map(|reused| ahead(ledger, reused.pass[0]));
-    let (unserved, excused) = misses(read.as_ref().unwrap_or(ledger), &sessions, &found, flight);
-    let passing = passing + excused;
+    let read = read.as_ref().unwrap_or(ledger);
+    let (mut unserved, excused) = misses(read, &sessions, &found, flight);
+    let mut passing = passing + excused;
+    // A key that both reads missed is judged by each read's own rows: the standing check's miss by the whole
+    // ledger, as above, and the record's by the rows ahead of its first count. It fails where one of the two
+    // fails, and it is counted once.
+    let one = |rows: &Ledger, key: u64| misses(rows, &sessions, &BTreeSet::from([key]), flight);
+    for &key in reused.into_iter().flat_map(|reused| &reused.missed) {
+        let (counted, excused) = one(ledger, key);
+        if missed.contains(&key) && counted == 0 && one(read, key).0 > 0 {
+            (unserved, passing) = (unserved + 1, passing - excused);
+        }
+    }
     // The filled keys that either read missed, the standing check's and the reuse record's: the words of an
     // answer that lowers no debt name those of them that were filled above the record's count.
     let either: BTreeSet<u64> = missed.union(&found).copied().collect();

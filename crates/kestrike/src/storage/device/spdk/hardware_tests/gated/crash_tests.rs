@@ -12115,11 +12115,15 @@ fn a_reuse_record_of_a_pass_over_200_000_keys_reads_as_published_under_its_exerc
 /// bytes of a key whose last row ahead of the pass is an invalidation, and which a later row fills again, is
 /// no read of that pass, and a record that names a key over a first count of 0 read nothing: each is
 /// refused, and its cycle is no result and reads no `check:1`, though the whole ledger holds each key as
-/// filled.
+/// filled. A key that the standing check's first read missed too is judged by each read's own rows: behind the
+/// invalidation the whole ledger holds key 0 as no filled key and excuses that check's own miss of it, and the
+/// record's miss still fails the cycle; where no row invalidates it both misses fail, and the key counts once.
+/// A judgment that leaves such a key to the standing check's rows alone passes the first of the two.
 #[test]
 fn a_reuse_record_is_held_to_the_rows_ahead_of_its_first_count_whatever_a_later_row_holds() {
     let later = SESSION + (1 << 32);
-    let judged = |rows: &[(Op, u64, u64, u64)], reused: &Reused| {
+    // `scan` holds the keys that the standing check's first read missed, with the count that it prints of them.
+    let read = |rows: &[(Op, u64, u64, u64)], reused: &Reused, scan: (&[u64], u64)| {
         let owed = rows.iter().filter(|row| row.3 == SESSION).count() as u64;
         let mut record = held_record("asked", (0, 0), &[]);
         (record.ask, record.acked, record.owed) = (Some(1), owed, owed);
@@ -12136,12 +12140,12 @@ fn a_reuse_record_is_held_to_the_rows_ahead_of_its_first_count_whatever_a_later_
             written: owed,
         };
         let result = json!({"ok": true, "reason_code": "opened warm"});
-        let report = json!({"missed_fills": 0, "result": result});
+        let report = json!({"missed_fills": scan.1, "result": result});
         let (report, verdict) = ruled(
             (&interrupted, &[(1, SESSION), (2, later)]),
             Some(reused),
             (&rows_of(rows), stream, None),
-            &BTreeSet::new(),
+            &scan.0.iter().copied().collect(),
             (result, report),
         );
         let verdict = verdict.map(|result| result["reason_code"].clone());
@@ -12151,6 +12155,7 @@ fn a_reuse_record_is_held_to_the_rows_ahead_of_its_first_count_whatever_a_later_
             result_of(&report).is_null(),
         )
     };
+    let judged = |rows: &[(Op, u64, u64, u64)], reused: &Reused| read(rows, reused, (&[], 0));
     // A record of start 2 as one pass writes it: the keys it read, its misses and its hit with other bytes,
     // over the span of its two counts.
     let pass = |keys: &[u64], missed: &[u64], other: &[u64], span: [u64; 2]| {
@@ -12170,6 +12175,17 @@ fn a_reuse_record_is_held_to_the_rows_ahead_of_its_first_count_whatever_a_later_
         judged(&rows, &pass(&[0, 3, 4], &[0], &[], [3, 5])),
         (Ok(json!("check:missed-fill")), json!(1), false),
         "the miss of a key that a later round invalidated is the miss of an owed fill"
+    );
+    assert_eq!(
+        read(&rows, &pass(&[0, 3, 4], &[0], &[], [3, 5]), (&[0], 0)),
+        (Ok(json!("check:missed-fill")), json!(1), false),
+        "the same miss where the standing check's first read missed the invalidated key too"
+    );
+    let kept: Vec<_> = owed.iter().chain(&refills).copied().collect();
+    assert_eq!(
+        read(&kept, &pass(&[0, 3, 4], &[0], &[], [3, 5]), (&[0], 1)),
+        (Ok(json!("check:missed-fill")), json!(1), false),
+        "a key that both reads missed, and that both reads' rows owe, counts once"
     );
     let refused = |(verdict, _, void): (Result<Value, String>, Value, bool), row: &str| {
         let refusal = verdict.expect_err(row);
