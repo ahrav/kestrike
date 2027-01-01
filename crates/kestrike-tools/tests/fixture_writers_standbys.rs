@@ -387,18 +387,39 @@ const DESCENDANT: &str = "KESTRIKE_STANDBYS_DESCENDANT";
 #[cfg(target_os = "linux")]
 const REQUESTED: u64 = 20;
 
-/// The writer gives its job the limit it was asked for, whole, and the stop at that limit ends
-/// the job's process group.
+/// The seconds behind its own start at which the job's leader ends by itself: half a limit
+/// behind the requested limit and half a limit ahead of twice that limit.
+#[cfg(target_os = "linux")]
+const OWN_END: u64 = REQUESTED * 3 / 2;
+
+/// The case's own cutoff for the writer's whole run: its start, the requested limit and the stop
+/// of its job, beside other cases. It rests on no limit of the writer's.
+#[cfg(target_os = "linux")]
+const WITHIN: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// The writer gives its job the limit it was asked for, whole and no longer, and the stop at
+/// that limit ends the job's process group.
 ///
-/// The stand-in starts a descendant in the job's process group and waits for it. The descendant
-/// carries the case's token, ignores SIGTERM, takes the read end of a gate, a FIFO whose writer
-/// the case holds, writes its own stat record beside the stand-in's file and then reads the
-/// gate: no clock ends the descendant, and it lives until the case has looked. The case pins it
-/// through a process descriptor while the job runs. The writer then runs into its limit. It
-/// returns no sooner than the requested seconds behind a reading taken ahead of its start, with
-/// the sentence of that limit, and the pinned descendant has ended, which the SIGKILL of the
-/// group's stop alone brings about. A writer that gives its job a shorter limit than it was
-/// asked for returns inside the requested seconds.
+/// The stand-in starts a descendant in the job's process group and becomes a sleeper that ends
+/// by itself [`OWN_END`] seconds behind its start. The descendant carries the case's token,
+/// ignores SIGTERM, takes the read end of a gate, a FIFO whose writer the case holds, writes
+/// its own stat record beside the stand-in's file and then reads the gate: no clock ends the
+/// descendant, and it lives until the case has looked. The case pins it through a process
+/// descriptor while the job runs. It waits for the descendant's marker until the writer has
+/// ended, so a writer that starts its job late is pinned as a prompt one is. The writer then
+/// runs into its limit. It returns no sooner than the requested seconds behind a reading taken
+/// ahead of its start, with the sentence of that limit, and the pinned descendant has ended,
+/// which the SIGKILL of the group's stop alone brings about.
+///
+/// A writer that gives its job a shorter limit than it was asked for returns inside the
+/// requested seconds. A writer that waits longer than it was asked for, up to twice the limit,
+/// meets a leader that has ended by itself: it stops no group, whatever sentence it writes, and
+/// the descendant lives at the case's look.
+///
+/// The writer runs under `bounded` with the case's cutoff [`WITHIN`], so a writer that never
+/// returns fails the case there, ahead of any look at the descendant. The job leads a process
+/// group of its own, which that cutoff's signal does not reach: its leader ends by itself, and
+/// the drop of the gate's writer and of the pin end the descendant.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
@@ -429,7 +450,7 @@ fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
             "#!/bin/sh\n{DESCENDANT}={token} /bin/sh -c 'trap \"\" TERM; \
              gate=\"${{0%/*}}/gate\"; {GATE_TAKEN}; read -r s < /proc/$$/stat; \
              printf \"%s\\n\" \"$s\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.member\"; \
-             read -r s <&4' \"$0\" </dev/null >/dev/null 2>&1 &\nwait\n"
+             read -r s <&4' \"$0\" </dev/null >/dev/null 2>&1 &\nexec sleep {OWN_END}\n"
         ),
     );
     let marker = scratch.0.join("stub.member");
@@ -447,12 +468,13 @@ fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
     ];
     let (done, ran, pinned) = std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
+            let mut command = std::process::Command::new(crate::fixture_writers::BINARY);
+            command.arg(top()).arg(TOOL).args(args);
             let begun = Instant::now();
-            let done = run(TOOL, &args);
+            let done = crate::restart::bounded(command, WITHIN);
             (done, begun.elapsed())
         });
-        let begun = Instant::now();
-        while !marker.exists() && begun.elapsed() < limit {
+        while !marker.exists() && !writer.is_finished() {
             std::thread::sleep(Duration::from_millis(1));
         }
         let pinned = records(&marker)
@@ -473,7 +495,9 @@ fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
                     }
                 }
             });
-        let (done, ran) = writer.join().expect("the writer's thread ends");
+        let (done, ran) = writer
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
         (done, ran, pinned)
     });
     let pinned = pinned.unwrap_or_else(|error| panic!("setup: {error}"));
