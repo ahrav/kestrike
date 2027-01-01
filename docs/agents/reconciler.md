@@ -6207,7 +6207,9 @@ exits 1 and the service manager starts the unit again 75 s later.
 Hold the unit's lock through both commands, and require `whole` and no standing
 R1 hold. Read this unit's
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
-evidence. A full read with no watermark referral in it passes, unless an
+evidence. A full read passes only on the positive evidence required by
+[the watermark rules](#watermark-rules), with no open watermark referral,
+and not if an
 outside write is known, a disable is recorded there with no escalation behind
 it, or that step's history read shows a run of this unit that ended at exit 3 or
 4, or that printed `ClientWithdrawn`, `status did not publish`,
@@ -6249,8 +6251,8 @@ shows nothing of it, since a unit that was enabled behind its stop reads
 and a `disable` behind a stop drops all three. The read that shows it is
 `systemctl show -p ExecMainStatus -p ExecMainStartTimestamp -p InvocationID kestrike-reconciler`,
 whose empty `InvocationID` says that nothing was kept. The runbooks read those
-values of a stopped unit. Enable the unit on a host that runs it only when the
-hold and watermark checks above permit it.
+values of a stopped unit. Withhold the enable with a start on a host whose
+unit runs, under [the watermark rules](#watermark-rules).
 
 Read a first deployment's start as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
@@ -6391,9 +6393,10 @@ with the site's own settings carried over, and reload the service manager
 reads of the last `status.json` that
 `docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
 under "What the code does": `part.owners_ended` beside
-`part.flags.store`, and `directory_read`. Restart the unit
-(`systemctl restart kestrike-reconciler`), since without a restart the
-former file runs until its next exit. Read the new run as step 3 of
+`part.flags.store`, and `directory_read`. Under
+[the watermark rules](#watermark-rules) stop the unit, then start it by
+step 3's start rule; until then the former file runs. Read the new run as
+step 3 of
 `docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
 run prints its `status_schema=` line, take its running-file record, also
 where a record of the status reader entry covers the file: that step
@@ -6527,7 +6530,8 @@ Match the last `Started` and its ending to the saved run, by its
 `InvocationID` where retained and by the saved `Started` where the unit lost
 the ID. Apply the enable's watermark checks to that run, including exit 3 or
 4 and its four diagnostics even on a stop or signal. Answer `yes` only if
-the checks permit this start; a settlement must cover this run and this act.
+the checks, including [the watermark rules](#watermark-rules), permit this
+start; a settlement must cover this run and this act.
 On an intervening run, an unread or unsettled ending, a new write or loss of
 control over other starts or writers, answer `no`, leave the unit and files
 as found and escalate with the replies to `{escalation_owner}` as in step 3.
@@ -6965,7 +6969,9 @@ store service or EC2 stands behind them.
 
 The run opens the store table once, by `DescribeTable`, and reads the
 table its name names for the life of the run. Keep the configured `table`
-bound to one table for that life: stop the service before you delete,
+bound to one table for that life: only if
+[the watermark rules](#watermark-rules) permit the whole operation, stop
+the service before you delete,
 restore or repoint the table, as steps R1 to R3 of
 [RB-store-degraded](../runbooks/failover/RB-store-degraded.md#store-restore)
 state. Those steps start a unit again in one case alone, step R1's

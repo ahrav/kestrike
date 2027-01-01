@@ -1039,7 +1039,7 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     | --- | --- | --- | --- |
     | 1 | No reply, or a reply that does not print all seven names. A name with nothing behind its `=`, as `Job=`, is printed. | The read failed. | Start and repair nothing. Escalate to `{escalation_owner}` with what the command printed. |
     | 2 | A `LoadState` other than `loaded` | The service manager holds no unit that it can start: `not-found` shows that none is installed on this host, and every other word, as `masked` or `bad-setting`, a unit file that it refuses. | Start nothing. For `not-found`, confirm the host is `{reconciler_host}`; the unit is installed and enabled as [the reconciler guide](../../agents/reconciler.md#deployment) states before this procedure applies. Escalate to `{escalation_owner}` with the reply. |
-    | 3 | `ActiveState=active` | The unit runs. | Issue no start. A unit that prints no line, a unit whose loop refuses the directory file and a unit that the `moved-unserved` row sent here take their branches below, and the last one's branch restarts it. A run that ended ahead of the active one takes the branch of its ending by the journal read, with no start. |
+    | 3 | `ActiveState=active` | The unit runs. | Issue no start. A unit that prints no line, a unit whose loop refuses the directory file and a unit that the `moved-unserved` row sent here take their branches below, and the last one's branch is subject to [the watermark rules](#watermark-rules). A run that ended ahead of the active one takes the branch of its ending by the journal read, with no start. |
     | 4 | A `Job` that is not empty, or an `ActiveState` other than `inactive`, `failed` and `activating` with the `SubState` `auto-restart` | The service manager has queued a job for the unit, as the start of a restart it scheduled, or the unit is between two states. | Issue no start. Take the wait below. |
     | 5 | An `InvocationID` with no value | The service manager kept nothing of the last run: a stopped unit that no loaded unit refers to reads so. The reply classes the unit, and its enablement does not. | The journal read below gives the ending, and rows 6 to 8 give the branch by it. |
     | 6 | `ExecMainCode=1` with an `ExecMainStatus` of 2, 3, 4 or 126 | The run ended by an exit that the unit does not restart (`RestartPreventExitStatus=2 3 4 126`). | Issue no start on this reply, whatever an earlier reply read. Take that exit's branch. |
@@ -1130,9 +1130,8 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     replies. A
     repair of another cause does not end this. Where a branch
     asked that the file is the one the service last wrote, that check is owed again ahead of each retry, until a
-    run has printed `opened, TableId` or its first status line over the checked file. After the history read
-    below, an ordinary stop with no sign of such a write, no unsettled withdrawal or watermark refusal and no
-    such check still open owes no further proof of the file's history.
+    run has printed `opened, TableId` or its first status line over the checked file. An ordinary stop does
+    not dispense with [the watermark rules](#watermark-rules).
 
     An earlier withdrawal or watermark refusal, for every start of this step and ahead of each removal of a name
     of the watermark. A boot can hide an exit 3 or 4 behind a later exit. In Bash read
@@ -1227,7 +1226,9 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
 
     The restart of a running unit, which the branch of the `moved-unserved` row alone gives, goes by a read of
     its own. Make the read again directly ahead of it, under the same lock and behind the reads that stand ahead
-    of a start. Restart the unit only where that reply fits row 3 with an empty `Job` and holds the
+    of a start. Make the restart as a stop and then a start by the start rule above, under
+    [the watermark rules](#watermark-rules), only where that reply fits row 3 with an empty `Job` and holds
+    the
     `InvocationID` of the reply that selected the branch. Every other reply gets no restart: record it in place of
     the earlier one and take the table from its first row. The record of the rows whose `moved` is an object is
     made ahead of a restart as well. Where the restart command exits above 0, or has not returned at 600 s, the
@@ -1744,11 +1745,10 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     replies that print different `InvocationID`s: the unit stopped or restarted inside the interval, and no
     reading of this branch counts. Classify the unit anew by step 1's Action.
   - A running unit that the `moved-unserved` row of [RB-route-standby-capacity](RB-route-standby-capacity.md)
-    sent here: record from `status.json` the shard, its owner and the row's `moved`, then
-    `sudo systemctl restart kestrike-reconciler`, behind this step's read of step R1's evidence as ahead of
-    every start and by the read of a running unit's restart above. Make it only behind a read of
-    `part.owners_ended` at 0, as [What the code does](#what-the-code-does) states that read and its exception for
-    this tree's service, and behind the answer that the paragraph on a wave at work asks. The new loop holds no count of a shard's
+    sent here: record from `status.json` the shard, its owner and the row's `moved`;
+    [the watermark rules](#watermark-rules) permitting, stop the unit and then start it by the start rule
+    above, behind passing R1, running-unit, `part.owners_ended` and wave readings. The new loop holds no count
+    of a shard's
     owner changes, no mark and no reading of that row, for the named shard and for every other shard of the
     zone, so a shard that read `MoveBound` can change its owner up to twice more. The restart stops no owner
     process and ends no attach.
@@ -1847,7 +1847,8 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     Keep the unit stopped and escalate to `{escalation_owner}` with the reply and the journal's line. A limit
     above those counts, or a line that names another error: repair what the line named, and
     the disk under `{state_dir}` where it named an error of the disk or no line stands;
-    start once only when the original table is unchanged,
+    under rule B of [the watermark rules](#watermark-rules) start once only when the original table is
+    unchanged,
     `{state_dir}/watermark` is the file the service last wrote (no restore, snapshot or rename touched it since the
     service started), and you have established, from `{host_change_record}`, that no mount was made over the
     entry or taken off it since the service started: the record covers the whole time from the service's start
@@ -1866,7 +1867,7 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     too
     where its line reads `the watermark did not record: the watermark file has more than one hard link`, and ahead
     of a start that the `Log` branch allows over a file with a link count above 1. The start of an exit 3 that
-    arrives here keeps that branch's three conditions: the original table
+    arrives here keeps rule B and that branch's three conditions: the original table
     is unchanged, no restore, snapshot or rename touched the file since the service started, and
     `{host_change_record}` shows, by that branch's reading, that no mount was made over the entry or taken off it since the service started.
     Before removing a name or starting after either exit, with the other writers of the file held as above,
@@ -2167,8 +2168,10 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     raised the running process's limit, or where a build that sets no limit of its own ran under a unit file
     that sets none ([the reconciler guide](../../agents/reconciler.md#deployment)): a dump
     holds the directory's keys, the key that seals the status and the role's credentials, so leave what the
-    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped,
-    start it once, by the start rule above. When the next run also ends by exit 1, by another
+    host kept of it on `{reconciler_host}`, send it to nobody and name it to `{escalation_owner}`. The unit restarts by itself after 75 s, unless a stop ended the run;
+    when it is stopped, start it once, by the start rule above and only where rule B of
+    [the watermark rules](#watermark-rules) holds, since a death by a signal leaves the final tick unproved.
+    When the next run also ends by exit 1, by another
     status of this branch or by a signal, the
     same one or another (a panic after a kill, say), and the two stand in a row, this step's Deviation judges the two runs, with both runs'
     journal lines.
