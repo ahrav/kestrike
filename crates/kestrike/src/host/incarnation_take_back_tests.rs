@@ -255,7 +255,8 @@ struct Ends {
     said: Vec<Said>,
     /// What the cold fallback of a bring-up that ended short of `Live` came to.
     fallback: Option<Fell>,
-    /// Whether the shard record behind it names a checkpoint.
+    /// Whether the shard record behind it names a checkpoint, the one that the record ahead of it named with the same
+    /// cut.
     checkpoint: bool,
     /// Whether the record named the host in no role, so the incarnation waited.
     unnamed: bool,
@@ -406,7 +407,7 @@ impl Begins {
 fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     let (link, taken) = (Link::default(), RefCell::new(Vec::new()));
     let take = || (taken.borrow_mut()).extend(std::iter::from_fn(|| link.status.take()));
-    let (from, logged) = (road(&world.store), commands(&world.registry).len());
+    let (before, logged) = (shard_now(&world.store), commands(&world.registry).len());
     let mut reading = begins.reading;
     let mut park = take;
     let drive = Drive {
@@ -434,8 +435,9 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     let statuses = taken.take();
     let part = ran.status.recovery(0);
     let record = shard_now(&world.store);
+    let named = |record: &ShardRecord| Some((record.checkpoint?, record.cut));
     let ends = Ends {
-        from,
+        from: road_of(&before),
         to: road_of(&record),
         exit: ending.exit,
         open: ending.open,
@@ -443,7 +445,7 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
         recovery: (part.kind, part.outcome, part.check, part.next, part.store),
         said: statuses.iter().map(said).collect(),
         fallback: ending.fallback,
-        checkpoint: record.checkpoint.is_some(),
+        checkpoint: named(&record).is_some() && named(&record) == named(&before),
         unnamed: ending.role == Some(Role::Unnamed),
     };
     (ends, statuses)
