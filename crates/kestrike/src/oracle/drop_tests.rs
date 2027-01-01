@@ -4852,9 +4852,27 @@ fn restored_behind_the_capture(supplied: u32, later: u32) -> (History, OpId) {
     (s.finish(), hit)
 }
 
+/// The operations and captures of `K` in `history`, each of which its order search places.
+fn placed(history: &History) -> usize {
+    let rows: Vec<_> = history.rows().iter().collect();
+    let log = super::tenure::ActivationLog::of(&rows).expect("an activation log");
+    let live: Vec<_> = (rows.iter().copied())
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    let derived = super::candidates::Derived::of(&live, &log);
+    let captured = rows.iter().filter(|row| row.kind == ActionKind::Captured);
+    super::candidates::key_ops(&live, &derived, K).len() + captured.count()
+}
+
+/// What an order search answers that is handed more operations than it has places for.
+const TOO_WIDE: Result<Option<Inconclusive>, (super::verdict::RuleText, OpId)> =
+    Ok(Some(Inconclusive::SearchBound {
+        limit: super::bounds::SEARCH_BOUND,
+    }));
+
 /// A search takes as many operations as a history that admission takes can hold, on
-/// either side of the capture. A wider one, which only a caller that asks no
-/// admission can hand over, reads the search's bound.
+/// either side of the capture. It has a place for 128 operations. One more, which only
+/// a caller that asks no admission can hand over, reads the search's bound.
 #[test]
 fn the_widest_history_that_admission_takes_stays_within_the_order_search() {
     let judged = |supplied: u32, later: u32| {
@@ -4894,11 +4912,18 @@ fn the_widest_history_that_admission_takes_stays_within_the_order_search() {
             unexpected.push(format!("a removal of the only restore, {later}: {ended:?}"));
         }
     }
-    let limit = super::bounds::SEARCH_BOUND;
-    let (wider, _, rows) = judged(u128::BITS, 0);
-    assert!(rows > admitted);
-    if wider != Ok(Some(Inconclusive::SearchBound { limit })) {
-        unexpected.push(format!("more operations than a search takes: {wider:?}"));
+    let places = u128::BITS as usize;
+    let least = placed(&restored_behind_the_capture(0, 0).0);
+    for (operations, due) in [(places, Ok(None)), (places + 1, TOO_WIDE)] {
+        let supplied = (operations - least) as u32;
+        assert_eq!(
+            placed(&restored_behind_the_capture(supplied, 0).0),
+            operations
+        );
+        let (read, _, _) = judged(supplied, 0);
+        if read != due {
+            unexpected.push(format!("{operations} operations: {read:?}"));
+        }
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
@@ -5042,7 +5067,7 @@ fn evicted_behind_two_hits_beside_a_fill() -> (History, OpId) {
 }
 
 /// A history of as many lookups as admission takes stays within the order search, behind a restore and inside
-/// one. A hit that an eviction waits for counts beside one that it does not wait for.
+/// one. Beside hits as beside restores, a search takes 128 operations and no more. A hit that an eviction waits for counts beside one that it does not wait for.
 #[test]
 fn lookups_that_fill_an_admitted_history_stay_within_the_order_search() {
     let revived = rule!("a recovery-safe exclusion was revived after restart");
@@ -5067,6 +5092,16 @@ fn lookups_that_fill_an_admitted_history_stay_within_the_order_search() {
         assert_eq!(lookups, hits as usize);
         if held != Ok(None) {
             unexpected.push(format!("{hits} hits behind a restore: {held:?}"));
+        }
+    }
+    let places = u128::BITS as usize;
+    let least = placed(&restored_behind_hits(1, 0).0);
+    for (operations, due) in [(places, Ok(None)), (places + 1, TOO_WIDE)] {
+        let history = || restored_behind_hits(1, (operations - least) as u32);
+        assert_eq!(placed(&history().0), operations);
+        let (read, _, _) = judged(history());
+        if read != due {
+            unexpected.push(format!("hits among {operations} operations: {read:?}"));
         }
     }
     let around = |outcome: Outcome| most(&|lookups| restored_around_lookups(outcome, lookups));
