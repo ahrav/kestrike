@@ -1012,10 +1012,10 @@ fn a_file_is_opened_beneath_the_held_prefix_and_no_link_is_followed_behind_its_r
 /// The variable that names the file in which the library [`ASKED`] writes.
 const ASKED_FILE: &str = "SPDK_SYS_ASKED_FILE";
 
-/// A library for `LD_PRELOAD` whose `open64` hands each call on to the C library. Ahead of one
-/// that creates a file exclusively, it adds a line to the file that [`ASKED_FILE`] names: the mode
-/// that the call asks for, in octal, a space and the path. The standard library creates a file
-/// through `open64` on glibc.
+/// A library for `LD_PRELOAD` whose `open64` and `mkdir` hand each call on to the C library. Ahead
+/// of each `mkdir` and of an open that creates a file exclusively, it adds a line to the file that
+/// [`ASKED_FILE`] names: the mode that the call asks for, in octal, a space and the path. The
+/// standard library creates a file through `open64` on glibc and a directory through `mkdir`.
 const ASKED: &str = r#"
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::io::Write;
@@ -1040,12 +1040,21 @@ pub unsafe extern "C" fn open64(path: *const c_char, flags: c_int, mode: u32) ->
         unsafe { std::mem::transmute(next) };
     unsafe { next(path, flags, mode) }
 }
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mkdir(path: *const c_char, mode: u32) -> c_int {
+    asked(path, mode);
+    let next = unsafe { dlsym(-1isize as *mut c_void, c"mkdir".as_ptr()) };
+    let next: unsafe extern "C" fn(*const c_char, u32) -> c_int =
+        unsafe { std::mem::transmute(next) };
+    unsafe { next(path, mode) }
+}
 "#;
 
 /// The modes that the lines of `file`, which the library [`ASKED`] wrote, hold for `path`, each in
 /// the order of the calls.
 fn asked_for(file: &Path, path: &Path) -> Vec<u32> {
-    let lines = std::fs::read_to_string(file).unwrap();
+    let lines = std::fs::read(file).unwrap();
+    let lines = String::from_utf8_lossy(&lines);
     let lines = lines.lines().map(|line| line.split_once(' ').unwrap());
     lines
         .filter(|(_, asked)| Path::new(asked) == path)
@@ -6002,6 +6011,7 @@ pub(crate) struct Warm {
     rows: Option<String>,
     locale: Option<&'static str>,
     mask: u32,
+    asked: Option<[PathBuf; 2]>,
 }
 
 #[cfg(not(spdk_sys_asan))]
@@ -6315,6 +6325,7 @@ impl Warm {
             rows: None,
             locale: None,
             mask: 0o022,
+            asked: None,
         }
     }
 
@@ -6323,6 +6334,8 @@ impl Warm {
     /// configures, and Cargo treats the case's path as literal text. `digest` is the value of
     /// `SPDK_SYS_ARCHIVES`, and `None` starts Cargo with the variable unset. Cargo and each process
     /// below it run under the umask `mask`, 022 where a case sets no other, whatever the caller's.
+    /// Where a case sets `asked`, they run under the first path, the library [`ASKED`], which writes
+    /// in the second.
     fn cargo<'d>(
         &self,
         words: &[&str],
@@ -6362,6 +6375,9 @@ impl Warm {
         }
         if let Some(locale) = self.locale {
             command.env("LC_ALL", locale);
+        }
+        if let Some([library, file]) = &self.asked {
+            command.env("LD_PRELOAD", library).env(ASKED_FILE, file);
         }
         for (name, _) in std::env::vars_os() {
             let bytes = name.as_encoded_bytes();
@@ -7863,8 +7879,12 @@ fn a_link_under_a_handed_digest_takes_no_archive_of_the_libdir_that_the_script_d
 /// and of others, 0600, 0755 and 0640: the library's line names the one copy beside the plan's in
 /// a build that hands the digest on and no copy in the other. A build that gives a copy its
 /// archive's bits whole or one mode for every archive fails, and so does one that leaves a copy
-/// the mode of its creation. So does one that makes either directory under the mask of the run
-/// alone: under 022 a plain directory beside the published one is not closed to others.
+/// the mode of its creation.
+///
+/// The two builds under 022 run under the library [`ASKED`]: the script asks for mode 0700 at the
+/// one creation of `archives.staged` and, in the build that hands the digest on, of
+/// `archives.attempt`. So a directory that is open while it is filled and closed ahead of its
+/// publishing fails. The two builds under 077 run under no library.
 #[cfg(not(spdk_sys_asan))]
 #[test]
 fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_has() {
@@ -7881,6 +7901,8 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
     for (archive, mode) in [(&nvme, 0o620), (&env, 0o1757), (&own, 0o662)] {
         set_mode(archive, mode);
     }
+    let library = crate::generators_tests::built(&warm.tree.0, "cdylib", "asked", ASKED);
+    let asked = warm.tree.0.join("asked-modes");
     for (mask, measure, digest) in [
         (0o022, None, APPLIED),
         (0o022, Some("measured"), ""),
@@ -7888,6 +7910,8 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         (0o077, Some("measured"), ""),
     ] {
         warm.mask = mask;
+        std::fs::write(&asked, "").unwrap();
+        warm.asked = (mask == 0o022).then(|| [library.clone(), asked.clone()]);
         let built = warm.cargo(&["build"], measure, None);
         assert!(built.passed, "{mask:o}, {measure:?}:\n{}", built.stderr);
         let script = built.script.expect("the script runs");
@@ -7910,15 +7934,12 @@ fn a_published_copy_takes_no_write_of_another_account_whatever_bits_its_archive_
         }
         let closed = mode_of(&published) & 0o777;
         assert_eq!(closed, 0o700, "{mask:o}, {measure:?}");
-        let plain = script.out.join("plain");
-        let made = under_umask(Command::new("mkdir").arg(&plain), 0o022).status();
-        assert!(made.unwrap().success(), "{}", plain.display());
-        assert_ne!(
-            mode_of(&plain) & 0o777,
-            0o700,
-            "a plain directory is closed"
-        );
-        std::fs::remove_dir(&plain).unwrap();
+        if warm.asked.is_some() {
+            let filled = ["archives.staged", "archives.attempt"];
+            let modes = filled.map(|name| asked_for(&asked, &script.out.join(name)));
+            let attempt = Vec::from_iter(measure.is_none().then_some(0o700));
+            assert_eq!(modes, [Vec::from([0o700]), attempt], "{measure:?}");
+        }
     }
 }
 
