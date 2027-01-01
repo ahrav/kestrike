@@ -4837,9 +4837,10 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
     /// rejects one wrong form of its own edit, on records it builds: a
     /// rule that takes a bounded draw, or a fault's draw among candidates,
     /// for the scheduler's.
-    /// A cluster-version-end run
-    /// inspects with cause unsuccessful and names the version counter's end
-    /// as its unsuccessful rule.
+    /// A cluster-version-end recording exits as a complete run that does
+    /// not count, and the inspection of its bundle exits 0, prints cause
+    /// unsuccessful and names the version counter's end as its
+    /// unsuccessful rule.
     fn cluster_bundles_agree() -> Result<(), String> {
         let scratch = Scratch::new("sim-cluster")?;
         let dir = &scratch.dir;
@@ -5082,12 +5083,18 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 .replace("root = 3\n", "root = 7\n");
         std::fs::write(&ended, text).map_err(|e| e.to_string())?;
         let refused = dir.join("ended.bundle");
-        scratch.run(&[
+        let recorded = scratch.run(&[
             "--manifest".as_ref(),
             ended.as_os_str(),
             "--bundle".as_ref(),
             refused.as_os_str(),
         ])?;
+        if recorded.status.code() != Some(COMPLETE) {
+            return Err(format!(
+                "the version-end recording exited {}",
+                recorded.status
+            ));
+        }
         let inspected = scratch.run(&[
             "--inspect".as_ref(),
             refused.as_os_str(),
@@ -5095,11 +5102,13 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             ended.as_os_str(),
         ])?;
         let printed = String::from_utf8_lossy(&inspected.stdout).into_owned();
-        if !printed.contains("\ncause: unsuccessful\n")
+        if inspected.status.code() != Some(0)
+            || !printed.contains("\ncause: unsuccessful\n")
             || !printed.contains("\nunsuccessful: a key's version counter reached its end\n")
         {
             return Err(format!(
-                "the refused upload names no unsuccessful rule: {printed}"
+                "the inspection of the refused upload exited {} or names no unsuccessful rule: {printed}",
+                inspected.status
             ));
         }
         println!(
