@@ -24,7 +24,7 @@
 //! Output defaults to the command-named directory under its artifact directory.
 //! Other entries inside that artifact directory are refused before workers run.
 //! Reduce requires an external output directory.
-//! Malformed `sim` arguments exit 2.
+//! Malformed `sim` arguments exit 2. `campaign sim --help` prints the usage and exits 0.
 
 #![deny(unsafe_code)]
 
@@ -49,6 +49,11 @@ fn main() -> ExitCode {
         Some("hardware") => Exit::Supervisor(campaign_supervisor::hardware::run(&args[1..])),
         #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
         Some("hardware-gate") => campaign_supervisor::exit::Gate::hardware(&args[1..]),
+        #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
+        Some("sim") if args.len() == 2 && args[1] == "--help" => {
+            campaign_supervisor::output::line(launcher::USAGE);
+            Exit::Supervisor(Supervisor::Success)
+        }
         Some("sim") => {
             let (class, stored) = sim(&args[1..]);
             recorded = stored;

@@ -112,6 +112,32 @@ fn the_command_list_answers_help_at_exit_0_and_no_command_at_exit_2() {
     );
 }
 
+/// It rejects a `sim` that reads `--help` as one of its verbs: the usage then stands on standard error alone,
+/// behind exit 2, and a file that the answer is sent to stays empty.
+#[test]
+fn sim_answers_help_at_exit_0_and_refuses_a_word_beside_it() {
+    let help = campaign(&["sim", "--help"]);
+    assert_eq!((help.status.code(), text(&help.stderr)), (Some(0), ""));
+    let usage = text(&help.stdout);
+    for form in [
+        "usage: campaign sim archive --output DIR",
+        "campaign sim run --archive DIR --manifest PATH",
+    ] {
+        assert!(usage.contains(form), "{form}: {usage}");
+    }
+    for refused in [
+        &["sim"][..],
+        &["sim", "help"],
+        &["sim", "--help", "extra"],
+        &["sim", "archive", "--help"],
+    ] {
+        let ended = campaign(refused);
+        assert_eq!(ended.status.code(), Some(2), "{refused:?}");
+        assert_eq!(text(&ended.stdout), "", "{refused:?}");
+        assert_eq!(text(&ended.stderr), usage, "{refused:?}");
+    }
+}
+
 #[test]
 fn a_state_path_with_no_directory_is_refused_and_nothing_is_made() {
     let scratch = Fresh::new();
@@ -280,6 +306,7 @@ fn lines(root: &str) -> Vec<Vec<&str>> {
         vec!["--help"],
         vec!["show", "--help"],
         vec!["admit", "--help"],
+        vec!["sim", "--help"],
         vec!["sweep-status", "--root", root],
         vec!["sweep-status", "--root", root, "--summary"],
     ]

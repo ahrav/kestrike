@@ -16,8 +16,8 @@ fuzz target under libFuzzer from a corpus that stays on disk.
 
 `campaign --help` prints the command list, and `campaign <command> --help`
 prints the options of one command: a line `usage: campaign <command>`
-with each key its parser takes, or a written text for `corpus`, `admit`
-and `triage`. `campaign` with no command prints the list on standard
+with each key its parser takes, or a written text for `corpus`, `admit`,
+`triage` and `sim`. `campaign` with no command prints the list on standard
 error and exits 2. A count of `sweep` or `fuzz` that parses and lies
 outside its option's range is refused with a line that names the option
 and the value, as in
@@ -2856,11 +2856,11 @@ records and probes subtract from both, as step 3 states.
 
 | Code | Meaning |
 | --- | --- |
-| 0 | the result counts; for `sim archive`, the archive is published and verified |
+| 0 | the result counts; for `sim archive`, the archive is published and verified; for `sim --help`, the usage was printed |
 | 1 | the run completed with a result that earns no credit |
 | 2 | refused arguments or inputs |
 | 3 | the archive build failed; for `sim archive`, this includes a workspace root that holds no `Cargo.lock` |
 | 4 | the run ended without a complete result; for `sim archive`, the archive earns no use |
-| 4 | `sim archive` would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error. A launch that stored its artifact record keeps its class as its exit code, since the supervisor reads that code beside the record, and prints the same line. A launch whose result line passes its file-size limit ends by `SIGXFSZ`, which the supervisor reads as an output-limit end |
+| 4 | `sim archive` or `sim --help` would have exited 0 and its standard output could not be written; standard error holds `campaign: standard output:` and the system's error. A launch that stored its artifact record keeps its class as its exit code, since the supervisor reads that code beside the record, and prints the same line. A launch whose result line passes its file-size limit ends by `SIGXFSZ`, which the supervisor reads as an output-limit end |
 | 5 | a signal stopped the run |
 | 6 | the run outlived its watchdog |
