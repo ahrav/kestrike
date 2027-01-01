@@ -40,7 +40,7 @@ by itself show that it holds your card.
 | [A start's timers or core fail, and its card can stay switched on](#a-starts-timers-or-core-fail-and-its-card-can-stay-switched-on) | Anyone who runs an owner or the hosted client on a host without an IOMMU and would go on using that host after a failed start | By reading. What the native library then does with the memory is not settled on `main`. |
 | [Nothing checks which file holds a hosted client's memory](#nothing-checks-which-file-holds-a-hosted-clients-memory) | Anyone who runs the hosted client over a network card on a host without an IOMMU and would use that host again after a client that ended without a proven stop. An owner has one gap left, which stands in the same section. | By reading. The owner's check ran over ordinary files in tests, and on no device. |
 | [An owner's start waits for good](#an-owners-start-waits-for-good) | Anyone who counts on a service manager or on the `shard-unserved` page to notice an owner that never serves | By reading, and on a simulated device |
-| [A takeover behind a stopped owner waits twice](#a-takeover-behind-a-stopped-owner-waits-twice) | Anyone whose origin cannot carry a shard's reads through both waits | By reading the two rules. No run is cited. |
+| [A takeover behind a stopped owner waits twice](#a-takeover-behind-a-stopped-owner-waits-twice) | Anyone whose origin cannot carry a shard's reads through both settle times and what stands around them | By reading the two rules. No run is cited. |
 | [An object outlives its lifetime after the host's clock was moved](#an-object-outlives-its-lifetime-after-the-hosts-clock-was-moved) | Anyone who sets the clock of an owner's host by hand, or runs a second time program on it | By reading. No run is cited. |
 | [A host's records do not survive a file system that shut itself down](#a-hosts-records-do-not-survive-a-file-system-that-shut-itself-down) | Anyone who would start a program again on a host whose file system shut itself down | By reading, and by small runs of another program on XFS and on ext4. No run of Kestrike shows it. |
 | [A service that is handed back opens another volume](#a-service-that-is-handed-back-opens-another-volume) | Anyone who stops a service for a bind, hands it back by step 1 of RB-bind-volume, and has the service name its volume by a kernel device | By reading. It has not occurred. |
@@ -72,6 +72,12 @@ Run no owner over a network card on a host whose IOMMU does not hold the card.
 Where an owner's process ended and its log shows neither a clean end, as below,
 nor a line on the card's stop, contain the host and start nothing on it.
 
+One end is apart. On a host that its configuration lists with `no_iommu=1`, an
+owner that was killed leaves the entry `cell-unstopped` in its state directory.
+The next start of that boot proves each function that its mappings record quiet,
+or ends with a line that asks for a reboot. Where that entry stands, go by
+["A start that the mark of the boot refuses"](runbooks/failover/RB-hold-device.md#a-start-that-the-mark-of-the-boot-refuses).
+
 To see which end you have, read the owner's log and the last `end` line that
 `kestrike-owner status` prints for it. An owner of one volume that stopped as it
 should has a last line that opens `kestrike-owner: run: ended`, with neither
@@ -81,7 +87,8 @@ stopped writes a line that opens `no stop is shown of the function at`. Take
 that line as
 [RB-hold-device](runbooks/failover/RB-hold-device.md#an-owner-that-prints-no-stop-is-shown-of)
 states. This fault can end the process before it writes any of these. Then the
-`end` line holds `signal=`, and the host has to be contained.
+`end` line holds `signal=`, and the host has to be contained where no entry
+`cell-unstopped` stands.
 
 ## An owner that left a device can end with status 0
 
@@ -199,16 +206,19 @@ one.
 ## A takeover behind a stopped owner waits twice
 
 **What you meet.** The instance of a volume's owner stops. On a volume of the
-kind `ebs` the next owner serves only behind two waits, one behind the other:
-the dwell of a stopped instance, and the settle of a detach. The zone's file
-sets them as `stopped_dwell_us` and `detach_settle_us`, and each is 300 s by
-default. Until the next owner serves, clients of that shard read from the
-origin.
+kind `ebs` the next owner serves only behind two settle times and two ticks of
+the zone's loop, counted from the detach: 620 s at the defaults. The detection
+comes ahead of them, and the next owner's start behind them. Where the loop
+first has to read the host as lost, the dwell of a stopped instance comes on
+top, 300 s by default. The zone's file sets the two times as `detach_settle_us`
+and `stopped_dwell_us`. Until the next owner serves, clients of that shard read
+from the origin.
 
-**What to do.** Plan the origin for both waits. Do not lower either value to
-make a takeover faster. The dwell keeps a host that stops for a short time and
-comes back from losing its volume. The settle keeps the reconciler from acting
-on a listing that is older than the state of the volume.
+**What to do.** Plan the origin for the whole time, as
+[sizing.md](sizing.md#when-a-host-or-a-volume-is-lost) counts it. Do not lower
+either value to make a takeover faster. The dwell keeps a host that stops for a
+short time and comes back from losing its volume. The settle keeps the
+reconciler from acting on a listing that is older than the state of the volume.
 
 ## An object outlives its lifetime after the host's clock was moved
 
