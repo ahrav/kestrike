@@ -2108,15 +2108,15 @@ const PARKED_ENTRY: &str = "cell-discard holds an entry: ";
 
 /// What the wipe tells beside an entry at `cell-discard`. Behind a moved entry both names of a handback read
 /// free and nothing was shown of the device, so the sentence puts the host's own reading ahead of any move.
-/// No command of the cell confirms a handback there: the cell's `stop` reads the volume's block node only
-/// where its read of a standing binding passes, and that read refuses beside the entry.
+/// No `stop` of the cell ends with 0 there: its read of a standing binding refuses beside the entry, and the
+/// `stop` ends with 1 whatever its read of the volume's block node gives.
 const PARKED: &str = "an entry stands at cell-discard, so the device of an earlier cycle is not confirmed \
                       handed back: the entry is evidence of that cycle's binding and is kept; the cell's stop \
-                      confirms nothing beside it, since it refuses at that name ahead of its read of the \
-                      volume's block node, so the handback is read on the host ahead of a retry and ahead of \
-                      a detach of the volume: the volume's controller stands on the kernel's nvme driver and \
-                      the volume's block node reads its serial; behind that reading alone the operator sets \
-                      the entry aside outside the state directory and keeps it";
+                      confirms nothing beside it, since it ends with 1 there whatever its read of the \
+                      volume's block node gives, so the handback is read on the host ahead of a retry and \
+                      ahead of a detach of the volume: the volume's controller stands on the kernel's nvme \
+                      driver and the volume's block node reads its serial; behind that reading alone the \
+                      operator sets the entry aside outside the state directory and keeps it";
 
 fn wiped_of(var: Var<'_>, placed: super::super::cell::inputs::Placed<'_>) -> Result<Base, String> {
     let reader = Reader(var);

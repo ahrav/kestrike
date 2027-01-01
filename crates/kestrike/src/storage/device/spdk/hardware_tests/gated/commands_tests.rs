@@ -4062,11 +4062,11 @@ fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_e
 fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
     let sentence = "an entry stands at cell-discard, so the device of an earlier cycle is not confirmed handed \
                     back: the entry is evidence of that cycle's binding and is kept; the cell's stop confirms \
-                    nothing beside it, since it refuses at that name ahead of its read of the volume's block \
-                    node, so the handback is read on the host ahead of a retry and ahead of a detach of the \
-                    volume: the volume's controller stands on the kernel's nvme driver and the volume's \
-                    block node reads its serial; behind that reading alone the operator sets the entry \
-                    aside outside the state directory and keeps it";
+                    nothing beside it, since it ends with 1 there whatever its read of the volume's block \
+                    node gives, so the handback is read on the host ahead of a retry and ahead of a detach \
+                    of the volume: the volume's controller stands on the kernel's nvme driver and the \
+                    volume's block node reads its serial; behind that reading alone the operator sets the \
+                    entry aside outside the state directory and keeps it";
     let rows = [
         Standing::File(b"no mappings record".to_vec()),
         Standing::Link("absent".into()),
