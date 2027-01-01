@@ -1606,7 +1606,7 @@
    "region": [{"section": "## A shard that stays recovering"}],
    "in": ["Where the entry names no `entries.recovery.check`, its `entries.recovery.outcome` reads `running` or `completed`, it reads neither withdrawn, closed, held nor parked, and no row of step 3's table matches it, the recovery is still in progress, as an attempt that still runs with no `recovery-stuck` ticket and a bring-up that has not ended are, and step 3's Deviation does not apply.",
           "An entry that names a check which no row of the table holds takes step 3's Deviation at once.",
-          "Record the entry in progress with its `entries.recovery.outcome`, `.attempts` and `.age_us`, and read the owner's entry again on each report that is new by step 1's rule.",
+          "Record the entry in progress with its `entries.recovery.outcome`, `.attempts` and `.age_us`, and read the owner's entry again on each report of that host that advances (one `writer.boot`, a higher `sequence`).",
           "An entry that gains a label of step 3's table goes to step 3 with it, and `recovery-stuck`, where it fires, opens [Stuck attempt](#a-recovery-attempt-that-runs-too-long)."]},
   {"case": "the_committed_blocker_runbook_limits_a_foreign_format_reading_to_the_slots_the_refusing_attach_probed",
    "document": "docs/runbooks/failover/RB-blocker.md",
