@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "a-renewed-tenure-that-lost-its-saved-set-halts-the-rollout",
-    "reason": "A logged retry that repeats a held row whose reading is set keeps that reading in the staged rows, so the refusal reads the staged row and not the logged one. The listed case a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent holds a restart's retry to Conflict in either log order and under a parent held from the record, and holds a transfer's row that reads false, the retry and the parent alike, to Malformed by its own identity."
+    "reason": "A logged retry that repeats a held row whose reading is set keeps that reading in the staged rows, so the check against the parent's reading uses the staged retry, not the logged copy. The listed case a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent holds a restart's retry that reads false to Conflict under a logged parent that reads true, in either log order. With just the parent in the offered record, the successor refuses that restart's retry Conflict at its extra identity, before comparing the readings. The case also holds a transfer's row that reads false, the retry and the parent alike, to Malformed by its own identity."
   }
 }

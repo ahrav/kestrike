@@ -1,7 +1,7 @@
 {
   "id": "contract-change-zone-loop-deploy-phase-requests-transfer-hold",
   "kind": "contract-change",
-  "changed": "The clause of zone-loop-deploy-phase-requests on an unreleased transfer bounds its hold of the shard's reservation, designation and release. It said that the hold stands until the transfer's slot ends. The hold stands only while the survey reads the shard's record as naming the outgoing owner at the admitted generation and attempt count and finds no need for a fresh takeover host, and not where the target reads unserved while the owner's report shows the request not taken. The clause gave a shard with such a fresh need to the hold, and says now that this transfer holds none of those steps, nor the shard's attach start, there. The code stands as it was.",
+  "changed": "The clause of zone-loop-deploy-phase-requests on an unreleased transfer bounds its per-shard hold on reservation, designation and release, not the separate check on a designation's two hosts. It said that the hold stands until the transfer's slot ends. The hold stands only while the survey reads the shard's record as naming the outgoing owner at the admitted generation and attempt count and finds no need for a fresh takeover host, and not where the target reads unserved while the owner's report shows the request not taken. The clause gave a shard with such a fresh need to the hold, and says now that this transfer holds none of those steps, nor the shard's attach start, there. The code stands as it was.",
   "property_action": {
     "action": "added",
     "place": "obligation",
