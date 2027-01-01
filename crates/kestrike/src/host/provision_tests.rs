@@ -750,12 +750,12 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
 /// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
 /// links, and one that emptied a file with a second name would lose the bytes that name holds. Each of the
-/// three is opened held to the state directory's mount: with that comparison failed at each name in turn,
-/// the first of the files that stand,
-/// through the bind module's seam, the reset ends with the line of the supervisor's records and that name, and nothing is
-/// removed or emptied, where a reset that opened the files by their names alone would carry the failure on
-/// to the store directory's entries and end with their line, and one that held the first file alone to the
-/// mount would open the other two by name. No file mount is made by the case.
+/// three is opened held to the state directory's mount, and the bind module's seam fails that comparison at
+/// the first of the three that stands: at the supervisor's record, then with it away at the open file, then
+/// at the registrant file. Each time the reset ends with the line of the supervisor's records and that name,
+/// and nothing is removed or emptied, where a reset that opened the files by their names alone would carry
+/// the failure on to the store directory's entries and end with their line, and one that held the first file
+/// alone to the mount would open the other two by name. No file mount is made by the case.
 #[test]
 fn a_reset_empties_the_supervisor_s_three_record_files_in_place_and_refuses_a_kept_or_linked_file_under_a_record_s_name()
  {

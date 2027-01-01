@@ -1445,18 +1445,32 @@ fn invoked_by(
 
 /// A lab build loads the key `store_call_us` up to the file's own deadline of a store call, here 5,000 us, and a
 /// file without the key asks no pace. A value above that deadline is refused by the key's name, since no call of a
-/// table lasts longer, and so is a text that is no number.
+/// table lasts longer, and so is a text that is no number. The bound is the one the file states: under a file
+/// whose store deadline is 4,500 us the key loads at 4,500 and is refused at 4,501 and at the fixture's 5,000,
+/// which a loader that held the key to a constant would take.
 #[test]
 fn a_lab_build_loads_the_key_store_call_us_up_to_the_file_s_store_deadline() {
     let (files, state, config) = lab_host("store-paced", None);
-    let text = std::fs::read_to_string(&config).expect("the configuration's text");
-    let loaded = |line: &str| {
+    let fixture = std::fs::read_to_string(&config).expect("the configuration's text");
+    let shorter = fixture.replace("store_deadline_us=5000\n", "store_deadline_us=4500\n");
+    assert_ne!(shorter, fixture, "the fixture's store deadline");
+    let load = |text: &str, line: &str| {
         let path = config.with_file_name("paced.conf");
         crate::run::tests::private(&path, &format!("{text}{line}"));
         let loaded = Config::load(&path).map(|config| config.store_call_us);
         std::fs::remove_file(path).expect("the file's removal");
         loaded.map_err(|refused| format!("{refused:?}"))
     };
+    let loaded = |line: &str| load(&fixture, line);
+    assert_eq!(load(&shorter, "store_call_us=4500\n"), Ok(4_500));
+    for value in ["4501", "5000"] {
+        let line = format!("store_call_us={value}\n");
+        let refused = load(&shorter, &line).expect_err(value);
+        assert!(
+            refused.contains("Value") && refused.contains("store_call_us"),
+            "a store deadline of 4,500 us: {refused}"
+        );
+    }
     assert_eq!(loaded(""), Ok(0));
     assert_eq!(loaded("store_call_us=0\n"), Ok(0));
     assert_eq!(loaded("store_call_us=5000\n"), Ok(5_000));
@@ -2458,6 +2472,17 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let cpus = CpuSet::current().expect("the thread's affinity mask");
     let planned = Plan::starting(&loaded, cpus, Some(&nvme)).expect("the configuration's plan");
     assert_eq!(lab_layout(&mut store, &nvme), Ok(Some(planned.layout())));
+    // The layout by hand from the fixture's `keys_max=1024` and its object of one extent: 1,024 keys, 64
+    // spare objects and 68 removal slots above them are 1,156 entries; four slots of 30 units behind the
+    // nine first units are 129 units, four delta blocks a key are 4,096, and the root's unit of four rounds
+    // their 4,225 up to 4,228. A seed that wrote the cases' small layout would state 64 units.
+    let by_hand = Layout {
+        units: 4228,
+        slots: 4,
+        slot_units: 30,
+        entries: 1156,
+    };
+    assert_eq!(planned.layout(), by_hand, "the seeded layout, by hand");
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
     let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone()), 0).map(drop);
     assert_eq!(opened, Ok(()), "a session opens behind the seed");
