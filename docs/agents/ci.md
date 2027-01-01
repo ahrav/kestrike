@@ -1605,13 +1605,15 @@ Keep the first record. Apply [the lane evidence rules](#lane-evidence-and-flaky-
   its open issue from before the run. Check the complete first run of
   the command. The named case must be its only failure. If any other
   case or step failed, or the log is incomplete, keep the hold.
-  Repeat only the failing command once, alone on the same commit with
-  the same inputs. Keep both results. If it passes, the build lead
-  and hold owner can clear this failure. Count the full gate as passed
-  only when all its other commands pass too. With no prior issue or
-  a second failure, keep
-  the hold for a repair and its full pass. Assign an owner within an
-  hour of a case's third failure in a day.
+  The driver repeats the failing command at once and asks nobody first.
+  Repeat it once, alone on the same commit with the same inputs. Use the
+  same worker while it is healthy, since its build is there. Keep both
+  results. If it passes, the driver records the case, its issue and both
+  logs in the shared queue, and that record clears this failure. Count
+  the full gate as passed only when all its other commands pass too. With
+  no prior issue or a second failure, keep the hold for a repair and its
+  full pass. Assign an owner within an hour of a case's third failure in
+  a day.
 - For a proven host fault, the build lead and hold owner record the
   cause and the correction. Assign a healthy worker to the original
   reservation and repeat the full gate with the same inputs. Only
@@ -1627,6 +1629,30 @@ failures or holds and fewer than three pending. Advance
 [the verified branch](#the-verified-branch) in order through full passes.
 A repair can cover a failed batch only with that recorded resolution.
 A later pass alone cannot clear an earlier failure or a gap.
+
+#### The runs behind a failed batch
+
+Each batch is built on the proposed tip of the batch ahead. A failure
+ahead spoils the runs behind it only when a change in the failed batch
+caused it. When a full gate fails before publication, publish nothing
+from that batch or behind it. Let the runs behind it go on, and take the
+step that fits the cause:
+
+- **A known intermittent test** is the only failure. Repeat it as above.
+  New batches may start behind it meanwhile. If it passes, publish the
+  batches in order as their own gates pass.
+- **A change in the batch** caused the failure. Stop the runs behind it
+  and discard their results. Rebuild those batches without the change and
+  its dependents.
+- **The cause is not known yet.** Start reproduction under
+  [the lane evidence rules](#lane-evidence-and-flaky-tests), keep the
+  runs and start no new batch behind them. If a rebuilt batch or the
+  reproduction needs a host and none is free, stop the run furthest back.
+
+Use a kept result only when every base, head, merge commit, tree, profile
+and required input in the chain is the one reserved for that run. A pass
+further back does not clear the failure ahead. The exception for an
+[independent batch](#lane-evidence-and-flaky-tests) stays as it is.
 
 ### The verified branch
 
@@ -1646,7 +1672,7 @@ command. Check both results in the original record. Require the
 complete first log of that command to show only the named case failed.
 Every other command must have passed on its first run. In the publication log,
 link that record to the case, its issue open before the run and the
-clearance by the build lead and hold owner. Missing evidence or an
+driver's record of the repeat. Missing evidence or an
 unresolved hold keeps `verified` in place.
 
 Advance only by fast-forward to that batch tip on the first-parent history
