@@ -707,13 +707,33 @@ fn a_foreign_entry_without_a_reason_is_refused() {
     );
 }
 
-/// A reason of whitespace alone says as little as an empty one.
+fn obligation(site: &mut crate::json::Object) -> &mut crate::json::Object {
+    let Some(Value::Object(obligation)) = site.get_mut("obligation") else {
+        panic!("an obligation")
+    };
+    obligation
+}
+
+/// A ground is a text that holds more than white space. Each planted census breaks no other rule, so a
+/// place that takes any of these values for a ground leaves its census without a refusal.
 #[test]
-fn a_foreign_entry_with_an_empty_reason_is_refused() {
-    for reason in ["", " \n"] {
-        let census = planted(EVICT, |s| first_foreign(s).insert("reason", text(reason)));
-        let found = codes(&judged(&census, &[]));
-        assert_eq!(found, set(&[("missing-reason", EVICT)]), "{reason:?}");
+fn a_ground_that_is_blank_or_no_text_is_refused_at_each_place_that_asks_for_one() {
+    type Holder = fn(&mut crate::json::Object) -> &mut crate::json::Object;
+    let counter = "native/registration issuance counter";
+    let places: [(&str, Holder, &str, &str); 6] = [
+        (EVICT, first_foreign, "reason", "missing-reason"),
+        (CLOSING, |site| site, "argument", "missing-argument"),
+        (CLOSING, first_writer, "actor", "missing-writer"),
+        (counter, obligation, "observation", "missing-obligation"),
+        (counter, obligation, "actor", "missing-obligation"),
+        (counter, obligation, "fault", "missing-obligation"),
+    ];
+    for (surface, holder, key, code) in places {
+        for ground in [r#""""#, r#"" \n""#, "null", "1", r#"["x"]"#] {
+            let census = planted(surface, |s| holder(s).insert(key, parsed(ground)));
+            let found = codes(&judged(&census, &[]));
+            assert_eq!(found, set(&[(code, surface)]), "{key}: {ground}");
+        }
     }
 }
 

@@ -5,6 +5,7 @@ use super::scan::{boundary, loose, next_char, search, skip_space, space, word_be
 use super::sites::{Caller, Site};
 use super::words::entry_repr;
 use super::{End, Span, Store};
+use crate::chaos_contract::values;
 use crate::classes::{SPACE, WORD, compiled, is_word};
 use crate::json::{Object, Value};
 use crate::production_text::closing;
@@ -362,8 +363,7 @@ fn foreign_entries(site: &Object) -> Result<Vec<Foreign>, End> {
             func: member("fn"),
             word: member("word"),
             receiver: member("receiver"),
-            reasoned: matches!(entry.get("reason"), Some(Value::String(s))
-                if s.to_str().is_none_or(|s| !crate::text::strip_str(s).is_empty())),
+            reasoned: entry.get("reason").is_some_and(values::text),
         };
         if found
             .members()
