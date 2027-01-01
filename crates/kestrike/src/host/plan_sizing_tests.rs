@@ -2879,8 +2879,14 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let captured = ceiling_ns / paced * unit_entries;
     let filled_to = |owners: u8, share: u64| {
         let (_, range) = Split::new(owners, 0).unwrap().span(drive.capacity).unwrap();
-        let keys = range / unit * share / 100;
-        let wide = owner_of(owners, keys, Some(1 << 40)).expect("a wide budget holds the share");
+        let objects = (range / unit * share).div_ceil(100);
+        let rests = |plan: &Plan| rest(&plan.storage).expect("the plan's watermarks");
+        let wide = |keys| owner_of(owners, keys, Some(1 << 40)).expect("a wide budget plans");
+        let keys = largest(|keys| rests(&wide(keys)) < objects, objects, 2 * objects) + 1;
+        // By hand: a table of this size has 64 slots and 7,016 for removals above its keys. It keeps free 4,096 and the
+        // 15,084 that the kind's rate retires in 172 ms.
+        assert_eq!(keys, objects + 4_096 + 15_084 - 64 - 7_016);
+        let wide = wide(keys);
         assert_eq!(
             wide.storage.largest_geometry().units(0),
             1,
@@ -2894,6 +2900,7 @@ fn the_sizing_page_states_the_plan_s_figures() {
         };
         let least = largest(short, 1 << 28, 1 << 40) + 1;
         let plan = owner_of(owners, keys, Some(least)).expect("the least engine budget plans");
+        assert_eq!(rests(&plan), objects, "{owners} owners, {share} in 100");
         (keys, least, plan.budgets())
     };
     for share in [10, 50] {
@@ -2910,10 +2917,15 @@ fn the_sizing_page_states_the_plan_s_figures() {
     let (_, eighth) = Split::new(8, 0).unwrap().span(drive.capacity).unwrap();
     page.states(&format!(
         "A file for the 8 owners states `owners` as 8, `volume_bytes` as {}, `object_bytes` as 1,000, the row's \
-         `keys_max`, which is one key for each {} bytes of the share, and an `engine_bytes` {} bytes above the row's",
+         `keys_max`, the least at which the owner's start rests one object on each {} bytes of the share, and an \
+         `engine_bytes` {} bytes above the row's",
         grouped(eighth),
         grouped(unit),
         grouped(room_bytes)
+    ));
+    page.states(&format!(
+        "That is {} keys above the objects, for the slots that the plan keeps free.",
+        grouped(4_096 + 15_084 - 64 - 7_016)
     ));
     page.states(&format!(
         "In both rows an owner of the 8 holds more entries than the {} whose paced writes fit the roll cap, and in the \

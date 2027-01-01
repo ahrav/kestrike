@@ -2193,15 +2193,19 @@ most 1,062,757, 1,449,930 and 1,643,512 keys each, and that many objects of
 of the drive that small objects are to fill. Each owner more adds its fixed
 bytes, so the same share asks more memory in all of 8 owners than of 2:
 
-| Objects of 1,000 bytes on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
+| Objects of 1,000 bytes at rest on | `keys_max` of each of 8 | `engine_bytes` of each, at least | Three budgets of each | Of all 8 | Of 2 owners in all |
 | --- | --- | --- | --- | --- | --- |
-| 10 in 100 | 17,144,217 | 2,768,137,584 | 16,291,725,474 | 130,333,803,792 | 107,974,738,052 |
-| 50 in 100 | 85,721,088 | 13,168,528,752 | 65,534,691,849 | 524,277,534,792 | 502,354,598,638 |
+| 10 in 100 | 17,156,318 | 2,769,665,392 | 16,300,105,966 | 130,400,847,728 | 107,991,515,428 |
+| 50 in 100 | 85,733,188 | 13,170,060,656 | 65,543,085,103 | 524,344,680,824 | 502,371,376,292 |
 
 A file for the 8 owners states `owners` as 8, `volume_bytes` as 702,227,152,896,
-`object_bytes` as 1,000, the row's `keys_max`, which is one key for each 4,096
-bytes of the share, and an `engine_bytes` 1,048,576 bytes above the row's, the
-room that [A larger owner](#a-larger-owner) asks above a least value. In both
+`object_bytes` as 1,000, the row's `keys_max`, the least at which the owner's start
+rests one object on each 4,096 bytes of the share, and an `engine_bytes` 1,048,576
+bytes above the row's, the
+room that [A larger owner](#a-larger-owner) asks above a least value. That is
+12,100 keys above the objects, for the slots that the plan keeps free. While small
+fills come faster than the kind's rate the owner keeps more of them free and rests
+fewer objects. In both
 rows an owner of the 8 holds more entries than the 10,009,740 whose paced writes
 fit the roll cap, and in the second more than the 60,058,563 of the capture
 ceiling, by the counts of that section.
