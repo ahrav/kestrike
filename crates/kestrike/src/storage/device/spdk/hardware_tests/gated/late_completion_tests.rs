@@ -8215,10 +8215,14 @@ fn behind_a_refused_lookup() -> (Unruled, Judged, Unruled) {
             (checked.expect("the check returned"), report, unruled)
         };
         let carried = checked(None);
-        // The same history with no carried hit: the reuse record of start 1 is out of the directory.
-        let reuse = record_name("reuse", 1);
+        // The same history with no carried hit: the reuse record of start 1 is out of the directory, and
+        // with it the reservation of its pass, which beside no record reads as a pass that was cut.
+        let (reuse, attempt) = (record_name("reuse", 1), record_name("reuse-attempt", 1));
         let named = state::read(dir, &reuse).unwrap().expect("the reuse record");
+        let reserved = state::read(dir, &attempt).unwrap();
+        let reserved = reserved.expect("the reservation of the reuse of start 1");
         std::fs::remove_file(dir.join(&reuse)).unwrap();
+        std::fs::remove_file(dir.join(&attempt)).unwrap();
         let result = json!({"ok": false, "open": "refused", "reason_code": "check:2"});
         let handed = Handed {
             name: record_name("check", 3),
@@ -8230,6 +8234,7 @@ fn behind_a_refused_lookup() -> (Unruled, Judged, Unruled) {
         drop(held);
         let tapped = checked(Some(key));
         state::publish(dir, &reuse, named.as_bytes()).unwrap();
+        state::publish(dir, &attempt, reserved.as_bytes()).unwrap();
         state::publish(dir, &armed, stood.as_bytes()).unwrap();
         for name in planted.iter().chain([&record_name("check", 3)]) {
             std::fs::remove_file(dir.join(name)).unwrap();

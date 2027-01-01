@@ -7563,6 +7563,13 @@ fn an_owed_miss_that_the_reuse_record_holds_fails_the_check_where_the_key_is_ser
         told.contains("is an answer that counts 0 owed acts") && told.contains("lowers no debt"),
         "{report}"
     );
+    assert!(
+        told.contains(&format!(
+            "of the keys that missed, {{{key}}} were filled above"
+        )),
+        "the words name the key that the reuse alone missed, which the standing check read served: \
+         {report}"
+    );
 }
 
 /// A miss of an owed fill that the reuse of an earlier recovery recorded is carried to the `check` of a later

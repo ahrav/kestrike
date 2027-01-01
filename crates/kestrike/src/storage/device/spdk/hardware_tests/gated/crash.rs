@@ -4480,11 +4480,11 @@ pub(super) fn judged(
             (None, Err(why)) => (None, Some(why)),
         };
         // A pass that was cut withholds the result as a record that does not read does, and so do an armed
-        // record of the judged start and a settle record that do not read.
-        let illegible = illegible
-            .or_else(|| cut.clone())
-            .or_else(|| unarmed.clone())
-            .or_else(|| unsettled.clone());
+        // record of the judged start and a settle record that do not read. Each of them is named: a second
+        // reason joins the first, and none hides another.
+        let reasons = [illegible, cut.clone(), unarmed.clone(), unsettled.clone()];
+        let reasons: Vec<String> = reasons.into_iter().flatten().collect();
+        let illegible = (!reasons.is_empty()).then(|| reasons.join("; "));
         let first = |why: String| illegible.clone().unwrap_or(why);
         let ledger = held.ledger().map_err(first)?;
         let unrowed = unplaced(dir, &pattern, ledger, &interrupted).map_err(first)?;
@@ -4537,6 +4537,12 @@ pub(super) fn judged(
                 let mut report = report;
                 (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
                 (report, Err(why))
+            }
+            // A failure stands ahead of that refusal, and the report names the refusal beside it.
+            (Some(why), Ok(result)) => {
+                let mut report = report;
+                refused_too(&mut report, &why);
+                (report, Ok(result))
             }
             (_, verdict) => (report, verdict),
         };
@@ -4607,7 +4613,12 @@ pub(super) fn judged(
             };
             told(format_args!("{why}"));
             (report["result"], report["no_result"]) = (result.clone(), Value::Null);
-            report["refused"] = why.into();
+            // A pass that was cut joins a refusal that stands ahead of it and does not name it.
+            let hidden = cut.as_ref().filter(|cut| !why.contains(cut.as_str()));
+            report["refused"] = why.as_str().into();
+            if let Some(cut) = hidden {
+                refused_too(&mut report, cut);
+            }
             if let Some(unread) = &unread {
                 refused_too(&mut report, unread);
             }
@@ -4858,7 +4869,9 @@ fn misplaced(
 /// session's rows: the cycle is no result where no
 /// miss fails under the record's own count, and a miss that fails under that lower count stands
 /// (PROVEN-MISS). The words name the record's count, the session's rows of the pattern, and each filled key
-/// among `missed` whose fill stands above the record's count, which the lower count would excuse.
+/// among `missed` whose fill stands above the record's count, which the lower count would excuse. `missed`
+/// holds the keys that either read of the judged tenure missed, the standing check's and the reuse
+/// record's, so a key that the `reuse` alone missed is named as one that the standing check missed is.
 ///
 /// A start that was armed with a held instant or with `streaming` is not read: its fill waits for no such
 /// count, and its record is a hold's or the answer to the fill's one ask at its midpoint. A session that
@@ -5095,6 +5108,9 @@ pub(super) fn ruled(
         .collect();
     let (unserved, excused) = misses(ledger, &sessions, &found, flight);
     let passing = passing + excused;
+    // The filled keys that either read missed, the standing check's and the reuse record's: the words of an
+    // answer that lowers no debt name those of them that were filled above the record's count.
+    let either: BTreeSet<u64> = missed.union(&found).copied().collect();
     // Behind `late`, a key that the admitted reuse record credits and that the standing check's first read
     // missed: the owner acknowledged the key's refill in the judged tenure, and the scan of that tenure did
     // not find it. Its miss fails, also where no row of an interrupted session binds it. `misses` counts each
@@ -5128,7 +5144,7 @@ pub(super) fn ruled(
         false if late => foreign
             .or_else(|| withheld_by((interrupted, opens), (ledger, stream), |_| None))
             .or(unsettled)
-            .or_else(|| lowered(interrupted, (ledger, stream), missed))
+            .or_else(|| lowered(interrupted, (ledger, stream), &either))
             .or(differ.clone())
             .or_else(|| {
                 let fails = result["ok"].as_bool() != Some(true) || failing > 0;
@@ -5140,7 +5156,7 @@ pub(super) fn ruled(
             }),
         false => foreign
             .or_else(|| withheld((interrupted, opens), reused, (ledger, stream)))
-            .or_else(|| lowered(interrupted, (ledger, stream), missed))
+            .or_else(|| lowered(interrupted, (ledger, stream), &either))
             .or(differ.clone()),
     };
     // PROVEN-MISS: a miss that these rules counted stands ahead of each refusal but those of the rules that
