@@ -1,10 +1,10 @@
 # 2027-01-01. A fill of a key is admitted while its former entry's removal record is not yet durable, and `quint/suffix.qnt` is the model of it
 
 A fill of a key whose former entry's removal record is not yet durable is
-admitted, and the code is right to admit it: where the fill appends a record, it
-stands behind the removal's in the one journal. `quint/suffix.qnt` is the model
-of this schedule at its searched bounds, every schedule of 9 steps and of 12 in
-its two halves.
+admitted, and the code is right to admit it: where both changes append a record,
+the refill's follows the removal's in the one journal. `quint/suffix.qnt` is the
+model of this schedule at its searched bounds, every schedule of 9 steps and of
+12 in its two halves.
 
 Two committed traces of that model take the schedule through the suffix replay
 and the chain replay to the warm load:

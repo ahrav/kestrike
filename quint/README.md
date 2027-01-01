@@ -4119,7 +4119,7 @@ state 16 of `coverLosesToSuccessorFence` and states 12 and 13 of
 such a mark at any other state.
 
 On these traces the model and the code differ at two places. The replay
-holds the client there to the model's set less the one element that differs,
+holds the client there to the model's set less the members listed for that state,
 so a model or a client that closes a difference fails it.
 
 - The model keeps a re-read of a page open where the client waits with none.
@@ -4127,9 +4127,8 @@ so a model or a client that closes a difference fails it.
   re-read straight behind it; `Fencing::settle` answers an unknown outcome
   `Cover::Unresolved`, keeps the basis and issues no re-read. The client
   re-reads a page behind a failed condition or a size rejection, and behind a
-  write that ended unresolved where its host calls `Fencing::cover_reread`. No
-  trace drives that call, and none takes a re-read behind a timeout. The model
-  also keeps the mark, or the rejected cover, where an INVALIDATE writes the
+  write that ended unresolved where its host calls `Fencing::cover_reread`. The
+  model also keeps the mark, or the rejected cover, where an INVALIDATE writes the
   page while its re-read waits: `invalidate` has no guard on either, and
   `Fencing::cover_begin` awaits its write in the place of the re-read. The
   driver asks `Fencing::awaits` for the re-read ahead of that write, where the
@@ -6682,8 +6681,8 @@ load, since block 2 stands behind a hole of its own command. In
 stored end is the one from the load.
 
 Two of the traces fill a key whose former entry's removal record is not yet
-durable. The code is right to admit that fill: where the fill appends a record,
-it stands behind the removal's in the one journal. In `refillTombLanded` the
+durable. The code is right to admit that fill: where both changes append a record,
+the refill's follows the removal's in the one journal. In `refillTombLanded` the
 removal's block landed alone: the load installs nothing and the key misses. In
 `refillNeitherLanded` neither block landed: the load installs the first entry
 again on its unit, and the second entry is not there. The replay compares the

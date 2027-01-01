@@ -1643,8 +1643,9 @@ fn replay(name: &str, json: &str, driver: Driver) -> Result<(usize, Vec<String>)
     Ok((replay.at, replay.taken))
 }
 
-/// Each committed trace agrees with the client and the store at its initial state and after each of its steps, as
-/// [`RUNS`] counts them, but for the differences of [`RULED`] and [`KEPT`], which show at each of their states. The
+/// The compared projections of each committed trace agree with those of the client and the store at its initial state
+/// and after each of its steps, as [`RUNS`] counts them, with [`RULED`] and [`KEPT`] applied, whose differences show at
+/// each of their states. The marks that the model leaves behind a withdrawal are checked separately, by [`LEFT`]. The
 /// traces take the actions of the model as [`TAKEN`] counts them, and the model's text holds each definition of
 /// [`TRANSCRIBED`].
 #[test]
