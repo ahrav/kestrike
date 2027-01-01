@@ -1008,23 +1008,58 @@ fn failed(rule: &str) -> (i32, Option<String>) {
 }
 
 /// P-DM-2. A `checkpoint-unit` cycle passes exactly where the start is warm, its entry states the one failed unit,
-/// each fill with a row on it is gone and each other fill is served. The control is the same cycle under `none`.
+/// each fill with a row on it is gone and each other fill is served, a refill of a taken key by a record of the suffix
+/// among them. The control is the same cycle under `none`.
 ///
 /// Rejects a check that passes a listed key's hit, another key's miss, an entry with no failed unit or with more
-/// damage than the step wrote, an entry whose losses the product opens no warm load over, and a cold or a refused open.
+/// damage than the step wrote, an entry whose losses the product opens no warm load over, and a cold or a refused open,
+/// and one that asks a miss of a key that the suffix fills again.
 #[test]
 fn a_damaged_unit_costs_its_own_entries_and_no_other() {
     type Edit = fn(&mut Retention);
     let behind = Behind::of(Left::Slot, Word::CheckpointUnit);
     holds(&behind, "opened warm", Value::Null);
     let damage = behind.record.damage.as_ref().unwrap();
-    let (lost, version) = damage.takes[0];
+    let (lost, version) = behind.victim();
+    assert!(!behind.served.held.contains_key(&lost), "premise: a miss");
     let mut kept = behind.served.clone();
     kept.held.insert(lost, kept.acts.content(lost, version));
     let mut short = behind.served.clone();
     short.held.pop_last().expect("a fill outside the damage");
     assert_eq!(behind.changed(&[], &kept), failed("damage-kept"));
     assert_eq!(behind.changed(&[], &short), failed("damage-lost"));
+
+    // The same unit with the first fill of a key whose second one a record of the suffix makes: the owner serves that one.
+    let lines = behind.cycle.ledger().lines;
+    let second = |&&(key, version): &&(u64, u64)| {
+        let last = lines.iter().rfind(|line| line.key == key).unwrap();
+        key != lost && version == 2 && (last.op, last.version) == (Op::Fill, 2)
+    };
+    let (again, _) = *damage.takes.iter().find(second).expect("a second fill");
+    let mut record = behind.record.clone();
+    let refilling = record.damage.as_mut().unwrap();
+    let taken = refilling.takes.iter_mut().find(|fill| fill.0 == again);
+    taken.unwrap().1 = 1;
+    refilling.refilled = vec![(again, 2)];
+    let refilled = |served: &Served| {
+        let record = |_: &str| Some(line(&record));
+        behind.changed(&[("damage", 2, &record)], served)
+    };
+    let mut whole = behind.served.clone();
+    whole.held.insert(again, whole.acts.content(again, 2));
+    let mut both = whole.clone();
+    both.held.insert(lost, both.acts.content(lost, version));
+    assert_eq!(refilled(&whole), (0, Some("opened warm".to_owned())));
+    assert_eq!(
+        refilled(&behind.served),
+        failed("damage-lost"),
+        "the refill missed"
+    );
+    assert_eq!(
+        refilled(&both),
+        failed("damage-kept"),
+        "another key of the unit served"
+    );
 
     let retained = |edit: Edit| {
         let status = |_: &str| {
