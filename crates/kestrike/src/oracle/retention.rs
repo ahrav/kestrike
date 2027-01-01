@@ -607,8 +607,7 @@ impl Joined {
             .any(|(of, judged)| *of == key && matches!(judged, Ok(Ok(_))))
     }
 
-    /// Each claim's membership, and each key whose search stopped at its bound, with
-    /// the reason.
+    /// Each claim's membership in the orders of a key that stands.
     pub(super) fn claims(&self) -> impl Iterator<Item = &Member> {
         let kept = self.keys.iter().filter_map(|(_, judged)| match judged {
             Ok(Ok(kept)) => Some(&kept.claims),
@@ -655,7 +654,8 @@ fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
 }
 
 /// Each claim's membership in the orders of `key`, with each effect of unknown
-/// outcome that `refuses` picks refused, and none where the search stops.
+/// outcome that `refuses` picks refused. These orders are a part of those that the
+/// account read, so a search of them stops nowhere that the account's did not.
 pub(super) fn refusing(
     rows: &[&Row],
     log: &ActivationLog,

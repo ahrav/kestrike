@@ -133,6 +133,9 @@ fn a_restore_is_held_against_the_captures_that_the_order_leaves_the_activation()
         ),
     ] {
         let steps = steps(history);
+        let defined = definition(&rows(&steps).expect(history), K);
+        let defined = defined.map(|fault| (fault.text, step_of(&steps, fault.op)));
+        assert_eq!(defined, due, "{history}");
         let said = failure(&steps).map(|said| said.map(|(text, op)| (text, step_of(&steps, op))));
         assert_eq!(said, Ok(due), "{history}");
     }
