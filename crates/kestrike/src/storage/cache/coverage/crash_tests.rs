@@ -2588,6 +2588,84 @@ fn a_reread_at_the_known_version_that_equals_the_known_page_is_taken() {
     assert!(page(&store, 0).saturated, "{row}");
 }
 
+/// A re-read under the tenure's own fence that returns the known page's bytes below the version of an acknowledged
+/// write is a store regression for the version alone, on each road. The tenure commits one entry of page 0 and
+/// repeats the write, and the store acknowledges the repeat one version above the stored page and loses it: the page
+/// the tenure knows and the page the store holds are one value at two versions, so the stored page keeps the
+/// successor rule over the known one. A client with no mark of the page carries the next write and its re-read. The
+/// reply shows the regression to [`Fencing::shown`] and answers it when applied; the fencing keeps its known read
+/// and withdraws, and no write follows the re-read.
+#[test]
+fn a_reread_of_the_known_page_below_the_version_of_an_acknowledged_write_withdraws_as_a_regression()
+{
+    for (road, limit) in roads() {
+        let store = seeded();
+        let mut client = process(&store, &MemLog::default());
+        let mut fencing = fenced(&mut client, &earlier());
+        let covered = entry(0, 1, 2);
+        assert_eq!(
+            fencing.cover_page(&mut client, &[covered]),
+            Ok(Progress::Done),
+            "{road}"
+        );
+        let committed = fencing.known(0).cloned().unwrap();
+        store.schedule(Arm::LostWrite);
+        assert_eq!(
+            fencing.cover_page(&mut client, &[covered]),
+            Ok(Progress::Done),
+            "{road}: the repeat"
+        );
+        let known = fencing.known(0).cloned().unwrap();
+        assert_eq!(
+            (Some(known.version()), known.value(), stored_version(&store)),
+            (
+                committed.version().next(),
+                committed.value(),
+                committed.version()
+            ),
+            "{road}: premise, the repeat is acknowledged one version above the stored page with the same value"
+        );
+        assert_eq!(&page(&store, 0), committed.value(), "{road}");
+        store.0.borrow_mut().limit = limit;
+        let before = [commits(&store, 0), commits(&store, 1)];
+        let trace = Recorder::new(&store);
+        let mut lane = Client::open(trace.clone(), MemLog::default()).unwrap();
+        let reply = refused_then_reread(road, &mut fencing, &mut lane, entry(0, 5, 9), || {});
+        assert!(
+            matches!(&reply.answer, Answer::Reread { read: Ok(read), .. } if *read == committed),
+            "{road}: the re-read returns the committed read, one version below the known one: {:?}",
+            reply.answer
+        );
+        assert_eq!(
+            fencing.shown(&reply),
+            Some(regressed()),
+            "{road}: as evidence"
+        );
+        assert_eq!(
+            fencing.cover_end(reply).err(),
+            Some(regressed()),
+            "{road}: applied"
+        );
+        let key = Key::Page(shard(), 0);
+        assert!(
+            matches!(
+                trace.take()[..],
+                [Request::Write(written, Write::Exact { expect, .. }), Request::Read(read)]
+                    if [written, read] == [key; 2] && expect == known.version()
+            ),
+            "{road}: the store received the coverage write and then its re-read alone"
+        );
+        assert_eq!(fencing.known(0), Some(&known), "{road}");
+        assert!(fencing.coverage().is_none(), "{road}: the answer latches");
+        assert_eq!(
+            [commits(&store, 0), commits(&store, 1)],
+            before,
+            "{road}: no page is written"
+        );
+        assert!(!lane.withdrawn(), "{road}: the answer is the fencing's");
+    }
+}
+
 /// A re-read under the tenure's own fence and valid in form, below a version that an earlier re-read returned, is a
 /// store regression, though no write of the tenure was acknowledged at that version. The tenure's fence write is
 /// acknowledged, two commits of the same page raise the version by two, and the re-read behind the tenure's failed
