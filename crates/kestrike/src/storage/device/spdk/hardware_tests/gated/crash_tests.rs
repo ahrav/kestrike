@@ -1100,9 +1100,10 @@ fn a_streaming_fill_relays_its_record_and_streams_until_the_kill_and_a_whole_str
     }
 }
 
-/// A connection whose answers a case changes: a miss for each read of `miss`, and other bytes in each hit of
-/// `other`. A hit with no bytes, which the judged-error form is, stays as it is. It notes the act and the key of
-/// each request it hands on in `sent`.
+/// A connection whose answers a case changes: a miss for each read of `miss` until the owner acknowledges a
+/// fill of that key through it, behind which the key is served as the owner serves it, and other bytes in
+/// each hit of `other`. A hit with no bytes, which the judged-error form is, stays as it is. It notes the act
+/// and the key of each request it hands on in `sent`.
 pub(super) struct Changing<'s, C> {
     pub(super) call: C,
     pub(super) miss: Option<u64>,
@@ -1116,6 +1117,10 @@ impl<C: Call> Call for Changing<'_, C> {
             sent.borrow_mut().push((request.op, request.key));
         }
         let mut reply = self.call.call(request)?;
+        let filled = request.op == Op::Fill && reply.replied == Replied::Acked;
+        if filled && Some(request.key) == self.miss {
+            self.miss = None;
+        }
         let read = (request.op == Op::Get).then_some(request.key);
         if read.is_some() && read == self.miss {
             reply.replied = Replied::Miss;

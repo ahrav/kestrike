@@ -2361,7 +2361,8 @@ pub(super) fn reusing_with<C: Call>(
     }
 }
 
-/// The keys the standing check read, those of them whose first answer was a miss, the session of its first
+/// The keys the standing check read, those of them whose first answer was a miss, those of them whose read
+/// behind a refill that the owner acknowledged was a miss, the session of its first
 /// reply, and whether the open it connected behind was refused, so that the owner it reads is an adopted one;
 /// and, for a cycle behind `late` whose scan does not finish, or finishes behind a refused open, the keys whose
 /// hit the owner's integrity check
@@ -2378,6 +2379,7 @@ pub(super) fn reusing_with<C: Call>(
 pub(super) struct Reads {
     read: BTreeSet<u64>,
     pub(super) missed: BTreeSet<u64>,
+    pub(super) lost: BTreeSet<u64>,
     hit: BTreeSet<u64>,
     pub(super) session: Option<u64>,
     pub(super) adopted: bool,
@@ -2405,7 +2407,8 @@ impl Reads {
 }
 
 /// `Tap` is the `Call` the standing check reads through. It hands each request to its connection and returns
-/// the reply unchanged, and notes the key of each read whose first answer is a miss, the key of each hit with other
+/// the reply unchanged, and notes the key of each read whose first answer is a miss, the key of each read that
+/// answers a miss behind a refill of that key that the owner acknowledged ([`Reads::lost`]), the key of each hit with other
 /// bytes that came under `pinned`, the version of each other hit that came under it,
 /// the key of the first read that ended with no answer, and what a scan that finished shows
 /// ([`Reads::scanned`]). `pinned` is the session the standing check holds each answer to a read to: the open
@@ -2415,12 +2418,16 @@ impl Reads {
 /// invalidated, is a read of the cycle's first invariant, and no state of the open record takes it from the
 /// judgment.
 /// `fills` holds, for each key, the versions the pattern fills it with: the ledger's rows name no other.
+/// `acked` holds the keys whose refill the owner acknowledged under `pinned`: a read of such a key behind that
+/// acknowledgment that answers a miss under `pinned` is the miss of a fill that this owner took in this
+/// tenure. A read that ends with an error or with no reply is no miss, and is noted as every such read is.
 struct Tap<'n, C> {
     call: C,
     reads: &'n RefCell<Reads>,
     pattern: Pattern,
     pinned: Option<u64>,
     fills: BTreeMap<u64, Vec<u64>>,
+    acked: BTreeSet<u64>,
 }
 
 impl<'n, C> Tap<'n, C> {
@@ -2436,6 +2443,7 @@ impl<'n, C> Tap<'n, C> {
             pattern: pattern.clone(),
             pinned: (opening.session).filter(|_| opening.open != Opened::Refused),
             fills,
+            acked: BTreeSet::new(),
         }
     }
 
@@ -2503,6 +2511,13 @@ impl<C: Call> Call for Tap<'_, C> {
         // A hit is kept where the standing check takes its answer: under the session it pins, and behind a
         // refused open, which pins none, under whichever session the reply names.
         let pinned = self.pinned.is_none_or(|session| session == reply.session);
+        // The owner acknowledged the refill of a key, and a read of that key behind the acknowledgment missed.
+        if refill && pinned && reply.replied == Replied::Acked {
+            self.acked.insert(request.key);
+        }
+        if read && pinned && reply.replied == Replied::Miss && self.acked.contains(&request.key) {
+            reads.lost.insert(request.key);
+        }
         match self
             .held(request.key, &reply.replied)
             .filter(|_| read && pinned)
@@ -4597,7 +4612,12 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 /// checks names ([`Missed`]) is carried the same way where the start stands behind no interrupted start,
 /// as [`recorded_alone`] reads those that fail there, and a key that the start's reuse record charges too
 /// counts once; behind an interrupted start [`ruled`] judges that
-/// record's keys. `judged` reads the record ahead of each return that hands the standing verdict on, and a
+/// record's keys. A key whose refill the judged start's owner acknowledged to the standing check and whose
+/// read behind that acknowledgment missed ([`Reads::lost`]) is carried as well, behind an interrupted start
+/// and behind none: the tenure's own owner took the fill and did not serve it, and no sound cycle reads such
+/// a miss, since a fill's lifetime outlasts the check, the check sends no invalidation under the ledger's
+/// lock, and a tenure is sized so that its owner evicts no key for space. A read that ended with an error is
+/// no such miss. `judged` reads the record ahead of each return that hands the standing verdict on, and a
 /// record that does not read, one of another launch among them, withholds the result there. Where the count
 /// of the carried misses is above 0 and the standing
 /// verdict holds, `judged` takes the verdict as `check:missed-fill`, and the report states the count in a
@@ -4758,8 +4778,9 @@ pub(super) fn judged(
         (Err(why), _, true) => Err(why.clone()),
         _ => Ok(BTreeSet::new()),
     };
-    // The count of the carried misses that fail this verdict: those `changed` counts and those of the record
-    // of the start's checks that fail behind no interrupted start, where the standing check printed a verdict
+    // The count of the carried misses that fail this verdict: those `changed` counts, those of the record
+    // of the start's checks that fail behind no interrupted start, and the keys whose refill this check's
+    // owner acknowledged and whose read behind it missed, where the standing check printed a verdict
     // that holds. A standing failure stays as it reads, and beside a hit with other bytes the count is 0.
     // `proven` is that count whatever the standing verdict reads, and `unread` what `changed` could not read
     // beside it.
@@ -4767,19 +4788,24 @@ pub(super) fn judged(
         Ok(Carried::Misses(unserved, own, unread)) => (*unserved, own.clone(), unread.clone()),
         _ => (0, BTreeSet::new(), None),
     };
+    // A key whose refill the owner of the judged start acknowledged to this check and whose read behind that
+    // acknowledgment missed: the tenure's own owner took the fill and did not serve it. The check's own reads
+    // prove that loss with no record, behind an interrupted start and behind none.
+    let lost = &reads.lost;
     // Behind no interrupted start a record of the start's checks that does not read is named beside a miss
-    // that `changed` counts, as what `changed` could not read is, and what `changed` could not read is named
-    // beside a miss that the record of the start's checks proves.
+    // that `changed` counts or that the check's own reads prove, as what `changed` could not read is, and
+    // what `changed` could not read is named beside a miss that the record of the start's checks proves.
     let unread = match (&alone, &met) {
-        (Err(why), _) if unserved > 0 => {
+        (Err(why), _) if unserved > 0 || !lost.is_empty() => {
             Some(unread.map_or(why.clone(), |first| format!("{first}; {why}")))
         }
         (Ok(failing), Err(why)) if !failing.is_empty() => Some(why.clone()),
         _ => unread,
     };
-    // A key that the judged start's reuse record and the record of its checks both name is one miss.
-    let recorded = |failing: &BTreeSet<u64>| failing.difference(&own).count() as u64;
-    let proven = unserved + alone.as_ref().map_or(0, recorded);
+    // A key that the judged start's reuse record, the record of its checks and the read behind its refill
+    // name is one miss.
+    let mine: BTreeSet<u64> = alone.iter().flatten().chain(lost).copied().collect();
+    let proven = unserved + mine.difference(&own).count() as u64;
     let holds = || {
         let result = line_of(printed, "RESULT");
         let result =
@@ -4829,8 +4855,9 @@ pub(super) fn judged(
                  the cycle names a hit with other bytes"
             )),
             (Ok(None), Ok(Carried::Misses(..))) => Err(format!(
-                "start {last} stands behind no interrupted start, and a reuse record of the cycle or the \
-                 record of the start's checks names a miss of a fill that its tenure owed"
+                "start {last} stands behind no interrupted start, and a reuse record of the cycle, the \
+                 record of the start's checks or the read behind a refill that its owner acknowledged names \
+                 a miss of a fill that its tenure owed"
             )),
             // The reuse records could not be listed, or the evidence of one of them was not read: a hit that
             // one of them names is not read.

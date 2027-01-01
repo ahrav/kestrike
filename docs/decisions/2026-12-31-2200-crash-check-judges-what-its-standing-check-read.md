@@ -90,6 +90,23 @@ count of a check, and the record is no result, at the merge of a later note
 and at the judgment. The recorded keys stand outside `missed_noted`, the count
 that is held to the standing check's `missed_fills`.
 
+**A miss right behind an acknowledged refill fails the cycle.** The standing
+check reads a key again behind the refill of it that its owner acknowledged.
+Where that read misses, the check's tap notes the key, and the judgment counts
+it among the misses that need no rule of the grading, as it counts a carried
+miss: the cycle reads `check:missed-fill` with the key under `missed_carried`,
+behind an interrupted start and behind none, and a key that a record names too
+counts once. Reason: the owner of the judged start took that fill in its own
+tenure, and no sound cycle loses it. A fill's lifetime is 49.7 days, a fill of
+a covered version is refused and not acknowledged, the check sends no
+invalidation and holds the ledger's lock, and a tenure is sized so that its
+owner evicts no key for space. Before, the command dropped the time `refill_s`
+alone and passed, behind every cold open that refills but the one under
+`replace` in the arm `event`, which rule 4 fails. A read that ends with an
+error is no miss and ends the check as before. Limit: a standing check that
+ends with 1 ahead of its report is judged as before, so a scan that did not
+finish keeps no such miss, and its cycle is no result.
+
 A record that does not read or does not write, or that states the start record
 of another launch, has no refill sent and is no result, on two roads. Where
 the standing check meets it at its note, that check ends with 1 and hands no

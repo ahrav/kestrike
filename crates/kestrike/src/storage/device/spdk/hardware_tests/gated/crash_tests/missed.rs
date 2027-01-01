@@ -5,9 +5,11 @@
 //! later `check` of the start judges its keys beside its own reads.
 //!
 //! Each cycle stands behind a kill and an open whose records read cold ([`cold`]), and the first check's
-//! connection answers each read of one owed key with a miss. The second check is a call of its own, behind the
-//! first's release of the ledger's lock, over a plain connection. No case here shows a recovery that lost a
-//! key: the miss is the connection's, and the open's word is planted.
+//! connection answers the reads of one owed key with a miss until the owner acknowledges its refill. The second
+//! check is a call of its own, behind the first's release of the ledger's lock, over a plain connection. No
+//! case here shows a recovery that lost a key: the miss is the connection's, and the open's word is planted.
+//! One case keeps the miss behind the acknowledged refill ([`Losing`]), as an owner that lost that fill
+//! answers.
 use super::super::super::cell::ledger::FAILED_SYNCS;
 use super::super::crash::Missed;
 use super::super::reading::launched;
@@ -106,7 +108,8 @@ impl<T> Twice<T> {
         );
     }
 }
-/// A connection to the owner that answers each read of `key` with a miss.
+/// A connection to the owner that answers each read of `key` with a miss until the owner acknowledges a fill
+/// of it.
 fn missing(
     exercise: &Exercise,
     acts: &Acts,
@@ -1006,4 +1009,135 @@ fn a_reuse_record_that_does_not_read_is_named_beside_the_miss_that_the_check_s_r
             "{row}: {report}"
         );
     }
+}
+/// A connection to the owner that answers each read of its key with a miss, the read behind an acknowledged
+/// refill of that key among them: an owner that took a fill and did not serve it.
+struct Losing<C>(C, u64);
+impl<C: Call> Call for Losing<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.0.call(request)?;
+        if (request.op, request.key) == (Op::Get, self.1) {
+            reply.replied = Replied::Miss;
+        }
+        Ok(reply)
+    }
+}
+/// `lost_behind` runs one check of start 2 over a connection that misses the first filled key, and returns
+/// what the check read and the count of the rows that it appended. `interrupted` is whether start 1 was
+/// killed behind its fill or stopped clean. The records of start 2 read as a cold open ([`cold`]), behind
+/// which the standing check refills a first miss: behind the kill under the cycle's own event, and behind the
+/// clean stop under the event `replace` in the arm `control`, whose rule on the open takes a cold one. With
+/// `losing` the connection keeps the miss behind the acknowledged refill ([`Losing`]), and else the key is
+/// served from that acknowledgment on.
+fn lost_behind(interrupted: bool, losing: bool) -> ((i32, Value, Value), usize) {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let rows = || {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        held.expect("the cycle's ledger").0.lines.len()
+    };
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |kill| {
+        let sent = fill(exercise, &given);
+        kill.store(interrupted, Ordering::Release);
+        sent
+    });
+    assert_eq!(sent, (0, String::new()), "the fill of start 1: {first:?}");
+    if !interrupted {
+        assert_eq!(first.stopped, Stopped::Clean, "{first:?}");
+        cycle.ended(1);
+    }
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (_, done, _) = tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+        cold(exercise, 2);
+        let (key, before) = (first_filled(exercise), rows());
+        let judged = match interrupted {
+            true => exercise.clone(),
+            false => Exercise {
+                event: Event::Replace,
+                arm: Arm::Control,
+                ..exercise.clone()
+            },
+        };
+        let checked = match losing {
+            true => check_over(
+                &judged,
+                |exercise, acts, opening| {
+                    commands::remote(exercise, acts, opening).map(|call| Losing(call, key))
+                },
+                2,
+            ),
+            false => check_with(&judged, Some(key), 2),
+        };
+        (checked, rows() - before)
+    });
+    done
+}
+/// A miss right behind an acknowledged refill fails the cycle as the miss of an owed fill. Start 1 fills the
+/// pattern, and start 2 opens cold: its standing check refills the key that its first read misses, the owner
+/// acknowledges the refill and a row is appended, and the read behind that acknowledgment misses again. The
+/// owner of start 2 took that fill in its own tenure and did not serve it.
+///
+/// Behind a clean stop of start 1, under a replaced volume in the arm `control`, the first miss charges
+/// nobody and the standing verdict holds: the check fails the cycle with `check:missed-fill`, counts the key
+/// under `missed_carried` and names the read under `refused`, where the same check over a refill that is
+/// served passes. Behind a kill of start 1 the first miss fails the cycle by the rules already, and the read
+/// behind the refill is counted beside it. A judgment that reads first misses alone passes the first cycle
+/// and counts no carried miss in the second.
+#[test]
+fn a_miss_right_behind_an_acknowledged_refill_fails_the_cycle_behind_a_clean_stop_and_behind_a_kill()
+ {
+    let ((exit, result, report), appended) = lost_behind(false, false);
+    assert_eq!(
+        (
+            exit,
+            result["ok"].as_bool(),
+            appended,
+            report.get("missed_carried")
+        ),
+        (0, Some(true), 1, None),
+        "premise: behind the clean stop the cold open's first miss charges nobody, and a refill that is \
+         acknowledged and served passes the cycle: {report}"
+    );
+    let ((exit, result, report), appended) = lost_behind(false, true);
+    let named = report["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (
+            exit,
+            &result["reason_code"],
+            appended,
+            report["missed_carried"].as_u64()
+        ),
+        (0, &json!("check:missed-fill"), 1, Some(1)),
+        "the same check whose read behind the acknowledged refill misses: {report}"
+    );
+    assert_eq!(
+        result_of(&report),
+        &result,
+        "the report holds the printed result"
+    );
+    assert!(
+        named.contains("the read behind a refill that its owner acknowledged"),
+        "the report names what proved the miss: {report}"
+    );
+    let counted = |losing: bool| {
+        let ((exit, result, report), appended) = lost_behind(true, losing);
+        let counts = ["missed_failing", "missed_carried"].map(|member| report[member].as_u64());
+        ((exit, result["reason_code"].clone(), appended), counts)
+    };
+    let by_miss = (0, json!("check:missed-fill"), 1);
+    assert_eq!(
+        counted(false),
+        (by_miss.clone(), [Some(1), None]),
+        "premise: behind the kill the first miss of an owed key fails the cycle by the rules"
+    );
+    assert_eq!(
+        counted(true),
+        (by_miss, [Some(1), Some(1)]),
+        "behind the kill the miss behind the acknowledged refill is counted beside the first one"
+    );
 }

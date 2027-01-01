@@ -2527,6 +2527,15 @@ What a verdict of `check` rests on, beside the rules above:
   session, which one accepted open of the cycle alone names. Where two name it, the record does not show whose
   fill was lost: unless a failure stands without it the cycle is no result, and the words name the record,
   the first such key and the session.
+- **A miss right behind an acknowledged refill.** The cell's check reads a key again behind the refill of it
+  that the owner acknowledged. Where that read misses, the owner of the judged start took a fill in its own
+  tenure and did not serve it: the cycle fails with `check:missed-fill` and the key is counted under
+  `missed_carried`, behind an interrupted start and behind none, ahead of each refusal as a carried miss
+  stands. No sound cycle reads such a miss: a fill's lifetime outlasts the check, the check sends no
+  invalidation and holds the ledger's lock, and a tenure is sized so that its owner evicts no key for space.
+  A read that ends with an error is no miss, and the check ends as it ended before. A standing failure stays
+  as it reads: under a warm open that the clock emptied rule 3 fails such a cycle, and under `replace` in
+  the arm `event` rule 4 does. A scan that did not finish keeps no such miss: its cycle is no result.
 - **An answer that counts fewer owed acts than its session's rows.** A fill with no instant ends only once the owner's record
   counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
   pattern under its session and its record is an answer that counts fewer owed acts than those, the answer
