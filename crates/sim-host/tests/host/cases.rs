@@ -3036,6 +3036,14 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
     );
     let at_second = held.health_now();
     stop(runner);
+    // Two start lines do not show that one sweep followed the other: the
+    // finished log holds the first sweep's exit line ahead of the second
+    // sweep's start line.
+    let log = held.log();
+    assert!(
+        sweep_line(&log, "exit", 0) < sweep_line(&log, "start", 1),
+        "the second sweep's start line stands ahead of the first sweep's exit line"
+    );
     assert_eq!(codes(&held.events("sweep", "exit"))[0], 0);
     assert_eq!(
         held.events("confirm", "start").len(),
@@ -3091,6 +3099,16 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
         time(&starts[1]) <= time(&retry[1]),
         "the next sweep starts before the confirm retry"
     );
+    // Each of the first two sweeps ended before the next one started, by
+    // the places of their lines in the finished log.
+    let log = case.log();
+    for index in 0..2 {
+        assert!(
+            sweep_line(&log, "exit", index) < sweep_line(&log, "start", index + 1),
+            "the start line of sweep {} stands ahead of the exit line of sweep {index}",
+            index + 1
+        );
+    }
 }
 
 fn a_backlog_report_without_its_error_log_holds_the_root() {
