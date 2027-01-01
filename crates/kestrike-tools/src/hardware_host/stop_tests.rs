@@ -388,8 +388,7 @@ fn the_stopped_line_names_the_runners_then_the_dumped_members_then_the_step() {
 }
 
 #[test]
-fn a_listing_of_the_process_table_that_fails_is_an_error_and_a_task_listing_that_fails_counts_none()
-{
+fn a_failed_listing_of_the_table_is_an_error_and_a_task_list_that_is_absent_counts_none() {
     let scratch = Scratch::new("stop-listing");
     let proc = scratch.0.join("proc");
     assert!(matches!(
@@ -411,7 +410,15 @@ fn a_listing_of_the_process_table_that_fails_is_an_error_and_a_task_listing_that
         integers(&[10]),
         "a running record whose tasks cannot be listed runs, and a dead member does not"
     );
+    // An entry under a PID's name that is no directory: the read of its record fails with
+    // `ENOTDIR`, which is no absence, so the walk gives no list.
     fs::write(proc.join("8"), "").expect("written");
+    let failed = group_running(7, &proc);
+    assert!(
+        matches!(&failed, Err(CustodyError::Processes(error)) if error.raw_os_error() == Some(libc::ENOTDIR)),
+        "{failed:?}"
+    );
+    fs::remove_file(proc.join("8")).expect("removed");
     fs::create_dir_all(proc.join("9")).expect("made");
     fs::write(proc.join("9/stat"), b"9 (x) R 1 7 \xff\n").expect("written");
     assert!(matches!(

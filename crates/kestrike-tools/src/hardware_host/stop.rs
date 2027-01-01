@@ -2,7 +2,9 @@
 //! given until no member runs or the limit has passed. Each signal goes to the group of a child
 //! that its caller holds unreaped as the leader of a group of its
 //! own. The walks match the entries of that table against the IDs that `getpgid` and `killpg` give
-//! and take. [`group_running`] and the census of [`Custody::mark_custody`] read an absent or
+//! and take. [`group_running`], the walk of the stop proof, reads an absent record as a process gone
+//! and returns a record or a task list that it cannot read for another cause as an error, so a read
+//! that failed proves no member stopped. The census of [`Custody::mark_custody`] reads an absent or
 //! unreadable record as a process gone; [`group_alive`] reads an absent record as a process gone and
 //! returns an unreadable one as an error where no member proved the group alive. A caller that stops a
 //! live group passes a procfs mount for its own PID namespace that exposes every member of the group to
@@ -81,8 +83,9 @@ pub enum StopError {
     Refused(String),
     /// The kernel refused the group signal with an error other than `ESRCH`.
     Signal(i32, io::Error),
-    /// The process table path is empty, listing the table failed, or a record holds invalid UTF-8 behind
-    /// its command or a
+    /// The process table path is empty, listing the table failed, a read of a record or of a task
+    /// list failed for another cause than its absence, or a record holds invalid UTF-8 behind its
+    /// command or a
     /// malformed integer field.
     Processes(CustodyError),
     /// A reading of the monotonic clock failed.
@@ -133,14 +136,19 @@ pub enum Marked {
 /// `group_running` returns the PIDs of `pgid` members in `proc` with a task in a state other than
 /// `T`, `t`, `Z` or `X`, by ascending pid. A process is a member where its `stat` record holds three
 /// fields or more behind the command and the third is `pgid`. The scan checks the state in the
-/// member's own `stat` and in readable task records under `<pid>/task/`. If the task listing fails,
-/// the member's own `stat` still determines whether it runs. `pgid` and the returned PIDs use the PID
+/// member's own `stat` and in each task record under `<pid>/task/`. A record or a task list that is
+/// absent, its read failing with `ENOENT` or `ESRCH`, is a process, a task or a task list that is
+/// gone: such an entry is no member, such a task is passed over, and with no task list the member's
+/// own `stat` determines whether it runs. `pgid` and the returned PIDs use the PID
 /// namespace of `proc`. A member for which [`dumping`] returns `Some` counts its `S` and `I` tasks as
 /// at rest too.
 ///
 /// # Errors
 ///
-/// [`CustodyError::Processes`] for an empty `proc` or a failed `proc` listing,
+/// [`CustodyError::Processes`] for an empty `proc`, for a failed `proc` listing, and for a read of a
+/// PID entry's record, of a member's task list or of a task's record that fails for another cause
+/// than its absence, as at the caller's limit of open files: the walk then shows nothing of that
+/// entry, and a list that left it out would read as a group in which it had stopped.
 /// [`CustodyError::Undecodable`] for invalid UTF-8, and [`CustodyError::Number`] if parsing a group
 /// field or a running member's name as an integer fails.
 pub fn group_running(pgid: u32, proc: &Path) -> Result<Vec<Integer>, CustodyError> {
@@ -258,7 +266,9 @@ pub fn stop_proved(running: &[Integer], dumped: &[Integer], before: &str) -> Tex
 ///
 /// `stopped` maps errors from [`group_running`], the last walk's included, to
 /// [`StopError::Processes`], a failed clock reading to [`StopError::Clock`], and a signal the sleep
-/// returns to [`StopError::Interrupted`].
+/// returns to [`StopError::Interrupted`]. A walk's read that fails for another cause than the
+/// absence of what it reads is such an error of [`group_running`], at the first walk that meets it:
+/// the proof then gives no list, so its caller records no member as stopped and asks no controller.
 pub fn stopped(
     pgid: u32,
     limit: Duration,
@@ -402,25 +412,32 @@ fn gone(state: &Text) -> bool {
 }
 
 /// `group` returns the name, the path and the fields of each PID entry in `proc` whose `stat` record
-/// has at least three fields after the command, the third equal to `pgid`.
+/// has at least three fields after the command, the third equal to `pgid`. It reads each record
+/// through [`present_fields`]: an entry whose record is absent is no member, and a record whose
+/// read fails otherwise is the walk's error.
 fn group(proc: &Path, pgid: &Integer) -> Result<Vec<(Text, PathBuf, Vec<Text>)>, CustodyError> {
     let names = listed(proc).map_err(CustodyError::Processes)?;
     let mut members = Vec::new();
     for name in names {
-        if let Some((text, fields)) = member(proc, &name, pgid, 3)? {
+        if let Some((text, fields)) = member(proc, &name, pgid, 3, present_fields)? {
             members.push((text, proc.join(&name), fields));
         }
     }
     Ok(members)
 }
 
+/// The record of each task of the process at `entry`, none for a task whose record is absent.
+/// A task list that is absent holds no task. A task list or a task's record whose read fails
+/// for another cause is the walk's error.
 fn tasks(entry: &Path) -> Result<Vec<Option<Vec<Text>>>, CustodyError> {
-    let Ok(names) = listed(&entry.join("task")) else {
-        return Ok(Vec::new());
+    let names = match listed(&entry.join("task")) {
+        Ok(names) => names,
+        Err(error) if absent(&error) => return Ok(Vec::new()),
+        Err(error) => return Err(CustodyError::Processes(error)),
     };
     names
         .into_iter()
-        .map(|name| stat_fields(&entry.join("task").join(name).join("stat")))
+        .map(|name| present_fields(&entry.join("task").join(name).join("stat")))
         .collect()
 }
 

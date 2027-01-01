@@ -446,7 +446,7 @@ pub(crate) fn group_census(
     let names = listed(proc).map_err(CustodyError::Processes)?;
     let mut census = Vec::new();
     for name in names {
-        let Some((text, fields)) = member(proc, &name, pgid, 20)? else {
+        let Some((text, fields)) = member(proc, &name, pgid, 20, stat_fields)? else {
             continue;
         };
         if holds_memory(&proc.join(&name), &fields)? {
@@ -482,17 +482,24 @@ pub(crate) fn holds_memory(entry: &Path, fields: &[Text]) -> Result<bool, Custod
     Ok(false)
 }
 
+/// The name and the fields of the entry `name` of the process table `proc` where it is a member
+/// of the group `pgid`: its name reads as a PID, and its record, as `read` gives it, holds `least`
+/// fields or more behind the command, three at the least, the third equal to `pgid`. `read` is
+/// [`stat_fields`], which takes each record it cannot read as a process gone, or
+/// [`present_fields`], which takes an absent record so and returns each other failed read as an
+/// error.
 pub(super) fn member(
     proc: &Path,
     name: &OsStr,
     pgid: &Integer,
     least: usize,
+    read: fn(&Path) -> Result<Option<Vec<Text>>, CustodyError>,
 ) -> Result<Option<(Text, Vec<Text>)>, CustodyError> {
     let text = Text::from_os(name);
     if !is_pid_name(&text) {
         return Ok(None);
     }
-    let Some(fields) = stat_fields(&proc.join(name).join("stat"))? else {
+    let Some(fields) = read(&proc.join(name).join("stat"))? else {
         return Ok(None);
     };
     Ok((fields.len() >= least.max(3) && number(&fields[2])? == *pgid).then_some((text, fields)))

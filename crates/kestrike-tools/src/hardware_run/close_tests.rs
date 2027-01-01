@@ -999,10 +999,12 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         fs::create_dir(&dir).unwrap();
         let record = dir.join("stat");
         fs::create_dir(&record).unwrap();
+        // A directory at the record's name fails the record's read with `EISDIR`, which is no
+        // absence, so the walk of the stop proof gives no list.
+        let unread = group_running(pid, proc);
         assert!(
-            crate::hardware_host::group_running(pid, proc)
-                .unwrap()
-                .is_empty()
+            matches!(&unread, Err(CustodyError::Processes(error)) if error.raw_os_error() == Some(libc::EISDIR)),
+            "{unread:?}"
         );
         fs::remove_dir(&record).unwrap();
         fs::write(&record, format!("{pid} (case) T")).unwrap();
