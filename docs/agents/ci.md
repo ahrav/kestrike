@@ -7219,7 +7219,14 @@ require:
   receipt whose detail lacks the rule text its row expects of a control, a
   receipt or a `chaos/runs/*/run.json` whose `system_build` is not 64
   lowercase hexadecimal digits, and a `chaos/project.yaml` with no
-  `out_of_scope` item, one line on standard output for each refusal. The judges
+  `out_of_scope` item, one line on standard output for each refusal. The tool
+  writes its lines to a pipe through a second open of it that does not block.
+  Where it can make no such open, it writes its caller's descriptor behind a
+  look for room, and a write to a pipe that another writer keeps full can then
+  sleep: a stop signal that arrives meanwhile is read when that write returns.
+  The look for room is `stream::writable`, which the plant runner, the TLC
+  runner, the suite tool, `model-links`, `probe-fence` and this hook's tool call
+  as well, where that function's own text names two of them. The judges
   run in a scratch copy of `chaos/` without its receipts under `TMPDIR`, or
   `/tmp` where it is unset or empty. The tool trusts the working directory
   its starter names: it reads under the root as given, with the starter's
@@ -7915,7 +7922,11 @@ with no comparison base starts the row at a tip that holds the tool's cases,
 as this guide says of such a line. The tool's unit cases, in `tests.rs` of its root directory, are cases of
 the library's test executable, which the row does not run:
 `cargo test -p kestrike-tools --lib -- suite_with_selection::` runs them, as
-the workspace suite does. The cases of the row
+the workspace suite does. No hook row runs them, and no change of a member's
+manifest alone has a row run the tool's other cases, as above. Ahead of the
+workspace suite both so rest on a run by hand:
+`cargo test -p kestrike-tools --lib --test tools -- suite_with_selection::`
+runs the unit cases and the row's. The cases of the row
 take their scratch root from `crates/kestrike-tools/tests/scratch_support.rs`,
 which no row names. The TLC row runs `--lib --test tools` and names the runner
 and judge modules, tools, integration cases and live inputs. The runner command's signal cases start the library test
