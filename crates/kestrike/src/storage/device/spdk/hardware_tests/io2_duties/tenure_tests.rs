@@ -606,8 +606,10 @@ fn the_open_s_bound_counts_from_behind_the_seed_and_holds_at_each_reading() {
 /// what the link holds toward the client. A loop that read twice would drop the owner's datagrams while it serves.
 ///
 /// Each turn calls the watch twice, ahead of the duties' turn and behind it. The case counts the two apart and stops at
-/// the hundredth of either, so a tenure that leaves one of them out, or names it for the other, fails the case. So does one
-/// that serves past the case's bound.
+/// the hundredth of either, so a tenure that leaves one of them out fails the case. It also holds each call to where it
+/// stands in its turn, and not to its label alone: the call ahead of the duties' turn is the first one behind a reading of
+/// the loop's clock, and the one behind that turn follows it with no reading between. A tenure that names each call for the
+/// other has the same counts and fails at its first call. So does one that serves past the case's bound.
 #[test]
 fn the_serving_loop_reads_its_clock_once_between_two_hooks() {
     let setup = owner_setup();
@@ -618,12 +620,18 @@ fn the_serving_loop_reads_its_clock_once_between_two_hooks() {
     let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
     let _clocked = Clocked::by(None);
     let (mut read, mut calls, mut bound) = (None, [0, 0], Bound::of(WAIT));
+    let mut last = None;
     let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
-        if !turn.behind {
-            let readings = READINGS.get();
-            if let Some(last) = read.replace(readings) {
-                assert_eq!(readings - last, 1, "behind {calls:?} calls");
-            }
+        let readings = READINGS.get();
+        match turn.behind {
+            false => assert_ne!(Some(readings), last, "no reading ahead of a first call"),
+            true => assert_eq!(Some(readings), last, "a reading ahead of a second call"),
+        }
+        last = Some(readings);
+        if !turn.behind
+            && let Some(last) = read.replace(readings)
+        {
+            assert_eq!(readings - last, 1, "behind {calls:?} calls");
         }
         calls[usize::from(turn.behind)] += 1;
         stop.store(calls.contains(&100) || bound.passed(), Ordering::Release);
