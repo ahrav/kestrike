@@ -271,7 +271,7 @@
   },
   {
    "path": "crates/kestrike/src/net/host_pair_tests/raw_wire.rs",
-   "sha256": "b31d32a4743c3891b7f6432971fd18749b1c7f44b9ba269b4b811591cc75b27b"
+   "sha256": "162791be33cf23b7de87a872b542e4a0b7c66fd8773cc89702a2ac0cc906102a"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs",
