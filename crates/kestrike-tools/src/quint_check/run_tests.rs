@@ -1093,7 +1093,16 @@ fn the_quint_of_a_regeneration_s_control_reads_the_staged_model_over_the_writer_
         (
             CONTROL,
             "",
-            &*marked("quint --version; quint typecheck case.qnt"),
+            &*marked("quint --version"),
+            Some("marked\n"),
+            String::new(),
+            &ran,
+            Some(unnamed),
+        ),
+        (
+            CONTROL,
+            "",
+            &*marked("quint typecheck case.qnt"),
             Some("marked\n"),
             String::new(),
             &ran,

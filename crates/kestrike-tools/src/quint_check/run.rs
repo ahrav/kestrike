@@ -310,14 +310,14 @@ const CHANGED_MODEL: &str = "KESTRIKE_CHANGED_MODEL";
 /// live run: a caller who starts the shim by hand with the saved environment, the same words and a directory of such a
 /// name turns the copying on as well.
 ///
-/// A trace so made names the digest of the checkout's model, which the writer read, while Quint ran the changed one, and
-/// that holds for the traces of this case's scratch directory alone. They differ from the committed traces in their
-/// states and not in their record. A copy that fails ends the shim at its status, and the writer with it. Behind the
-/// copy the shim reports what Quint will read, in the one line that the verdict of the control asks for: the SHA-256 of
-/// the file as it lies in the writer's directory, and that directory's name, which is the trace's. Without it the log of
-/// an ordinary replay that fails in the same words would read as the control's. The line goes to standard error: the
-/// writer leaves it to its child under every style, and so the test and Cargo do to the case's log, while two styles
-/// discard Quint's standard output.
+/// A trace so made names the digest of the checkout's model, which the writer read, while Quint ran the changed one. In a
+/// run that the runner makes, that difference stands in the traces that this case writes, and no committed file is
+/// written over. Those traces differ from the committed ones in their states and not in their record. A copy that fails
+/// ends the shim at its status, and the writer with it. Behind the copy the shim reports what Quint will read, in the one
+/// line that the verdict of the control asks for: the SHA-256 of the file as it lies in the writer's directory, and that
+/// directory's name, which is the trace's. Without it the log of an ordinary replay that fails in the same words would
+/// read as the control's. The line goes to standard error: the writer leaves it to its child under every style, and so
+/// the test and Cargo do to the case's log, while two styles discard Quint's standard output.
 ///
 /// The session replay's test takes its instance from [`REPLAY_SPEC`], set here to the `replay.qnt` staged in
 /// `directory` over any inherited value, so both of its batches read that file and the `session.qnt` staged beside it,

@@ -124,6 +124,21 @@ fn case(row: &Value) -> Case {
     Case::try_from(fields(declared)).unwrap()
 }
 
+/// The facts that [`super::verdict`] gives. No case here is the control of a regeneration, so none has a thread.
+fn verdict(
+    case: &Case,
+    log: &str,
+    status: &Value,
+    family: Result<bool, Refusal>,
+    steps: Result<Option<Vec<Integer>>, Refusal>,
+    bound: Option<&str>,
+    session: &SessionModel,
+) -> Result<Object, Refused> {
+    let (facts, thread) = super::verdict(case, log, status, family, steps, bound, session)?;
+    assert_eq!(thread, None);
+    Ok(facts)
+}
+
 fn class(refused: &Refused) -> (&'static str, &str) {
     match refused {
         Refused::Mismatch(sentence) => ("mismatch", sentence),

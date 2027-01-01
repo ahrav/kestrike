@@ -243,7 +243,8 @@ fn the_control_passes_on_its_declared_failure_alone() {
     };
     let read = digests("model_sha256", DIGESTS[0]);
     assert_eq!(judged(&declared, 101).as_ref(), Ok(&read));
-    for line in ["thread '", "quint-check: "] {
+    let own = report(DIGESTS[0], "overflow");
+    for line in ["thread '", &*own] {
         let started = format!("\ntest {REPLAY_TEST} ... {line}");
         let opened = declared.replacen(&format!("\n{line}"), &started, 1);
         assert_eq!(judged(&opened, 101).as_ref(), Ok(&read), "{line}");
@@ -329,7 +330,6 @@ fn the_control_passes_on_its_declared_failure_alone() {
         );
     }
 
-    let own = report(DIGESTS[0], "overflow");
     let unnamed = format!(
         "the log does not say ahead of '{DECLARED}' that Quint read the changed model for that trace"
     );

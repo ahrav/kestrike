@@ -753,11 +753,10 @@ pub fn judge(
     let session_family = |_| case.fields().family == "session";
     let family = dispatch.family_checks(case).map(session_family);
     let steps = dispatch.replay_steps(case);
-    let facts = verdict(case, log, status, family, steps, bound, session)?;
+    let (facts, thread) = verdict(case, log, status, family, steps, bound, session)?;
     let test = dispatch.replay_test(case);
     if let Some(test) = test.map_err(|refusal| Refused::Value(refusal.0))? {
-        let foreign = |thread: &&str| differing(case).is_some() && *thread != test;
-        if let Some(other) = log.lines().filter_map(panicked).find(foreign) {
+        if let Some(other) = thread.filter(|thread| *thread != test) {
             let other = quoted(other);
             refuse! { Mismatch, case.fields().name, "the log holds the panic of the thread {other}, and the case's test is {test}" }
         }
@@ -802,15 +801,18 @@ fn nests_past(value: &Value) -> bool {
     false
 }
 
-pub(super) fn verdict(
+/// The facts of a run and, for the control of a regeneration, the thread that the header of its one panic names.
+type Judged<'l> = Result<(Object, Option<&'l str>), Refused>;
+
+pub(super) fn verdict<'l>(
     case: &Case,
-    log: &str,
+    log: &'l str,
     status: &Value,
     family: Result<bool, Refusal>,
     steps: Result<Option<Vec<Integer>>, Refusal>,
     bound: Option<&str>,
     session: &SessionModel,
-) -> Facts {
+) -> Judged<'l> {
     let f = case.fields();
     let Value::Integer(code) = status else {
         if nests_past(status) {
@@ -835,7 +837,7 @@ pub(super) fn verdict(
         if !passed || error_word(log) {
             refuse! { Mismatch, f.name, "the model does not typecheck" }
         }
-        return Ok(Object::new());
+        return Ok((Object::new(), None));
     }
     let steps = steps.map_err(value)?;
     if f.command == Command::Replay {
@@ -856,9 +858,9 @@ pub(super) fn verdict(
         if f.expected == Expected::Violation {
             return differed(case, log, code);
         }
-        return replayed(&f.name, log, passed, &steps);
+        return Ok((replayed(&f.name, log, passed, &steps)?, None));
     }
-    match f.command {
+    let facts = match f.command {
         Command::Tlc | Command::Typecheck => checked(case, log, code, bound),
         Command::Replay if session_family => connected(&f.name, log, passed, session),
         Command::Simulate if session_family => simulated(&f.name, log, passed, session),
@@ -866,7 +868,8 @@ pub(super) fn verdict(
         Command::Simulate => {
             refuse! { Value, f.name, "family {} has no simulate verdict", f.family }
         }
-    }
+    };
+    Ok((facts?, None))
 }
 
 /// `error_word` tests `log` for `(?i)\berror\b` under the word boundaries of Python 3.9.
@@ -972,23 +975,22 @@ pub(super) const CHANGED: &str = "quint-check: Quint reads the changed model ";
 /// The verdict of a regeneration's control. Its log holds, line by line and in this order:
 ///
 /// - the report of the runner's `quint` that Quint reads the changed model for the trace that the case names;
-/// - the one panic, whose thread [`judge`] holds to the case's test, with the words that the case declares as the whole
-///   next line, byte for byte;
+/// - the one panic, with the words that the case declares as the whole next line, byte for byte. The thread that its
+///   header names is given on beside the facts, and [`judge`] holds it to the case's test;
 /// - libtest's one result in its whole form, one failed test and none passed.
 ///
 /// What counts as a report, a panic or a result is [`told`]'s rule. Each such report of the log, for whatever trace,
 /// gives the same digest, and the facts give it on. A writer that fails, as over a model that does not parse or whose
 /// invariant a trace breaks, a replay that disagrees at a state and another trace that differs each panic in other
 /// words. An ordinary replay that fails in the declared words reports no changed model.
-fn differed<'l>(case: &Case, log: &'l str, code: &Integer) -> Facts {
+fn differed<'l>(case: &Case, log: &'l str, code: &Integer) -> Judged<'l> {
     let f = case.fields();
     let said = f.invariant.as_deref().unwrap_or_default();
     let mut panics = lines(log).filter(|line| told(THREAD, line.text).is_some());
     let (ahead, behind) = log.split_at(panics.next().map_or(log.len(), |line| line.at));
     let mut below = behind.lines();
-    let alone = below.next().and_then(panicked).is_some()
-        && below.next() == Some(said)
-        && panics.next().is_none();
+    let thread = below.next().and_then(panicked);
+    let alone = thread.is_some() && below.next() == Some(said) && panics.next().is_none();
     let failed = resulted(&FAILED, log) && resulted(&FAILED, behind);
     if *code != Integer::from(TEST_FAILED) || !failed || !alone {
         refuse! { Mismatch, f.name, "expected the one failure '{said}' (exit {code})" }
@@ -1006,7 +1008,8 @@ fn differed<'l>(case: &Case, log: &'l str, code: &Integer) -> Facts {
         let [ran, other] = [ran, other].map(quoted);
         refuse! { Mismatch, f.name, "the log says that Quint read the changed models {ran} and {other}" }
     }
-    Ok(members([(MODEL_READ, Value::String(ran.into()))]))
+    let facts = members([(MODEL_READ, Value::String(ran.into()))]);
+    Ok((facts, thread))
 }
 
 /// `ran_staged` holds the control of a regeneration to its own staged model: the digest in `facts` that its log gives of
