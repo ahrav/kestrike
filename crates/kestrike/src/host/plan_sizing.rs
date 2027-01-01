@@ -30,7 +30,7 @@ pub struct Sizing {
     pub budgets: u64,
     /// Metadata and body bytes of the largest object the storage places.
     pub placed_bytes: u64,
-    /// The most objects of `placed_bytes` at rest.
+    /// The most objects of `placed_bytes` at rest by the marks with which a start begins.
     pub rest: u64,
     /// The most objects over which two capture passes leave the region room for all that the owner can seal: the region
     /// that a start lays out for that many keys, or the one of a volume that stands.
