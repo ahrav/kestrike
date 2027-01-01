@@ -35,8 +35,9 @@
 //!   The bit passes over a role that carries the takeover mark: its hold, its silence and its missing status turn
 //!   no bit. The agent marks a role at the accepted sync that newly names this host owner of it, where it still
 //!   holds a nomination it sent for the shard whose target reads the record's generation and an attempt below the
-//!   record's, and where the last status of a served tenure ([`Status::served`]) that it keeps for the volume
-//!   names no tenure of that shard, in that generation, above the target's. The mark ends at a status of a served
+//!   record's, and where it took no status of a served tenure ([`Status::served`]) of that shard and volume, in
+//!   that generation, above the target's. For that it keeps, for each volume, shard and generation, the highest
+//!   tenure that such a status named, whatever the volume's later ones name. The mark ends at a status of a served
 //!   tenure of the role, at an accepted sync that no longer names this host owner of the shard with that volume
 //!   active, and with the agent, which keeps it in memory.
 //!   The agent reads the synced record and the statuses it took and no result of a write, so where that
@@ -517,9 +518,6 @@ struct Baseline {
     volume: VolumeId,
     incarnation: Incarnation,
     tenure: (ShardGeneration, ActivatedEpoch),
-    /// `served` is the shard and tenure of the last status of a served tenure ([`Status::served`]) that the agent
-    /// took of the volume, which each later baseline of the volume carries over.
-    served: Option<(Shard, (ShardGeneration, ActivatedEpoch))>,
     io: u64,
     completions: u64,
     other_version_frames: u64,
@@ -648,6 +646,9 @@ pub struct Agent {
     /// One baseline per volume whose process reported to this agent, replaced by a later incarnation or tenure of
     /// the volume and kept while the agent runs.
     baselines: Vec<Baseline>,
+    /// The highest tenure that a status of a served tenure named of each shard, volume and generation, kept while
+    /// the agent runs: what the takeover mark reads of a role's service (HOST-HEALTH).
+    served: Vec<(Shard, VolumeId, (ShardGeneration, ActivatedEpoch))>,
     peer_read_at: Option<u64>,
     placed_read_at: Option<u64>,
     /// The fresh serving processes sent the current peer read time, each by its volume, incarnation and tenure, so a
@@ -781,6 +782,7 @@ impl Agent {
             other_version_frames: 0,
             other_version_statuses: 0,
             baselines: Vec::new(),
+            served: Vec::new(),
             peer_read_at: None,
             placed_read_at: None,
             peered: Vec::new(),
@@ -1707,15 +1709,13 @@ impl Agent {
                         let gained = status.other_version_frames.saturating_sub(frames);
                         self.other_version_frames =
                             self.other_version_frames.saturating_add(gained);
-                        let served = match status.served() {
-                            true => Some((status.shard, tenure)),
-                            false => baseline.and_then(|at| self.baselines[at].served),
-                        };
+                        if status.served() {
+                            self.serve(status.shard, status.volume, tenure);
+                        }
                         let next = Baseline {
                             volume: status.volume,
                             incarnation: status.incarnation,
                             tenure,
-                            served,
                             io: status.io,
                             completions: status.completions,
                             other_version_frames: status.other_version_frames.max(frames),
@@ -1825,6 +1825,17 @@ impl Agent {
             }
             (self.unreported).retain(|&(shard, volume, _)| (shard, volume) != role);
             self.leave(status, now);
+        }
+    }
+
+    /// Keeps `tenure`, which a status of a served tenure named of `shard` on `volume`, as the highest of its
+    /// generation there unless a higher one stands.
+    fn serve(&mut self, shard: Shard, volume: VolumeId, tenure: (ShardGeneration, ActivatedEpoch)) {
+        let kept = (self.served.iter_mut())
+            .find(|kept| (kept.0, kept.1, kept.2.0) == (shard, volume, tenure.0));
+        match kept {
+            Some((.., highest)) => *highest = tenure.max(*highest),
+            None => self.served.push((shard, volume, tenure)),
         }
     }
 
@@ -2130,19 +2141,20 @@ impl Agent {
         (self.unserved).retain(|kept| owned.contains(&kept.role));
         (self.took_over).retain(|kept| owned.contains(kept));
         let nominated = |r: &&ShardRecord| {
-            let served = (self.baselines.iter())
-                .find(|kept| kept.volume == r.active)
-                .and_then(|kept| kept.served)
-                .filter(|&(shard, (generation, _))| shard == r.shard && generation == r.generation)
-                .map(|(_, tenure)| tenure);
             self.kept.iter().any(|kept| {
                 let target = kept.nominated.nomination.target;
-                let above = |tenure| held_tenure(target).is_none_or(|aimed| tenure > aimed);
+                let served = || {
+                    self.served.iter().any(|&(shard, volume, tenure)| {
+                        (shard, volume) == role(r)
+                            && tenure.0 == target.generation
+                            && held_tenure(target).is_none_or(|aimed| tenure > aimed)
+                    })
+                };
                 kept.sent_at.is_some()
                     && kept.nominated.shard == r.shard
                     && target.generation == r.generation
                     && target.attempts < r.attempts
-                    && !served.is_some_and(above)
+                    && !served()
             })
         };
         let taken = (sync.records.iter())

@@ -1316,6 +1316,44 @@ fn a_served_tenure_outlasts_the_status_of_a_later_start_at_a_later_tenure() {
     );
 }
 
+/// A later incarnation of the volume serves another shard, or this one at the target's own tenure or in the next
+/// generation. The two services come behind the nomination, on its two sides, or ahead of it.
+#[test]
+fn a_served_tenure_above_the_nomination_outlasts_each_later_service_of_the_volume() {
+    let serving = |number, shard, tenure| Status {
+        shard: status(shard, Phase::Serving).shard,
+        tenure: Some(tenure),
+        ..start(number, Phase::Serving, None)
+    };
+    let own = |number| serving(number, 1, tenure_above(1));
+    let waiting = |number| start(number, Phase::Standby, None);
+    let next = ShardGeneration::new(prior().generation.get() + 1).unwrap();
+    let later = [
+        (7, tenure_above(2)),
+        (1, tenure_above(0)),
+        (1, (next, tenure_above(2).1)),
+    ];
+    let read = later.map(|(shard, tenure)| {
+        let other = |number| serving(number, shard, tenure);
+        [
+            (vec![waiting(0)], vec![own(1), other(2)]),
+            (vec![own(0), waiting(1)], vec![other(2)]),
+            (vec![own(0), other(1), waiting(2)], vec![]),
+        ]
+        .map(|(ahead, behind)| {
+            let (mut agent, sent) = nominated(&[prior()], &ahead);
+            assert_eq!(nominations(&sent).len(), 1, "premise: it is sent");
+            turn(&mut agent, 45, None, &behind);
+            turn(&mut agent, 50, Some(&[above(2)]), &[]);
+            healthy_at_a_hold(&mut agent, 3)
+        })
+    });
+    assert_eq!(
+        read, [[false; 3]; 3],
+        "a hold behind a takeover that served, by the later service and by where the two came"
+    );
+}
+
 /// The owner bumps its record and then hands the shard to this host by a planned transfer, which leaves the
 /// record two attempts above the nomination. The agent reads the record and cannot tell that transfer from a
 /// takeover behind a bump, so it marks the role where it still holds the nomination.

@@ -4408,6 +4408,7 @@
             "host::agent::health_tests::a_takeover_that_published_its_tenure_while_recovering_and_never_served_keeps_its_mark",
             "host::agent::health_tests::a_host_that_served_the_shard_below_its_nomination_s_target_and_took_it_back_carries_the_mark",
             "host::agent::health_tests::a_served_tenure_outlasts_the_status_of_a_later_start_at_a_later_tenure",
+            "host::agent::health_tests::a_served_tenure_above_the_nomination_outlasts_each_later_service_of_the_volume",
             "host::agent::health_tests::a_transfer_behind_the_owner_s_bump_is_marked_only_while_the_agent_holds_its_nomination",
             "host::agent::health_tests::an_agent_s_restart_begins_the_clock_anew_80_s_behind_its_first_sync_at_starts_of_8_s",
             "host::agent::health_tests::behind_the_turn_only_a_serving_status_renews_the_clock_and_the_next_start_begins_a_new_one",
