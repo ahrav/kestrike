@@ -599,6 +599,51 @@ fn the_successor_of_a_takeover_that_found_nobody_holding_parks_on_its_refusal_an
     }
 }
 
+/// A takeover refuses a suffix under no checkpoint at its last shard read, and the same process restarts over the
+/// unchanged record, which by then names its host owner, and parks. The process's recovery status holds the check
+/// `suffix-only`, and no entry of that host's reports does: the one behind the takeover is the waiting standby's,
+/// with no attempt, and those of the park are the `Starting` status's, with no recovery part.
+#[test]
+fn a_takeover_refused_at_its_last_read_and_its_successor_report_suffix_only_in_no_entry() {
+    let world = World::fenced();
+    rewrite(&world.store, |record| ShardRecord {
+        checkpoint: None,
+        cut: 0,
+        ancestry: crate::failover::records::Ancestry::default(),
+        ..record
+    });
+    let link: &'static Link = Box::leak(Box::default());
+    let (mut turn, turns) = watched(c_host(), &world.store, link);
+    let witness = standby::witness_of(&world.store);
+    let mut deliver = || {
+        let _ = link.inbox.deliver(Inbound::Nominate(witness));
+    };
+    let replaced = world.store.clone();
+    let drive = Drive {
+        connecting: Box::new(move || rewrite(&replaced, restart::tests::suffixed)),
+        ..standby::nominated(&mut deliver)
+    };
+    let took = incarnation(&world, link, drive);
+    let refused = took.status.recovery(0);
+    let held = (Some(RecoveryCheck::SuffixOnly), Some(RecoveryNext::Restart));
+    assert_eq!((refused.check, refused.next), held);
+    turn();
+    let drive = Drive {
+        holder: standby::c_holder(),
+        run: run(3),
+        recovery: took.status,
+        park: &mut turn,
+        ..Drive::plain()
+    };
+    let parked = incarnation(&world, link, drive).ending.expect("it parks");
+    let suffix_only = Exit::Refused(Refusal::Restart(restart::Check::SuffixOnly));
+    assert_eq!(parked.exit, suffix_only);
+    let entries = sealed(&turns).concat();
+    let read = entries.iter().map(|entry| (entry.phase, entry.recovery));
+    let bare = [Phase::Standby, Phase::Starting, Phase::Starting];
+    assert!(read.eq(bare.map(|phase| (Some(phase), Part::UNAVAILABLE))));
+}
+
 #[test]
 fn a_named_standby_takes_over_a_no_holder_park_once_it_stops_and_its_takeover_refuses() {
     const STANDING: usize = 90;
