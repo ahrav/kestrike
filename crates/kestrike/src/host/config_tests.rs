@@ -502,6 +502,32 @@ fn rows() -> Vec<Row> {
             ConfigError::Twice([Key::Host(2), Key::Host(3)]),
             "0fedcba",
         ),
+        // A file that breaks the own host's rule and the rule of one line an instance is refused by the
+        // first of the two in the loader's order, the own host's. A loader that asked the two in the other
+        // order would name the two lines.
+        row(
+            "an own host line of another instance beside a peer's line of that instance",
+            format!(
+                "{}host.2=i-0fedcba9876543210\n",
+                with("host.1", "i-0fedcba9876543210")
+            ),
+            ConfigError::Own([Key::Host(1), Key::Field("attachment")]),
+            "0fedcba",
+        ),
+        // Leading zeros name the same host number, so a second line of that number is a repeated key.
+        row(
+            "a host's line beside one of the same number with a leading zero",
+            and("host.9=i-0fedcba9876543210\nhost.09=i-0fedcba9876543211"),
+            ConfigError::Repeated(Key::Host(9)),
+            "0fedcba",
+        ),
+        // A number past 64 bits is no host's number, and its line names no key of the format.
+        row(
+            "a host key whose number passes 64 bits",
+            and("host.18446744073709551616=i-0fedcba9876543210"),
+            ConfigError::Unknown(31),
+            "0fedcba",
+        ),
     ];
     for client in [
         "11@10.0.0.11",

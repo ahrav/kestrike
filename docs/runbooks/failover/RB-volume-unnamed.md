@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 40 |
+| Revision | 41 |
 | Status | DRAFT |
 | Outcome | The stranded volume reads retired, the receipt its count latched is released, and the zone's later losses are judged on their own evidence again; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the volume recorded as it is. |
 | Applies to / excludes | A volume whose record is short of retired, which EC2 lists impaired or lost, and which no shard record names active or spare and no pending replacement receipt names created (a receipt is pending while its request's generation is above its shard record's, whatever reach that record states): the displaced volume of a flip that committed and whose retirement did not finish, the displaced volume of a completed generation change of a single-reach shard that its own record names, or a volume that a create left `Provisioning` with no receipt to record it ([RB-orphan-cleanup](RB-orphan-cleanup.md) names that class and holds the delete of a retired volume). A volume that [RB-correlated-hold step 2](RB-correlated-hold.md#step-2-read-the-held-receipt) names by its shard's receipt is in scope whatever EC2 lists it as: the created volume of a receipt at or below its shard record's generation, which refuses that shard's replacement until the volume reads retired. Excludes an orphan that no volume record holds (the orphan cleanup procedure [RB-orphan-cleanup](RB-orphan-cleanup.md)), and the volume of a replacement create still in flight: one whose `kestrike:create-token` names a generation above its shard record's, or the generation and attempt of a receipt that reads `Issued`. The loop's retry of that create records the volume only where the receipt is pending, its request's generation one above the shard record's (`replace` in `failover/zone_loop/replace.rs`, `pending` in `failover/zone_loop/plan.rs`); a receipt at or below its shard record's generation gets no retry, and the call that settles its token, `Reconciler::create_replacement`, has no production command (step 2's Deviation). A volume that a create left `Provisioning` is in flight only while its shard's receipt reads `Open` or `Issued` at the token's own generation and attempt: once that receipt has moved past the token (step 2), no retry records the volume, and it is in scope whatever generation its shard record reads. |
@@ -364,7 +364,21 @@ the record again (`stepped` in `host/duties.rs`).
   directory's owner lock: beside a running owner, or a second word, it ends with status 1 and reads no record. A table
   that holds no record of the volume ends it with status 1 and `failed Store(Absent)`. A state directory that holds no
   watermark log, as one in which no `reset --config FILE` has come as far as its last act, ends it with status 1 and a line that
-  names that word, with no record read. Its line gives the version at which it read each record and the version at which it wrote it, `not written`
+  names that word, with no record read. A state directory whose mappings another instance wrote, as one copied
+  from another host, ends it with status 1 and `the mappings were written on another instance than this host's`,
+  ahead of the table's open: run the word on the host whose bind wrote that state directory. That host's
+  instance stands in the line `record: instance=` of the read of
+  [RB-bind-volume step 3](RB-bind-volume.md#step-3-bind), which prints it ahead of every comparison, so its
+  volume and its address need only be well formed: as root,
+  `kestrike-inspect bind-record --state-dir DIR --volume vol-0123456789abcdef0 --address 0000:00:00.0`,
+  with DIR the state directory's absolute path. Escalate to `{escalation_owner}` with its output where it
+  prints no such line, as over a record that is refused, unread or none, and where no host of that instance
+  stands, as behind a replaced instance over a restored disk. Where `kestrike-inspect bind-record` has not returned three minutes
+  behind its start, leave that shell as it is and escalate as well. A host whose
+  instance or boot does not read ends it with status 1 and `the host's instance or its boot cannot be read`: run the
+  word again in the host's own mount namespace, and escalate where the line stays. The word holds the mappings
+  to no boot: behind a restart of the host it runs with no new bind. Its line gives the version at which it read
+  each record and the version at which it wrote it, `not written`
   for a record that it did not write, and `already retired` for a volume that was retired before. Status 0 is an act
   that ran to its end, 1 a refusal or a failure that left no write open, 2 a refused command line or configuration, 8
   an act that ran to its end whose line standard output refused, and 12 a write whose outcome stayed open, which the

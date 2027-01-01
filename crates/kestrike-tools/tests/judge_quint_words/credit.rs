@@ -7,7 +7,7 @@ use kestrike_tools::json::{self, Value};
 use kestrike_tools::python::hexdigest;
 use kestrike_tools::quint_check::Command as Form;
 
-use super::evidence::{GITHUB, HOST, Made, Run, declared, object, runner, shard_name};
+use super::evidence::{GITHUB, HOST, JOINED, Made, Run, declared, object, runner, shard_name};
 use super::observed::{Observed, Passed, Stated, indented, laid, observed, parsed};
 use super::scenarios::{Lay, Scenario, Variables, refused, shards_directory};
 use super::{derive, judge, pins};
@@ -146,25 +146,33 @@ fn words<'a>(scratch: &'a crate::paths::tests::Scratch, scenario: &Scenario) -> 
     [printed, derived, observed(scratch, scenario, "judge")]
 }
 
-/// The credited result of the suffix replay in `report` states what each trace ran under, apart from the steps the
-/// replay drives of it, and no constants of the case: the run whose uncertified limit binds, and one of the other
-/// limit.
+/// In `report`, the credited results of the suffix replay and of the joins' replay state what each trace ran under and no
+/// constants of the case, the suffix replay's apart from the steps it drives: the run whose uncertified limit binds, one
+/// of the other limit, and two joint traces under two bounds.
 fn states_each_trace_s_bounds(report: &str, of: &str) {
     let member = |held: &json::Object, key: &str| match held.get(key) {
         Some(Value::Object(member)) => member.clone(),
         other => panic!("{of}: {key} is no object: {other:?}"),
     };
     let cases = member(&parsed(report, of), "cases");
-    let replay = member(&cases, "suffix-replay");
-    assert_eq!(replay.get("constants"), None, "{of}");
-    let bounds = member(&replay, "trace_bounds");
-    for (trace, own) in [
+    let joined = JOINED;
+    for (case, trace, own) in [
         (
+            "suffix-replay",
             "uncertifiedCap",
             r#"{"BOUND": 9, "UNCERTIFIED": 2, "driven": 9}"#,
         ),
-        ("tombLost", r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 6}"#),
+        (
+            "suffix-replay",
+            "tombLost",
+            r#"{"BOUND": 8, "UNCERTIFIED": 4, "driven": 6}"#,
+        ),
+        (joined, "witnessReuseAfterDurable", r#"{"BOUND": 25}"#),
+        (joined, "witnessLostMidPass", r#"{"BOUND": 11}"#),
     ] {
+        let replay = member(&cases, case);
+        assert_eq!(replay.get("constants"), None, "{of}: {case}");
+        let bounds = member(&replay, "trace_bounds");
         let stated = json::line_sorted(&Value::Object(member(&bounds, trace)));
         assert_eq!(stated, own, "{of}: {trace}");
     }

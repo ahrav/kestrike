@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i1-ebs-later-extent-of-another-identity-exposes-nothing",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i1-ebs-later-extent-of-another-identity-exposes-nothing",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::sequence_read_tests::a_wrong_later_context_ends_the_read_with_none_of_its_bytes"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/sequence_read_tests.rs": "4a89eb51fa53b166fb2833d743e17f1bfcffabfdc82234f1e11f5a3474eb847c"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::sequence_read_tests::a_wrong_later_context_ends_the_read_with_none_of_its_bytes ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:18:01Z",
+    "seconds": 23.049,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}

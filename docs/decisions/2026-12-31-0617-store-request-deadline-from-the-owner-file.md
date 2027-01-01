@@ -14,7 +14,7 @@ The table's open refuses such a request with a line that names the
 request and that floor (`table::settings` of the owner program), so a
 served file states
 `250000 < store_request_deadline_us <= store_deadline_us <= 833333`. The
-reread of a serving owner's file ahead of a roll holds the file to the
+reread of a serving owner's file ahead of a roll, made where the shard's record names no standby, holds the file to the
 same settings, so a tenure does not end for a start that the open would
 refuse.
 

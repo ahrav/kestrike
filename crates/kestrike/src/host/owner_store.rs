@@ -33,7 +33,7 @@ use std::io;
 use std::num::{NonZeroU16, NonZeroU32};
 use std::os::fd::AsFd;
 
-use crate::bind::{KEPT_ACT, KeptStaging, NvmeBinding, OwnerLock, staged_record};
+use crate::bind::{KEPT_ACT, KeptStaging, Mappings, NvmeBinding, OwnerLock, staged_record};
 use crate::failover::attachments::InstanceId;
 use crate::failover::reconcile::Reconciler;
 use crate::failover::records::{
@@ -44,7 +44,9 @@ use crate::net::ownership::{Shard, ShardGeneration};
 use crate::soak::store::{Paced, attachable, reach};
 use crate::storage::OpenReason;
 use crate::storage::page_coverage::{ENTRY_LEN, fence_fits, page_len};
-use crate::storage::store::{Client, FileLog, Key, Store, StoreError, Tracked, WatermarkLog};
+use crate::storage::store::{
+    Client, FileLog, Key, Store, StoreError, Tracked, Version, WatermarkLog,
+};
 
 /// The name of the session's watermark log in the state directory.
 pub(crate) const WATERMARK_NAME: &str = "watermark";
@@ -81,8 +83,9 @@ pub(super) fn shard() -> Shard {
     Shard::new(SHARD).expect("nonzero shard")
 }
 
-/// The volume of `nvme`, behind the three refusals of MAPPING-BEFORE-STORE, each as the text its caller prints.
-fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<VolumeId, String> {
+/// The volume of `nvme` and the mappings record of the locked directory, behind the three refusals of
+/// MAPPING-BEFORE-STORE, each as the text its caller prints.
+fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(VolumeId, Mappings), String> {
     let single = reach(nvme);
     if single != Reach::Shared && !crate::storage::device::serves_kind(nvme.kind, nvme.pci) {
         let check = OpenReason::SingleReach(SingleReachCheck::Unsupplied);
@@ -91,7 +94,13 @@ fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<VolumeId, String> {
             nvme.kind
         ));
     }
-    let volume = attachable(nvme)?;
+    // The soak store's function names its own store in the one text it words itself; a session over the
+    // owner's store says that text as the layout's read says it, and every other refusal as it stands, a
+    // serial that holds those words among them.
+    let volume = attachable(nvme).map_err(|refused| match refused.strip_prefix("soak store:") {
+        Some(rest) => format!("owner store:{rest}"),
+        None => refused,
+    })?;
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;
@@ -101,7 +110,7 @@ fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<VolumeId, String> {
                 .to_owned(),
         );
     }
-    Ok(volume)
+    Ok((volume, recorded))
 }
 
 /// The watermark log of the locked state directory, behind the sweep of its staging entries, with the lines
@@ -253,10 +262,16 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// volume's record holds `seed`'s layout and that host's first attach, bound to its instance. Returns the
 /// line for the caller's operator. A call that finds the shard's record, as a second seed over one table
 /// does, creates nothing and returns that record's version where it names the same shard, generation,
-/// volume, owner, pages and reach. Behind the create the volume's record is read by the same session and
+/// volume, owner, count of pages, page cap, namespace and reach. Its line then says that the create found
+/// the record, with the record's `E`, where the record reads above its first version or above `E = 0`; a
+/// record found at its first version and `E = 0` is what this call's own create returns, nothing the call
+/// read tells the two apart, and its line is the creating one. Behind the create the volume's record is read by the same session and
 /// held to the seed, since a create that finds the shard's record reads none: the line is returned only
-/// where that record stands, names the seed's shard and layout, and binds the live attach of the seed's
-/// host, its latest retained event where that event attaches it, to no other instance.
+/// where that record stands, names the seed's shard and layout, holds the one attach of the seed's host
+/// as its whole history where the shard's record reads `E = 0`, which is the first acquisition's rule
+/// (`VolumeRecord::attached_once`), and binds the live attach of the seed's
+/// host, its latest retained event where that event attaches it, to the seed's instance where such an
+/// attach stands: one that binds another instance and one that binds none are each refused, in words that say which.
 ///
 /// # Errors
 ///
@@ -264,11 +279,14 @@ fn seed_pages<S: Store>(store: &S, keys: u64) -> Result<(NonZeroU16, NonZeroU32)
 /// staging entry of the log that the sweep kept; keys with no coverage pages inside the store's limits
 /// and the create's bounds ([`paged`]); no
 /// watermark log, since a seed follows a reset (RESET-RECORDS-THE-LOG), and a log that `Client::open`
-/// refuses; the refusal of the create: a record of the shard that names another owner or volume is
+/// refuses; the refusal of the create, whose line says that a record of the volume may stand, since the
+/// volume's create runs ahead of the shard's: a record of the shard that names another owner or volume is
 /// refused `Conflict`, and a volume's record that stands with no record of the shard, as a seed that
-/// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed, until the
-/// table's records of the volume are emptied; and, with nothing changed, a volume's record that is absent or does not read, that
-/// names another shard or layout, or that binds the live attach of the seed's host to another instance,
+/// ended between its two creates leaves it, is refused `VolumeRecorded` by every later seed; a volume's
+/// record that names another shard is refused so as well, so the table's records of the volume are emptied
+/// only where that record, read first, names shard 1 and the cell is stopped; and, with no write behind the create's, a volume's record that is absent or does not read, that
+/// names another shard or layout, that does not hold the one attach of the seed's host alone
+/// under a shard record at `E = 0`, or that binds the live attach of the seed's host to another instance or to none,
 /// each of which a seed over a standing shard record would otherwise pass.
 pub(crate) fn seeded<S: Store>(
     lock: &mut OwnerLock,
@@ -276,7 +294,7 @@ pub(crate) fn seeded<S: Store>(
     store: S,
     seed: &Seed,
 ) -> Result<String, String> {
-    let volume = mapped(lock, nvme)?;
+    let (volume, _) = mapped(lock, nvme)?;
     let (log, _) = log(lock)?;
     let shard = shard();
     let (host, instance) = seed.owner;
@@ -302,18 +320,22 @@ pub(crate) fn seeded<S: Store>(
     let client = Client::open(store, log).map_err(|error| unopened(&error))?;
     let mut reconciler = Reconciler::new(client);
     let created = reconciler.create_first(record, seed.layout, ERA, Some(instance));
+    // A create that the store turns down can stand behind the volume's own create, and a volume's record
+    // with no record of the shard turns down every later seed, so the line names that record.
     let read = created.map_err(|error| {
         format!(
-            "owner store: the seed of shard {SHARD} and of volume {}: {error:?}",
+            "owner store: the seed of shard {SHARD} and of volume {}: {error:?}; a record of the volume \
+             may stand in the table",
             volume.as_str()
         )
     })?;
     // A create that finds the shard's record returns it and reads no volume record, so the volume's record
-    // is read here, by the same session, and held to the seed.
+    // is read here, by the same session, and held to the seed. A refusal here follows the create, whose
+    // records stand where this call made them, so its line promises no further write and no more.
     let unfit = |what: &str| {
         format!(
             "owner store: behind the seed of shard {SHARD} the table's record of volume {} {what}; the \
-             seed changes nothing",
+             seed made no further write",
             volume.as_str()
         )
     };
@@ -326,17 +348,34 @@ pub(crate) fn seeded<S: Store>(
     if (held.shard, held.layout) != (Some(shard), seed.layout) {
         return Err(unfit("names another shard or layout than the seed's"));
     }
+    // At `E = 0` the first acquisition asks the host's one attach as the volume's whole history
+    // (`VolumeRecord::attached_once`), and the seed asks it of a record it returns its line over.
+    if read.value().attempts == 0 && !held.attached_once(host) {
+        return Err(unfit(
+            "does not hold the one attach of the seed's host alone",
+        ));
+    }
     // The seed's host is held to its live attach, its latest retained event where that event attaches it:
     // an attach under an instance since replaced stays in the record behind its end and refuses no seed.
     let live = held.latest(host).map(|(_, event)| event);
     let live = live.filter(|event| event.kind == EventKind::Attach);
     if live.is_some_and(|event| event.instance != Some(instance)) {
-        return Err(unfit(
-            "binds the host's attach to another instance than the seed's",
-        ));
+        let bound = live.and_then(|event| event.instance);
+        let whom = bound.map_or("no instance", |_| "another instance than the seed's");
+        return Err(unfit(&format!("binds the host's attach to {whom}")));
     }
+    // A record above its first version, or one whose `E` a session raised, is one the create found: this
+    // call's own create returns the first version at `E = 0`.
+    let attempts = read.value().attempts;
+    let found = if read.version() == Version::FIRST && attempts == 0 {
+        String::new()
+    } else {
+        format!(
+            "; the create found this record, which reads E = {attempts}, and the seed created none"
+        )
+    };
     Ok(format!(
-        "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes",
+        "shard {SHARD} at version {} names host {} owner of volume {}; coverage pages: {pages} of {page_cap} bytes{found}",
         read.version().get(),
         read.value().owner.get(),
         volume.as_str()
@@ -468,15 +507,21 @@ pub fn lab_seed<S: Store>(
 
 /// The three refusals of MAPPING-BEFORE-STORE for `nvme` under `lock`, for a lab build's
 /// `reset --config FILE fresh`, which asks them under the lock ahead of its reset: a mapping that the seed
-/// refuses then loses no local record to a seed that cannot run. The call reads the locked directory's
+/// refuses then loses no local record to a seed that cannot run. Behind them the one mappings record they
+/// read is held to `host`, the instance and the boot the word read ahead of the lock
+/// (`Mappings::check_current`): a record that another instance or another boot wrote since, with the same
+/// entry, is refused in the words a start refuses such mappings by. The call reads the locked directory's
 /// mappings record and nothing else: no log and no store.
 ///
 /// # Errors
 ///
-/// The three refusals, each as the text its caller prints to its operator.
+/// The three refusals, then the record of another instance or boot, each as the text its caller prints to
+/// its operator.
 #[cfg(kestrike_lab)]
-pub fn lab_mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(), String> {
-    mapped(lock, nvme).map(drop)
+pub fn lab_mapped(lock: &OwnerLock, nvme: &NvmeBinding, host: (&str, &str)) -> Result<(), String> {
+    let (_, recorded) = mapped(lock, nvme)?;
+    let current = recorded.check_current(host.0, host.1);
+    current.map_err(|other| format!("the mappings are not this host's from this boot: {other:?}"))
 }
 
 /// Whether a seed of `keys` keys over `store` has pages that the create of its shard's record admits, for a

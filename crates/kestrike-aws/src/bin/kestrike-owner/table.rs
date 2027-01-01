@@ -12,9 +12,10 @@
 //! at or under the class's short deadline of 250 ms gives no class (`Service::within`), so the open
 //! refuses a configuration that states one.
 //!
-//! What an open sends: one `DescribeTable` request, in one call of the client or, where that call ended at
-//! its fetch of the role's credentials on a timeout, in a second call, each call under one request's
-//! deadline, which its credential fetch shares. It writes nothing, takes no lock, and makes no store client
+//! What an open sends: `DescribeTable`, at most twice. The client crate sends the second request where the
+//! first call ended before a complete reply, with a 5xx reply, or with a 4xx reply whose code it classes as
+//! throttled (`Table::open`). Each call stands under one request's
+//! deadline, which its credential fetch shares, so an open can take two of them. It writes nothing, takes no lock, and makes no store client
 //! and no watermark. Behind it, one read or one write of the store is
 //! one request under that deadline, and a group of them shares one deadline.
 

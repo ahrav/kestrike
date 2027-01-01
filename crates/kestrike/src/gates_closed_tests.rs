@@ -113,7 +113,8 @@
 //!    the fixture clock's module once, out of line, under
 //!    `cfg(any(test, feature = "measure", kestrike_lab))` as its one attribute, and `bind/mod.rs` declares the
 //!    supervisor's shell once, out of line, under `cfg(any(test, kestrike_lab))` as its one attribute, so a build
-//!    with neither `test` nor the lab cfg compiles no supervisor of an owner process. What a build with neither
+//!    with neither `test` nor the lab cfg compiles no supervisor of an owner process; `host/mod.rs` declares
+//!    the owner's store session, `owner_store`, in the same way, so such a build compiles no seed either. What a build with neither
 //!    `test` nor the feature `measure` compiles of the fixture's file holds neither name of
 //!    [`FIXTURE`], no module and no `include!`, by that name, under one an import gives the macro, or as the
 //!    word `include` inside a macro's input, where a macro can take the name and call it, one
@@ -269,16 +270,22 @@
 //! shows that each block fails to compile; the error code a block states is checked by a nightly toolchain's run
 //! alone. A `cfg` attribute on an enclosing `impl` or module only narrows the builds that compile a function, so
 //! the rule reads the function's own.
+//!
+//! Each case that plants in a copy of [`tree`] holds `ONE_TREE` of the closed-clients guard from its first
+//! statement to its end: it holds a copy of the workspace's sources of its own, and the lock bounds how many of
+//! those copies stand at once in the test process, whose peak resident memory the workspace lane holds to
+//! `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`, to the copies of one case. A case that reads [`tree`] and copies
+//! nothing takes no lock. A new case that holds such a copy takes it.
 
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::ops::Range;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 
 use crate::clients_closed_tests::{
-    Files, binary_sources, edited, members, string_fields, workspace,
+    Files, ONE_TREE, binary_sources, edited, members, string_fields, workspace,
 };
 use crate::failover::assignment::Assignment;
 use crate::failover::assignment_tests::{HOST_KEY, sample};
@@ -562,6 +569,10 @@ const PROVIDED: [&str; 3] = ["lab_clock", "read", "scale"];
 /// The declaration of the supervisor's shell in [`BIND_MOD`]: the module compiles for tests and under the lab
 /// cfg alone.
 const SHELL_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub mod supervise;";
+
+/// The declaration of the owner's store session in [`HOST_MOD`]: the module compiles for tests and under the
+/// lab cfg alone, so a build with neither compiles no seed and no session over an owner's store.
+const SESSION_DECLARED: &str = "#[cfg(any(test, kestrike_lab))]\npub(crate) mod owner_store;";
 
 /// The manifests that declare the lab cfg to the compiler's cfg check.
 const DECLARING: [&str; 2] = [
@@ -2890,6 +2901,11 @@ fn item_findings(files: &Reading) -> Vec<String> {
             "clause 7: {BIND_MOD} declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
         ));
     }
+    if !once(HOST_MOD, SESSION_DECLARED, "owner_store") {
+        found.push(format!(
+            "clause 7: {HOST_MOD} declares the owner's store session otherwise than once, out of line, under cfg(any(test, {LAB})) as its one attribute"
+        ));
+    }
     let fixture = || {
         let mut found = Vec::new();
         let untested = without(&map[SCRIPTED], excludes_non_test);
@@ -3156,6 +3172,7 @@ fn a_fixture_s_removal_takes_the_files_its_case_names_and_leaves_another_entry()
 /// declared inside a function of a declaring file stands outside the file's closed form.
 #[test]
 fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_site() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let nested = concat!(
         "    pub fn lab(_qualification: &LabQualification) -> Self {\n",
         "        <() as Opens>::lab(_qualification)\n",
@@ -3202,6 +3219,7 @@ fn a_function_under_a_listed_constructors_short_name_is_not_credited_with_its_si
 /// re-exports have a row each as well.
 #[test]
 fn each_planted_opening_fails_its_own_clause() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MAIN: &str = "crates/kestrike-aws/src/bin/kestrike-owner/main.rs";
     const END_TO_END: &str = "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs";
     const AWS: &str = "crates/kestrike-aws/Cargo.toml";
@@ -3220,6 +3238,7 @@ fn each_planted_opening_fails_its_own_clause() {
     const FIXTURE_FINDING: &str = r#"clause 7: crates/kestrike/src/storage/portable/mod.rs declares the fixture clock's module otherwise than once, out of line, under cfg(any(test, feature = "measure", kestrike_lab)) as its one attribute"#;
     const PROVIDER_DECLARED: &str = "#[cfg(kestrike_lab)]\nstruct LabClock;";
     const SHELL_FINDING: &str = "clause 7: crates/kestrike/src/bind/mod.rs declares the supervisor's shell otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
+    const SESSION_FINDING: &str = "clause 7: crates/kestrike/src/host/mod.rs declares the owner's store session otherwise than once, out of line, under cfg(any(test, kestrike_lab)) as its one attribute";
     const PROVIDER_MADE: &str = "    Box::new(LabClock)\n}";
     const CONSTRUCTOR: &str = "#[cfg(kestrike_lab)]\npub fn lab_clock()";
     const MODULE_FINDING: &str = "clause 7: crates/kestrike/src/storage/portable/scripted.rs: a build with neither test nor the feature measure compiles a module or an include of the fixture's file";
@@ -3238,7 +3257,13 @@ fn each_planted_opening_fails_its_own_clause() {
     let build_key = format!(
         "form M4: {AWS}:{added}: a `build` key in another form than a bare key with a one-line string under `[package]`"
     );
-    let plants: [(&str, &str, &str, &str); 176] = [
+    let plants: [(&str, &str, &str, &str); 177] = [
+        (
+            HOST_MOD,
+            SESSION_DECLARED,
+            "pub(crate) mod owner_store;",
+            SESSION_FINDING,
+        ),
         (
             OWNER_STORE,
             "#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(",
@@ -4779,6 +4804,7 @@ fn each_planted_opening_fails_its_own_clause() {
 /// its declarations, so the planted table, whose rows draw one finding each, holds no row for it.
 #[test]
 fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let second = |text: &str| format!("pub struct HostGate(());\n{text}");
     let files = edited(tree().clone(), HOST_MOD, second);
     assert_eq!(
@@ -4797,6 +4823,7 @@ fn a_subject_declared_in_a_second_file_fails_by_its_file_and_by_the_count() {
 #[test]
 fn a_gate_constructed_in_the_owner_binary_s_main_fails_by_the_construction_and_by_the_file_s_unsafe()
  {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const ENTERS: &str = "fn main() -> ExitCode {";
     let constructed = |text: &str| {
         let planted = format!("{ENTERS}\n    let _gate = kestrike::host::HostGate(());");
@@ -4817,6 +4844,7 @@ fn a_gate_constructed_in_the_owner_binary_s_main_fails_by_the_construction_and_b
 /// The edited input must leave subsequent `findings(tree())` results unchanged.
 #[test]
 fn a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const DECLARED: &str = "pub struct StandbyGate(());";
     const PLANTED: &str = "pub struct StandbyGate(u8);";
     assert_eq!(findings(tree()), [""; 0]);
@@ -4839,6 +4867,7 @@ fn a_plant_of_its_text_s_length_is_found_and_the_tree_reads_clean_behind_it() {
 /// `findings` treats the caller's file map as its source tree.
 #[test]
 fn a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(findings(tree()), [""; 0]);
     let mut files = tree().clone();
     let taken = files.remove(RECONCILE);
@@ -4864,6 +4893,7 @@ fn a_file_taken_out_of_the_map_is_read_as_absent_and_the_tree_reads_clean_behind
 /// The edited map's entry for `GATE` is a copy of the tree's text at another address.
 #[test]
 fn an_unchanged_file_of_an_edited_map_takes_the_tree_s_reading() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = edited(tree().clone(), RECONCILE, |text| format!("{text}\n"));
     let kept = Kept::new();
     let standing = Reading::of(tree()).kept(&kept, "", GATE, &tree()[GATE], || "tree");
@@ -4874,6 +4904,7 @@ fn an_unchanged_file_of_an_edited_map_takes_the_tree_s_reading() {
 /// `findings` reads each file of the caller's map under that file's own path.
 #[test]
 fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_clean_behind_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const LAUNCHER: &str = "scripts/tool.sh";
     assert_eq!(findings(tree()), [""; 0]);
     let files = edited(tree().clone(), LAUNCHER, |_| tree()[LANE].clone());
@@ -4910,6 +4941,7 @@ fn a_file_under_another_file_s_text_is_found_at_its_own_path_and_the_tree_reads_
 /// path stays on the list only while its file holds the text the list passes it for.
 #[test]
 fn a_listed_text_case_that_holds_no_name_fails_each_clause_that_passes_it() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let [listed] = TEXT_CASES;
     let bare = |text: &str| text.replace(LAB, "lab").replace(MARKER, "SETTER");
     let files = edited(tree().clone(), listed, bare);
@@ -4937,6 +4969,7 @@ fn a_listed_text_case_that_holds_no_name_fails_each_clause_that_passes_it() {
 /// reference and constructs no gate.
 #[test]
 fn each_admitted_form_leaves_the_rule_without_a_finding() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const CLIENT: &str = "#[cfg(kestrike_lab)]\npub fn lab_store<'l, S: Store + Send>(";
     const FIXTURE_CLOCK: &str =
         "#[cfg(any(test, feature = \"measure\"))]\npub(crate) struct ScriptedClock(";
@@ -5022,6 +5055,7 @@ fn each_admitted_form_leaves_the_rule_without_a_finding() {
 /// environment under a name it does not spell, and the file of the raw name sets none.
 #[test]
 fn a_build_script_named_through_an_escape_fails_the_rule_beside_a_file_of_its_raw_name() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     const MANIFEST: &str = "crates/kestrike-aws/Cargo.toml";
     let named = |text: &str| {
         text.replacen(
@@ -5326,6 +5360,7 @@ fn value_findings(files: &Files) -> Vec<String> {
 /// `host::gate::tests::a_qualified_gate_admits_a_fixture_composition_that_the_serving_gate_refuses`.
 #[test]
 fn the_host_gate_s_lab_constructor_makes_the_serving_gate_s_value_and_never_the_fixture_s() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let files = tree();
     assert_eq!(value_findings(files), [""; 0]);
     let plants = [

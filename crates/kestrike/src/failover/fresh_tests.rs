@@ -164,12 +164,17 @@ pub(crate) struct Records {
     record: Option<LocalRecord>,
     crash: bool,
     pub(crate) refused: bool,
+    /// What the restart's step-2 read of the record returns in place of the record.
+    refusal: Option<Local>,
     retain_fails: bool,
     after_bump: Option<Box<dyn FnOnce()>>,
 }
 
 impl restart::LocalSource for Records {
     fn local(&self) -> Result<LocalRecord, Local> {
+        if let Some(refusal) = self.refusal {
+            return Err(refusal);
+        }
         if self.refused {
             return Err(Local::Retained);
         }
@@ -430,6 +435,7 @@ pub(crate) fn records(log: &Log) -> Records {
         record: None,
         crash: false,
         refused: false,
+        refusal: None,
         retain_fails: false,
         after_bump: None,
     }
@@ -440,6 +446,14 @@ pub(crate) fn holding(log: &Log, record: LocalRecord) -> Records {
     Records {
         record: Some(record),
         ..records(log)
+    }
+}
+
+/// [`holding`] `record` behind a step-2 read that returns `refusal`.
+pub(crate) fn refusing(log: &Log, record: LocalRecord, refusal: Local) -> Records {
+    Records {
+        refusal: Some(refusal),
+        ..holding(log, record)
     }
 }
 

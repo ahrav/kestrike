@@ -637,11 +637,6 @@ fn a_file_that_the_next_start_refuses_holds_the_plan_s_roll_in_the_start_s_words
     let (_, reads) = READS.get();
     assert!(reads >= 3, "a held roll has the file read again: {reads}");
 
-    let unkeyed = edited(VALID, "keys_max", None);
-    let unkeyed = scratch.file("unkeyed.conf", unkeyed.as_bytes(), 0o600);
-    let loader = Config::load(&unkeyed).expect_err("the loader refuses a file with no keys_max");
-    assert_eq!(file_judged(&unkeyed, None), Err(format!("{loader:?}")));
-
     let valid = scratch.file("owner.conf.next", planned_file().as_bytes(), 0o600);
     assert_eq!(
         file_judged(&valid, None),

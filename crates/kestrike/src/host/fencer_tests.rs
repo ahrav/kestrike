@@ -1680,6 +1680,51 @@ fn a_report_the_identity_check_never_judged_is_handed_to_no_sequence() {
     }
 }
 
+/// The registrants a fencer tells of its host are three digests of three pairs where the Report lists them
+/// apart: the connected pair, the row that carries the host's identifier under another key, and the row of
+/// another host that holds the reservation. A fencer that connected no driver tells none, and one that took
+/// no Report tells the connected pair alone. A fencer that told the own row by the connected pair would name
+/// no own row here, and one that told the connected pair's digest for it would name that digest twice.
+#[test]
+fn a_fencer_tells_the_connected_pair_its_host_s_row_under_another_key_and_the_holder_s_row_apart() {
+    use crate::failover::evidence::RegistrantDigests;
+    let rekeyed = Pair {
+        exhid: own().exhid,
+        key: foreign().key,
+    };
+    let holder = c_pair();
+    let digests = [own().digest(), rekeyed.digest(), holder.digest()];
+    assert!(
+        digests[0] != digests[1] && digests[1] != digests[2] && digests[0] != digests[2],
+        "premise: three pairs of three digests"
+    );
+    let registry = shared_table(vec![
+        registrant(rekeyed, 1, false),
+        registrant(holder, 9, true),
+    ]);
+    let (disk, _control) = host(&registry, own(), 1);
+    let arena = reserving_arena();
+    let clock = Ticking::default();
+    let mut fencer = fencer_of(disk, own(), &arena, &clock);
+    assert_eq!(fencer.registrants(), None, "no driver is connected");
+    crate::failover::restart::Device::start(&mut fencer).unwrap();
+    crate::failover::restart::Device::ready(&mut fencer).unwrap();
+    let connected = RegistrantDigests {
+        local: digests[0],
+        own: None,
+        holder: None,
+    };
+    assert_eq!(fencer.registrants(), Some(connected), "no Report is taken");
+    crate::failover::restart::Device::report(&mut fencer).unwrap();
+    let listed = RegistrantDigests {
+        local: digests[0],
+        own: Some(digests[1]),
+        holder: Some(digests[2]),
+    };
+    assert_eq!(fencer.registrants(), Some(listed));
+    assert!(matches!(fencer.release(), Release::Driver(_)));
+}
+
 /// A reservation terminal classifies against its command's transfer length: a kernel result equal to the Report's
 /// buffer length or to a preempt's key data length succeeds, and the restart reaches FB; one byte short of either
 /// holds with that result.

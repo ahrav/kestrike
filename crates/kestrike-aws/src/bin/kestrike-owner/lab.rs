@@ -26,7 +26,8 @@
 //! - `reset --config FILE`, at the start of a cycle: it loads the configuration, admits the places of the
 //!   configuration and of its key file as `init` does, takes the owner lock, which refuses while another
 //!   process holds it, an owner among them, and removes the store session's watermark log and the volume's
-//!   local records, empties the file store's directory of the state directory, which an earlier build or
+//!   local records, empties the file store's directory of the state directory, which is the cycle's store
+//!   under several owners of one drive and under one owner holds what an earlier build or
 //!   the soak's bound run wrote, and behind them, in place, the supervisor's record, the open file and the
 //!   registrant file. Last, where the configuration names one owner, it records the session's empty
 //!   watermark, the log's first record, so a `run`
@@ -56,8 +57,10 @@
 //!   the configuration's table, and asks whether the configuration's keys have coverage pages that the
 //!   shard record's create admits (`lab_paged`), so a configuration the plan or that sizing refuses,
 //!   mappings that do not read and a table that does not open each end it with nothing removed. Under the lock it first asks the seed's mapping
-//!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, and one the locked
-//!   directory records otherwise than the plan read it), each with nothing removed, and then the
+//!   refusals (`lab_mapped`: a mapping of single reach, one the driver does not attach, one the locked
+//!   directory records otherwise than the plan read it, and a record of another instance or boot than the
+//!   pair read ahead of the lock), each with nothing removed by the reset: the lock's acquisition sweeps the
+//!   directory's staging entries, and what it removed is told on lines of its own. It then asks the
 //!   assignment that stands: one that verifies and signs another incarnation than 1, as a host list that
 //!   lost a lower-numbered owner host behind `init` leaves it, ends the word at status 1 by name with
 //!   nothing removed by the reset and no record written, behind the report of what the lock's sweep
@@ -71,8 +74,11 @@
 //!   shard's record under the same owner, volume and pages is left as it is and the seed's line states that
 //!   record's version; one that holds it under another owner or volume refuses the seed, with the reset
 //!   done and the log recorded, and so does one that holds the volume's record and no record of the shard,
-//!   as a seed that ended between its two creates leaves it: the word then ends `VolumeRecorded` each time,
-//!   and the cell's emptying of the table's records of the volume stands ahead of the next seed. A `run`
+//!   as a seed that ended between its two creates leaves it: the word then ends `VolumeRecorded` each time.
+//!   That end shows a volume's record and no record of shard 1, and a volume's record that names another
+//!   shard ends the word so as well: the cell empties the table's records of the volume ahead of the next
+//!   seed only where that record, read first as step 8 of the activation runbook has it, names shard 1
+//!   and the cell is stopped. A `run`
 //!   over such a table passes its read of the layout and then reruns, since its role read finds no record
 //!   of the shard. No other word seeds: `init` and `reset` write no record of the table.
 //! - `format-set`, with no word behind it: it prints the format set this build declares, under the SHA-256 of
@@ -84,9 +90,10 @@
 //! The statuses, one table: [`DONE`] for a command that ran to its end, [`REFUSED`] for a command line of
 //! `init` or `reset` that is not one of the three forms above and for a configuration that the loader refuses,
 //! whose places are not
-//! admitted, a host whose user or mount table the admission cannot read among them, or that a seed's host
+//! admitted, a host whose user or mount table the admission cannot read among them, that a seed's host
 //! number or its plan
-//! refuses, and for a `format-set`
+//! refuses, whose own host names another instance than the seed word's host reads as, or whose keys have
+//! no coverage pages that the shard record's create admits, and for a `format-set`
 //! whose executable could not be read or whose set could not be written; [`FAILED`] for a command that
 //! ended short behind a configuration it accepted, a seed that the table refused behind its reset among
 //! them.
@@ -327,8 +334,8 @@ impl<S: Store + Send> Lab<'_, S> {
     /// held to that pair, and the instance of the configuration's own host to that instance: the seed binds
     /// the shard's first attach to the configuration's instance, and a file that names another host's, a
     /// copy of that host's file among them, would seed a record that this host's start refuses and that a
-    /// second seed leaves as it stands.
-    fn seed(&mut self, config: &Config) -> Result<Seed<S>, u8> {
+    /// second seed leaves as it stands. The pair is returned beside the seed, for the check under the lock.
+    fn seed(&mut self, config: &Config) -> Result<(Seed<S>, (String, String)), u8> {
         // The seed names its host the shard's owner under the first attach entry, whose key carries
         // incarnation 1: the incarnation `init` signs on the lowest-numbered owner host alone.
         let below = config.hosts_below();
@@ -368,7 +375,8 @@ impl<S: Store + Send> Lab<'_, S> {
             .map_err(|failed| self.ended(FAILED, format!("reset: {failed}")))?;
         lab_paged(&store, config.keys_max)
             .map_err(|refused| self.ended(REFUSED, format!("reset: {refused}")))?;
-        Ok((nvme, (config.host, instance), plan.layout(), store))
+        let seed = (nvme, (config.host, instance), plan.layout(), store);
+        Ok((seed, (shown, boot)))
     }
 
     /// `reset`, and behind a reset that ran to its end the seed of `reset --config FILE fresh`
@@ -391,9 +399,10 @@ impl<S: Store + Send> Lab<'_, S> {
             Err(status) => return status,
         };
         // The seed's mapping refusals stand ahead of the reset's first removal, so a mapping that the seed
-        // refuses loses no local record to a seed that cannot run.
-        if let Some((nvme, ..)) = &seed
-            && let Err(refused) = lab_mapped(&lock, nvme)
+        // refuses loses no local record to a seed that cannot run. The locked record they read is held to
+        // the pair the seed read ahead of the lock.
+        if let Some(((nvme, ..), (instance, boot))) = &seed
+            && let Err(refused) = lab_mapped(&lock, nvme, (instance, boot))
         {
             drop(lock);
             self.swept("reset", &swept, &config.state);
@@ -427,7 +436,7 @@ impl<S: Store + Send> Lab<'_, S> {
         let (ended, removed) = provision.reset(&mut lock);
         let seeded = seed
             .filter(|_| ended.is_ok())
-            .map(|(nvme, owner, layout, store)| {
+            .map(|((nvme, owner, layout, store), _)| {
                 lab_seed(&mut lock, &nvme, store, owner, (layout, config.keys_max))
             });
         drop(lock);

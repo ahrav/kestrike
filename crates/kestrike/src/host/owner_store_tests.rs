@@ -20,8 +20,8 @@ use crate::storage::page_coverage::{ENTRY_LEN, page_len, page_of};
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::sim::{Arm, MemLog, Shared};
 use crate::storage::store::{
-    Client, ITEM_LIMIT, Key, Outcome, Read, Refusal, Store, StoreError, Version, WatermarkLog,
-    Write,
+    Client, ITEM_LIMIT, Key, Outcome, Read, Refusal, Store, StoreError, Tracked, Version,
+    WatermarkLog, Write,
 };
 
 /// The volume and the instance of the sample mappings.
@@ -143,6 +143,20 @@ fn a_session_seeds_with_its_host_number_reads_back_across_a_reopen_and_refuses_a
         (recorded.layout, recorded.shard, recorded.events),
         (LAYOUT, Some(shard()), vec![attach])
     );
+    // The attach a creating seed records binds the seed's instance and not the mappings': over a new store,
+    // a seed that names another instance than the sample mappings' records that one.
+    let (apart, mapped) = host("owner-store-seed-instance");
+    let (created, named) = (
+        Shared::new(),
+        InstanceId::new("i-0fedcba9876543210").unwrap(),
+    );
+    let another = Seed {
+        owner: (Host::new(7).unwrap(), named),
+        ..seed(7)
+    };
+    seeded(&mut reset(&apart), &mapped, created.clone(), &another).expect("the seed");
+    let (_, bound) = held::<VolumeRecord>(&created, Key::Volume(volume()));
+    assert_eq!(bound.events[0].instance, Some(named));
     assert_eq!(
         store.0.borrow().commit_count(&Key::Page(shard(), 0)),
         1,
@@ -231,11 +245,22 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
     let store = Shared::new();
     seeded(&mut reset(&first), &nvme, store.clone(), &seed(7)).expect("the first host's seed");
     let mut theirs = reset(&second);
-    let conflict = format!("owner store: the seed of shard 1 and of volume {VOLUME}: Conflict");
+    let keys = [
+        Key::Shard(shard()),
+        Key::Page(shard(), 0),
+        Key::Volume(volume()),
+    ];
+    let commits = |store: &Shared| keys.map(|key| store.0.borrow().commit_count(&key));
+    let stood = commits(&store);
+    let conflict = format!(
+        "owner store: the seed of shard 1 and of volume {VOLUME}: Conflict; a record of the volume may \
+         stand in the table"
+    );
     assert_eq!(
         seeded(&mut theirs, &nvme, store.clone(), &seed(8)),
         Err(conflict)
     );
+    assert_eq!(commits(&store), stood, "the refused seed writes nothing");
     let (_, mut client, _) = opened(&mut theirs, &nvme, store.clone()).unwrap();
     let read = client.read::<ShardRecord>(Key::Shard(shard())).unwrap();
     assert_eq!(
@@ -254,7 +279,12 @@ fn a_second_host_s_seed_is_refused_over_the_first_s_record_and_its_session_reads
 /// would return its line in all three. The seed's host is held to its live attach alone: over a record
 /// that keeps an attach of host 7 under an earlier instance, the detach behind it and a live attach under
 /// the seed's, the seed returns its line, where a seed that held every retained attach would refuse it,
-/// and a seed under the earlier instance is refused. No refusal commits a write.
+/// and a seed under the earlier instance is refused. No refusal commits a write. Those rows stand behind
+/// the session's bump, at `E = 1`. At `E = 0` the seed asks the first acquisition's rule of the volume's
+/// record, the host's one attach as its whole history: a seed that held the live attach alone there
+/// would return its line over a record with no attach of its host, and over the replaced instance's
+/// history, and a start behind it would refuse both. Bytes under the volume's key that are no volume
+/// record end the seed with "does not read".
 #[test]
 fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     let (state, nvme) = host("owner-store-fit");
@@ -267,7 +297,8 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     client.bump(&read).expect("the session's bump");
     drop(client);
     let bumped = format!(
-        "shard 1 at version 2 names host 7 owner of volume {VOLUME}; coverage pages: 1 of 262195 bytes"
+        "shard 1 at version 2 names host 7 owner of volume {VOLUME}; coverage pages: 1 of 262195 bytes; \
+         the create found this record, which reads E = 1, and the seed created none"
     );
     assert_eq!(
         seeded(&mut lock, &nvme, store.clone(), &seed(7)),
@@ -282,7 +313,7 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
     let unfit = |what: &str| {
         Err(format!(
             "owner store: behind the seed of shard 1 the table's record of volume {VOLUME} {what}; the \
-             seed changes nothing"
+             seed made no further write"
         ))
     };
     let other = Seed {
@@ -368,6 +399,74 @@ fn a_seed_over_a_standing_shard_record_is_held_to_the_volume_s_record() {
         unfit("is absent")
     );
     assert_eq!(commits(&emptied), [1, 1, 0], "no refusal commits a write");
+
+    // At `E = 0`, as a seed leaves the shard's record, the volume's record is held to the rule of the
+    // first acquisition, the host's one attach as its whole history: an attach of another host alone, and
+    // the history of a replaced instance, are each refused there. The one attach that binds no instance
+    // passes that rule and is refused by the instance, and a record that names another shard by its name.
+    let (fresh, nvme) = host("owner-store-fit-first");
+    let (first, mut lock) = (Shared::new(), reset(&fresh));
+    seeded(&mut lock, &nvme, first.clone(), &seed(7)).expect("the seed");
+    let attach = held::<VolumeRecord>(&first, key).1.events[0];
+    let event = |seq, kind, host, instance| AttachmentEvent {
+        seq,
+        kind,
+        host,
+        instance,
+        ..attach
+    };
+    let (own, other, bound) = (attach.host, Host::new(8).unwrap(), attach.instance);
+    let (attached, ended) = (EventKind::Attach, EventKind::Detach);
+    let once = "does not hold the one attach of the seed's host alone";
+    let unbound = "binds the host's attach to no instance";
+    let replaced = vec![
+        attach,
+        event(1, ended, own, None),
+        event(2, attached, own, bound),
+    ];
+    let rows = [
+        (vec![event(0, attached, other, bound)], 1, once),
+        (replaced, 1, once),
+        (vec![event(0, attached, own, None)], 1, unbound),
+        (
+            vec![attach],
+            2,
+            "names another shard or layout than the seed's",
+        ),
+    ];
+    let (ends, expected): (Vec<_>, Vec<_>) = (rows.into_iter())
+        .map(|(events, named, what)| {
+            let (version, mut record) = held::<VolumeRecord>(&first, key);
+            record.next = u32::try_from(events.len()).unwrap();
+            (record.events, record.shard) = (events, Shard::new(named));
+            let (expect, value) = (Version::new(version).unwrap(), record.encode());
+            let written = first.clone().write(&key, &Write::Exact { expect, value });
+            assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+            let end = seeded(&mut lock, &nvme, first.clone(), &seed(7));
+            (end, unfit(what))
+        })
+        .unzip();
+    assert_eq!(ends, expected);
+    assert_eq!(commits(&first), [1, 1, 5], "no refusal commits a write");
+
+    // Bytes under the volume's key that decode as no volume record, behind the standing shard record: the
+    // seed says that the record does not read. A seed that took them for an absent record would say so.
+    let version = Version::new(held::<VolumeRecord>(&first, key).0).unwrap();
+    let junk = Write::Exact {
+        expect: version,
+        value: b"no volume record".to_vec(),
+    };
+    let written = first.clone().write(&key, &junk);
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let unread = seeded(&mut lock, &nvme, first.clone(), &seed(7)).expect_err("no volume record");
+    let opening = format!(
+        "owner store: behind the seed of shard 1 the table's record of volume {VOLUME} does not read: "
+    );
+    assert!(
+        unread.starts_with(&opening) && unread.ends_with("; the seed made no further write"),
+        "{unread}"
+    );
+    assert_eq!(commits(&first), [1, 1, 6], "the seed commits no write");
 }
 
 /// A seed that ended behind the volume's record and ahead of the shard's leaves a table that every later
@@ -400,7 +499,8 @@ fn a_seed_cut_behind_the_volume_s_record_leaves_a_table_that_a_later_seed_refuse
     assert!(
         refused
             .as_ref()
-            .is_err_and(|text| text.starts_with(&recorded)),
+            .is_err_and(|text| text.starts_with(&recorded)
+                && text.ends_with("; a record of the volume may stand in the table")),
         "{refused:?}"
     );
     assert_eq!(
@@ -484,6 +584,20 @@ fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log
         ..nvme.clone()
     };
     let another = "owner store: the mappings of the locked state directory record another binding";
+    // A volume ID that is no canonical name is refused in the session's own words, as the layout's read
+    // refuses it: a session that passed the soak store's text on would name a store no table session has.
+    let unnamed = NvmeBinding {
+        volume: "vol-0123456789ABCDEF0".into(),
+        ..nvme.clone()
+    };
+    let uncanonical = "owner store: the mappings' volume ID";
+    // A refusal that quotes the mapping's serial keeps the serial as the mapping states it: a session that
+    // rewrote every place of the soak store's words would print another serial than the record's.
+    let quoted = NvmeBinding {
+        serial: "soak store: 1".into(),
+        ..nvme.clone()
+    };
+    let serial = "the mappings record kind ebs with serial \"soak store: 1\", whose identity row";
     let local = NvmeBinding {
         kind: DeviceKind::Nvme,
         pci: (0x1d0f, 0xcd01),
@@ -491,7 +605,13 @@ fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log
     };
     let single = "the mappings record kind nvme on reach Instance, which this build's device acceptance does \
                   not serve: ";
-    for (mapping, refusal) in [(&moved, another), (&local, single)] {
+    let rows = [
+        (&moved, another),
+        (&local, single),
+        (&unnamed, uncanonical),
+        (&quoted, serial),
+    ];
+    for (mapping, refusal) in rows {
         let refused = opened(&mut lock, mapping, store.clone()).map(drop);
         assert!(
             refused
@@ -520,7 +640,9 @@ fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log
 }
 
 /// The layout ahead of the plan is the one the volume's record holds: none over a store with no record, the
-/// seed's layout behind a seed, and a refusal for a record under the volume's key that names another volume.
+/// seed's layout behind a seed, the rewritten layout behind a rewrite of the record, and a refusal for a
+/// record under the volume's key that names another volume, for a value there that is no volume record,
+/// and for a mapping whose volume ID is no canonical name.
 #[test]
 fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_stands() {
     let (state, nvme) = host("owner-store-layout");
@@ -528,6 +650,23 @@ fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_
     assert_eq!(recorded_layout(&mut store, &nvme), Ok(None));
     seeded(&mut reset(&state), &nvme, store.clone(), &seed(7)).expect("the seed");
     assert_eq!(recorded_layout(&mut store, &nvme), Ok(Some(LAYOUT)));
+    // The layout is read at each call: behind a rewrite of the record with another region the next read
+    // returns the rewritten layout, where a read that kept its first answer would return the seed's.
+    let (version, mut rewritten) = held::<VolumeRecord>(&store, Key::Volume(volume()));
+    rewritten.layout = Layout {
+        units: 128,
+        ..LAYOUT
+    };
+    let (expect, value) = (Version::new(version).unwrap(), rewritten.encode());
+    let written = store
+        .clone()
+        .write(&Key::Volume(volume()), &Write::Exact { expect, value });
+    assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
+    let again = Layout {
+        units: 128,
+        ..LAYOUT
+    };
+    assert_eq!(recorded_layout(&mut store, &nvme), Ok(Some(again)));
 
     let (_, recorded) = held::<VolumeRecord>(&store, Key::Volume(volume()));
     let other = NvmeBinding {
@@ -540,6 +679,36 @@ fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_
     let refused = "owner store: the volume record ahead of the plan: the record names another volume than \
                    vol-0123456789abcdef1";
     assert_eq!(recorded_layout(&mut store, &other), Err(refused.to_owned()));
+
+    // A value under the volume's key that is no volume record is refused in the read's own words. A read
+    // that took it for a store with no record would plan the volume as a new one, and one that answered it
+    // in the words of a store that returned no value would send the operator to the table and not to the
+    // record.
+    let third = NvmeBinding {
+        volume: "vol-0123456789abcdef2".into(),
+        ..other.clone()
+    };
+    let key = Key::Volume(VolumeId::new(&third.volume).unwrap());
+    let junk = Write::Create(b"no volume record".to_vec());
+    crate::storage::store::Store::write(&mut planted, &key, &junk);
+    let unread = recorded_layout(&mut store, &third).expect_err("no volume record");
+    let read = "owner store: the volume record ahead of the plan: ";
+    assert!(
+        unread.starts_with(read)
+            && !unread.contains("names another")
+            && !unread.contains("returned no value"),
+        "{unread}"
+    );
+    // A mapping whose volume ID is no canonical name is refused in the mappings' words.
+    let unnamed = NvmeBinding {
+        volume: "vol-0123456789ABCDEF0".into(),
+        ..other
+    };
+    let uncanonical = "owner store: the mappings' volume ID";
+    assert_eq!(
+        recorded_layout(&mut store, &unnamed),
+        Err(uncanonical.to_owned())
+    );
 }
 
 /// The coverage of a seed is the fewest pages of one cap that a creator sizes for the intervals inside the
@@ -581,6 +750,23 @@ fn a_seed_s_coverage_is_the_fewest_pages_of_one_cap_that_hold_its_intervals_insi
     assert_eq!(pages(688_127, ITEM_LIMIT), Some((678, 259_843)));
     assert_eq!(pages(688_128, ITEM_LIMIT), None);
     assert_eq!(pages(1_000_000, ITEM_LIMIT), None);
+    // The create's own check takes the sizing's pages: a seed's shard record with the pages and the cap
+    // of each count, the smallest and the three at the bounds above, passes `ShardRecord::creation` over
+    // a store of that limit. A sizing that stood outside one of the create's bounds would be refused.
+    let (state, nvme) = host("owner-store-paged");
+    let store = Shared::new();
+    seeded(&mut reset(&state), &nvme, store.clone(), &seed(7)).expect("a seed's record");
+    let (_, made) = held::<ShardRecord>(&store, Key::Shard(shard()));
+    for keys in [0, 1024, 688_125, 688_127] {
+        let (pages, page_cap) = paged(keys, 4, |_| ITEM_LIMIT).expect("the seed's pages");
+        let sized = ShardRecord {
+            pages,
+            page_cap,
+            ..made
+        };
+        let created = sized.creation(&Key::Shard(shard()), &store).map(drop);
+        assert!(created.is_ok(), "{keys} keys: {created:?}");
+    }
     let (count, cap) = paged(2134, 4, |_| ITEM_LIMIT).expect("pages for 2,134 keys");
     let each = (cap.get() as usize - page_len(0)) / ENTRY_LEN;
     let mut placed = vec![0; usize::from(count.get())];

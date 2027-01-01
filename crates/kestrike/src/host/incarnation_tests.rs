@@ -26,8 +26,8 @@ use crate::failover::records::{
     VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
-    Ended as Label, Metadata, Phase, Reader, Recovery as Part, RecoveryCheck, RecoveryKind,
-    RecoveryNext, RecoveryOutcome, RecoveryStatus, StoreClass, VolumeEntry,
+    Ended as Label, FellBack, Metadata, Phase, Reader, Recovery as Part, RecoveryCheck,
+    RecoveryKind, RecoveryNext, RecoveryOutcome, RecoveryStatus, StoreClass, VolumeEntry,
 };
 use crate::failover::restart;
 use crate::failover::restart::tests::{own, shard_now};
@@ -702,7 +702,7 @@ impl Offer {
 }
 
 /// The open writer of the harness. It keeps each `write` call it was given as an [`Offer`], ahead of its
-/// answer, with the count of bytes it took of the call, and the bytes it took. With `refuses` it refuses the offers of the open line's tag in that way, each
+/// answer, with the count of bytes it took of the call, and the bytes it took. With `refuses` it refuses the offers of its `tag`, the open line's unless a case names another ([`Opens::turning_down`]), in that way, each
 /// of them or the first alone as the way states, and takes text of another tag whole. The driver calls no
 /// flush: the writer counts each, and [`one_line`] refuses a count above none.
 struct Opens {
@@ -711,6 +711,7 @@ struct Opens {
     flushes: usize,
     order: Rc<RefCell<Vec<&'static str>>>,
     refuses: Option<Refusing>,
+    tag: &'static str,
     /// Counts the drops of the errors a souring writer answered.
     soured: Arc<AtomicUsize>,
 }
@@ -723,8 +724,14 @@ impl Opens {
             flushes: 0,
             order: Rc::clone(order),
             refuses,
+            tag: OPEN,
             soured: Arc::default(),
         }
+    }
+
+    /// The writer with its way of refusing turned on the offers of `tag` in the open line's place.
+    fn turning_down(self, tag: &'static str) -> Self {
+        Self { tag, ..self }
     }
 }
 
@@ -735,9 +742,11 @@ impl std::io::Write for Opens {
             bytes: line.to_vec(),
             taken: 0,
         };
-        let refuses = self.refuses.filter(|_| offer.opens());
+        let tag = self.tag.as_bytes();
+        let refuses = self.refuses.filter(|_| offer.bytes.starts_with(tag));
         self.offered.push(offer);
-        let opens = self.offered.iter().filter(|offer| offer.opens()).count();
+        let tagged = |offer: &&Offer| offer.bytes.starts_with(tag);
+        let opens = self.offered.iter().filter(tagged).count();
         let part = match refuses {
             Some(Refusing::Errs) => return Err(std::io::ErrorKind::BrokenPipe.into()),
             Some(Refusing::Interrupted) if opens == 1 => {
@@ -2878,6 +2887,18 @@ fn a_bring_up_held_on_a_refused_warm_load_is_followed_by_exactly_one_fall_back()
         ending.unpublished.is_none(),
         "a committed clear releases no status"
     );
+    let dropped = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
+    assert_eq!(
+        ran.status.fallen_back(),
+        Some(dropped),
+        "the status that the driver's caller lent it records the drop"
+    );
+    let outcome = ran.status.recovery(0).outcome;
+    assert_eq!(outcome, Some(RecoveryOutcome::Completed));
+    assert!(!ran.status.holds_slot(), "a completed recovery");
 }
 
 /// The test models a single-threaded caller that advances bring-up one turn per call. Over the warm volume whose
@@ -11151,6 +11172,64 @@ fn a_writer_that_unwinds_at_the_registrant_line_is_still_offered_the_open_line()
     assert_eq!(opens.0, [registrant, taken.to_owned()]);
 }
 
+/// A writer that turns the registrant line down, in each of the seven ways a writer turns the open's line
+/// down, is offered the registrant line once and the open's line once behind it, and takes the open's line
+/// whole: a driver that offered the registrant line again behind `Interrupted`, a full pipe or a count of
+/// zero, or that gave the open's line up with the registrant line, fails the case. In six ways the stream
+/// holds the open's line alone. Behind a part taken of the registrant line it holds that part and, on the
+/// same line, the open's text: no reader by tag finds that open, which is the loss a part taken of the open's
+/// own line is, and the driver offers neither line a second time.
+#[test]
+fn a_writer_that_turns_the_registrant_line_down_is_offered_each_line_once() {
+    let digests = RegistrantDigests {
+        local: [0x01; 32],
+        own: None,
+        holder: None,
+    };
+    let generation = ShardGeneration::new(5).expect("a generation");
+    let epoch = ActivatedEpoch::new(4).expect("an even epoch");
+    let open = Opening::Cold(generation, epoch, Some(digests));
+    let registrant = format!(
+        "registrant volume=vol-0123456789abcdef0 incarnation=3 local={} own=none holder=none\n",
+        "01".repeat(32)
+    );
+    let taken = "open volume=vol-0123456789abcdef0 incarnation=3 opened cold tenure=5.4\n";
+    let ways = [
+        Refusing::Errs,
+        Refusing::Interrupted,
+        Refusing::Unwinds,
+        Refusing::Part,
+        Refusing::Sours,
+        Refusing::Full,
+        Refusing::Zero,
+    ];
+    for way in ways {
+        let line = OpenLine {
+            volume: inputs().holder().volume,
+            incarnation: run(2).1,
+            state: std::path::Path::new("/srv/state"),
+            open: &open,
+        };
+        let mut opens = Opens::new(&Rc::default(), Some(way)).turning_down(REGISTRANT);
+        written(&mut opens, line);
+        let calls: Vec<(&[u8], usize)> = (opens.offered.iter())
+            .map(|offer| (&offer.bytes[..], offer.taken))
+            .collect();
+        let part = match way {
+            Refusing::Part => registrant.len() - 2,
+            _ => 0,
+        };
+        let offered = [
+            (registrant.as_bytes(), part),
+            (taken.as_bytes(), taken.len()),
+        ];
+        assert_eq!(calls, offered, "{way:?}");
+        let stream = [&registrant.as_bytes()[..part], taken.as_bytes()].concat();
+        assert_eq!(opens.bytes, stream, "{way:?}");
+        assert_eq!(opens.flushes, 0, "{way:?}");
+    }
+}
+
 /// Control of [`one_line`]'s clause on the registrant line, over the record of an accepted warm open and of a
 /// refused restart. An accepted open with no registrant line, one with two, one whose registrant line stands
 /// ahead of a line of another tag and not directly ahead of the open's, and one whose line holds another
@@ -11218,5 +11297,197 @@ fn control_a_registrant_line_out_of_its_place_fails_the_one_line_rule() {
         one_line(&refused),
         clause,
         "a refused open with a registrant line"
+    );
+}
+
+/// Which recovery status a caller samples for the host gauges of its reports.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Samples {
+    /// The volume's, handed from each incarnation to the next.
+    Kept,
+    /// The running incarnation's own.
+    Running,
+    /// None: it hands in the unavailable sample.
+    Nothing,
+}
+
+/// A restart that holds at a refused attach, ahead of its bump, holds a recovery slot, and a caller that keeps the
+/// volume's recovery status goes on reporting that slot. The test writes the record of the standby's takeover
+/// behind the held run, so the host's next incarnation reads no role and waits in its caller's park, which marks
+/// no attempt. Three statuses reach the host's agent: the held run's `Starting`, the next run's `Starting` with the
+/// label `held`, and the wait's `Standby`. The test seals one report over each, with the recovery status that the
+/// run behind it gave back, so a slot held and released inside the wait is not seen. The caller that keeps the
+/// status reports 1 of 1 recovery slots in all three, and the standby census refuses this host for want of headroom.
+/// The caller that samples the running incarnation reports 0 of 1 from the second on, and the census gives this host
+/// the slot. The third caller hands in the unavailable sample itself, which the census refuses as well.
+#[test]
+fn a_hold_short_of_the_bump_keeps_its_recovery_slot_in_the_reports_of_a_caller_that_keeps_the_status()
+ {
+    use crate::failover::report::{Barrier, Gauge, Headroom, HeadroomInputs, Health, RecordedRole};
+    use crate::failover::standbys::{
+        Attach, Census, Entry, Population, Refusal as Unadmitted, Zone,
+    };
+    use crate::host::agent::HostSample;
+
+    let known = |used| Gauge::known(used, 1);
+    let (held, free) = (known(1), known(0));
+    let (mut gauges, mut answers) = (Vec::new(), Vec::new());
+    for samples in [Samples::Kept, Samples::Running, Samples::Nothing] {
+        let world = World::warm(false);
+        let link: &'static Link = Box::leak(Box::default());
+        let (mut agent, placement) = agent_of(&world);
+        let (shard, holder) = (inputs().shard(), *inputs().holder());
+        let read = Target::of(&shard_now(&world.store));
+        let mut now = 0;
+        let mut sealed = |status: Status, recovery: &RecoveryStatus| {
+            now += STATUS_US;
+            let inputs = HeadroomInputs {
+                recovering: crate::failover::report::recovering([Some((recovery, false))]),
+                recovery_slots: std::num::NonZeroU64::new(1),
+                ..HeadroomInputs::UNAVAILABLE
+            };
+            let host = match samples {
+                Samples::Nothing => HostSample::UNAVAILABLE,
+                Samples::Kept | Samples::Running => HostSample {
+                    headroom: Headroom::of(Gauge::Unavailable, Gauge::Unavailable, &inputs),
+                    recovery_io: Gauge::Unavailable,
+                },
+            };
+            let synced = Synced {
+                records: &[shard_now(&world.store)],
+                directory: &directory(1, &placement),
+            };
+            let turn = Turn {
+                statuses: &[status],
+                sync: Some(synced),
+                clock: clock(now),
+                host,
+                ..Turn::NONE
+            };
+            let report = agent.turn(now, turn).report.expect("a report a period");
+            Reader::default().accept(&report, reader_key).unwrap()
+        };
+
+        let drive = Drive {
+            refused: Some(SpdkAttachError::Connect),
+            ..Drive::plain()
+        };
+        let first = incarnation(&world, link, drive);
+        let ending = first.ending.expect("a restart role runs its sequence");
+        assert_eq!(ending.exit, Exit::Held { recovery: read });
+        assert_eq!((read.attempts, shard_now(&world.store).attempts), (4, 4));
+        let part = first.status.recovery(0);
+        assert_eq!(
+            (
+                part.kind,
+                part.outcome,
+                part.check,
+                part.next,
+                part.attempts
+            ),
+            (
+                Some(RecoveryKind::Restart),
+                Some(RecoveryOutcome::Refused),
+                Some(RecoveryCheck::Ready),
+                Some(RecoveryNext::Hold),
+                Some(1)
+            )
+        );
+        assert!(first.status.holds_slot() && ending.unpublished.is_none());
+        let starting = link.status.take().expect("the held run's first status");
+        let idle = Status::idle(shard, holder.volume, run(2), Phase::Starting);
+        assert_eq!(starting, idle, "{samples:?}: no exit label");
+        let mut reports = vec![sealed(starting, &first.status)];
+
+        rewrite(&world.store, |record| ShardRecord {
+            owner: c_host(),
+            standby: None,
+            attempts: record.attempts + 1,
+            ..record
+        });
+        let given = match samples {
+            Samples::Kept => first.status,
+            Samples::Running | Samples::Nothing => RecoveryStatus::NO_ATTEMPT,
+        };
+        let mut took = Vec::new();
+        let mut taking = || took.extend(link.status.take());
+        let drive = Drive {
+            run: run(3),
+            ended: Some(Label::from(&ending.exit)),
+            recovery: given,
+            park: &mut taking,
+            ..Drive::plain()
+        };
+        let second = incarnation(&world, link, drive);
+        let ending = second.ending.expect("an unnamed role's wait ends");
+        assert_eq!(
+            (ending.exit, ending.role),
+            (Exit::Stopped, Some(Role::Unnamed))
+        );
+        let mut waited = given;
+        waited.settle(world.pair(), Barrier::Settled);
+        assert_eq!(
+            second.status, waited,
+            "{samples:?}: the wait marks no attempt"
+        );
+        assert_eq!(second.status.barrier(world.pair()), Barrier::Settled);
+        let [labelled, waiting] = took[..] else {
+            panic!("{samples:?}: the park took {took:?}");
+        };
+        let expected = Status {
+            ended: Some(Label::Held),
+            ..Status::idle(shard, holder.volume, run(3), Phase::Starting)
+        };
+        assert_eq!(labelled, expected, "{samples:?}");
+        reports.push(sealed(labelled, &second.status));
+        reports.push(sealed(waiting, &second.status));
+
+        let entries: Vec<_> = (reports.iter())
+            .map(|report| {
+                let own = (report.entries.iter())
+                    .map(|entry| {
+                        let part = entry.recovery.outcome;
+                        (entry.role, entry.named, entry.phase, entry.ended, part)
+                    })
+                    .collect::<Vec<_>>();
+                (report.host.health, own)
+            })
+            .collect();
+        let healthy = Some(Health::Healthy);
+        let standby = Some(RecordedRole::Standby);
+        let waits = (standby, Some(false), Some(Phase::Standby), None, None);
+        assert_eq!(
+            entries,
+            [(healthy, vec![]), (healthy, vec![]), (healthy, vec![waits])],
+            "{samples:?}: no report but the last holds an entry"
+        );
+        gauges.push([0, 1, 2].map(|at: usize| reports[at].host.headroom.recovery));
+        let (cap, empty) = (Population { cap: 3 }, Census::empty(Zone(1)));
+        let record = shard_now(&world.store);
+        let admitted = cap.admit(
+            &empty,
+            &record,
+            &reports[2],
+            Attach::Live,
+            |_| None,
+            |_| false,
+        );
+        answers.push(admitted.map(|census| census.and_then(|census| census.slot(shard))));
+    }
+    let expected = [[held; 3], [held, free, free], [Gauge::Unavailable; 3]];
+    assert_eq!(gauges, expected, "the recovery gauge of each report");
+    let refused = Err(Unadmitted::Headroom);
+    let slot = Entry {
+        target: Target {
+            generation: ShardGeneration::new(3).unwrap(),
+            owner: c_host(),
+            attempts: 5,
+        },
+        host: inputs().holder().host,
+    };
+    assert_eq!(
+        answers,
+        [refused, Ok(Some(slot)), refused],
+        "the slot that the census gives this host for the shard it held"
     );
 }

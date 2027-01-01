@@ -773,11 +773,13 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
     assert_eq!(table.opens(), 1, "a run opens its store once");
     table.set_away(false, false);
     let unseeded = "kestrike-owner: run: the table kestrike-lab holds no record of the volume \
-                    vol-0123456789abcdef0: a cycle starts with `reset --config FILE fresh`\n";
+                    vol-0123456789abcdef0: a cycle starts with `reset --config FILE fresh` on the host \
+                    that is to own the shard\n";
     assert_eq!((run(), table.calls()), ((2, unseeded.to_owned()), (1, 0)));
     assert_eq!(table.opens(), 2, "each run opens its store once");
     // A record whose layout the configuration does not plan: the fixture's 64 entries, where the file's
-    // 1,024 keys plan 1,088. The run plans from the record and ends refused, ahead of the lock.
+    // 1,024 keys plan 1,156, the keys with 64 spare objects and 68 removal slots above them. The run plans
+    // from the record and ends refused, ahead of the lock.
     seed_volume(&state, &mapping(DeviceKind::Ebs, 0x8061), seed_layout());
     let (status, lines) = run();
     let unplanned = "kestrike-owner: run: the configuration is refused for the mapped ebs device \
@@ -812,6 +814,45 @@ fn a_table_that_is_shut_or_away_ends_the_run_at_1_and_an_unseeded_one_at_2_ahead
     );
     assert_eq!(table.opens(), 5, "each run opens its store once");
     removed([files, state]);
+}
+
+/// A start of one owner makes no first records. The seed word is their one writer in the table, and the
+/// road of several owners alone makes its own, in the file store (`raised` of `ranges.rs`). Each source of
+/// `run` but that one is read as tokens, so a name in a comment or in a literal counts for nothing, and
+/// none names the ranges' store, its creator, the seed, a first create of the reconciler or its `provision`,
+/// which creates a volume's record. A start of one
+/// owner that made a volume's first records again, behind its assignment's admission or elsewhere, would
+/// name one of them.
+#[test]
+fn the_sources_of_a_start_of_one_owner_name_no_creator_of_first_records() {
+    let creators = [
+        "LabRangesStore",
+        "first_records",
+        "lab_seed",
+        "create_first",
+        "provision_first",
+        "create_shard",
+        "provision",
+    ];
+    let sources = [
+        ("clock.rs", include_str!("clock.rs")),
+        ("exits.rs", include_str!("exits.rs")),
+        ("hold.rs", include_str!("hold.rs")),
+        ("lines.rs", include_str!("lines.rs")),
+        ("mod.rs", include_str!("mod.rs")),
+        ("relayed.rs", include_str!("relayed.rs")),
+        ("stage.rs", include_str!("stage.rs")),
+        ("start.rs", include_str!("start.rs")),
+        ("tenure.rs", include_str!("tenure.rs")),
+    ];
+    for (name, source) in sources {
+        let mut named = tokens(source);
+        named.retain(|token| creators.contains(token));
+        assert_eq!(named, [""; 0], "{name}");
+    }
+    let ranges = tokens(include_str!("ranges.rs"));
+    let premise = "premise: the road of several owners names its creator, and the reader finds it";
+    assert!(ranges.contains(&"first_records"), "{premise}");
 }
 
 #[test]
@@ -1188,6 +1229,11 @@ fn several_run_over(
         let (host, mut direct) = (Host::system(), Vec::new());
         let (out, err) = (Kept::default(), Kept::default());
         let handoffs = |_: usize| patient(out.clone(), err.clone());
+        let opens = Cell::new(0);
+        let counted = |config: &Config| {
+            opens.set(opens.get() + 1);
+            opened(config)
+        };
         let start = Start {
             host: &host,
             built: &simulated,
@@ -1202,13 +1248,19 @@ fn several_run_over(
             },
             posture: &|| UNCONTAINED,
             locks,
-            store: &opened,
+            store: &counted,
             err: &mut direct,
             lines: &handoffs,
             rings,
             gate,
         };
         let status = start.run(&words(&line(config, "1", "none")));
+        // The owners of one drive keep the file store: a start of several owners asks no open of the table.
+        let several = Config::load(config).is_ok_and(|file| file.owners != 1);
+        assert!(
+            !several || opens.get() == 0,
+            "a start of several owners opened the table"
+        );
         let direct = String::from_utf8(direct).expect("the lines are text");
         (status, format!("{direct}{}", err.text()))
     };
@@ -1278,12 +1330,13 @@ fn a_file_of_several_owners_is_planned_costed_and_started_through_the_gate_the_l
     assert!(!ahead.exists(), "the table is not asked");
     std::fs::remove_file(&mark).expect("the case's mark");
     let unasked = files.join("table-of-an-older-driver");
-    let lacks = "the linked ENA driver lacks its mark: build the native install again\n";
+    let lacks =
+        "the linked ENA driver lacks the_mark: it predates the repair of its start and its stop\n";
     let older = || Err(lacks.to_owned());
     let open = |_: &NvmeBinding| Ok(());
     let (status, lines) = several_run_over(&two, &drive, two_cpus, &unasked, (&older, &open));
     let refused = "kestrike-owner: run: a process of several owners starts none: the linked ENA driver lacks \
-                   its mark: build the native install again";
+                   the_mark: it predates the repair of its start and its stop";
     assert!(
         status == 2 && lines.strip_prefix(cost).map(str::trim_end) == Some(refused),
         "over a driver that keeps no rings the run ends refused by the mark's line: {status}: {lines}"
@@ -2876,17 +2929,22 @@ impl WatermarkLog for Marks {
 }
 
 /// TABLE-STAYS. The control is a file the tenure can serve under, the fixture's with a request deadline the
-/// store client takes (`served`), which the reader judges as a start with no record does and admits. Five
+/// store client takes (`served`), which the reader judges as a start with no record does and admits. Seven
 /// files are refused, each the control with one value changed. Another `table` and another `region` are
 /// refused with a line that names the serving pair and neither value of the reread file. Another `host`,
 /// with its own `host.<n>` line so that the loader takes the file, is refused with a line that names the
-/// serving host. Another `state` directory is refused with a line that names the serving one; the same
+/// serving host. Another instance for the own host, in `attachment` and in the own `host.<n>` line so
+/// that the loader takes the file, is refused with a line that names the serving instance; a second
+/// host's line beside the own one is admitted. Another `state` directory is refused with a line that names the serving one; the same
 /// directory written with a separator at its end is admitted, since the two paths are compared by their
-/// components and no file system is read. A request deadline at the store client's floor is refused in the
+/// components and no file system is read. Another clock source is refused each way, a file that names
+/// the segment under an owner that serves under the fixture and the control under an owner that serves
+/// under the segment, with a line that names neither. A request deadline at the store client's floor is refused in the
 /// words of the table's settings, which the next start's open of the table would end on. A reader that
-/// judged the reread file as a start with no record alone admits all five: its roll ends the tenure for a
+/// judged the reread file as a start with no record alone admits all seven: its roll ends the tenure for a
 /// start that finds no record of the volume in that table, that holds the volume under another host's
-/// number, that reads another directory's mappings, or that the table's open refuses. The tenure's reader
+/// number, that lists another instance in the host's place, that reads another directory's mappings, that
+/// reads the kept volume under another clock source, or that the table's open refuses. The tenure's reader
 /// is held to this judgment by the module's text, where it stands once, inside the reader's closure, over
 /// one load of the file and one plan; what a refused judgment does to a roll is the kernel crate's cases'.
 #[test]
@@ -2894,22 +2952,18 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
     let _locks = locking();
     let (files, state, path) = lab_host("run-reread", None);
     let mapped = mapping(DeviceKind::Ebs, 0x8061);
-    let host = kestrike::failover::records::Host::new(7).expect("a host");
-    let serving = (
-        "kestrike-lab".to_owned(),
-        "us-east-1".to_owned(),
-        host,
-        state.clone(),
-    );
-    let judged = || reread(&path, CpuSet::empty(), &mapped, &serving);
     let text = served(&std::fs::read_to_string(&path).expect("the configuration"));
     std::fs::write(&path, &text).expect("the configuration");
+    let serving = Config::load(&path).expect("the file the tenure serves under");
+    let judged = || reread(&path, CpuSet::empty(), &mapped, &serving);
     assert_eq!(judged(), Ok(()), "the file the tenure serves under");
     let moved = "the file names another table or Region than the serving owner's, kestrike-lab in \
                  us-east-1: a move to another table needs a stopped owner and a seed of that table";
-    let renumbered = "the file names another host than the serving owner's, 7: the shard's record names \
-                      the serving host its owner, and the next start would hold the volume under the \
-                      file's number";
+    let renumbered = "the file names another host than the serving owner's, 7: the next start would \
+                      hold the volume under the file's number";
+    let reinstanced = "the file names another instance for its own host than the serving owner's, \
+                       i-0123456789abcdef0: the next start's listing would name the file's instance in its \
+                       place";
     let stated = format!("state={}\n", state.display());
     let elsewhere = format!("state={}.other\n", state.display());
     let slashed = format!("state={}/\n", state.display());
@@ -2920,8 +2974,15 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
     );
     let floor = "the table kestrike-lab: the store client takes no request of 250000 us, which stands at \
                  or under its floor of 250000 us";
+    let reclocked = "the file names another clock source than the serving owner's: a change of the key \
+                     `clock` needs a stopped owner and a new cycle on a wiped volume";
+    let oversized = "the values of object_bytes are refused: the largest object of 253889 bytes passes its \
+                     limit of 253888 bytes: an owner caches objects of one extent, whose payload of 253952 \
+                     bytes holds an object with the 64 bytes of its metadata; set object_bytes to the \
+                     limit, and over a volume that a larger value laid out set keys_max to the count the \
+                     start then names for the volume's record";
     type Row<'a> = (&'a [(&'a str, &'a str)], Result<(), &'a str>);
-    let rows: [Row<'_>; 6] = [
+    let rows: [Row<'_>; 11] = [
         (
             &[("table=kestrike-lab\n", "table=kestrike-cell-2\n")],
             Err(moved),
@@ -2931,14 +2992,44 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
             &[("host=7\n", "host=8\n"), ("host.7=", "host.8=")],
             Err(renumbered),
         ),
+        (
+            &[
+                (
+                    "attachment=i-0123456789abcdef0\n",
+                    "attachment=i-0fedcba9876543210\n",
+                ),
+                (
+                    "host.7=i-0123456789abcdef0\n",
+                    "host.7=i-0fedcba9876543210\n",
+                ),
+            ],
+            Err(reinstanced),
+        ),
+        (
+            &[("host=7\n", "host=7\nhost.8=i-0fedcba9876543210\n")],
+            Ok(()),
+        ),
         (&[(stated.as_str(), elsewhere.as_str())], Err(&relocated)),
         (&[(stated.as_str(), slashed.as_str())], Ok(())),
+        (&[("host=7\n", "host=7\nclock=segment\n")], Err(reclocked)),
         (
             &[(
                 "store_request_deadline_us=300000\n",
                 "store_request_deadline_us=250000\n",
             )],
             Err(floor),
+        ),
+        // The two judgments at the reader's ends, each by its words: a file with no `keys_max` line,
+        // which the loader refuses, and a largest object one byte above the plan's limit, which every
+        // judgment ahead of the plan passes. A reader that gave no refusal of the loader, or that
+        // ignored the plan's, would admit the one or the other.
+        (
+            &[("keys_max=1024\n", "")],
+            Err("Missing(Field(\"keys_max\"))"),
+        ),
+        (
+            &[("object_bytes=253888\n", "object_bytes=253889\n")],
+            Err(oversized),
         ),
     ];
     for (lines, judgment) in rows {
@@ -2949,6 +3040,15 @@ fn the_reader_refuses_a_reread_file_of_another_table_region_host_or_state_or_a_r
         std::fs::write(&path, other).expect("the configuration");
         assert_eq!(judged(), judgment.map_err(str::to_owned), "{lines:?}");
     }
+    // The other way: an owner that serves under the segment, and the control, whose file names the fixture
+    // by holding no `clock` line.
+    std::fs::write(&path, &text).expect("the configuration");
+    let segment = Config {
+        clock: ClockSource::Segment,
+        ..serving.clone()
+    };
+    let back = reread(&path, CpuSet::empty(), &mapped, &segment);
+    assert_eq!(back, Err(reclocked.to_owned()), "segment to fixture");
     let module = include_str!("tenure.rs");
     let call = "Ok(()) => reread(&file, cpus, &mapped, &serving),";
     assert_eq!(module.matches(call).count(), 1, "the reader's judgment");

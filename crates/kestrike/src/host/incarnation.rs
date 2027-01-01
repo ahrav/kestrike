@@ -1721,7 +1721,10 @@ impl fmt::Display for RegistrantLine {
 /// writer is dropped here, so its destructor runs inside the caller's unwind boundary: an error, `Interrupted`
 /// or a part taken offers a line no second time, as `serve`'s recovery line is offered once, where
 /// `write_all` would offer it again for as long as the writer answers `Interrupted`. The registrant line's
-/// offer runs inside a boundary of its own, so the open's line is offered whatever that call does.
+/// offer runs inside a boundary of its own, so the open's line is offered whatever that call does. A writer
+/// that takes a part of the registrant line holds that part with no line feed, and the open's text follows
+/// it on the same line of the stream, where no reader by tag finds it: the loss is the one a part taken of
+/// the open's own line is, and no line is offered a second time for it.
 fn written(opens: &mut dyn std::io::Write, line: OpenLine<'_>) {
     if let Opening::Warm(_, _, Some(registrants))
     | Opening::Cold(_, _, Some(registrants))

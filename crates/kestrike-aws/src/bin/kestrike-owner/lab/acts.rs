@@ -2,7 +2,14 @@
 //! under the state directory's watermark log (`lab_store`), runs one act of `kestrike::failover::acts` and
 //! reports each record's read and write outcomes, including known versions, on one line. The store is opened
 //! under the owner lock, behind the verified assignment and the mappings, so a state directory whose
-//! assignment does not verify opens none.
+//! assignment does not verify opens none, and neither does one whose mappings another instance wrote, as a
+//! directory copied from another host holds them: the locked record is held to the instance the word read.
+//! It is held to no boot: the words open no device, so a host that started again retires and abandons by
+//! the receipt it holds with no new bind. The table's open runs under that
+//! lock and can take two of the store's request deadlines (`table`), and the lines of the log's staging
+//! entries that the session's sweep removed follow the lock's own. A configuration of several owners is refused by the key `owners`
+//! with [`REFUSED`], ahead of the lock and of the open: the owners of one drive keep the file store, and
+//! these words act on the table's records alone.
 //!
 //! Each command acquires the state directory's owner lock without waiting and holds it throughout the client's
 //! lifetime. If another command or owner holds that directory's lock, the command exits with [`FAILED`].
@@ -10,7 +17,7 @@
 use std::ffi::OsString;
 use std::path::Path;
 
-use kestrike::bind::OwnerLock;
+use kestrike::bind::{KeptStaging, OwnerLock};
 use kestrike::failover::acts::{self, Act};
 use kestrike::failover::reconcile::{ReconcileError, Reconciler, StandbyGate, Touched, Written};
 use kestrike::failover::records::VolumeId;
@@ -76,14 +83,20 @@ fn acted<S: Store + Send>(
     store: impl FnOnce() -> Result<S, String>,
     call_us: u64,
     built: impl FnOnce() -> Result<BuiltHere, BuiltElsewhere>,
+    host: &str,
+    swept: &mut Vec<KeptStaging>,
 ) -> Result<Act, String> {
     let assignment =
         (lock.verified_assignment()).map_err(|error| format!("the assignment: {error:?}"))?;
     let mappings = lock
         .mappings()
         .map_err(|error| format!("the mappings: {error:?}"))?;
+    if mappings.instance != host {
+        return Err("the mappings were written on another instance than this host's".to_owned());
+    }
     let nvme = mappings.nvme.ok_or("the mappings record no volume")?;
-    let (_, client, _) = lab_store(lock, &nvme, store()?, call_us)?;
+    let (_, client, (_, kept)) = lab_store(lock, &nvme, store()?, call_us)?;
+    swept.extend(kept);
     let mut reconciler = Reconciler::new(client);
     let (shard, volume) = (words.shard, words.volume);
     Ok(match words.asked {
@@ -153,7 +166,21 @@ impl<S: Store + Send> Lab<'_, S> {
     fn acts(&mut self, words: &Words<'_>) -> Result<u8, u8> {
         let word = words.word;
         let (_, config) = self.admitted(word, lab_provision(words.config, self.host))?;
-        let (mut lock, swept) = self.locked(word, &config)?;
+        if config.owners != kestrike::host::config::OWNERS {
+            let line = format!(
+                "{word}: the configuration is refused: owners={}: the word acts on the table's records \
+                 of one owner, and several owners keep the file store",
+                config.owners
+            );
+            return Err(self.ended(REFUSED, line));
+        }
+        // The one reader of the host's identity reads the instance and the boot together; the words hold the
+        // mappings to the instance alone.
+        let Some((shown, _)) = (self.identity)() else {
+            let unread = format!("{word}: the host's instance or its boot cannot be read");
+            return Err(self.ended(FAILED, unread));
+        };
+        let (mut lock, mut swept) = self.locked(word, &config)?;
         let built = || (self.built)(self.host);
         let act = acted(
             &mut lock,
@@ -161,6 +188,8 @@ impl<S: Store + Send> Lab<'_, S> {
             || (self.store)(&config),
             config.store_call_us,
             built,
+            &shown,
+            &mut swept,
         );
         drop(lock);
         self.swept(word, &swept, &config.state);

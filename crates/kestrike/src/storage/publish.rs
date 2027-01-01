@@ -161,6 +161,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use super::allocation::{Departure, RetireOutcome};
 use super::budget::{BudgetExhausted, WorkBudget, WorkKind};
 #[cfg(test)]
+use super::capture::PoisonOnUnwind;
+#[cfg(test)]
 use super::completed::Completed;
 use super::gate::{GateError, GateGuard};
 use super::lease::retire_anchored;
@@ -592,22 +594,24 @@ fn publish<'s, P: Platform>(
     match prepare(storage, &mut tables, mode, &route, id, None, budget) {
         Ok(placement) => {
             let incumbent = placement.incumbent;
+            let walk = PoisonOnUnwind(&mut capture);
             if let Some(incumbent) = incumbent {
                 let slot = incumbent.slot_index();
-                if capture.needs_save(pool.capture_step(&capture, slot), slot) {
+                if walk.0.needs_save(pool.capture_step(walk.0, slot), slot) {
                     let Some(access) = &mut membership else {
                         unreachable!("active capture preflight owns the pool hold")
                     };
-                    pool.capture_remove(&mut access.tables(), &mut capture, slot, false);
+                    pool.capture_remove(&mut access.tables(), walk.0, slot, false);
                 } else {
-                    pool.capture_unpublish(&mut capture, slot, false);
+                    pool.capture_unpublish(walk.0, slot, false);
                 }
             }
-            pool.capture_insert(&capture, id.slot_index());
-            capture.joined(false);
+            pool.capture_insert(walk.0, id.slot_index());
+            walk.0.joined(false);
             let busy = Busy::begin(&control.sequence, placement.stable);
             store(&tables.hold, &route, id, &placement);
             commit(control, busy, &placement);
+            walk.returned();
             // The incumbent's authority ended with the commit; the obligation
             // outlives the hold and is recorded after it, past the sequence
             // step a reader may have observed the object under.

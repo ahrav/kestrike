@@ -125,7 +125,11 @@ fn the_replay_binds_its_committed_traces_to_runs_of_the_family() {
     let cases = cases(None).unwrap();
     let replay = cases.last().unwrap();
     assert_eq!(replay.fields().name, "displaced-replay");
-    bound(replay, ("bound-and-roll", FAMILY_NAME, "displaced.qnt"));
+    bound(
+        replay,
+        ("bound-and-roll", FAMILY_NAME, "displaced.qnt"),
+        &["displaced.qnt", "case.qnt"],
+    );
     let declared = declaration().unwrap();
     assert_eq!(declared.traces().len(), REPLAYED.len());
     for trace in declared.traces() {

@@ -19,7 +19,8 @@
 //!   opens over the watermark log the reset recorded and creates the volume's record and the shard's, with
 //!   the host number it is given as the shard's owner. `lab_layout` sends the store one read of the volume's record and returns
 //!   its layout, with no client, no watermark and no lock, for a plan ahead of the lock. `lab_mapped` asks
-//!   the seed's three mapping refusals alone, under the lock and with no log and no store read, for the
+//!   the seed's three mapping refusals alone, under the lock and with no log and no store read, and holds
+//!   the mappings record they read to the host's instance and boot, for the
 //!   seed word, which asks them ahead of its reset's first removal. `lab_paged` asks whether the seed's
 //!   keys have coverage pages that the shard record's create admits, with no request and no lock, for the
 //!   seed word ahead of the lock.
@@ -53,7 +54,8 @@
 //!   provision `init` runs once a host: the principal key file, the host key and the assignment the host signs
 //!   itself, each only where absent. Its `reset` is the reset of a cycle's start: it removes the store
 //!   session's watermark log and the volume's local records, empties the file store's directory, empties in
-//!   place the supervisor's record, the open file and the registrant file where they stand, records the
+//!   place the supervisor's record, the open file and the registrant file where they stand, records, where
+//!   the configuration names one owner, the
 //!   session's empty watermark last, the log's first record, so a host that seeds nothing opens its
 //!   session behind its reset, keeps the host's identity and seeds no record of the store; the seed is
 //!   `lab_seed`, which the binary's `reset --config FILE fresh` runs behind it under the same lock. A

@@ -15,7 +15,7 @@ use super::{
     lab_key, line, placed, removed_entry, standing, user,
 };
 use crate::bind::authority_tests::Setup;
-use crate::bind::fixture::{acquired_once_free, once_free};
+use crate::bind::fixture::{acquired_once_free, once_free, would_block};
 use crate::bind::mappings_tests::{eni, sample};
 use crate::bind::record_step::{RecordStep, Scripted, scripted_run};
 use crate::bind::{
@@ -796,12 +796,14 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
 /// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
 /// links, and one that emptied a file with a second name would lose the bytes that name holds. Each of the
-/// three is opened held to the state directory's mount: with that comparison failed at the first name,
-/// through the bind module's seam, the reset ends with the line of the supervisor's records and nothing is
-/// removed or emptied, where a reset that opened the files by their names alone would carry the failure on
-/// to the store directory's entries and end with their line. No file mount is made by the case.
+/// three is opened held to the state directory's mount, and the bind module's seam fails that comparison at
+/// the first of the three that stands: at the supervisor's record, then with it away at the open file, then
+/// at the registrant file. Each time the reset ends with the line of the supervisor's records and that name,
+/// and nothing is removed or emptied, where a reset that opened the files by their names alone would carry
+/// the failure on to the store directory's entries and end with their line, and one that held the first file
+/// alone to the mount would open the other two by name. No file mount is made by the case.
 #[test]
-fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
+fn a_reset_empties_the_supervisor_s_three_record_files_in_place_and_refuses_a_kept_or_linked_file_under_a_record_s_name()
  {
     use std::io::Write;
     let rig = Rig::new();
@@ -888,6 +890,28 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
                    file, and a reset empties records alone; nothing is removed";
     assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
     assert_eq!(fs::read(store.join("watermark")).unwrap(), b"a record");
+
+    // The mount's comparison at the other two names: with the supervisor's record away the first file the
+    // reset opens is the open file, and with that away too the registrant file.
+    fs::remove_dir(&record).unwrap();
+    for (name, path) in [("open", &open), ("registrant", &registrant)] {
+        fs::write(path, b"a record's line\n").unwrap();
+        let before = rig.entries();
+        crate::bind::UNREAD.set(Some(libc::EIO));
+        let unplaced = provision.reset(&mut lock);
+        crate::bind::UNREAD.take();
+        let unplaced = unplaced.expect_err("a mount that cannot be compared");
+        let opening = format!(
+            "supervisor's records: the entry {name:?} does not open, and nothing is removed: "
+        );
+        assert!(unplaced.starts_with(&opening), "{unplaced}");
+        assert_eq!(
+            rig.entries(),
+            before,
+            "{name}: nothing is removed or emptied"
+        );
+        fs::remove_file(path).unwrap();
+    }
 }
 
 /// A reset refuses where the configuration no longer stands at its path. The loader read it there ahead of
@@ -3050,6 +3074,106 @@ fn a_reset_whose_log_is_renamed_and_not_synced_ends_with_the_error_over_a_log_th
     assert_eq!(opened, Ok(()), "the log that stands opens");
 }
 
+/// A reset empties no record of the table, so behind a wipe and a reset alone a shard that has served is
+/// refused at its next start. The cycle's first reset and its seed stand; the served tenure is stood in for
+/// by its two marks, the shard's record above `E = 0` and a local record in the state directory. The reset
+/// that follows removes the local record and writes the table nothing, and the next start's session opens
+/// over the new log and reads the shard's record as it stood: the start's role is the same-host restart,
+/// and that restart is refused for the absent local record with no flip, ahead of every device command, so
+/// what the wipe left on the volume is never read. A reset that emptied the table's records, or a start that
+/// read a served shard without its local record as a first one, would format the volume here.
+#[test]
+fn a_shard_that_has_served_is_refused_at_its_next_start_behind_a_wipe_and_a_reset_alone() {
+    use crate::failover::records::{Layout, Record, ShardRecord, VolumeId};
+    use crate::failover::restart::{Check, Local};
+    use crate::host::fencer_tests::{commands, fencer_of, host};
+    use crate::host::owner_store::{Seed, opened, seeded};
+    use crate::host::recover::{Role, role};
+    use crate::storage::gate_fixture::{Ticking, arena, registry};
+    use crate::storage::store::{Key, Store, Write};
+    let (rig, provision) = reset_rig();
+    let mut lock = rig.lock();
+    let nvme = sample(None).nvme.expect("the sample's controller");
+    let store = Shared::new();
+    let owner = crate::failover::records::Host::new(7).unwrap();
+    let instance = crate::failover::attachments::InstanceId::new(INSTANCE).unwrap();
+    let seed = Seed {
+        owner: (owner, instance),
+        layout: Layout {
+            units: 64,
+            slots: 3,
+            slot_units: 3,
+            entries: 64,
+        },
+        keys: 1024,
+    };
+    assert_eq!(provision.reset(&mut lock), Ok(1), "the cycle's first reset");
+    seeded(&mut lock, &nvme, store.clone(), &seed).expect("the cycle's seed");
+    let (view, mut client, (shard, _)) = opened(&mut lock, &nvme, store.clone()).unwrap();
+    let holder = crate::failover::poll::Holder {
+        volume: VolumeId::new(VOLUME).unwrap(),
+        host: owner,
+        instance,
+    };
+    let first = role(&mut client, shard, &holder);
+    assert_eq!(
+        first,
+        Ok(Role::Fresh),
+        "premise: the seeded shard starts as a first one"
+    );
+    drop((view, client));
+    // The served tenure's two marks.
+    let key = Key::Shard(shard);
+    let mut table = store.clone();
+    let held = table
+        .read(&key)
+        .expect("a read")
+        .expect("the shard's record");
+    let mut record = ShardRecord::decode(&held.value).expect("a shard record");
+    record.attempts = 1;
+    let served = Write::Exact {
+        expect: held.version,
+        value: record.encode(),
+    };
+    let written = table.write(&key, &served);
+    let committed = crate::storage::store::Outcome::Committed(held.version.next().unwrap());
+    assert_eq!(written, committed, "the served tenure's bump");
+    fs::write(rig.state.path("authority"), b"a local record").unwrap();
+    // The reset alone.
+    let keys = [key, Key::Page(shard, 0), Key::Volume(holder.volume)];
+    let commits = |store: &Shared| keys.map(|key| store.0.borrow().commit_count(&key));
+    let stood = commits(&store);
+    assert_eq!(
+        provision.reset(&mut lock),
+        Ok(2),
+        "the local record and the log"
+    );
+    assert_eq!(commits(&store), stood, "a reset writes the table nothing");
+    assert!(!fs::exists(rig.state.path("authority")).unwrap());
+    // The next start.
+    let (view, mut client, _) = opened(&mut lock, &nvme, store.clone()).expect("the session");
+    assert_eq!(role(&mut client, shard, &holder), Ok(Role::Restart));
+    let wiped = registry();
+    let own = crate::failover::restart::tests::own();
+    let (disk, _control) = host(&wiped, own, 1);
+    let (arena, clock) = (arena(), Ticking::default());
+    let mut fencer = fencer_of(disk, own, &arena, &clock);
+    let restart = crate::failover::restart::tests::restart_of(shard, holder);
+    let refused = restart.run(&mut client, view, &mut fencer).unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip),
+        (Check::Local(Local::Absent), None)
+    );
+    assert_eq!(commands(&wiped), [""; 0], "no device command");
+    // The restart connected no driver, so it read nothing of the medium ahead of the local record's check.
+    assert_eq!(fencer.registrants(), None, "no driver was connected");
+    assert_eq!(
+        commits(&store),
+        stood,
+        "the refused start writes the table nothing"
+    );
+}
+
 /// The drive that the owners' cases divide, and the names of its two ranges.
 const DRIVE: &str = "vol-0123456789abcd";
 const RANGES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
@@ -3453,8 +3577,9 @@ fn a_root_that_is_not_bound_for_each_owner_gets_no_file() {
 }
 
 /// A reset over the root of two owners removes the local records of the root and of each `owner.<k>` and keeps every
-/// identity. One whose lock of an owner is held names that owner and removes nothing. Rejects a reset that empties the
-/// store alone, behind which each owner's record names a tenure of the ended cycle.
+/// identity. One that meets an owner's lock held names the first such owner in the owners' order and removes nothing.
+/// Rejects a reset that empties the store alone, behind which each owner's record names a tenure of the ended cycle,
+/// and one that names the last owner whichever lock is held.
 #[test]
 fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing() {
     let rig = Rig::shared(2);
@@ -3472,20 +3597,41 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
     }
     let before = rig.all();
     let holder = rig.free("owner.1");
-    let dir = rig.state.path("owner.1");
-    let refused = format!(
-        "owner 1 in {}: the state directory's lock is held; nothing is removed",
-        dir.display()
-    );
+    let refused = |owner: usize| {
+        let dir = rig.state.path(&format!("owner.{owner}"));
+        let dir = dir.display();
+        format!("owner {owner} in {dir}: the state directory's lock is held; nothing is removed")
+    };
     let reset = || rig.provision().0.reset(&mut rig.free(""));
-    // A child that another case forks can still hold a copy of owner 0's lock, which the provision above took.
-    let ended = once_free(reset, |ended| {
-        held(ended) && ended.as_ref().err() != Some(&refused)
-    });
-    assert_eq!(ended, Err(refused));
+    // Each reset of the case is asked once, where the module's takes ask again while a lock reads as held: a reset
+    // that named another owner's lock, or refused with no lock held, at one ask and gave the expected answer at the
+    // next would pass a case that asked it again. So the case itself sees to the locks a reset is to find free. The
+    // provision above took owner 0's lock and closed it, and a child that another case of this process forked
+    // meanwhile holds a copy of that open file, and the lock with it, until its exec. Ahead of a reset the case
+    // asks for such a lock on an open file of its own until the lock is free, for `once_free`'s ten seconds at the
+    // most, and ends its take by an unlock, which frees the lock in every copy of that file, where a close would
+    // leave it held by a child forked during the take. A membership of the fixture's `LIVE` would keep off only a
+    // child that starts through `spawn_quiet`; the wait holds for a child of any start.
+    let taken = |owner: usize| {
+        let lock = fs::File::open(rig.owner(owner, "bind.lock")).unwrap();
+        let asked = once_free(|| lock.try_lock().map_err(io::Error::from), would_block);
+        asked.expect("an owner's lock, once no copy of an earlier open file holds it");
+        lock
+    };
+    let first = taken(0);
+    // Both owners' locks are held, owner 0's by the case's own file: the reset names the first it asks for.
+    assert_eq!(reset(), Err(refused(0)));
+    assert_eq!(rig.all(), before);
+    first.unlock().unwrap();
+    assert_eq!(reset(), Err(refused(1)));
     assert_eq!(rig.all(), before);
     drop(holder);
-    assert_eq!(once_free(reset, held), Ok(records.len()));
+    // The reset that named owner 1 took and closed owner 0's lock, and the holder's file is closed: a copy may hold
+    // either lock.
+    for owner in 0..2 {
+        taken(owner).unlock().unwrap();
+    }
+    assert_eq!(reset(), Ok(records.len()));
     fs::remove_dir(rig.state.path("soak-store")).unwrap();
     assert_eq!(rig.all(), identities);
 }

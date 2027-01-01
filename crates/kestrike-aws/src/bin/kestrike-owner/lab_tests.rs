@@ -155,7 +155,7 @@ fn configured(attachment: &str) -> Config {
     Config {
         state: "/var/lib/kestrike".into(),
         keys: "/var/lib/kestrike/principals.1".into(),
-        endpoint: 7,
+        endpoint: 9,
         port: 4000,
         clients: vec![Client {
             principal: 11,
@@ -614,6 +614,9 @@ fn own_host() -> (OwnerHost, InstanceId) {
 pub(crate) const SEEDED: &str = "shard 1 at version 1 names host 7 owner of volume vol-0123456789abcdef0; \
                                  coverage pages: 1 of 262195 bytes";
 
+/// What a seed's line ends with over a shard record that its create found behind one bump.
+const FOUND: &str = "; the create found this record, which reads E = 1, and the seed created none";
+
 /// The refusal of an open over a state directory that holds no watermark log.
 const UNSEEDED: &str = "owner store: the state directory holds no watermark log, and an open records none: a \
                         reset records it (`reset --config FILE`), and a log that stood and is gone is a \
@@ -786,6 +789,9 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         std::fs::write(&staged, b"").expect("the log's staging entry");
         let seed = (seed_layout(), 1024);
         let unseeded = lab_store(&mut lock, &nvme, store(), 0).map(drop);
+        // Read right behind the first turned-down open, so that a sweep by a later open or seed is not
+        // taken for this one's.
+        let swept = !staged.exists();
         let unsown = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
         let early = (read_own(&log), table.calls());
         if refusal.is_none() {
@@ -818,7 +824,6 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
         let writes = table.calls().1;
         let again = lab_seed(&mut lock, &nvme, store(), own_host(), seed);
         let kept = (table.keys(), table.calls().1 - writes);
-        let swept = !staged.exists();
         // STORE-PACED: a session opened with a pace of 300 ms takes that long or longer for its one read of
         // the shard's record, and of five reads of a session opened with none the fastest answers sooner:
         // one read that a loaded host stalls past the pace fails no case, and a door that paces every
@@ -873,7 +878,7 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
                 "{row}: it changes neither the log nor the table"
             );
             assert_eq!(version, Some(2), "{row}: the bump between the seeds");
-            let second = SEEDED.replace("at version 1", "at version 2");
+            let second = SEEDED.replace("at version 1", "at version 2") + FOUND;
             assert_eq!(again, Ok(second), "{row}: a second seed");
             assert_eq!(
                 kept,
@@ -892,9 +897,9 @@ fn the_lab_store_session_refuses_each_unserved_mapping_ahead_of_the_log_and_open
             let unread = damaged
                 .expect("an admitted row")
                 .expect_err("a damaged log");
-            assert!(
-                unread.starts_with("owner store: the watermark log: "),
-                "{row}: {unread}"
+            assert_eq!(
+                unread, "owner store: the watermark log: invalid data",
+                "{row}"
             );
             assert_eq!(
                 left.as_deref(),
@@ -970,6 +975,20 @@ fn the_table_s_open_refuses_a_region_or_a_request_deadline_the_store_client_does
         crate::table::settings(&asking(250_001)),
         Ok((least, "kestrike-lab"))
     );
+    // A second table in a second Region, each written out here: settings that gave the fixture's table or
+    // Region for every file would state the name or the endpoint above.
+    let elsewhere = Config {
+        table: "kestrike-cell-2".to_owned(),
+        region: "eu-west-1".to_owned(),
+        ..asking(400_000)
+    };
+    let second =
+        crate::table::settings(&elsewhere).map(|(aws, table)| (aws.host().to_owned(), table));
+    let named = (
+        "dynamodb.eu-west-1.amazonaws.com".to_owned(),
+        "kestrike-cell-2",
+    );
+    assert_eq!(second, Ok(named));
     // One file through both: the fixture's file loads and the open refuses its request of 4,000 us, and
     // the same file with a view and a listing period of 2.5 s, a store call of 400 ms and a request of
     // 300 ms loads and gives the open its client's settings.
@@ -1237,14 +1256,14 @@ pub(crate) fn lab_host(
         .expect("the mappings");
     let keys = keys.map_or_else(|| files.join("principals.1"), |keys| keys(&state));
     let text = format!(
-        "format=1\nstate={}\nkeys={}\nendpoint=7\nport=4000\nclient.0=11@10.0.0.11:4100\n\
+        "format=1\nstate={}\nkeys={}\nendpoint=9\nport=4000\nclient.0=11@10.0.0.11:4100\n\
          client.1=12@10.0.0.12:4101\nput=11;12\nhugepages=/dev/hugepages\nno_iommu=0\n\
          registrant_max=8\nretry_max=3\nwindow_us=10000000\nreport_deadline_us=100000\n\
          report_period_us=90000\nclock_error_us=1000\npreempt_deadline_us=200000\nview_us=50000\n\
          listing_us=1000000\nstore_deadline_us=5000\nlisting_deadline_us=6000\n\
          volume_bytes=1073741824\nkeys_max=1024\nobject_bytes=253888\nattachment={INSTANCE}\n\
          table=kestrike-lab\nregion=us-east-1\nhost=7\nstore_request_deadline_us=4000\n\
-         host.7={INSTANCE}\n",
+         host.3=i-0123456789abcdef3\nhost.7={INSTANCE}\n",
         state.display(),
         keys.display()
     );
@@ -1429,18 +1448,32 @@ fn invoked_by(
 
 /// A lab build loads the key `store_call_us` up to the file's own deadline of a store call, here 5,000 us, and a
 /// file without the key asks no pace. A value above that deadline is refused by the key's name, since no call of a
-/// table lasts longer, and so is a text that is no number.
+/// table lasts longer, and so is a text that is no number. The bound is the one the file states: under a file
+/// whose store deadline is 4,500 us the key loads at 4,500 and is refused at 4,501 and at the fixture's 5,000,
+/// which a loader that held the key to a constant would take.
 #[test]
 fn a_lab_build_loads_the_key_store_call_us_up_to_the_file_s_store_deadline() {
     let (files, state, config) = lab_host("store-paced", None);
-    let text = std::fs::read_to_string(&config).expect("the configuration's text");
-    let loaded = |line: &str| {
+    let fixture = std::fs::read_to_string(&config).expect("the configuration's text");
+    let shorter = fixture.replace("store_deadline_us=5000\n", "store_deadline_us=4500\n");
+    assert_ne!(shorter, fixture, "the fixture's store deadline");
+    let load = |text: &str, line: &str| {
         let path = config.with_file_name("paced.conf");
         crate::run::tests::private(&path, &format!("{text}{line}"));
         let loaded = Config::load(&path).map(|config| config.store_call_us);
         std::fs::remove_file(path).expect("the file's removal");
         loaded.map_err(|refused| format!("{refused:?}"))
     };
+    let loaded = |line: &str| load(&fixture, line);
+    assert_eq!(load(&shorter, "store_call_us=4500\n"), Ok(4_500));
+    for value in ["4501", "5000"] {
+        let line = format!("store_call_us={value}\n");
+        let refused = load(&shorter, &line).expect_err(value);
+        assert!(
+            refused.contains("Value") && refused.contains("store_call_us"),
+            "a store deadline of 4,500 us: {refused}"
+        );
+    }
     assert_eq!(loaded(""), Ok(0));
     assert_eq!(loaded("store_call_us=0\n"), Ok(0));
     assert_eq!(loaded("store_call_us=5000\n"), Ok(5_000));
@@ -2231,8 +2264,8 @@ fn reset_empties_the_volume_s_records_keeps_the_identities_and_refuses_under_a_h
 /// over the table of the case's state directory, behind its reset, and no other word seeds. `init` and
 /// `reset` open no table and create no record of it, and the reset leaves the watermark log's first
 /// record. Under a held lock the seed word fails with nothing
-/// changed and the table sent nothing, and over a table whose open is refused it fails ahead of the lock
-/// with the local record in its place. On a host whose instance does not read, on one whose mappings
+/// changed and the table sent no request for an item, and over a table whose open is refused it fails ahead of the lock
+/// with the local record in its place. On a host whose instance or boot does not read, on one whose mappings
 /// another instance wrote, and over a configuration whose `attachment` and own `host.<n>` lines agree on
 /// another instance than the host's, as a copy of another host's file does, it ends ahead of the table's
 /// open with nothing removed. A configuration whose keys have no coverage pages that the shard
@@ -2317,6 +2350,11 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     const OTHER: &str = "i-0fedcba9876543210";
     let unheld = failed("the mappings are not this host's from this boot: Instance");
     assert_eq!(invoked(&words, Some(OTHER)), unheld);
+    // The same instance in a later boot, as the host reads behind a reboot: the mappings are an earlier
+    // boot's. A seed word that held the mappings to the instance alone would go on to the table's open.
+    let later = "6f2a9a1c-0000-4000-8000-000000000002";
+    let rebooted = failed("the mappings are not this host's from this boot: Boot");
+    assert_eq!(invoked_in(&words, Some((INSTANCE, later))), rebooted);
     let text = std::fs::read_to_string(&path).expect("the configuration");
     let copied = text.replace(INSTANCE, OTHER);
     assert_eq!(
@@ -2382,8 +2420,18 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let unpaged = "kestrike-owner: reset: owner store: the store's limits on a coverage page and the \
                    bounds of a shard record's create hold no pages for 1000000 keys\n";
     assert_eq!(fresh(), (Some(REFUSED), String::new(), unpaged.to_owned()));
-    let kept = "keys with no pages: nothing is removed and the table is sent no request";
+    let kept =
+        "keys with no pages: nothing is removed and the table is sent no request for an item";
     assert_eq!((snapshot([&files, &state]), table.calls()), stood, "{kept}");
+    // The sizing stands ahead of the lock: under a held lock the word ends on the sizing's line again,
+    // behind one open of the table. A seed word that sized its pages under the lock would end on the held
+    // lock's line with status 1.
+    let held = OwnerLock::acquire(&state).expect("the owner lock");
+    let opens = table.opens();
+    let ended = (fresh(), table.opens() - opens, table.calls());
+    let sized = (Some(REFUSED), String::new(), unpaged.to_owned());
+    assert_eq!(ended, (sized, 1, stood.1), "under the held lock");
+    drop(held);
     std::fs::write(&path, text).expect("the configuration");
     // A mapping the seed refuses: bound again while the table opens, here inside the injected open, and
     // then of a single reach. A seed word that ran its reset ahead of the check would print the entries
@@ -2404,25 +2452,72 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     assert_eq!(invoked_over(&words, INSTANCE, &rebound), failed(another));
     let bound = "a mapping bound again while the table opened: nothing is removed";
     assert_eq!(Some(snapshot([&files, &state])), stood.take(), "{bound}");
+    // Mappings that another boot's binder, and then another instance's, wrote while the table opened,
+    // each with the entry the plan read. A seed word that compared the entry alone under the lock would
+    // run its reset over them and print the entries it removed.
+    for (instance, boot, other) in [(INSTANCE, later, "Boot"), (OTHER, BOOT, "Instance")] {
+        record(&state, Some(&shared));
+        let replaced = |config: &Config| {
+            let read = Mappings::ruled_at(&config.state).expect("the mappings");
+            let (instance, boot) = (instance.into(), boot.into());
+            let other = Mappings {
+                instance,
+                boot,
+                ..read
+            };
+            let written = other.write(&kestrike::bind::mappings_path(&config.state));
+            written.expect("the replaced mappings");
+            *stood.borrow_mut() = Some(snapshot([&files, &state]));
+            opened(config)
+        };
+        let unheld = format!("the mappings are not this host's from this boot: {other}");
+        let ended = invoked_over(&words, INSTANCE, &replaced);
+        assert_eq!(ended, failed(&unheld), "{other}");
+        let kept = "mappings replaced while the table opened: nothing is removed";
+        assert_eq!(Some(snapshot([&files, &state])), stood.take(), "{kept}");
+    }
     record(&state, Some(&mapping(DeviceKind::Nvme, 0xcd01)));
     let before = snapshot([&files, &state]);
     assert_eq!(fresh(), failed(&single("nvme", Reach::Instance)));
     let reach = "a mapping of a single reach: nothing is removed";
     assert_eq!(snapshot([&files, &state]), before, "{reach}");
+    // Several owners over that drive, whose kind takes them: the seed's plan is one owner's over the whole
+    // device, so the word ends at its plan, ahead of the table's open and of the lock. A seed word whose
+    // plan took the count of owners would open the table and end on the mapping's reach.
+    let (text, opens) = (std::fs::read_to_string(&path), table.opens());
+    let text = text.expect("the configuration");
+    let two = text.replace("port=4000\n", "port=4000\nowners=2\n");
+    std::fs::write(&path, two).expect("the configuration");
+    let several = "kestrike-owner: reset: the configuration is refused for the mapped nvme device \
+                   0000:00:1f.0: the values of owners are refused: 2 owners share the device, each over \
+                   a range of its own, and this plan is one owner's over the whole device\n";
+    let ended = (fresh(), table.opens() - opens);
+    std::fs::write(&path, text).expect("the configuration");
+    let planned = (Some(REFUSED), String::new(), several.to_owned());
+    assert_eq!(ended, (planned, 0), "several owners");
+    assert_eq!(snapshot([&files, &state]), before, "several owners");
     assert_eq!(
         table.calls(),
         (0, 0),
-        "neither refusal sends the table a request"
+        "neither refusal sends the table a request for an item"
     );
     record(&state, Some(&shared));
     let seeded = |removed: u8| {
         let line = format!("reset: {removed} entries removed; {SEEDED}\n");
         (Some(DONE), line, String::new())
     };
-    assert_eq!(fresh(), seeded(2), "the local record and the reset's log");
+    // A regular file in the file store's directory, as an earlier build or a soak leaves one: the word's
+    // reset removes it and counts it with the local record and the log.
+    let left = state.join(kestrike::soak::STORE_DIR);
+    let mut made = std::fs::DirBuilder::new();
+    let made = made.recursive(true).mode(0o700).create(&left);
+    made.expect("the store directory");
+    std::fs::write(left.join("shard-1"), b"a record").expect("a record of the file store");
+    let counted = "the local record, the reset's log and the store directory's entry";
+    assert_eq!(fresh(), seeded(3), "{counted}");
     assert!(
-        !local.exists() && own_file(&log),
-        "the reset's removal and its log"
+        !local.exists() && own_file(&log) && !left.join("shard-1").exists(),
+        "the reset's removals and its log"
     );
     let keys = ["page#1#0", "shard#1", "volume#vol-0123456789abcdef0"];
     assert_eq!(table.keys(), keys);
@@ -2440,6 +2535,17 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let cpus = CpuSet::current().expect("the thread's affinity mask");
     let planned = Plan::starting(&loaded, cpus, Some(&nvme)).expect("the configuration's plan");
     assert_eq!(lab_layout(&mut store, &nvme), Ok(Some(planned.layout())));
+    // The layout by hand from the fixture's `keys_max=1024` and its object of one extent: 1,024 keys, 64
+    // spare objects and 68 removal slots above them are 1,156 entries; four slots of 30 units behind the
+    // nine first units are 129 units, four delta blocks a key are 4,096, and the root's unit of four rounds
+    // their 4,225 up to 4,228. A seed that wrote the cases' small layout would state 64 units.
+    let by_hand = Layout {
+        units: 4228,
+        slots: 4,
+        slot_units: 30,
+        entries: 1156,
+    };
+    assert_eq!(planned.layout(), by_hand, "the seeded layout, by hand");
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
     let opened = lab_store(&mut lock, &nvme, Dynamo(table.clone()), 0).map(drop);
     assert_eq!(opened, Ok(()), "a session opens behind the seed");
@@ -2449,7 +2555,7 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     assert_eq!(bumped(&table), 2);
     let writes = table.calls().1;
     let second = format!(
-        "reset: 1 entries removed; {}\n",
+        "reset: 1 entries removed; {}{FOUND}\n",
         SEEDED.replace("at version 1", "at version 2")
     );
     assert_eq!(
@@ -2473,16 +2579,46 @@ fn reset_fresh_seeds_the_configured_host_s_records_behind_its_reset_and_no_other
     let written = store.write(&Key::Shard(shard(1)), &moved);
     assert!(matches!(written, Outcome::Committed(_)), "{written:?}");
     std::fs::write(&local, b"a local record").expect("the local record");
+    // The whole record as it stands ahead of the word, and the table's count of writes: the turned-down
+    // seed changes neither, and its line names the kind of the turn-down. A seed word that wrote the
+    // shard's record over another host's, or that put any field of it back, would change one of them.
+    let stood = store.read(&Key::Shard(shard(1))).expect("a read");
+    let stood = stood.map(|item| (item.version, item.value));
+    let sent = table.calls().1;
     let (status, out, err) = fresh();
     assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
-    let opening = "kestrike-owner: reset: 2 entries removed; the seed is refused: owner store: the seed of \
-                   shard 1 and of volume vol-0123456789abcdef0: ";
-    assert!(err.starts_with(opening), "{err}");
+    let conflict = "kestrike-owner: reset: 2 entries removed; the seed is refused: owner store: the seed of \
+                    shard 1 and of volume vol-0123456789abcdef0: Conflict; a record of the volume may stand \
+                    in the table\n";
+    assert_eq!(err, conflict);
     assert!(
         !local.exists() && own_file(&log),
         "what the refused seed leaves"
     );
+    let after = store.read(&Key::Shard(shard(1))).expect("a read");
+    let after = after.map(|item| (item.version, item.value));
+    assert_eq!(
+        (after, table.calls().1),
+        (stood, sent),
+        "the record and the writes"
+    );
     assert_eq!(named(&mut store).1.0, 8, "the other host's record stands");
+    // A table that opens and then does not answer: the word's reset has run, the seed's first read fails,
+    // and the word ends with status 1 and the seed's line, with no write sent.
+    table.set_away(true, false);
+    let asked = table.calls();
+    let (status, out, err) = fresh();
+    table.set_away(false, false);
+    assert_eq!((status, out.as_str()), (Some(FAILED), ""), "{err}");
+    let unanswered = "kestrike-owner: reset: 1 entries removed; the seed is refused: owner store: the seed \
+                      of shard 1 and of volume vol-0123456789abcdef0: Store(Unavailable); a record of the \
+                      volume may stand in the table\n";
+    assert_eq!(err, unanswered);
+    assert_eq!(
+        table.calls(),
+        (asked.0 + 1, asked.1),
+        "one read and no write"
+    );
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -3343,6 +3479,29 @@ fn an_act_word_refuses_every_other_command_line_and_a_configuration_with_status_
         assert!(err.starts_with(&opening), "{err}");
     }
     assert_eq!(snapshot([&files, &state]), before);
+    // A file of several owners, under a held owner lock and then with the lock free: each word names the
+    // key ahead of the lock and of the table's open. A word that read no count of owners would end at the
+    // held lock with status 1, and with the lock free it would open the table of a drive whose owners keep
+    // the file store.
+    let text = std::fs::read_to_string(config).expect("the configuration");
+    let two = text.replace("port=4000\n", "port=4000\nowners=2\n");
+    assert_ne!(two, text, "the fixture's port line");
+    std::fs::write(config, two).expect("the configuration");
+    let mut held = Some(OwnerLock::acquire(&state).expect("the owner lock"));
+    for lock in ["held", "free"] {
+        for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+            let line = [word, "--config", config, "--shard", "1", "--volume", MADE];
+            let several = format!(
+                "kestrike-owner: {word}: the configuration is refused: owners=2: the word acts on the \
+                 table's records of one owner, and several owners keep the file store\n"
+            );
+            let ended = invoked(&[&line, count].concat(), Some(INSTANCE));
+            let refused = (Some(REFUSED), String::new(), several);
+            assert_eq!(ended, refused, "{word}, the lock {lock}");
+        }
+        assert_eq!(tabled(&state).opens(), 0, "the lock {lock}: no open");
+        drop(held.take());
+    }
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }
@@ -3400,7 +3559,55 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     assert_eq!(abandon(MADE, "0"), failed(&format!("abandon: {locked}")));
     assert_eq!((snapshot([&files, &state]), table.calls()), before);
     drop(held);
+    // On a host that reads as another instance the state directory's mappings are not this host's, as in a
+    // directory copied from another host, where the host shows another boot as well: under the mappings'
+    // own boot and under a later one each word ends with status 1 and a line that says another instance
+    // wrote the mappings, ahead of the table's open. A word that held the mappings to no host would open a
+    // session on the table both hosts read, and so would one that compared the instance only under the
+    // mappings' own boot, or only under another.
+    let later = "6f2a9a1c-0000-4000-8000-000000000002";
+    let opens = table.opens();
+    for boot in [BOOT, later] {
+        for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+            let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
+            let unheld =
+                format!("{word}: the mappings were written on another instance than this host's");
+            let copied = Some(("i-0fedcba9876543210", boot));
+            let ended = invoked_in(&[&line, count].concat(), copied);
+            assert_eq!(ended, failed(&unheld), "{word}, on boot {boot}");
+        }
+    }
+    // A host whose instance or boot does not read gives the word nothing to hold the mappings to: each word
+    // ends with status 1 and says so.
+    for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
+        let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
+        let unread = format!("{word}: the host's instance or its boot cannot be read");
+        let ended = invoked(&[&line, count].concat(), None);
+        assert_eq!(ended, failed(&unread), "{word}");
+    }
+    let unopened = (snapshot([&files, &state]), table.calls(), table.opens());
+    assert_eq!(unopened, (before.0, before.1, opens), "no open, no request");
     let unwritten = "volume record read at 1, not written; shard record read at 1, not written";
+    // On this instance in a later boot each word runs to its own end over the records: the words open no
+    // device, so a host that started again retires and abandons by the receipt it holds. A word that held
+    // the mappings to the boot would end here with the mappings' line and open no session.
+    let later = Some((INSTANCE, later));
+    let named = [
+        "retire", "--config", config, "--shard", "1", "--volume", SERVED,
+    ];
+    let ended = invoked_in(&named, later);
+    assert_eq!(
+        ended,
+        failed(&format!("retire: refused Named: {unwritten}"))
+    );
+    let stale = [
+        "abandon", "--config", config, "--shard", "1", "--volume", STRAY, "--others", "1",
+    ];
+    let receipt = format!("receipt read at 1, not written; attempt 1 recorded {MADE}");
+    let stood = format!("volume record not read; shard record not read; {receipt}");
+    let ended = invoked_in(&stale, later);
+    assert_eq!(ended, failed(&format!("abandon: refused Stale: {stood}")));
+    assert_eq!(table.opens(), opens + 2, "each word opened its session");
     let rows = [
         ("1", SERVED, format!("refused Named: {unwritten}")),
         ("1", OTHERS, format!("refused ForeignVolume: {unwritten}")),
@@ -3441,6 +3648,22 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
         abandon(MADE, "0"),
         failed(&format!("abandon: refused Held: {held}"))
     );
+    // A table that opens and then does not answer: each word ends with status 1 and the read it sent, and
+    // sends no write. A word that took an unanswered read for an absent record would go on to its writes.
+    table.set_away(true, false);
+    let asked = table.calls().1;
+    assert_eq!(
+        retire("1", STRAY),
+        failed(&format!("retire: failed Store(Unavailable): {unread}"))
+    );
+    assert_eq!(
+        abandon(MADE, "0"),
+        failed(&format!(
+            "abandon: failed Store(Unavailable): {unread}; receipt not read"
+        ))
+    );
+    assert_eq!(table.calls().1, asked, "no write is sent");
+    table.set_away(false, false);
     for dir in [files, state] {
         std::fs::remove_dir_all(dir).expect("the directory's removal");
     }

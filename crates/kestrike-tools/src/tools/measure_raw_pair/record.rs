@@ -35,11 +35,14 @@
 //! `read_latency` and `write_latency`, each histogram's bins as `[lower_us,upper_us,count]`. A reading that
 //! gave no page holds `failed` alone, the reason in words: the case's for a reading that failed, did not
 //! return or was not asked, and for a file that holds no page line, one written ahead of these readings
-//! among them, the same words in every member. A volume's file whose failed page lines hold no `state`, the
-//! form the case wrote ahead of that member, is taken for its rows: each of its page members states one fixed
-//! reason in the failed form, the reader's `STATELESS`, no part of it holds `page_look`, and no page value
-//! and no look of the file stands in the record. The volume's member of such a file, and of no other, holds
-//! `page_lines` with the word `stateless`, between its `header` and its `parts`. A part also holds
+//! among them, the same words in every member. A volume's file of the first unit's form, the form the case
+//! wrote ahead of the member `state` of a failed page line, is taken for its rows: each of its page members
+//! states one fixed reason in the failed form, no part of it holds `page_look`, and no page value
+//! and no look of the file stands in the record. The reader knows the form from a failed page line that
+//! holds no `state`, and states its `STATELESS` for each reading of such a file, or from the call, which
+//! names a file whose every reading returned a page, and states its `NAMED` there. The volume's member of
+//! such a file, and of no other, holds
+//! `page_lines` with the word `first-unit-form`, between its `header` and its `parts`. A part also holds
 //! `page_look` where the samples file holds a look ahead of that part's open reading, and nowhere else: the
 //! member is copied from the file's line, `at_us`, the case's clock behind the look, and `command`, `ended`
 //! or `not ended`, and the record derives nothing of it. The case's rule stands apart from the member: behind
@@ -427,9 +430,9 @@ fn file(raw: &Raw, workload: &Workload, given: &Given) -> Result<String, Roomles
         write!(text, ",\"ops\":{{{}}}}}", ops.join(",")).expect("a string takes every write");
         parts.push(text);
     }
-    // A volume's file whose failed page lines hold no state names its form: its parts state no reading.
-    let form = match raw.stateless() {
-        true => ",\"page_lines\":\"stateless\"",
+    // A volume's file of the first unit's form names its form: its parts state no reading.
+    let form = match raw.first_unit() {
+        true => ",\"page_lines\":\"first-unit-form\"",
         false => "",
     };
     Ok(format!(

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use super::support_tests::{Case, Change, File, POPULATION, Rig, listed};
+use super::support_tests::{CPU_STEP_US, Case, Change, File, POPULATION, Rig, listed};
 use super::{Admission, Bound, Client, Decided, Decision, Phase, Poll, StandIn, TURN_US, drive};
 
 /// Each of the eight opening and closing lines of a run states what the client answered when
@@ -78,6 +78,61 @@ fn each_opening_and_closing_line_states_what_the_client_answered_at_its_bound() 
     };
     let stripped: Vec<String> = file.lines.iter().map(bare).collect();
     assert_eq!(stripped, uncounted.lines);
+}
+
+/// Each opening and closing line states, behind the count of the poll's turns, the CPU time
+/// that the client's runtime read of its polling thread at that bound, and each closing line
+/// behind that the thread's longest turn, both as the client answered them at that line's own
+/// bound. The rig answers a CPU time of 7,000 microseconds at its first read and
+/// [`CPU_STEP_US`] more at each later one, and a longest turn of 90 at its first read and one
+/// more at each later one, at an opening bound as well. So a writer that states the count
+/// alone, one that writes a phase's opening answer on both its lines, and one that states a
+/// longest turn on an opening line each fail.
+///
+/// A runtime that gives neither reading leaves both members out: a line never states 0 in a
+/// missing reading's place, and the two readings move no other byte of the file.
+#[test]
+fn a_phase_line_states_the_thread_s_cpu_time_and_a_closing_line_its_longest_turn() {
+    let case = Case::new();
+    let mut rig = Rig::default();
+    rig.runtime = Some(Some(500));
+    rig.timed = Some((7_000, 90));
+    let timed = case.closes(&mut rig);
+    assert_eq!(timed.edges.len(), 8);
+    for (read, edge) in (0..).zip(&timed.edges) {
+        assert_eq!(edge.closes, read % 2 == 1, "{edge:?}");
+        assert_eq!(edge.poll_turns, Some(500 + read), "{edge:?}");
+        assert_eq!(
+            edge.poll_cpu_us,
+            Some(7_000 + CPU_STEP_US * read),
+            "{edge:?}"
+        );
+        let longest = edge.closes.then_some(90 + read);
+        assert_eq!(edge.poll_longest_us, longest, "{edge:?}");
+    }
+    let opening = "{\"phase\":\"load\",\"begin_us\":0,\"counters\":[0,0,null,1000,0,0],\
+                   \"handle_counters\":{\"fetch.get_retries\":0},\"poll_turns\":500,\
+                   \"poll_cpu_us\":7000}";
+    assert_eq!(timed.lines[1], opening);
+    let closes = |line: &&String| line.starts_with("{\"phase\":\"load\",\"end_us\":");
+    let closing = timed.lines.iter().find(closes).expect("the load closes");
+    assert!(
+        closing.ends_with(",\"poll_turns\":501,\"poll_cpu_us\":7040,\"poll_longest_us\":91}"),
+        "{closing}"
+    );
+
+    let mut rig = Rig::default();
+    rig.runtime = Some(Some(500));
+    let untimed = case.closes(&mut rig);
+    let named = |line: &String| line.contains("poll_cpu_us") || line.contains("poll_longest_us");
+    assert!(!untimed.lines.iter().any(named));
+    // The two readings move no other byte of the file.
+    let bare = |line: &String| match line.split_once(",\"poll_cpu_us\":") {
+        Some((ahead, _)) => format!("{ahead}}}"),
+        None => line.clone(),
+    };
+    let stripped: Vec<String> = timed.lines.iter().map(bare).collect();
+    assert_eq!(stripped, untimed.lines);
 }
 
 /// The read-back's opening and closing line stand in every file of a run that closed, also

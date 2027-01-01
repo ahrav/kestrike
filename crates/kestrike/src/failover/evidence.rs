@@ -28,12 +28,11 @@ pub struct Pair {
     pub key: Key,
 }
 
-// The digest is compiled where its hash is a dependency, on 64-bit Linux, as the host module that reads it
-// is.
+// The digest is compiled where its hash is a dependency, on 64-bit Linux, as the host module is.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 impl Pair {
     /// The SHA-256 of the pair's 24 bytes: the sixteen of its extended host identifier, then its key's eight,
-    /// least significant first, the order a Report's row carries them in. A record that names a registrant by
+    /// least significant first, as a Report's row carries the key. A record that names a registrant by
     /// this digest holds neither the identifier nor the key.
     pub fn digest(&self) -> [u8; 32] {
         use sha2::{Digest, Sha256};
@@ -44,14 +43,10 @@ impl Pair {
     }
 }
 
-/// What an open knows of its host's registrant, as three digests ([`Pair::digest`]): of the pair of the host's
-/// local record, which its attach connected under; of the host's own pair as the last Report its sequence took
-/// listed it, the first row that carries the local record's host identifier, whatever key that row holds; and
-/// of the pair that Report named as the reservation's holder, the first row with the holder bit under a
-/// reservation. `own` is `None` where no row carries the identifier, `holder` where the Report shows no
-/// reservation or no holding row, and both where the sequence took no Report, as a single-reach one takes
-/// none, or its last Report does not read under the sequence's limits, as one with a row above their bound
-/// does not.
+/// A host's registrant as three digests ([`Pair::digest`]): of the local pair; of the first entry of the
+/// Report given that carries the local pair's host identifier, whatever key that row holds; and of its first
+/// entry with the holder bit, under a reservation. `own` is `None` where no row carries the identifier,
+/// `holder` where the Report shows no reservation or no holding row, and both where `report` is `None`.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RegistrantDigests {
@@ -62,8 +57,8 @@ pub struct RegistrantDigests {
 
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 impl RegistrantDigests {
-    /// The registrants of a host whose local record holds `local`, over `report`, the last Report its open's
-    /// sequence took, where one read.
+    /// The digests for `local` over the entries of `report` in the order given, where one is given. Neither
+    /// the Report's count nor its bounds are judged here.
     pub fn of(local: Pair, report: Option<&Report<'_>>) -> Self {
         let rows = report.map_or(&[][..], |report| report.entries);
         let reserved = report.is_some_and(|report| report.rtype != ReservationType::None);

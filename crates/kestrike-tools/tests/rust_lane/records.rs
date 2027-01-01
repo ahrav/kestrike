@@ -11,7 +11,7 @@ use crate::pre_push_checks::push::{Run, top, which};
 use crate::restart::{executable, shell_word};
 use crate::rust_lane_deadline::{cut, lane_script};
 
-use super::{Lane, MOUNT_LISTS};
+use super::{Lane, MOUNT_LISTS, PRIVATE, namespaced, unrun};
 
 const SCRIPT: &str = "scripts/rust-lane.sh";
 
@@ -315,14 +315,6 @@ fn a_qemu_start_holds_no_record_of_an_earlier_attempt_and_removes_guest_where_it
     }
 }
 
-fn unrun(reason: &str) {
-    assert!(
-        std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
-        "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
-    );
-    eprintln!("not run: {reason}");
-}
-
 /// `unmounted` of the lane script guards the removal of the trees it is given. It ends the lane for a
 /// mount below a tree, also where an older mount goes while it reads the list, and for a list it
 /// cannot read.
@@ -332,11 +324,7 @@ fn the_lane_s_mount_check_misses_no_mount_that_stands_and_refuses_a_list_it_cann
     let root = std::fs::canonicalize(lane.dir()).expect("the scratch directory resolves");
     let tree = root.join("tree");
     let held = tree.join("held");
-    let probe = lane.run(lane.under_mounts(&held, &["-c".as_ref(), "true".as_ref()]));
-    if probe.code != Some(0) {
-        unrun(&format!(
-            "`unshare` makes no user and mount namespace here: {probe:?}"
-        ));
+    if !namespaced(&lane.unshared(&PRIVATE)) {
         return;
     }
     let check = cut(&lane_script(), &["unmounted"]);
@@ -416,17 +404,7 @@ fn a_stop_at_the_old_guest_output_ends_the_qemu_lane_with_143_ahead_of_the_remov
 
 #[test]
 fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output() {
-    let unshared = ["--user", "--map-root-user", "--mount"];
-    let probe = Lane::new();
-    let made = probe.run(qemu(
-        &probe,
-        "unshare",
-        &[&unshared[..], &["true"]].concat(),
-    ));
-    if made.code != Some(0) {
-        unrun(&format!(
-            "`unshare` makes no user and mount namespace here: {made:?}"
-        ));
+    if !namespaced(&Lane::new().unshared(&PRIVATE)) {
         return;
     }
     let script = "mount -t tmpfs tmpfs \"$HELD\" || { echo 'no mount'; exit 0; }\n\
@@ -459,7 +437,7 @@ fn a_qemu_attempt_keeps_the_entries_of_a_mount_at_or_under_its_old_guest_output(
         let mut command = qemu(
             &lane,
             "unshare",
-            &[&unshared[..], &["bash", "-c", script]].concat(),
+            &[&PRIVATE[..], &["bash", "-c", script]].concat(),
         );
         command.env("HELD", lane.path(held));
         provisioned(&lane, &mut command);
