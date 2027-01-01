@@ -2400,8 +2400,8 @@ fn owner_exit(events: &str) -> &str {
     events.lines().find(owned).expect("the owner's exit event")
 }
 
-/// The lines of `events` that the owner's role wrote, each with its line feed: its case's exit
-/// event and the role's `end` event.
+/// The lines of `events` that the owner's role wrote, each with its line feed: its case's
+/// events and the role's `end` event.
 fn owner_lines(events: &str) -> String {
     let owned = |line: &&str| line.contains(r#""role": "owner""#);
     let lines = events.lines().filter(owned);
@@ -3061,6 +3061,65 @@ fn a_log_that_holds_another_attempt_s_acknowledgement_credits_no_pair() {
     );
 }
 
+/// The order judge walks a profile's chains over the events the receipts record, by their
+/// ordinals. The judge's reads hold those events to the log: each stands there, equal in every
+/// member, within its case's run, and the log holds the events the receipts record in the order
+/// of their ordinals. The paired set credits: its profile asks for the client's `pressure`
+/// ahead of its `healed`. With the `healed` line gone from the log, the receipts and the
+/// transcripts as the run left them, the client is refused by its own files: the log does not
+/// hold the event within the case's run. With the two lines in the other order in the log,
+/// each receipt is refused by its log, which holds the recorded events in another order than
+/// their ordinals. A judge that reads the two events from the receipts alone credits both.
+#[test]
+fn the_events_a_chain_is_walked_over_stand_in_the_log_in_the_order_of_their_ordinals() {
+    let (_written, head, [owner, client]) = laid_once(&pair());
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(judged_over(&head, [&owner, &client]), credited);
+    let log = log_beside(&owner);
+    let events = planted_log(&log);
+    let line = |name: &str| {
+        let named = format!(r#""name": "{name}""#);
+        let found = events.lines().find(|line| line.contains(&named));
+        found.expect("the log holds the observation").to_owned()
+    };
+    let (pressure, healed) = (line("pressure"), line("healed"));
+    let without = events.replacen(&format!("{healed}\n"), "", 1);
+    fs::write(&log, without).expect("the log is written");
+    let lost = format!(
+        "records the event 'healed' that the observer's log {} does not hold between the case's \
+         start event and its exit event",
+        shown(&log_beside(&client))
+    );
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        refused_by(&[uncredited("client", CLIENT_CASE, &lost)]),
+        "the healed line is gone from the log"
+    );
+    let ordered = format!("{pressure}\n{healed}\n");
+    let swapped = events.replacen(&ordered, &format!("{healed}\n{pressure}\n"), 1);
+    assert_ne!(swapped, events, "the two lines stand one behind the other");
+    fs::write(&log, swapped).expect("the log is written");
+    let disordered = |role: &str, receipt: &Path| {
+        format!(
+            "role {role} uncredited by its run's files: the observer's log {} holds the events \
+             the receipts record in another order than their ordinals: the event 'pressure' of \
+             role client for {CLIENT_CASE} stands behind an event of a higher ordinal",
+            shown(&log_beside(receipt))
+        )
+    };
+    let refused = refused_by(&[disordered("client", &client), disordered("owner", &owner)]);
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        refused,
+        "the two lines in the other order"
+    );
+    assert_eq!(
+        judged_over(&head, [&client, &owner]),
+        refused,
+        "the client's receipt first"
+    );
+}
+
 /// The judge's reason for the receipt `receipt` of the role `role`, whose log holds a start event
 /// of the role `other` for `case` that is not the start event the receipt of that role records.
 fn restarted(role: &str, receipt: &Path, other: &str, case: &str) -> String {
@@ -3357,7 +3416,7 @@ fn a_log_that_holds_two_attempts_of_a_case_credits_no_pair() {
 /// case and each role's `end` event, and the reads of each receipt leave no defect. With the
 /// start event that each of the
 /// two receipts records in the log, the first owner's receipt beside the second client's
-/// credits: a log may hold the start event of a case. It credits still with each of the two
+/// credits. It credits still with each of the two
 /// lines written twice: a start event that equals the recorded one is no second attempt. With
 /// the cut owner's start event ahead of those lines, each receipt is refused by the owner's case,
 /// the second in the order of the roles and the one case whose start event the log then holds
@@ -3398,8 +3457,8 @@ fn a_log_that_holds_two_starts_of_a_case_credits_no_pair() {
     for (own, cut) in own.iter().zip(&cut) {
         assert_ne!(ordinal(own), ordinal(cut), "{own} beside {cut}");
     }
-    let judged = |events: String| {
-        fs::write(&log, format!("{events}\n{exits}")).expect("the log is written");
+    let judged = |ahead: &str, held: &str| {
+        fs::write(&log, format!("{ahead}{held}")).expect("the log is written");
         [
             judged_over(&head, [&places[0], &places[1]]),
             judged_over(&head, [&places[1], &places[0]]),
@@ -3407,15 +3466,21 @@ fn a_log_that_holds_two_starts_of_a_case_credits_no_pair() {
     };
     let credited = (0, CREDITED.to_owned(), String::new());
     let credited = [credited.clone(), credited];
-    let own = own.join("\n");
     assert_eq!(
-        judged(own.clone()),
+        judged("", &exits),
         credited,
         "the log holds one start event for each case"
     );
-    let own = format!("{own}\n{own}");
+    let twice = own.iter().fold(exits.clone(), |held, line| {
+        let doubled = held.replacen(line.as_str(), &format!("{line}\n{line}"), 1);
+        assert_ne!(
+            doubled, held,
+            "the planted log holds the recorded start event"
+        );
+        doubled
+    });
     assert_eq!(
-        judged(own.clone()),
+        judged("", &twice),
         credited,
         "each recorded start line stands twice"
     );
@@ -3427,19 +3492,19 @@ fn a_log_that_holds_two_starts_of_a_case_credits_no_pair() {
         [refused.clone(), refused]
     };
     assert_eq!(
-        judged(format!("{}\n{own}", cut[0])),
+        judged(&format!("{}\n", cut[0]), &twice),
         refused(restarted, "owner", OWNER_CASE),
         "the log holds the cut owner's start event as well"
     );
     let cut = cut.join("\n");
     assert_eq!(
-        judged(format!("{cut}\n{own}")),
+        judged(&format!("{cut}\n"), &twice),
         refused(restarted, "client", CLIENT_CASE),
         "the log holds both cut start events as well"
     );
     let ended = event_line(&client, "end");
     assert_eq!(
-        judged(format!("{cut}\n{own}\n{ended}")),
+        judged(&format!("{cut}\n{ended}\n"), &twice),
         refused(attempted, "client", CLIENT_CASE),
         "the log holds a second exit event of the client's case as well"
     );
@@ -3775,10 +3840,10 @@ fn on_a_host_of_its_own(value: &Value) -> Value {
 /// start and the readiness event the owner's case records and the start event the client's case
 /// records, which are no exit events; and the owner's recorded exit event twice more, once under
 /// another profile and once under a role that no receipt of the judgment holds, which are exit
-/// events of no recorded case of the judged profile. The two start events stand ahead of the
-/// planted lines, as the lane appends a case's start event ahead of its exit event, and the
-/// other four behind them: a recorded start event that a log holds behind its case's exit
-/// event is a defect of that receipt's own reads. The judge asks each log for the exit events
+/// events of no recorded case of the judged profile. All six stand behind the planted lines:
+/// the three that the receipts record equal the planted ones, whose places decide, so a copy
+/// of a recorded start event behind its case's exit event is no
+/// defect. The judge asks each log for the events
 /// the receipts record and compares no log with another. A judge that refuses a receipt whose log
 /// differs from another receipt's log refuses the later judgments, and so does one that compares
 /// the exit events of the two logs, one that reads an event of another kind as an exit event, and
@@ -3838,7 +3903,7 @@ fn one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ() {
     }
     let more = more.iter().chain(&elsewhere);
     let more: Vec<&str> = more.map(String::as_str).collect();
-    let fuller = format!("{}\n{events}{}\n", starts.join("\n"), more.join("\n"));
+    let fuller = format!("{events}{}\n{}\n", starts.join("\n"), more.join("\n"));
     fs::write(&log, fuller).expect("the log is written");
     assert_eq!(
         judged_over(&head, [&owner, &client]),
@@ -3906,7 +3971,7 @@ fn a_peer_s_log_that_ends_a_judged_role_otherwise_credits_no_pair() {
 /// exit event, in both orders of the receipts: the client's log holds every recorded exit event
 /// and gives no reason. A judge that takes one log that holds every recorded exit event for the
 /// whole judgment credits the pair. With the owner's `end` event alone gone from the owner's log,
-/// and then with that log cut to the owner's exit event, the judge refuses the pair by the
+/// and then with that log cut behind the owner's exit event, the judge refuses the pair by the
 /// owner's one reason, that its log holds no `end` event of the role, in both orders: a receipt
 /// whose role's end leaves a defect takes no part in the comparison of the two. A judge that
 /// holds a role's end for a receipt judged alone only credits the first of the two logs, and one
@@ -3940,10 +4005,10 @@ fn a_log_kept_to_its_own_role_s_lines_leaves_its_receipt_alone_refused() {
     let end = events.lines().find(ends).expect("the owner's end event");
     let without = events.replacen(&format!("{end}\n"), "", 1);
     assert_eq!(without.lines().count() + 1, events.lines().count());
-    let cut = format!("{}\n", owner_exit(&events));
+    let cut = owner_lines(&without);
     for (kept, said) in [
         (without, "the owner's end event alone is gone"),
-        (cut, "the log is cut to the owner's exit event"),
+        (cut, "the log is cut behind the owner's exit event"),
     ] {
         fs::write(&log, kept).expect("the log is written");
         assert_eq!(judged_over(&head, [&owner, &client]), unended, "{said}");
@@ -4119,17 +4184,17 @@ fn three_receipts_of_two_runs_earn_no_credit_and_one_with_a_defect_takes_no_part
 /// exit event of both. The reads of each receipt leave no defect and the comparison no reason.
 /// With the owner's second exit event gone from the client's log alone, the comparison gives one
 /// reason, the client's, by the owner's second case; with both of the owner's exit events gone
-/// from it, by the owner's first case, the first in the receipt's order. The owner's cases record
-/// no start event: with both logs whole again and one start event of the owner's second case in
-/// the client's log alone, the comparison gives no reason, and with a second one at another
-/// reading of the clock it gives one reason, the client's, by the start events of that case that
-/// do not equal each other. With both logs whole
+/// from it, by the owner's first case, the first in the receipt's order. With
+/// both logs whole again and another start event of the owner's second case, at another ordinal, in
+/// the client's log alone, the comparison gives one reason, the client's, by the start event of
+/// that case that the owner's receipt does not record.
+/// With both logs whole
 /// again and the `host` gone from the owner's second exit event alone, in the receipt and in both
 /// logs, the comparison gives one reason, the owner's, by its second case. A comparison that asks
 /// a log for the first recorded exit event of each receipt gives no reason for the second case,
 /// one that takes a receipt's cases in the order of their names names the other case where both
-/// events are gone, one that holds a log's start events to a recorded start event alone gives no
-/// reason for a case that records none, and one that asks a receipt's first case alone for its
+/// events are gone, one that holds a receipt's start events to its own log alone gives no
+/// reason for the start event, and one that asks a receipt's first case alone for its
 /// host and its clock reading gives no reason for the second.
 #[test]
 fn a_log_is_held_to_every_case_a_peer_records() {
@@ -4143,10 +4208,6 @@ fn a_log_is_held_to_every_case_a_peer_records() {
         let reading = u64::try_from(at + 1).expect("a case's place is small");
         end.insert("host", Value::String(Text::from("node.recorded")));
         end.insert("monotonic_ns", Value::Integer(reading.into()));
-        let Value::Object(case) = case else {
-            panic!("a recorded case is an object")
-        };
-        case.remove("start");
     }
     let stopped = object(member(object(&owner), "hardware"));
     let episode = string(member(stopped, "episode"));
@@ -4242,24 +4303,18 @@ fn a_log_is_held_to_every_case_a_peer_records() {
         start.insert("ordinal", Value::Integer((reading + 10).into()));
         json::line_sorted(&Value::Object(start))
     };
-    let begun = [started(1), started(2)];
-    fs::write(&log, format!("{whole}{}\n", begun[0])).expect("the log is written");
-    assert_eq!(
-        compared(stopped),
-        Vec::<String>::new(),
-        "the client's log holds one start event of the owner's second case"
-    );
-    fs::write(&log, format!("{whole}{}\n", begun.join("\n"))).expect("the log is written");
+    let begun = started(1);
+    fs::write(&log, format!("{whole}{begun}\n")).expect("the log is written");
     let restarts = format!(
         "role client uncredited by its run's files: the observer's log {} holds more than one \
-         attempt: start events of role owner for {} that do not equal each other",
+         attempt: a start event of role owner for {} other than the one its receipt records",
         shown(&log),
         ids[1]
     );
     assert_eq!(
         compared(stopped),
         [restarts],
-        "the client's log holds two start events of the owner's second case"
+        "the client's log holds another start event of the owner's second case"
     );
     fs::write(&log, &whole).expect("the log is written");
     let mut bare = owner.clone();
@@ -4737,9 +4792,9 @@ fn given_exits(receipt: &Value, exits: &[&String], beside: &Path, name: &str) ->
 
 /// The exit events a receipt records must stand in the log in the receipt's order, with no `end`
 /// event of the role between two of them: the stopped owner's receipt, of two cases, credits
-/// beside its run's log. With a start event of its second case between the two exit events,
-/// which the receipt does not record, it is refused by that case. With the first case's exit
-/// line moved behind the `end` event
+/// beside its run's log. With another start event of its second case in the place of the one
+/// the receipt records, it is refused by that case. With the first case's two
+/// lines moved behind the `end` event
 /// the receipt, unchanged, is refused. Two runs in one log, the earlier ended with 0 and the
 /// later with 5: the later run's receipt that names the earlier run's last exit event as its
 /// last case's is refused; and where the earlier run ended with 5 and the later with 0, so is
@@ -4764,25 +4819,34 @@ fn the_recorded_exit_events_stand_in_the_receipt_s_order_within_one_run_of_the_r
             runs.log_of(receipt)
         ))
     };
-    let whole = format!("{first}\n{last}\n{end}\n");
+    let [begun, next] = &start_lines(&earlier)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let [begun_again, next_again] = &start_lines(&later)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let whole = format!("{begun}\n{first}\n{next}\n{last}\n{end}\n");
     assert_eq!(judged(whole, own), credited, "the run's own log");
-    let begun = format!("{first}\n{}\n{last}\n{end}\n", started(last));
+    let other = format!("{begun}\n{first}\n{}\n{last}\n{end}\n", started(last));
     let case = string(member(object(&parsed(last)), "case")).to_owned();
     let unheld = stopped_refused(&format!(
         "{case} records as its start none of the start events the observer's log {} holds for \
          the case",
         runs.log_of(own)
     ));
-    assert_eq!(judged(begun, own), unheld, "the second case's start");
-    let moved = format!("{last}\n{end}\n{first}\n");
+    assert_eq!(judged(other, own), unheld, "the second case's start");
+    let moved = format!("{next}\n{last}\n{end}\n{begun}\n{first}\n");
     assert_eq!(
         judged(moved, own),
         split(own),
-        "the first exit behind the end"
+        "the first case behind the end"
     );
     let five = |end: &String| end.replacen(r#""status": 0"#, r#""status": 5"#, 1);
     let runs_of = |end: String, end_again: String| {
-        format!("{first}\n{last}\n{end}\n{first_again}\n{last_again}\n{end_again}\n")
+        format!(
+            "{begun}\n{first}\n{next}\n{last}\n{end}\n{begun_again}\n{first_again}\n\
+             {next_again}\n{last_again}\n{end_again}\n"
+        )
     };
     let mixed = given_exits(&later, &[first_again, last], again, "mixed.json");
     assert_eq!(
@@ -4904,16 +4968,16 @@ fn the_end_event_behind_a_role_s_last_case_names_that_case_s_exit_event() {
     assert_eq!(judged(&args), unnamed(&at), "no ordinal and a null link");
 }
 
-/// Two attempts of the stopped owner append to one log at the same time under one episode, the
-/// second ten ordinals on: both have recorded their first exit event ahead of the judged
-/// attempt's last one, and the other attempt's `end` event of the status 0 stands first behind
-/// it. The judged attempt ended with the status 5, behind that event, or left no `end` event
-/// at all. Its receipt is refused in both forms, by the reason that the `end` event behind its
-/// last exit event does not name that exit event: the event names the other attempt's last
-/// exit event. The other attempt's own receipt credits beside both logs, since that `end`
-/// event names its last exit event and stands first behind it. A judge that takes the first
-/// `end` event of the role behind a receipt's last exit event by its place credits the failed
-/// attempt by the other attempt's end.
+/// Two attempts of the stopped owner stand in one log under one episode, the second ten
+/// ordinals on. The second ran its cases ahead of the judged attempt's, and its `end` event of
+/// the status 0, which names its own last exit event, stands first behind the judged attempt's
+/// last exit event. The judged attempt ended with the status 5, behind that event, or left no
+/// `end` event at all. Its receipt is refused in both forms, by the reason that the `end` event
+/// behind its last exit event does not name that exit event: the event names the other
+/// attempt's last exit event. The other attempt's own receipt is refused beside both logs as
+/// well: the judged attempt's start events stand between its last exit event and its `end`
+/// event. A judge that takes the first `end` event of the role behind a receipt's last exit
+/// event by its place credits the failed attempt by the other attempt's end.
 #[test]
 fn an_end_event_of_another_attempt_earns_a_run_that_ended_otherwise_no_credit() {
     let earlier = ended(receipt("stopped-owner"));
@@ -4921,14 +4985,22 @@ fn an_end_event_of_another_attempt_earns_a_run_that_ended_otherwise_no_credit() 
     let runs = two_runs(&earlier, &later);
     let [[first, last, end], [first_again, last_again, end_again]] = &runs.lines;
     let [own, again] = &runs.receipts;
+    let [begun, next] = &start_lines(&earlier)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let [begun_again, next_again] = &start_lines(&later)[..] else {
+        panic!("the stopped owner records two cases")
+    };
     let judged = |log: String, receipt: &Path| {
         fs::write(&runs.log, log).expect("the log is written");
         judged_over(&runs.head, [receipt])
     };
-    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
     let five = end.replacen(r#""status": 0"#, r#""status": 5"#, 1);
     assert_ne!(&five, end, "the end event holds the status 0");
-    let overlapped = format!("{first}\n{first_again}\n{last_again}\n{last}\n{end_again}\n");
+    let overlapped = format!(
+        "{begun_again}\n{first_again}\n{next_again}\n{last_again}\n{begun}\n{first}\n{next}\n\
+         {last}\n{end_again}\n"
+    );
     for (what, ended) in [
         (
             "the judged attempt ended with the status 5",
@@ -4942,7 +5014,12 @@ fn an_end_event_of_another_attempt_earns_a_run_that_ended_otherwise_no_credit() 
             unnamed(&runs.log_of(own)),
             "{what}"
         );
-        assert_eq!(judged(log, again), credited, "{what}: the other attempt");
+        let begun = stopped_refused(&format!(
+            "the observer's log {} holds a start event of the role between its last case's exit \
+             event and its end event",
+            runs.log_of(again)
+        ));
+        assert_eq!(judged(log, again), begun, "{what}: the other attempt");
     }
 }
 
@@ -4969,78 +5046,38 @@ fn stamped(base: u64) -> Value {
     stamped
 }
 
-/// A receipt judged alone is held to the order of its own two events: two runs of the stopped
-/// owner in one log, the earlier ended with 0 and the later, a hundred readings on, with 5. The
-/// earlier receipt credits and the later is refused by its `end` event. The later receipt that
-/// keeps its own start events and names the earlier run's exit events is refused: each exit
-/// event reads its host's clock ahead of the start event its case records. So is that receipt
-/// with the readings of the exit events it names spelled as equal floats, `2.0` for the log's
-/// `2`: the copy still equals the log's event by Python's `==`, and the judge reads the log's
-/// event beside it. And so is the receipt with integer readings beside a log that spells them as
-/// floats, by its own copy. The same receipt
-/// keeps the credit the earlier run's `end` event gives it where its start events hold no clock
-/// reading, where it records no start event, and where its start events name another host: the
-/// check compares two stamped events of one host and nothing else. A judge that gives a receipt
-/// judged alone no such reason credits the first of the four, one that compares the receipt's
-/// copy of an exit event alone credits the float spelling, and one that compares the log's event
-/// alone credits the integers beside a log of floats.
+/// A receipt judged alone is held to the order of each case's own two events on its host's
+/// clock. The stopped owner's receipt, each event stamped with a host and a reading, credits
+/// beside the log of its run. With the reading of each exit event set below that of its case's
+/// start event, in the receipt and in the log alike, the log still holds each start event
+/// ahead of its exit event, and the receipt is refused: each exit event reads its host's clock
+/// ahead of the start event its case records. That receipt keeps its credit where its start
+/// events hold no clock reading and where they name another host, in the receipt and in the
+/// log alike: the check compares two stamped events of one host and nothing else. A judge that
+/// holds a case's two events to their places in the log alone credits the refused receipt.
 #[test]
 fn a_receipt_judged_alone_whose_exit_event_reads_ahead_of_its_start_event_is_refused() {
-    let (earlier, later) = (stamped(0), stamped(100));
-    let runs = two_runs(&earlier, &later);
-    let [[first, last, end], [first_again, last_again, end_again]] = &runs.lines;
-    let [own, again] = &runs.receipts;
-    let five = end_again.replacen(r#""status": 0"#, r#""status": 5"#, 1);
-    let log = format!("{first}\n{last}\n{end}\n{first_again}\n{last_again}\n{five}\n");
-    fs::write(&runs.log, log).expect("the log is written");
-    let judged = |receipt: &Path| judged_over(&runs.head, [receipt]);
+    let judged = |receipt: &Value| {
+        let mut written = Written::new();
+        let args = stopped_args(&mut written, receipt);
+        let judged = run_judge(&args, |_: &Value| Ok(()), "", &Cell::new(0));
+        (judged.code, judged.out, judged.err)
+    };
     let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
-    assert_eq!(judged(own), credited, "the earlier run's receipt");
-    let ended = stopped_refused(&format!(
-        "the role ended with the status 5, not 0, by its end event in the observer's log {}",
-        runs.log_of(again)
-    ));
-    assert_eq!(judged(again), ended, "the later run's receipt");
-    let section = object(member(object(&later), "hardware"));
+    let run = stamped(10);
+    assert_eq!(judged(&run), credited, "the run as its clock read");
+    let mut early = run.clone();
+    for case in cases_mut(&mut early) {
+        end_mut(case).insert("monotonic_ns", Value::Integer(0_u64.into()));
+    }
+    let section = object(member(object(&run), "hardware"));
     let id = string(member(object(&array(member(section, "cases"))[0]), "id"));
     let ahead = stopped_refused(&format!(
         "{id} records an exit event that reads its host's clock ahead of its start event"
     ));
-    let given = given_exits(&later, &[first, last], again, "given.json");
-    assert_eq!(judged(&given), ahead, "the earlier run's exit events");
-    let float = |exit: &String| {
-        let reading = json::text(member(object(&parsed(exit)), "monotonic_ns"));
-        let integer = format!(r#""monotonic_ns": {reading}"#);
-        let spelled = exit.replacen(&integer, &format!("{integer}.0"), 1);
-        assert_ne!(&spelled, exit, "the exit event holds its reading");
-        spelled
-    };
-    let floats = [float(first), float(last)];
-    let spelled = given_exits(&later, &[&floats[0], &floats[1]], again, "floats.json");
-    let written = fs::read_to_string(&spelled).expect("the receipt reads");
-    assert!(
-        written.contains(r#""monotonic_ns":2.0"#),
-        "the receipt spells a reading as a float: {written}"
-    );
-    assert_eq!(
-        judged(&spelled),
-        ahead,
-        "the earlier run's exit events, their readings as equal floats"
-    );
-    let floated = format!(
-        "{}\n{}\n{end}\n{first_again}\n{last_again}\n{five}\n",
-        floats[0], floats[1]
-    );
-    fs::write(&runs.log, floated).expect("the log is written");
-    assert_eq!(
-        judged(&given),
-        ahead,
-        "integer readings in the receipt beside equal floats in the log"
-    );
-    let log = format!("{first}\n{last}\n{end}\n{first_again}\n{last_again}\n{five}\n");
-    fs::write(&runs.log, log).expect("the log is written");
+    assert_eq!(judged(&early), ahead, "each exit event reads 0");
     let with_starts = |key: &str, told: &dyn Fn(&Value) -> Value| {
-        let mut other = later.clone();
+        let mut other = early.clone();
         for case in cases_mut(&mut other) {
             let Value::Object(case) = case else {
                 panic!("a recorded case is an object")
@@ -5049,21 +5086,12 @@ fn a_receipt_judged_alone_whose_exit_event_reads_ahead_of_its_start_event_is_ref
             let start = retold(start, key, told);
             case.insert("start", start);
         }
-        given_exits(&other, &[first, last], again, "other.json")
+        other
     };
     let unread = with_starts("monotonic_ns", &|_| Value::Null);
     assert_eq!(judged(&unread), credited, "start events with no reading");
     let hosted = with_starts("host", &|_| Value::String(Text::from("node.other")));
     assert_eq!(judged(&hosted), credited, "start events of another host");
-    let mut unstarted = later.clone();
-    for case in cases_mut(&mut unstarted) {
-        let Value::Object(case) = case else {
-            panic!("a recorded case is an object")
-        };
-        case.insert("start", Value::Null);
-    }
-    let unstarted = given_exits(&unstarted, &[first, last], again, "unstarted.json");
-    assert_eq!(judged(&unstarted), credited, "no start event");
 }
 
 /// The start event each recorded case of `receipt` holds under `start`, as a line of the log.
@@ -5098,9 +5126,10 @@ fn start_lines(receipt: &Value) -> Vec<String> {
 /// the log holds start events of the case and none is the one the receipt records. So is the
 /// receipt that keeps its start events beside a log that holds the later run's alone. A judge
 /// that bounds a case's run only where the log holds the recorded start event credits all four
-/// by the later run's `end` event of 0. The receipt keeps that credit over a log that holds no
-/// start event of its cases, where the reads have no place to hold its exit events to, and
-/// over one whose only start events stand under another role, profile, episode or case.
+/// by the later run's `end` event of 0. The receipt is refused so as well over a log that holds no
+/// start event of its cases, and
+/// over one whose only start events stand under another role, profile, episode or case: an exit
+/// event whose start event stands in no log is of no run that the log shows.
 #[test]
 fn a_recorded_start_event_and_its_exit_event_stand_in_one_run_of_the_role() {
     let (earlier, later) = (stamped(0), stamped(100));
@@ -5217,7 +5246,7 @@ fn a_recorded_start_event_and_its_exit_event_stand_in_one_run_of_the_role() {
     ] {
         assert_eq!(
             judged(bare.clone(), receipt),
-            credited,
+            unheld,
             "{what} beside a log with no start event"
         );
     }
@@ -5238,7 +5267,7 @@ fn a_recorded_start_event_and_its_exit_event_stand_in_one_run_of_the_role() {
         );
         assert_eq!(
             judged(log, &given),
-            credited,
+            unheld,
             "start events of another {from} alone"
         );
     }
@@ -5561,7 +5590,7 @@ fn a_recorded_kill_names_its_case_and_stands_in_the_log_within_the_case_s_run() 
     let kill = |line: &&str| line.contains(r#""kind": "killed""#);
     let kill = events.lines().find(kill).expect("the kill's line");
     let unheld = refused(&format!(
-        "its run's files: {OWNER_CASE} records a killed event that the observer's log {} does \
+        "its run's files: {OWNER_CASE} records the event 'killed' that the observer's log {} does \
          not hold between the case's start event and its exit event",
         shown(&log)
     ));
@@ -5714,6 +5743,102 @@ fn the_judge_reads_a_custody_notice_by_the_words_the_kill_point_reads() {
     );
     let lines = lane.lines().filter(|line| *line == declared);
     assert_eq!(lines.count(), 1, "{declared}");
+}
+
+/// The lane appends a case's start event ahead of the case and writes it whole into the case's
+/// entry, so each case of a whole run records a start event that the log holds. The stopped
+/// owner's receipt credits beside the log of its run. Beside a log that holds its two exit
+/// events and the role's `end` event and no start event, it is refused by its first case, and
+/// beside a log that lacks the second case's start event alone, by its second: an exit event
+/// whose start stands in no log is of no run that the log shows. The receipt with each `start`
+/// null is refused so as well. A judge that bounds a case's run only where the log holds a
+/// start event of the case credits all three.
+#[test]
+fn a_recorded_case_needs_its_start_event_in_the_log() {
+    let run = stamped(0);
+    let runs = two_runs(&run, &stamped(100));
+    let [[first, last, end], _] = &runs.lines;
+    let own = &runs.receipts[0];
+    let [begun, next] = &start_lines(&run)[..] else {
+        panic!("the stopped owner records two cases")
+    };
+    let judged = |log: String, receipt: &Path| {
+        fs::write(&runs.log, log).expect("the log is written");
+        judged_over(&runs.head, [receipt])
+    };
+    let credited = (0, STOPPED_CREDITED.to_owned(), String::new());
+    assert_eq!(
+        judged(format!("{begun}\n{first}\n{next}\n{last}\n{end}\n"), own),
+        credited,
+        "the run's log"
+    );
+    let unheld = |exit: &str, receipt: &Path| {
+        let case = string(member(object(&parsed(exit)), "case")).to_owned();
+        stopped_refused(&format!(
+            "{case} records as its start none of the start events the observer's log {} holds \
+             for the case",
+            runs.log_of(receipt)
+        ))
+    };
+    let bare = format!("{first}\n{last}\n{end}\n");
+    assert_eq!(
+        judged(bare.clone(), own),
+        unheld(first, own),
+        "a log with no start event"
+    );
+    assert_eq!(
+        judged(format!("{begun}\n{first}\n{last}\n{end}\n"), own),
+        unheld(last, own),
+        "a log without the second case's start event"
+    );
+    let mut unstarted = run.clone();
+    for case in cases_mut(&mut unstarted) {
+        let Value::Object(case) = case else {
+            panic!("a recorded case is an object")
+        };
+        case.insert("start", Value::Null);
+    }
+    let unstarted = given_exits(&unstarted, &[first, last], own, "unstarted.json");
+    assert_eq!(
+        judged(bare, &unstarted),
+        unheld(first, &unstarted),
+        "no start event in the receipt or in the log"
+    );
+}
+
+/// Each log of a judgment holds the run's events in the order in which the observer numbered
+/// them. One run's pair under two artifacts directories credits. With the owner's start event
+/// moved behind every other line of the client's log alone, so that it stands there behind the
+/// owner's exit event, the pair is refused in both orders of the receipts by one reason, the
+/// client's: its log holds the recorded events in another order than their ordinals. The
+/// owner's own log holds the start event ahead of the exit event. A judge that holds a case's
+/// start event to the log beside its own receipt alone credits the pair.
+#[test]
+fn a_peer_s_log_that_holds_a_start_event_behind_its_case_s_exit_event_credits_no_pair() {
+    let (_written, head, [[owner, _], [_, client]]) = laid_twice([pair(), pair()]);
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(judged_over(&head, [&owner, &client]), credited);
+    let log = log_beside(&client);
+    let events = planted_log(&log);
+    let start = format!("{}\n", event_line(&pair()[0], "start"));
+    let without = events.replacen(&start, "", 1);
+    assert_ne!(
+        without, events,
+        "the planted log holds the owner's start event"
+    );
+    fs::write(&log, format!("{without}{start}")).expect("the log is written");
+    let refused = refused_by(&[format!(
+        "role client uncredited by its run's files: the observer's log {} holds the events the \
+         receipts record in another order than their ordinals: the start event of role owner \
+         for {OWNER_CASE} stands behind an event of a higher ordinal",
+        shown(&log)
+    )]);
+    assert_eq!(judged_over(&head, [&owner, &client]), refused);
+    assert_eq!(
+        judged_over(&head, [&client, &owner]),
+        refused,
+        "the client's receipt first"
+    );
 }
 
 /// The exit event of a case whose two reads of its mappings file gave one digest holds that

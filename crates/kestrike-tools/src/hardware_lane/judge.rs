@@ -273,7 +273,8 @@ const OPTIONS: [Opt; 5] = [
 /// digest than its exit event's `mappings_unchanged`, the one digest that both of the lane's
 /// reads gave; a case whose entry records a digest ahead of the case and whose exit event
 /// holds none of the lane's three members for its read behind the case; a case whose entry
-/// records a kill that the log does not hold, equal in every member, within the case's run;
+/// records an event that the order judge reads, an observation, a kill or a readiness, that
+/// the log does not hold, equal in every member, within the case's run;
 /// and, for a case that is a
 /// release by its declaration, whatever `mappings_after` it records, a log that does not hold the
 /// start event the case
@@ -288,7 +289,7 @@ const OPTIONS: [Opt; 5] = [
 /// the recorded exit events in the receipt's order with no such `end` event between two of them
 /// and no start event of the role there that equals no start event the receipt records and the
 /// log holds,
-/// one that holds start events of a recorded case of which none is the start event that case
+/// one that does not hold, among its start events of a recorded case, the start event that case
 /// records, be it null or absent,
 /// one that holds the start event a case records behind the exit event that case records, or
 /// such an `end` event, or a start event of the case that does not equal the recorded one,
@@ -325,18 +326,21 @@ const OPTIONS: [Opt; 5] = [
 /// writes into every event; a case of its own whose recorded exit event reads its host's clock
 /// ahead of the start event the case records, where that event holds the two members too and
 /// names the same host, read from the receipt's copy of the exit event and from the log's event
-/// that equals it, the one of these reasons that such a receipt judged alone can have; a log
+/// that equals it, one of the two of these reasons that such a receipt judged alone can have; a log
 /// beside it that does not hold the exit event of a recorded case of one of those receipts, equal
 /// in every member, by that event's role and case; or a log beside it that holds, for the
 /// episode, profile, role and case of such a recorded event, another exit event that does not
-/// equal it, or a start event that does not equal the one the case records, or two start events
-/// that do not equal each other where it records none, or an acknowledgement of that case
+/// equal it, or a start event that does not equal the one the case records, or an acknowledgement of that case
 /// that does not equal the one the case records, as another attempt of the case
 /// leaves them; or a log beside it that holds an `end` event of the episode, profile and role
 /// of one of those receipts that does not equal the `end` event that receipt's role is held to
 /// in its own log, as another attempt of the role leaves
 /// its own, also one that the lane refused ahead of its first start, and as a peer's copy of
-/// the log that ends the role with another status holds it. Those reasons come in the
+/// the log that ends the role with another status holds it; or a log beside it that does not
+/// hold an event that a recorded case of one of those receipts holds, its acknowledgement, its
+/// start event or an event that the order judge reads, or that holds two recorded events in
+/// another order than that of their ordinals, the other reason that a receipt judged alone
+/// can have, over the events it records itself. Those reasons come in the
 /// order of the roles' names, whatever the order of the
 /// receipt paths. No directory and no log's identity is compared, so the receipts of one run
 /// credit under one artifacts directory and under two, each with the run's log beside it. A rerun

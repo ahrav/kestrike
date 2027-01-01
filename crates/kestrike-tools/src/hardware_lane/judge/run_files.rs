@@ -110,12 +110,13 @@
 //! or an earlier one, is not credited by that run's `end` event. The place in the log decides,
 //! and no clock reading: a start event whose reading is spelled as an equal float still equals
 //! the log's event. A
-//! start event that equals the recorded one is no other. Where the log holds start events of a
-//! case and none of them equals the start event the case records, a null or an absent `start`
-//! included, the case has a defect: the lane records each start event it appends, so those are
-//! another run's, and a receipt whose start event was changed or taken out is not credited by
-//! the exit event of another run of the role. A case of which the log holds no start event
-//! has no such bound. An `end` event counts
+//! start event that equals the recorded one is no other. The log must hold the start event a
+//! case records among its start events of the case: where none of them equals it, a null or an
+//! absent `start` included, the case has a defect. The lane appends a case's start event ahead
+//! of the case and records it, so start events of which none is the recorded one are
+//! another run's, a receipt whose start event was changed or taken out is not credited by
+//! the exit event of another run of the role, and an exit event whose start event stands in
+//! no log is of no run that the log shows. An `end` event counts
 //! only on a line that a
 //! line feed ends, so an append that failed within its line leaves none; a lone carriage return
 //! ends a line of the log, as it does for every other event, and completes no `end` event. Each
@@ -248,13 +249,22 @@
 //!
 //! The other events a receipt copies from the log, the start of a case that is no release, its
 //! readiness, an acknowledgement, a kill and every other observation, are judged from the
-//! receipt's own values by the pass and are not held to the log. Of these the reads take two.
-//! The kill a case records under `killed`, where it is truthy, must stand in the log, equal in
-//! every member, ahead of the case's exit event and, where the log holds the case's start
-//! event, behind it: the lane appends its kill within the case's run, and the pass holds a
-//! recorded kill to the `id` of the declared case. And the
-//! start event a case records: it must be one of the log's start events of the case where the
-//! log holds any, it then bounds the case's run, as the paragraph
+//! receipt's own values by the pass, which orders them by their ordinals: the order judge walks
+//! each chain of the profile's `conjunction` over the events of the entries, and matches each
+//! acknowledgement with a readiness. The reads hold those copies to the log in two steps. Each
+//! event of an entry that the order judge reads, each item of its `observed` and its `killed`
+//! and its `ready` where each is truthy, must stand in the log, equal in every member, ahead of
+//! the case's exit event and, where the log holds the case's start event, behind it: the lane
+//! appends each of them within the case's run and writes it whole into the entry, so an
+//! observation that the log lacks earns no credit by the receipt's copy, and the pass holds a
+//! recorded kill to the `id` of the declared case. And where the files of a receipt leave no
+//! defect, the log beside it must hold every event that it records, its acknowledgement and its
+//! start event among them, and hold those events in the order of their ordinals, as the last
+//! paragraph states for one receipt and for more: the observer numbers an event as it appends
+//! it, so an order of two recorded events that the log's lines do not hold is no order that a
+//! run left. The
+//! start event a case records has a rule of its own: it must be one of the log's start events of the case,
+//! it bounds the case's run, as the paragraph
 //! on the role's end states, and among two receipts or more whose own files leave no defect
 //! every start event the log holds for the case must equal it, by the last paragraph.
 //!
@@ -304,9 +314,10 @@
 //! lays them, or under more, each beside a log that holds the run's events, as roles that ran on
 //! two hosts can be handed over. The reads therefore compare no directory and no log's identity.
 //! Where the own files of two receipts or more of a judgment leave no defect,
-//! [`Judgment::apart`] gives a reason for each of those receipts that fails one of six checks,
-//! and one such receipt alone is held to the second of them, the order of a case's own two
-//! events, and to no other. Each exit event it records
+//! [`Judgment::apart`] gives a reason for each of those receipts that fails one of seven checks,
+//! and one such receipt alone is held to two of them and to no other: the second, the order of
+//! a case's own two events on its host's clock, and the last, the order of the events it
+//! records in its log. Each exit event it records
 //! must hold a host and a reading of the monotonic clock, which the lane's observer writes into
 //! every event: the events of two runs of the same course can differ in their clock readings
 //! alone, `monotonic_ns` and the diagnostic wall reading `wall_diagnostic`, and the check rests
@@ -320,8 +331,7 @@
 //! in every member, and not of its own receipt alone. And that log must hold no other exit event
 //! of the episode, profile, role and case of a recorded one that does not equal it, as another
 //! attempt of the case leaves one, and no start event of such a case that does not equal the
-//! start event the case records, or, where it records none, no two start events of the case
-//! that do not equal each other, as an attempt that was cut ahead of its exit event leaves its
+//! start event the case records, as an attempt that was cut ahead of its exit event leaves its
 //! start event alone. Nor may it hold an acknowledgement of such a case that does not equal the
 //! one the case records under `ack`, or any where it records none: a role that follows another
 //! acknowledges a readiness once ahead of its case, so a role that ended behind its
@@ -332,7 +342,11 @@
 //! event, so an
 //! attempt that the lane refused ahead of its first start, which leaves no start and no exit
 //! event, is told by its `end` event where it left one, and a peer's log whose copy of a
-//! judged role's `end` event holds another status than the role's own log is refused. A
+//! judged role's `end` event holds another status than the role's own log is refused. And that
+//! log must hold every other event that a recorded case of such a receipt holds, its
+//! acknowledgement, its start event and each event that the order judge reads, and must hold
+//! the recorded events in the order of their ordinals: a receipt judged alone is held to that
+//! over its own events. A
 //! receipt whose own files leave a defect
 //! takes no part.
 //! Receipts under one directory read one log, which holds each one's own exit events by the reads
@@ -376,7 +390,7 @@ use crate::hardware_lane::{artifact_name, is_episode_name, shape};
 use crate::json::{self, Integer, Object, Value};
 use crate::ownership::{Opened, open_regular};
 use crate::paths::single;
-use crate::python::{equal, iterated, repr, str_of, truthy};
+use crate::python::{equal, iterated, less, repr, str_of, truthy};
 use crate::text::{Text, newlines, strip_str, text};
 
 /// The words a reason names each transcript by, beside the extension the lane writes it under
@@ -454,13 +468,15 @@ struct Whole {
 }
 
 /// A case as a receipt records it: its `id` as a reason writes it, the start event it holds under
-/// `start` and the acknowledgement it holds under `ack`, each where that member is an object,
+/// `start`, the acknowledgement it holds under `ack`, where that member is an object, the
+/// events of its entry that the order judge reads,
 /// and what it holds under `end`, the exit event of a
 /// receipt whose own files left no defect.
 struct Recorded {
     id: Text,
-    start: Option<Value>,
+    start: Value,
     ack: Option<Value>,
+    read: Vec<Value>,
     end: Value,
 }
 
@@ -494,6 +510,14 @@ impl Events {
     fn every<'e>(&'e self, kind: &'e str) -> impl Iterator<Item = &'e Value> + 'e {
         let (own, others) = (self.of(kind, true), self.of(kind, false));
         own.chain(others).map(|(_, event)| event)
+    }
+
+    /// The place of the first event, of any role and of any kind, that equals `copy` in every
+    /// member, and none where the log holds no such event.
+    fn place(&self, copy: &Value) -> Option<usize> {
+        let mut held = self.held.iter();
+        let found = held.find(|(_, _, event)| equal(event, copy));
+        found.map(|(at, ..)| *at)
     }
 }
 
@@ -560,10 +584,11 @@ impl Events {
 ///    equal an event's member of that name, and the defect names the event's digest. An entry
 ///    that records a text as its `mappings.sha256` beside an event that holds none of the
 ///    three members has a defect: the lane writes one of them behind each case whose file it
-///    read ahead of the case. A truthy `killed` of the entry must equal, in every member, one of
-///    the log's events of kind `killed` of the section's episode, profile and role that stands
+///    read ahead of the case. Each event of the entry that the order judge reads, each item of
+///    its `observed` and its `killed` and its `ready` where each is truthy, must equal, in
+///    every member, an event of the log under the section's episode and profile that stands
 ///    ahead of that exit event and, where the log holds the case's `start`, behind it, and the
-///    defect names the case and the log.
+///    defect names the case, the event by the name the order judge finds it by, and the log.
 /// 7. For a case that is a release by its declaration, by [`releases`], whatever `mappings_after`
 ///    its entry records: the case's `start`, the start event the
 ///    lane's observer appended ahead of the case, and the log's events of kind `observed` that
@@ -594,8 +619,8 @@ impl Events {
 ///    that the log holds among its start events of that `start`'s case, and with none there
 ///    that names the second of the two and does not equal that case's `start`, where the log
 ///    holds that `start`, a check that stands behind the defects of the single cases;
-///    each recorded case's `start` must equal one of the log's start events of the case where
-///    the log holds any, a null or an absent `start` equal to none, and the defect names the
+///    each recorded case's `start` must equal one of the log's start events of the case,
+///    a null or an absent `start` equal to none, and the defect names the
 ///    case;
 ///    for each recorded case whose `start` equals one of the log's start events of the case, the
 ///    first line that holds it must stand ahead of the first line that holds the case's `end`,
@@ -693,11 +718,12 @@ impl Whole {
     /// that gave `events`, and whose role was held to the `end` event `end` of that log.
     fn of(role: Text, cases: &[Value], events: Events, end: Value) -> Self {
         let cases = cases.iter().map(|case| {
-            let held = |key| Some(member(case, key)).filter(|event| shape::object(event).is_ok());
+            let ack = Some(member(case, "ack")).filter(|ack| shape::object(ack).is_ok());
             Recorded {
                 id: str_of(member(case, "id")),
-                start: held("start").cloned(),
-                ack: held("ack").cloned(),
+                start: member(case, "start").clone(),
+                ack: ack.cloned(),
+                read: chained(case).cloned().collect(),
                 end: member(case, "end").clone(),
             }
         });
@@ -713,11 +739,12 @@ impl Whole {
 impl Judgment {
     /// `apart` returns the reasons the receipts of this judgment whose own files left no defect are
     /// not receipts of one run, and none where they are, but for a whole run handed over as the
-    /// limits below state it. One such receipt alone has at most the second of the six reasons
-    /// below, by the two events its own case records, so that a receipt that keeps its start
+    /// limits below state it. One such receipt alone has at most the second or the seventh of
+    /// the seven reasons
+    /// below: the second by the two events its own case records, so that a receipt that keeps its start
     /// event and is given the exit event of an earlier run is refused; a receipt that is given
     /// both events of another run is not told. Each of two or more
-    /// has at most one reason, the first of six:
+    /// has at most one reason, the first of seven:
     ///
     /// 1. A case of its own whose recorded exit event holds no text `host` or no `monotonic_ns`
     ///    that is an integer of the observer's 64 unsigned bits. The lane's observer writes both
@@ -734,7 +761,7 @@ impl Judgment {
     ///    start event's. The lane appends a case's start event ahead of the case and its exit
     ///    event behind it, so such a pair is of no one execution of the case. The check compares
     ///    the two readings of one case and no two roles' clocks. Equal readings give no reason,
-    ///    and neither does a case that records no start event, one whose start event lacks one
+    ///    and neither does a case whose start event lacks one
     ///    of the two members, or one whose two events name two hosts. The log's event is read
     ///    beside the copy because a copy equals it by Python's `==` with its reading spelled as
     ///    an equal float, which is no integer to compare.
@@ -748,12 +775,9 @@ impl Judgment {
     /// 5. A recorded exit event of any such receipt for whose `episode`, `profile`, `role` and
     ///    `case` that log holds a start event that does not equal the start event the case
     ///    records: an attempt that was cut ahead of its exit event leaves its start event alone.
-    ///    Where the case records no start event, its `start` being no object, the reason is two
-    ///    start events of the case in that log that do not equal each other. A log that holds no
-    ///    start event of a case gives no reason, since the reads hold a case's start event to a
-    ///    log only for a release, or where its receipt's own log holds a start event of the case,
-    ///    and start events that equal the recorded one, or each other
-    ///    where the case records none, are no second attempt. The same holds of an
+    ///    Start events that equal the recorded one are no second attempt, and a log that holds
+    ///    no start event of a peer's case has the seventh reason: each such receipt's own log
+    ///    holds the start event of each of its cases, by [`defect`]. The same holds of an
     ///    acknowledgement, behind the start events: an event of kind `ack` of that `episode`,
     ///    `profile`, `role` and `case` that does not equal the one the case records under `ack`,
     ///    or any such event where the case records none, is another attempt's, since a role
@@ -768,9 +792,19 @@ impl Judgment {
     ///    no exit event, or it is a copy that ends the role otherwise than the role's own log
     ///    does. Events that equal that event, as a repeated line does, are one
     ///    attempt, and one that differs in a clock reading alone is another.
+    /// 7. An event that a recorded case of any such receipt holds and that the log does not hold,
+    ///    equal in every member: its acknowledgement and its start event, where it records one,
+    ///    and each event of its entry that the order judge reads. Or, where the log holds each
+    ///    of them and each recorded exit event, a recorded event that stands in the log behind
+    ///    one of a higher ordinal, each by the first line that holds it and among those whose
+    ///    `ordinal` is an integer: the order judge orders the recorded events by their ordinals,
+    ///    and the observer numbers an event as it appends it, so a log that holds two of them
+    ///    in the other order was not written by the run the receipts record. A receipt judged
+    ///    alone is held to this check over the events it records itself.
     ///
     /// A reason names its receipt's role and, by its kind, the case, or the log with the role and
-    /// the case of the first event the log lacks or holds from two attempts, or the log with the
+    /// the case of the first event the log lacks, holds from two attempts or holds out of the
+    /// order of the ordinals, or the log with the
     /// first role of which it holds such an `end` event. The receipts are
     /// taken in the
     /// order of their roles' names, for the reasons and for the first event alike, and a receipt's
@@ -813,6 +847,53 @@ impl Judgment {
                 cases.map(move |case| (&other.role, case))
             })
         };
+        // The order judge orders the events the receipts record by their ordinals, and the
+        // observer numbers an event as it appends it: each log holds each recorded event, and
+        // holds them in the order of their ordinals.
+        let ordered = |held: &Whole| {
+            let log = &held.events.log;
+            let mut placed = Vec::new();
+            for (role, case) in recorded() {
+                for (words, event) in case.events() {
+                    let Some(at) = held.events.place(event) else {
+                        return Some(text!(
+                            "the observer's log ",
+                            log,
+                            " does not hold ",
+                            words,
+                            " the receipt of role ",
+                            role,
+                            " records for ",
+                            case.id
+                        ));
+                    };
+                    placed.push((at, role, case, words, member(event, "ordinal")));
+                }
+            }
+            placed.sort_by_key(|(at, ..)| *at);
+            let mut before = None;
+            for (_, role, case, words, ordinal) in placed {
+                if !matches!(ordinal, Value::Integer(_)) {
+                    continue;
+                }
+                if before.is_some_and(|before| less(ordinal, before) == Some(true)) {
+                    return Some(text!(
+                        "the observer's log ",
+                        log,
+                        " holds the events the receipts record in another order than their \
+                         ordinals: ",
+                        words,
+                        " of role ",
+                        role,
+                        " for ",
+                        case.id,
+                        " stands behind an event of a higher ordinal"
+                    ));
+                }
+                before = Some(ordinal);
+            }
+            None
+        };
         let reason = |held: &Whole| {
             if let Some(case) = held.cases.iter().find(|case| !lone && !stamped(&case.end)) {
                 return Some(text!(
@@ -834,7 +915,7 @@ impl Judgment {
                 ));
             }
             if lone {
-                return None;
+                return ordered(held);
             }
             let log = &held.events.log;
             let holds = |end: &Value| held.events.every("exit").any(|event| equal(event, end));
@@ -868,19 +949,12 @@ impl Judgment {
             // One attempt of a case leaves one start event and at most one acknowledgement, so
             // another of either kind for a recorded case is another attempt's.
             let another = |kind: &str, case: &Recorded| {
-                let recorded = match kind {
-                    "start" => &case.start,
-                    _ => &case.ack,
-                };
                 let events = held.events.every(kind);
                 let mut events = events.filter(|event| attempt(event, &case.end));
-                match recorded {
-                    Some(recorded) => events.any(|event| !equal(event, recorded)),
-                    None if kind == "start" => {
-                        let first = events.next();
-                        first.is_some_and(|first| events.any(|event| !equal(event, first)))
-                    }
-                    None => events.next().is_some(),
+                match (kind, &case.ack) {
+                    ("start", _) => events.any(|event| !equal(event, &case.start)),
+                    (_, Some(ack)) => events.any(|event| !equal(event, ack)),
+                    (_, None) => events.next().is_some(),
                 }
             };
             let restarted = recorded().find(|(_, case)| another("start", case));
@@ -900,7 +974,10 @@ impl Judgment {
                     let mut ends = held.events.every("end").filter(own);
                     ends.any(|event| !equal(event, &other.end))
                 };
-                let role = &whole.iter().find(again)?.role;
+                let Some(ended) = whole.iter().find(again) else {
+                    return ordered(held);
+                };
+                let role = &ended.role;
                 return Some(text!(
                     "the observer's log ",
                     log,
@@ -910,34 +987,19 @@ impl Judgment {
                 ));
             };
             let id = &case.id;
-            let said = match (kind, &case.start) {
-                ("ack", _) => text!(
-                    "an acknowledgement of role ",
-                    role,
-                    " for ",
-                    id,
-                    " other than the one its receipt records"
-                ),
-                (_, Some(_)) => text!(
-                    "a start event of role ",
-                    role,
-                    " for ",
-                    id,
-                    " other than the one its receipt records"
-                ),
-                (_, None) => text!(
-                    "start events of role ",
-                    role,
-                    " for ",
-                    id,
-                    " that do not equal each other"
-                ),
+            let said = match kind {
+                "ack" => "an acknowledgement of role ",
+                _ => "a start event of role ",
             };
             Some(text!(
                 "the observer's log ",
                 log,
                 " holds more than one attempt: ",
-                said
+                said,
+                role,
+                " for ",
+                id,
+                " other than the one its receipt records"
             ))
         };
         let reasons = whole.iter().filter_map(|held| {
@@ -968,15 +1030,28 @@ fn stamped(event: &Value) -> bool {
 }
 
 impl Recorded {
+    /// Each event the case records, with the words a reason names it by, in the order in which
+    /// one run appends them: its acknowledgement, its start event, the events of its entry that
+    /// the order judge reads, and its exit event.
+    fn events(&self) -> impl Iterator<Item = (Text, &Value)> {
+        fn named<'v>(words: &'static str) -> impl Fn(&'v Value) -> (Text, &'v Value) {
+            move |event| (Text::from(words), event)
+        }
+        let ack = self.ack.iter().map(named("the acknowledgement"));
+        let start = std::iter::once(&self.start).map(named("the start event"));
+        let read = self.read.iter();
+        let read = read.map(|event| (text!("the event ", repr(chain_name(event))), event));
+        let end = std::iter::once(&self.end).map(named("the exit event"));
+        ack.chain(start).chain(read).chain(end)
+    }
+
     /// Whether the exit event `end` reads its host's clock ahead of the start event the case
     /// records: both stamped, by [`stamped`], with one `host`, and the `monotonic_ns` of `end`
     /// below that of the start event. `end` is the receipt's copy of the case's exit event or an
     /// event of the log that equals it: Python's `==` takes a reading spelled `2.0` for the
     /// log's `2`, and such a copy is not stamped.
     fn reversed(&self, end: &Value) -> bool {
-        let Some(start) = &self.start else {
-            return false;
-        };
+        let start = &self.start;
         let reading = |event| member(event, "monotonic_ns");
         let below = matches!(
             (reading(end), reading(start)),
@@ -1007,14 +1082,13 @@ struct Held<'a> {
 
 /// Where the log holds the two events a recorded case names: the case's `id`; the place of the
 /// first of the log's start events of the case that equals the case's `start`, with that
-/// `start`, and none where the log holds no such event; whether the log holds a start event of
-/// the case at all; the place of the first of its exit events that equals the case's `end`; and,
+/// `start`, and none where the log holds no such event; the place of the first of its exit
+/// events that equals the case's `end`; and,
 /// for a case that is a release and whose own files leave no other defect, the first defect of
 /// item 9 of [`defect`], which is judged behind the role's end.
 struct Placed<'a> {
     case: &'a Value,
     start: Option<(usize, &'a Value)>,
-    begun: bool,
     exit: usize,
     own: Option<Text>,
 }
@@ -1166,15 +1240,12 @@ fn case_defect<'a>(
     };
     let start = keyed(entry, "start");
     let starts = events.of("start", true);
-    let starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
-    let mut starts = starts.peekable();
-    let begun = starts.peek().is_some();
+    let mut starts = starts.filter(|(_, event)| equal(member(event, "case"), id));
     let started = starts.find(|(_, event)| equal(event, start));
     let started = started.map(|(at, _)| at);
     at.push(Placed {
         case: id,
         start: started.map(|at| (at, start)),
-        begun,
         exit: ended,
         own: None,
     });
@@ -1233,15 +1304,20 @@ fn case_defect<'a>(
         }
         None => {}
     }
-    // The lane appends its kill of a case between the case's start event and its exit event and
-    // writes it whole into the entry, so the log holds a recorded kill within the case's run.
-    let killed = keyed(entry, "killed");
+    // The lane appends each event that the order judge reads from a case's entry, its kill, its
+    // readiness and each observation, between the case's start event and its exit event and
+    // writes it whole into the entry, so the log holds each of them within the case's run.
     let within = |at: usize| started.is_none_or(|started| started < at) && at < ended;
-    let mut kills = events.of("killed", true);
-    if truthy(killed) && !kills.any(|(at, event)| within(at) && equal(event, killed)) {
+    let logged = |copy: &Value| {
+        let mut held = events.held.iter();
+        held.any(|(at, _, event)| within(*at) && equal(event, copy))
+    };
+    if let Some(lost) = chained(case).find(|copy| !logged(copy)) {
         return Some(text!(
             name,
-            " records a killed event that the observer's log ",
+            " records the event ",
+            repr(chain_name(lost)),
+            " that the observer's log ",
             log,
             " does not hold between the case's start event and its exit event"
         ));
@@ -1384,11 +1460,9 @@ fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     for place in places {
         let earlier = before.replace(place.exit);
         let Some((started, start)) = place.start else {
-            if !place.begun {
-                continue;
-            }
-            // The lane appends a case's start event ahead of the case and records it, so start
-            // events of the case of which none is the recorded one are another run's.
+            // The lane appends a case's start event ahead of the case and records it, so a case
+            // whose recorded start the log does not hold among its start events of the case, a
+            // null or an absent one among them, is of no run that the log shows.
             return Some(text!(
                 str_of(place.case),
                 " records as its start none of the start events the observer's log ",
@@ -1606,6 +1680,17 @@ fn chain_name(event: &Value) -> &Value {
         name if truthy(name) => name,
         _ => member(event, "kind"),
     }
+}
+
+/// The events of the recorded case `case` that the order judge reads, in its order: the items
+/// of its `observed` and then its `killed` and its `ready`, each where it is truthy.
+fn chained(case: &Value) -> impl Iterator<Item = &Value> {
+    let observed: &[Value] = match member(case, "observed") {
+        Value::Array(observed) => observed,
+        _ => &[],
+    };
+    let marked = ["killed", "ready"].map(|key| member(case, key));
+    observed.iter().chain(marked).filter(|event| truthy(event))
 }
 
 /// The word of the run whose directory is `run`: the text of the file [`INVOCATION`] there,
