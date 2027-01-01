@@ -307,11 +307,33 @@ fn cover<S: Store>(
 /// C counts both GET and CANCEL datagrams. An increase of one counts as delivery of GET `id` only when the client
 /// poll sends one datagram and leaves `id` undecided. The client queues a CANCEL only for a request it has decided.
 fn reached(c: &mut Serving<'_>, id: super::RequestId) -> bool {
+    reached_seen(c, id, |_| {})
+}
+
+/// [`reached`], with `seen` called between the client's poll and C's round, on the link as that poll left it.
+fn reached_seen(
+    c: &mut Serving<'_>,
+    id: super::RequestId,
+    seen: impl FnOnce(&Serving<'_>),
+) -> bool {
     let polled = c.poll_client();
     let sent_get = polled.sent == 1 && c.client.outcome(id).is_none();
     let received = c.owner.report().received;
+    seen(c);
     c.step_without_client();
     sent_get && c.owner.report().received == received + 1
+}
+
+/// The kind and wire request ID of each datagram in flight toward C, each read as one frame; the link keeps them.
+fn toward_c(c: &Serving<'_>) -> Vec<(super::super::frame::Kind, u64)> {
+    let crc = crate::storage::Crc32c::detect();
+    let mut frames = Vec::new();
+    c.net.borrow_mut().retain(1, |datagram| {
+        let frame = super::super::frame::parse(crc, datagram, false).expect("one frame a datagram");
+        frames.push((frame.header().kind, frame.header().request));
+        true
+    });
+    frames
 }
 
 /// Collecting after each step preserves fragments the client received before a deadline or owner error ends GET
@@ -1526,9 +1548,13 @@ fn control_a_reply_received_before_the_observation_fails_the_no_byte_check() {
 /// A GET that the path loses leaves its CANCEL as the one datagram of the request that C receives: the planted
 /// get waits two rounds, its GET leaves in the first and is taken off the link, and the poll of the second ends
 /// the get and sends the CANCEL. C's receive count increases, but [`reached`] returns false: C counted the CANCEL,
-/// while [`reached`] checks delivery of the GET.
+/// while [`reached`] checks delivery of the GET. The case reads the link by kind and wire request ID at both
+/// points: the planted get's GET alone ahead of the link's clearing, and its CANCEL alone between the poll of
+/// [`reached`] and C's round. The get beside it, in a world of its own, has its GET alone there, reaches C and
+/// completes.
 #[test]
 fn control_a_get_that_sends_only_its_cancel_fails_the_delivery_premise() {
+    use super::super::frame::Kind;
     for planted in [false, true] {
         let mut world = World::new(OBJECTS, false);
         serve_taken(&mut world, super::c_host(), |world, c, _| {
@@ -1539,14 +1565,27 @@ fn control_a_get_that_sends_only_its_cancel_fails_the_delivery_premise() {
                 GET_WAIT
             };
             let offered = c.send_within(object_key(4), wait);
+            let wire = c.client.get_wire(offered).expect("a live GET");
             if planted {
                 assert_eq!(c.poll_client().sent, 1, "premise: the GET left");
+                assert_eq!(
+                    toward_c(c),
+                    [(Kind::Get, wire)],
+                    "premise: the one datagram on the link is the planted get's GET"
+                );
                 c.net.borrow_mut().clear(1);
                 c.step_without_client();
             }
             let mut offered = super::GetRecord::new(offered, (4, &[super::first(4)]), c);
             let received = c.owner.report().received;
-            let reached = reached(c, offered.id);
+            let mut on_the_link = Vec::new();
+            let reached = reached_seen(c, offered.id, |c| on_the_link = toward_c(c));
+            let sent = if planted { Kind::Cancel } else { Kind::Get };
+            assert_eq!(
+                on_the_link,
+                [(sent, wire)],
+                "planted {planted}: the one datagram C is about to receive, by kind and request"
+            );
             assert_eq!(
                 c.owner.report().received,
                 received + 1,

@@ -6,6 +6,6 @@
     "action": "added",
     "place": "obligation",
     "reference": "stale-owner-histories-hold-under-every-clock-strategy",
-    "reason": "The invariant states the plant in the clause that begins \"a GET whose wait is two rounds\". The control runs both arms over one world: the planted get's GET leaves in one poll and is taken off the link, C's receive count rises by one for the CANCEL, the delivery check reads false, and the get ends TimedOut with no byte; the get beside it reaches C and completes with the object's bytes."
+    "reason": "The invariant states the plant in the clause that begins \"a GET whose wait is two rounds\". The control runs its two arms in a fresh world for each and reads the link by kind and request. In the planted arm the one datagram on the link behind the first poll is the planted get's GET, which the case takes off the link; the one datagram C is about to receive behind the poll of the delivery check is that get's CANCEL; C's receive count rises by one, the delivery check reads false, and the get ends TimedOut with no byte. In the arm beside it that datagram is the get's GET, which reaches C, and the get completes with the object's bytes."
   }
 }
