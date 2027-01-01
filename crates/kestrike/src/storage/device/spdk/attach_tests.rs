@@ -1,6 +1,8 @@
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::ptr::NonNull;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::thread::Thread;
 use std::time::Duration;
 
 use super::super::acceptance::{
@@ -50,12 +52,98 @@ fn binding(bdf: &str) -> NvmeBinding {
     }
 }
 
-/// Scripts the controller and puts `bdf` into the process's set of attached addresses, as an attach does ahead of
-/// its connect. The entry stays until the case's driver or the case takes it out, so `bdf` follows the rule
-/// [`recorded_attach`] states: no other case of the process uses it.
+/// The case that took each controller address in this process, which keeps it to the process's end.
+static TAKERS: Mutex<BTreeMap<String, Thread>> = Mutex::new(BTreeMap::new());
+
+/// Takes `bdf` for the calling case, ahead of anything that puts it into the process's set of attached addresses,
+/// and panics where another case of the process took it before.
+///
+/// The set is one for the process, and the cases of a test target run on threads of one process. Two cases that attach
+/// one address would fail where their attaches meet and pass where they do not; this refuses the second case on an
+/// address in either event, also where it only sets the address up, by both names. One case may take its own address
+/// again. A case whose body runs in a child process has that process's set and its takers to itself.
+///
+/// [`bind_driver`], which writes the link that an attach over a host reads, and [`hold_address`], which puts the address
+/// into the set, call it. A case of the shared process that reads the set ahead of either calls it first.
+///
+/// A case is the thread that takes the address: libtest runs each case on a thread of its own that carries the case's
+/// name, also with one test thread. Cases that libtest runs on its own thread, where the host refuses it a new one, are
+/// not told apart. A thread that a case starts counts as another case, so it takes no address that its case took, and a
+/// refusal names it only where the case named it.
+fn take_address(bdf: &str) {
+    let own = std::thread::current();
+    let mut takers = TAKERS.lock().unwrap();
+    let taker = takers.entry(bdf.to_owned());
+    let taker = taker.or_insert_with(|| own.clone()).clone();
+    drop(takers);
+    let [case, other] = [&own, &taker].map(|case| case.name().unwrap_or("a thread with no name"));
+    assert!(
+        taker.id() == own.id(),
+        "{case} takes the controller address {bdf}, which {other} took: each case of a test process takes an address of its own"
+    );
+}
+
+/// Takes `bdf` as [`take_address`] does and puts it into the process's set of attached addresses, as an attach does
+/// ahead of its connect. The scripted constructors of `SpdkDisk` call it as well.
+pub(super) fn hold_address(bdf: &str) {
+    take_address(bdf);
+    assert!(
+        attached().insert(bdf.to_owned()),
+        "{bdf} is already attached"
+    );
+}
+
+/// Each thread here stands for one case. The second one carries the first one's name, the address stands in the set
+/// while each fixture tries it, and the last case tries it behind its release.
+#[test]
+fn a_second_case_on_an_address_is_refused_by_both_names_behind_the_first_one_s_end() {
+    type Takes = fn(&str);
+    let bdf = "0000:af:1f.7";
+    let case = |name: &str, takes: Takes| {
+        let case = std::thread::Builder::new().name(name.to_owned());
+        let refused = case.spawn(move || takes(bdf)).unwrap().join().err()?;
+        Some(*refused.downcast::<String>().unwrap())
+    };
+    let first = case("first", |bdf| {
+        take_address(bdf);
+        hold_address(bdf);
+    });
+    assert_eq!(first, None, "a case takes its own address again");
+    let others: [(&str, Takes); 7] = [
+        ("first", take_address),
+        ("second", take_address),
+        ("holds", hold_address),
+        ("script", |bdf| script(bdf, SERIAL, 9)),
+        ("recorded", |bdf| {
+            script_recorded(bdf, &RECORDED[0], 1 << 21)
+        }),
+        ("binds", |bdf| {
+            let setup = crate::bind::authority_tests::Setup::new();
+            bind_driver(setup.host(), bdf, crate::bind::VFIO);
+        }),
+        ("scripts", |bdf| {
+            SpdkDisk::<Scripted>::scripted(bdf, super::disk_tests::limits(2));
+        }),
+    ];
+    let refusal = |name: &str| {
+        Some(format!(
+            "{name} takes the controller address {bdf}, which first took: each case of a test process takes an address of its own"
+        ))
+    };
+    for (name, takes) in others {
+        assert_eq!(case(name, takes), refusal(name));
+    }
+    assert!(attached().remove(bdf));
+    let later = case("later", take_address);
+    assert_eq!(later, refusal("later"), "the set holds the address no more");
+}
+
+/// Scripts the controller and holds `bdf` in the process's set of attached addresses, as an attach does ahead of
+/// its connect. The entry stays until the case's driver or the case takes it out, and `bdf` is the case's own, as
+/// [`take_address`] states.
 pub(super) fn script(bdf: &str, serial: &str, lbads: u32) {
     script_controller(serial, lbads);
-    assert!(attached().insert(bdf.to_owned()));
+    hold_address(bdf);
 }
 
 /// Scripts an EDS-capable controller of `serial` with a namespace of `2^lbads`-byte sectors, whose Get Features
@@ -150,8 +238,8 @@ impl Recorded {
 /// The Identify namespace page and `NamespaceFacts` both use `2^lbads` bytes per logical block.
 /// `NamespaceFacts.sectors` counts complete logical blocks in `sectors * 512` bytes.
 ///
-/// Puts `bdf` into the process's set of attached addresses and panics where it stands there already;
-/// [`recorded_attach`] states the rule for `bdf`.
+/// Holds `bdf`, the case's own by [`take_address`], in the process's set of attached addresses, and panics where it
+/// stands there already.
 fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
     let fields = Fields {
         serial: live.serial,
@@ -177,7 +265,7 @@ fn script_recorded(bdf: &str, live: &Recorded, sectors: u64) {
         script.list_namespaces(&[1], 1);
         script.feature_host_id = *b"persisted-exhid!";
     });
-    assert!(attached().insert(bdf.to_owned()));
+    hold_address(bdf);
 }
 
 pub(super) fn configure_with<'l>(
@@ -979,7 +1067,7 @@ fn duplicate_production_attach_preserves_the_live_pair_before_authentication() {
     mappings.write(&setup.state.join("mappings")).unwrap();
     let before = std::fs::read(setup.state.join("authority")).unwrap();
     std::fs::remove_file(setup.state.join("host.key")).unwrap();
-    assert!(attached().insert(bdf.to_owned()));
+    hold_address(bdf);
     let (env, arena) = (Environment::detached(), registration_tests::new_arena());
     let mut registration = registration_tests::ready(&env, &arena);
     let host = setup.host().clone();
@@ -1035,8 +1123,10 @@ fn the_running_driver_holds_its_address_s_device_lock_until_detach() {
 }
 
 /// The fixture mirrors the kernel's bind-time `driver` symlink of `bdf`, and the device's `vendor` and `device`
-/// files with the pair the fixtures record unless a case records another ([`stamp_pci`]).
+/// files with the pair the fixtures record unless a case records another ([`stamp_pci`]). It takes `bdf` for the
+/// case first ([`take_address`]).
 pub(crate) fn bind_driver(host: &crate::bind::Host, bdf: &str, driver: &str) {
+    take_address(bdf);
     let pci = host.pci(bdf);
     std::fs::create_dir_all(&pci).unwrap();
     let target = host.sys.join("bus/pci/drivers").join(driver);
@@ -1058,7 +1148,7 @@ fn recorded_setup(recorded: &Recorded, bdf: &str) -> crate::bind::authority_test
 }
 
 /// The owner's setup and the scripted controller of `RECORDED[row]` at `bdf`. It holds `bdf` in the process's set
-/// of attached addresses as [`recorded_attach`] does, and `bdf` follows the rule stated there.
+/// of attached addresses as [`recorded_attach`] does, and `bdf` is the case's own, as [`take_address`] states.
 pub(crate) fn recorded_owner_attach(row: usize, bdf: &str) -> crate::bind::authority_tests::Setup {
     let recorded = RECORDED[row];
     let setup = recorded_in(crate::bind::authority_tests::owner_setup(), &recorded, bdf);
@@ -1110,7 +1200,8 @@ pub(crate) fn granted_transfer() -> Option<u32> {
 }
 
 /// [`recorded_attach`] of the first recorded row as it stands, with a controller whose Get Features reads back the
-/// host identifier of the pair that the assignment tests' record holds. `bdf` follows the rule stated there.
+/// host identifier of the pair that the assignment tests' record holds. `bdf` is the case's own, as [`take_address`]
+/// states.
 pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests::Setup {
     let setup = recorded_attach(0, Live::Recorded, bdf);
     let pair = crate::failover::assignment_tests::record().pair();
@@ -1121,12 +1212,9 @@ pub(crate) fn recorded_serving_attach(bdf: &str) -> crate::bind::authority_tests
 /// The setup and the scripted controller of `RECORDED[row]` at `bdf`, as `live` alters it.
 ///
 /// While it scripts, the fixture holds `bdf` in the process's set of attached addresses: `script_recorded` puts it
-/// there and this function takes it out before it returns. The attach the case then makes puts it there again, for
-/// as long as the case's driver holds the controller. The set is one for the process, and the cases of a test
-/// target run on threads of one process: each has a script and a state directory of its own and shares the set. So
-/// `bdf` is an address that no other case running in the same process uses. A case whose body runs in a child
-/// process has that process's set to itself, and one case may attach its own address more than once. Nothing checks
-/// the rule: two cases of one process on one address fail where their spans meet, and pass where they do not.
+/// there and this function takes it out before it returns. An attach that `mark` accepts puts the address into the set
+/// before the native connect, for as long as the case's driver holds the controller. `bdf` is the case's own, as
+/// [`take_address`] states, and one case may attach it more than once.
 pub(crate) fn recorded_attach(
     row: usize,
     live: Live,
@@ -2503,7 +2591,7 @@ fn an_inspection_of_an_attached_address_refuses_behind_its_free_device_lock_with
         boot: mappings.boot.as_str(),
     };
     let nvme = mappings.nvme.as_ref().unwrap();
-    assert!(attached().insert(bdf.to_owned()));
+    hold_address(bdf);
     SCRIPT.take();
     let refused = SpdkDisk::<Scripted>::inspect(
         &host,
@@ -2531,6 +2619,7 @@ fn attach_restart_refuses_an_attached_address_and_a_record_of_another_volume_bef
     use crate::failover::record::{Binding, LocalRecord};
     let setup = crate::bind::authority_tests::Setup::new();
     let bdf = "0000:ab:1f.4";
+    take_address(bdf);
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();
@@ -2579,7 +2668,7 @@ fn attach_restart_refuses_an_attached_address_and_a_record_of_another_volume_bef
             "{name}"
         );
     }
-    assert!(attached().insert(bdf.into()));
+    hold_address(bdf);
     SCRIPT.take();
     let refused = SpdkDisk::<Scripted>::attach_restart(
         &host,
@@ -2632,6 +2721,7 @@ fn attach_restart_refuses_a_recorded_sector_size_of_zero_before_the_device_claim
 #[test]
 fn attach_refuses_a_kernel_bound_controller_before_locking_or_connecting() {
     for (bdf, driver) in [("0000:ab:1f.2", Some("nvme")), ("0000:ab:1f.3", None)] {
+        take_address(bdf);
         let setup = crate::bind::authority_tests::Setup::new();
         std::fs::remove_file(setup.state.join("assignment")).unwrap();
         std::fs::remove_file(setup.state.join("host.key")).unwrap();
@@ -3213,8 +3303,8 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
             256,
             40,
             30,
-            65_536,
-            "hdd: a queue of 40 holds 30, two under the 32 parts, so reads alone leave in parts",
+            262_144,
+            "hdd: a queue of 40 holds 30, under the 32 parts and too few to share, so each command stays one transfer",
         ),
         (
             3,
@@ -3265,8 +3355,11 @@ fn an_nvme_connect_asks_1024_queue_entries_and_the_attach_states_what_the_contro
         let stated = disk.attach_facts().unwrap().identify.queue();
         assert_eq!(stated, Some(granted), "{why}");
         let said = disk.attach_facts().unwrap().part_grant();
-        let write = if entries == 40 { 262_144 } else { part };
-        let owed = (row == 3).then_some(((part, write), commands));
+        let lengths = match entries {
+            24 | 40 => (part, part),
+            _ => (32_768, part),
+        };
+        let owed = (row == 3).then_some((lengths, commands));
         assert_eq!(said, owed, "{why}: the kind that sends parts says its part");
         assert_eq!(
             disk.geometry().queue_depth,
@@ -4696,7 +4789,7 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
     use crate::failover::admission::AdmissionError;
     use crate::storage::device::DeviceClaim;
     let setup = crate::bind::authority_tests::Setup::new();
-    let bdf = "0000:ab:1f.5";
+    let bdf = "0000:af:1f.5";
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();
@@ -4707,7 +4800,7 @@ fn a_mapped_attach_handed_the_claim_of_another_address_refuses_binding_before_an
     let mut registration = registration_tests::ready(&env, &arena);
     let limits = crate::storage::ReservationLimits::new(2, 2, 10, 10).unwrap();
     let other = NvmeBinding {
-        bdf: "0000:ab:1f.6".into(),
+        bdf: "0000:af:1f.6".into(),
         ..session.clone()
     };
     // The claim holds the pair the host shows at its address, so the other address shows a function too.
@@ -4743,7 +4836,7 @@ fn a_mapped_attach_handed_a_claim_of_another_lock_directory_refuses_binding_befo
     use crate::storage::device::DeviceClaim;
     let setup = crate::bind::authority_tests::Setup::new();
     let elsewhere = crate::bind::authority_tests::Setup::new();
-    let bdf = "0000:ab:1f.5";
+    let bdf = "0000:af:1f.4";
     let mut mappings = setup.lock.mappings().unwrap();
     mappings.nvme.as_mut().unwrap().bdf = bdf.into();
     mappings.write(&setup.state.join("mappings")).unwrap();

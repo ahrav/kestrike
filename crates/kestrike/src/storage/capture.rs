@@ -90,13 +90,13 @@ fn ahead_of_words(pool: &Pool) {
     }
 }
 
-/// Poisons capture serialization while the table walk or the membership change it guards unwinds, as [`Capture::poison`] does. A mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop, so the retirement, the fill publication and the warm install's fold arm this over their capture guards and disarm it once the walk returns, and the removal arms it from its commit until its membership change returns; `capture_visit` catches its walk's panic and runs `Capture::poison` itself.
+/// Poisons capture serialization while the table walk or the membership change it guards unwinds, as [`Capture::poison`] does. A mutex guard taken by a thread that was already unwinding leaves its mutex unpoisoned on drop, so the retirement, the fill publication and the warm install's fold arm this over their capture guards and disarm it once the walk returns, the removal arms it ahead of its suffix record and its commit until its membership change returns, a publication arms it ahead of its suffix record and disarms it behind its commit, or where the record is refused, and the record of answered objects whose page landed arms it over its whole run of records; `capture_visit` catches its walk's panic and runs `Capture::poison` itself.
 pub(in crate::storage) struct PoisonOnUnwind<'g, 'c>(
     pub(in crate::storage) &'g mut MutexGuard<'c, Capture>,
 );
 
 impl PoisonOnUnwind<'_, '_> {
-    /// Disarms the guard after the guarded walk returns.
+    /// Disarms the guard once the guarded change or walk is complete.
     pub(in crate::storage) fn returned(self) {
         std::mem::forget(self);
     }
@@ -319,7 +319,9 @@ impl Pool {
         entry.tail = tables.tail(slot);
         Ok(Captured {
             visited: ident & word::VISITED != 0,
-            place: self.tail_places().get(slot),
+            // A record without a row has no place: its slot's line of the table stays untouched.
+            place: super::tail_page::tail_len(entry.tail)
+                .and_then(|_| self.tail_places().get(slot)),
         })
     }
     /// The identity of `id`, a member, as its record header carries it, read under the caller's pool hold.
@@ -386,6 +388,7 @@ impl Pool {
             Some(framed) => framed.frame,
             None => suffix.frame(change)?,
         };
+        let before = suffix.published_state();
         let position = suffix.record(now, change, frame)?;
         if removed.is_some() {
             // The caller's capture guard serializes every writer of the word, so a load and a store raise it as
@@ -393,7 +396,14 @@ impl Pool {
             let tail = self.suffix_tail.load(Ordering::Relaxed).max(position + 1);
             self.suffix_tail.store(tail, Ordering::Release);
         }
-        self.suffix_wake(suffix);
+        if suffix.published_state() != before {
+            self.suffix_wake(suffix);
+        } else {
+            debug_assert!(
+                self.suffix_stands(suffix),
+                "a record that changes a published word publishes it"
+            );
+        }
         Ok(())
     }
     pub(super) fn record_pending(
@@ -815,7 +825,8 @@ impl<P: Platform> Storage<P> {
         let pool = self.live_pool().ok_or(CaptureError::Closed)?;
         let mut capture = pool.capture_lock_counted()?;
         capture.check_counter(counter)?;
-        Ok(capture.take_saved()?.stating_places(self.tail_payload()))
+        let places = (self.tail_payload(), pool.tail_units().writes());
+        Ok(capture.take_saved()?.stating_places(places))
     }
     /// Runs `submit` for pass `counter` while holding the `capture` mutex, so a membership change attempted during `submit` fails its nonblocking try and the unit's contents stay consistent with the pass.
     ///
@@ -1249,6 +1260,12 @@ impl<P: Platform> Storage<P> {
     /// Stores whether a fill of the owner waits for room.
     pub(crate) fn fills_wait(&self, wait: bool) {
         self.returns.fills.store(wait, Ordering::Relaxed);
+    }
+
+    /// The last value [`fills_wait`](Self::fills_wait) stored.
+    #[cfg(test)]
+    pub(crate) fn told_fills_wait(&self) -> bool {
+        self.returns.fills.load(Ordering::Relaxed)
     }
 
     /// Whether room came back to the pool since the last call that returned true; that call clears the word.

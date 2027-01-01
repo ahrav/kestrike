@@ -69,8 +69,12 @@ fn held<'c>(
         match change {
             Record::Insert(entry) => entries.push(entry.clone()),
             Record::Remove { identity, .. } => entries.retain(|own| identity_of(own) != *identity),
-            Record::Replace { .. } => panic!("the cases of this file write no REPLACE"),
+            Record::Replace { old, new, .. } => {
+                entries.retain(|own| identity_of(own) != *old);
+                entries.push(new.clone());
+            }
             Record::Move(_) => panic!("the cases of this file write no MOVE"),
+            Record::Short { .. } => panic!("the cases of this file write no short removal"),
         }
     }
     entries
@@ -219,7 +223,59 @@ fn each_of_the_65_536_sets_of_landed_blocks_of_a_command_of_16_reads_as_the_rule
     );
 }
 
-type Folded = (Vec<CaptureEntry>, Vec<u64>, Vec<u64>);
+type Folded = (Vec<CaptureEntry>, Vec<u64>, Vec<u64>, bool);
+
+/// Each load of this control is the replay's fold under a planted fault that takes each verified block's own LSN for
+/// its command's start, and the rule is given each landed block's true start, the command's first LSN. The planted
+/// load reads damage, and is not installable, where a landed block stands above the lowest missing one; the rule
+/// reads the tail there. On a run of first blocks the planted load reads the tail, as the rule does, and is
+/// installable. The case takes each set's hole from its trailing ones and its class from whether the set is a run of
+/// first blocks. By hand, 17 sets are, from none of the blocks to all 16, and 65,536 less 17 is 65,519.
+#[test]
+fn control_a_load_that_reads_each_block_as_its_own_command_parts_from_the_rule() {
+    let base = base();
+    let own = sent(&mut log_of(SESSION, REGION, RUN), &changes(&base, RUN));
+    let suffix = suffix_of(SESSION, REGION, REGION, REGION + RUN as u64 + 1);
+    let (mut agreed, mut parted) = (0_u32, 0_u32);
+    for landed in 0..1_u32 << RUN {
+        let mut bytes = vec![0; (RUN + 1) * UNIT_LEN];
+        let mut blocks = [At::Hole; RUN + 1];
+        let whole = |(n, _): &(usize, _)| landed >> n & 1 == 1;
+        for (n, (start, unit)) in own.iter().enumerate().filter(whole) {
+            bytes[n * UNIT_LEN..][..UNIT_LEN].copy_from_slice(&unit[..]);
+            blocks[n] = At::Landed { start: *start };
+        }
+        PLANT.set(Some(Plant::OwnStart));
+        let (_, damage, tails, installable) = folded(&base, suffix, &bytes, 0);
+        PLANT.set(None);
+        let hole = REGION + u64::from(landed.trailing_ones());
+        let agrees = landed & (landed + 1) == 0;
+        let planted = match agrees {
+            true => {
+                agreed += 1;
+                (vec![], vec![hole])
+            }
+            false => {
+                parted += 1;
+                (vec![hole], vec![])
+            }
+        };
+        assert_eq!(
+            (
+                (damage, tails),
+                installable,
+                by_the_rule(REGION, REGION, &blocks)
+            ),
+            (planted, agrees, Verdict::Tail(hole)),
+            "{landed:#018b}: the planted load's damage and tails, whether it is installable, and the rule"
+        );
+    }
+    assert_eq!(
+        (agreed, parted),
+        (17, 65_519),
+        "control: a load that reads each block as its own command takes 65,519 of the 65,536 sets for damage"
+    );
+}
 
 fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> Folded {
     let limits = LoadLimits {
@@ -245,7 +301,8 @@ fn folded(base: &[CaptureEntry], suffix: Suffix, bytes: &[u8], edge: usize) -> F
     let live = live.iter().map(|member| member.entry());
     let lsns = |holes: &[Hole]| holes.iter().map(|hole| hole.lsn).collect();
     let (damage, tails) = (lsns(&report.damage), lsns(&report.tails));
-    (kept.cloned().chain(live).collect(), damage, tails)
+    let entries = kept.cloned().chain(live).collect();
+    (entries, damage, tails, report.installable())
 }
 
 fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<u32> {
@@ -268,7 +325,7 @@ fn misread(sets: impl Iterator<Item = u32>, edge: impl Fn(u32) -> usize) -> Vec<
             blocks[n] = At::Landed { start: *start };
         }
         let suffix = suffix_of(SESSION, REGION, REGION, REGION + blocks.len() as u64);
-        let (entries, damage, tails) = folded(&base, suffix, &bytes, edge(*landed));
+        let (entries, damage, tails, _) = folded(&base, suffix, &bytes, edge(*landed));
         match by_the_rule(REGION, REGION, &blocks) {
             Verdict::Tail(hole) => {
                 let ahead = &changes[..(hole - REGION) as usize];
@@ -535,9 +592,11 @@ fn a_resend_that_ends_at_the_region_s_last_unit_carries_the_failed_command_s_blo
     }
 }
 
-fn replacements(run: usize) -> (Vec<(u64, Unit)>, Vec<CaptureEntry>, Vec<u64>) {
+type Replaced = (Vec<(u64, Unit)>, Vec<CaptureEntry>, Vec<u64>, Vec<Record>);
+
+fn replacements(run: usize) -> Replaced {
     let mut log = log_of(SESSION, 0, run);
-    let (mut old, mut placed) = (Vec::new(), Vec::new());
+    let (mut old, mut placed, mut changes) = (Vec::new(), Vec::new(), Vec::new());
     while log.head() < RUN as u64 {
         let slot = placed.len();
         let earlier = wide(2 * slot, 8 * slot as u64, 1);
@@ -550,6 +609,7 @@ fn replacements(run: usize) -> (Vec<(u64, Unit)>, Vec<CaptureEntry>, Vec<u64>) {
         };
         placed.push(log.append(1, &change).expect("the log takes the PUT") >> LSN_SHIFT);
         old.push(earlier);
+        changes.push(change);
     }
     let mut blocks = Vec::new();
     while let Some((start, units)) = take_run(&mut log, RUN) {
@@ -559,7 +619,8 @@ fn replacements(run: usize) -> (Vec<(u64, Unit)>, Vec<CaptureEntry>, Vec<u64>) {
     assert_eq!(blocks.len(), RUN, "sixteen full blocks");
     placed.retain(|lsn| *lsn < RUN as u64);
     old.truncate(placed.len());
-    (blocks, old, placed)
+    changes.truncate(placed.len());
+    (blocks, old, placed, changes)
 }
 
 #[test]
@@ -567,7 +628,7 @@ fn a_lost_block_of_the_last_completed_command_reverts_its_own_replacements_alone
  {
     let mut most = Vec::new();
     for run in [1, RUN] {
-        let (blocks, old, placed) = replacements(run);
+        let (blocks, old, placed, changes) = replacements(run);
         let own = suffix_of(SESSION, 0, 0, RUN as u64 + 1);
         let mut reverted_at = Vec::new();
         for lost in 0..RUN {
@@ -578,11 +639,16 @@ fn a_lost_block_of_the_last_completed_command_reverts_its_own_replacements_alone
                 };
                 true
             });
+            let row = format!("run {run}, lost block {lost}");
             if run == 1 && lost + 1 < RUN {
                 assert_eq!(verdict_of(&load), Verdict::Damage(lost as u64));
+                assert!(!load.installable(), "{row}: {:?}", load.report);
                 continue;
             }
             assert_eq!(verdict_of(&load), Verdict::Tail(lost as u64), "run {run}");
+            assert!(load.installable(), "{row}: {:?}", load.report);
+            let ended = placed.iter().filter(|lsn| **lsn < lost as u64).count();
+            assert_eq!(load.entries, held(&old, &changes[..ended]), "{row}");
             let reverted: Vec<bool> = old.iter().map(|old| load.entries.contains(old)).collect();
             let behind: Vec<bool> = placed.iter().map(|lsn| *lsn >= lost as u64).collect();
             assert_eq!(reverted, behind, "run {run}, block {lost}");

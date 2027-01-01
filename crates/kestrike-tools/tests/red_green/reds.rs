@@ -343,3 +343,41 @@ fn a_runner_that_does_not_complete_or_document_a_leg_is_refused() {
         fx.assert_checkout_unchanged();
     }
 }
+
+/// A leg whose `artifact.json` is a named pipe with no writer is refused for its missing evidence,
+/// and the run waits for no writer: the receipt holds the leg's `evidence_error`, which names the
+/// artifact as no regular file. A read whose open waits for a writer holds the run until the
+/// fixture's bound ends it.
+#[test]
+fn a_leg_whose_artifact_is_a_pipe_is_refused_and_the_run_waits_for_no_writer() {
+    for (leg, plan, reason) in [
+        (
+            "base",
+            r#"{"base": {"stub": "pipe"}}"#,
+            format!("the base leg failed but {NO_EVIDENCE}: reproduced"),
+        ),
+        (
+            "head",
+            r#"{"base": {"stub": "real"}, "head": {"stub": "pipe"}}"#,
+            format!("the head leg passed but {NO_EVIDENCE}: not reproduced"),
+        ),
+    ] {
+        let fx = Fixture::new();
+        let env = super::signals::stub_env(&fx, &[]);
+        fx.plan(plan);
+        let done = fx.run(|call| call.env = Some(env.clone()));
+        assert_eq!(done.code, 1, "{leg}: {}", done.shown());
+        let line = done.line();
+        assert!(
+            line.starts_with(&format!("red-green refused: {reason}")),
+            "{leg}: {line}"
+        );
+        let (_, receipt) = fx.receipt(&done);
+        let error = text(at(at(at(&receipt, "legs"), leg), "evidence_error"));
+        assert!(
+            error.ends_with("/artifact.json: the entry is no regular file"),
+            "{leg}: {error}"
+        );
+        fx.assert_checkout_unchanged();
+    }
+}

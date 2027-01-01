@@ -174,6 +174,7 @@ mod metadata;
 mod metadata_submit_clock_tests;
 #[cfg(test)]
 mod metadata_tests;
+pub(crate) use metadata::BOOTSTRAP_COMMAND_BOUND_US;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
 mod next_start;
@@ -399,4 +400,4 @@ pub use touches::ReadCount;
 pub use write::WriteProgress;
 pub(crate) use write::{ClientWrites, Company, WriteSet};
 #[cfg(test)]
-pub(crate) use write::{ENDED_AT, ENDED_SETS};
+pub(crate) use write::{ENDED_AT, ENDED_SETS, FULL_FROM_US, FULL_MOST_US, FULL_PART, FULL_STEP_US};

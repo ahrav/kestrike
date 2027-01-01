@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-cold-journal-clear-on-format-and-reset",
+  "kind": "contract-change",
+  "changed": "The invariant of the obligation record cold-journal-clear-on-format-and-reset gains one sentence behind 'One failed clear retries its own range.', and every other sentence stands word for word. New: 'A start whose cold open issued a zero write to the delta region writes no root and no suffix block and opens no volume, whether the device answers that write Written or, over a first format, with an error once or past its retries, or never, and also, over a first format, where the zeros of the one attempt that it answered with an error, and whose retry it answered Written, land behind the start's end: unless a crash cuts it, it ends Bootstrapping with its storage closed, or MetadataFailed.' No production code and no model changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "cold-journal-clear-on-format-and-reset",
+    "reason": "The record said for a marked survey, for a failed or marked read-back and for an exhausted retry that no root is written. It said nothing of a suffix block of the start that zeroed, and no case landed the zeros of a zero write behind its error answer. The new case storage::volume::format_clear_tests::a_failed_zero_write_that_lands_behind_its_start_s_end_meets_no_root_and_no_suffix_block_of_that_start_and_the_next_tenure_loads_whole does: behind that landing the start's storage stays closed, no root stands, and its log of submitted writes holds its two zero writes alone, although its suffix log has blocks to write. The record's two controls send the start that zeroed on to its roots, and the same landing then takes that start's own suffix block."
+  }
+}

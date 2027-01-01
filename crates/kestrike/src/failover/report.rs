@@ -4,10 +4,9 @@
 //!
 //! The body uses big-endian values at fixed offsets behind a 4-byte magic and a 2-byte schema
 //! version, a decoder that accepts exactly the encodings its encoder produces, and errors that name the first
-//! failed check. A 48-byte header (`HRPT`, schema, writer host, boot nonce, sequence, seal time, entry count, a zero
-//! byte) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s format, and a
-//! 32-byte tag. At schema 16 the header's last byte counts the second owners, whose parts stand between the entries
-//! and the tag ([`SecondOwner`]).
+//! failed check. A 48-byte header (`HRPT`, schema, writer host, boot nonce, sequence, seal time, entry count,
+//! second-owner count) precedes the host part, one [`ENTRY_LEN`]-byte entry per volume in [`VolumeEntry::encode`]'s
+//! format, one part per [`SecondOwner`] and a 32-byte tag.
 //!
 //! [`SCHEMA`] fixes the layout, the label tables, the unavailable encodings, the decoder's field rules and the
 //! units, rate windows and counter reset points below. A production build's first sealed report freezes them. After
@@ -43,13 +42,15 @@
 //!   within the shard; the recovery attempt count and the detector's nomination count restart under a new
 //!   `WriterId::boot`. The contract's `resets` map names each count's reset identity, and its `reset_identities`
 //!   map gives the report fields that key each identity.
-//! - HELD-SHAPE: a restart that ended held at a named check reports one diagnostic entry, whose shape
+//! - HELD-SHAPE: a restart that ended held at a named check hands its host one diagnostic entry, whose shape
 //!   [`VolumeEntry::held_shape`] names: role `Owner`, phase `Held`, the exit label `held`, its recovery part, and as
 //!   its tenure the `(g, 2E)` of the `(g, owner, E)` its refusal names ([`held_tenure`]), a record the restart read
-//!   or the one its acknowledged bump wrote. The tenure identifies that record and can equal the tenure of the
-//!   earlier session that set `E`. Every other field reads null or unavailable, so the entry starts a series of
-//!   its recovery part alone. The decoder accepts an entry of phase held beside a tenure and a refused recovery
-//!   part whose next step is `hold` only in one of the held shapes.
+//!   or the one its acknowledged bump wrote. A bump for which the store client returned a denial, a rejection or a
+//!   failed condition builds none, and a hand-over can be given up, so a report without the entry does not show that
+//!   no restart held. The tenure identifies that record and can equal the tenure of the earlier session that set
+//!   `E`. Every other field of the entry handed over reads null or unavailable, so the entry starts a series of its
+//!   recovery part alone. The decoder accepts an entry of phase held beside a tenure and a refused recovery part
+//!   whose next step is `hold` only in one of the held shapes.
 //! - WAITING-TARGET: a waiting standby's entry whose last attempt is a takeover carries the [`held_tenure`] of the
 //!   takeover's target `(g, owner, E)` as its tenure ([`VolumeEntry::waiting_takeover`]). That tenure is the
 //!   predecessor's, the session the takeover would preempt.
@@ -165,7 +166,7 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 15;
+pub const SCHEMA: u16 = 16;
 pub const READS: (u16, u16) = (9, 16);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
@@ -220,7 +221,7 @@ pub fn wide_count(count: u64) -> u32 {
 /// A flag byte, the first-damage label, three 8-byte entry and unit counts, four 4-byte unit and suffix counts and
 /// four 8-byte suffix and slot counts.
 const RETENTION: usize = 2 + 3 * 8 + 4 * 4 + 4 * 8;
-/// Magic (4), schema (2), writer host (8), boot (16), sequence (8), seal time (8), entry count (1), zero byte (1).
+/// Magic (4), schema (2), writer host (8), boot (16), sequence (8), seal time (8), entry count (1), second-owner count (1).
 const HEADER_LEN: usize = 48;
 /// The era (4), the flagged digest (33), seven headroom gauges, the health label, the detector's peer gauge and
 /// two flagged values, the producer gauge, the host recovery I/O gauge and the writer's instance field.
@@ -938,8 +939,10 @@ pub struct VolumeEntry {
     /// A planned same-host restart runs; bit 2.
     pub roll_active: Option<bool>,
     /// The tenure owes a checkpoint publication that no Publish has settled: its suffix asks for one, its suffix
-    /// reservation was refused and its log stays closed until one commits, or it opened cold, over a record that
-    /// names no checkpoint, and owes its first; bit 3.
+    /// reservation was refused and its log stays closed until one commits, it opened cold, over a record that
+    /// names no checkpoint, and owes its first, its warm load holds its fills until one names another slot, its
+    /// warm load left units out, which stay held while the tenure takes fills until one settles, or the capture
+    /// start's reading of the log ahead found one due from the log's pace; bit 3.
     pub publication_due: Option<bool>,
     pub times: RecoveryTimes,
     /// The warm load's retention account, `None` until the load commits or ends `Unloadable`, `Collided` or
@@ -1064,7 +1067,7 @@ pub struct Retention {
     pub expired: Option<u64>,
     /// Units the warm bootstrap's allocator holds restored.
     pub held_units: u64,
-    /// Slot units that failed a check, and slot units the device could not read.
+    /// Slot units that failed a check, and slot units the device could not read or whose two reads differ.
     pub failed_units: u32,
     pub unread_units: u32,
     pub disputed_units: Option<u16>,
@@ -1072,9 +1075,9 @@ pub struct Retention {
     /// Suffixes whose first hole is damage, and suffixes whose first hole ends their unflushed tail.
     pub suffix_damage: u32,
     pub suffix_tails: u32,
-    /// Suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read failed,
-    /// the region end of each suffix recorded longer than its region, and the first LSN a replay that refused its
-    /// limits leaves unread.
+    /// Suffix inserts behind their suffix's first hole, and the replay's unread markers: the LSNs whose read failed
+    /// or whose two reads differ, the region end of each suffix recorded longer than its region, and the first LSN a
+    /// replay that refused its limits leaves unread.
     pub suffix_dropped: u64,
     pub suffix_unread: u64,
     pub suffix_wide: Option<u64>,
@@ -1131,8 +1134,9 @@ thread_local! {
 }
 
 impl Recovery {
-    /// Whether this is the recovery part of a restart held after a bump whose reply is unknown: kind `restart`,
-    /// outcome `refused`, check `bump`, next `hold` and store class `unknown`.
+    /// Whether this is the recovery part of a restart held after a bump that the store client returned as unknown, one
+    /// throttled first and then refused or not sent among them: kind `restart`, outcome `refused`, check `bump`, next
+    /// `hold` and store class `unknown`.
     pub fn unknown_bump_hold(&self) -> bool {
         #[cfg(test)]
         let store = (self.store).map(|class| match ANY_STORE_CLASS.get() {
@@ -1861,7 +1865,8 @@ pub fn held_tenure(read: Target) -> Option<(ShardGeneration, ActivatedEpoch)> {
     epoch.is_activated().then_some((read.generation, epoch))
 }
 
-/// [`VolumeEntry::held_shape`] classifies the final entry of an incarnation that ended held.
+/// The shapes [`VolumeEntry::held_shape`] tells apart among the final entries of incarnations that ended held. Such an
+/// entry can have none of them, as one that names no tenure does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeldShape {
     BumpUnknown,
@@ -2000,15 +2005,16 @@ impl VolumeEntry {
             && self.serving == Some(serving::State::Serving)
     }
 
-    /// Whether this is the diagnostic entry of a restart held after a bump whose reply is unknown (HELD-RESTART): role
-    /// `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery part of
-    /// [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flip, exit
-    /// request, count or duration. Its tenure is [`held_tenure`] of the `(g, owner, E)` the restart read: the shard
-    /// record stands at `E` or, when the bump committed, at `E + 1`. That tenure names no session of the held
-    /// incarnation and can equal the tenure of the earlier session whose bump set `E`, so a reader that keys a series
-    /// or a join on an entry's tenure tells this entry apart by this predicate. A decoded entry of phase `Held` beside
-    /// that recovery part and a tenure meets it, since [`VolumeEntry::decode`] refuses that phase, recovery part and
-    /// tenure in any other shape.
+    /// Whether this is the diagnostic entry of a restart held after a bump that the store client returned as unknown
+    /// (HELD-RESTART): role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, the recovery
+    /// part of [`Recovery::unknown_bump_hold`], and every other field absent or unavailable, so no serving state, flip,
+    /// exit request or count. Two parts are exempt from that: the recovery's age, and the exit that an incarnation
+    /// ahead of this one ended with, which the agent can lay beside the entry. Its tenure is [`held_tenure`] of the
+    /// `(g, owner, E)` the restart read: the shard record stood at `E` or, when the bump committed, at `E + 1`, until
+    /// another write moved it. That tenure names no session of the held incarnation and can equal the tenure of the
+    /// earlier session whose bump set `E`, so a reader that keys a series or a join on an entry's tenure tells this
+    /// entry apart by this predicate. A decoded entry of phase `Held` beside that recovery part and a tenure meets
+    /// it, since [`VolumeEntry::decode`] refuses that phase, recovery part and tenure in any other shape.
     pub fn held_restart(&self) -> bool {
         self.held_shape() == Some(HeldShape::BumpUnknown)
     }
@@ -2059,14 +2065,16 @@ impl VolumeEntry {
 
     /// Whether this is the final entry of a bring-up held on a warm load (HELD-LOAD):
     /// role `Owner`, a tenure at an activated epoch, phase `Held`, the exit label `held`, a served count of zero, a
-    /// recovery part other than [`Recovery::unknown_bump_hold`], one of the two endings below, and every other field
-    /// absent or unavailable, so no serving state, flag or duration. An ending is metadata `unloadable` with the
-    /// load's refusal, its cause where the warm report names one and the retention account when the load's stage
-    /// recorded one, or metadata `collided` or `metadata-failed` with no refusal, no cause, the retention account
-    /// and the recovery part of a sequence that ended: its outcome is `completed` or absent, and it names no check,
-    /// no next step and no store class ([`VolumeEntry::held_unrefused_load`]). The hand-over writes the recovery of
-    /// the sequence that acquired the tenure, which completed, so an entry of either label beside a recovery that
-    /// reads `refused` or `running` is none of its entries and reads by each reader's standing rule.
+    /// recovery part whose outcome is not `refused`, one of the two endings below, and every other field absent or
+    /// unavailable, so no serving state and no flag. Two parts are exempt from that: the exit that an incarnation
+    /// ahead of this one ended with, which the agent can lay beside the entry, and the recovery's age. An ending is
+    /// metadata `unloadable` with the load's refusal, its cause where the warm report names one and the retention
+    /// account when the load's stage recorded one, or metadata `collided` or `metadata-failed` with no refusal, no
+    /// cause, the retention account and the recovery part of a sequence that ended: its outcome is `completed` or
+    /// absent, and it names no check, no next step and no store class ([`VolumeEntry::held_unrefused_load`]). The
+    /// hand-over writes the recovery of the sequence that acquired the tenure, which completed. So an entry whose
+    /// recovery reads `refused`, or reads `running` beside metadata `collided` or `metadata-failed`, is no held
+    /// load's and reads by each reader's standing rule.
     /// Its tenure is the `(g, 2E)` of the session its own incarnation activated, so the entry stands at
     /// the record's tenure until a later write moves the record, and its served count is the first reading of that
     /// tenure's series.
@@ -2087,7 +2095,7 @@ impl VolumeEntry {
             ended_exit: self.ended_exit,
             ..Self::unobserved(self.volume, self.shard)
         };
-        let bump = self.recovery.unknown_bump_hold() || self.recovery.refused_bump_hold();
+        let refused = self.recovery.outcome == Some(RecoveryOutcome::Refused);
         let ending = match self.metadata {
             Some(Metadata::Unloadable) => self.load_refusal.is_some(),
             Some(Metadata::Collided | Metadata::MetadataFailed) => {
@@ -2101,7 +2109,7 @@ impl VolumeEntry {
             }
             _ => false,
         };
-        activated && ending && !bump && self.classed() && *self == held
+        activated && ending && !refused && self.classed() && *self == held
     }
 
     /// Whether this is a held load's final entry ([`VolumeEntry::held_load`]) whose load ended `collided` or
@@ -3443,8 +3451,21 @@ impl Writer {
 
     /// The body of this writer's report of `host` and `entries` in `slot`: every byte before the tag, in a buffer
     /// with room for the tag.
-    fn encode(&self, host: &HostState, entries: &[VolumeEntry], slot: Slot) -> Vec<u8> {
-        self.encode_as::<ENTRY_LEN>(SCHEMA, host, entries, slot)
+    fn encode(
+        &self,
+        host: &HostState,
+        entries: &[VolumeEntry],
+        second_owners: &[SecondOwner],
+        slot: Slot,
+    ) -> Vec<u8> {
+        let mut out = self.encode_as::<ENTRY_LEN>(SCHEMA, host, entries, slot);
+        out[HEADER_LEN - 1] = second_owners.len() as u8;
+        out.reserve(second_owners.len() * SECOND_LEN + TAG_LEN);
+        for second in second_owners {
+            out.extend([second.entry, second.ranges, second.index]);
+            out.extend_from_slice(&entry_bytes::<ENTRY_LEN>(&second.reading)[VOLUME..]);
+        }
+        out
     }
 
     fn encode_as<const N: usize>(
@@ -3538,17 +3559,39 @@ impl Writer {
         sealed_at_us: u64,
         elapsed_us: u64,
     ) -> Result<Vec<u8>, SealError> {
-        let fits = entries.len() <= MAX_ENTRIES;
+        self.seal_owners(host, entries, &[], sealed_at_us, elapsed_us)
+    }
+
+    pub fn seal_owners(
+        &mut self,
+        host: &HostState,
+        entries: &[VolumeEntry],
+        second_owners: &[SecondOwner],
+        sealed_at_us: u64,
+        elapsed_us: u64,
+    ) -> Result<Vec<u8>, SealError> {
+        let fits = entries.len() + second_owners.len() <= MAX_ENTRIES;
         let slot = (self.envelope).slot(fits, sealed_at_us, elapsed_us)?;
-        let bytes = self.encode(host, entries, slot);
+        let placed = second_owners.iter().all(|second| {
+            (entries.get(usize::from(second.entry)))
+                .is_some_and(|entry| entry.volume == second.reading.volume)
+        });
+        let unplaced = SealError::Field(ReportError::SecondOwner(SecondOwnerRefusal::Entry));
+        placed.then_some(()).ok_or(unplaced)?;
+        let bytes = self.encode(host, entries, second_owners, slot);
         // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
         // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
-        let stated = (entries.iter())
+        let readings = || {
+            entries
+                .iter()
+                .chain(second_owners.iter().map(|second| &second.reading))
+        };
+        let stated = readings()
             .all(|e| e.witness != Some(false) && (e.witness.is_none() || e.retention.is_some()));
         field(stated).map_err(SealError::Field)?;
         let host = self.envelope.id.host;
-        self.carried = (entries.iter())
+        self.carried = readings()
             .filter_map(|entry| Carried::of(host, entry))
             .collect();
         Ok(self.envelope.close(&self.key.0, DOMAIN, bytes, slot))

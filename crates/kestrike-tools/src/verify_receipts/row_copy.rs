@@ -6,13 +6,20 @@
 //! Invariants: at its making, and at each comparison that a run makes of it, a copy stands
 //! only where its `HEAD` is the judged commit and its files are the commit's, but for the one
 //! line of a mutant. Between two comparisons the copy is its children's to write, and the
-//! limits below say what a comparison does not show. Its removal leaves neither the scratch directory nor an entry of the tree's
-//! worktree list behind, and a run that could not remove its copy ends as a refusal:
-//! [`Scratch::within`] is the one way to a copy, and it removes the copy behind the work, but
-//! for a copy in which a child of the run was not seen to stop: that copy stays, named by the
-//! run's refusal, since a process may still write there. The
-//! command installs the signal handlers ahead of its first copy, so SIGINT, SIGTERM and SIGHUP
-//! are recorded and the run ends through the removal.
+//! limits below say what a comparison does not show. Its removal leaves neither the scratch
+//! directory nor an entry of the tree's worktree list behind, and a run that could not remove
+//! its copy ends as a refusal: [`Scratch::within`] is the one way to a copy, and it removes the
+//! copy behind the work, but for a copy in which a child of the run was not seen to stop: that
+//! copy stays, named by the run's refusal, since a process may still write there. So does a
+//! copy that [`strayed`] stops at: one that holds a directory of another file system than its
+//! own, one at whose name or at whose worktree's another entry stands than the directory that
+//! was made there, and one that cannot be read to tell, and in the same three ways one for
+//! whose worktree the directory that Git keeps in the repository's own does not stand as it was
+//! made, or is joined to it no more. A run asks behind the add, ahead of the copy's first use, behind
+//! each of its children,
+//! by [`Scratch::stands`], and ahead of the removal's first step, by [`removal`], and removes
+//! nothing there. The command installs the signal handlers ahead of its first copy, so SIGINT,
+//! SIGTERM and SIGHUP are recorded and the run ends through the removal.
 //!
 //! Limits: a process that SIGKILL, another signal than those three or an abort ends leaves its
 //! copy, the directory `verify-receipts-row-*` under the temporary directory with its entry in
@@ -38,12 +45,19 @@
 //! user id or saved set-user-ID is the sender's real or effective user id: a member is out
 //! of reach once both of those ids are another user's, and a program that takes only an
 //! effective user id from its file keeps its caller's real user id and stays in reach.
+//! What the removal's question does not see stands at the module of [`strayed`]: the
+//! removal takes the files of a file system that is mounted behind that question, and of a bind
+//! mount of the copy's own one, and goes by a name that a process named above moves behind it.
+//! What a child moved below the copy from elsewhere on its file system goes with the copy, and
+//! the lane's receipt replaces one that a child left in the evidence directory.
 //!
 //! What a comparison does not show. A mutant's copy is held to the judged commit, but for the
 //! mutant's one line, ahead of the first rerun and behind each rerun: a rerun's child that
-//! changes tracked bytes or `HEAD` and restores them inside its own run is not detected. A
+//! changes tracked bytes or `HEAD` and restores them inside its own run is not detected. The copy
+//! in which a plan reads a target's place is compared behind that reading. A
 //! clean-tree run's copy is compared at its making and behind the lane's two steps, not
-//! between them and not inside them. A change of a tracked file or of `HEAD` that stands at
+//! between them and not inside them, and the Loom lane's once more behind its last reading of the
+//! Cargo configuration, which follows those steps. A change of a tracked file or of `HEAD` that stands at
 //! that end is refused. A child of the lane (its script, a test of the suite, a process they
 //! start) that changes tracked bytes or `HEAD` and restores them ahead of that comparison,
 //! itself or through a later child, is not detected: the first step is one child that runs
@@ -67,17 +81,19 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::os::unix::ffi::OsStringExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use sha1::Sha1;
 
 use super::contract::git_read;
 use super::fault::Fault;
-use super::pointer_sides::Tree;
+use super::pointer_sides::{Departure, Stands, departure};
 use super::row_receipt::refusal;
 use crate::environ::{self, Environ};
+use crate::json::Object;
 use crate::ownership::{foreign_toolchain_paths, real_uid};
 use crate::paths::realpath;
 use crate::red_green::tree::{
@@ -85,7 +101,8 @@ use crate::red_green::tree::{
 };
 use crate::temp_dir::make_temp_dir;
 use crate::text::Text;
-use crate::tools::pre_push_checks::scratch_refusal;
+use crate::tools::cargo_config::{Unread, merged};
+use crate::tools::pre_push_checks::{Made, Stray, Worktree, scratch_refusal, strayed};
 
 /// `git` is the standard output of `git -C <top> <words>` in `environ` as text, less the white
 /// space at its end, and a refusal that names the words where Git exits other than 0. Git is
@@ -368,11 +385,13 @@ pub(super) fn temporary(
 pub(super) struct Scratch<'a> {
     top: &'a Path,
     environ: &'a Environ,
-    scratch: PathBuf,
+    /// The scratch directory and the worktree's directory in it, each as it was made.
+    scratch: Made,
+    worktree: Worktree,
     commit: String,
     entries: Entries,
     open: bool,
-    /// Whether the copy stays behind the run: set by [`Scratch::kept`] alone.
+    /// Whether the copy stays behind the run: set by [`Scratch::stays`] and [`Scratch::stands`].
     keep: Cell<bool>,
 }
 
@@ -380,8 +399,8 @@ impl<'a> Scratch<'a> {
     /// `within` makes a scratch copy of `commit`, runs `work` on it and removes the copy: the
     /// end of `work` where the removal passed, and a refusal where it failed, which names both
     /// where both failed. A panic of `work` removes what it can. A copy that `work` marked
-    /// through [`Scratch::kept`] is not removed, and the run ends with the error of `work`,
-    /// which names the copy.
+    /// through [`Scratch::stays`] or [`Scratch::stands`] is not removed, and the run ends with
+    /// the error of `work`, which names the copy.
     ///
     /// # Errors
     ///
@@ -397,7 +416,7 @@ impl<'a> Scratch<'a> {
     }
 
     /// `new` makes a directory under the temporary directory `environ` names, by
-    /// [`named_root`], and adds `commit` there as a detached worktree of the repository at `top`,
+    /// [`named_root`], with the worktree's directory in it, and adds `commit` there as a detached worktree of the repository at `top`,
     /// with hooks off. The command names there the directory that [`temporary`] returned, so a
     /// copy stands under the root that the run checked ahead of its first file: a directory
     /// that is not its own resolution is refused, and no other is taken in its place. The temporary directory is one that the caller alone controls, by the
@@ -407,7 +426,8 @@ impl<'a> Scratch<'a> {
     ///
     /// # Errors
     ///
-    /// The temporary directory is named by a path that is not its own resolution, stands inside `top`, another user owns or can write it, a
+    /// The temporary directory is named by a path that is not its own resolution, is no UTF-8 or
+    /// holds a control character, stands inside `top`, another user owns or can write it, a
     /// directory above it or a Cargo or rustup configuration entry there, which holds for a
     /// plain `/tmp`, Git lists no tree of `commit`, the commit lists a link whose target leads
     /// or can lead outside it, by [`strays`], the
@@ -423,6 +443,14 @@ impl<'a> Scratch<'a> {
                 named.display(),
                 root.display()
             )));
+        }
+        if root
+            .to_str()
+            .is_none_or(|root| root.contains(char::is_control))
+        {
+            return Err(unmade(
+                &"the path of the temporary directory is no UTF-8 or holds a control character, so no line of the run could name a copy there; set TMPDIR to another directory",
+            ));
         }
         if root.starts_with(realpath(top).map_err(|error| unmade(&error))?) {
             return Err(unmade(&"the temporary directory stands inside the tree"));
@@ -441,10 +469,12 @@ impl<'a> Scratch<'a> {
             return Err(unmade(&stray));
         }
         let scratch = make_temp_dir("verify-receipts-row-", &root).map_err(|e| unmade(&e))?;
+        let [scratch, worktree] = directories(scratch)?;
         let copy = Self {
             top,
             environ,
             scratch,
+            worktree: Worktree::new(worktree),
             commit: commit.to_owned(),
             entries,
             open: true,
@@ -456,8 +486,11 @@ impl<'a> Scratch<'a> {
         }
     }
 
-    /// `added` adds `commit` as the copy's worktree and holds its `HEAD` and its files to the
-    /// commit.
+    /// `added` adds `commit` as the copy's worktree, reads the directory that Git keeps for it,
+    /// by [`Worktree::registered`], asks whether the copy stands as it was made, by
+    /// [`Scratch::stands`], and holds its `HEAD` and its files to the commit. The question comes ahead
+    /// of the copy's first use: a program that Git starts for the checkout, as a filter of the
+    /// caller's configuration, runs during the add.
     fn added(&self, commit: &str) -> Result<(), Fault> {
         let tree = self.tree();
         let place = tree
@@ -470,12 +503,14 @@ impl<'a> Scratch<'a> {
             "add",
             "--quiet",
             "--detach",
+            place,
+            commit,
         ];
-        git(
-            self.top,
-            self.environ,
-            &[&add[..], &[place, commit]].concat(),
-        )?;
+        // What Git printed is not read: an add that passed has registered the worktree.
+        let failed = || refusal(format!("git {} failed", add.join(" ")));
+        git_read(self.top, self.environ, &add.map(OsStr::new))?.ok_or_else(failed)?;
+        self.worktree.registered()?;
+        self.stands()?;
         let head = git(&tree, self.environ, &["rev-parse", "HEAD"])?;
         match self.differs(None)? {
             _ if head != commit => Err(unmade(&"its HEAD is not the judged commit")),
@@ -486,12 +521,12 @@ impl<'a> Scratch<'a> {
 
     /// The copy's worktree.
     pub(super) fn tree(&self) -> PathBuf {
-        self.scratch.join("tree")
+        self.worktree.tree.path.clone()
     }
 
     /// The path of `name` in the scratch directory, beside the worktree.
     pub(super) fn beside(&self, name: &str) -> PathBuf {
-        self.scratch.join(name)
+        self.scratch.path.join(name)
     }
 
     /// `fresh` makes the directory `name` beside the worktree, with
@@ -513,7 +548,7 @@ impl<'a> Scratch<'a> {
     /// entry stands there. An entry that stands is taken only where it reads, with no link
     /// followed, as a directory that the caller owns with no access for another user: a child
     /// of the copy can leave a link or another entry at the name, which the next child would
-    /// take as its temporary directory, or the next rerun of a mutant run as its home
+    /// take as its temporary directory, or the next child of a mutant run as its home or build
     /// directory, and write below it outside the copy.
     ///
     /// # Errors
@@ -534,6 +569,23 @@ impl<'a> Scratch<'a> {
         }
     }
 
+    /// `stands` asks behind a child's run in the copy what the removal asks, by [`strayed`]:
+    /// whether the scratch directory and the worktree's still stand at their names and hold no
+    /// directory of another file system. A child can move either directory and leave a link at
+    /// its name to another worktree of the commit: every comparison of the copy passes through
+    /// that link, and a later write by the name goes outside the copy, as one below a mount
+    /// goes into the file system that is mounted there. A copy whose names lead nowhere does not
+    /// stand either, since every later step needs it. The run asks as well behind a child that it
+    /// starts otherwise than as a child of the arm, the reading of the Cargo configuration, and
+    /// ahead of the lane's receipt, which it writes itself. A copy that does not stand is kept.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of [`unstrayed`], which names the copy.
+    pub(super) fn stands(&self) -> Result<(), Fault> {
+        unstrayed(&self.scratch, &self.worktree, true).inspect_err(|_| self.keep.set(true))
+    }
+
     /// `held` holds the copy's `HEAD` to the judged commit behind a child's run in the copy.
     /// The comparison of the copy's files reads no `HEAD`, so a child that moved it, with the
     /// files as they stood, leaves a copy that is none of the one commit a receipt names.
@@ -545,32 +597,39 @@ impl<'a> Scratch<'a> {
         let head = git(&self.tree(), self.environ, &["rev-parse", "HEAD"])?;
         match head == self.commit {
             true => Ok(()),
-            false => Err(refusal(format!(
-                "the scratch copy's HEAD names {head} behind a child's run in it, not the judged commit {}",
-                self.commit
-            ))),
+            false => Err(self.elsewhere(&head)),
         }
     }
 
-    /// `entire` holds the copy's worktree to each entry of the judged commit behind a lane's
-    /// own run in it, by the pointer rule's comparison of a file's bytes, kind and execute
-    /// bit ([`super::pointer_sides::Side::departs`]). A lane leaves its build in the worktree,
-    /// so a file that the commit does not name is passed over; a tracked file that a child
+    /// The refusal of a copy whose `HEAD` names `head`.
+    fn elsewhere(&self, head: &str) -> Fault {
+        refusal(format!(
+            "the scratch copy's HEAD names {head} behind a child's run in it, not the judged commit {}",
+            self.commit
+        ))
+    }
+
+    /// `unchanged` holds the copy to the judged commit, its `HEAD` and each entry that the commit
+    /// lists, by [`departure`]: a file's bytes, its kind and its execute bit. It is asked behind the
+    /// last child of the copy ahead of what the run takes from the copy as the commit's: the
+    /// evidence that a receipt step judges, or a target's place. A lane leaves its build in the
+    /// worktree, so a file that the commit does not name is passed over; a tracked file that a child
     /// rewrote, a registry among them, is one the receipt step would read under the judged
     /// commit's name.
     ///
     /// # Errors
     ///
-    /// A file of the copy is not held as the commit lists it, or cannot be compared, or the
+    /// The copy's `HEAD` names another commit or cannot be read; a file of the copy is not held as
+    /// the commit lists it, or cannot be compared; or the
     /// commit lists an entry that the comparison does not read, a submodule's among them.
-    pub(super) fn entire(&self) -> Result<(), Fault> {
-        let tree = self.tree();
-        match Tree::new(&tree, self.environ).at(&self.commit).departs()? {
+    pub(super) fn unchanged(&self) -> Result<(), Fault> {
+        match departure(&self.tree(), self.environ, &self.commit, Stands::Stored)? {
             None => Ok(()),
-            Some((file, Some(unread))) => Err(refusal(format!(
+            Some(Departure::Head(head)) => Err(self.elsewhere(&head)),
+            Some(Departure::Unread(file, unread)) => Err(refusal(format!(
                 "the judged commit lists {file}, which {unread}: the command has not compared the entry with the scratch copy, behind a child's run in it"
             ))),
-            Some((file, None)) => Err(refusal(format!(
+            Some(Departure::Entry(file)) => Err(refusal(format!(
                 "the scratch copy holds {file} otherwise than the judged commit lists it, behind a child's run in it"
             ))),
         }
@@ -581,11 +640,54 @@ impl<'a> Scratch<'a> {
     /// so a process may still write in the copy, and a removal under it would take the files
     /// from a live writer. The refusal names the directory and how to clear it.
     pub(super) fn kept(&self, child: &str, why: &dyn std::fmt::Display) -> Fault {
-        self.keep.set(true);
-        let scratch = self.scratch.display();
         refusal(format!(
-            "{child} was not seen to stop: {why}; the scratch copy {scratch} is kept, since a process may still write there: once none is left, clear it with `git worktree remove --force --force {scratch}/tree` and the directory's removal"
+            "{child} was not seen to stop: {why}; {}",
+            self.stays()
         ))
+    }
+
+    /// `stays` marks the copy as one that stays behind the run, since a process may still write
+    /// there, and gives the words of a refusal that say so and how the copy is cleared.
+    pub(super) fn stays(&self) -> String {
+        self.keep.set(true);
+        let scratch = &self.scratch.path;
+        let (scratch, cleared) = (scratch.display(), clearing(scratch));
+        format!(
+            "the scratch copy {scratch} is kept, since a process may still write there: {cleared}"
+        )
+    }
+
+    /// `config` is the Cargo configuration in effect at the worktree's top, read by [`merged`]
+    /// under `environ`, within `limit`, by the toolchain that `STABLE` names there or by the
+    /// caller's own Cargo. `at` opens the sentence of a refusal, and `ruled` ends it: what a
+    /// configuration that was not read leaves open.
+    ///
+    /// # Errors
+    ///
+    /// The reading gave no table: behind [`Unread::Running`] the copy stays, by
+    /// [`Scratch::stays`], and behind [`Unread::Ended`] it is removed as behind any refusal. Or
+    /// the copy does not stand behind that Cargo, by [`Scratch::stands`].
+    pub(super) fn config(
+        &self,
+        environ: &Environ,
+        limit: Duration,
+        at: &str,
+        ruled: &str,
+    ) -> Result<Object, Fault> {
+        let stable = environ::get(environ, "STABLE").map(OsString::as_os_str);
+        let read = merged(environ, self.tree().as_os_str(), stable, limit);
+        let config = read.map_err(|unread| {
+            let stays = match unread {
+                Unread::Running(_) => format!("; {}", self.stays()),
+                Unread::Ended(_) => String::new(),
+            };
+            let why = String::from(unread);
+            refusal(format!(
+                "{at}: the Cargo configuration in effect for the scratch copy cannot be read, so {ruled}: {why}{stays}"
+            ))
+        })?;
+        self.stands()?;
+        Ok(config)
     }
 
     /// `differs` is the first path at which the copy's worktree differs from the commit's
@@ -612,12 +714,13 @@ impl<'a> Scratch<'a> {
     }
 
     /// `close` removes the worktree and the scratch directory, and ends the copy: a copy that
-    /// could not be removed is not removed again at its drop. A copy that [`Scratch::kept`]
-    /// marked stays as it stands.
+    /// could not be removed is not removed again at its drop. A copy that [`Scratch::stays`] or
+    /// [`Scratch::stands`] marked stays as it stands.
     ///
     /// # Errors
     ///
-    /// The worktree stays listed or the directory stays.
+    /// The worktree stays listed or the directory stays, or [`removal`] refuses the copy for an
+    /// entry that it did not make there or could not read, with nothing removed.
     fn close(mut self) -> Result<(), Fault> {
         self.open = false;
         if self.keep.get() {
@@ -626,37 +729,141 @@ impl<'a> Scratch<'a> {
         self.removed()
     }
 
-    /// The removal. The second `--force` removes a locked worktree. Git drops a registration
-    /// whose directory is gone, so a removal that failed while the directory stood runs once
-    /// more behind it. The listing ends each record with a NUL, so a path with a line feed
-    /// reads as one record.
+    /// The removal of the copy, by [`removal`] with its two directories as they were made.
     fn removed(&self) -> Result<(), Fault> {
-        let tree = self.tree();
-        let place = tree.to_string_lossy();
-        let remove = ["worktree", "remove", "--force", "--force", &place];
-        let first = git(self.top, self.environ, &remove);
-        let cleared = match fs::remove_dir_all(&self.scratch) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        };
-        if first.is_err() {
-            let _ = git(self.top, self.environ, &remove);
-        }
-        let listed = git(
-            self.top,
-            self.environ,
-            &["worktree", "list", "--porcelain", "-z"],
-        )?;
-        if listed
-            .split('\0')
-            .any(|record| record == format!("worktree {place}"))
-        {
+        removal(self.top, self.environ, &self.scratch, &self.worktree)
+    }
+}
+
+/// How a copy that a run left behind is cleared, as the words of its refusal: every condition
+/// under which the two removals take the copy alone, since a refusal names the first entry that
+/// it met and there can be more, and Git's command with the worktree's path as one word of a
+/// POSIX shell. A copy whose worktree's files lead elsewhere gets no such words, by
+/// [`unstrayed`].
+fn clearing(scratch: &Path) -> String {
+    let tree = Text::from_os(scratch.join("tree").as_os_str());
+    let tree = crate::shell::join([&tree]);
+    format!(
+        "once no process of the run is left, nothing is mounted in the copy or in the directory that Git keeps for its worktree, the three are the directories that were made, and the worktree's `.git` and that directory's `gitdir` lead to each other, clear it with `git worktree remove --force --force {tree}` and the directory's removal"
+    )
+}
+
+/// `directories` makes the worktree's directory in `scratch`, which its caller has just made,
+/// and returns both as they were made.
+///
+/// # Errors
+///
+/// An entry stands at the worktree's name, or a directory cannot be made or read. What the
+/// caller and this call made is removed again where it holds nothing, and the refusal names
+/// `scratch` where it stays.
+pub(super) fn directories(scratch: PathBuf) -> Result<[Made; 2], Fault> {
+    let tree = scratch.join("tree");
+    let made = fs::create_dir(&tree).and_then(|()| {
+        let read = || Ok([Made::at(scratch.clone())?, Made::at(tree.clone())?]);
+        read().inspect_err(|_| drop(fs::remove_dir(&tree)))
+    });
+    made.map_err(|error| match fs::remove_dir(&scratch) {
+        Ok(()) => unmade(&error),
+        Err(left) => unmade(&format!("{error}; {} stays: {left}", scratch.display())),
+    })
+}
+
+/// `unstrayed` asks [`strayed`] for the scratch directory `scratch` and the worktree `worktree`
+/// in it, whose names a caller that still `needs` them wants to lead somewhere.
+///
+/// # Errors
+///
+/// [`strayed`] names an entry: a directory of another device in the copy or in the directory that
+/// Git keeps for the worktree, another entry or, where they are needed, none at the name of one
+/// of the three directories, or one that cannot be read. The refusal names the entry, the copy,
+/// which is to stay, and how it is cleared. For one of the two files that join the worktree to
+/// Git's directory and that leads elsewhere, it names the path that the file holds, with a
+/// character that is not printable as its escape, and no removal: it says that the run asked
+/// Git for none, and to find out who wrote the file ahead of any removal by hand.
+fn unstrayed(scratch: &Made, worktree: &Worktree, needs: bool) -> Result<(), Fault> {
+    let Some(stray) = strayed(Some(scratch), worktree, needs) else {
+        return Ok(());
+    };
+    let shown = scratch.path.display();
+    let (entry, stands) = match &stray {
+        Stray::Unread(unread) => (unread.path(), format!("cannot be read: {}", unread.error())),
+        Stray::Gone(entry) => (
+            entry.as_path(),
+            "is gone, and the run still needs the directory that it made there".to_owned(),
+        ),
+        Stray::Parted(entry, named) => {
+            let entry = entry.display();
             return Err(refusal(format!(
-                "the scratch worktree {place} stays listed"
+                "{entry} no longer joins the worktree to the directory that Git keeps for it and names {named:?}: the copy {shown} is kept with nothing removed, and the run asked Git for no removal; find out who wrote that file ahead of any removal by hand"
             )));
         }
-        cleared.map_err(|error| Fault::system(&self.scratch, &error))
+        Stray::Crossed(entry) => (
+            entry.as_path(),
+            "stands on another file system, whose files the scratch copy's removal would take".to_owned(),
+        ),
+        Stray::Moved(entry) => (
+            entry.as_path(),
+            "is not the directory that the run made there, and the scratch copy's removal would take what that name leads to".to_owned(),
+        ),
+    };
+    let (entry, cleared) = (entry.display(), clearing(&scratch.path));
+    Err(refusal(format!(
+        "{entry} {stands}: the copy {shown} is kept with nothing removed: {cleared}"
+    )))
+}
+
+/// `removal` removes the scratch directory `scratch` with the worktree `worktree` in it that
+/// the repository at `top` lists. Both removals go through every directory below `scratch` and
+/// neither asks what it takes, so [`unstrayed`] asks ahead of them, and nothing is removed
+/// where it refuses. The second `--force` removes a locked worktree. Git drops a registration
+/// whose directory is gone, so a removal that failed while the directory stood runs once
+/// more behind it. Git takes the worktree's path, and the listing is searched for it, by its
+/// bytes: a path that is no text names no other worktree, and one of another worktree refuses
+/// nothing. The listing ends each record with a NUL, so a path with a line feed reads as one
+/// record.
+///
+/// # Errors
+///
+/// The refusal of [`unstrayed`]. Or, behind the removals, Git lists no worktrees, the worktree
+/// stays listed, the directory that Git kept for it still stands, as where the worktree was moved
+/// by Git itself and is listed at another path, or the directory stays.
+pub(super) fn removal(
+    top: &Path,
+    environ: &Environ,
+    scratch: &Made,
+    worktree: &Worktree,
+) -> Result<(), Fault> {
+    unstrayed(scratch, worktree, false)?;
+    let (scratch, tree) = (&scratch.path, worktree.tree.path.as_os_str());
+    let remove = ["worktree", "remove", "--force", "--force"].map(OsStr::new);
+    let remove = [&remove[..], &[tree]].concat();
+    let first = git_read(top, environ, &remove);
+    let cleared = match fs::remove_dir_all(scratch) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    };
+    if !matches!(first, Ok(Some(_))) {
+        let _ = git_read(top, environ, &remove);
     }
+    let list = ["worktree", "list", "--porcelain", "-z"].map(OsStr::new);
+    let listed = git_read(top, environ, &list)?;
+    let listed = listed.ok_or_else(|| refusal("git worktree list failed"))?;
+    let own = |record: &[u8]| record.strip_prefix(b"worktree ") == Some(tree.as_bytes());
+    if listed.split(|byte| *byte == 0).any(own) {
+        return Err(refusal(format!(
+            "the scratch worktree {} stays listed",
+            tree.display()
+        )));
+    }
+    if let Some(kept) = worktree.registration.get()
+        && kept.found()? == Some(true)
+    {
+        return Err(refusal(format!(
+            "the directory {} that Git keeps for the scratch worktree stays",
+            kept.path.display()
+        )));
+    }
+    cleared.map_err(|error| Fault::system(scratch, &error))
 }
 
 impl Drop for Scratch<'_> {

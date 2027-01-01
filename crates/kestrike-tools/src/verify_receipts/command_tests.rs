@@ -303,7 +303,7 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
     let shown = path.display();
     let read = || {
         let read = imported(path.as_os_str());
-        read.map(|read| matches!(read, Value::Object(_)))
+        read.map(|(read, _)| matches!(read, Value::Object(_)))
             .map_err(|fault| (fault.to_string(), fault.found_no_room()))
     };
 
@@ -321,6 +321,36 @@ fn an_imported_receipt_whose_parse_finds_no_room_is_the_crash_of_the_file_and_th
         "{blamed:?}"
     );
     assert_eq!(refusals(|| heap::limited(ROOM, read)), (blamed, 0));
+}
+
+/// The open of an imported receipt takes no link: a link is refused in its own words with the bytes of
+/// the file that it leads to unread, a name with no entry is the crash of an unreadable receipt, and
+/// the control is that file under its own name. A look at the entry ahead of the open would give the
+/// same words here, so the case does not show that none stands there.
+#[test]
+fn the_open_of_an_imported_receipt_takes_no_link() {
+    let scratch = Scratch::new("verify-receipts-import-link");
+    let [file, link, none] =
+        ["receipt.json", "link.json", "none.json"].map(|name| scratch.0.join(name));
+    fs::write(&file, "{}").expect("the receipt is written");
+    std::os::unix::fs::symlink(&file, &link).expect("the link is made");
+    let read = |path: &Path| {
+        let read = imported(path.as_os_str()).map(|(_, digest)| digest);
+        read.map_err(|refused| refused.to_string())
+    };
+    let refused = format!(
+        "Refusal: the imported receipt '{}' is a symbolic link",
+        link.display()
+    );
+    assert_eq!(read(&link), Err(refused));
+    let absent = format!(
+        "Crash: unreadable {0}: [Errno 2] No such file or directory: '{0}'",
+        none.display()
+    );
+    assert_eq!(read(&none), Err(absent));
+    // The SHA-256 digest of the two bytes `{}`.
+    let digest = "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a";
+    assert_eq!(read(&file), Ok(digest.to_owned()));
 }
 
 /// A record whose `id` passes 256 characters fails the shape rule, so the second judgment names

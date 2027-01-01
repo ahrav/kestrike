@@ -1,8 +1,16 @@
 //! The timing driver, its rig and its verdict over the simulated device.
+//!
+//! [`simulated`] holds [`ONE_VOLUME`] for its body, so each case that goes
+//! through it does: a call builds a simulated volume of its own, and the
+//! lock bounds how many of those volumes stand at once in the test process,
+//! whose peak resident memory the workspace lane holds to `LIBRARY_PEAK_MIB`
+//! of `scripts/rust-lane.sh`, to one. A new fixture that builds such a
+//! volume takes the lock.
 
 use std::cell::Cell;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Mutex, PoisonError};
 
 use super::super::super::cell::measure::UNSTOPPED;
 use super::super::super::cell::sim::{Sim, SingleReach};
@@ -42,10 +50,19 @@ impl<'a> Start<'a> for Sim<'a> {
 
 const DRAIN: Patience = Patience::Polls(1 << 12);
 
+/// Held by [`simulated`] from its first statement to its end. libtest runs
+/// the cases on threads of one process, so without the lock the simulated
+/// volume of every case in flight stands in that process at once. A call
+/// of `simulated` makes no second call inside its own, which would wait on
+/// the first. A case that panics poisons the lock, and the next call takes
+/// it all the same.
+static ONE_VOLUME: Mutex<()> = Mutex::new(());
+
 fn simulated<T>(
     (kind, unit): (DeviceKind, u32),
     act: impl FnOnce(&mut TimingRig<Sim<'_>>, (&Path, &Shape)) -> T,
 ) -> T {
+    let _one = ONE_VOLUME.lock().unwrap_or_else(PoisonError::into_inner);
     let single = match kind {
         DeviceKind::Nvme => Some(((0x1d0f, 0xcd01), binding::Reach::Instance)),
         DeviceKind::Hdd => Some(((0x1d0f, 0x8061), binding::Reach::Attached)),
@@ -1316,8 +1333,26 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let stated = timing.single_reach();
     let stated = stated.map(|stated| (stated.own(), stated.reach()));
     assert_eq!(stated, Some((own(), binding::Reach::Attached)));
-    let (arena, (disk, control)) = (volume_fixture::arena(), sim(config_for(7)));
-    let timing = Timing::over(disk, None, DRAIN);
+    {
+        let (arena, (disk, control)) = (volume_fixture::arena(), sim(config_for(7)));
+        let timing = Timing::over(disk, None, DRAIN);
+        let mut budget = EngineBudget::new(usize::MAX);
+        let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
+            .ok()
+            .unwrap();
+        for _ in 0..2 {
+            let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+            table.submit_read(buffer, block()).unwrap();
+        }
+        control.tick(64);
+        let mut polled = || table.poll(&mut Vec::with_capacity(1));
+        let (first, second) = (polled(), polled());
+        assert_eq!((first.delivered, first.drained), (1, false));
+        assert_eq!((second.delivered, second.drained), (1, true));
+    }
+    let (arena, (disk, control)) = (volume_fixture::arena_with(4, LOAD as u32), wide(QUEUE));
+    let load = Load::new(&arena, &(0..1 << 20), u32::from(QUEUE)).unwrap();
+    let timing = Timing::over(disk, Some(load), DRAIN);
     let mut budget = EngineBudget::new(usize::MAX);
     let mut table = CommandTable::new(timing, &arena, 2, &mut budget)
         .ok()
@@ -1331,6 +1366,48 @@ fn the_timing_driver_passes_its_driver_s_reach_drained_word_and_loss_through() {
     let (first, second) = (polled(), polled());
     assert_eq!((first.delivered, first.drained), (1, false));
     assert_eq!((second.delivered, second.drained), (1, true));
+    let buffer = arena.acquire(PoolKind::ReadResponse).unwrap();
+    table.submit_read(buffer, block()).unwrap();
+    control.tick(64);
+    // After the second poll reports `drained = true`, the scripted refusal leaves one load read unsent.
+    // `poll_arrived` leaves the load read pending for the next ordinary poll and reports `drained = false` over
+    // the third read's ready completion.
+    control.refuse_next(REFUSED);
+    table.admit_medium(&Fenced::assumed());
+    let reads = || control.accepted(Operation::Read);
+    assert_eq!(
+        (control.deliverable(), reads()),
+        (1, 3 + LOAD - 1),
+        "premise: the third read's completion is ready and one load read is unsent"
+    );
+    let mut out = Vec::with_capacity(1);
+    let (reaped, taken) = table.poll_arrived(&mut out);
+    assert_eq!(
+        (taken, reaped.delivered, out.len(), reads()),
+        (0, 0, 0, 3 + LOAD - 1),
+        "the reaping pick takes no entry, hands nothing over and sends no load read"
+    );
+    assert!(
+        !reaped.drained,
+        "the reaping pick polled no device, so the drained word of the ordinary pick ahead of it is stale"
+    );
+    let third = table.poll(&mut out);
+    assert_eq!(
+        (third.delivered, third.drained, reads()),
+        (1, true, 3 + LOAD),
+        "the next ordinary pick hands over the third read, reads its driver's word and sends the unsent load read"
+    );
+    drop(out);
+    table.close();
+    let timing = table
+        .disk_mut()
+        .expect("the closed table has no command out and lends its driver");
+    drained(timing, &control);
+    drop(table);
+    assert!(
+        arena.release().is_ok(),
+        "the load's reads ended at the driver, so every buffer came back"
+    );
 }
 
 #[test]
