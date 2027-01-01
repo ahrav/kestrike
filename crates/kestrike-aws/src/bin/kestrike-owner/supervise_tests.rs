@@ -1584,12 +1584,12 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
     let statuses = concat!(
         "\nstatuses:\n",
         "  0  the word did what its form states\n",
-        "  1  the word ended short behind a configuration it accepted; a kill that ends so sent no signal, and a start whose report of the bind was refused ends so with the unit not asked for, whatever the bind's status was\n",
+        "  1  the word ended short behind a configuration it accepted; a kill that ends so sent no signal, a start whose report of the bind was refused ends so with the unit not asked for, whatever the bind's status was, and a stop-proven that ends so did not ask its unit to stop\n",
         "  2  the command line or the configuration is refused, and nothing was run\n",
         "  3  start: the bind command's status was not 0, and the unit was not asked for\n",
         "  4  stop: the unit reads failed, or did not read inactive in 1240 looks a quarter of a second apart\n",
         "  5  kill: the signal was sent, and the kill file's write was not confirmed or standard output refused the note\n",
-        "  6  stop-proven: the stop gave no proof of an orderly end; it is no event of the exercise, and the host is held until its next boot\n",
+        "  6  stop-proven: the stop gave no proof of an orderly end, or standard output refused the proof's report; it is no event of the exercise, and the host is held until its next boot\n",
         "  7  start-kept: the mappings record is not this host's from this boot, its binding does not name the volume of a newest child of the record that has an end, or the unit does not read inactive or failed, and the unit was not asked for\n",
     );
     assert!(usage.ends_with(statuses), "{usage}");
@@ -2369,8 +2369,10 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// not active; a refused want; a clock that gives no reading, behind the want; a unit with no
 /// invocation or no control group, and one that lacks one of
 /// the two alone, where a word that asked for one of them would stop a unit whose group or whose
-/// invocation it cannot name; and a first read that failed. A report that
-/// standard output refuses ends the word at 1.
+/// invocation it cannot name; and a first read that failed. Each of those lines says that the unit is
+/// not asked to stop: status 1 says it in every case, so a report that
+/// standard output refuses behind the request ends the word at 6, where a word that ended it at 1
+/// would tell its caller of a stop that was not asked.
 #[test]
 fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_nothing_started() {
     let (files, state, config) = lab_host("exercise-stop-proven", None);
@@ -2650,14 +2652,16 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
         shown: &[UNSEEN],
         ..BOUND
     };
-    let line = format!("the unit {OWNER_UNIT}: Failed to connect to bus");
+    let line = format!("the unit {OWNER_UNIT}: Failed to connect to bus, {not_asked}");
     unasked(over(SERVED, 0o644, Some(full), unseen), &line, &[&read]);
     let unseen = run(&[&ahead, UNSEEN], STOPPED_END, &stopping, "", usize::MAX);
     unproven(unseen, "the unit does not read LoadState=loaded: ");
+    // Behind the request the word ends with its report or as a stop with no proof: a report that
+    // standard output refused ends it at 6, since status 1 says that the unit was not asked to stop.
     let unread = run(&shown, STOPPED_END, &stopping, "", 1);
     let line =
         "kestrike-owner: stop-proven: standard output refused the report: no storage space\n";
-    assert_eq!((unread.status, unread.err.as_str()), (Some(1), line));
+    assert_eq!((unread.status, unread.err.as_str()), (Some(6), line));
     // The record changes during the stop: the held child's end, and then a mode that fails the rule.
     std::fs::write(&record, SERVED).expect("the record");
     std::fs::write(&events, full).expect("the group's events");

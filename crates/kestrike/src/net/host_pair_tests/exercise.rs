@@ -279,7 +279,10 @@
 //! `kestrike-owner stop-proven --config FILE` stops the
 //! unit by its own stop and ends at 0 only with the proof of an orderly end: the child that the word
 //! held ahead of its request as the newest of the supervisor's record, with no end and a process that
-//! runs, is the record's newest still and shows its end as an exit at status 0, and the unit reads as
+//! runs, is the record's newest still and shows its end as an exit at status 0, at a time that does not
+//! lie ahead of the word's reading of the boot clock at its request and with no byte of the record
+//! behind that line, no mark of the running boot stands in the state directory behind the stop, at its
+//! name or where a removal set it aside, and the unit reads as
 //! loaded, under the
 //! invocation that the word read ahead of its request, as inactive with the result `success` and a main
 //! process that exited by its own code at status 0 with a stamp of that exit, and the kernel shows the
@@ -302,6 +305,16 @@
 //! supervisor that started and ended there with no child writes no line, and that read does not see
 //! it. A stop with no
 //! proof is no event of the exercise: the cycle is not counted, the host is held and it owes a boot.
+//! The case holds it as a kill form holds its host: ahead of `stop-proven`, under the lane's
+//! reservation, it writes the marker `stop-<unit>.json` into the custody directory, in the form of the
+//! kill forms' marker and with the running boot's id, reads it back and prints
+//! `observe: exclusive use reserved: <marker> boot=<id>`. It removes the marker, and prints
+//! `observe: exclusive use ended: <marker> removed`, only behind a proof that was delivered and behind
+//! status 1 of the word, at which the unit was not asked to stop. Behind every other end of the word
+//! the marker stands and the case prints `observe: exclusive use kept to the host's boot: <marker>`:
+//! each sweep and controller of the lane then reads the host as held and starts no role beside it
+//! until the host has booted. Where the owners' count, the reservation, the boot's id or the marker's
+//! write refuses, the case prints `stop skipped: ...` and fails with the unit not asked to stop.
 //! Parts 2 and 3 are the same in both forms, and so is the premise of the nomination: the former owner's
 //! processes have ended and its unit is held down, ahead of `nominate` and through the cycle's release.
 //! The exercise's client, which neither profile starts, is started with both owners as peers. An
@@ -498,7 +511,8 @@
 //! service whatever ended the earlier incarnation, so the tenure rises with no reset. That start sends the
 //! device one Preempt-and-Abort that names the owner's own key as both keys, as each start of an owner on
 //! its own host does (step 7 of `failover::restart`), and no Register and no Acquire: an orderly restart
-//! is no evidence that nothing was aborted at the device. An end of the owner at status 0 shows of the
+//! is no evidence that nothing was aborted at the device. The proof's end of the owner, at status 0
+//! with no mark of the boot left, shows of the
 //! device that the owner closed its admission, left its driver running for the terminals of its open
 //! commands for half a second at the most and then disabled its controller, a stop read from the
 //! controller's enable and ready bits (STOP-TAKES-TERMINALS of `host::serve`), with no record of its
@@ -507,7 +521,9 @@
 //! the code ends such a write (NoPredecessorEffectAfterFB of `failover::restart`). The case prints no
 //! second readiness line: a client's side reads the change as another owner boot nonce at a higher
 //! tenure, at the same endpoint, and no owner-side line holds that nonce. A stop with no proof ends the
-//! case ahead of `start-kept`: it is no event of the exercise, and the host is held and owes a boot. The
+//! case ahead of `start-kept`: it is no event of the exercise, and the host is held and owes a boot, by
+//! the marker of the stop that the case laid ahead of the word, as the section on the takeover states
+//! it. The
 //! case shows nothing of a client behind an owner that died, and a time to the first hit taken across it
 //! is a figure of an orderly change and of no abrupt one. The client is started with both owners as
 //! peers.
@@ -605,7 +621,8 @@
 //! status of the probe or a line on its standard output shows, may have bound; that end is restored as
 //! one from the `start` on. The third case's end at a stop without the proof, `stop-proven` at status
 //! 6, has a branch of its own ahead of the next one: nothing more is started, stopped or released on
-//! that host, which is held until its next boot. An end of `stop-proven` at status 1, ahead of its stop
+//! that host, which is held until its next boot by the marker of the stop that stands. An end of
+//! `stop-proven` at status 1, ahead of its stop
 //! request, is restored as one from the `start` on. From its `start` on the volume can be bound and the
 //! unit started:
 //! `kestrike-owner stop --config` stops the unit, and
@@ -703,7 +720,8 @@
 //!   the takeover among it, goes to the
 //!   case's own.
 //! - The owner's case of the orderly form, of the profile `owner-standby-takeover-orderly`, runs `start`,
-//!   prints `owner supervised and serving`, serves its time, runs `stop-proven`, holds the proof's line
+//!   prints `owner supervised and serving`, serves its time, lays the marker of its stop, runs
+//!   `stop-proven`, removes the marker behind the proof, holds the proof's line
 //!   to the child of its serving line, masks its unit for the
 //!   running boot behind the proof, and reads once more that the unit is `masked` and `inactive`, that
 //!   the group the proof names holds no process, and that the supervisor's record still ends with the
@@ -4702,8 +4720,8 @@ fn unmet_rows(config: &str, state: &std::path::Path) -> Vec<String> {
     let active = active
         .as_ref()
         .and_then(|(status, out)| (*status == Some(0)).then(|| out.trim_end()));
-    let marker =
-        (unit.as_deref()).map(|unit| std::path::Path::new(CUSTODY_DIR).join(marker_name(unit)));
+    let marker = (unit.as_deref())
+        .map(|unit| std::path::Path::new(CUSTODY_DIR).join(marker_name(KILL, unit)));
     let marker = marker.and_then(|marker| crate::bind::Host::bytes_of(&marker, OPEN_BYTES));
     let lock = std::fs::canonicalize(state.join(crate::bind::LOCK_NAME)).ok();
     let table = processes(std::path::Path::new("/proc")).ok();
@@ -5238,9 +5256,10 @@ fn supervised(beside: Beside) {
         let mut through = serving.to_owned();
         if matches!(beside, Beside::Stop) {
             std::thread::sleep(serve / 2);
-            let (status, proof) = ran(&binary, &["stop-proven", "--config", &config]);
+            let profile = "owner-supervised-orderly";
+            let (status, proof) = stop_reserved(profile, &binary, &config);
             // A stop with no proof is no event of the exercise: nothing is started behind it, and the
-            // host is held until its next boot, as the profile's text says.
+            // marker of the stop stands, by which the lane reads the host as held until its next boot.
             assert_eq!(status, Some(0), "stop-proven gave no proof: {proof}");
             // Ahead of the start: a proof of another child than the one that served starts nothing.
             let Some(proof) = proven(serving, &proof) else {
@@ -6866,18 +6885,26 @@ fn volume_cleared(bind: &[&str]) -> Cleared {
     }
 }
 
-/// The name of the marker by which a kill form's case reserves its host beyond its own end: one a unit.
-fn marker_name(unit: &str) -> String {
-    format!("kill-{unit}.json")
+/// The word of the act behind which a kill form's case holds its host beyond its own end, in the
+/// marker's name, in its line and in the lines of the acts ahead of it ([`reserved_ahead`]).
+const KILL: &str = "kill";
+/// The same word of an orderly form, whose stop holds its host where it gave no proof.
+const STOP: &str = "stop";
+
+/// The name of the marker by which a case reserves its host beyond its own end, for the act `act`
+/// ([`KILL`] or [`STOP`]): one an act and a unit.
+fn marker_name(act: &str, unit: &str) -> String {
+    format!("{act}-{unit}.json")
 }
 
 /// The line of that marker, in the form the lane's own writer gives a custody marker: one JSON object
 /// with its members in order and a line feed. Its `pgid` is null and it holds the running boot's id, so
 /// each sweep and controller of the lane reads the host as held until the marker is removed, and removes
-/// it as another boot's once the host has booted (`held_custody` of the tools crate).
-fn marker_line(boot: &str, profile: &str, unit: &str) -> String {
+/// it as another boot's once the host has booted (`held_custody` of the tools crate). The act's word
+/// stands in the marker's custody text and nowhere else in the line.
+fn marker_line(act: &str, boot: &str, profile: &str, unit: &str) -> String {
     let text = |value: &str| serde_json::to_string(value).expect("a JSON string");
-    let custody = format!("exclusive use of this host for the kill of {unit}");
+    let custody = format!("exclusive use of this host for the {act} of {unit}");
     let release = "the host has booted";
     format!(
         "{{\"boot\": {}, \"custody\": {}, \"pgid\": null, \"profile\": {}, \"release\": {}, \"role\": \"owner\"}}\n",
@@ -6928,44 +6955,170 @@ fn marked(custody: &std::path::Path, name: &str, line: &str) -> Result<std::path
     }
 }
 
-/// The line of a kill that the check of exclusive use skipped, with its reason.
-fn skipped(reason: &str) -> String {
-    format!("kill skipped: exclusive use of this host is not shown: {reason}")
+/// The line of an act, a kill or an orderly stop, that the check of exclusive use skipped, with its
+/// reason.
+fn skipped(act: &str, reason: &str) -> String {
+    format!("{act} skipped: exclusive use of this host is not shown: {reason}")
 }
 
-/// The acts ahead of a kill's signal, in their fixed order: the configuration's count of owners,
-/// `owners`, since a process of several owners is killed in no case; the reads of exclusive use, whose
+/// The acts ahead of a kill's signal or of an orderly stop's request, `act` being [`KILL`] or [`STOP`],
+/// in their fixed order: the configuration's count of owners,
+/// `owners`, since a process of several owners is killed in no case, and is stopped by no orderly form,
+/// whose proof reads one owner's record and mark; the reads of exclusive use, whose
 /// line or
-/// refusal is `exclusive`; the reads of retained state, whose line or refusal is `retained`; the running
-/// boot's id, `boot`, which the marker holds, so that no kill is sent with none; and then the marker's
-/// write through `mark`, which is called only behind the three and is given that id. Gives the three
-/// lines of the run's record: the two checks', and the reservation's with the marker's path and the
+/// refusal is `exclusive`; the reads of retained state, whose line or refusal is `retained`, for a kill,
+/// and none for a stop, which makes no such read; the running
+/// boot's id, `boot`, which the marker holds, so that no kill is sent and no stop asked with none; and
+/// then the marker's
+/// write through `mark`, which is called only behind the others and is given that id. Gives the
+/// lines of the run's record: the checks', and the reservation's with the marker's path and the
 /// boot's id.
 ///
 /// # Errors
 ///
-/// The line of the skipped kill, with the reason of the first of the five that refused: a refusal at
-/// one of the first four writes no marker. Its caller sends no signal behind an error.
+/// The line of the skipped act, with the reason of the first that refused: a refusal ahead of the
+/// marker's write writes no marker. Its caller sends no signal and asks no stop behind an error.
 fn reserved_ahead(
+    act: &str,
     owners: u8,
     exclusive: Result<String, String>,
-    retained: Result<String, String>,
+    retained: Option<Result<String, String>>,
     boot: Option<&str>,
     mark: impl FnOnce(&str) -> Result<std::path::PathBuf, String>,
-) -> Result<[String; 3], String> {
+) -> Result<Vec<String>, String> {
     if owners > 1 {
+        let done = if act == STOP {
+            "stopped by no orderly form"
+        } else {
+            "killed in no case"
+        };
         return Err(format!(
-            "kill skipped: the configuration states {owners} owners: a process of several owners \
-             is killed in no case"
+            "{act} skipped: the configuration states {owners} owners: a process of several owners \
+             is {done}"
         ));
     }
-    let exclusive = exclusive.map_err(|reason| skipped(&reason))?;
-    let retained = retained.map_err(|clause| format!("kill skipped: {clause}"))?;
-    let boot = boot.ok_or_else(|| skipped("the running boot's id does not read"))?;
-    let marker = mark(boot).map_err(|unwritten| skipped(&unwritten))?;
+    let exclusive = exclusive.map_err(|reason| skipped(act, &reason))?;
+    let retained = retained.transpose();
+    let retained = retained.map_err(|clause| format!("{act} skipped: {clause}"))?;
+    let boot = boot.ok_or_else(|| skipped(act, "the running boot's id does not read"))?;
+    let marker = mark(boot).map_err(|unwritten| skipped(act, &unwritten))?;
     let marker = marker.display();
     let reserved = format!("observe: exclusive use reserved: {marker} boot={boot}");
-    Ok([exclusive, retained, reserved])
+    Ok(std::iter::once(exclusive)
+        .chain(retained)
+        .chain([reserved])
+        .collect())
+}
+
+/// Whether the marker of an orderly form's stop is removed behind the end of `stop-proven` at `status`
+/// with the standard output `out`: behind a proof that was delivered, status 0 with the proof's one
+/// line, and behind status 1, at which the word says in every case that the unit was not asked to
+/// stop. Every other end leaves the marker: a stop that gave no proof, a status that the word does not
+/// state and an end by a signal. Behind each of those the stop was asked, or is not shown not to have
+/// been, and gave no proof.
+fn stop_released(status: Option<i32>, out: &str) -> bool {
+    match status {
+        Some(0) => opening_with(out, "stop-proven").is_some(),
+        Some(1) => true,
+        _ => false,
+    }
+}
+
+/// One stop of an orderly form under the reservation of its host, as a kill form reserves it
+/// ([`reserved_ahead`] with [`STOP`]). Ahead of the request, in their order: the owners' count, the
+/// lane's reservation, whose line or refusal is `exclusive`, the running boot's id, and the confirmed
+/// write of the marker of the stop of `unit` in `custody`, under `profile`. Then `stop`, the run of
+/// `stop-proven`, which gives its status and its standard output. Behind an end that releases the host
+/// ([`stop_released`]) the marker is removed; behind every other it stands, and the lane reads the host
+/// as held until its next boot. `say` takes each line of the reservation as it arises: the two of the
+/// acts ahead, ahead of the stop, and the one of the marker's end or of its stay behind it. Gives the
+/// word's status and its standard output.
+///
+/// # Errors
+///
+/// The line of the skipped stop, with `stop` not called and no marker written by this call; and the
+/// marker's line where its removal failed behind an end that releases the host: it then stands.
+fn stopped_reserved(
+    custody: &std::path::Path,
+    (profile, unit): (&str, &str),
+    (owners, exclusive, boot): (u8, Result<String, String>, Option<&str>),
+    stop: impl FnOnce() -> (Option<i32>, String),
+    say: &mut dyn FnMut(String),
+) -> Result<(Option<i32>, String), String> {
+    let name = marker_name(STOP, unit);
+    let mark = |boot: &str| marked(custody, &name, &marker_line(STOP, boot, profile, unit));
+    for line in reserved_ahead(STOP, owners, exclusive, None, boot, mark)? {
+        say(line);
+    }
+    let (status, out) = stop();
+    let marker = custody.join(&name);
+    let shown = marker.display();
+    if stop_released(status, &out) {
+        let removed = std::fs::remove_file(&marker);
+        removed.map_err(|error| format!("the marker {shown}: {error}"))?;
+        say(format!("observe: exclusive use ended: {shown} removed"));
+    } else {
+        say(format!(
+            "observe: exclusive use kept to the host's boot: {shown}"
+        ));
+    }
+    Ok((status, out))
+}
+
+/// [`stopped_reserved`] on this host, for the orderly form of `profile`: the unit and the owners' count
+/// of the configuration `config`, the lane's reservation of the custody directory, which the case
+/// holds or takes as a kill form does ([`reservation`]), the running boot's id, and `stop-proven` of
+/// the owner program `binary`. Prints each line of the reservation as it arises and gives the word's
+/// status and its standard output. A reservation that this case took stands to the end of its
+/// process.
+///
+/// # Panics
+///
+/// With the line `stop skipped: ...`, printed first, where an act ahead of the request refused: the
+/// unit was then not asked to stop, and this call wrote no marker. And with the marker's line where
+/// its removal failed: it then stands.
+fn stop_reserved(profile: &str, binary: &str, config: &str) -> (Option<i32>, String) {
+    let unit = unit_of(config).expect("the configuration names its unit");
+    let custody = std::path::Path::new(CUSTODY_DIR);
+    let pid = std::process::id();
+    let fdinfo = |number: &str| std::fs::read_to_string(format!("/proc/self/fdinfo/{number}")).ok();
+    let table = processes(std::path::Path::new("/proc"));
+    let reserved = table
+        .map_err(|error| format!("the process table: {error}"))
+        .and_then(|table| {
+            let own = table.iter().find(|process| process.pid == pid);
+            let own = own.ok_or("the process table does not list this process")?;
+            reservation(custody, own, &fdinfo)
+        });
+    let loaded = crate::host::config::Config::load(std::path::Path::new(config));
+    let owners = loaded.as_ref().map_or(1, |loaded| loaded.owners);
+    let exclusive = match (&loaded, &reserved) {
+        (Err(refused), _) => Err(format!("{config}: {refused:?}")),
+        (Ok(_), Err(reason)) => Err(reason.clone()),
+        (Ok(_), Ok(Reserved::Inherited)) => Ok("held through the lane's descriptor"),
+        (Ok(_), Ok(Reserved::Taken(_))) => Ok("taken by this case"),
+    };
+    let exclusive =
+        exclusive.map(|held| format!("observe: exclusive use: the lane's reservation {held}"));
+    let boot = crate::bind::Host::system().shown_instance_and_boot();
+    let boot = boot.map(|(_, boot)| boot);
+    let stop = || ran(binary, &["stop-proven", "--config", config]);
+    let mut say = |line: String| eprintln!("{line}");
+    let ended = stopped_reserved(
+        custody,
+        (profile, &unit),
+        (owners, exclusive, boot.as_deref()),
+        stop,
+        &mut say,
+    );
+    // A lock that this case took stands to the end of its process.
+    if let Ok(Reserved::Taken(lock)) = reserved {
+        std::mem::forget(lock);
+    }
+    ended.unwrap_or_else(|line| {
+        eprintln!("{line}");
+        panic!("{line}");
+    })
 }
 
 /// The names of the entries of `directory`, by one listing.
@@ -7136,7 +7289,7 @@ fn reserve_exclusive(
         for row in check_rows(None, None, [utc_second(); 2]) {
             eprintln!("{row}");
         }
-        let line = skipped(&reason);
+        let line = skipped(KILL, &reason);
         eprintln!("{line}");
         panic!("{line}");
     });
@@ -7184,8 +7337,8 @@ fn reserve_exclusive(
     let mark = |boot: &str| {
         marked(
             custody,
-            &marker_name(unit),
-            &marker_line(boot, profile, unit),
+            &marker_name(KILL, unit),
+            &marker_line(KILL, boot, profile, unit),
         )
     };
     let retained = kept.shown();
@@ -7206,7 +7359,14 @@ fn reserve_exclusive(
     for row in check_rows(Some(&sole.shown), Some(&retained), seconds) {
         eprintln!("{row}");
     }
-    let lines = reserved_ahead(loaded.owners, sole.shown, retained, boot.as_deref(), mark);
+    let lines = reserved_ahead(
+        KILL,
+        loaded.owners,
+        sole.shown,
+        Some(retained),
+        boot.as_deref(),
+        mark,
+    );
     let lines = lines.unwrap_or_else(|line| {
         eprintln!("{line}");
         panic!("{line}");
@@ -7228,7 +7388,7 @@ fn reserve_exclusive(
 /// Where the marker is not removed: it then stands, and holds the host.
 fn exclusive_ended(config: &str) {
     let unit = unit_of(config).expect("the unit that the reservation named");
-    let marker = std::path::Path::new(CUSTODY_DIR).join(marker_name(&unit));
+    let marker = std::path::Path::new(CUSTODY_DIR).join(marker_name(KILL, &unit));
     let removed = std::fs::remove_file(&marker);
     removed.unwrap_or_else(|error| panic!("the marker {}: {error}", marker.display()));
     eprintln!("observe: exclusive use ended: {} removed", marker.display());
@@ -7272,10 +7432,10 @@ fn kept_lines(
 fn exclusive_kept(config: &str, profile: &str) {
     let unit = unit_of(config).expect("the unit that the reservation named");
     let custody = std::path::Path::new(CUSTODY_DIR);
-    let name = marker_name(&unit);
+    let name = marker_name(KILL, &unit);
     let held = marker_bytes(custody, &name);
     let boot = crate::bind::Host::system().shown_instance_and_boot();
-    let line = boot.map(|(_, boot)| marker_line(&boot, profile, &unit));
+    let line = boot.map(|(_, boot)| marker_line(KILL, &boot, profile, &unit));
     match kept_lines(&custody.join(&name), held.as_deref(), line.as_deref()) {
         Ok(lines) => lines.iter().for_each(|line| eprintln!("{line}")),
         Err(held) => {
@@ -7686,8 +7846,9 @@ fn ended_behind(state: &std::path::Path, proof: &str) -> Result<(), String> {
 /// and in the unit as well where it runs ([`held_down`]), and ends the case with no readiness line, so
 /// the standby's role does not start.
 fn stopped_in_order(binary: &str, config: &str, unit: &str, serving: &str, state: &str) -> String {
-    let (status, out) = ran(binary, &["stop-proven", "--config", config]);
-    // A stop with no proof is no event of the exercise: the host is held until its next boot.
+    let (status, out) = stop_reserved("owner-standby-takeover-orderly", binary, config);
+    // A stop with no proof is no event of the exercise: the marker of the stop stands, by which the
+    // lane reads the host as held until its next boot.
     assert_eq!(status, Some(0), "stop-proven gave no proof: {out}");
     // Ahead of the mask and the readiness line: a proof of another child than the one that served, as
     // one started behind a served child that died, lets no standby start.
@@ -8588,7 +8749,7 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     };
     assert_eq!(unreserved.custody(), Place::Unread);
     assert_eq!(
-        skipped("the running boot's id does not read"),
+        skipped(KILL, "the running boot's id does not read"),
         "kill skipped: exclusive use of this host is not shown: the running boot's id does not read"
     );
     let group = shown.group;
@@ -8608,9 +8769,9 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     let dir = std::fs::canonicalize(&dir).expect("the scratch directory");
     let custody = dir.join("custody");
     std::fs::create_dir(&custody).unwrap();
-    let marker = marker_line(boot, "owner-standby-takeover", unit);
+    let marker = marker_line(KILL, boot, "owner-standby-takeover", unit);
     assert_eq!(marker, include_str!("fixtures/kill-marker.json"));
-    let name = marker_name(unit);
+    let name = marker_name(KILL, unit);
     assert_eq!(name, "kill-kestrike-owner@lab.service.json");
     let kept = "observe: retained state: none: the record's one child".to_owned();
     type Line = Result<String, String>;
@@ -8619,17 +8780,19 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
             marked(
                 custody,
                 &name,
-                &marker_line(boot, "owner-standby-takeover", unit),
+                &marker_line(KILL, boot, "owner-standby-takeover", unit),
             )
         };
-        reserved_ahead(1, exclusive, retained, boot, mark).map(|lines| (lines, "signal"))
+        reserved_ahead(KILL, 1, exclusive, Some(retained), boot, mark)
+            .map(|lines| (lines, "signal"))
     };
     let written = custody.join(&name);
     // A process of several owners is killed in no case, whatever the checks show.
     let several = reserved_ahead(
+        KILL,
         2,
         Ok(line.clone()),
-        Ok(kept.clone()),
+        Some(Ok(kept.clone())),
         Some(boot),
         |_: &str| -> Result<PathBuf, String> { panic!("no marker is written for several owners") },
     );
@@ -8675,7 +8838,7 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
     );
     assert_eq!(
         sent(Ok(line.clone()), Ok(kept.clone()), Some(boot), &custody),
-        Ok(([line.clone(), kept.clone(), reserved], "signal"))
+        Ok((vec![line.clone(), kept.clone(), reserved], "signal"))
     );
     assert_eq!(std::fs::read_to_string(&written).unwrap(), marker);
     let again = sent(Ok(line), Ok(kept), Some(boot), &custody).expect_err("a marker that stood");
@@ -8704,7 +8867,7 @@ fn a_kill_is_sent_only_behind_a_check_that_shows_exclusive_use_and_its_confirmed
         ),
         unread
     );
-    let rebooted = marker_line(other, "owner-standby-takeover", unit);
+    let rebooted = marker_line(KILL, other, "owner-standby-takeover", unit);
     assert_eq!(
         kept_lines(&written, held.as_deref(), Some(&rebooted)),
         Err(kept_row(boot))
@@ -10156,6 +10319,7 @@ fn the_rows_of_a_kill_form_state_each_term_and_read_unread_where_a_read_failed()
     );
     assert_eq!(start_rows(None, &|_| true), rows("RUN\tstart\tunread"));
     let marker = marker_line(
+        KILL,
         boot,
         "owner-supervised-sigkill",
         "kestrike-owner@lab.service",
@@ -11076,6 +11240,122 @@ fn the_orderly_restart_s_witnesses_are_the_served_child_s_proof_and_a_later_chil
         let restart = restart.replace(from, to);
         assert_eq!(one_stop(line, &restart), None, "{restart}");
     }
+}
+
+/// An orderly form's stop holds its host as a kill form's kill does. Ahead of `stop-proven` the form
+/// lays the marker of its stop in the custody directory, by the kill forms' writer and in the lane's
+/// form, the kept line of a kill's marker but for the act's word, and the marker stands as that line
+/// when the stop is asked. Behind an end with no proof the marker stands: status 6, status 0 with no
+/// proof's line, a status that the word does not state and an end by a signal, where a form that only
+/// failed its case would leave a host that the lane's next sweep reads as free. Behind a proof that was
+/// delivered, and behind status 1, an end ahead of the request at which the unit was not asked to
+/// stop, no marker is left. A refusal ahead of the request asks no stop and writes no marker, by the
+/// line of the skipped stop: several owners, a reservation that is not shown, a boot's id that does
+/// not read, and a marker of the stop that stands, as a stop with no proof left it in this boot.
+#[test]
+fn an_orderly_form_s_stop_holds_its_host_by_its_marker_unless_it_gave_its_proof_or_was_not_asked() {
+    let base = crate::bind::fixture::temp_base();
+    let dir = crate::scratch::own_dir(&base, "exercise-stop-custody", 0o700);
+    let custody = dir.join("custody");
+    std::fs::create_dir(&custody).unwrap();
+    let boot = "6f2a9a1c-0000-4000-8000-000000000001";
+    let (profile, unit) = ("owner-standby-takeover", "kestrike-owner@lab.service");
+    let kill = include_str!("fixtures/kill-marker.json");
+    let line = marker_line(STOP, boot, profile, unit);
+    assert_eq!(line, kill.replace("for the kill of", "for the stop of"));
+    assert_eq!(marker_line(KILL, boot, profile, unit), kill);
+    let name = marker_name(STOP, unit);
+    assert_eq!(name, "stop-kestrike-owner@lab.service.json");
+    let marker = custody.join(&name);
+    let held = "observe: exclusive use: the lane's reservation held through the lane's descriptor";
+    let reserved = format!(
+        "observe: exclusive use reserved: {} boot={boot}",
+        marker.display()
+    );
+    // One stop of the form over `custody`: what the form got back, the lines it printed, and whether
+    // the marker stands behind it. The marker stands as the form's line when the stop is asked.
+    let stopped = |status: Option<i32>, out: &str| {
+        let mut said = Vec::new();
+        let stop = || {
+            let laid = std::fs::read_to_string(&marker).ok();
+            assert_eq!(laid.as_deref(), Some(line.as_str()), "{status:?}");
+            (status, out.to_owned())
+        };
+        let ended = stopped_reserved(
+            &custody,
+            (profile, unit),
+            (1, Ok(held.to_owned()), Some(boot)),
+            stop,
+            &mut |line| said.push(line),
+        );
+        (ended, said, marker.exists())
+    };
+    let unproven = "stop unit=u state=inactive\n";
+    let kept = format!(
+        "observe: exclusive use kept to the host's boot: {}",
+        marker.display()
+    );
+    for (status, out) in [
+        (Some(6), unproven),
+        (Some(0), unproven),
+        (Some(4), ""),
+        (Some(2), ""),
+        (None, ""),
+    ] {
+        let (ended, said, stands) = stopped(status, out);
+        assert!(
+            stands,
+            "{status:?}: no marker stands behind a stop with no proof"
+        );
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), line);
+        assert_eq!(ended, Ok((status, out.to_owned())), "{status:?}");
+        let lines = [held.to_owned(), reserved.clone(), kept.clone()];
+        assert_eq!(said, lines, "{status:?}");
+        std::fs::remove_file(&marker).unwrap();
+    }
+    let proof = format!(
+        "{unproven}stop-proven unit=u invocation=5f volume=vol-0a incarnation=2 end_us=5200\n"
+    );
+    let ended_line = format!("observe: exclusive use ended: {} removed", marker.display());
+    for (status, out) in [(Some(0), proof.as_str()), (Some(1), "")] {
+        let (ended, said, stands) = stopped(status, out);
+        assert!(!stands, "{status:?}: the marker is removed");
+        assert_eq!(ended, Ok((status, out.to_owned())), "{status:?}");
+        let lines = [held.to_owned(), reserved.clone(), ended_line.clone()];
+        assert_eq!(said, lines, "{status:?}");
+    }
+    // A refusal ahead of the request: no stop is asked, no line is printed, and this call writes no
+    // marker.
+    let refused = |owners: u8, exclusive: Result<String, String>, boot: Option<&str>| {
+        let stop = || -> (Option<i32>, String) { panic!("a refused reservation asks no stop") };
+        let mut said = Vec::new();
+        let reserve = (owners, exclusive, boot);
+        let ended = stopped_reserved(&custody, (profile, unit), reserve, stop, &mut |line| {
+            said.push(line);
+        });
+        assert_eq!(said, Vec::<String>::new());
+        ended.expect_err("a refusal ahead of the request")
+    };
+    let skip = "stop skipped: exclusive use of this host is not shown: ";
+    let several = refused(2, Ok(held.to_owned()), Some(boot));
+    let named = "stop skipped: the configuration states 2 owners: a process of several owners is \
+                 stopped by no orderly form";
+    assert_eq!(several, named);
+    let other = "another run holds this host through fis.lock";
+    let unshown = refused(1, Err(other.to_owned()), Some(boot));
+    assert_eq!(unshown, format!("{skip}{other}"));
+    let unbooted = refused(1, Ok(held.to_owned()), None);
+    assert_eq!(
+        unbooted,
+        format!("{skip}the running boot's id does not read")
+    );
+    assert!(!marker.exists(), "a refused reservation writes no marker");
+    // A marker of the stop that stands holds the host already: a second stop is not asked over it.
+    std::fs::write(&marker, &line).unwrap();
+    let again = refused(1, Ok(held.to_owned()), Some(boot));
+    assert!(again.starts_with(&format!("{skip}the marker ")), "{again}");
+    assert_eq!(std::fs::read_to_string(&marker).unwrap(), line);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// The release names the volume of the readiness line ([`release_words`]): the line

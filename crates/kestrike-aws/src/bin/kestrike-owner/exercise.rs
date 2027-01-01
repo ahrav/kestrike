@@ -45,10 +45,12 @@
 //!   ends at 0 only with the proof of an orderly end (ORDERLY-BY-PROOF), which its line names. Behind
 //!   the stop it reads the record, then the mark of the boot in the state directory, under the volume's
 //!   owner lock, which it takes for that read alone, then the unit and the group. A read
-//!   ahead of the stop request that does not hold ends the word at 1 with the unit not asked to stop.
+//!   ahead of the stop request that does not hold ends the word at 1 with the unit not asked to stop,
+//!   and status 1 says that in every case.
 //!   Without
 //!   the proof it ends at [`UNPROVEN`] and names what it read: the stop is no event of the exercise, and
-//!   the host is held until its next boot. It sends no signal of its own, releases nothing and starts
+//!   the host is held until its next boot. It ends so as well where standard output refused the proof's
+//!   report, behind which its caller holds no proof. It sends no signal of its own, releases nothing and starts
 //!   nothing: the unit's stop is the service manager's `SIGTERM` and, behind the unit's stop timeout,
 //!   its `SIGKILL`, and a stop that the manager ended so gives no proof.
 //! - `start-kept --config FILE`: it runs no bind command and asks for the unit on the binding that
@@ -315,9 +317,9 @@ pub(crate) const STATUSES: [(u8, &str); 8] = [
     (DONE, "the word did what its form states"),
     (
         FAILED,
-        "the word ended short behind a configuration it accepted; a kill that ends so sent no signal, and \
-         a start whose report of the bind was refused ends so with the unit not asked for, whatever the \
-         bind's status was",
+        "the word ended short behind a configuration it accepted; a kill that ends so sent no signal, a \
+         start whose report of the bind was refused ends so with the unit not asked for, whatever the \
+         bind's status was, and a stop-proven that ends so did not ask its unit to stop",
     ),
     (
         REFUSED,
@@ -338,8 +340,8 @@ pub(crate) const STATUSES: [(u8, &str); 8] = [
     ),
     (
         UNPROVEN,
-        "stop-proven: the stop gave no proof of an orderly end; it is no event of the exercise, and the \
-         host is held until its next boot",
+        "stop-proven: the stop gave no proof of an orderly end, or standard output refused the proof's \
+         report; it is no event of the exercise, and the host is held until its next boot",
     ),
     (
         UNKEPT,
@@ -462,8 +464,9 @@ timed behind the reading, and its end passes as the stop's. No \
 read shows that no process of the unit lives outside the group G. Without the proof it ends at status \
 6 and names \
 what it read: the stop is no event of the exercise, and the host is held until its next boot. From its \
-stop request on the word ends at status 0 or at status 6, and at status 1 only where standard output \
-refused its report: behind each such end but 0 its caller holds the host. It \
+stop request on the word ends at status 0 or at status 6, and at status 6 as well where standard \
+output refused its report: status 1 says in every case that the unit was not asked to stop, and behind \
+each end at 6 its caller holds the host. It \
 sends no signal of its own, releases nothing and starts nothing: the unit's stop is the manager's \
 SIGTERM and, behind the unit's stop timeout, its SIGKILL, and a stop the manager ended so gives no \
 proof. The service manager unloads a stopped unit that \
@@ -1215,7 +1218,9 @@ impl Exercise<'_> {
         };
         let ahead = match (self.systemctl)(&["show", SHOWN, unit]) {
             Ok(shown) => shown,
-            Err(error) => return self.ended(word, FAILED, self::unasked(unit, &error)),
+            Err(error) => {
+                return self.ended(word, FAILED, unasked(self::unasked(unit, &error)));
+            }
         };
         let named = |name: &str| {
             let read = ahead.lines().find_map(|line| line.strip_prefix(name));
@@ -1279,10 +1284,14 @@ impl Exercise<'_> {
         match proven {
             Ok(child) => {
                 let unit = format!("unit={unit} invocation={invocation}");
-                self.told(
-                    word,
-                    format!("{word} {unit} {child} result=success group={group} kept={KEPT}"),
-                )
+                let report =
+                    format!("{word} {unit} {child} result=success group={group} kept={KEPT}");
+                // Status 1 says that the unit was not asked to stop, and here it was: a report that
+                // standard output refused leaves its caller with no proof, as a stop without one does.
+                match self.told(word, report) {
+                    DONE => DONE,
+                    _ => UNPROVEN,
+                }
             }
             Err(read) => {
                 let line = format!(
