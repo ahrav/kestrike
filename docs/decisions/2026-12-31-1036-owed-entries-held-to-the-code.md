@@ -15,11 +15,15 @@ page and the one sentence that the same landing added to an older entry:
 the additions and the one changed line of the merge `13c312f9238e`
 against its first parent `88a830839aea`. It held them against the tree
 of the commit it started from, `bd5f80dd4148`. That commit's page holds
-owed entries that the reading did not take: the twenty-two that an
-earlier landing put on the page on 30 December 2026, the entry that
-opens "A measuring driver's samples file of form 2" among them, were
-not read by it, and neither were the owed entries that came onto the
-page afterwards, by another landing of 31 December 2026.
+owed entries that the reading did not take. An earlier landing, the
+merge `569c7e8223` against its first parent `1b194a5072c3` on
+30 December 2026, put twenty-nine entries on the page and changed one
+older entry, by three commits: `f14147ee81` with twenty-two entries,
+`7cd4e634c9` with five and the one changed, and `d3739f1ac6` with two.
+The reading read none of them; the entry that opens "A measuring
+driver's samples file of form 2" is one. Neither did it read the owed
+entries that came onto the page afterwards, by another landing of
+31 December 2026.
 
 Reason: an entry is dated and the reviews of its change read it, so it
 is not written anew; a clause that says more than the code misleads the
