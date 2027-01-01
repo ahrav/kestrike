@@ -413,9 +413,8 @@ pub struct HostState {
 /// What the host's failure detector holds about its peers when the producer samples it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Detector {
-    /// The peers that hold a suspicion, no ALIVE veto, no fresh declared reading and no recovery from a declared
-    /// hold, which the detector's self-suspicion rule counts, of the peers it tracks; a detector tracking no peer
-    /// reads 0 of 0.
+    /// The suspected peers that the detector's self-suspicion rule counts, of the peers it tracks; a detector
+    /// tracking no peer reads 0 of 0.
     pub peers: Members,
     /// The self-suspicion dwell left at the detector's last successful tick, from that tick's repair demand, on its
     /// elapsed clock; 0 when that tick returned no repair demand.

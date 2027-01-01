@@ -30,15 +30,20 @@
 //! - ONCE-PER-CYCLE: each target is published at most once per probe cycle that reached a quorum, and
 //!   [`Watch::revalidate`] accepts a nomination only while that cycle holds and the arbiter still accepts its votes.
 //! - SELF-SUSPICION: when at least `self_suspect` peers hold a suspicion, no veto, no fresh declared reading,
-//!   no recovery from a declared hold and no return from a silent suspicion at one tick, the observer suspects itself
-//!   until a successful tick counts fewer at or after the deadline that the last such tick set, the arbiter's dwell
-//!   behind it. Until then it publishes
+//!   no recovery from a declared hold, no gray reading behind a healthy heartbeat of the last window and no return
+//!   from a silent suspicion at one tick, the observer suspects itself until a successful tick counts fewer at or
+//!   after the deadline that the last such tick set, the arbiter's dwell behind it. Until then it publishes
 //!   no nomination, refuses revalidation and reports the repair demand. A fresh declared reading rests on an
-//!   authenticated heartbeat that arrived, so it is no evidence that the observer is cut off. A peer recovers from
-//!   a declared hold ([`Peer::recovers`](super::Peer::recovers)) from the healthy heartbeat with progress that ends
-//!   its declaration, through the gray suspicion that heartbeat leaves, for as long as every observed window
-//!   progresses; a window without progress and an unobserved close count the peer again. Hosts that leave their
-//!   holds together therefore raise no repair demand while each makes progress. A silent suspect returns with a
+//!   authenticated heartbeat that arrived, so it is no evidence that the observer is cut off. The gray reading of a
+//!   peer whose work stands still while its healthy heartbeats arrive rests on the same kind of heartbeat, so that
+//!   peer stays out of the count whatever its progress reads, and a silent owner beside such peers is nominated as it
+//!   is beside healthy ones. A gray peer counts once an observed window closes with no heartbeat from it, while its
+//!   newest heartbeat reports it unhealthy, and behind an unobserved close, where the observer cannot say whether
+//!   the peer was heard. A peer recovers from a declared hold ([`Peer::recovers`](super::Peer::recovers)) from the
+//!   healthy heartbeat with progress that ends its declaration, through the gray suspicion that heartbeat leaves, for
+//!   as long as every observed window progresses; behind a window without progress it counts as any gray peer does.
+//!   Hosts that leave their holds together therefore raise no repair demand while each is heard healthy. A silent
+//!   suspect returns with a
 //!   healthy heartbeat, for as long as fewer than `return_empty_windows` windows stand empty behind it, and
 //!   counts all the same while `self_suspect` or more silent suspects have been heard healthy since their
 //!   suspicion began. The arbiter's own self-suspicion on an empty vote list never arises here, because a peer with no DEAD vote is not judged.
@@ -270,8 +275,8 @@ pub struct Revalidated {
     pub until_us: u64,
 }
 
-/// The observer suspects itself until `until`, with `suspects` peers suspected at the tick that reported it; a
-/// vetoed peer, a peer with a fresh declared reading and a peer recovering from a declared hold are not counted.
+/// The observer suspects itself until `until`, with `suspects` peers suspected at the tick that reported it, as the
+/// SELF-SUSPICION rule counts them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RepairDemand {
     pub suspects: usize,
@@ -449,9 +454,8 @@ pub struct Watch {
     holding: bool,
 }
 
-/// What a [`Watch`] holds about its peers, for the host report's detector fields: the tracked peers, the peers
-/// that hold a suspicion, no ALIVE veto, no fresh declared reading, no recovery from a declared hold and
-/// no return from a silent suspicion, which the SELF-SUSPICION rule counts, the self-suspicion dwell left at the last tick (the repair demand's deadline less
+/// What a [`Watch`] holds about its peers, for the host report's detector fields: the tracked peers, the suspected
+/// peers that the SELF-SUSPICION rule counts, the self-suspicion dwell left at the last tick (the repair demand's deadline less
 /// that tick's time, 0 when the tick returned no demand, `None` before the first tick), and the nominations it
 /// published since it started, which counts from the writer's boot while the producer keeps one `Watch` per boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1312,12 +1316,26 @@ impl Watch {
         detect.dwell.saturating_add(exit)
     }
 
-    fn heard_within_return(&self, p: &Watched) -> bool {
+    /// Whether `p`'s newest heartbeat arrived in its current observation generation and reported it healthy, with
+    /// fewer than `windows` observed windows closed empty behind it.
+    fn heard_within(&self, p: &Watched, windows: u32) -> bool {
         let peer = peer_of(&self.detector, p.slot);
         let heard = p
             .heard
             .is_some_and(|(generation, _)| generation == peer.generation());
-        let heard = heard && peer.empty() < self.return_empty_windows;
+        heard && peer.empty() < windows
+    }
+
+    /// Whether `p`'s last close was observed and its newest heartbeat, a healthy one, arrived in the window that close
+    /// ended or in the open one. An unobserved close leaves the empty count as it was, so behind one the count says
+    /// nothing of the last window.
+    fn heard_in_last_window(&self, p: &Watched) -> bool {
+        let closed = peer_of(&self.detector, p.slot).window_at();
+        p.observed_at == closed && self.heard_within(p, 1)
+    }
+
+    fn heard_within_return(&self, p: &Watched) -> bool {
+        let heard = self.heard_within(p, self.return_empty_windows);
         #[cfg(test)]
         let heard = heard && !super::tests::plant("returning-reads-dead");
         heard
@@ -1501,7 +1519,8 @@ impl Watch {
     }
 
     /// The peers that hold a suspicion, no ALIVE veto, no fresh declared reading, no recovery from a
-    /// declared hold and no return from a silent suspicion, the count SELF-SUSPICION compares with `self_suspect`.
+    /// declared hold, no gray reading behind a healthy heartbeat of the last window and no return from a silent
+    /// suspicion, the count SELF-SUSPICION compares with `self_suspect`.
     fn suspected(&self) -> usize {
         let (mut counted, mut heard, mut returned) = (0, 0, 0);
         for p in &self.peers {
@@ -1516,6 +1535,11 @@ impl Watch {
             }
             let silent = matches!(p.liveness, Liveness::Dead(s) if s.failure == Failure::Silent)
                 || (peer.suspicion()).is_some_and(|s| s.failure == Failure::Silent);
+            // A suspicion that is neither silent nor freshly declared reads gray. Behind a heartbeat that arrived it
+            // says that the peer's work stands still, and nothing of the observer's own link.
+            if !silent && self.heard_in_last_window(p) {
+                continue;
+            }
             returned += usize::from(silent && p.returned);
             match silent && self.heard_within_return(p) {
                 true => heard += 1,

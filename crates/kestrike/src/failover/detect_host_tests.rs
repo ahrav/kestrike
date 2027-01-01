@@ -2616,7 +2616,8 @@ fn two_held_and_one_silent(
 /// Two hosts that declare themselves held and one silent host, at the self-suspicion threshold of 3: the fresh
 /// declarations count no suspect toward the threshold, so all three owners are nominated on DEAD votes of one
 /// observer class, the silent one included. Observed stalls in their place, healthy heartbeats with flat counters,
-/// still count toward the threshold: the observer suspects itself and nominates nothing.
+/// count no suspect either, because each stalled host was heard in every window: the observer nominates the silent
+/// owner, and the two stalled ones stay unnominated, because gray votes of one observer class are no quorum.
 #[test]
 fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_the_silent_one() {
     let (shards, repair, suspected) = two_held_and_one_silent(held, DECLARED);
@@ -2624,21 +2625,45 @@ fn two_held_hosts_and_a_silent_one_at_a_threshold_of_three_nominate_the_silent_o
     assert_eq!(shards, [1, 2, 3], "the silent owner and both held owners");
     assert_eq!(suspected, 1, "only the silent host counts");
 
+    let (shards, repair, suspected) = two_held_and_one_silent(stalled, GRAY);
+    assert_eq!(repair, None, "stalls that are heard are no self-suspicion");
+    assert_eq!(shards, [3], "the silent owner alone");
+    assert_eq!(suspected, 1, "only the silent host counts");
+}
+
+/// Three hosts whose healthy heartbeats arrive in every window with flat counters are stalled and heard, so they say
+/// nothing of the observer's own link: the observer raises no repair demand, and it nominates none of them on the
+/// gray votes of one observer class.
+#[test]
+fn three_stalled_hosts_that_are_heard_raise_no_repair_demand() {
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 14, 2)];
+    let mut w = watch(&records);
+    let three = |n: u64| vec![stalled(11, n), stalled(12, n), stalled(14, n)];
+    let (shards, repair) = run_one_class(&mut w, 5, &three, &|_| GRAY);
+    assert!(shards.is_empty(), "gray needs a second class: {shards:?}");
+    assert_eq!(repair, None, "each host was heard in every window");
+}
+
+/// Two stalled hosts that are heard do not keep the observer from nominating a third that fell silent.
+#[test]
+fn two_stalled_hosts_that_are_heard_leave_the_silent_one_to_its_nomination() {
     let (shards, repair, _) = two_held_and_one_silent(stalled, GRAY);
-    assert!(
-        repair.is_some_and(|r| r.suspects == 3),
-        "observed stalls count"
-    );
-    assert!(shards.is_empty(), "the stalled run nominates nothing");
+    assert_eq!((shards, repair), (vec![3], None));
 }
 
 /// The control that counts fresh declarations toward self-suspicion, and the one that reads them as observed
-/// stalls, each fail the two-held case: the observer suspects itself and the silent owner is not nominated.
+/// stalls, each fail the two-held case: the observer suspects itself and the silent owner is not nominated. The
+/// second control counts both held hosts because a gray reading leaves the count behind a healthy heartbeat alone,
+/// and the heartbeat of a held host reports it unhealthy.
 #[test]
 fn the_controls_that_count_or_gray_declarations_fail_the_two_held_case() {
     for defect in ["declared-counts", "declared-as-gray"] {
         let (shards, repair, _) = planted(defect, || two_held_and_one_silent(held, DECLARED));
-        assert!(repair.is_some(), "{defect}: the observer suspects itself");
+        assert_eq!(
+            repair.map(|r| r.suspects),
+            Some(3),
+            "{defect}: both held hosts count beside the silent one"
+        );
         assert!(
             !shards.contains(&3),
             "{defect}: the control does not nominate the silent owner: {shards:?}"
@@ -3153,62 +3178,70 @@ fn hosts_that_leave_a_hold_together_progressing_raise_no_repair_demand() {
     assert_eq!(ticks[0].2, [4], "the silent owner");
 }
 
-/// The control that counts a recovering declaration fails that case: the observer suspects itself at the first
-/// healthy window, renews the demand until the gray exit and publishes nothing while it lasts.
+/// Three hosts that declare for three windows and through an observer pause, and then each send a healthy heartbeat
+/// with progress. Returns the repair demand of a tick at 66, ahead of the next close: behind the unobserved close at
+/// 60 no observed window shows that the hosts were heard, so their recovery alone keeps them out of the count.
+fn recovering_behind_a_pause() -> Option<RepairDemand> {
+    let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
+    let mut w = watch(&records);
+    let three = |n: u64| vec![held(11, n), held(12, n), held(23, n)];
+    assert_eq!(run_one_class(&mut w, 3, &three, &|_| SILENT).1, None);
+    for bytes in three(4) {
+        w.heartbeat(&bytes, key, 35).unwrap();
+    }
+    assert_eq!(tick(&mut w, 60), None, "the unobserved close at 60");
+    for owner in [11, 12, 23] {
+        w.heartbeat(&beat(owner, 7, 5, &[]), key, 65).unwrap();
+    }
+    tick(&mut w, 66)
+}
+
+/// The control that counts a recovering declaration raises a repair demand of all three hosts behind the pause,
+/// where the exemption of a recovering host raises none.
 #[test]
 fn the_control_that_counts_recovering_declarations_raises_a_repair_demand() {
-    let ticks = planted("recovering-counts", || recovering(&healthy));
+    assert_eq!(recovering_behind_a_pause(), None, "each host recovers");
     assert_eq!(
-        ticks[0].0,
+        planted("recovering-counts", recovering_behind_a_pause),
         Some(RepairDemand {
-            suspects: 4,
-            until: 60
+            suspects: 3,
+            until: 86
         }),
         "the control raises a repair demand"
     );
-    assert_eq!(
-        ticks[1].0,
-        Some(RepairDemand {
-            suspects: 4,
-            until: 70
-        })
-    );
-    assert!(
-        ticks[..3].iter().all(|(_, _, shards, _)| shards.is_empty()),
-        "the control publishes nothing under the demand"
-    );
 }
 
-/// The exemption needs progress in every observed window: a host that leaves its hold with outstanding work and
-/// flat counters is an observed stall, a recovering host that then stalls or misses a window counts again, and an
-/// unobserved close counts every recovering host until its next progressing window.
+/// A host that leaves its hold with outstanding work and flat counters is an observed stall, and so is a recovering
+/// host that then stalls: each is heard in every window, so neither counts toward self-suspicion. A recovering host
+/// whose heartbeats stop counts again at the first window that closes without one.
 #[test]
-fn a_recovering_declaration_counts_again_without_progress() {
-    let demand = |until: u64| Some(RepairDemand { suspects: 4, until });
+fn a_recovering_declaration_counts_again_without_a_heartbeat() {
     let flat = recovering(&|owner, n| Some(stalled(owner, n)));
-    assert_eq!(
-        flat[0].0,
-        demand(60),
-        "healthy heartbeats with flat counters"
-    );
-
     let then_stalled = recovering(&|owner, n| match n {
         4 => healthy(owner, n),
         _ => Some(stalled(owner, n)),
     });
-    assert_eq!(then_stalled[0].0, None);
-    assert_eq!(
-        then_stalled[1].0,
-        demand(70),
-        "a stall after one progressing window"
-    );
+    for (run, ticks) in [("flat", flat), ("then stalled", then_stalled)] {
+        for (n, (repair, suspected, _, _)) in (4..).zip(&ticks) {
+            assert_eq!(*repair, None, "{run}: window {n}");
+            assert_eq!(*suspected, 1, "{run}: window {n}: only the silent owner");
+        }
+    }
 
     let then_absent = recovering(&|owner, n| if n == 4 { healthy(owner, n) } else { None });
     assert_eq!(then_absent[0].0, None);
-    assert_eq!(then_absent[1].0, demand(70), "a window with no heartbeat");
+    assert_eq!(
+        then_absent[1].0,
+        Some(RepairDemand {
+            suspects: 4,
+            until: 70
+        }),
+        "a window with no heartbeat"
+    );
 }
 
-/// An unobserved close resets the gray exit count, so every recovering host counts at that tick.
+/// An unobserved close resets the gray exit count and shows no window in which a host was heard, so every recovering
+/// host counts at that tick.
 #[test]
 fn an_observer_pause_counts_recovering_declarations() {
     let records = [record(1, 11, 2), record(2, 12, 2), record(3, 23, 2)];
@@ -3230,9 +3263,9 @@ fn an_observer_pause_counts_recovering_declarations() {
     );
 }
 
-/// The exemption holds between a healthy, progressing heartbeat and the window close that turns the declared
-/// suspicion gray: a census read and a tick that closes no window count no recovering host. A healthy heartbeat with
-/// flat counters and outstanding work in the open window counts its sender.
+/// A healthy heartbeat exempts its sender before the window close that turns the declared suspicion gray: a census
+/// read and a tick that closes no window count no host that sent one, with progress or with flat counters and
+/// outstanding work, because the observer heard it.
 #[test]
 fn a_healthy_progressing_heartbeat_exempts_its_sender_before_the_window_closes() {
     let run = |beats: fn(u64, u64) -> Vec<u8>| {
@@ -3246,16 +3279,7 @@ fn a_healthy_progressing_heartbeat_exempts_its_sender_before_the_window_closes()
         (w.census().suspected, tick(&mut w, 36))
     };
     assert_eq!(run(|owner, n| beat(owner, 7, n, &[])), (0, None));
-    assert_eq!(
-        run(stalled),
-        (
-            3,
-            Some(RepairDemand {
-                suspects: 3,
-                until: 56
-            })
-        )
-    );
+    assert_eq!(run(stalled), (0, None));
 }
 
 #[test]
