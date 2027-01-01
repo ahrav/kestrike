@@ -6860,7 +6860,8 @@ The tool's directory `crates/kestrike-tools/src/tools/activation_records/` holds
 its reads of Git and its exit statuses (`command.rs`), the reader of a runbook (`read` of `runbook.rs`)
 over the one pass that holds the text to its strict form (`form.rs`), the record's form (`record.rs`),
 the operator file (`operator.rs`), the rules (`check.rs`) and the word `revisions` (`revisions.rs`),
-which reads the row `Revision` in no strict form through `header_revision` of `runbook.rs`.
+which reads the row `Revision` in no strict form through `header_revision` of `runbook.rs`, over
+`header_cells` of `crates/kestrike-tools/src/readiness/effect.rs`.
 `runbook.rs`, `record.rs`, `operator.rs`
 and `check.rs` each have their unit cases, and those of `runbook.rs` hold the rules of `form.rs`.
 `runbook.rs` also holds `step_span` and `field_span`, which the step and field cuts of
@@ -6874,8 +6875,10 @@ step-record checker names, the inputs that leave a record or a runbook unread, a
 clone that lacks the runbook's object, and the checkout's own runbook, on which the reader finds one
 marked step and the tool refuses every signer where no operator file is given and, with one, prints
 `two-person` for a record that two persons sign whom the file lists for the step's two role slots.
-Two further cases hold `revisions` to a join of two branches that raised one runbook to one number, and
-to a lower row, a row that is no number and a base without the runbook.
+Further cases hold `revisions` to a join of two branches that raised one runbook to one number, to a
+lower row, a row that is no number and a base without the runbook, to a header table behind two empty
+lines or one that a block ends, to a runbook that turns into a directory, to the size bound of a
+runbook, to a byte that is no UTF-8 and to the stored objects behind replace refs.
 Beside the built binary
 the cases start Git, which makes the scratch repositories and a partial clone of one over `file://`,
 `/usr/bin/mkfifo` and `env --ignore-signal=CHLD`, and they open `/dev/full` as a stream the tool cannot

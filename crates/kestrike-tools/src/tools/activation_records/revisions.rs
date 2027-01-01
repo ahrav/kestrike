@@ -20,10 +20,11 @@ use crate::process::refuse_ignored_sigchld;
 use crate::readiness::RUNBOOKS;
 use crate::tools::no_python::STORED;
 
-/// `reading` is the revision that the header table of a runbook's bytes states.
+/// `reading` is the revision that the header table of a runbook's bytes states. The table is read
+/// with U+FFFD for each byte sequence that is no UTF-8, which ends no line: such a byte in another
+/// line changes no reading, and one in the row's content is no number.
 fn reading(bytes: &[u8]) -> Result<u64, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "the runbook is no UTF-8 text".to_owned())?;
-    header_revision(text)
+    header_revision(&String::from_utf8_lossy(bytes))
 }
 
 /// `reaches` is whether the stored history of the commit `head` holds the commit `base`.

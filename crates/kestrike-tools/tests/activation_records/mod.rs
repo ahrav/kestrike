@@ -1235,3 +1235,24 @@ fn a_git_that_follows_replace_refs_under_the_repository_s_setting_compares_the_s
     );
     assert_eq!(refused(compared(&head)), refusal);
 }
+
+/// The word reads the header table and judges no other byte: one that is no UTF-8 far below the
+/// table neither turns the base into one with no number nor refuses a head that raised its row.
+#[test]
+fn a_byte_that_is_no_utf8_below_the_header_table_hides_no_revision() {
+    let repo = Repo::new("activation-records-marred");
+    let whole = |revision: &str| revised(revision).into_bytes();
+    let marred = |revision: &str| [whole(revision), b"\xff\n".to_vec()].concat();
+    let first = repo.commit(&[(PATH, marred("42"))]);
+    let second = repo.commit(&[(PATH, whole("42"))]);
+    let refusal = format!(
+        "activation-records: {PATH}: at the head `Revision` reads 42, and at the base {first} \
+         `Revision` reads 42; a changed runbook reads a number above its base's\n"
+    );
+    assert_eq!(refused(revisions(&repo, &["--base", &first])), refusal);
+    repo.commit(&[(PATH, marred("43"))]);
+    for base in [&first, &second] {
+        let pass = format!("changed runbooks: 1; each reads a `Revision` above that of {base}\n");
+        assert_eq!(passed(revisions(&repo, &["--base", base])), pass);
+    }
+}
