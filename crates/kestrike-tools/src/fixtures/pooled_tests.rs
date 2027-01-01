@@ -810,18 +810,24 @@ fn an_unlimited_quint_exit_still_reports_the_child_status() {
 const MEMBER: &str = "KESTRIKE_POOL_MEMBER";
 
 /// `grouped` is the text of a stand-in whose shell starts one member of its process group and
-/// then runs `rest`. The member carries `token` in [`MEMBER`], ignores SIGTERM, writes its own
+/// then runs `rest`. The member carries `token` in [`MEMBER`], ignores SIGTERM, takes the read
+/// end of the gate [`GATE`] beside the stand-in's file by the words of
+/// `crate::process_support::GATE_TAKEN`, which wait for no writer, writes its own
 /// stat record to the marker `member` of the job's directory behind that, and then reads the
-/// gate [`GATE`] beside the stand-in's file until the gate's writer closes. No clock ends the
-/// member: it lives for as long as the writer that [`gated`] holds stays open, so a member that
-/// has ended while its case looks was ended by a signal. Its standard streams are the null
-/// device, so a member that outlives its case holds none of the case's pipes.
+/// gate until its last writer closes. No clock ends the member: it lives for as long as the
+/// writer that [`gated`] holds stays open, so a member that has ended while its case looks was
+/// ended by a signal, and a member that takes its gate behind that writer's close ends at its
+/// read. Its standard streams are the null device, so a member that outlives its case holds
+/// none of the case's pipes.
 #[cfg(target_os = "linux")]
 fn grouped(token: &str, rest: &str) -> String {
+    use crate::process_support::GATE_TAKEN;
+
     format!(
-        "#!/bin/sh\n{MEMBER}={token} /bin/sh -c 'trap \"\" TERM; read -r s < /proc/$$/stat; \
+        "#!/bin/sh\n{MEMBER}={token} /bin/sh -c 'trap \"\" TERM; gate=\"${{0%/*}}/{GATE}\"; \
+         {GATE_TAKEN}; read -r s < /proc/$$/stat; \
          printf \"%s\\n\" \"$s\" > member.tmp && mv member.tmp member; \
-         read -r s < \"${{0%/*}}/{GATE}\"' \"$0\" </dev/null >/dev/null 2>&1 &\n{rest}\n"
+         read -r s <&4' \"$0\" </dev/null >/dev/null 2>&1 &\n{rest}\n"
     )
 }
 
@@ -1020,6 +1026,44 @@ fn a_member_pin_refuses_a_process_without_the_token_and_leaves_it_running() {
         matches!(running, Ok(None)),
         "the refused process ended: {running:?}"
     );
+}
+
+/// The close of a gate's last writer releases a member that has not opened the gate yet, with no
+/// further writer and no signal. The case makes the gate and its stand-in, closes the gate's one
+/// writer and only then starts the leader, so the member's shell comes to a gate that no process
+/// holds for writing. The member takes its read end without a wait, publishes its marker and
+/// ends at its read, and the leader, which waits for its member alone, exits 0 inside
+/// [`STARTED`], which spans both starts beside other cases. The marker shows that the member
+/// ran to its read.
+///
+/// A member that opens such a gate for reading alone waits in that open for a writer that never
+/// comes: its leader outlives the bound, and the guard of the case ends the group.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_close_of_a_gate_s_last_writer_releases_a_member_that_opens_the_gate_behind_it() {
+    let scratch = Scratch::new("pool-gate-closed");
+    let quint = scratch.0.join("quint");
+    let token = format!("closed-{}", std::process::id());
+    drop(gated(&quint, &token, "wait"));
+    let mut child = crate::process::tests::Held::new(leader(&quint, &scratch.0));
+    let begun = std::time::Instant::now();
+    let left = loop {
+        match child.try_wait().expect("the leader's handle reads") {
+            None if begun.elapsed() < STARTED => {
+                thread::sleep(Duration::from_millis(5));
+            }
+            left => break left,
+        }
+    };
+    let published = crate::process_support::records(&scratch.0.join("member"));
+    drop(child);
+    let status = left.expect("the member ends at its read of a gate that has no writer");
+    assert!(
+        status.success(),
+        "the leader waited for its member: {status}"
+    );
+    let published = published.expect("the member published its marker behind its gate");
+    assert_eq!(published.len(), 1, "{published:?}");
 }
 
 /// The stand-in's shell and its member make up the job's process group at the limit. The member

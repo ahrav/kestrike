@@ -391,18 +391,18 @@ const REQUESTED: u64 = 20;
 /// the job's process group.
 ///
 /// The stand-in starts a descendant in the job's process group and waits for it. The descendant
-/// carries the case's token, ignores SIGTERM, writes its own stat record beside the stand-in's
-/// file and then reads a gate, a FIFO whose writer the case holds: no clock ends the
-/// descendant, and it lives until the case has looked. The case pins it through a process
-/// descriptor while the job runs. The writer then runs into its limit. It returns no sooner than
-/// the requested seconds behind a reading taken ahead of its start, with the sentence of that
-/// limit, and the pinned descendant has ended, which the SIGKILL of the group's stop alone
-/// brings about. A writer that gives its job a shorter limit than it was asked for returns
-/// inside the requested seconds.
+/// carries the case's token, ignores SIGTERM, takes the read end of a gate, a FIFO whose writer
+/// the case holds, writes its own stat record beside the stand-in's file and then reads the
+/// gate: no clock ends the descendant, and it lives until the case has looked. The case pins it
+/// through a process descriptor while the job runs. The writer then runs into its limit. It
+/// returns no sooner than the requested seconds behind a reading taken ahead of its start, with
+/// the sentence of that limit, and the pinned descendant has ended, which the SIGKILL of the
+/// group's stop alone brings about. A writer that gives its job a shorter limit than it was
+/// asked for returns inside the requested seconds.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
-    use crate::process_support::{Pinned, records};
+    use crate::process_support::{GATE_TAKEN, Pinned, records};
     use std::time::{Duration, Instant};
 
     let scratch = Scratch::new("test");
@@ -427,9 +427,9 @@ fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
         &stub,
         &format!(
             "#!/bin/sh\n{DESCENDANT}={token} /bin/sh -c 'trap \"\" TERM; \
-             read -r s < /proc/$$/stat; \
+             gate=\"${{0%/*}}/gate\"; {GATE_TAKEN}; read -r s < /proc/$$/stat; \
              printf \"%s\\n\" \"$s\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.member\"; \
-             read -r s < \"${{0%/*}}/gate\"' \"$0\" </dev/null >/dev/null 2>&1 &\nwait\n"
+             read -r s <&4' \"$0\" </dev/null >/dev/null 2>&1 &\nwait\n"
         ),
     );
     let marker = scratch.0.join("stub.member");

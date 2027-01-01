@@ -729,6 +729,16 @@ impl Drop for Pinned {
     }
 }
 
+/// The shell words by which a stand-in's member takes the read end of its gate, the FIFO that
+/// its variable `gate` names, as descriptor 4. A read-only open of a FIFO waits for a writer, so
+/// a member that made that open alone behind the close of the gate's last writer would wait for
+/// a writer that never comes. These words wait for none: the open for reading and writing
+/// returns at once, the read-only open behind it finds that writer, and the first descriptor
+/// then closes. A read of descriptor 4 ends once the gate has no writer left, and at once where
+/// none is left when it starts. A member publishes its marker behind these words, so the close
+/// of the gate's last writer ends a member that a case has seen and one it has not.
+pub(crate) const GATE_TAKEN: &str = r#"exec 3<>"$gate" 4<"$gate" 3>&-"#;
+
 /// `answered` waits ten seconds for the answer of a worker that opens the FIFO `fifo` for
 /// reading, and returns that wait's result with whether the worker has answered or ended. A
 /// blocking read-only open of a FIFO waits for a writer, so where the wait times out,
