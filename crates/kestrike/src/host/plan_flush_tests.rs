@@ -1747,11 +1747,11 @@ fn a_power_cut_while_a_replacement_gathers_serves_its_older_version_and_keeps_an
 }
 
 /// An INVALIDATE can name the newest version of a key alone. The version below it left with the record of the PUT that
-/// replaced it, so behind a power cut the key answers neither, whether or not the removal's own record had reached the
-/// journal.
+/// replaced it. Once that record is durable the key answers neither version behind a power cut, whether the removal's
+/// own record still waited in its block or stood in the journal.
 #[test]
-fn an_invalidate_of_the_newest_version_alone_brings_the_version_below_it_back_behind_no_power_cut()
-{
+fn an_invalidate_of_the_newest_version_alone_brings_no_durably_replaced_version_back_behind_a_power_cut()
+ {
     let config = Config {
         keys_max: 4_096,
         endpoint: OWNER.endpoint,
@@ -1762,7 +1762,7 @@ fn an_invalidate_of_the_newest_version_alone_brings_the_version_below_it_back_be
         let volume = Volume::fresh(&plan, config.volume_bytes);
         let mut puts = std::collections::VecDeque::from([(0, 1), (1, 1), (1, 2)]);
         let (mut upload, mut asked, mut answered) = (None, false, false);
-        let mut lost = None::<Volume>;
+        let mut lost = None::<(Volume, u64)>;
         let script = &mut |round: &mut Round<'_, '_>| {
             if lost.is_some() || !opened(&volume) {
                 return;
@@ -1785,14 +1785,21 @@ fn an_invalidate_of_the_newest_version_alone_brings_the_version_below_it_back_be
             }
             answered |= client.take_invalidated().is_some();
             if answered && (at_rest || !recorded) {
+                let backlog = round.storage.suffix_backlog().expect("the log is open");
                 round.control.cut(7);
-                lost = Some(volume.copied());
+                lost = Some((volume.copied(), backlog.blocks));
                 round.stop.store(true, Ordering::Relaxed);
             }
         };
         let fresh = (Role::Fresh, &volume);
         tenure(&plan, config.volume_bytes, fresh, (1, true), script);
-        let cut = lost.expect("the power was cut behind the INVALIDATE's answer");
+        let (cut, blocks) = lost.expect("the power was cut behind the INVALIDATE's answer");
+        assert_eq!(
+            blocks,
+            u64::from(!recorded),
+            "premise: the journal was at rest ahead of the INVALIDATE, so the one block that waits at the cut \
+             holds the removal, and none waits once the removal is durable. recorded: {recorded}"
+        );
         let (mut fetch, mut served) = (None, Vec::new());
         let script = &mut |round: &mut Round<'_, '_>| {
             let n = served.len() as u64;
