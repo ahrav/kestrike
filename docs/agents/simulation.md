@@ -462,7 +462,7 @@ plant-runner`) over the store, or over
 the plants named to it, and writes the runner's output, its exit and the
 score into `EVIDENCE`. The runner gets a copy of that binary, in a directory
 the lane makes for the run under `RUNNER_TEMP`, `TMPDIR` or `/tmp` and
-removes behind the runner, at a stop of the lane or where the copy fails: every plants lane of one user on one host builds
+removes behind the runner, at a stop of the lane or where the copy fails: every plants lane of one checkout on one host builds
 in one target cache, so a second lane's build replaces the cache's binary
 and leaves the first run's copy as it was. That directory must lie where
 programs run: the runner rejects a copy on a filesystem mounted `noexec` at

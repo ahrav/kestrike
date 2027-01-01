@@ -68,7 +68,7 @@ impl Plants {
             supervising(LAUNCHER).as_bytes(),
         );
         let tree = lane.tree().directory(Path::new("root")).unwrap();
-        let path = expected_cache().join("debug/campaign");
+        let path = expected_cache(lane.dir()).join("debug/campaign");
         let (parent, leaf) = lane.tree().parent(&path, true).unwrap();
         let campaign = parent.create_held(&leaf, b"").unwrap();
         campaign
@@ -403,7 +403,11 @@ impl PlantRun<'_> {
                 )
             })
             .unwrap_or_else(|| panic!("campaign build missing: {log}"));
-        let expected = self.plants.lane.dir().join(expected_cache());
+        let expected = self
+            .plants
+            .lane
+            .dir()
+            .join(expected_cache(self.plants.lane.dir()));
         assert_eq!(Path::new(target), expected, "{log}");
         expected
     }

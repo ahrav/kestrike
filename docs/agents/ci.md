@@ -805,10 +805,11 @@ Pull requests and pushes to `main` run, in dependency order:
    `--record`, so the check refuses a source exclusion that the lane's
    own build contradicts. The message selects the unit among the units
    of the target directory, where the dependency file of the library's
-   test build stands beside the library's. Lanes of other checkouts
-   build the same unit into that directory, and Cargo's comparison of
-   file times is what ties a unit the step found built to this
-   checkout. The copy is taken right behind the `build` step, so a
+   test build stands beside the library's. Cargo's comparison of file
+   times ties a unit that the step found built to the sources, and the
+   directory is this checkout's alone, by
+   [One target directory a checkout](#one-target-directory-a-checkout).
+   The copy is taken right behind the `build` step, so a
    later build into the target directory leaves it as it is, and a
    held test process cannot change it; a build that lands between the
    step's end and the copy is the window that remains. A `build` step
@@ -6920,7 +6921,7 @@ directory with further new directories above it needs those cleared once by
 hand. The lanes have one: `scripts/rust-lane.sh` puts each target directory
 in `$HOME/.cache/kestrike-target`, which Cargo makes with the first build
 (the lab step's is a directory that each run makes under the checkout's
-`target` and removes),
+`target` and removes), one for each checkout and suffix,
 and on a host where `$HOME/.cache` did not exist before that build Cargo
 makes that directory too, with the same mode. So on a host whose lanes run
 under a umask of 002, run
@@ -10543,6 +10544,28 @@ limits. Verify as well that the `workspace` job lands on a registration whose
 service has the 24 GiB maximum: the workflow's `runs-on` names a VM's label,
 which both registrations of that VM carry. Verify actual GitHub runner assignment and the required workflow result
 before claiming the migration complete.
+
+### One target directory a checkout
+
+Cargo takes a built unit for the sources before it where the unit is newer than they are. It compares
+file times and no path, and a unit that reads `CARGO_MANIFEST_DIR` or holds a build script's output is no
+exception. Two checkouts that build into one directory can so run each other's tests: the second one's
+files are older than the first one's build, and Cargo compiles nothing.
+
+`target_dir` of `scripts/rust-lane.sh` gives each checkout directories of its own below
+`$HOME/.cache/kestrike-target`, one for each suffix of a lane. A name is the digest of the host's CPU and
+the pinned stable toolchain, then the digest of the checkout: the path of its top, that directory's inode
+and its birth time. A checkout that is moved, or that takes the path of another one, has a name that the
+other had not. On a file system that keeps no birth time the path and the inode alone tell two
+checkouts apart, and a directory made anew at one path can have the inode of the one before it. The lab
+step and the lane `kani` have directories of their own.
+
+The first lane in a new checkout so builds from nothing, the third-party packages as well. The deadlines
+of the build steps were measured on empty directories. What it leaves stays on the disk when the
+checkout goes: no lane removes another checkout's directory. All of `$HOME/.cache/kestrike-target` is a
+cache. Where no lane runs on the host it can be removed, and the next lane of each checkout builds from
+nothing. Two lanes of one checkout that share a suffix, or that have none, wait for each other at Cargo's
+lock, inside the deadline of the step that waits.
 
 ## Concurrency
 

@@ -18,7 +18,8 @@ use crate::tools::json_field::replay_support::{
 
 /// The tool's ending on a row's words, with the row's directory as the summary's working
 /// directory, the row's `env` as its environment and the stand-ins of the row's `bin/` as the
-/// commands it starts.
+/// commands it starts. A row was recorded with no commit of its run: its evidence gets the one that
+/// the row's `git` prints, so that the run is of the checkout that prints it.
 pub(super) fn ended(row: &Row<'_>) -> Result<String, Stop> {
     let environ: Environ = std::env::vars_os().collect();
     let run = |words: &[&OsStr]| {
@@ -32,7 +33,27 @@ pub(super) fn ended(row: &Row<'_>) -> Result<String, Stop> {
         env: &|name| row.env(name).map(OsString::from),
         run: &run,
     };
-    answer(&row.words(), &host)
+    let words = row.words();
+    if words[0] == "report" {
+        let printed = run(&[OsStr::new("git")])?.stdout;
+        let commit = match printed.trim() {
+            "" => "unknown",
+            commit => commit,
+        };
+        ran_at(&row.dir.join("evidence"), &words[1], commit);
+    }
+    answer(&words, &host)
+}
+
+/// `ran_at` records in `evidence` that the run of `lane` was of `commit`, where the lane and its judge
+/// record it.
+fn ran_at(evidence: &Path, lane: &OsStr, commit: &str) {
+    let (name, text) = if lane == "quint" {
+        ("receipt.json", format!(r#"{{"revision": "{commit}"}}"#))
+    } else {
+        ("commit.txt", format!("{commit}\n"))
+    };
+    fs::write(evidence.join(name), text).expect("the run's commit is written");
 }
 
 fn nowhere() -> Host<'static> {
@@ -344,6 +365,7 @@ fn a_report_json_whose_open_fails_at_a_socket_or_a_fifo_ends_the_summary_with_it
         run: &revision,
     };
     let words = ["report", "rc11", "evidence", ""].map(OsString::from);
+    ran_at(&evidence, &words[1], REVISION);
     let refused = || Stop::refused(format!("{}: it is no regular file", report.display()));
     let red = "### RC11 litmus oracle: red\n\
                - revision 0123456789abcdef0123456789abcdef01234567\n\
@@ -521,6 +543,7 @@ const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn searched(top: &Path, path: &OsStr) -> Result<String, Stop> {
     fs::create_dir(top.join("evidence")).expect("the evidence directory is made");
+    ran_at(&top.join("evidence"), OsStr::new("rc11"), REVISION);
     let environ: Environ = vec![("PATH".into(), path.to_owned())];
     let host = Host {
         top,
@@ -766,7 +789,7 @@ fn a_failed_second_run_is_reported_in_its_blocks_under_an_inherited_nocapture() 
     );
 }
 
-const CREDITABLE: &str = r#"{"credited": true, "cases": {}, "verdict": "credited", "seeds": 1, "runs": 5, "campaign": {"seeds": 1}, "parsers": {"record": {}, "wire": {}}}"#;
+const CREDITABLE: &str = r#"{"credited": true, "cases": {}, "verdict": "credited", "baseline": "b", "seeds": 1, "runs": 5, "campaign": {"seeds": 1}, "parsers": {"record": {}, "wire": {}}}"#;
 
 fn summary_records() -> Vec<(String, String)> {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/rust-lane.sh");
@@ -789,23 +812,26 @@ fn summary_records() -> Vec<(String, String)> {
         .collect()
 }
 
-/// `heading` returns the first line of the summary of `lane` over an evidence directory that holds
-/// [`CREDITABLE`] at `held` alone. The host supplies stand-ins for `git`, the inventory, and
-/// `cargo`.
-fn heading(lane: &str, held: &str) -> String {
+/// `summarized` returns the summary of `lane`, printed in a checkout at `REVISION`, over an evidence
+/// directory that holds [`CREDITABLE`] at `held` and the commit `ran` of its run where one is given.
+/// The host supplies stand-ins for `git`, the inventory, and `cargo`.
+fn summarized(lane: &str, held: &str, ran: Option<&str>) -> Result<String, Stop> {
     let scratch = Scratch::new("summary-record");
     let evidence = scratch.0.join("evidence");
     fs::create_dir(&evidence).expect("the evidence directory is made");
     fs::write(evidence.join(held), CREDITABLE).expect("the record is written");
+    if let Some(commit) = ran {
+        ran_at(&evidence, OsStr::new(lane), commit);
+    }
     let started = |words: &[&OsStr]| {
         let stdout = if words[0] == "bash" {
-            r#"{"qualified": {"fuzz": {"rows": []}, "fuzz-smoke": {"rows": []}}}"#
+            r#"{"qualified": {"fuzz": {"rows": []}, "fuzz-smoke": {"rows": []}}}"#.to_owned()
         } else {
-            "0123456789abcdef0123456789abcdef01234567\n"
+            format!("{REVISION}\n")
         };
         Ok(Ran {
             code: 0,
-            stdout: stdout.to_owned(),
+            stdout,
             stderr: String::new(),
         })
     };
@@ -815,11 +841,40 @@ fn heading(lane: &str, held: &str) -> String {
         run: &started,
     };
     let words = ["report", lane, "evidence", "pr"].map(OsString::from);
-    let printed = match answer(&words, &host) {
+    answer(&words, &host)
+}
+
+/// `heading` returns the first line of [`summarized`] for a run of the checkout that prints it.
+fn heading(lane: &str, held: &str) -> String {
+    let printed = match summarized(lane, held, Some(REVISION)) {
         Ok(printed) => printed,
         Err(stop) => stop.stdout,
     };
     printed.lines().next().unwrap_or_default().to_owned()
+}
+
+/// The evidence that reads as credited in a checkout at the run's own commit gives no word of its
+/// result in a checkout at another. A run that recorded no commit has its lines, and the commit that
+/// they name is marked as the checkout's.
+#[test]
+fn a_run_of_another_commit_is_summarized_by_both_commits_and_no_word_of_its_result() {
+    const OTHER: &str = "89abcdef0123456789abcdef0123456789abcdef";
+    for (lane, file) in summary_records() {
+        let red = format!(
+            "### {lane}: red\n- revision {OTHER}\n- reason: the run recorded that commit, and this checkout \
+             stands at {REVISION}; print the summary from a checkout of the run's commit\n"
+        );
+        let elsewhere = summarized(&lane, &file, Some(OTHER)).expect_err("another checkout");
+        assert_eq!((elsewhere.code, elsewhere.stdout), (1, red), "{lane}");
+        let unrecorded = match summarized(&lane, &file, None) {
+            Ok(printed) => printed,
+            Err(stop) => stop.stdout,
+        };
+        let marked =
+            format!("- revision {REVISION} is this checkout's commit: the run recorded none");
+        let second = unrecorded.lines().nth(1).unwrap_or_default();
+        assert!(second.starts_with(&marked), "{lane}: {unrecorded}");
+    }
 }
 
 /// A credited heading ends with `credited` for a checker lane or a lane the selection judges, and

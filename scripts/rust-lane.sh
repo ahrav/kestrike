@@ -951,7 +951,14 @@ toolchains() {
 
 # The host CPU keys the target cache: `model name` identifies it on x86, and
 # on AArch64 the first core's `CPU implementer` and `CPU part` identify it.
+# The checkout keys it as well. Cargo ties a built unit to its sources by file
+# times and not by the checkout's path, so in one directory for two checkouts it
+# takes the units of the one for the other wherever the other's files are older.
+# The inode and the birth time of the checkout's top tell a checkout from
+# another that stood at its path before. A file system that keeps no birth time
+# gives 0 for it.
 target_dir() {
+  local top=${LAUNCHER%/scripts/tool.sh}
   CPU=$(awk -F': ' '/^model name/ {name = $2; exit}
     /^CPU implementer/ && implementer == "" {implementer = $2}
     /^CPU part/ && part == "" {part = $2}
@@ -959,7 +966,8 @@ target_dir() {
     /proc/cpuinfo)
   [ -n "$CPU" ] || fail "/proc/cpuinfo names no CPU model"
   CACHE_KEY=$(printf '%s %s' "$CPU" "$STABLE" | sha256sum | cut -c1-16)
-  export CARGO_TARGET_DIR="$HOME/.cache/kestrike-target/$CACHE_KEY${1:+-$1}"
+  CHECKOUT_KEY=$({ realpath -- "$top" && stat -c '%i %W' -- "$top"; } | sha256sum | cut -c1-16)
+  export CARGO_TARGET_DIR="$HOME/.cache/kestrike-target/$CACHE_KEY-$CHECKOUT_KEY${1:+-$1}"
 }
 
 # Runs a command with its output in the evidence file of the step's name. Behind the command it writes one line to
@@ -1785,7 +1793,7 @@ workspace() {
 # so credit needs those tests passed and each row's lines in run.txt, a
 # library target's on one test thread. It
 # reuses the workspace lane's target cache when it
-# runs on the same host. A lane that starts tools of its own ahead of it gives
+# runs in the same checkout on the same host. A lane that starts tools of its own ahead of it gives
 # the commit it recorded before them, and another commit here ends the lane.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
@@ -3801,7 +3809,7 @@ PLANTS_RUN_MINUTES=210
 # The plant store's run: the tool `plant-runner` (scripts/tool.sh) over every plant of verification/plants/, or
 # over the plants named as arguments, with the head's `campaign`, built here under the pinned stable. The
 # launcher's build of the tools crate runs at the lane's first `deadline`, ahead of that step's limit. The target cache is one a
-# user and a host for every plants lane, so another lane's build there replaces `debug/campaign` while this
+# user, a host and a checkout for every plants lane, so another lane's build there replaces `debug/campaign` while this
 # run's runner is at work: the runner gets a copy of the binary this lane built, in a directory the lane makes for
 # the run under RUNNER_TEMP, TMPDIR or `/tmp` and removes behind the runner, at a stop of the lane or where the copy fails. The runner applies each
 # plant, reruns its proof on the head and on the plant, and sweeps its expected profiles; the tool's `judge` then

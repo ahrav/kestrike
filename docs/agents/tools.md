@@ -4151,7 +4151,17 @@ program left. The differences of [The lane's reads](#the-lanes-reads) hold here 
 `lane-summary report LANE EVIDENCE MODULE` prints the lines the lane script's `summary` appends to the
 step summary: a heading, the revision `git rev-parse HEAD` prints, or `unknown`, and the lines of the
 lane's judgment, read from the files of the directory `EVIDENCE`. `MODULE` is the lane's profile or
-Loom module, or the empty word. The checker lanes `rc11`, `genmc`, `kani`, `verus`, `tlc` and `quint`
+Loom module, or the empty word.
+
+Ahead of every other line the tool holds the run to the checkout that prints it. A lane records the
+commit of its run in `commit.txt`; `quint` writes none, and its judge's `receipt.json` states the
+`revision` of the run's results. Where that is another commit than `git rev-parse HEAD` prints, the
+tool prints `### LANE: red`, both commits and no word of the result, and exits 1, since the
+descriptions in a lane's lines are the checkout's. Print such a run from a checkout of its own commit.
+Where the run recorded none, as a run of a changed tree, the line `- revision` says that the commit is
+this checkout's.
+
+The checker lanes `rc11`, `genmc`, `kani`, `verus`, `tlc` and `quint`
 read `report.json`; a failure in `failure.txt`, a report that is absent, unreadable or no JSON, and a
 report whose `credited` is false each print a red heading with the reason. Every other lane first
 starts `bash scripts/tool.sh select-tests inventory` from the working directory: where that exits
@@ -4187,6 +4197,7 @@ failed inventory read print the lines of no `pins.txt`.
 | --- | --- | --- |
 | 0 | The summary is printed, a red one included | The lines on standard output |
 | 1 | The tool `select-tests` gives no inventory | The red heading with the reason on standard output |
+| 1 | The run recorded another commit than the checkout's | The red heading with both commits on standard output |
 | 1 | A file or a document has another form than the lane's lines read, or `STABLE` or `LOOM` is unset where a line needs it: every case in which the inline program ended in a traceback. An `EVIDENCE` that names no directory, as the differences below state. A command that cannot start, or whose output cannot be collected or is no UTF-8; the differences below state where the program started one. A socket at a text file of the evidence or at a file of the checkout, a FIFO or a device there whose open fails, and a link loop at a file of the checkout end as the program's own read failures do, behind the lines printed, and so do a pattern outside the grammar, a search past its step bound and a refused Loom module name. Where another process holds a write lease on a file, the nonblocking open fails: a text file of the evidence or a file of the checkout then ends the summary here, and a JSON document reads as no document | The lines printed ahead of the fault on standard output, and `lane-summary: <reason>` on standard error |
 | 1 | A file the tool refuses by a rule the program did not have, as the differences below state: a symbolic link at an evidence file, a FIFO or a device whose open passes, a socket or another special entry at one of the five JSON documents whose open fails, a file of more than 1,073,741,824 bytes, or a read buffer that finds no room | An empty standard output, the lines printed ahead of the read included, and `lane-summary: <reason>` on standard error |
 | 2 | A command line of another form | The usage on standard error |

@@ -274,7 +274,9 @@ fn a_failing_miri_id_leaves_its_failure_raw_output_and_replay() {
         .and_then(|rest| rest.strip_suffix("-miri"))
         .expect("the lane's own target directory");
     assert!(
-        Regex::new(r"\A[0-9a-f]{16}\z").unwrap().is_match(key),
+        Regex::new(r"\A[0-9a-f]{16}-[0-9a-f]{16}\z")
+            .unwrap()
+            .is_match(key),
         "{env}"
     );
     assert_eq!(lines[2], format!("MIRIFLAGS=-Zmiri-seed=0 {PROVENANCE}"));

@@ -574,6 +574,99 @@ fn pinned_cargo(stable: &str, what: &str) -> Option<(PathBuf, String)> {
     }
 }
 
+/// `two_packages` writes a checkout of two packages under `root`, each of one test that prints `side`.
+/// The package `reads` prints the directory that it was compiled in as well. Every file is a day old.
+fn two_packages(root: &Path, side: &str) {
+    let day = SystemTime::now() - Duration::from_secs(86_400);
+    let old = |path: PathBuf, text: &str| {
+        fresh(&path, text);
+        File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(day))
+            .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    };
+    made(root);
+    let mut lock = "version = 4\n".to_owned();
+    for (name, place) in [("plain", "\"\""), ("reads", "env!(\"CARGO_MANIFEST_DIR\")")] {
+        let package = root.join(name);
+        made(&package);
+        made(&package.join("src"));
+        let stated = format!("name = \"{name}\"\nversion = \"0.0.0\"\n");
+        old(
+            package.join("Cargo.toml"),
+            &format!("[package]\n{stated}edition = \"2024\"\n"),
+        );
+        old(
+            package.join("src/lib.rs"),
+            &format!(
+                "#[test]\nfn side() {{\n    println!(\"{name} of {side} {{}}\", {place});\n}}\n"
+            ),
+        );
+        lock.push_str(&format!("\n[[package]]\n{stated}"));
+    }
+    old(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"plain\", \"reads\"]\nresolver = \"3\"\n",
+    );
+    old(root.join("Cargo.lock"), &lock);
+}
+
+/// Cargo takes a unit as built where it is newer than the sources, whichever checkout they stand in.
+/// The lane's target directory so belongs to one checkout: a second one whose files are all older than
+/// the first one's build runs its own tests, and so does one that is moved to the first one's path.
+#[test]
+fn a_lane_runs_its_own_checkout_s_tests_behind_another_checkout_s_newer_build() {
+    let stable = pinned_stable();
+    let Some((cargo, _)) = pinned_cargo(
+        &stable,
+        "the case builds two checkouts with the pinned stable's Cargo",
+    ) else {
+        return;
+    };
+    let lane = Lane::new();
+    let program = format!(
+        "set -Eeuo pipefail\nfail() {{ echo \"$1\" >&2; exit 1; }}\nLAUNCHER=$PWD/scripts/tool.sh\n{}\
+         target_dir\n{} test --locked --quiet --lib -- --nocapture\n",
+        cut(&lane_script(), &["target_dir"]),
+        shell_word(&cargo)
+    );
+    let printed = |checkout: &str| {
+        let mut command = bash(&lane, &program);
+        command
+            .current_dir(lane.path(checkout))
+            .envs(tool::homes())
+            .env("STABLE", &stable)
+            .env("RUSTUP_TOOLCHAIN", &stable)
+            .env("RUSTUP_AUTO_INSTALL", "0");
+        let ran = lane.run(command);
+        assert_eq!(ran.code, Some(0), "{ran:?}");
+        let mut sides: Vec<String> = ran
+            .stdout
+            .lines()
+            .filter_map(|line| Some(line[line.find(" of ")? - 5..].to_owned()))
+            .collect();
+        sides.sort_unstable();
+        sides
+    };
+    let of = |side: &str, checkout: &str| {
+        let reads = lane.path(checkout).join("reads");
+        [
+            format!("plain of {side} "),
+            format!("reads of {side} {}", reads.display()),
+        ]
+    };
+    for side in ["first", "second"] {
+        two_packages(&lane.path(side), side);
+    }
+    for side in ["first", "second", "first"] {
+        assert_eq!(printed(side), of(side, side));
+    }
+    fs::rename(lane.path("first"), lane.path("away")).expect("the first checkout moves away");
+    fs::rename(lane.path("second"), lane.path("first")).expect("the second one takes its path");
+    assert_eq!(printed("first"), of("second", "first"));
+}
+
 pub(crate) fn pinned_stable() -> String {
     let workflow = fs::read_to_string(top().join(".github/workflows/agent-checks.yml"))
         .expect("the workflow reads");

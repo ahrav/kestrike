@@ -626,7 +626,7 @@ fn a_copy_of_the_campaign_without_its_execute_bit_fails_the_handoff() {
     let built = f
         .lane
         .dir()
-        .join(role::expected_cache())
+        .join(role::expected_cache(f.lane.dir()))
         .join("debug/campaign");
     let mode = fs::metadata(&built).unwrap().permissions().mode();
     assert_eq!(
@@ -644,7 +644,7 @@ fn a_plants_build_refuses_an_inherited_target_before_writing() {
     let f = Plants::with_swaps(
         &store(),
         &[(
-            "  export CARGO_TARGET_DIR=\"$HOME/.cache/kestrike-target/$CACHE_KEY${1:+-$1}\"\n",
+            "  export CARGO_TARGET_DIR=\"$HOME/.cache/kestrike-target/$CACHE_KEY-$CHECKOUT_KEY${1:+-$1}\"\n",
             "  :\n",
         )],
     );
@@ -848,7 +848,7 @@ fn the_plants_allocator_refuses_a_linked_parent_and_a_different_template() {
 #[test]
 fn both_build_and_rebuild_refuse_a_replacement_for_the_held_campaign() {
     let f = Plants::new(&store(), false);
-    let cache = f.lane.dir().join(role::expected_cache());
+    let cache = f.lane.dir().join(role::expected_cache(f.lane.dir()));
     let mut build = plant_role(&f, "build");
     build
         .env("CARGO_TARGET_DIR", &cache)
@@ -892,7 +892,7 @@ fn both_build_and_rebuild_refuse_a_replacement_for_the_held_campaign() {
 #[test]
 fn the_build_and_the_fixture_s_reader_refuse_a_replacement_for_the_held_cargo_log() {
     let f = Plants::new(&store(), false);
-    let cache = f.lane.dir().join(role::expected_cache());
+    let cache = f.lane.dir().join(role::expected_cache(f.lane.dir()));
     let build = |record: &str| {
         let mut build = plant_role(&f, "build");
         build

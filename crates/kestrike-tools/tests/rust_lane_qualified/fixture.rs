@@ -250,8 +250,11 @@ impl<'a> Fixture<'a> {
         (step, credit(lane, self.job))
     }
 
+    /// The lane ran in a tree with no repository and recorded no commit of its run. The record that
+    /// [`credit`] writes names the verifier's checkout, so it goes ahead of the summary.
     pub(super) fn summary(&self) -> String {
         let lane = &self.lane;
+        fs::remove_file(lane.path("evidence/commit.txt")).expect("the verifier's record");
         let command = lane.lane(
             lane.dir(),
             Path::new("scripts/rust-lane.sh"),

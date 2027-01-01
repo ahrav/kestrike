@@ -424,6 +424,48 @@ fn workspace_report(verdict: &str, reason: &str, put_tests: Option<u32>) -> Stri
     )
 }
 
+/// A saved run prints as credited from a checkout of its own commit. At a later commit of that checkout
+/// the summary ends with exit 1, names both commits and gives no line of the run.
+#[test]
+fn a_saved_run_is_printed_from_a_checkout_of_its_own_commit_alone() {
+    let lane = Lane::new();
+    let root = committed_checkout(&lane, &[]);
+    let evidence = evidence_dir(&lane);
+    let ran = revision(&lane, &root);
+    write(&evidence.join("commit.txt"), &format!("{ran}\n"));
+    write(
+        &evidence.join("report.json"),
+        &workspace_report("credited", "null", Some(36)),
+    );
+    let own = summarized(&lane, &root, &["workspace"]);
+    holds(&own, "### Workspace suite: selection credited");
+    holds(&own, "- 1696 executed; ");
+    let later = [
+        "-c",
+        "user.name=case",
+        "-c",
+        "user.email=case@example.invalid",
+        "commit",
+        "-q",
+        "--allow-empty",
+        "-m",
+        "a later commit",
+    ];
+    git_in(&lane, &root, &later, &[]);
+    let here = revision(&lane, &root);
+    unlink(&lane.path("summary.md"), false);
+    let step = started(&lane, &root, &["workspace"]);
+    assert_eq!(step.code, Some(1), "{step:?}");
+    let other = lane.read("summary.md");
+    let red = format!(
+        "### workspace: red\n- revision {ran}\n- reason: the run recorded that commit, and this checkout \
+         stands at {here}; print the summary from a checkout of the run's commit\n"
+    );
+    assert!(other.starts_with(&red), "{other}");
+    lacks(&other, "credited");
+    lacks(&other, "executed");
+}
+
 /// A credited report prints the per-crate ignores, the revision and the executed witnesses; a
 /// refused report keeps its verdict in the heading; a missing report prints the listing's state.
 #[test]
@@ -432,6 +474,8 @@ fn the_workspace_summary_names_the_executed_witnesses() {
     let root = committed_checkout(&lane, &[]);
     let evidence = evidence_dir(&lane);
     let report = evidence.join("report.json");
+    let revision = revision(&lane, &root);
+    write(&evidence.join("commit.txt"), &format!("{revision}\n"));
     write(&report, &workspace_report("credited", "null", Some(36)));
     let credited = summarized(&lane, &root, &["workspace"]);
     holds(&credited, "### Workspace suite: selection credited");
@@ -441,7 +485,6 @@ fn the_workspace_summary_names_the_executed_witnesses() {
         "0 kestrike-tools, 0 kept-threads, 0 no-python, 0 source-anchors, 0 spdk-sys",
     );
     holds(&credited, per_crate);
-    let revision = revision(&lane, &root);
     let census = format!("- revision {revision}; census baseline {BASELINE}");
     holds(&credited, &census);
     let witnessed = concat!(
@@ -926,6 +969,7 @@ fn the_fuzz_summary_names_the_revision_on_both_verdicts() {
     let root = committed_checkout(&lane, &[]);
     let evidence = evidence_dir(&lane);
     let revision = revision(&lane, &root);
+    write(&evidence.join("commit.txt"), &format!("{revision}\n"));
     let both: &[&str] = &["record", "wire"];
     let full = fuzz_record(1000, true, Some(both));
     let unfinished = "- reason: the run did not finish";

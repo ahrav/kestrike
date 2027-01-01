@@ -126,6 +126,8 @@ pub(super) struct Summary<'h> {
     /// The text of the evidence's `failure.txt` without the white space around it, where the
     /// file stands.
     pub(super) failure: Option<Text>,
+    /// The commit of the checkout that prints the summary, marked as that checkout's where the run
+    /// recorded none of its own.
     pub(super) revision: Text,
     withheld: Cell<bool>,
 }
@@ -246,6 +248,26 @@ impl<'h> Summary<'h> {
             None => None,
         };
         Ok(stated.map_or_else(|| Text::from(otherwise), |reason| shown(Some(reason))))
+    }
+
+    /// `ran_on` returns the commit that the lane recorded of its run, or `None` where it recorded
+    /// none: the line of `commit.txt`, which a lane writes ahead of its first build in a checkout at
+    /// one commit, at most its first 80 bytes and with its escapes. The lane `quint` writes no such
+    /// file, and its judge's receipt states the revision that the run's results name.
+    fn ran_on(&self) -> Result<Option<Text>, Stop> {
+        if self.lane == "quint" {
+            let receipt = self.load("receipt.json")?;
+            let stated = match receipt.as_ref().filter(|receipt| truthy(receipt)) {
+                Some(receipt) => get(receipt, "revision")?.filter(|stated| truthy(stated)),
+                None => None,
+            };
+            return Ok(stated.map(|stated| shown(Some(stated))));
+        }
+        Ok(self.record("commit.txt")?.map(|record| {
+            let line = record.strip_suffix(b"\n").unwrap_or(&record);
+            let head = &line[..line.len().min(80)];
+            Text::from(head.escape_ascii().to_string())
+        }))
     }
 
     /// The lines of the evidence's `pins.txt` without the white space behind them, where the
@@ -395,11 +417,14 @@ pub(super) fn line(out: &mut String, text: &Text) -> Result<(), Stop> {
 }
 
 /// The standard output of the summary of `lane` over the evidence directory `evidence`, with
-/// `module` as the lane's profile or module.
+/// `module` as the lane's profile or module. A run that recorded another commit than that of the
+/// checkout in the host's directory gets a red heading, both commits and no word of its result: the
+/// descriptions that a lane's lines give are those of the checkout.
 ///
 /// # Errors
 ///
-/// `report` ends with exit 1 behind a red heading where the declared inventory cannot be read,
+/// `report` ends with exit 1 behind a red heading where the run recorded another commit and where
+/// the declared inventory cannot be read,
 /// and refuses, behind the lines it has printed, a file or a document of another form than the
 /// lane's lines read.
 pub fn report(
@@ -422,7 +447,23 @@ pub fn report(
     } else {
         revision
     };
+    let ran_on = summary.ran_on()?;
+    if ran_on.is_none() {
+        let revision = &summary.revision;
+        summary.revision = text!(
+            revision,
+            " is this checkout's commit: the run recorded none"
+        );
+    }
     let printed = printing(|out| {
+        if let Some(commit) = ran_on.filter(|commit| *commit != summary.revision) {
+            let heading = text!("### ", summary.lane, ": red\n- revision ", commit);
+            let reason = "- reason: the run recorded that commit, and this checkout stands at ";
+            let advice = "; print the summary from a checkout of the run's commit";
+            let reason = text!("\n", reason, summary.revision, advice);
+            line(out, &text!(heading, reason))?;
+            return Err(Stop::exit(1, ""));
+        }
         if checkers::summarized(&summary, out)? {
             return Ok(());
         }

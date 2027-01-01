@@ -3,7 +3,9 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use crate::rust_lane::{marker, tree::Tree};
 
@@ -13,9 +15,22 @@ pub(super) const CALLS: &str = "cargo-calls";
 pub(super) const PART: &str = "copied-part";
 const CAMPAIGN_LIMIT: u64 = 4096;
 
-pub(super) fn expected_cache() -> PathBuf {
-    let key = kestrike_tools::python::hexdigest(b"implementer 0x41 part 0xd40 1.99.0");
-    PathBuf::from(format!("home/.cache/kestrike-target/{}-plants", &key[..16]))
+/// `expected_cache` is the plants lane's target directory below the directory `lane` of a fixture, whose
+/// checkout stands at `root` below it. The checkout's half of the name is the digest of its path, its
+/// inode and the seconds of its birth, 0 where the file system keeps none.
+pub(super) fn expected_cache(lane: &Path) -> PathBuf {
+    let digest = kestrike_tools::python::hexdigest;
+    let host = digest(b"implementer 0x41 part 0xd40 1.99.0");
+    let top = lane.join("root").canonicalize().expect("the checkout");
+    let held = top.metadata().expect("the checkout's status");
+    let born = held.created().map_or(0, |born| {
+        let since = born.duration_since(UNIX_EPOCH);
+        since.expect("a birth behind the epoch").as_secs()
+    });
+    let named = format!("{}\n{} {born}\n", top.display(), held.ino());
+    let checkout = digest(named.as_bytes());
+    let name = format!("{}-{}-plants", &host[..16], &checkout[..16]);
+    Path::new("home/.cache/kestrike-target").join(name)
 }
 
 fn required(name: &str) -> io::Result<OsString> {
@@ -38,7 +53,7 @@ fn same(actual: &OsString, expected: &Path) -> io::Result<()> {
 }
 
 fn target(root: &Path) -> io::Result<PathBuf> {
-    let cache = expected_cache();
+    let cache = expected_cache(root);
     same(&required("CARGO_TARGET_DIR")?, &root.join(&cache))?;
     Ok(cache.join("debug/campaign"))
 }
