@@ -1694,6 +1694,13 @@ fn a_first_start_that_ends_behind_its_report_with_no_flip_leaves_no_retention_an
             "{name}: the shard record's commits, the activation unit and the page fences"
         );
         assert_eq!(shard_now(&store), three(1), "{name}");
+        // Each end stands behind the fresh Report and the look at the activation unit: at the unit's write where the
+        // unit is not written, and at its read-back or a store request behind it where it is.
+        let sent = [
+            "record", "host", "register", "acquire", "report", "look", "write", "read",
+        ];
+        let ahead = if written { 8 } else { 7 };
+        assert_eq!(log.borrow()[..], sent[..ahead], "{name}");
         assert!(!local.refused, "{name}: no retention");
         assert_eq!(admits_a_standby(&store), fenced[0] == 1, "{name}");
 
