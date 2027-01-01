@@ -250,6 +250,22 @@ fn captures_that_share_an_operation_are_each_held() {
     assert_eq!(account.violated(), unserved);
 }
 
+/// A restart can share its operation's number with a lookup of the tenure ahead of it. It
+/// stands at its own answer, whichever of the two is stored first.
+#[test]
+fn an_activation_that_shares_an_operation_stands_at_its_own_answer() {
+    let mut rows = rows(&steps("m@2 m@5 T<0")).expect("a history");
+    let op = rows[0].op;
+    let restart = rows.iter_mut().find(|row| row.kind == ActionKind::Restart);
+    restart.expect("the activation").op = op;
+    for _ in 0..2 {
+        let defined = definition(&rows, K).map(|fault| fault.text);
+        assert_eq!(defined, None);
+        assert!(matches!(check(&stored(&rows)), Verdict::Pass(_)));
+        rows.reverse();
+    }
+}
+
 /// An activation takes effect at its answer. Its request can go out ahead of rows that
 /// the tenure below it still records: the restore stands ahead of the second activation
 /// all the same, and undoes the eviction for it.

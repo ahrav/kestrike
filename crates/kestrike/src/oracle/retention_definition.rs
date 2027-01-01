@@ -330,7 +330,10 @@ impl<'r> Judge<'r> {
         judge.units = rows.iter().filter_map(|row| judge.unit(row, key)).collect();
         for by in 1..judge.started.len() {
             for below in 0..by {
-                let row = (rows.iter()).find(|row| row.op == judge.started[by].op);
+                let row = (rows.iter()).find(|row| {
+                    row.kind == ActionKind::Restart
+                        && row.responded.map(|at| at.0) == Some(judge.started[by].at)
+                });
                 let at = judge.started[by].at;
                 judge.units.extend(row.map(|row| Unit {
                     row,
