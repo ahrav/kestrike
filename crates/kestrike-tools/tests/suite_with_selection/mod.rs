@@ -39,6 +39,7 @@ use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
 
 use crate::chaos_receipt_replay::streams::{Sleep, is_second_open, sleep_of};
+use crate::restart::{Start, bounded, started_again};
 
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
@@ -1156,26 +1157,67 @@ fn unread(end: &impl AsRawFd) -> usize {
     usize::try_from(held).expect("a count of bytes")
 }
 
-/// `poll` reports `POLLERR` on a pipe's write end once every read end is closed. A child that another test thread
-/// forks holds a copy of the read end until its `execve`.
-fn readerless(end: &impl AsRawFd) -> bool {
+/// What a `poll` of the pipe's write end `end` for `events` reports at once.
+fn polled(end: &impl AsRawFd, events: libc::c_short) -> libc::c_short {
     let mut state = libc::pollfd {
         fd: end.as_raw_fd(),
-        events: 0,
+        events,
         revents: 0,
     };
     // SAFETY: `state` is one initialized `pollfd` that outlives the call, and the count is 1.
-    let polled = unsafe { libc::poll(&raw mut state, 1, 0) };
-    if polled < 0 {
+    while unsafe { libc::poll(&raw mut state, 1, 0) } < 0 {
         let error = io::Error::last_os_error();
         assert_eq!(
             error.kind(),
             io::ErrorKind::Interrupted,
             "the pipe is polled: {error}"
         );
-        return false;
     }
-    state.revents & libc::POLLERR != 0
+    state.revents
+}
+
+/// `poll` reports `POLLERR` on a pipe's write end once every read end is closed. A child that another test thread
+/// forks holds a copy of the read end until its `execve`.
+fn readerless(end: &impl AsRawFd) -> bool {
+    polled(end, 0) & libc::POLLERR != 0
+}
+
+/// Whether the pipe of the write end `end` takes more data now. The tool asks the same ahead of each
+/// write, and the question writes nothing.
+fn takes_more(end: &impl AsRawFd) -> bool {
+    polled(end, libc::POLLOUT) & libc::POLLOUT != 0
+}
+
+/// Waits until the pipe of `output` refuses more data, by [`takes_more`] of its write end `write`, and
+/// its count of unread bytes stands still over two looks, and returns that count. A pipe can refuse below
+/// the bytes of [`pipe_size`]: each of its buffers is a page, and a piece that does not fit behind what
+/// the last buffer holds takes a buffer of its own. The case fails with `what` at [`LIMIT`].
+fn refused_at(output: &File, write: &File, what: &str) -> usize {
+    let mut seen = None;
+    until(
+        || {
+            let held = (!takes_more(write)).then(|| unread(output));
+            let still = held.filter(|_| held == seen);
+            seen = held;
+            still
+        },
+        what,
+    )
+}
+
+/// The count at which the empty pipe of `output` and `write` refuses a writer that writes as the tool
+/// does: pieces of `PIPE_BUF` bytes, each once the pipe reports room. The pipe is empty again behind it.
+fn room_of(mut output: &File, mut write: &File) -> usize {
+    while takes_more(write) {
+        write
+            .write_all(&[b'.'; libc::PIPE_BUF])
+            .expect("the pipe takes a piece");
+    }
+    let count = unread(output);
+    output
+        .read_exact(&mut vec![0; count])
+        .expect("the pipe is read empty");
+    count
 }
 
 /// Sends the process `pid` the signal `number`.
@@ -1203,7 +1245,8 @@ fn pending(pid: u32, number: i32) -> bool {
 }
 
 /// Whether the process `pid` has ended: no process has the number, or the one that has it waits to be
-/// reaped, state `Z` in `/proc/PID/stat`.
+/// reaped, state `Z` in `/proc/PID/stat`. It says nothing of who waits for the process or waited for it:
+/// [`waited_for`] does.
 fn gone(pid: u32) -> bool {
     if !signal(pid, 0) {
         return true;
@@ -1216,6 +1259,65 @@ fn gone(pid: u32) -> bool {
             state == Some("Z")
         }
         Err(_) => true,
+    }
+}
+
+/// The variable that names the start of a role of [`adopts`] to it.
+const ADOPTS: &str = "KESTRIKE_SUITE_ADOPTS";
+
+/// Starts the case `name` of this file again as the one case of a process of its own, its role, and
+/// returns whether this process is that role. The role adopts each process that a child of its own leaves
+/// behind when that child ends, so a call that the tool did not wait for is the role's child from the
+/// tool's end on. In the process that started the role this returns once the role has passed the case, and
+/// fails where it has not.
+fn adopts(name: &str) -> bool {
+    if started_again(ADOPTS).is_some() {
+        let (on, unused): (libc::c_ulong, libc::c_ulong) = (1, 0);
+        // SAFETY: `prctl` with `PR_SET_CHILD_SUBREAPER` reads its four variadic operands as `unsigned
+        // long` values, which these are, touches no memory of the caller and sets one flag of this
+        // process, which runs this case alone.
+        let set = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, on, unused, unused, unused) };
+        assert_eq!(set, 0, "{}", io::Error::last_os_error());
+        return true;
+    }
+    let (_, module) = module_path!()
+        .split_once("::")
+        .expect("a module of the test target");
+    let mut role = Command::new(std::env::current_exe().expect("the test executable"));
+    role.args(["--exact", "--test-threads=1"])
+        .arg(format!("{module}::{name}"));
+    let start = Start::of(&mut role, ADOPTS);
+    let ran = bounded(role, 2 * LIMIT);
+    let shown = [ran.stdout, ran.stderr].map(|text| String::from_utf8_lossy(&text).into_owned());
+    let shown = shown.concat();
+    assert!(start.taken(), "the role left its token: {shown}");
+    assert_eq!(ran.status.code(), Some(0), "{shown}");
+    assert!(shown.contains("test result: ok. 1 passed;"), "{shown}");
+    false
+}
+
+/// Holds, in a role of [`adopts`] and behind the tool's end, that the tool has waited for each of its
+/// calls `calls`: a call that it left is a child of the role, living or ended, and one that it waited for
+/// is no process of the role's. A process that a call left behind is the role's child as well and is no
+/// call, so the role asks for the calls alone. Outside a role every call reads as waited for, so this
+/// fails where the process adopts nothing.
+fn waited_for(calls: [u32; 3]) {
+    let mut adopts: libc::c_int = 0;
+    // SAFETY: `prctl` with `PR_GET_CHILD_SUBREAPER` writes one `c_int` through the pointer, which names
+    // `adopts`.
+    let read = unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &raw mut adopts) };
+    assert_eq!(
+        (read, adopts),
+        (0, 1),
+        "the case runs in no role of `adopts`"
+    );
+    for call in calls {
+        let found = crate::process_support::report(call, libc::WEXITED | libc::WNOWAIT);
+        assert_eq!(
+            found.map_err(|error| error.raw_os_error()),
+            Err(Some(libc::ECHILD)),
+            "the role adopted the call {call}, for which the tool did not wait"
+        );
     }
 }
 
@@ -2200,8 +2302,8 @@ fn text_of_stream(path: &str) -> String {
 ///
 /// A line written while the tool's last copy of a stream's file runs stays out as well: that copy ends
 /// where the file ended when it began. In the second run the caller reads nothing at first. The first
-/// stream prints twice the pipe's size and waits. Once the pipe is full and the tool has read more of
-/// the stream's file than the pipe holds, the tool stands inside a copy that it cannot end. The stream
+/// stream prints twice the pipe's size and waits. Once the pipe refuses more data and the tool has read
+/// more of the stream's file than the pipe holds then, the tool stands inside a copy that it cannot end. The stream
 /// then prints its text and four times the pipe's size more and ends, and leaves the process behind.
 /// The case now reads the stream's first chunk and one byte more. The copy that printed that byte began
 /// in a pass behind the tool's read of the end of the stream's call, so it is the stream's
@@ -2273,16 +2375,22 @@ fn the_judge_reads_what_the_tool_printed_of_a_stream_and_no_byte_written_behind_
     first.chunks.push(chunk(Writer::Out, lines(4 * size)));
     first.release = Some(released.clone());
     first.late = Some((write.clone(), late.to_owned(), written.clone()));
+    let asked = sink
+        .try_clone()
+        .expect("the pipe's write end is duplicated");
     let mut started = case.start_on(&planned, sink, second);
     let (calls, file) = case.stream_calls();
-    let full = u64::try_from(size).expect("a file position");
+    let count = refused_at(&output, &asked, "the pipe did not fill");
+    let full = u64::try_from(count).expect("a file position");
     until(
         || {
-            let ahead = position(started.id(), &file).is_some_and(|read| read > full);
-            (unread(&output) == size && ahead).then_some(())
+            position(started.id(), &file)
+                .filter(|read| *read > full)
+                .map(drop)
         },
         "the tool did not stop inside its copy of the first chunk",
     );
+    drop(asked);
     File::create(&released).expect("the stream's release is made");
     until(
         || gone(calls[0]).then_some(()),
@@ -3761,18 +3869,26 @@ fn a_listing_the_judge_cannot_read_ends_with_the_judge_s_status() {
 /// which stands ahead of the ignored listing's. In the fifth the suite ends 101 beside two failed
 /// listings, each line of it passing, so the judge refuses the run for that status: the tool ends
 /// with the suite's status, ahead of the listings' and of the judge's, and the closing line names the
-/// four, each another number.
+/// four, each another number. In the last two a line of the suite's text is a timeout marker, so the judge
+/// refuses the run whose suite ended 0: the tool ends with the failed listing's status, and with the
+/// failed ignored listing's, each ahead of the judge's.
 #[test]
 fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
-    for (suite, exits, status, statuses) in [
-        (0, [7, 0, 0, 0], 7, [0, 7, 0, 0]),
-        (0, [8, 7, 0, 0], 8, [0, 8, 0, 0]),
-        (0, [0, 0, 0, 9], 9, [0, 0, 9, 0]),
-        (0, [0, 7, 9, 8], 7, [0, 7, 9, 0]),
-        (101, [0, 7, 0, 9], 101, [101, 7, 9, 4]),
+    for (suite, refused, exits, status, statuses) in [
+        (0, false, [7, 0, 0, 0], 7, [0, 7, 0, 0]),
+        (0, false, [8, 7, 0, 0], 8, [0, 8, 0, 0]),
+        (0, false, [0, 0, 0, 9], 9, [0, 0, 9, 0]),
+        (0, false, [0, 7, 9, 8], 7, [0, 7, 9, 0]),
+        (101, true, [0, 7, 0, 9], 101, [101, 7, 9, 4]),
+        (0, true, [7, 0, 0, 0], 7, [0, 7, 0, 4]),
+        (0, true, [0, 0, 0, 9], 9, [0, 0, 9, 4]),
     ] {
         let case = Case::new();
         let mut planned = plan(&workspace(committed()), &[], suite);
+        if refused && suite == 0 {
+            let marked = planned.step("others");
+            marked.chunks.push(out("Terminated\n".to_owned()));
+        }
         let mut printed = String::new();
         for (listing, exits) in [(LIST, &exits[..2]), (IGNORED, &exits[2..])] {
             for (step, exit) in listing.into_iter().zip(exits) {
@@ -3791,7 +3907,7 @@ fn a_listing_that_ends_nonzero_ends_the_tool_with_its_status_behind_its_text() {
         assert_eq!(ended.code, status, "{exits:?}: {}", ended.err);
         assert_eq!(
             field(&report(&planned, &ended.out), &["credited"]),
-            &Value::Bool(suite == 0),
+            &Value::Bool(!refused),
             "{exits:?}"
         );
         assert!(ended.err.starts_with(&printed), "{exits:?}");
@@ -3937,8 +4053,9 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
 /// On SIGTERM, SIGINT or SIGHUP the tool sends the signal once to each Cargo it runs, waits for each,
 /// starts no further call of a stream and no listing, removes its files and ends 128 plus the signal.
 /// The three streams run when the signal comes. The first call of each records each signal it gets and
-/// ends 0 half a second after one, where it would run ten minutes: each got one, and the processes that
-/// were the three are gone when the tool ends, so the tool waited for each.
+/// ends 0 half a second after one, where it would run ten minutes: each got one. The case runs in a role
+/// of [`adopts`], and none of the three is a child of it once the tool has ended, so the tool waited for
+/// each.
 ///
 /// A stop that comes behind the streams, while the first call of the first listing runs, reaches that
 /// call once and ends the tool: the record holds the calls of the streams, that one call of the listing
@@ -3947,6 +4064,9 @@ fn the_suite_s_text_is_printed_while_the_suite_runs() {
 /// the stop record would send it nothing, and the case's wait for the tool's end would reach its limit.
 #[test]
 fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
+    if !adopts("a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file") {
+        return;
+    }
     for (number, name) in [
         (libc::SIGTERM, "TERM"),
         (libc::SIGINT, "INT"),
@@ -3961,7 +4081,7 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
         let (streams, _) = case.stream_calls();
         assert!(signal(started.id(), number), "{name}");
         let code = ends(&mut started, name);
-        assert!(streams.into_iter().all(gone), "{name}");
+        waited_for(streams);
         let err = rest(started.stderr.take().expect("standard error is a pipe"));
         assert_eq!((code, rest(reader).as_str()), (128 + number, ""), "{err}");
         assert_eq!(err, stopped(number));
@@ -4009,6 +4129,9 @@ fn a_stop_signal_reaches_the_running_suite_once_and_leaves_no_file() {
 /// ignores the signal passes with or without it.
 #[test]
 fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
+    if !adopts("a_stop_signal_that_the_tool_inherits_ignored_stays_ignored") {
+        return;
+    }
     let case = Case::new();
     let mut planned = passing();
     planned.held(&case.dir);
@@ -4024,7 +4147,7 @@ fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(signal(started.id(), libc::SIGTERM));
     let code = ends(&mut started, "TERM behind an ignored INT");
-    assert!(streams.into_iter().all(gone));
+    waited_for(streams);
     let err = rest(started.stderr.take().expect("standard error is a pipe"));
     assert_eq!(
         (code, rest(reader).as_str()),
@@ -4037,40 +4160,60 @@ fn a_stop_signal_that_the_tool_inherits_ignored_stays_ignored() {
 
 /// A caller that has stopped reading leaves the tool with a full pipe on standard output, and a stop
 /// signal then still reaches each of the three streams once and ends the tool 128 plus the signal, with
-/// no file left. This case reads nothing and sends a stop signal once the pipe holds all it can and the
+/// no file left. This case reads nothing and sends a stop signal once the pipe refuses more data and the
 /// tool has more of the first stream's text to write. Each form sends a signal of its own, and the first
 /// call of each stream records the one it got: the tool sends on the signal that came. The build step
-/// prints nothing here, so the pipe holds the first stream's text alone, from a page's start. In the
-/// first two forms the first stream prints four times the pipe's size at once. In the third it prints
-/// the pipe's size, then one line more once the pipe is full, and the case sends the signal when the
+/// prints nothing here, so the pipe holds the first stream's text alone, from a page's start but in the
+/// last form. In the first two forms the first stream prints four times the pipe's size at once. In the
+/// third it prints
+/// as many bytes as the pipe takes of the tool's pieces, which the case reads from its own pipe ahead of
+/// the start, then one line more once the pipe is full, and the case sends the signal when the
 /// tool's position on the stream's file stands behind that line: the tool has read the line and has a
-/// write to start that could move nothing. Where standard error is a pipe of its own the tool's line
-/// stands there; where both streams are the one full pipe the tool ends without it. The pipe is this
+/// write to start that could move nothing. In the last form the case writes one byte into the pipe ahead
+/// of the start and the stream prints as in the first: each piece of a page then takes a buffer of the
+/// pipe of its own, so on pages of `PIPE_BUF` bytes the pipe refuses more data below its size, as a pipe
+/// of larger pages can in each form. A wait for the pipe's size does not end there. Where standard error
+/// is a pipe of its own the tool's line stands there; where both streams are the one full pipe the tool
+/// ends without it. At the tool's end the
+/// pipe holds what it held when it refused, the case's byte first. The pipe is this
 /// case's own, made ahead of the plan, so the size the plan fills is the size of the pipe the tool
 /// writes: a host gives a pipe 64 KiB or, past its user's limit, 8 KiB.
 #[test]
 fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
-    for (form, one_pipe, flood, number, name) in [
-        ("two pipes", false, true, libc::SIGTERM, "TERM"),
-        ("one pipe", true, true, libc::SIGINT, "INT"),
+    if !adopts("a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints") {
+        return;
+    }
+    for (form, one_pipe, flood, ahead, number, name) in [
+        ("two pipes", false, true, "", libc::SIGTERM, "TERM"),
+        ("one pipe", true, true, "", libc::SIGINT, "INT"),
         (
-            "a pipe filled to its size",
+            "a pipe filled to its refusal",
             false,
             false,
+            "",
             libc::SIGHUP,
             "HUP",
+        ),
+        (
+            "a pipe that holds a byte",
+            false,
+            true,
+            ".",
+            libc::SIGTERM,
+            "TERM",
         ),
     ] {
         let case = Case::new();
         let released = case.dir.join("released");
-        let (output, write) = pipe();
+        let (output, mut write) = pipe();
         let size = pipe_size(&output);
+        let room = room_of(&output, &write);
         let more = "one line more\n";
         let mut planned = passing();
         planned.held(&case.dir);
         planned.quiet_build();
         let mut first = "the suite prints a line that nobody reads\n".repeat(size);
-        first.truncate(if flood { 4 * size } else { size });
+        first.truncate(if flood { 4 * size } else { room });
         let stream = planned.step("tools");
         if flood {
             stream.chunks.insert(0, out(first.clone()));
@@ -4089,16 +4232,20 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
             let (errors, second) = pipe();
             (Some(errors), second)
         };
+        write
+            .write_all(ahead.as_bytes())
+            .expect("the case's byte is written");
+        let asked = write
+            .try_clone()
+            .expect("the pipe's write end is duplicated");
         let mut started = case.start_on(&planned, write, second);
         assert_eq!(pipe_size(&output), size, "{form}");
-        until(
-            || (unread(&output) == size).then_some(()),
-            "the pipe did not fill",
-        );
+        let count = refused_at(&output, &asked, "the pipe did not fill");
         let (streams, file) = case.stream_calls();
         if !flood {
+            assert_eq!(count, room, "{form}");
             File::create(&released).expect("the release is made");
-            let behind = u64::try_from(size + more.len()).expect("a file position");
+            let behind = u64::try_from(room + more.len()).expect("a file position");
             until(
                 || (position(started.id(), &file) == Some(behind)).then_some(()),
                 "the tool did not read the released line",
@@ -4106,12 +4253,14 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
         }
         assert!(signal(started.id(), number), "{form}");
         let code = ends(&mut started, &format!("{name} under a full pipe"));
-        assert!(streams.into_iter().all(gone), "{form}");
+        waited_for(streams);
         let err = errors.map(rest);
         assert_eq!(code, 128 + number, "{form}: {err:?}");
+        drop(asked);
         let held = rest(output);
-        assert_eq!(held.len(), size, "{form}");
-        assert!(held == first[..size], "{form}");
+        assert_eq!(held.len(), count, "{form}");
+        let printed = held.strip_prefix(ahead).expect("the case's byte is first");
+        assert!(first.starts_with(printed), "{form}");
         assert_eq!(err, (!one_pipe).then(|| stopped(number)), "{form}");
         assert_eq!(
             sorted_steps(&case.checked()),
@@ -4178,6 +4327,9 @@ fn asleep_on_a_full_pipe(pid: u32, mut output: &File, mut filler: &File) -> Slee
 /// bound passes. A run in which no look finds the tool asleep fails as not reached.
 #[test]
 fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full() {
+    if !adopts("a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full") {
+        return;
+    }
     let case = Case::new();
     let (output, write) = pipe();
     let filler = OpenOptions::new()
@@ -4200,14 +4352,11 @@ fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full()
     let (errors, second) = pipe();
     let mut started = case.start_on(&planned, write, second);
     let (streams, _) = case.stream_calls();
-    until(
-        || (unread(&output) == size).then_some(()),
-        "the pipe did not fill",
-    );
+    refused_at(&output, &filler, "the pipe did not fill");
     let sleep = asleep_on_a_full_pipe(started.id(), &output, &filler);
     assert!(signal(started.id(), libc::SIGTERM));
     let code = ends(&mut started, &format!("SIGTERM, asleep in {sleep:?}"));
-    assert!(streams.into_iter().all(gone));
+    waited_for(streams);
     let err = rest(errors);
     assert_eq!(code, 128 + libc::SIGTERM, "{err}");
     assert_eq!(err, stopped(libc::SIGTERM));
@@ -4218,12 +4367,15 @@ fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full()
 /// it ends itself: it sends each SIGTERM once, waits for each, removes its files and ends 1 behind the
 /// error's line. This case reads the tool's text up to the first stream's first line, closes its end of
 /// standard output and lets that stream print its next chunk, which the tool cannot write. The three
-/// streams' calls would run ten minutes more; the processes that were they are gone when the tool ends.
+/// streams' calls would run ten minutes more, and the tool has waited for each when it ends.
 ///
 /// The test waits for `readerless` to return true before releasing the chunk because the tool's write can
 /// succeed while a forked child holds a copy of the read end.
 #[test]
 fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
+    if !adopts("a_caller_that_closes_standard_output_does_not_leave_the_suite_running") {
+        return;
+    }
     let case = Case::new();
     let released = case.dir.join("released");
     let mut planned = passing();
@@ -4245,7 +4397,7 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
     );
     File::create(&released).expect("the release is made");
     let code = ends(&mut started, "a closed standard output");
-    assert!(streams.into_iter().all(gone));
+    waited_for(streams);
     let err = rest(errors);
     assert_eq!(code, 1, "{err}");
     assert_eq!(
@@ -4273,6 +4425,9 @@ fn a_caller_that_closes_standard_output_does_not_leave_the_suite_running() {
 /// time to send it; a tool that sends none passes with or without it.
 #[test]
 fn a_stop_signal_behind_a_fault_reaches_each_call_the_tool_still_waits_for() {
+    if !adopts("a_stop_signal_behind_a_fault_reaches_each_call_the_tool_still_waits_for") {
+        return;
+    }
     stopped_behind_a_fault(libc::SIGINT, "INT", "TERM INT");
     stopped_behind_a_fault(libc::SIGTERM, "HUP", "TERM");
 }
@@ -4332,7 +4487,7 @@ fn stopped_behind_a_fault(stop: i32, outlast: &'static str, recorded: &str) {
         File::create(&leave).expect("the calls' leave is made");
     }
     let code = ends(&mut started, "a stop behind a fault");
-    assert!(streams.into_iter().all(gone));
+    waited_for(streams);
     let err = rest(errors);
     assert_eq!(code, 1, "{err}");
     assert_eq!(
