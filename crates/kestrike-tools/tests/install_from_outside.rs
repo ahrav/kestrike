@@ -5,11 +5,11 @@
 //! Every fixture is made by the case. A stand-in install holds made headers, the ones that
 //! `native/bindings.h` names, each empty but `rte_build_config.h`, which names the install's prefix
 //! on the line the installed header names it on. For `record` it also holds two archives of one
-//! compiled object, its metadata, its build inputs, and a build record of the pinned source with
-//! what the copy's `measure` prints for the install. The install record is one the case writes in
-//! the generator's form, with no lineage. Every digest a case expects is one the digest script
-//! prints in its call without `--prefixes`, for headers whose bytes the case wrote, so no case
-//! states a digest of its own.
+//! compiled object, its metadata, its build inputs, and a build record: the `Source` line of the two
+//! commits that the crate's `src/lib.rs` names as the pinned install, and what the copy's `measure`
+//! prints for the install. The install record is one the case writes in the generator's form, with
+//! no lineage. Every digest a case expects is one the digest script prints in its call without
+//! `--prefixes`, for headers whose bytes the case wrote, so no case states a digest of its own.
 //!
 //! `record` writes the install record it selects. The cases that start it therefore run a copy of
 //! the crate's `native` directory in a scratch tree, and no case writes a file of the checkout. The
@@ -374,6 +374,36 @@ fn metadata(prefix: &Path, root: &Path) {
     }
 }
 
+/// The `Source` line of a build record of the pinned install: the two commits of forty digits that
+/// the crate's `src/lib.rs` names in the sentence that opens "The pinned install is", SPDK's first
+/// and then its `dpdk` submodule's.
+fn pinned_source() -> String {
+    let root = fs::read_to_string(spdk_sys().join("src/lib.rs")).expect("the crate's root reads");
+    let (_, rest) = root
+        .split_once("The pinned install is")
+        .expect("the crate's root holds the sentence on the pinned install");
+    let rest = rest.replace("\n//!", "");
+    // The sentence ends at its first period ahead of a space: the periods of the tag stand ahead of
+    // digits.
+    let sentence = rest.split(". ").next().unwrap_or(&rest);
+    let commits: Vec<&str> = sentence
+        .split('`')
+        .filter(|word| word.len() == 40 && word.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .collect();
+    let [spdk, dpdk] = commits[..] else {
+        panic!("the sentence names not two commits of forty digits: {sentence}");
+    };
+    let submodule = sentence
+        .find("`dpdk`")
+        .expect("the sentence names the `dpdk` submodule");
+    assert!(
+        sentence.find(spdk) < Some(submodule) && Some(submodule) < sentence.rfind(dpdk),
+        "the sentence names SPDK's commit ahead of its `dpdk` submodule and that one's behind it: \
+         {sentence}"
+    );
+    format!("Source: SPDK {spdk} DPDK {dpdk}\n")
+}
+
 /// A scratch copy of the crate's tree for `record`, which writes the install record it selects: the
 /// crate's `native` directory, a launcher that starts the tools binary Cargo built for this test,
 /// and the stand-in `pkg-config`.
@@ -381,7 +411,7 @@ struct Tree<'a> {
     scratch: &'a Scratch,
     /// The copy's `crates/spdk-sys`.
     spdk_sys: PathBuf,
-    /// The `Source` line of a build record that names the commits the script pins.
+    /// The `Source` line of a build record of the pinned install, which [`pinned_source`] gives.
     source: String,
 }
 
@@ -420,29 +450,11 @@ impl<'a> Tree<'a> {
                 said(&output)
             );
         }
-        let mut tree = Self {
+        Self {
             scratch,
             spdk_sys,
-            source: String::new(),
-        };
-        // `record` names the two commits it pins where an install's build record names others.
-        let unpinned = scratch.0.join("unpinned");
-        write(
-            &unpinned.join("share/spdk-sys/build.txt"),
-            "Source: SPDK 0 DPDK 0\n",
-        );
-        let refusal = said(&tree.install_sh(&["record", shown(&unpinned)]));
-        let pins: Vec<&str> = refusal
-            .split(|byte: char| !byte.is_ascii_hexdigit())
-            .filter(|word| word.len() == 40)
-            .collect();
-        assert_eq!(
-            pins.len(),
-            2,
-            "record names no two pinned commits: {refusal}"
-        );
-        tree.source = format!("Source: SPDK {} DPDK {}\n", pins[0], pins[1]);
-        tree
+            source: pinned_source(),
+        }
     }
 
     /// Runs the copy's `native/install.sh` with the stand-in `pkg-config` first on `PATH`.
