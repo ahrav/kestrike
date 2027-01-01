@@ -38,8 +38,12 @@ Why a get that is let go with no CANCEL leaves both ends whole:
   other end the slot keeps the hit's reply record and its schedule as they
   stand, for as long as the session lasts: a final ACK that still waits
   leaves at its time, one that left goes again only in answer to a further
-  frame of the hit, and the session's end forgets the record. A final ACK
-  therefore names the get whose receipt it carries.
+  frame of the hit, and the session's end forgets the record. The namespace
+  writes an ended get's identity over the slot's GET record and drops a
+  receipt kept beside the earlier one in the same step (`Wires::leave` in
+  `crates/kestrike/src/net/client_namespace.rs`), so the identity a slot
+  keeps and the receipt beside it are always one get's: a final ACK names
+  the get whose receipt it carries.
 - The request ahead of it on the slot. A CANCEL of a later generation also
   ended, at the owner, a get that the slot still bound there. Such a get now
   ends by its own frames: its CANCEL, which was handed to a send before the

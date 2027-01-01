@@ -1582,83 +1582,100 @@ fn a_get_on_the_wire_slot_of_a_completed_request_drops_the_kept_final_ack() {
     client.check_timers();
 }
 
-/// Two hits follow each other on one wire slot, driven through `poll` alone, whose `send` returns true for a frame the transport took. The first hit retires while its final ACK waits. The second takes its wire slot under another key, and its one DATA frame, under another manifest, completes it ahead of the first hit's final ACK time. The slot then sends one final ACK, at the second hit's time, and that ACK names the second hit: its wire ID as its GET carried it, its key, its session epoch, and its manifest with the receipt index at the manifest's fragment count.
+/// Two hits follow each other on one wire slot, driven through `poll` alone, whose `send` returns true for a frame the transport took. The first hit retires while its final ACK waits. The second takes its wire slot under another key, and its one DATA frame, under another manifest, completes it: in one run ahead of the first hit's final ACK time, in the other behind it. In both the slot sends no final ACK at the first hit's time and one at the second hit's, and that ACK names the second hit: its wire ID as its GET carried it, its key, its session epoch, and its manifest with the receipt index at the manifest's fragment count.
 ///
-/// The case rejects a core whose `poll` keeps the first hit's receipt behind a GET of the second that its `send` took: the slot then holds the first hit's identity beside the second hit's receipt, and the final ACK carries the first hit's wire ID and key with the second hit's manifest, on which the owner completes neither.
+/// The case rejects a core whose `poll` keeps the first hit's receipt behind a GET of the second that its `send` took. Where the second hit completes behind the first hit's final ACK time, that core sends the first hit's final ACK, which the owner no longer reads. Where it completes ahead of that time, a slot that keeps the first hit's identity beside the second hit's receipt sends a final ACK under the first hit's wire ID and key with the second hit's manifest, on which the owner completes neither.
 #[test]
 fn a_final_ack_behind_two_hits_on_one_wire_slot_names_the_second_hit_and_its_manifest() {
-    let crc = Crc32c::detect();
-    let mut budget = EngineBudget::new(1 << 24);
-    let pool = pool8();
-    let releases = Releases::new(4, &mut budget).unwrap();
-    let mut client =
-        Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
-    let first = client
-        .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
-        .unwrap();
-    let first_get = last_sent(&mut client, 0);
-    let bytes = datagram(crc, hit_for(&first_get, 1000), 3, 1, [&[7; 1000], &[]]);
-    let header = parse(crc, &bytes, false).unwrap().header();
-    client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
-    assert_eq!(client.outcome(first), Some(Outcome::Complete));
-    drop(client.take(first).expect("the fragment"));
-    assert!(
-        client.close(first),
-        "premise: the first hit retires while its final ACK waits"
-    );
-    let second = client
-        .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
-        .unwrap();
-    client.tick(100);
-    let second_get = last_sent(&mut client, 100);
-    assert_eq!(
-        (
-            second_get.kind,
-            second_get.request >> 48,
-            second_get.request == first_get.request
-        ),
-        (Kind::Get, first_get.request >> 48, false),
-        "premise: the second hit's GET leaves on the first hit's wire slot under a wire ID of its own"
-    );
-    let hit = Header {
-        allocation: 11,
-        ..hit_for(&second_get, 500)
-    };
-    let bytes = datagram(crc, hit, 3, 2, [&[8; 500], &[]]);
-    let header = parse(crc, &bytes, false).unwrap().header();
-    client.data(SESSION, &header, lease_of(&pool, &bytes), 100);
-    assert_eq!(client.outcome(second), Some(Outcome::Complete));
-    drop(client.take(second).expect("the fragment"));
-    assert!(client.close(second));
-    let mut sent = |now_us: u64| {
-        let mut acks = Vec::new();
+    // What one poll at `now_us` sent: each frame's kind, wire ID, key and epoch, its manifest, and its total, fragment count and receipt index.
+    type Sent = Vec<((Kind, u64, [u8; 32], u64), (u64, u32, u32), (u64, u32, u32))>;
+    fn sent(client: &mut Fetcher<'_>, now_us: u64) -> Sent {
+        let mut frames = Vec::new();
         client.tick(now_us);
         client.poll(now_us, 4, |ask| {
             let header = ask.header;
-            acks.push((
+            frames.push((
                 (header.kind, header.request, header.key, ask.epoch),
                 (header.allocation, header.metadata_len, header.body_len),
                 (header.total, header.count, header.index),
             ));
             true
         });
-        acks
-    };
-    assert_eq!(
-        sent(GAP_WAIT_US),
-        [],
-        "no final ACK leaves at the first hit's time: its receipt went with the second hit's taken GET"
-    );
-    assert_eq!(
-        sent(100 + GAP_WAIT_US),
-        [(
-            (Kind::Ack, second_get.request, [8; 32], SESSION.epoch),
-            (11, 0, 500),
-            (500, 1, 1),
-        )],
-        "the final ACK names the second hit and carries the second hit's manifest"
-    );
-    assert_eq!(sent(100 + 2 * GAP_WAIT_US), [], "and it leaves once");
+        frames
+    }
+    let crc = Crc32c::detect();
+    for arrives_us in [100, 2 * GAP_WAIT_US] {
+        let mut budget = EngineBudget::new(1 << 24);
+        let pool = pool8();
+        let releases = Releases::new(4, &mut budget).unwrap();
+        let mut client =
+            Fetcher::new(FETCH, RequestTable::new(4, 1, 4), &releases, &mut budget).unwrap();
+        let first = client
+            .fetch(SESSION, [7; 32], 1 << 10, 1 << 20, 0, 1_000_000)
+            .unwrap();
+        let first_get = last_sent(&mut client, 0);
+        let bytes = datagram(crc, hit_for(&first_get, 1000), 3, 1, [&[7; 1000], &[]]);
+        let header = parse(crc, &bytes, false).unwrap().header();
+        client.data(SESSION, &header, lease_of(&pool, &bytes), 0);
+        assert_eq!(client.outcome(first), Some(Outcome::Complete));
+        drop(client.take(first).expect("the fragment"));
+        assert!(
+            client.close(first),
+            "premise: the first hit retires while its final ACK waits"
+        );
+        let second = client
+            .fetch(SESSION, [8; 32], 1 << 10, 1 << 20, 100, 1_000_000)
+            .unwrap();
+        client.tick(100);
+        let second_get = last_sent(&mut client, 100);
+        assert_eq!(
+            (
+                second_get.kind,
+                second_get.request >> 48,
+                second_get.request == first_get.request
+            ),
+            (Kind::Get, first_get.request >> 48, false),
+            "premise: the second hit's GET leaves on the first hit's wire slot under a wire ID of its own"
+        );
+        let hit = Header {
+            allocation: 11,
+            ..hit_for(&second_get, 500)
+        };
+        let bytes = datagram(crc, hit, 3, 2, [&[8; 500], &[]]);
+        let header = parse(crc, &bytes, false).unwrap().header();
+        // The poll at the first hit's final ACK time stands ahead of the second hit's DATA frame or behind it.
+        let early = arrives_us < GAP_WAIT_US;
+        let mut at_the_first_hit_s_time = Vec::new();
+        if !early {
+            at_the_first_hit_s_time = sent(&mut client, GAP_WAIT_US);
+        }
+        client.data(SESSION, &header, lease_of(&pool, &bytes), arrives_us);
+        assert_eq!(client.outcome(second), Some(Outcome::Complete));
+        drop(client.take(second).expect("the fragment"));
+        assert!(client.close(second));
+        if early {
+            at_the_first_hit_s_time = sent(&mut client, GAP_WAIT_US);
+        }
+        assert_eq!(
+            at_the_first_hit_s_time,
+            [],
+            "{arrives_us}: no final ACK leaves at the first hit's time: its receipt went with the second hit's taken GET"
+        );
+        assert_eq!(
+            sent(&mut client, arrives_us + GAP_WAIT_US),
+            [(
+                (Kind::Ack, second_get.request, [8; 32], SESSION.epoch),
+                (11, 0, 500),
+                (500, 1, 1),
+            )],
+            "{arrives_us}: the final ACK names the second hit and carries the second hit's manifest"
+        );
+        assert_eq!(
+            sent(&mut client, arrives_us + 2 * GAP_WAIT_US),
+            [],
+            "{arrives_us}: and it leaves once"
+        );
+    }
 }
 
 #[test]

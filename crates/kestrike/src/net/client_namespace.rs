@@ -633,13 +633,7 @@ impl Wires {
         let Some((at, word, bit)) = self.place(left.peer, slot) else {
             return;
         };
-        // When `kept.wire != left.wire`, the ending GET preserves the slot's existing receipt.
-        if left.operation == Operation::Get
-            && self.receipts[at].is_some()
-            && self.left[at][0].is_some_and(|kept| kept.wire != left.wire)
-        {
-            return;
-        }
+        // An ended GET takes the slot's GET record whole: a receipt the slot kept of an earlier request goes with that request's identity, so the identity a slot keeps and the receipt beside it are always one request's.
         let unanswered = left.operation == Operation::Put && left.serial == 0;
         if !(unanswered && self.left[at][of(Operation::Put)].is_some()) {
             self.lower(left.operation, word, bit);
