@@ -704,7 +704,9 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
   (`entries.store.unavailable` rises), a registrant outside them is the unread case of the invariant and no
   deviation until a poll reads the record. For the parked restart, a volume record whose `shard:` line names
   another shard than the entry's, or that the Target proof left unread: record the two records and escalate to
-  `{escalation_owner}`; step U2 is not taken while the volume record names another shard. While the entry reads as in the Precondition,
+  `{escalation_owner}`; step U2 is not taken while the volume record names another shard. A page 0 that answers a
+  refusal in place of a `fence:` line: go to [a coverage fencing refusal](#a-coverage-fencing-refusal); step U2 is
+  not taken over it, since a flip leaves the page as it is. While the entry reads as in the Precondition,
   it shows on the device read of this step's Action alone; a later judgment of each path can read it. A parked
   restart issues only role reads, and its park has four ends: a stop request, a changed role other than a
   retired one, a role read that unwinds, and a role read that fails on a store client that has withdrawn, which
@@ -740,7 +742,8 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
   rerun at the owner's next poll otherwise.
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none.
-- **Evidence:** the report fields; for the parked restart also the shard record and the volume record as printed,
+- **Evidence:** the report fields; for the parked restart also the shard record, the volume record and page 0 as
+  printed,
   or that the volume record was not read; behind a report that lacks the entry, the report that carried it and the
   shard record read again; and each escalation's record.
 
@@ -750,7 +753,8 @@ then takes the tenure, and the first one's bump is refused behind it, in five of
 - **Precondition:** step U1 holds on two reports in a row, with a Reservation Report of its own behind each, and the
   volume record that step U1 read names the
   entry's shard. The shard record states shared reach, and across the two reports it names this host owner at one
-  generation, attempt and active volume. `{approver}` checked these reads.
+  generation, attempt and active volume. Page 0 decoded in step U1 or on a read now; on a refusal take U1's Deviation. `{approver}` checked these
+  reads.
 - **Target proof:** the shard record, read once more right before the act, has not moved since the first report, and
   it names a spare that passes the Target proof of
   [RB-retirement step 6](RB-retirement.md#step-6-exit-b-declare-the-loss). Where it moved, or a later report no longer
@@ -4685,8 +4689,9 @@ command or requests a flip, so no refusal of one reads `next` `flip` and none op
   reach alone: role `owner`, kind `restart` or `fresh`, outcome `refused`, the check, a store label where the check
   has one, and a null `entries.tenure`. The zone loop joins an entry with a null tenure to no shard, so the shard's
   row in `status.json` stays as it was: read the host's report. The entry credits the owner's volume, so
-  `producer-missing` stays quiet for it. `fresh-refused` and `suffix-only` read such an entry, and no row reads any
-  other parked restart: `shard-silent` and `shard-unserved` can still count its shard. A restart or a fresh
+  `producer-missing` stays quiet for it. `fresh-refused` and `suffix-only` read such an entry,
+  `record-uncompletable` reads one of a restart whose check reads `named` or `coverage`, and a parked restart that
+  no row of the report reads stays quiet: `shard-silent` and `shard-unserved` can still count its shard. A restart or a fresh
   acquisition over a record of shared reach, on a host whose mapped
   device one host reaches, parks with no such entry.
   A park ends at its process's end, at a role read of a standby role, of no role or of the other owner role, or where a role read fails while the store client reads withdrawn, which
@@ -4824,14 +4829,16 @@ restart that refused a `page_cap` below the encoded empty page: take it to
 [the next section](#a-record-that-no-host-can-complete-on) ahead of this section's act. That section states its
 rows, its reads and what ends that park.
 
-`Check::Coverage` holds. A malformed page, or a page below the encoded empty page, is shard-record state every
-replacement volume reads unchanged; the shard stays unavailable until an operator rewrites the page or the record
+`Check::Coverage` holds. A malformed page, or a `page_cap` below the encoded empty page, is shard state every
+replacement volume reads unchanged; no start passes while the page or the record fails its check, and a
+parked process does not read the page again, so behind a page's rewrite it needs a restart or a change of its role
 (`failover/restart.rs`). The host exit parks a refusal of class `Malformed`, `Store(Codec|Absent)`,
 `Fencing(PageCap)` or a newer fence of a session not activated, and ends `Deposed` on a newer fence of an activated
 session (`host/recover.rs`).
-A coverage page fails to decode if its fence has a nonzero epoch (the low 32 bits) and is not an activated session. If the version read is at or below the client's mark for that page, the client withdraws for `regression`. Otherwise the read returns `Codec(Field)`, and the fencing layer reports it as `Store(Codec(Field))` before comparing the page's fence or checking its placement or entries. A restart that ends on the codec refusal parks. On shared reach that park publishes no entry. On single reach its entry reads phase `parked`, kind `restart`, check `coverage`, store class `codec` and next `stop`; `record-uncompletable` pages when a report carries that phase, kind and check.
+A coverage page whose length, magic and format pass fails to decode if its fence has a nonzero epoch (the low 32 bits) and is not an activated session. If the version read is at or below the client's mark for that page, the client withdraws for `regression`. Otherwise the read returns `Codec(Field)`, and the fencing layer reports it as `Store(Codec(Field))` before comparing the page's fence or checking its placement or entries. A restart that ends on the codec refusal parks. On shared reach that park publishes no entry. On single reach its entry reads phase `parked`, kind `restart`, check `coverage`, store class `codec` and next `stop`; `record-uncompletable` pages when a report carries that phase, kind and check. An entry that reads check `unheld` can stand over such a page as well. `Store(Codec)` names no page: decode each page of the shard with `kestrike-record 'page#<shard>#<page>'` until one answers a refusal.
 Rewriting a page: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` with
-the entry and the page, or for `Fencing(PageCap)`, which names no page, with the entry and the record's
+the stored page record, the host's refusal where it is at hand and the entry where a report holds one, or for
+`Fencing(PageCap)`, which names no page, with the entry and the record's
 `page_cap`. A page also refuses as `Malformed` where it holds more intervals of one key than the
 host's fencing bound (`intervals` of its host inputs, or 1 where that input reads 0), as on a successor host of a single-reach
 shard that runs a smaller bound than an earlier tenure did ([RB-retirement](RB-retirement.md#a-single-reach-shard)): that page's bytes are valid, the
@@ -4851,7 +4858,7 @@ that parks on the refusal publishes no entry. The page that takes the place of a
 saturated page at its fence or above: what the damaged page blocked cannot be read from it, so the
 store client refuses a page of entries there (`SuccessorRule::Blocked`, and `SuccessorRule::Saturation` over a page
 that reads saturated).
-That floor is for a page that decodes. Where the fence keeps the page from decoding, the store client's read gives no page to write over, and no number that the tools print is shown to be a floor for the new page's fence: state that in the escalation.
+That floor is for a page that decodes. Where the fence keeps the page from decoding, the store client's read gives no page to write over and no fence to start from. The listing of a watermark log (`kestrike-reconciler marks <file>`) gives a floor for the client of that log alone: it refuses each page whose fence lies below its mark. Put the page's line of each listing at hand into the escalation. A mark that an earlier build logged can hold a fence that no page reaches; that client then answers `regression` over the page it marked and over each page that repairs it, at every start, and a rewrite of the page does not repair it. Leave each log as it is: it can hold floors of other records.
 A damaged page that refuses as `Malformed` can stand in page format 1, in a shard of one
 page, and no client of this build writes that replacement over it: the store client writes page format 2 alone
 and refuses a page of that format over one stored in format 1 (`SuccessorRule::Blocked`), and a tenure's fence,
@@ -5709,10 +5716,11 @@ them:
   ended by a takeover's fence. The rule does not stand, the row keeps `StandbyUnknown`, and the bound starts
   anew on the first survey that reads the owner live with its live attach. Beside an ended attach of the owner
   the named standby is the one host that can finish that takeover.
-- The owner is not ready behind the reservation. The reserved host's attach record waits `OwnerNotReady`, and
+- The owner is not ready behind the reservation. The reserved host's attach record waits `OwnerNotReady`, or its
+  step alarms where it reads a page 0 that does not decode ([a coverage fencing refusal](#a-coverage-fencing-refusal)), and
   where the owner reads other than live the row reads `StandbyUnknown` and the reservation stands.
 
-In each of the five the act is on the silent host or on the owner's host.
+In each of the five the act is on the silent host or on the owner's host, but for a page 0 that does not decode.
 [A lost owner whose standby does not act](#a-lost-owner-whose-standby-does-not-act) gives the readings of the
 standby's host, and the Deviation of step 1 gives the escalation for a `StandbyUnknown` row of class `Blocked`.
 

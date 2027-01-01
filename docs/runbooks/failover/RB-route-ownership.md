@@ -248,7 +248,7 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
 - **Retry or reconcile:** read the next document, at most three.
 - **Rollback or roll-forward:** none.
 - **Evidence:** each candidate's row and shard record lines with its `ver:` line; each page 0 `fence:` line with
-  its quotient and remainder; each volume record's `shard:` line and each receipt's `generation:` and `phase:`
+  its quotient and remainder, or the refusal printed in its place; each volume record's `shard:` line and each receipt's `generation:` and `phase:`
   lines; each shard left unread, unjudged or unconfirmed. Add them to the escalation where one stands, step U1's
   or this step's own.
 
@@ -313,8 +313,8 @@ that `fresh-refused` and `retirement-parked-fresh` read, as [RB-activation](RB-a
     `{escalation_owner}` with those reads. `create_attempts_max` bounds the creates of every replacement of the
     zone; a raise of it to the receipt's `attempt:` or above lets the loop create one more volume under this
     receipt and under every other receipt of the zone at its bound, and is a change of the reconciler's zone
-    configuration that `{escalation_owner}` decides. Any other `fence:` beside such a receipt: record both
-    and escalate.
+    configuration that `{escalation_owner}` decides. Any other `fence:` beside such a receipt, or a refusal in its
+    place: record both and escalate.
   - Two limits of these reads. The count `part.owners_lost_unfenced` leaves a shard out while its row reads
     `Replacing` or `ReplacementHeld`: on the tick that plans the receipt's start, while the receipt is held,
     while the active volume reads other than available, and from the tick that reads the receipt's created

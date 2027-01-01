@@ -1,29 +1,47 @@
 # 2026-12-31. A later view of an opened tenure is held to the open's check of its shard record
 
-From 2026-12-31 a view that arrives behind a tenure's open is held to the
-check that the open makes on its shard record, that the record names a
-checkpoint or holds no ancestry (VIEW-MANIFEST, `manifests` in
-`crates/kestrike/src/host/duties.rs`). A view that breaks it becomes
-neither the bound roll's view nor the duties' read, and the open stops,
-as it does over the same record at the open: the tenure serves hits,
-submits no further job for the open and starts no roll. A view that the
-duties judge stale is held to it as every later view. Decided in the
-owner's place.
+From 2026-12-31 the bound roll's view, and the view that the
+duties take while the open stands `Opened`, are held to what
+the open and its job ask of the shard record alone (`fits` in
+`crates/kestrike/src/host/duties.rs`). The record names a checkpoint
+or holds no ancestry (VIEW-MANIFEST, `manifests`). A checkpoint that
+it names lies in a slot of the layout that the set was built under,
+with units that a slot holds. The tenure's own last suffix ends
+within the delta region. A view that breaks it stops the open, in
+every state of the open and ahead of the duties' read, and no bound
+roll starts from it. The tenure then serves hits, submits no further
+job for the open and starts no roll, as over the same record at the
+open. A view that the duties judge stale is held to it as every later
+view. An exit that already runs still takes the view as its record and
+judges it itself, so a transfer ends where the record names another
+standby. Decided in the owner's place.
+
+This narrows one sentence of the entry of 2026-12-26 on
+LOAD-BEFORE-CHAIN in `docs/DECISIONS.md`, that a view adopted while
+the open stands `Opened` is held to the checkpoint's name and not to
+the ancestry. The limit that the sentence states goes with it: for a
+tenure whose attach loaded no checkpoint, the same two views are held
+to suffixes of its own session (`own_chain`), as a view that returns
+its open to the Confirm was. A stop over a foreign suffix repairs no
+record: it ends the open's later publications, which would drop that
+suffix, and a later start finds it where the record has not changed.
 
 Reason: the judgment of a later view reads its version and its
-checkpoint alone. A stored record of a higher version with no checkpoint
-and a suffix of the tenure's own session met the last condition of a
-roll's start, so a tenure with a due roll drained fills and restarted
-over a record that every restart refuses. The property this keeps: when
-an opened tenure reads its own shard record with a suffix but no
-checkpoint, that view stops the open and starts neither a bound roll nor
-a fill drain. A record with neither suffix nor checkpoint passes this
+checkpoint alone. A stored record of a higher version with no
+checkpoint and a suffix of the tenure's own session met the last
+condition of a roll's start, so a tenure with a due roll started
+one and stopped fills over a record that every restart refuses. Over
+a suffix past the region a due roll started as well, and where the
+duties held no read a checkpoint outside the layout became it. The
+property this keeps: a view of an opened tenure's record that this
+check refuses stops the open and starts neither a bound roll nor a
+fill drain. A record with neither suffix nor checkpoint passes this
 check; a flip can store it.
 
-The other reading, to pass over the view as a stale one is passed over,
-would leave the open's jobs running over a record that the tenure cannot
-own.
+The other reading, to pass over the view as a stale one is passed
+over, would leave the open's jobs running over a record that the
+tenure cannot own.
 
-The second holder of a view, which the start of an accepted request reads
-(`Roll::seen`), stays set from every view: a requested exit has start
-conditions of its own.
+The second holder of a view, which the start of an accepted request
+reads (`Roll::seen`), stays set from every view: a requested exit
+has start conditions of its own.
