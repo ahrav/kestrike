@@ -651,7 +651,7 @@ mod deployed_tests {
         assert_eq!(ran, host.shaped().shape);
         assert!(ran.write_join > 0, "premise: the kind joins");
         assert_eq!(plan.shape().tick(), host.tick());
-        let arena = plan.host().arena.clone();
+        let arena = plan.host().arena;
         assert_eq!(Ok(arena), host.dataplane().arena.validate());
         assert_eq!(plan.storage().unwrap().write_join, ran.write_join);
         assert_eq!(plan.storage().unwrap().recovery.io, host.recovery_share());
@@ -731,14 +731,14 @@ mod deployed_tests {
             assert_eq!(plan.host().helpers, helpers, "the helpers of the storage");
             (plan.host().checks.clone(), helpers)
         };
-        let arms: [(Option<u32>, Option<u32>, usize, [usize; 2]); 4] = [
-            (Some(0), Some(1), 9, [3, 11]),
+        let arms = [
+            (Some(0_u32), Some(1_u32), 9_usize, [3_usize, 11]),
             (Some(0), None, 9, [3, 11]),
             (Some(0), Some(0), 11, [3, 9]),
             (Some(1), Some(1), 11, [3, 9]),
         ];
         for (nine, eleven, granted, helpers) in arms {
-            let mut nodes = vec![(0_u32, vec![3_u32, 7]), (1, vec![])];
+            let mut nodes = [(0_u32, vec![3_u32, 7]), (1, vec![])];
             for (cpu, node) in [(9, nine), (11, eleven)] {
                 if let Some(node) = node {
                     nodes[node as usize].1.push(cpu);
