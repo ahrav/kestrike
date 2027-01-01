@@ -1147,8 +1147,8 @@ mod tests {
 
     #[test]
     fn one_place_registers_memory_with_the_native_libraries_and_none_sends_a_raw_command() {
-        // `found` holds the text of each file of this crate's `src` tree, a copy of sources that `ONE_TREE` of
-        // the closed-clients guard holds to one case's at a time.
+        // `found` holds the text of each Rust source file of this crate's `src` tree, a copy of sources that
+        // `ONE_TREE` of the closed-clients guard holds to one case's at a time.
         let _one = crate::clients_closed_tests::ONE_TREE
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);

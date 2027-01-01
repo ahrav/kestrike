@@ -77,13 +77,16 @@
 //! built binaries searches each for the marks.
 //!
 //! Each case that reads this crate's sources whole holds `ONE_TREE` of the
-//! closed-clients guard from its first statement to its end:
-//! [`crate_sources`] gives it a copy of this crate's `src` tree of its own,
-//! and [`attempt_sources`] that guard's map beside it, and the lock bounds
-//! how many of those copies stand at once in the test process, whose peak
-//! resident memory the workspace lane holds to `LIBRARY_PEAK_MIB` of
-//! `scripts/rust-lane.sh`, to the copies of one case. A new case that holds
-//! such a copy takes it.
+//! closed-clients guard from its first statement to its end. Two of them
+//! take [`crate_sources`] alone, a copy of this crate's `src` tree of the
+//! case's own. The case that judges the attempts of the checkout takes
+//! [`attempt_sources`] and gets one vector: inside that helper alone that
+//! guard's map stands beside a copy of this crate's tree, and the helper
+//! moves the map's Rust files outside this crate's `src` across into the
+//! vector. The lock bounds how many of those copies stand at once in the
+//! test process, whose peak resident memory the workspace lane holds to
+//! `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`, to the copies of one case.
+//! A new case that holds such a copy takes it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
