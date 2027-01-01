@@ -7,8 +7,8 @@ use super::frame::{Header, Kind, Status};
 use super::pace::{Pacer, Shaper};
 use super::requests::{PeerCensus, RequestId, RequestTable};
 use super::serve::{
-    Chunk as Retaining, DATA_BURST, Frames, GetOutcome, HOLE_GUARD_DOUBLINGS, HOLE_GUARD_US,
-    Manifest, Out, PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport,
+    Chunk as Retaining, DATA_BURST, ErrorCause, Frames, GetOutcome, HOLE_GUARD_DOUBLINGS,
+    HOLE_GUARD_US, Manifest, Out, PutReply, ReadEnd, Retained, ServeConfig, ServeCore, ServeReport,
     next_set_wrapping, take_send_visits,
 };
 use super::served::{Request, Requests};
@@ -98,9 +98,14 @@ impl<C: Retaining> Core<C> {
         self.serve.read_started(&mut self.requests, id);
     }
 
-    pub(super) fn read_refused(&mut self, id: RequestId, status: Status, now_us: u64) {
+    pub(super) fn read_refused(
+        &mut self,
+        id: RequestId,
+        cause: impl Into<ErrorCause>,
+        now_us: u64,
+    ) {
         self.serve
-            .read_refused(&mut self.requests, id, status, now_us);
+            .read_refused(&mut self.requests, id, cause, now_us);
     }
 
     /// An accepted chunk with `range.end == manifest.total()` ends the read with `ReadEnd::Complete(manifest)`.
@@ -2630,6 +2635,43 @@ fn a_pending_error_is_sent_before_release() {
         core.report().errors_of(Status::Missing),
         1,
         "each status counts apart"
+    );
+}
+
+/// A `Missing` ERROR counts in `missed` at each send the send call takes, its replay to a repeated GET included, and at none where the GET ended because the owner withheld its reads. The count by status takes both alike, and a send the call leaves counts in neither.
+#[test]
+fn a_missing_error_counts_in_missed_at_each_send_unless_its_get_ended_under_a_withhold() {
+    let counted = |cause: ErrorCause| {
+        let mut core = core();
+        let request = get(1, 0, 2);
+        let id = started(&mut core, &request, 2);
+        core.read_refused(id, cause, 0);
+        let mut counts = Vec::new();
+        for replayed in [false, true] {
+            if replayed {
+                let repeated = core.get(session(2), &request, 0);
+                assert_eq!(repeated, GetOutcome::Replayed);
+            }
+            assert_eq!(core.poll(0, 8, |_| 0), 0, "the send call leaves the ERROR");
+            let left = core.report();
+            let sent = poll(&mut core, 0);
+            assert_eq!(
+                kinds_and_statuses(&sent),
+                [(Kind::Error, Status::Missing as u16)]
+            );
+            for report in [left, core.report()] {
+                counts.push((report.errors_of(Status::Missing), report.missed));
+            }
+        }
+        counts
+    };
+    assert_eq!(
+        counted(Status::Missing.into()),
+        [(0, 0), (1, 1), (1, 1), (2, 2)]
+    );
+    assert_eq!(
+        counted(ErrorCause::Withheld),
+        [(0, 0), (1, 0), (1, 0), (2, 0)]
     );
 }
 

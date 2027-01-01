@@ -91,8 +91,8 @@ use super::permit::PutPermits;
 use super::put::{Claim, Departed, Place, Put, PutConfig, PutCore, PutLimits, next_set};
 use super::requests::{RequestId, RequestTable};
 use super::serve::{
-    Asker, ChunkInput, Frames, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd, ServeConfig,
-    ServeCore, WireRequest, header,
+    Asker, ChunkInput, ErrorCause, Frames, GetOutcome, Manifest, Out, READ_ANSWER_US, ReadEnd,
+    ServeConfig, ServeCore, WireRequest, header,
 };
 use super::served::{Request, Requests};
 use super::session::{
@@ -3450,7 +3450,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             absent_pairs: Some(crate::failover::report::absent_pairs(
                 self.volume.absent_counts(),
             )),
-            missed: Some(self.serve.report().errors_of(Status::Missing)),
+            missed: Some(self.serve.report().missed),
             evicted: Some(self.volume.storage().maintain_totals().evicted),
             reports_late: Some(u32::try_from(late).unwrap_or(u32::MAX)),
             read_errors: Some(crate::failover::report::command_errors(reads.read_errors)),
@@ -5603,10 +5603,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         now_us: u64,
         waited: bool,
     ) {
-        if let Err(status) = self.read_admission() {
+        if let Err(cause) = self.read_admission() {
             return self
                 .serve
-                .read_refused(&mut self.requests, id, status, now_us);
+                .read_refused(&mut self.requests, id, cause, now_us);
         }
         let scalar;
         let prepared = match prepared.and_then(|prepared| prepared.for_key(key)) {
@@ -5700,13 +5700,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             .read_refused(&mut self.requests, id, status, now_us);
     }
 
-    /// `Ok` while the owner admits reads, else the status a read is refused with: `OwnerUnavailable` after a turn unwound while the owner is open or once its volume is lost, however the loss was seen, `Closed` once it closed, and under the serving authority's denial `Missing` while it withholds reads and `OwnerUnavailable` for every other denial.
-    fn read_admission(&self) -> Result<(), Status> {
+    /// `Ok` while the owner admits reads, else the cause a read is refused with: `OwnerUnavailable` after a turn unwound while the owner is open or once its volume is lost, however the loss was seen, `Closed` once it closed, and under the serving authority's denial [`ErrorCause::Withheld`] while it withholds reads and `OwnerUnavailable` for every other denial.
+    fn read_admission(&self) -> Result<(), ErrorCause> {
         match self.admission {
-            Admission::Closed => return Err(Status::Closed),
-            Admission::Lost => return Err(Status::OwnerUnavailable),
+            Admission::Closed => return Err(Status::Closed.into()),
+            Admission::Lost => return Err(Status::OwnerUnavailable.into()),
             Admission::Open | Admission::Draining(_) if self.poisoned || self.volume.is_lost() => {
-                return Err(Status::OwnerUnavailable);
+                return Err(Status::OwnerUnavailable.into());
             }
             Admission::Open | Admission::Draining(_) => {}
         }
@@ -5714,7 +5714,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         if matches!(self.admission, Admission::Draining(_))
             && super::owner_drain_tests::planted(super::owner_drain_tests::Plant::HitsRefused)
         {
-            return Err(Status::OwnerUnavailable);
+            return Err(Status::OwnerUnavailable.into());
         }
         self.volume
             .admit_authority_at_sample(
@@ -5723,8 +5723,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             )
             .map(|_| ())
             .map_err(|denial| match denial {
-                crate::failover::serving::Denial::Withheld => Status::Missing,
-                _ => Status::OwnerUnavailable,
+                crate::failover::serving::Denial::Withheld => ErrorCause::Withheld,
+                _ => Status::OwnerUnavailable.into(),
             })
     }
 
@@ -5761,11 +5761,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     fn wake(&mut self, now_us: u64) {
         // A note that stands here was left by a turn that unwound inside the acquisition, which leaves the owner poisoned, so the admission refuses.
         if let Some(id) = self.waking.take()
-            && let Err(status) = self.read_admission()
+            && let Err(cause) = self.read_admission()
         {
-            self.parked.ended(id, status);
+            self.parked.ended(id, cause.status());
             self.serve
-                .read_refused(&mut self.requests, id, status, now_us);
+                .read_refused(&mut self.requests, id, cause, now_us);
         }
         // Departures while no GET is parked owe no visit.
         let departed = self.put.take_departed();
@@ -5829,13 +5829,13 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 continue;
             };
             let checked = match self.read_admission() {
-                Ok(()) if now_us >= deadline_us => Err(Status::TimedOut),
+                Ok(()) if now_us >= deadline_us => Err(Status::TimedOut.into()),
                 checked => checked,
             };
             let mut work = WorkBudget::new(self.config.lookup_work);
             // A pending or busy follower stays parked in its slot, as does one whose fill a check or visit of this pass found pending; an ended fill takes the full read path.
             let observed = match checked {
-                Err(status) => Err(status),
+                Err(cause) => Err(cause),
                 Ok(()) if self.parked.found_pending(slot) => continue,
                 Ok(()) => match self.volume.joined_wait(&entry.follower, retries, &mut work) {
                     Ok(()) => Ok(()),
@@ -5851,16 +5851,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                         }
                         Some((status, defect)) => {
                             self.report.defects += u64::from(defect);
-                            Err(status)
+                            Err(status.into())
                         }
                     },
                 },
             };
-            let status = match observed {
+            let cause = match observed {
                 // A dropped follower detaches.
-                Err(status) => {
+                Err(cause) => {
                     drop(self.parked.take(slot));
-                    status
+                    cause
                 }
                 Ok(()) => {
                     let Entry {
@@ -5910,7 +5910,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             self.serve.woke(&mut self.requests, id, now_us);
                             continue;
                         }
-                        Err(JoinedRefusal::Read(refusal)) => self.read_refusal(refusal),
+                        Err(JoinedRefusal::Read(refusal)) => self.read_refusal(refusal).into(),
                         Err(JoinedRefusal::Follower(follower, error)) => match joined_status(error)
                         {
                             None => {
@@ -5926,16 +5926,16 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                             }
                             Some((status, defect)) => {
                                 self.report.defects += u64::from(defect);
-                                status
+                                status.into()
                             }
                         },
                     }
                 }
             };
-            self.parked.ended(id, status);
+            self.parked.ended(id, cause.status());
             left = true;
             self.serve
-                .read_refused(&mut self.requests, id, status, now_us);
+                .read_refused(&mut self.requests, id, cause, now_us);
         }
         if left {
             self.call_for_maintenance();
@@ -6045,10 +6045,10 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         deadline_us: u64,
         now_us: u64,
     ) {
-        if let Err(status) = self.read_admission() {
+        if let Err(cause) = self.read_admission() {
             return self
                 .serve
-                .read_refused(&mut self.requests, id, status, now_us);
+                .read_refused(&mut self.requests, id, cause, now_us);
         }
         let prepared = self.preparation.scalar(key);
         let mut work = WorkBudget::new(self.config.lookup_work);

@@ -186,10 +186,34 @@ struct Fingerprint {
     grant: u32,
 }
 
+/// Why an ERROR ends a GET. [`ServeReport::missed`] counts the frame by the cause, which the wire's status does not tell, so the cause stays with the answer until the send call takes the frame, also where a repeated request draws it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorCause {
+    Status(Status),
+    /// The owner withholds its reads, so it looked nothing up. The frame carries [`Status::Missing`].
+    Withheld,
+}
+
+impl ErrorCause {
+    /// The status the ERROR frame carries.
+    pub fn status(self) -> Status {
+        match self {
+            Self::Status(status) => status,
+            Self::Withheld => Status::Missing,
+        }
+    }
+}
+
+impl From<Status> for ErrorCause {
+    fn from(status: Status) -> Self {
+        Self::Status(status)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Terminal {
     Complete(Manifest),
-    Error(Status),
+    Error(ErrorCause),
     Put(PutReply),
     /// INVALIDATED for the inclusive interval `(low, high)`.
     Invalidated(u64, u64),
@@ -418,7 +442,7 @@ pub struct Serve<C> {
     /// Hole rounds queued since the receipt base last advanced, at most [`HOLE_GUARD_DOUBLINGS`]; the guard before the next round is [`HOLE_GUARD_US`] doubled this many times.
     hole_rounds: u8,
     empty_due: bool,
-    error_due: Option<Status>,
+    error_due: Option<ErrorCause>,
     /// The time the request's retry wait counts from, which also spaces the PARKED answers of a wait on its read. These write it: the request's admission; its wake from a parked wait; the end of a wait on its read whose last PARKED answer was queued at or behind the time as it then stood, so a grant raised behind that answer leaves the time at its ACK when the chunk or the read's end arrives; the start of a wait on a receipt; an ACK that raises the base or the grant; and a retry. A wait on a receipt starts at the first send of a fragment once every earlier fragment is acknowledged, and at the first send of an empty object's frame: the poll whose sent prefix holds the frame keeps the later of the time and its own `now_us`, which is the time of the send, so the wait starts no earlier than the chunk that ended a wait on the read where the caller's times do not step back. No other send writes the time, so no send delays the retry of a frame sent before it, and a staging that the sent prefix leaves out writes nothing.
     progress_us: u64,
     /// `answered_us` holds the time of the last PARKED answer the serve core queued for the request's present wait on its read, and zero outside such a wait.
@@ -748,6 +772,8 @@ pub struct ServeReport {
     /// ERROR frames the send call reported consumed, including ones it dropped after a failed send, indexed by
     /// status code minus one. Both an admitted request's ERROR and a reply-ring `Terminal::Error` count.
     pub errors_by_status: [u64; STATUSES],
+    /// The `Missing` ERROR frames of `errors_by_status` but those of a GET that the owner ended because it withheld its reads ([`ErrorCause::Withheld`]).
+    pub missed: u64,
     /// GET refusals at [`ServeCore::get`] by status; `refused_by_status` uses the status code minus one as its index.
     pub refused_by_status: [u64; STATUSES],
     /// `refused_pressure` splits the `RequestPressure` entry of `refused_by_status` by cause.
@@ -783,6 +809,12 @@ impl ServeReport {
     pub fn refused_of(&self, status: Status) -> u64 {
         self.refused_by_status[status as usize - 1]
     }
+
+    /// Counts an ERROR frame of `cause` the send call reported consumed.
+    fn count_error(&mut self, cause: ErrorCause) {
+        self.errors_by_status[cause.status() as usize - 1] += 1;
+        self.missed += u64::from(cause == ErrorCause::Status(Status::Missing));
+    }
 }
 
 /// A frame the current poll staged. Settling restores the state changed by staging for frames left unsent. The hand-over builds each frame's header from `source`.
@@ -805,7 +837,7 @@ enum Source {
     /// The ring entry at this index of `replies`, which the ring passed and which holds the reply until the frame settles.
     Reply(u32),
     Empty(RequestId),
-    Error(RequestId, Status),
+    Error(RequestId, ErrorCause),
     Data {
         id: RequestId,
         index: u32,
@@ -1383,7 +1415,7 @@ impl ServeCore {
                     expires_us: deadline_us.saturating_add(self.config.linger_us),
                     outcome: Outcome::Get(GetRow {
                         fingerprint,
-                        terminal: Terminal::Error(Status::InvalidRequest),
+                        terminal: Terminal::Error(Status::InvalidRequest.into()),
                     }),
                 }),
             );
@@ -1440,7 +1472,7 @@ impl ServeCore {
                         expires_us: deadline_us.saturating_add(self.config.linger_us),
                         outcome: Outcome::Get(GetRow {
                             fingerprint,
-                            terminal: Terminal::Error(Status::RequestPressure),
+                            terminal: Terminal::Error(Status::RequestPressure.into()),
                         }),
                     }),
                 );
@@ -1521,7 +1553,12 @@ impl ServeCore {
         };
         let (peer, wire) = (serve.peer, RequestId::from_wire(serve.request));
         self.report.given_up += 1;
-        self.end_silently(requests, id, Terminal::Error(Status::Cancelled), now_us);
+        self.end_silently(
+            requests,
+            id,
+            Terminal::Error(Status::Cancelled.into()),
+            now_us,
+        );
         requests.give_up(peer, wire.slot(), id);
         true
     }
@@ -1930,7 +1967,7 @@ impl ServeCore {
             epoch: ask.session.epoch,
             request: ask.request,
             key: ask.fingerprint.key,
-            terminal: Terminal::Error(status),
+            terminal: Terminal::Error(status.into()),
             first: false,
         });
         GetOutcome::Refused(status)
@@ -2015,15 +2052,15 @@ impl ServeCore {
         }
     }
 
-    /// Ends request `id`, whose read was refused, with an ERROR of `status`.
+    /// Ends request `id`, whose read was refused, with an ERROR of `cause`.
     pub fn read_refused<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
         id: RequestId,
-        status: Status,
+        cause: impl Into<ErrorCause>,
         now_us: u64,
     ) {
-        self.end(requests, id, Some(status), now_us);
+        self.end(requests, id, Some(cause.into()), now_us);
     }
 
     /// The peer and session epoch of request `id` while it is live.
@@ -2127,13 +2164,13 @@ impl ServeCore {
             Some(bound) if bound == manifest => true,
             Some(_) => {
                 // One read verifies one header, so a second manifest means the caller mixed reads.
-                self.end(requests, id, Some(Status::IntegrityError), now_us);
+                self.end(requests, id, Some(Status::IntegrityError.into()), now_us);
                 false
             }
             None => {
                 let caps = serve.fingerprint;
                 if manifest.metadata_len > caps.metadata_cap || manifest.body_len > caps.body_cap {
-                    self.end(requests, id, Some(Status::TooLarge), now_us);
+                    self.end(requests, id, Some(Status::TooLarge.into()), now_us);
                     return false;
                 }
                 let charged_short = serve.unsent_short();
@@ -2186,7 +2223,7 @@ impl ServeCore {
                 }
                 self.mark(id);
             }
-            ReadEnd::Failed(status) => self.end(requests, id, Some(status), now_us),
+            ReadEnd::Failed(status) => self.end(requests, id, Some(status.into()), now_us),
         }
     }
 
@@ -2455,7 +2492,7 @@ impl ServeCore {
             })
         {
             let status = Status::from_wire(header.status).unwrap_or(Status::Cancelled);
-            self.end_silently(requests, table, Terminal::Error(status), now_us);
+            self.end_silently(requests, table, Terminal::Error(status.into()), now_us);
             unbind_sent(requests, table);
         }
         self.clear_replies(session.peer, session.epoch, header.request, &header.key);
@@ -2483,7 +2520,12 @@ impl ServeCore {
         self.report.superseded += u64::from(!serve.ended);
         self.report.superseded_whole += u64::from(!serve.ended && whole);
         // `requests.supersede` releases the binding, so `end_silently` preserves the slot's row for the next admission.
-        self.end_silently(requests, id, Terminal::Error(Status::Cancelled), now_us);
+        self.end_silently(
+            requests,
+            id,
+            Terminal::Error(Status::Cancelled.into()),
+            now_us,
+        );
         self.clear_replies(peer, epoch, request, &key);
         true
     }
@@ -2514,12 +2556,12 @@ impl ServeCore {
         }
     }
 
-    /// Ends request `id` logically: sends stop except a queued ERROR of `status`, chunks drop, the PARKED answer its peer's ring still queues for it is emptied, and the request drains.
+    /// Ends request `id` logically: sends stop except a queued ERROR of `cause`, chunks drop, the PARKED answer its peer's ring still queues for it is emptied, and the request drains.
     fn end<C: Chunk, F>(
         &mut self,
         requests: &mut Requests<C, F>,
         id: RequestId,
-        status: Option<Status>,
+        cause: Option<ErrorCause>,
         now_us: u64,
     ) {
         let Some(serve) = requests.serve_mut(id) else {
@@ -2528,10 +2570,10 @@ impl ServeCore {
         if serve.ended {
             return;
         }
-        serve.error_due = status;
+        serve.error_due = cause;
         let (peer, asked, key) = (serve.peer, serve.asked(), serve.fingerprint.key);
         self.clear_parked(peer, asked, &key);
-        let terminal = Terminal::Error(status.unwrap_or(Status::Cancelled));
+        let terminal = Terminal::Error(cause.unwrap_or(Status::Cancelled.into()));
         self.mark(id);
         self.finish(requests, id, terminal, now_us);
     }
@@ -2643,13 +2685,13 @@ impl ServeCore {
                 continue;
             };
             if now_us >= serve.deadline_us {
-                self.end(requests, id, Some(Status::TimedOut), now_us);
+                self.end(requests, id, Some(Status::TimedOut.into()), now_us);
                 continue;
             }
             let retried = serve.retry_at(retry_us).is_some_and(|at| now_us >= at);
             if retried {
                 if serve.attempts >= attempts {
-                    self.end(requests, id, Some(Status::TimedOut), now_us);
+                    self.end(requests, id, Some(Status::TimedOut.into()), now_us);
                     continue;
                 }
                 let first = serve.attempts == 0;
@@ -2787,7 +2829,7 @@ impl ServeCore {
                 self.end_silently(
                     requests,
                     id,
-                    Terminal::Error(Status::SessionMismatch),
+                    Terminal::Error(Status::SessionMismatch.into()),
                     now_us,
                 );
                 unbind_sent(requests, id);
@@ -3172,15 +3214,15 @@ impl ServeCore {
                             let wire = RequestId::from_wire(reply.request);
                             requests.unbind(reply.peer, wire.slot(), id);
                         }
-                        if let Terminal::Error(status) = reply.terminal {
-                            self.report.errors_by_status[status as usize - 1] += 1;
+                        if let Terminal::Error(cause) = reply.terminal {
+                            self.report.count_error(cause);
                         }
                     }
                 }
-                Source::Error(id, status) => {
+                Source::Error(id, cause) => {
                     unbind_sent(requests, id);
                     self.report.errors += 1;
-                    self.report.errors_by_status[status as usize - 1] += 1;
+                    self.report.count_error(cause);
                 }
                 Source::Data { hole: true, .. } => self.report.hole_resends += 1,
                 // A fragment's first send opens a wait where every earlier fragment is acknowledged: the fragment's index was the request's `next` ahead of its staging, and that `next` is the base. A fragment sent beside an unacknowledged frame joins the wait that runs, as each does right behind another frame of its request in the batch, and one sent again opens none.
@@ -3249,9 +3291,9 @@ impl ServeCore {
                         serve.empty_due = true;
                     }
                 }
-                Source::Error(id, status) => {
+                Source::Error(id, cause) => {
                     if let Some(serve) = requests.serve_mut(id) {
-                        serve.error_due = Some(status);
+                        serve.error_due = Some(cause);
                     }
                 }
                 Source::Data {
@@ -3410,9 +3452,9 @@ impl ServeCore {
         *turn = 0;
         // The hand-over builds the header and borrows the payload from the retained chunks.
         let source = match next {
-            Next::Error(status) => {
+            Next::Error(cause) => {
                 serve.error_due = None;
-                Source::Error(id, status)
+                Source::Error(id, cause)
             }
             Next::Empty => {
                 serve.empty_due = false;
@@ -4282,8 +4324,8 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
                     debug_assert!(false, "a completed GET's row queues no reply");
                     header(Kind::Error, 0, [0; 32])
                 }
-                Terminal::Error(status) => Header {
-                    status: status as u16,
+                Terminal::Error(cause) => Header {
+                    status: cause.status() as u16,
                     ..header(Kind::Error, reply.request, reply.key)
                 },
                 Terminal::Put(put) => Header {
@@ -4306,12 +4348,12 @@ fn frame<'c, 'a, C: Retained<'a>, F>(
             };
             (header, empty, 0, None)
         }
-        Source::Error(id, status) => {
+        Source::Error(id, cause) => {
             let (request, key) = requests
                 .serve(id)
                 .map_or((0, [0; 32]), |serve| (serve.request, serve.fingerprint.key));
             let header = Header {
-                status: status as u16,
+                status: cause.status() as u16,
                 ..header(Kind::Error, request, key)
             };
             (header, empty, 0, None)
@@ -4457,7 +4499,7 @@ pub(super) fn manifest_header(
 /// The frame a request sends next; a DATA fragment's payload is taken from the retained chunks when the batch is handed over.
 #[derive(Clone, Copy)]
 enum Next {
-    Error(Status),
+    Error(ErrorCause),
     Empty,
     Data {
         index: u32,
@@ -4480,8 +4522,8 @@ fn unbind_sent<C, F>(requests: &mut Requests<C, F>, id: RequestId) {
 
 #[inline(always)]
 fn candidate_frame<C: AsRef<[u8]>>(serve: &Serve<C>) -> Option<Next> {
-    if let Some(status) = serve.error_due {
-        return Some(Next::Error(status));
+    if let Some(cause) = serve.error_due {
+        return Some(Next::Error(cause));
     }
     if serve.ended {
         return None;

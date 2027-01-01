@@ -965,6 +965,8 @@ pub struct VolumeEntry {
     pub served: Option<u64>,
     /// The volume's clock report supplies the tenure's absent-pair count.
     pub absent_pairs: Option<u64>,
+    /// `Missing` ERROR frames the tenure's owner sent, but those to a GET that it ended because it withheld its reads
+    /// ([`ServeReport::missed`](crate::net::ServeReport::missed)).
     pub missed: Option<u64>,
     pub evicted: Option<u64>,
     pub reports_late: Option<u32>,

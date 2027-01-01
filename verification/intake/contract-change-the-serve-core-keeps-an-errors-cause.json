@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-the-serve-core-keeps-an-errors-cause",
+  "kind": "contract-change",
+  "changed": "Items that rows of verification/models/links.json cite changed: get, cancel, settle, retire_peer, supersede and give_up_first of ServeCore in crates/kestrike/src/net/serve.rs. An ERROR that the serve core keeps for a GET now carries its cause, a status or the owner's withhold, where it carried the wire's status alone; the frame of a withheld GET still carries the status missing. get, cancel, retire_peer, supersede and give_up_first wrap the status that they hand on as such a cause, take the same steps in the same order and retain the same row with the same status. settle counts the frames that the send call consumed by status as before and adds the count missed, which leaves out an ERROR whose cause is the withhold; which frames settle, which binding each frees and what each untaken frame restores are unchanged. The rows of tla/Identity.tla's Admit, Refuse, End, Unbind, Supersede, GiveUp and Replace and of tla/Recovery.tla's Lose keep their pairing and their notes, and the digests are recorded again.",
+  "property_action": {
+    "action": "none",
+    "reason": "The actions read which identity is admitted, refused, ended, unbound, superseded, given up or replaced and whether a reply is lost, each of which the code applies as before. They read no status of an ERROR and no count by status, so the count under which a withheld answer falls changes no pairing."
+  }
+}

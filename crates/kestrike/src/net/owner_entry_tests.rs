@@ -857,6 +857,54 @@ fn gets_answered_under_a_withhold_stand_out_of_missed() {
     });
 }
 
+/// A GET parked behind a running fill ends `Missing` at the owner's next pass once the owner withholds its reads, and
+/// stands out of `missed` as a GET turned away at its admission does.
+#[test]
+fn a_parked_get_that_a_withhold_ends_stands_out_of_missed() {
+    use super::owner_tests::PRINCIPALS;
+    use super::put_tests::ready_upload;
+    use crate::failover::withhold::{M_US, W_US};
+    struct Clock;
+    impl crate::storage::ServingClock for Clock {
+        fn now_us(&self) -> Option<u64> {
+            Some(W_US + 1)
+        }
+    }
+    scene(&PRINCIPALS, |mut scene| {
+        scene.owner.set_serving_clock(Box::new(Clock));
+        let object = payload(2 * super::FRAGMENT_LEN as usize, 47);
+        ready_upload(&mut scene, &object);
+        let get = scene.get(0, request(1, 1), 5);
+        scene.inject(0, &get);
+        scene.turns(4);
+        let parked = scene.owner.parked_count();
+        assert_eq!(parked, 1, "premise: the GET parks on the upload");
+        let peer = Event::Peer {
+            read_at: Some(M_US + 2),
+        };
+        for event in [
+            Event::Refresh { at: 0 },
+            Event::ReadFailed { sent_at: 1 },
+            peer,
+        ] {
+            scene.owner.authority_event(event, scene.turn * 100);
+        }
+        scene.turns(20);
+        let sent = scene.sent(0);
+        let errors = sent.iter().filter(|reply| reply.kind == Kind::Error);
+        let statuses: Vec<_> = errors.map(|reply| reply.status).collect();
+        assert_eq!(
+            statuses,
+            [Status::Missing as u16],
+            "premise: the withhold ends the parked GET"
+        );
+        let exhid = token(&scene).exhid;
+        observe(&mut scene, None, None, exhid);
+        let entry = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+        assert_eq!((entry.withheld, entry.missed), (true, Some(0)));
+    });
+}
+
 /// A GET whose lookup reaches a first extent that names another key answers `Missing` with no byte and counts one
 /// read defect, for another key's whole record at the resident's first extent and for a collision of made keys
 /// alike. For each such GET, as for the plain GET, the owner's one ERROR frame toward the client carries `Missing`

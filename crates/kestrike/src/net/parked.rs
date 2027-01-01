@@ -358,7 +358,7 @@ use super::datagram::PeerId;
 use super::frame::Status;
 use super::put::next_set;
 use super::requests::RequestId;
-use super::serve::Answer;
+use super::serve::{Answer, ErrorCause};
 
 /// Followed fills the parked table tracks with their followers, each place
 /// costing one slot bitset; a follower of a further fill is untracked, and
@@ -552,7 +552,7 @@ pub(super) struct Parked<'s, P: Platform> {
     /// the odd unit goes to the check on every other such pass.
     odd: bool,
     /// The owner's read admission at the last pass.
-    admission: Result<(), Status>,
+    admission: Result<(), ErrorCause>,
     /// The slot the next owed visit searches from.
     cursor: u32,
     /// The limit on `visits` in the current phase: during checks, the
@@ -650,7 +650,7 @@ impl<'s, P: Platform> Parked<'s, P> {
     /// Whether the pass of a turn at `now_us` under the owner's read
     /// `admission` has work: an owed visit, a check under way or due, or a
     /// changed admission.
-    pub(super) fn has_work(&self, now_us: u64, admission: Result<(), Status>) -> bool {
+    pub(super) fn has_work(&self, now_us: u64, admission: Result<(), ErrorCause>) -> bool {
         self.owed > 0 || self.checking != 0 || self.check_due(now_us) || admission != self.admission
     }
 
@@ -857,7 +857,7 @@ impl<'s, P: Platform> Parked<'s, P> {
     /// check takes half the allowance, the odd unit on every other such
     /// pass. The next check falls due `CHECK_US` after the check's last
     /// pass. Clears the last pass's pending observations.
-    pub(super) fn begin_pass(&mut self, now_us: u64, admission: Result<(), Status>) {
+    pub(super) fn begin_pass(&mut self, now_us: u64, admission: Result<(), ErrorCause>) {
         if admission != self.admission {
             self.admission = admission;
             self.owe_all();
