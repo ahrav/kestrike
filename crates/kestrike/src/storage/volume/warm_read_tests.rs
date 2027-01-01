@@ -253,13 +253,29 @@ fn relaunched_headed<R>(
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
             .expect("attach");
-    PARK.with(|park| park.set(true));
+    let parking = Parking::on();
     if gated {
         to_the_root_gate(&mut volume, &control);
     }
     let result = body(&storage, &mut volume, &control);
-    PARK.with(|park| park.set(false));
+    drop(parking);
     result
+}
+
+/// Parks the terminals of each helper pool that this thread makes while the value lives. Its drop, by a panic as by a
+/// return, leaves the thread's [`PARK`] as the value found it.
+struct Parking(bool);
+
+impl Parking {
+    fn on() -> Self {
+        Self(PARK.replace(true))
+    }
+}
+
+impl Drop for Parking {
+    fn drop(&mut self) {
+        PARK.set(self.0);
+    }
 }
 
 /// The device byte ranges of every read the device accepted that ends past the root area, inside the metadata prefix
@@ -657,7 +673,7 @@ pub(crate) fn held_open(
         ..config_for(7)
     };
     let (disk, control) = sim_attached(config, Rc::clone(store), facts(BUFFER));
-    PARK.with(|park| park.set(true));
+    let parking = Parking::on();
     let deep = if table.reserving {
         let share = super::super::gate_fixture::limits().commands();
         let (disk, _registry) = super::super::gate_fixture::reserving(disk);
@@ -667,7 +683,7 @@ pub(crate) fn held_open(
         let volume = attached(&storage, buffers, disk, authority, table.depth);
         held(volume, &control, &storage, (0, table.staggered))
     };
-    PARK.with(|park| park.set(false));
+    drop(parking);
     deep
 }
 
@@ -964,7 +980,7 @@ fn paced_open(maintenance: u32, (drain, hold): (u64, u64), owners: u32) -> Paced
         ..config_for(7)
     };
     let (disk, control) = sim_attached(config, Rc::clone(&store), facts(BUFFER));
-    PARK.with(|park| park.set(true));
+    let parking = Parking::on();
     let mut volume = attached(&storage, &buffers, disk, authority, DEPTH);
     let (mut holds, mut seen, mut held) = (Vec::new(), 0usize, 0usize);
     let (mut last, mut spacing) = (None::<u64>, None::<u64>);
@@ -1001,7 +1017,7 @@ fn paced_open(maintenance: u32, (drain, hold): (u64, u64), owners: u32) -> Paced
         seen = submitted.len();
         held = held.max(control.outstanding());
     }
-    PARK.with(|park| park.set(false));
+    drop(parking);
     assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
     let report = volume.recovery_report();
     Paced {
@@ -2886,9 +2902,9 @@ fn attach_charges_the_warm_envelope_to_the_engine_budget() {
             envelope,
             "the volume's share is the envelope"
         );
-        PARK.with(|park| park.set(true));
+        let parking = Parking::on();
         load(&mut volume, &control);
-        PARK.with(|park| park.set(false));
+        drop(parking);
         assert_eq!(volume.metadata_outcome(), MetadataOutcome::Open);
         assert_eq!(resident(&storage), entries.len());
         assert!(volume.budget.used() <= envelope);
@@ -3768,7 +3784,10 @@ fn a_warm_load_whose_helpers_stall_fills_its_helper_bound_and_installs_every_ent
         stall(storage_with(|volume| volume.recovery = limits), &store)
     }));
     super::super::helpers::OVER_RESERVE.with(|plant| plant.set(false));
-    PARK.with(|park| park.set(false));
+    assert!(
+        !PARK.get(),
+        "the unwound attach leaves the thread's pools unparked, as it found them"
+    );
     let message = over
         .err()
         .and_then(|payload| payload.downcast::<String>().ok());
@@ -4445,12 +4464,12 @@ fn rooted_with(
     let (mut volume, control) =
         super::super::super::volume_fixture::attach_under(&storage, &buffers, store, authority)
             .expect("attach");
-    PARK.with(|park| park.set(true));
+    let parking = Parking::on();
     if unread {
         fail_root_read(&mut volume, &control, 0);
     }
     load(&mut volume, &control);
-    PARK.with(|park| park.set(false));
+    drop(parking);
     (
         volume.metadata_outcome(),
         volume.recovery_report().warm.cold_root,
@@ -8612,9 +8631,15 @@ impl Written {
     ///
     /// # Panics
     ///
-    /// When a device unit outside the named slot and the delta region differs or is the one to fault.
+    /// When a device unit outside the named slot and the delta region differs or is the one to fault, or the case
+    /// changed the medium's length.
     fn footprint(&self, before: &[u8], fault: Option<(u64, Fault)>) -> (Vec<u32>, Vec<u64>) {
         let store = self.store.borrow();
+        assert_eq!(
+            before.len(),
+            store.len(),
+            "the case keeps the medium's length"
+        );
         let pairs = before.chunks(IO_UNIT).zip(store.chunks(IO_UNIT));
         let differs = pairs.enumerate().filter(|(_, (was, is))| was != is);
         let changed = differs.map(|(unit, _)| unit * IO_UNIT);
