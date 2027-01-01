@@ -1648,9 +1648,11 @@ these:
 - a file in the GenMC row of
   [the table of readers](#sources-read-from-another-crate), whose own run
   neither gate holds
-- [the landed format table](#the-landed-format-table) or the log in
-  `verification/measurement/revisions.json`, since their checks refuse a
-  plain revert
+- a file whose check lets it move only forward and so refuses a plain
+  revert: [the landed format table](#the-landed-format-table),
+  `verification/measurement/revisions.json`, `verification/ledgers.txt`, and
+  `contract.json` and `status_contract.json` under
+  `crates/kestrike/src/failover/report/`
 - a class that the build lead has not enabled
 
 There are two classes: the sources under `crates/kestrike/src/storage/` and
@@ -1724,16 +1726,17 @@ fails its full gate. The driver does it and waits for nobody.
    One run settles nothing for a case that was known as intermittent or has
    passed once on this tip. Run its command on the base as many times as on
    all the merges together. If the base fails once, the batch is not the
-   cause. If no merge is named, revert nothing, keep the hold and follow
-   [the lane evidence rules](#lane-evidence-and-flaky-tests).
+   cause. If no merge is named, revert nothing and start reproduction. Keep
+   the hold until a repair of the case has its full pass, which is the
+   recorded resolution.
 5. On the tip of `main` run `git revert -m 1` on the merge, and on each later
    merge that depends on it, newest first. If a revert conflicts, start again
    from the tip and revert every merge down to the faulty one, newest first.
    That gives back the tree from before it. The driver then lands the good
    merges among them again, by reverting their reverts in the next batch.
-   Where any merge to revert changes a frozen path, the landed format table
-   or the measurement log, revert nothing. Keep the hold and repair the
-   fault in a reviewed change, and leave a frozen path to
+   Where any merge to revert changes a frozen path or a file that moves only
+   forward, revert nothing. Keep the hold and repair the fault in a reviewed
+   change, and leave a frozen path to
    [its own route](../DECISIONS.md#guidance).
 6. Run the quick check and the command that failed on the reverted tip.
    Two of its checks ask for a record of what the revert takes back. Put
@@ -1741,7 +1744,8 @@ fails its full gate. The driver does it and waits for nobody.
    - `verify-receipts admit` refuses an invariant that goes back to its
      earlier text. Add one [intake row](#intake) for each record it names, as
      `contract-change-<record>-back-to-its-earlier-text`, with the
-     `property_action` `none` and the failed gate as the reason.
+     `property_action` `none` and the failed gate as the reason. Put an
+     ordinal behind the name where the register holds it already.
    - The scan for weakened tests names a change that only undoes the
      reverted merge. Add its `Weakens-Test` line to the commit message.
 
@@ -1749,6 +1753,12 @@ fails its full gate. The driver does it and waits for nobody.
    files that the revert changes. Publish the tip ahead of the queue through
    the push lock. It needs no review, since it only takes reviewed changes
    back.
+
+   If a check still refuses the revert, or the failed command fails on the
+   reverted tip, publish nothing. Keep the hold and repair the fault in a
+   reviewed change. Where a check refused the revert because a file moves
+   only forward, add that file to the list under
+   [Publishing first](#publishing-first).
 7. Resume ordinary pushes once the revert is on `main`. Stop the full gates
    still running on tips between the faulty merge and the revert, since each
    holds the fault. Run the full gate on the revert's tip. Its pass is the
@@ -9201,7 +9211,8 @@ pull request that cites a mutation report, follow
 
   For a batch that was [published first](#publishing-first), the steps under
   [Reverting a failed batch](#reverting-a-failed-batch) say when pushes stop
-  and resume. Reproduction goes on beside them and holds no merge. This also
+  and resume. Reproduction goes on beside them and holds no merge, except
+  where those steps keep the hold. This also
   covers a case that crashed or timed out: its revert lands behind the quick
   check and takes its full gate on the published tip.
 
