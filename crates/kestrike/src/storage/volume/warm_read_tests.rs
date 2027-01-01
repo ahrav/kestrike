@@ -8313,27 +8313,27 @@ const TABLE_HEAD: [&str; 2] = [
     "//! |---|---|---|---|---|---|",
 ];
 
-/// The labels of the corruption table's rows that bear on a warm attach, in the table's order: of the table's lines,
-/// which run from behind its header line and separator to the first line that is no table line, the first backticked
-/// word of each row whose label starts neither `root-` nor `activation-`.
+/// The labels of the corruption table's rows that bear on a warm attach, in the table's order: of the lines of the
+/// table in `source`, which run from behind its header line and separator to the first line that is no table line, the
+/// first backticked word of each row whose label starts neither `root-` nor `activation-`.
 ///
 /// # Panics
 ///
-/// When the source holds no line equal to the header line, or the line behind it is not the separator.
-fn warm_attach_rows() -> Vec<&'static str> {
-    let mut lines = CORRUPTION_TABLE
-        .lines()
-        .skip_while(|&line| line != TABLE_HEAD[0]);
+/// When `source` holds no line equal to the header line, or the line behind it is not the separator, or a row's first
+/// cell opens with no backticked label.
+fn warm_attach_rows(source: &str) -> Vec<&str> {
+    let mut lines = source.lines().skip_while(|&line| line != TABLE_HEAD[0]);
     assert_eq!(
         [lines.next(), lines.next()],
         TABLE_HEAD.map(Some),
         "the corruption table's header line and its separator"
     );
-    let rows = lines.take_while(|line| line.starts_with("//! |"));
-    let rows = rows.filter_map(|line| {
-        let cell = line.strip_prefix("//! |")?.trim_start();
-        let (label, _) = cell.strip_prefix('`')?.split_once('`')?;
-        Some(label)
+    let rows = lines.map_while(|line| line.strip_prefix("//! |"));
+    let rows = rows.map(|row| {
+        let label = row.trim_start().strip_prefix('`');
+        let (label, _) = (label.and_then(|label| label.split_once('`')))
+            .unwrap_or_else(|| panic!("a table row opens with no backticked label: {row}"));
+        label
     });
     rows.filter(|label| !label.starts_with("root-") && !label.starts_with("activation-"))
         .collect()
@@ -9318,7 +9318,7 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
     let rows: Vec<&str> = CASES.iter().map(|case| case.row).collect();
     assert_eq!(
         rows,
-        warm_attach_rows(),
+        warm_attach_rows(CORRUPTION_TABLE),
         "one case for each warm-attach row of the corruption table, in the table's order"
     );
     let undamaged = Walk {
@@ -9361,6 +9361,21 @@ fn each_warm_attach_row_of_the_corruption_table_installs_and_leaves_out_what_its
             format!("{outcome:?}"),
         );
     }
+}
+
+/// Control of the case list's comparison. A row whose label stands without backticks, added to the recovery module's
+/// table, has no case; the reading of the table refuses it and leaves it out of no list.
+#[test]
+#[should_panic(expected = "a table row opens with no backticked label:  unit-new | ")]
+fn control_a_row_of_the_corruption_table_with_a_plain_label_fails_the_reading_of_the_table() {
+    let head = TABLE_HEAD.join("\n");
+    let row = "//! | unit-new | Checkpoint unit | Damage | `unit-new` | skip | `a_test` |";
+    let planted = CORRUPTION_TABLE.replacen(&head, &format!("{head}\n{row}"), 1);
+    assert_ne!(
+        planted, CORRUPTION_TABLE,
+        "premise: the row stands in the table"
+    );
+    warm_attach_rows(&planted);
 }
 
 /// The 4,096-byte recovery input budget covers one window charge.
