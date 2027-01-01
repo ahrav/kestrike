@@ -119,12 +119,18 @@
 # host with the development files of the record's host, into a new, empty
 # prefix and with the options of the install's own build, since a build
 # named bare gives a native install of no sanitizer, and a regeneration in a
-# private checkout. Where no record names the
-# install's target and core, `record` names the regeneration, and on x86-64
-# the portable build as well (`--target-arch=x86-64-v2`), whose record every
-# x86-64 host's portable install selects; for a `-march=native` install the
-# refusal by the header digest names that build too, since such an install's
-# headers name the features of the CPU it was built on. An install without
+# private checkout, with `record` behind it for an install that `build` of
+# that checkout made. Where no record names the
+# install's target and core, `record` names the regeneration with the
+# variable that points it at this install, and on x86-64 the portable build
+# as well (`--target-arch=x86-64-v2`), whose flags select a shipped record
+# unless DPDK's configuration adds a word to them; for an AArch64 core that
+# the crate's CPU guard holds no rule for it names that guard and no route.
+# Where the record of the install's core holds other flags, `record` names
+# the regeneration alone. For a `-march=native` install the
+# refusal by the header digest names the portable build too, since such an
+# install's headers hold what its build host's compiler and configuration
+# gave. An install without
 # build.txt carries no controlled build, and
 # `record` refuses it, as it refuses a build.txt that resolves, through a
 # link, outside the resolved PREFIX and one of more than 1 MiB, the bound
@@ -441,7 +447,7 @@ normalize_include_root() {
 record() (
   local prefix=$1 held=${2:-} written=${3:-} pc target cflags core includedir roots sanitizer install line
   local recorded scratch measured sources source headers patchset status=0 new= text answer configured
-  local root resolved snapshot portable native
+  local root resolved snapshot portable native regeneration lineage
   local digest=(native/header-digest.sh)
   local build=$prefix/share/spdk-sys/build.txt
   # Row S6. `line` below joins the install's flags by the first byte of IFS.
@@ -498,20 +504,37 @@ record() (
   sanitizer=
   [[ $'\n'"$answer"$'\n' != *$'\n'-lasan$'\n'* ]] || sanitizer=address
   install=src/generated/installs/$target-$core${sanitizer:+-asan}
+  # The regeneration writes this install's record: it is the route on where no record names the install, where
+  # the record named holds other flags and where it holds another header digest. regenerate.sh reads the install
+  # through SPDK_PKG_CONFIG_PATH, and /usr/local/lib/pkgconfig where that variable is unset, and writes into the
+  # checkout it runs in, so each line names the variable with this install's metadata directory and a private
+  # checkout. `record` writes the lineage of an install that `build` of the same checkout made, whose
+  # measurement holds the digest of that checkout's patch set: it refuses an install measured otherwise, as one
+  # of another patch set or one made by hand. A line names `record` for that one install and says so.
+  regeneration="in a private checkout on a host that regenerate.sh serves, SPDK_PKG_CONFIG_PATH=$pc crates/spdk-sys/regenerate.sh writes this install's record (the script reads /usr/local/lib/pkgconfig where that variable is unset)"
+  lineage="where install.sh build of that checkout made this install, from the patch set that checkout holds, install.sh record $prefix then writes its lineage, and record refuses every other install"
   # On x86-64 a second route stands beside the regeneration: the portable install, whose flags select a shipped
-  # record on every x86-64 host. The headers of a `-march=native` install name the features of the CPU it was
-  # built on, so such an install meets its record on that CPU alone, and the refusal by the header digest names
-  # the portable build for it as well. The portable build of a sanitized install takes `--enable-asan` beside
-  # its `--target-arch`: the portable sanitized install selects a record of its own, and the build named without
-  # that option gives an install of no sanitizer.
+  # record unless DPDK's configuration adds a word to them, as the -mno-avx512f it adds for a toolchain that
+  # fails its probe. A portable install is not sent to that build: the build made it, and made again on this host
+  # it gives the same flags. The headers of a `-march=native` install hold what its build host's compiler and
+  # configuration gave, so such an install meets its record where both builds wrote the same bytes, and the
+  # refusal by the header digest names the portable build for it as well. The portable build of a sanitized
+  # install takes `--enable-asan` beside its `--target-arch`: the portable sanitized install selects a record
+  # of its own, and the build named without that option gives an install of no sanitizer.
   portable= native=
   if [[ $target == x86_64-* ]]; then
     portable="crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2${sanitizer:+ --enable-asan} into a new, empty PREFIX"
     [[ $core != native ]] \
-      || native=". On x86-64 a -march=native install of another CPU than the record's digests otherwise as well: $portable builds the portable install"
-    portable=", or build the portable install, whose record the portable install of every x86-64 host selects: $portable"
+      || native=". On x86-64 the headers of a -march=native install hold what its build host's compiler and DPDK's configuration gave, so such an install of another CPU or toolchain than the record's digests otherwise as well: $portable builds the portable install"
+    [[ $core != x86-64-v2 ]] || portable=
+    portable=${portable:+", or build the portable install, whose flags select a shipped record on a host where DPDK's configuration adds no flag for the toolchain: $portable"}
   fi
-  [ -f "$install" ] || die "no install record $install; run regenerate.sh against this install first$portable"
+  # The crate's build compiles its CPU guard against an AArch64 install's headers, and the guard holds a rule for
+  # three cores. An install of another core has no route on: a record regenerated for it passes the build's
+  # check of the record and stops at the guard.
+  [ -f "$install" ] || [[ $target != aarch64-* || $core == neoverse-n1 || $core == neoverse-v1 || $core == neoverse-v2 ]] \
+    || die "no install record $install, and no route goes on for an install of this core: the crate's CPU guard, crates/spdk-sys/native/cpu.c, holds a rule for an AArch64 install of Neoverse N1, V1 or V2 alone, and the crate's build would stop at that guard behind a record that regenerate.sh wrote for this install"
+  [ -f "$install" ] || die "no install record $install; $regeneration$portable"
   [ ! -L "$install" ] || die "the install record $install is a link; record rewrites a regular file of this checkout"
   "${TOOL[@]}" scratch || exit
   scratch=$(mktemp -d) || die "making a scratch directory"
@@ -519,15 +542,18 @@ record() (
   trap 'trap "" HUP INT TERM; rm -rf "$scratch" ${new:+"$new"}' EXIT
   cp -- "$install" "$scratch/read" || die "reading $install"
   "${TOOL[@]}" named-output "$scratch/read" > /dev/null \
-    || die "$install is no install record, so it stays as it is; run regenerate.sh against this install, then install.sh record $prefix"
+    || die "$install is no install record, so it stays as it is; $regeneration; $lineage"
   line="Target: $target.${sanitizer:+ Sanitizer: $sanitizer.} Flags: ${cflags[*]} -Inative"
   # The record's target line, as the word `target-line` of the tool reads it from the copy's stored bytes. The word
   # refuses a line that is other than words of the answers' bytes parted by single spaces, the form in which the
   # crate's build reads a record (select.rs, spaced): `normalize_include_root` parts a line at every blank.
   recorded=$("${TOOL[@]}" target-line "$scratch/read") \
     || die "$install holds a target line that the crate's build does not read, so it stays as it is"
+  # A record of the install's core that holds other flags is no record of this install. The flags are what the
+  # build's configuration gave on this host, so the same build gives them again, and the line names the
+  # regeneration, which writes this install's record in the place of that one in a private checkout.
   [ "$(normalize_include_root "$recorded")" = "$(normalize_include_root "$line")" ] \
-    || die "$install records \`$recorded\`, not this install's \`$line\`"
+    || die "$install records \`$recorded\`, not this install's \`$line\`; a build repeated on this host gives these flags again, as where DPDK's configuration adds -mno-avx512f on x86-64 for a toolchain that fails its probe. One route goes on: $regeneration, in the place of the record of that name; $lineage"
   # The word `digest-prefixes` of the tool `native-install` holds the prefix rule, as select.rs (prefixes) holds it
   # for the build. It answers `record` and the record's prefix where the digest is taken with the install's prefix,
   # which its DPDK metadata names, replaced by the record's, and `raw` where it is taken of the raw bytes.
@@ -549,7 +575,7 @@ record() (
   # The two digests alone tell a builder nothing of what moved them, so the refusal names where to read it and
   # both routes on.
   [ "$recorded" = "$headers" ] \
-    || die "$install records headers with digest $recorded, and this install's headers digest $headers; read what DPDK's configuration found on the build host, the \`found\` and \`Has header\` lines of the build's output, against $includedir/rte_build_config.h: a library that the host's discovery finds or misses changes a line of that header. Two routes go on: build again on a host that holds the development files of the record's host, into a new, empty prefix and with each option this install's own build took, --enable-asan and --target-arch among them, or run regenerate.sh against this install in a private checkout on a host that regenerate.sh serves, then install.sh record $prefix$native"
+    || die "$install records headers with digest $recorded, and this install's headers digest $headers; read what DPDK's configuration found on the build host, the \`found\` and \`Has header\` lines of the build's output, against $includedir/rte_build_config.h: a library that the host's discovery finds or misses changes a line of that header. Two routes go on: build again on a host that holds the development files of the record's host, into a new, empty prefix and with each option this install's own build took, --enable-asan and --target-arch among them; or, $regeneration, and $lineage$native"
   measure "$prefix/lib" "$includedir" "$scratch" > "$scratch/measured"
   measured=$(cat "$scratch/measured" && echo .) || die "reading the measurement of $prefix"
   measured=${measured%.}

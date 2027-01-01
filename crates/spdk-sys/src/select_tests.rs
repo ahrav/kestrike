@@ -5644,9 +5644,13 @@ fn record_checks_the_build_s_source_line_and_the_include_root_before_measuring()
 
 /// `native/install.sh record` names the install record by the host's target, the first `-mcpu` or
 /// `-march` value of the install's flags and `-asan` for an install that links `-lasan`. For a
-/// core with no install record it exits 1 and names the missing record and `regenerate.sh`, and
-/// on an x86-64 host, where a stand-in `uname` names the machine, the build of the portable
-/// install behind that; on an AArch64 host the line ends at the regeneration.
+/// core with no install record it exits 1 and names the missing record and the route on: the
+/// regeneration in a private checkout, with the variable that points `regenerate.sh` at this
+/// install, since the script reads `/usr/local/lib/pkgconfig` without it; on an x86-64 host,
+/// where a stand-in `uname` names the machine, the build of the portable install behind that;
+/// and on an AArch64 host, for a core that the crate's CPU guard holds no rule for, that guard
+/// and no route, since the crate's build would stop there behind a regenerated record. A line
+/// that sent every core to `regenerate.sh` sends the builder of such an install round a loop.
 /// A flags answer of no word, which `pkg-config` prints for package files whose `Cflags` name
 /// nothing, passes the reader, and `record` refuses it by its rule that the flags name a core.
 /// `-lasan` is one whole word of libdpdk's libraries: an install that links `-lasan2` is an
@@ -5673,30 +5677,52 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
         std::format!("Source: SPDK {spdk} DPDK {dpdk}\n"),
     )
     .unwrap();
-    let installs = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/generated/installs");
+    // A copy of the crate that holds no record: each row's record is absent there, a shipped
+    // core's among them, whatever records the checkout holds.
+    let top = root.join("top");
+    crate_copy(&top.join("crates/spdk-sys"));
+    linked_launcher(&top);
+    let copied = top.join("crates/spdk-sys/native/install.sh");
     let named = " -I${includedir} -mcpu=kestrike-stub -march=native";
+    let graviton2 = " -I${includedir} -mcpu=neoverse-n1";
+    // The regeneration as the line names it, with the install's own metadata directory.
+    let regeneration = std::format!(
+        "; in a private checkout on a host that regenerate.sh serves, \
+         SPDK_PKG_CONFIG_PATH={} crates/spdk-sys/regenerate.sh writes this install's record \
+         (the script reads /usr/local/lib/pkgconfig where that variable is unset)",
+        pc.display()
+    );
     // The portable build as the line names it on x86-64, with the option of a sanitized install.
     let portable = |option: &str| {
         std::format!(
-            ", or build the portable install, whose record the portable install of every x86-64 \
-             host selects: crates/spdk-sys/native/install.sh build PREFIX \
-             --target-arch=x86-64-v2{option} into a new, empty PREFIX"
+            ", or build the portable install, whose flags select a shipped record on a host \
+             where DPDK's configuration adds no flag for the toolchain: \
+             crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2{option} \
+             into a new, empty PREFIX"
         )
     };
+    let guard = ", and no route goes on for an install of this core: the crate's CPU guard, \
+                 crates/spdk-sys/native/cpu.c, holds a rule for an AArch64 install of Neoverse \
+                 N1, V1 or V2 alone, and the crate's build would stop at that guard behind a \
+                 record that regenerate.sh wrote for this install";
     let rows = [
         (named, "", Some("kestrike-stub")),
         (named, " -lasan", Some("kestrike-stub-asan")),
         (named, " -lasan2", Some("kestrike-stub")),
+        (graviton2, "", Some("neoverse-n1")),
         ("", "", None),
     ];
     for (machine, (flags, libs, core)) in ["aarch64", "x86_64"]
         .into_iter()
         .flat_map(|machine| rows.map(|row| (machine, row)))
     {
-        let route = match (machine, libs) {
-            ("x86_64", " -lasan") => portable(" --enable-asan"),
-            ("x86_64", _) => portable(""),
-            _ => String::new(),
+        let route = match (machine, libs, flags == graviton2) {
+            ("x86_64", " -lasan", _) => {
+                std::format!("{regeneration}{}", portable(" --enable-asan"))
+            }
+            ("x86_64", _, _) => std::format!("{regeneration}{}", portable("")),
+            (_, _, true) => regeneration.clone(),
+            _ => guard.to_string(),
         };
         let answering = std::format!(
             "[ \"$*\" != -m ] || {{ echo {machine}; exit; }}\nPATH=${{PATH#*:}} exec uname \"$@\"\n"
@@ -5706,10 +5732,8 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
             || "install.sh: the install's flags name no -mcpu or -march core\n".to_string(),
             |core| {
                 let record = std::format!("{machine}-unknown-linux-gnu-{core}");
-                assert!(!installs.join(&record).exists(), "{record}");
                 std::format!(
-                    "install.sh: no install record src/generated/installs/{record}; run \
-                     regenerate.sh against this install first{route}\n"
+                    "install.sh: no install record src/generated/installs/{record}{route}\n"
                 )
             },
         );
@@ -5727,7 +5751,7 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
             .unwrap();
         }
         let refused = Command::new("bash")
-            .arg(script())
+            .arg(&copied)
             .arg("record")
             .arg(root)
             .env("PATH", &path)
@@ -5741,6 +5765,89 @@ fn record_refuses_an_install_whose_core_no_install_record_holds() {
         );
         assert!(stderr.contains(&line), "{machine} {core:?}: {stderr}");
     }
+}
+
+/// A portable install whose flags hold a word that the portable record lacks, here the
+/// `-mno-avx512f` that DPDK's configuration adds for a toolchain that fails its probe, selects
+/// that record by its name and is refused by the record's target line. The line names the one
+/// route on: the regeneration in a private checkout, with the variable that names this install,
+/// in the place of the record of that name, and `record` behind it for an install of that
+/// checkout's own build. It names no build of an install: the portable build made this one,
+/// and made again on the same host it gives the same flags. A line that ended at the two target
+/// lines leaves the builder no route, and one that named the portable build sends the builder
+/// round a loop. The record keeps its bytes. The crate is a copy that holds the shipped
+/// portable record alone, and a stand-in `uname` names the machine.
+#[test]
+fn record_sends_a_portable_install_of_other_flags_to_the_regeneration_and_to_no_build() {
+    let tree = Tree::new("install-record-flags");
+    let root = &tree.0;
+    let (stub, prefix) = (root.join("stub"), root.join("prefix"));
+    let (pc, share) = (prefix.join("lib/pkgconfig"), prefix.join("share/spdk-sys"));
+    for directory in [&pc, &share, &prefix.join("include"), &stub] {
+        std::fs::create_dir_all(directory).unwrap();
+    }
+    let answering =
+        "[ \"$*\" != -m ] || { echo x86_64; exit; }\nPATH=${PATH#*:} exec uname \"$@\"\n";
+    executable(&stub, "uname", answering);
+    let (spdk, dpdk) = (pinned("SPDK_COMMIT"), pinned("DPDK_COMMIT"));
+    let source = std::format!("Source: SPDK {spdk} DPDK {dpdk}\n");
+    std::fs::write(share.join("build.txt"), source).unwrap();
+    let top = root.join("top");
+    let krate = top.join("crates/spdk-sys");
+    crate_copy(&krate);
+    linked_launcher(&top);
+    let installs = krate.join("src/generated/installs");
+    std::fs::create_dir_all(&installs).unwrap();
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/generated/installs")
+        .join(PORTABLE);
+    let held = std::fs::read_to_string(&shipped).unwrap();
+    std::fs::write(installs.join(PORTABLE), &held).unwrap();
+    let recorded = held.lines().next().unwrap();
+    for name in ["libdpdk", "spdk_nvme", "spdk_env_dpdk"] {
+        std::fs::write(
+            pc.join(std::format!("{name}.pc")),
+            std::format!(
+                "prefix={}\nincludedir=${{prefix}}/include\nlibdir=${{prefix}}/lib\n\
+                 Name: {name}\nDescription: {name}\nVersion: 1\n\
+                 Cflags: -I${{includedir}} -include rte_config.h -march=x86-64-v2 -mrtm \
+                 -mno-avx512f\nLibs: -L${{libdir}}\n",
+                prefix.display()
+            ),
+        )
+        .unwrap();
+    }
+    let refused = bash(&stub)
+        .arg(krate.join("native/install.sh"))
+        .arg("record")
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    if split_at_a_blank(root, &stderr) {
+        return;
+    }
+    let (at, metadata) = (prefix.display(), pc.display());
+    let line = std::format!(
+        "install.sh: src/generated/installs/{PORTABLE} records `{recorded}`, not this install's \
+         `Target: x86_64-unknown-linux-gnu. Flags: -I{at}/include -include rte_config.h \
+         -march=x86-64-v2 -mrtm -mno-avx512f -Inative`; a build repeated on this host gives \
+         these flags again, as where DPDK's configuration adds -mno-avx512f on x86-64 for a \
+         toolchain that fails its probe. One route goes on: in a private checkout on a host \
+         that regenerate.sh serves, SPDK_PKG_CONFIG_PATH={metadata} \
+         crates/spdk-sys/regenerate.sh writes this install's record (the script reads \
+         /usr/local/lib/pkgconfig where that variable is unset), in the place of the record \
+         of that name; where install.sh build of that checkout made this install, from the \
+         patch set that checkout holds, install.sh record {at} then writes its lineage, and \
+         record refuses every other install\n"
+    );
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.ends_with(&line), "{stderr}");
+    assert!(!stderr.contains("--target-arch"), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(installs.join(PORTABLE)).unwrap(),
+        held
+    );
 }
 
 /// `native/install.sh record` reads the record of the prefix's own build, and no more of it than
@@ -6712,7 +6819,7 @@ fn the_build_script_refuses_an_install_whose_headers_differ_from_its_record_s() 
             crate::refusal_tests::routes(options)
         );
         assert!(refused.stderr.contains(&routes), "{}", refused.stderr);
-        let portable = ". On x86-64 a -march=native install of another CPU than the record's";
+        let portable = ". On x86-64 the headers of a -march=native install hold what its build";
         assert_eq!(
             refused.stderr.contains(portable),
             record == NATIVE,
@@ -11383,22 +11490,41 @@ fn an_install_whose_library_directory_or_include_root_is_relative_is_refused_by_
     );
 }
 
-/// The build's refusal of an install that no record names ends at the regeneration for an
-/// AArch64 target, and for an x86-64 target it names the portable build and the variable that
-/// selects its install behind that, whatever host runs the script. The refusal is one line of
-/// the script's error stream.
+/// The build's refusal of an install that no record names gives each target the routes that
+/// can end in a build of that install, whatever host runs the script: for an x86-64 target of
+/// the records the regeneration, in a private checkout and under the build's own
+/// `SPDK_PKG_CONFIG_PATH`, and the portable build behind it with the variable that selects its
+/// install; for an AArch64 install of a core that the CPU guard holds no rule for, as the
+/// stand-in's, that guard and no regeneration; and for a target that no script writes a record
+/// of, a musl one, the two targets of the records. The refusal is one line of the script's
+/// error stream. A text that ended each at the regeneration sends the last two round a loop.
 #[test]
 fn the_build_sends_an_install_no_record_names_to_the_portable_build_on_x86_64_alone() {
     let tree = Tree::new("unrecorded-routes");
     let metadata = stand_in_metadata(&tree.0.join("install"));
-    let regeneration = "); run crates/spdk-sys/regenerate.sh on a host with this install";
-    let portable = ", or build the portable install, whose record the portable install of every \
-                    x86-64 host selects, with crates/spdk-sys/native/install.sh build PREFIX \
-                    --target-arch=x86-64-v2 into a new, empty PREFIX, and set \
-                    SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig";
+    let regeneration = "); in a private checkout on a host with this install that \
+                        crates/spdk-sys/regenerate.sh serves, run that script under the \
+                        SPDK_PKG_CONFIG_PATH of this build, which writes the record this build \
+                        reads";
+    let portable = ", or build the portable install, whose flags select a shipped record on a \
+                    host where DPDK's configuration adds no flag for the toolchain, with \
+                    crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into \
+                    a new, empty PREFIX, and set SPDK_PKG_CONFIG_PATH to PREFIX/lib/pkgconfig";
+    let guard = "); the crate's CPU guard, crates/spdk-sys/native/cpu.c, holds a rule for an \
+                 AArch64 install of Neoverse N1, V1 or V2 alone, and this install's flags name \
+                 none of the three: a record that crates/spdk-sys/regenerate.sh wrote for this \
+                 install would pass this check, and the build would stop at that guard, so no \
+                 route goes on for an install of this core";
+    let musl = "x86_64-unknown-linux-musl";
+    let unserved = "); the install records name the targets aarch64-unknown-linux-gnu and \
+                    x86_64-unknown-linux-gnu alone, and crates/spdk-sys/regenerate.sh writes a \
+                    record of the one its host's machine names, so no regeneration writes a \
+                    record of x86_64-unknown-linux-musl: build the crate for one of those two \
+                    targets";
     for (target, routes) in [
-        (ARM, regeneration.to_string()),
+        (ARM, guard.to_string()),
         (X86, std::format!("{regeneration}{portable}")),
+        (musl, unserved.to_string()),
     ] {
         let variables = [("TARGET", OsStr::new(target)), ("HOST", OsStr::new(target))];
         let refusal = build_refusal_under(metadata.as_os_str(), None, &variables);

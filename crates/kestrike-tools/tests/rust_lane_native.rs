@@ -5071,7 +5071,12 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
 /// to the install's `rte_build_config.h`, names the host's library discovery as what can move a
 /// line of that header, and gives both routes on: a build on a host with the development files
 /// of the record's host, into a new, empty prefix and with the options of the install's own
-/// build, and a regeneration in a private checkout with `install.sh record` behind it. The third install holds the first's headers and the line
+/// build, and a regeneration in a private checkout, named with the variable that points the
+/// generator at this install, with `install.sh record` behind it for an install that
+/// `install.sh build` of that checkout made from its patch set, and for no other: the
+/// regeneration cures the headers, and `record` then measures the install against the
+/// checkout's patches, so a line that sent every builder on to `record` sends the one of an
+/// install of an earlier patch set to a step that refuses it. The third install holds the first's headers and the line
 /// DPDK's configuration writes where it finds jansson. Its flags name `-march=native`: on an
 /// x86-64 host, which a stand-in `uname` names, the line also names the build of the portable
 /// install, and on an AArch64 host it ends at the second route. The record keeps its bytes.
@@ -5088,9 +5093,11 @@ fn record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on
     assert_ne!(other, pair.digest);
     let host = executable_on("uname", &own_path());
     let root = shown(&pair.first.join("include"));
-    let portable = ". On x86-64 a -march=native install of another CPU than the record's digests \
-                    otherwise as well: crates/spdk-sys/native/install.sh build PREFIX \
-                    --target-arch=x86-64-v2 into a new, empty PREFIX builds the portable install";
+    let portable = ". On x86-64 the headers of a -march=native install hold what its build host's \
+                    compiler and DPDK's configuration gave, so such an install of another CPU or \
+                    toolchain than the record's digests otherwise as well: \
+                    crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into \
+                    a new, empty PREFIX builds the portable install";
     for (machine, native) in [("aarch64", ""), ("x86_64", portable)] {
         let named = format!(
             "#!/bin/sh\n[ \"$*\" != -m ] || {{ echo {machine}; exit; }}\nexec {} \"$@\"\n",
@@ -5110,8 +5117,12 @@ fn record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on
              misses changes a line of that header. Two routes go on: build again on a host that \
              holds the development files of the record's host, into a new, empty prefix and \
              with each option this install's own build took, --enable-asan and --target-arch \
-             among them, or run regenerate.sh against this install in a private checkout on a \
-             host that regenerate.sh serves, then install.sh record {prefix}{native}\n",
+             among them; or, in a private checkout on a host that regenerate.sh serves, \
+             SPDK_PKG_CONFIG_PATH={prefix}/lib/pkgconfig crates/spdk-sys/regenerate.sh writes \
+             this install's record (the script reads /usr/local/lib/pkgconfig where that \
+             variable is unset), and where install.sh build of that checkout made this \
+             install, from the patch set that checkout holds, install.sh record {prefix} then \
+             writes its lineage, and record refuses every other install{native}\n",
             pair.digest
         );
         refused(&step, &line);
