@@ -500,7 +500,8 @@ fn status_key(path: &Path, read: Reader) -> Result<(StatusKey, Option<file::Walk
 }
 
 /// The configuration that `bytes` hold, with the page bound its `pages` states: the parse that [`load`] and
-/// [`target`] share, so each refuses the same files.
+/// [`target`] share, so each refuses what this parse refuses. The checks of [`load`] behind the parse are its
+/// own: a `writer` of 0 passes [`target`] and fails [`load`].
 fn parse(bytes: &[u8]) -> Result<(ConfigFile, NonZeroU16), ConfigError> {
     let syntax = |error| ConfigError::Syntax(file::shape(&error, true));
     let format = file::format(bytes).map_err(syntax)?;
