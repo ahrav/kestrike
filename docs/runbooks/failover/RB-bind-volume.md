@@ -4249,8 +4249,11 @@ is stopped stays down.
    the list by the same lines.
 5. Where each condition of the install is answered yes: run `systemctl daemon-reload`, then
    `systemd-analyze verify /usr/local/lib/systemd/system/kestrike-bind.service`, which prints no line that names
-   `kestrike-bind.service`, then `systemctl enable kestrike-bind.service`. Start the unit in no way in the boot
-   of its install: the record there is of this boot, and a start refuses it.
+   `kestrike-bind.service`, then `sync -f <path>` for each file that item 4 changed, each of which has to exit 0
+   (a `sync` without a path ends with 0 also where a write failed), then `systemctl enable kestrike-bind.service`.
+   This puts the lines of item 4 on their disks first: a power cut behind an enablement alone can keep the unit's
+   link and lose those lines, and at the next boot a consumer then starts beside the bind. Start the unit in no
+   way in the boot of its install: the record there is of this boot, and a start refuses it.
 6. Have the deployment's monitoring report to `{oncall}` each boot of `{bind_host}` behind the boot of the
    install in which this unit makes no
    further start and has not reached `ActiveState=active`: it reads `failed`, behind its first run as behind its
@@ -4530,10 +4533,10 @@ first act, name each start that a unit of `{namespace_units}` takes at a boot fr
 `systemctl disable` takes away the start that the unit's own `[Install]` lines give at a boot and no other.
 Where one of those starts cannot be taken away in the same act, leave this unit installed and make none of the
 acts below. A leaving that waits for this removal makes no release and no detach, and goes to
-`{escalation_owner}`. `systemctl disable kestrike-bind.service`. Take the `Requisite=`, `After=` and `WantedBy=`
-lines
-of the install's item 4 out of each unit of `{namespace_units}`, disable each such unit, and read back that
-`systemctl show <unit> -p Requisite -p After` names `kestrike-bind.service` in neither value. Remove
+`{escalation_owner}`. Run `systemctl disable kestrike-bind.service`, then `sync -f /etc/systemd/system`, which has
+to exit 0 ahead of the next act, for the reason of the install's item 5. Then take the `Requisite=`, `After=` and
+`WantedBy=` lines of the install's item 4 out of each unit of `{namespace_units}`, disable each such unit, and read
+back that `systemctl show <unit> -p Requisite -p After` names `kestrike-bind.service` in neither value. Remove
 `/usr/local/lib/systemd/system/kestrike-bind.service`, its drop-in directory
 `/etc/systemd/system/kestrike-bind.service.d` and
 `/etc/kestrike/bind.env`, take the unit out of `{lock_units}`, and run `systemctl daemon-reload`. Make no stop
