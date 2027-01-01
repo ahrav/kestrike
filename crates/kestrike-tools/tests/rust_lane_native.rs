@@ -3679,6 +3679,38 @@ fn record_refuses_a_record_whose_target_line_is_outside_the_form_the_build_reads
     assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");
 }
 
+/// `record` asks for an install's inputs and for no one checkout: it writes the lineage of an
+/// install whose build record names the pins of the checkout it runs in and that measures as
+/// that record says. The install's build record is the one the first scratch crate's script
+/// measured. A second scratch crate under another directory, which holds the same script, the
+/// same patch set and a record of the same head, records that install: it exits 0, its record
+/// holds the pinned `Source` line, and the first crate's record keeps its bytes. A `record`
+/// that took an install from the checkout that built it alone refuses the second crate's
+/// call, and a refusal that names that condition turns the builder of an identical checkout
+/// away from a step that serves it.
+#[test]
+fn record_writes_the_lineage_of_an_install_that_an_identical_checkout_built() {
+    let recorder = Recorder::new();
+    recorder.receipt();
+    let twin = scratch_crate_under(&recorder.lane.path("twin"));
+    let record = stub_record(&twin, &machine());
+    written(&record, &recorder.head);
+    let first = bytes(&recorder.record);
+    asked_over(&recorder.lane, &recorder.install.join("lib/pkgconfig"));
+    let mut command = recorder.lane.command("bash");
+    command
+        .arg(twin.join("native/install.sh"))
+        .arg("record")
+        .arg(&recorder.install);
+    let step = recorder.lane.run(command);
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert!(step.stdout.contains("wrote the lineage of "), "{step:?}");
+    let written = read(&record);
+    assert!(written.contains(&recorder.source()), "{written}");
+    let kept = bytes(&recorder.record) == first;
+    assert!(kept, "the first crate's record changed");
+}
+
 /// `record` takes its record's header digest from the tool's word `header-digest`, which reads
 /// the stored bytes of `record`'s copy as the crate's build reads them. A record whose digest
 /// holds a NUL byte among its digits is refused with the word's line and the script's, and
@@ -5182,33 +5214,63 @@ fn an_install_that_differs_in_one_further_define_digests_otherwise_and_is_refuse
 /// line of that header, and gives both routes on: a build on a host with the development files
 /// of the record's host, into a new, empty prefix and with the options of the install's own
 /// build, and a regeneration in a private checkout, named with the variable that points the
-/// generator at this install, with `install.sh record` behind it for an install that
-/// `install.sh build` of that checkout made from its patch set, and for no other: the
+/// generator at this install, with `install.sh record` behind it under its condition, the
+/// pins, the patch set and the build inputs that the install's build recorded: the
 /// regeneration cures the headers, and `record` then measures the install against the
-/// checkout's patches, so a line that sent every builder on to `record` sends the one of an
-/// install of an earlier patch set to a step that refuses it. The third install holds the first's headers and the line
-/// DPDK's configuration writes where it finds jansson. Its flags name `-march=native`: on an
-/// x86-64 host, which a stand-in `uname` names, the line also names the build of the portable
-/// install, and on an AArch64 host it ends at the second route. The record keeps its bytes.
+/// checkout it runs in, so a line that sent every builder on to `record` sends the one of an
+/// install of an earlier patch set to a step that refuses it, and one that asked for the
+/// checkout that built the install turns an identical checkout away.
+///
+/// Each install holds the first's headers and the line DPDK's configuration writes where it
+/// finds jansson, and its flags name `-march=native`. On an x86-64 host, which a stand-in
+/// `uname` names, the line also names the build of the portable install, with the condition
+/// under which that install selects a record. On an AArch64 host the line goes by the machine
+/// the install's header defines, which the crate's CPU guard reads. The stand-in's header
+/// holds a bare word, which is no definition the script reads, and its line gives the two
+/// routes under the guard's condition. A header that defines `neoverse-v1` gets the two routes
+/// outright. A header that defines `armv8a`, as a generic install's does, gets no route: such
+/// an install can select a record that a regeneration once wrote for it, and a line that gave
+/// it the two routes sends its builder to a build and a regeneration behind each of which the
+/// guard refuses the install. Each record keeps its bytes.
 #[test]
 fn record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on_x86_64_the_portable_build()
  {
     let lane = Lane::new();
     let pair = relocated(&lane, digest_crate(&lane));
-    let third = lane.path("third");
-    let (first, prefix) = (shown(&pair.first), shown(&third));
+    let first = shown(&pair.first);
     let found = "#define RTE_CACHE_LINE_SIZE 64\n#define RTE_HAS_JANSSON 1\n";
-    relocatable_install(&lane, &pair.krate, &third, &build_config(&prefix, found));
-    let other = digest(&lane, &pair.krate, Some([&prefix, &first]), &third);
-    assert_ne!(other, pair.digest);
     let host = executable_on("uname", &own_path());
     let root = shown(&pair.first.join("include"));
     let portable = ". On x86-64 the headers of a -march=native install hold what its build host's \
                     compiler and DPDK's configuration gave, so such an install of another CPU or \
-                    toolchain than the record's digests otherwise as well: \
+                    toolchain than the record's can digest otherwise as well: \
                     crates/spdk-sys/native/install.sh build PREFIX --target-arch=x86-64-v2 into \
-                    a new, empty PREFIX builds the portable install";
-    for (machine, native) in [("aarch64", ""), ("x86_64", portable)] {
+                    a new, empty PREFIX builds the portable install, which selects a shipped \
+                    record where its flags are that record's; set SPDK_PKG_CONFIG_PATH to \
+                    PREFIX/lib/pkgconfig";
+    // The machine the stand-in `uname` names, the install's directory, and the machine its
+    // header defines, or none for the stand-in's bare word.
+    for (machine, at, defined) in [
+        ("aarch64", "third", None),
+        ("x86_64", "third", None),
+        ("aarch64", "graviton3", Some("neoverse-v1")),
+        ("aarch64", "generic", Some("armv8a")),
+    ] {
+        let install = lane.path(at);
+        let prefix = shown(&install);
+        if absent(&install) {
+            let config = build_config(&prefix, found);
+            let config = match defined {
+                Some(defined) => {
+                    let quoted = format!("RTE_MACHINE \"{defined}\"");
+                    config.replacen("RTE_MACHINE stub", &quoted, 1)
+                }
+                None => config,
+            };
+            relocatable_install(&lane, &pair.krate, &install, &config);
+        }
+        let other = digest(&lane, &pair.krate, Some([&prefix, &first]), &install);
+        assert_ne!(other, pair.digest);
         let named = format!(
             "#!/bin/sh\n[ \"$*\" != -m ] || {{ echo {machine}; exit; }}\nexec {} \"$@\"\n",
             shell_word(&host)
@@ -5218,28 +5280,46 @@ fn record_s_refusal_by_the_header_digest_names_the_header_and_both_routes_and_on
         let record = pair.krate.join(&name);
         let head = relocatable_head(machine, &root, &pair.digest);
         written(&record, &head);
-        let step = recorded(&lane, &pair.krate, &third, None);
+        let step = recorded(&lane, &pair.krate, &install, None);
+        let routes = format!(
+            "build again on a host that holds the development files of the record's host, \
+             into a new, empty prefix and with each option this install's own build took, \
+             --enable-asan and --target-arch among them; or, in a private checkout on a host \
+             that regenerate.sh serves, SPDK_PKG_CONFIG_PATH={prefix}/lib/pkgconfig \
+             crates/spdk-sys/regenerate.sh writes this install's record (the script reads \
+             /usr/local/lib/pkgconfig where that variable is unset); where that checkout holds \
+             the pins, the patch set and the build inputs that this install's build recorded \
+             in {prefix}/share/spdk-sys/build.txt, and the install measures as that file \
+             records, install.sh record {prefix} then writes its lineage"
+        );
+        let behind = match (machine, defined) {
+            ("x86_64", _) => format!("Two routes go on: {routes}{portable}"),
+            (_, None) => format!(
+                "Where {prefix}/include/rte_build_config.h defines RTE_MACHINE as neoverse-n1, \
+                 neoverse-v1 or neoverse-v2, the machines that the crate's CPU guard, \
+                 crates/spdk-sys/native/cpu.c, holds a rule for, two routes go on: {routes}"
+            ),
+            (_, Some("armv8a")) => format!(
+                "No route goes on for this install: {prefix}/include/rte_build_config.h defines \
+                 RTE_MACHINE as \"armv8a\", and the crate's CPU guard, \
+                 crates/spdk-sys/native/cpu.c, which the crate's build compiles against that \
+                 header, holds a rule for neoverse-n1, neoverse-v1 and neoverse-v2 alone"
+            ),
+            _ => format!("Two routes go on: {routes}"),
+        };
         let line = format!(
             "install.sh: {name} records headers with digest {}, and this install's headers \
              digest {other}; read what DPDK's configuration found on the build host, the \
              `found` and `Has header` lines of the build's output, against \
              {prefix}/include/rte_build_config.h: a library that the host's discovery finds or \
-             misses changes a line of that header. Two routes go on: build again on a host that \
-             holds the development files of the record's host, into a new, empty prefix and \
-             with each option this install's own build took, --enable-asan and --target-arch \
-             among them; or, in a private checkout on a host that regenerate.sh serves, \
-             SPDK_PKG_CONFIG_PATH={prefix}/lib/pkgconfig crates/spdk-sys/regenerate.sh writes \
-             this install's record (the script reads /usr/local/lib/pkgconfig where that \
-             variable is unset), and where install.sh build of that checkout made this \
-             install, from the patch set that checkout holds, install.sh record {prefix} then \
-             writes its lineage, and record refuses every other install{native}\n",
+             misses changes a line of that header. {behind}\n",
             pair.digest
         );
         refused(&step, &line);
         assert_eq!(
             read(&record),
             head,
-            "{machine}: the refusal changed the record"
+            "{machine} {at}: the refusal changed the record"
         );
         fs::remove_file(&record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
     }
