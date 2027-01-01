@@ -9007,11 +9007,16 @@ fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
     );
 }
 
-type Device = (&'static str, &'static str, &'static str);
-const CONTROLLER: Device = (BDF, "0x8061", "nvme");
-const ENA: Device = (ENI_BDF, "0xec20", "ena");
+pub(super) type Device = (&'static str, &'static str, &'static str);
+pub(super) const CONTROLLER: Device = (BDF, "0x8061", "nvme");
+pub(super) const ENA: Device = (ENI_BDF, "0xec20", "ena");
 
-fn exchanged(root: &Path, host: &Host, (bdf, device, _): Device, (driver, stated): (&str, &str)) {
+pub(super) fn exchanged(
+    root: &Path,
+    host: &Host,
+    (bdf, device, _): Device,
+    (driver, stated): (&str, &str),
+) {
     let address = host.pci(bdf);
     fs::rename(&address, root.join("left")).unwrap();
     fs::create_dir(&address).unwrap();

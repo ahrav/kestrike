@@ -720,7 +720,7 @@ fn stands(path: &Path) -> bool {
 /// Gives the file at `path` the process's effective group. A directory can hand its group down to the files
 /// made in it, and a change of mode clears the set-group-ID bit on a file whose group the caller is no member
 /// of, so a case that sets that bit puts its file in a group of the caller's first.
-fn in_own_group(path: &Path) {
+pub(crate) fn in_own_group(path: &Path) {
     // SAFETY: `getegid` takes no argument and cannot fail.
     let group = unsafe { libc::getegid() };
     std::os::unix::fs::chown(path, None, Some(group)).unwrap();

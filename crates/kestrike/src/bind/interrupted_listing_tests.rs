@@ -34,7 +34,7 @@
 //! The kernel flags no listing of routes whose table changed between two
 //! of its replies, and such a listing can lack a route that stood
 //! throughout: `ip` prints the rest, nothing on its standard error, and
-//! ends with status 0. The two programs of a capture that list routes and
+//! ends with status 0. The three programs of a capture that list routes and
 //! rules, a release's route read and the proxy listing of a bind's
 //! neighbor read are
 //! therefore settled listing runs ([`Kernel::start_settled_listing`]),
@@ -233,6 +233,8 @@ enum Read {
     Capture,
     /// A capture's IPv6 listings.
     Capture6,
+    /// A capture's JSON listings of the host's links and its IPv4 rules.
+    CaptureRules,
     /// A capture's address listing, the JSON of the device's addresses and
     /// names.
     Addresses,
@@ -539,6 +541,7 @@ impl Started for Relisted<'_> {
             (["-V"], _) => Read::Version,
             (["-json", "link", "show"], _) => Read::Links,
             (["-json", "-details", "-N", "-batch", "-"], _) => Read::Addresses,
+            (["-4", "-json", "-details", "-N", "-batch", "-"], _) => Read::CaptureRules,
             (args, _) if args.contains(&"-6") => Read::Capture6,
             _ if input.starts_with("neigh ") => Read::Neighbors,
             _ if input.contains("rule show") => Read::Capture,
@@ -558,13 +561,14 @@ impl Started for Relisted<'_> {
                 listing,
             }),
             (Ok(listing), None, Some(torn)) => {
-                // A run that prints arrays, a capture's IPv6 program or a listing of a neighbor
+                // A run that prints arrays, a capture's IPv6 program, its program of the links and
+                // the IPv4 rules or a listing of a neighbor
                 // read, has a stand-in that is fed the commands, as `ip` is, and prints the fake's
                 // arrays from a file: the runner compares that run's output by the binder's own
                 // input and takes its readings of the census by it. Every other stand-in is fed
                 // the fake's listing, and the binder holds no such run to a census.
                 let fed = match read {
-                    Read::Capture6 | Read::Neighbors => {
+                    Read::Capture6 | Read::CaptureRules | Read::Neighbors => {
                         (torn.start_arrays(self.settled, &listing, self.census))
                             .map(|stand_in| stand_in.feed(input))
                     }
@@ -1236,11 +1240,17 @@ fn unverifiable(what: &'static str) -> Result<(), String> {
 /// an address a
 /// flagged listing left out is state the bind would not record and the
 /// release would not restore. The capture's IPv4 listing, its IPv6
-/// listing and its address listing each refuse the bind where `ip` flags them, as a failed run of
+/// listing, its listing of the links and the IPv4 rules and its address
+/// listing each refuse the bind where `ip` flags them, as a failed run of
 /// `ip` does, before any driver write and with no record.
 #[test]
 fn a_bind_whose_capture_ip_flags_as_interrupted_is_refused_before_any_driver_write() {
-    for read in [Read::Capture, Read::Capture6, Read::Addresses] {
+    for read in [
+        Read::Capture,
+        Read::Capture6,
+        Read::CaptureRules,
+        Read::Addresses,
+    ] {
         refused_on_the_flag(read, &bound_through(&[(read, DUMP_INTERRUPTED)]));
     }
 }
@@ -1378,7 +1388,12 @@ fn a_bind_whose_neighbor_listing_ip_flags_as_interrupted_is_refused_with_no_reco
 /// with no record.
 #[test]
 fn a_bind_whose_listings_print_other_text_on_standard_error_is_refused_as_one_ip_flags() {
-    for read in [Read::Capture, Read::Capture6, Read::Addresses] {
+    for read in [
+        Read::Capture,
+        Read::Capture6,
+        Read::CaptureRules,
+        Read::Addresses,
+    ] {
         refused_on_the_flag(read, &bound_through(&[(read, OTHER_TEXT)]));
     }
     let seen = bound_through(&[(Read::Neighbors, OTHER_TEXT)]);
@@ -1415,6 +1430,7 @@ fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
     let seen = bound_through(&[
         (Read::Capture, ""),
         (Read::Capture6, ""),
+        (Read::CaptureRules, ""),
         (Read::Addresses, ""),
         (Read::Neighbors, ""),
         (Read::Neighbors, ""),
@@ -1435,6 +1451,7 @@ fn a_bind_whose_listings_print_nothing_on_standard_error_succeeds() {
             &[
                 (Read::Capture, Ended::Listed),
                 (Read::Capture6, Ended::Listed),
+                (Read::CaptureRules, Ended::Listed),
                 (Read::Addresses, Ended::Listed),
                 (Read::Neighbors, Ended::Listed),
                 (Read::Neighbors, Ended::Listed)
@@ -1875,6 +1892,54 @@ fn a_bind_whose_capture_drops_a_route_on_odd_runs_beside_a_moving_lifetime_is_re
 /// capture that lists it refuses the bind with `"rules"`.
 const RULE6: &str =
     "{\"priority\":32765,\"src\":\"all\",\"iif\":\"ens6\",\"table\":\"7\",\"protocol\":\"3\"}";
+
+/// An IPv4 rule that selects by a name no link of the fixture's host
+/// holds, as `ip -4 -o rule show` prints it, and the element the tool's
+/// JSON listing holds for it: a capture that lists the element refuses
+/// the bind with `"rules"`.
+const LOST_RULE: &str = "32765:\tfrom all iif uplink0 lookup 7\n";
+const LOST_RULE4: &str =
+    "{\"priority\":32765,\"src\":\"all\",\"iif\":\"uplink0\",\"table\":\"7\",\"protocol\":\"0\"}";
+
+/// The capture's program of the links and the IPv4 rules is a settled
+/// listing run as its two other programs of routes and rules are. An
+/// IPv4 rule that selects by a name no link holds stands on the host
+/// from the start. The first run of the program prints the two arrays
+/// without that rule, as `ip` prints them where a removal between two
+/// replies made the kernel pass over it, and every later run prints them
+/// whole. The read runs the program again until two runs in a row agree,
+/// so the capture judges the whole listing and refuses the bind with
+/// `"rules"`, before any driver write and with no record, behind three
+/// runs. A capture that read the program as one plain listing run would
+/// pass the rule and bind.
+#[test]
+fn a_bind_whose_json_rule_listing_s_first_run_leaves_out_a_rule_reads_again_and_is_refused() {
+    let id = "bind::interrupted_listing_tests::\
+              a_bind_whose_json_rule_listing_s_first_run_leaves_out_a_rule_reads_again_and_is_refused";
+    exact_child::run(id, ALONE, || {
+        let (seen, ran) = bound_beside(Vec::new(), |fixture, kernel| {
+            let rules = format!(
+                "0:\tfrom all lookup local\n{LOST_RULE}32766:\tfrom all lookup main\n\
+                 32767:\tfrom all lookup default\n"
+            );
+            let mut outputs = kernel.outputs.borrow_mut();
+            outputs.insert("ip -4 -o rule show".to_owned(), Some(rules));
+            Some(Torn::of(fixture, Read::CaptureRules, LOST_RULE4, "first"))
+        });
+        assert_eq!(
+            (
+                seen.answer,
+                seen.wrote,
+                seen.recorded,
+                seen.driver.as_deref(),
+                ran
+            ),
+            (unverifiable("rules"), false, false, Some("ena"), vec![3]),
+            "(the answer, a driver write, a record, the ENI's driver, the stand-in's runs for each \
+             listing run of a capture's links and IPv4 rules)"
+        );
+    });
+}
 
 /// The capture's IPv6 program is a settled listing run as its IPv4 program
 /// is. The host has IPv6, and a rule of its IPv6 rules names the ENI from

@@ -72,12 +72,6 @@ impl Record {
     }
 }
 
-impl Scratch {
-    fn checked() -> Self {
-        Self::under(&crate::scratch::temp_base(euid()))
-    }
-}
-
 fn var(pairs: &[(&str, &str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + use<> {
     let named: HashMap<String, String> = (pairs.iter())
         .map(|(short, value)| (Reader::name(short), (*value).to_owned()))
@@ -105,7 +99,7 @@ struct Planted {
 
 impl Planted {
     fn new(record: &Record, serial: &str, identity: (&str, &str)) -> Self {
-        let scratch = Scratch::checked();
+        let scratch = Scratch::new();
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
         let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
@@ -775,7 +769,7 @@ fn a_refused_attach_ends_with_its_code_and_one_release_and_an_unproven_stop_hold
 
     let handed = Handed::new();
     let held = handed.device();
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let unproven = || Stopped::Unproven("a driver's stop is unproven".to_owned());
     let end = concluded(Ok((whole(&scratch), unproven())), || {
         panic!("a release behind an unproven stop")
@@ -879,7 +873,7 @@ fn worded(state: &Path, word: &str, pairs: &[(&str, &str)]) -> Result<Local, Str
 
 #[test]
 fn each_entry_refuses_ebs_and_every_word_but_its_own_two_ahead_of_any_write_of_state() {
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let state = scratch.path();
     let nvme_pairs = [(VOLUME, CACHE_NAME), (SERIAL, LOCAL_SERIAL)];
     let hdd_pairs = [(VOLUME, VOLUME_ID)];
@@ -1205,7 +1199,7 @@ fn the_measure_gate_refuses_each_word_but_the_stated_kind_s_at_exit_2_with_its_l
             child.env(KIND_GATE, "1").stderr(stderr);
         })
     };
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let mut options = std::fs::OpenOptions::new();
     let options = options.read(true).write(true).create_new(true);
     let mut said = options.open(scratch.anchored().join("said")).unwrap();
@@ -1433,7 +1427,7 @@ fn a_release_is_refused_where_the_stated_serial_shows_at_another_address_than_th
 #[test]
 fn a_mappings_entry_that_cannot_be_read_fails_the_record_snapshot() {
     use super::super::super::inputs_tests::fifo;
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let fails = |row: &str, plant: &dyn Fn(&Path, &Path)| {
         let state = scratch.path().join(row);
         std::fs::create_dir(&state).unwrap();
@@ -1501,7 +1495,7 @@ impl Cycle {
         let in_host = Host::system().in_initial_pid_namespace().ok() == Some(true);
         let scratch = match in_host {
             true => private_scratch(),
-            false => Scratch::checked(),
+            false => Scratch::new(),
         };
         let state = scratch.path().join("state");
         std::fs::create_dir(&state).unwrap();
@@ -2294,6 +2288,63 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     std::os::unix::fs::symlink(&driver, &link).unwrap();
     assert_eq!(refused(&handed.attribute, "\n"), Ok(()));
     assert_eq!(read(&handed.attribute), "\n");
+
+    std::fs::write(&handed.attribute, "(null)\n").unwrap();
+    let recorded_at = handed.attribute.parent().unwrap();
+    let other = on_driver(&handed.cell.host, OTHER_BDF, "nvme");
+    let held = |function: &Path| std::fs::File::open(function).unwrap();
+    let (own, elsewhere) = (held(recorded_at), held(other.parent().unwrap()));
+    let through =
+        |held: &std::fs::File| super::super::super::commands::within(held).join("driver_override");
+    let unnamed = Err(std::io::ErrorKind::InvalidInput);
+    assert_eq!(
+        refused(&through(&elsewhere), "\n"),
+        unnamed,
+        "the other address, held"
+    );
+    assert_eq!(
+        (read(&handed.attribute), read(&other)),
+        ("(null)\n".to_owned(), "(null)\n".to_owned())
+    );
+    assert_eq!(
+        refused(&through(&own), "\n"),
+        Ok(()),
+        "the recorded address, held"
+    );
+    assert_eq!(read(&handed.attribute), "\n");
+    std::fs::write(&handed.attribute, "(null)\n").unwrap();
+    let alias = sys.join("alias");
+    std::os::unix::fs::symlink(recorded_at, &alias).unwrap();
+    let turned = (alias.clone(), other.parent().unwrap().to_owned());
+    let probes = control_probe(move |_, _| {
+        std::fs::remove_file(&turned.0).unwrap();
+        std::os::unix::fs::symlink(&turned.1, &turned.0).unwrap();
+        None
+    });
+    assert_eq!(
+        refused(&alias.join("driver_override"), "\n"),
+        unnamed,
+        "a link to the function"
+    );
+    drop(probes);
+    assert_eq!(
+        (read(&handed.attribute), read(&other)),
+        ("(null)\n".to_owned(), "(null)\n".to_owned())
+    );
+    let left = sys.join("left");
+    std::fs::rename(recorded_at, &left).unwrap();
+    on_driver(&handed.cell.host, BDF, "nvme");
+    let left = left.join("driver_override");
+    std::fs::write(&left, "left\n").unwrap();
+    assert_eq!(
+        refused(&through(&own), "\n"),
+        unnamed,
+        "a function that left the address, held"
+    );
+    assert_eq!(
+        (read(&handed.attribute), read(&left)),
+        ("(null)\n".to_owned(), "left\n".to_owned())
+    );
 }
 
 /// `Moved` stands in for the kernel behind the sysfs writer, with the PCI core's two rules for a driver's control files. A write of an address to a driver's `unbind` file is refused unless that driver holds the function, and removes the function's driver link. A write to a driver's `bind` file is refused where a driver holds the function or its `driver_override` names another driver, and links the function to that driver when `binds` is set. A refused write changes no file. `log` holds every admitted write in order, as the file's last two path components and the value. A settle sleeps no time: it advances the clock by its interval plus `overshoot` and then runs `settled` with the number of settles so far. `now` adds the microseconds of `read_us`, which a case's thread raises while a read of the identity waits on it. `now` panics once one instance has given `READINGS` readings.
@@ -2318,7 +2369,10 @@ static NO_READ_TIME: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64
 impl crate::bind::Kernel for Moved<'_> {
     fn write(&self, path: &Path, value: &str) -> std::io::Result<()> {
         let named = |path: &Path| Some(path.file_name()?.to_str()?.to_owned());
-        let (file, driver) = (named(path), path.parent().and_then(named));
+        let parent = path
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok());
+        let (file, driver) = (named(path), parent.as_deref().and_then(named));
         let function = self.devices.join(value);
         let link = function.join("driver");
         let held = std::fs::read_link(&link).ok().and_then(|at| named(&at));
@@ -4793,6 +4847,71 @@ fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_
     assert_eq!((back.0, back.2.as_str()), (None, "\n"));
 }
 
+/// After its own bind, the guard of kind `ebs` retains the `nvme` override if a first read that misses returns after the window's end, a retry's confirming read returns at or after the window's end, or the driver link leaves `nvme` during a read. Each act runs at the one place where the reader of an identity stops for a case: behind the open of the first serial that the read takes and ahead of the read of its text. The reader that the cell's start form is laid over has no such place, so the case stands in this file, which that form does not compile.
+#[test]
+fn behind_its_own_bind_the_guard_refuses_a_show_at_the_window_s_end_and_a_link_lost_inside_a_read()
+{
+    use super::super::super::binding_tests::{
+        AMPLE, BRIEF, Bound, SERIAL, THIRD_SERIAL, UNREAD, bound_by, guard_refused as refused,
+        unshown_within as within,
+    };
+    use crate::bind::ahead_of;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const OPENED: &str = "identityField";
+    let passes = |read_us: &Arc<AtomicU64>, us: u64| {
+        let read_us = Arc::clone(read_us);
+        ahead_of(OPENED, move || read_us.store(us, Ordering::SeqCst))
+    };
+
+    let missed = "the last read answered no controller of the admitted serial";
+    let first_us = Arc::new(AtomicU64::new(0));
+    let counted = Settled::new(&|_| {}, &first_us);
+    let moved = Bound::on("vfio-pci");
+    let guard = bound_by(&moved, &counted, BRIEF);
+    stated(moved.binder().host(), "nvme1", THIRD_SERIAL);
+    let first = passes(&first_us, 150_000);
+    let why = refused(&moved, &guard);
+    drop(first);
+    assert_eq!(why, format!("{}150 ms of waiting: {missed}", within(100)));
+    assert_eq!(counted.settles.get(), 0, "{why}");
+
+    let read_us = Arc::new(AtomicU64::new(0));
+    let moved = Bound::on("vfio-pci");
+    stated(moved.binder().host(), "nvme1", THIRD_SERIAL);
+    let confirming = std::cell::RefCell::new(None);
+    let settled = |settle: u32| {
+        if settle == 1 {
+            stated(moved.binder().host(), "nvme1", SERIAL);
+            confirming.replace(Some(passes(&read_us, 100_000)));
+        }
+    };
+    let counted = Settled::new(&settled, &read_us);
+    let guard = bound_by(&moved, &counted, BRIEF);
+    let why = refused(&moved, &guard);
+    drop(confirming.take());
+    let late = "the read that showed the admitted volume returned at or past the window's end";
+    assert_eq!(why, format!("{}150 ms of waiting: {late}", within(100)));
+    assert_eq!(counted.settles.get(), 1, "{why}");
+
+    let unlinked =
+        "the driver link of the recorded address shows no kernel driver behind the identity's read";
+    for serial in [SERIAL, THIRD_SERIAL] {
+        let counted = Settled::new(&|_| {}, &UNREAD);
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, &counted, AMPLE);
+        stated(moved.binder().host(), "nvme1", serial);
+        let functions = moved.binder().host().sys().join("bus/pci/devices");
+        let link = functions.join(moved.recorded.bdf()).join("driver");
+        let lost = ahead_of(OPENED, move || std::fs::remove_file(link).unwrap());
+        let why = refused(&moved, &guard);
+        drop(lost);
+        assert_eq!(why, unlinked, "{serial}");
+        let settles = counted.settles.get();
+        assert_eq!(settles, 0, "{serial}: the read that lost the link");
+    }
+}
+
 #[test]
 fn a_release_at_a_time_the_clock_cannot_add_refuses_a_first_miss_inside_a_window_of_0_ms() {
     let _quiet = spawn_quiet();
@@ -5075,7 +5194,7 @@ fn a_serial_outside_utf_8_is_refused_and_an_unset_serial_alone_selects_hdd() {
 #[test]
 fn the_stated_pci_pair_is_the_one_of_the_binder_s_own_host() {
     use crate::bind::ControllerIdentity;
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let own = made_host(scratch.path(), super::super::INSTANCE, super::super::BOOT);
     let other = ControllerIdentity {
         pci: (0x1d0f, 0x8062),
@@ -5100,7 +5219,7 @@ fn an_exit_2_of_each_entry_ends_with_its_own_case_path_and_its_two_variables() {
     use super::super::super::commands_tests::{child_of, full_device};
     assert_eq!(super::super::super::tools::children_awaited(), Ok(()));
     let cases = OWNER_CASE.strip_suffix("owner").unwrap();
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let entered = |case: &str, stderr: std::fs::File| {
         child_of(&format!("{cases}{case}"), |entry| {
             entry.arg("--ignored").stderr(stderr);
@@ -5310,7 +5429,7 @@ fn the_release_its_guard_the_admission_and_the_read_follow_the_binding_file_s_in
                 "letbdf=self.record.bdf();",
                 "let(host,bdf)=(self.local.host(),self.record.bdf());",
             ),
-            ("self.host.0.pci(bdf)", "host.0.pci(bdf)"),
+            ("self.host.names_override(", "host.names_override("),
             (
                 "self.host.0.unbind_file(bind::VFIO),self.host.0.bind_file(KERNEL_DRIVER),",
                 "host.0.unbind_file(bind::VFIO),host.0.bind_file(KERNEL_DRIVER),",
@@ -5693,7 +5812,7 @@ fn a_start_that_holds_no_record_of_its_bind_releases_nothing_and_leaves_a_replac
             } else {
                 (AMPLE_US - 100_000 - 1) / 1000
             };
-            let scratch = Scratch::checked();
+            let scratch = Scratch::new();
             let env = [
                 (UNRECORDED, scratch.path().as_os_str()),
                 (UNRECORDED_ROW, OsStr::new(&row)),
@@ -5785,7 +5904,7 @@ type Read = (Result<Option<String>, String>, Result<String, String>);
 
 impl Exercised {
     fn of(serial: &str) -> Self {
-        let scratch = Scratch::checked();
+        let scratch = Scratch::new();
         let base = identified(&scratch, serial);
         Self { scratch, base }
     }
@@ -5941,7 +6060,7 @@ fn serial_held_refuses_a_record_of_each_kind_off_the_exercise_s_rule() {
 fn the_ebs_owner_s_preflight_refuses_a_record_of_kind_nvme_and_of_kind_hdd() {
     let refused = Err("the mappings file records a device of another kind".to_owned());
     for (kind, record, serial) in kind_rows() {
-        let scratch = Scratch::checked();
+        let scratch = Scratch::new();
         let state = scratch.path();
         record.write(&scratch.anchored());
         let expected = match kind {
@@ -6121,7 +6240,7 @@ fn the_kind_variable_and_the_serial_select_one_identity_row_or_are_refused() {
     let grammar = row(&[local[0], (SERIAL, "AWS 1"), (KIND, "hdd")]).unwrap_err();
     assert!(grammar.starts_with(&Reader::name(SERIAL)), "{grammar}");
 
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let state = scratch.path();
     let alone = |word: &str| format!("kind {word}: these entries bind nvme or hdd alone");
     let stated_nvme =
@@ -7249,7 +7368,7 @@ fn a_zeroing_on_the_captured_direct_disk_s_facts_is_refused_at_its_volatile_writ
     use crate::storage::test_platform::TestPlatform;
     let held = super::labelled(&var(&DIRECT_PAIRS));
     assert!(held.is_some());
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let shape = shape();
     let facts = captured_direct_disk(shape.bytes).unwrap();
     let (kind, model, pci) = (DeviceKind::Hdd, DIRECT_DISK.0.to_owned(), (0x1d0f, 0xcd02));
@@ -7300,7 +7419,7 @@ fn the_kinds_owner_subcommand_names_the_case_the_owner_unit_runs() {
 
 #[test]
 fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let words = var(&[(KIND, "nvme"), (SERIAL, LOCAL_SERIAL), (VOLUME, CACHE_NAME)]);
     let kind = |binder, word: Option<&str>| owned(&words, binder, word);
     let binder = Binder::new(Host::system(), scratch.path().to_owned());
@@ -7310,7 +7429,7 @@ fn a_start_wrapped_for_a_hold_states_the_volume_that_its_kind_states() {
 
 #[test]
 fn a_start_and_an_owner_of_another_kind_than_ebs_refuse_the_word_of_volume_in_service() {
-    let scratch = Scratch::checked();
+    let scratch = Scratch::new();
     let word = ("EXERCISE", "volume-in-service");
     let nvme = [(KIND, "nvme"), (SERIAL, LOCAL_SERIAL), (VOLUME, CACHE_NAME)];
     let hdd = [(KIND, "hdd"), (VOLUME, VOLUME_ID)];

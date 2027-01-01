@@ -40,7 +40,9 @@ pub(super) fn host(path: &Path) -> Result<Opened, Invalid> {
 /// owns, that is group- or world-writable without the sticky bit, or that
 /// is a symlink; [`Invalid::Unreadable`] when a component's status or the
 /// parent's resolution fails, which [`Unreadable::faulted`] classes as a
-/// refused input or a host fault.
+/// refused input or a host fault. It names the output's parent directory
+/// where that resolution finds none, since an absent output is what the
+/// caller asks for and the command makes no directory above it.
 pub(super) fn vacant(output: &Path) -> Result<Vacant, Invalid> {
     given_ancestors(output).map_err(|error| match error {
         store::Error::Io(error) => {
@@ -50,6 +52,20 @@ pub(super) fn vacant(output: &Path) -> Result<Vacant, Invalid> {
     })?;
     let vacant = match vacant_entry(output) {
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(Invalid::Exists),
+        // The output's own absence is `vacant_entry`'s success, so a missing
+        // entry here is the directory that was to hold the output.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let above = output
+                .parent()
+                .filter(|above| !above.as_os_str().is_empty());
+            Err(Invalid::Unreadable(
+                format!(
+                    "parent directory {}",
+                    above.unwrap_or(Path::new(".")).display()
+                ),
+                Unreadable::Io(error),
+            ))
+        }
         vacant => vacant.map_err(|error| {
             Invalid::Unreadable(output.display().to_string(), Unreadable::Io(error))
         }),

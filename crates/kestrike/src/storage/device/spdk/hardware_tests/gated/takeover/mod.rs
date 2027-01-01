@@ -40,6 +40,10 @@
 //!   each record of the former's stream states that store, at the answer to an ask and at the stream's end, beside the
 //!   listing of the copy in the successor's record. Three equal listings show one content at those three readings
 //!   alone, each of which takes one file behind the other.
+//! - PREEMPT-BOUND: in those two forms the former's acknowledgments are bounded by the length of its ledger at the line of
+//!   `pending`, behind which the second host starts. `mark` and `probe` on the former's host write that boundary, and the
+//!   check on the second host reads it beside the fence that the device granted there ([`pairing`]). No instant of the two
+//!   hosts is compared.
 
 mod adapter;
 mod adapter_tests;
@@ -68,10 +72,18 @@ mod hosts_tests;
 mod late;
 mod late_tests;
 
+mod marked;
+
+mod pairing;
+mod pairing_tests;
+
 mod records;
 
 mod store;
 mod store_tests;
+
+mod stream;
+mod stream_tests;
 
 mod verdict;
 
@@ -79,9 +91,9 @@ mod worker;
 
 pub(super) use adapter::tenured;
 pub(super) use commands::{
-    first_host, late_command, overwrite_command, pending_command, readback_command,
-    successor_command, unarmed,
+    late_command, overwrite_command, pending_command, readback_command, successor_command, unarmed,
 };
 pub(super) use desk::{Armed, PATIENCE_US, turned};
 pub(super) use form::{EXTENTS, Form, TAKEOVER, judges, lodged, matched, next, same, shortened};
+pub(super) use marked::mark;
 pub(super) use verdict::{Taken, Taking};

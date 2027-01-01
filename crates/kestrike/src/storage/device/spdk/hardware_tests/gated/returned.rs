@@ -34,7 +34,7 @@ use super::super::cell::owner::{CellRig, Cpus, FORM, Opened, Refused, Shape};
 use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, hex, sha256_of};
-use super::super::cell::units::{Systemd, Units};
+use super::super::cell::units::{Hold, Systemd, Units};
 use super::super::fence_premise::reserve::{Table, named};
 use super::commands::{
     Cased, Records, Road, carried, hosted, launched_start, recorded_by, tenure_on, usage,
@@ -953,6 +953,10 @@ impl Owner for Launched {
 
     fn recorded_serial(&self) -> Result<Option<String>, String> {
         Owner::recorded_serial(&self.0)
+    }
+
+    fn hold(&self, at: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        Owner::hold(&self.0, at)
     }
 
     fn release_within(
@@ -2003,6 +2007,14 @@ pub(crate) fn start_under<U: Units>(
 pub(super) fn start_command(var: Var<'_>) -> i32 {
     hosted(var, |var, caller, launch| {
         let units = |base: &Base| Systemd::new(base.limit_s);
+        let launch = |exercise: &_,
+                      held: &_,
+                      manifest: &_,
+                      units: &mut _,
+                      binder: &dyn Owner,
+                      digest: &_| {
+            commands::exit_told(launch(exercise, held, manifest, units, binder, digest))
+        };
         start_under(var, caller, units, launch, &mut Printed)
     })
 }

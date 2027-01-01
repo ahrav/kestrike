@@ -83,7 +83,11 @@ turns the client's poll, read at that bound: the driver's own count of its turns
 stand-in, which states the driver's thread as the one that turns its poll. A driver whose
 client states a thread of its own runtime writes that runtime's count there, and no such member
 where the runtime gives none or the client states neither thread; the member is never 0 in a
-missing count's place and never a member of the header.
+missing count's place and never a member of the header. Behind it such a driver's line states
+poll_cpu_us, that thread's cumulative CPU time in microseconds as its own clock read at that
+bound, and a closing line poll_longest_us, that thread's longest turn of the phase in
+microseconds, each where the client's runtime gave the reading and never 0 in a missing
+reading's place; the stand-in has no such thread, and its file states neither.
 The read-back between the steady phase and the saturation writes
 an opening and a closing line of the word read_back, with the same members and no row between
 them. measure-pair lines reads a driver's file only beside its own flag

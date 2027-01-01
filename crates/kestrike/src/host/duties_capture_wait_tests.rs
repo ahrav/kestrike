@@ -1,7 +1,8 @@
 //! A capture pass beside the suffix's blocks. The unit cells refuse its commands on no turn while records arrive,
 //! and the duty counts each turn on which a cell that another command holds refuses one `Busy`. The age of the
 //! checkpoint that the tenure's entry reports restarts on each turn that finds the checkpoint current, whether the
-//! duty defers a start there or reaches no decision, and counts on for a tenure that has a pass to make.
+//! duty defers a start there or reaches no decision, and counts on for a tenure that has a pass to make or owes a
+//! publication.
 
 use std::cell::Cell;
 use std::rc::Rc;
@@ -772,6 +773,10 @@ const UPLOADED: u8 = 200;
 enum Keeping {
     /// The store fails each read of the shard record, so no view reads the tenure's record.
     Outage,
+    /// The same outage over a tenure that owes a publication from the span's first turn: the case raises the
+    /// capture's flag ahead of that turn (`Duties::owe_publication`), as the start's reading of the log ahead
+    /// raises it, once the last view failed to read the record, so no pass starts for it.
+    Owing,
     /// The same outage, in which a restart that the tenure accepted waits for a view of the record.
     Accepted,
     /// A requested restart that runs and holds its first stage while a published fill's first PUT RESULT waits
@@ -789,6 +794,8 @@ struct Undecided {
     /// How often the shipped row `checkpoint-stale` fired over the entries from the span's first turn to the
     /// tenure's last.
     fired: usize,
+    /// How often the shipped row `publication-stuck` fired over the same entries.
+    stuck: usize,
     /// Whether each of those entries read an age at or under the row's number.
     under: bool,
     /// Whether each turn of the span began in the state its [`Keeping`] names, ended with the pass idle, and left
@@ -822,7 +829,9 @@ enum Phase {
 /// turns of [`aged`]'s idle span, one ceiling apart, and over [`NEAR`] turns more, one round apart. With `changed`
 /// the tenure INVALIDATEs one object as the span's cause sets in, under a policy that defers over no block, so
 /// its changes passed the policy's blocks. Behind an outage with nothing changed the reads recover and the tenure
-/// runs on, one round a turn, through the turn that adopts the first view of its record. The case reads the
+/// runs on, one round a turn, through the turn that adopts the first view of its record. Under [`Keeping::Owing`]
+/// the case raises the capture's flag for a due publication ahead of the span's first turn, behind its read of
+/// that turn's entry. The case reads the
 /// owner's entry at each turn's time ahead of that turn, as [`aged`] does. The duties run their deployed schedule:
 /// their steps by need and the start's reading of the log ahead are live.
 fn undecided(keeping: Keeping, changed: bool) -> Undecided {
@@ -847,7 +856,7 @@ fn undecided(keeping: Keeping, changed: bool) -> Undecided {
         let cap = Deadline::new(1 << 50).unwrap();
         let duties = step_duties_on(&stage, store, Some(policy), 2 * ROUND_US);
         let mut duties = match keeping {
-            Keeping::Outage => duties,
+            Keeping::Outage | Keeping::Owing => duties,
             Keeping::Accepted | Keeping::Running => duties.requesting(key(), cap),
             Keeping::Bound => duties.rolling(cap, 0).composing(mismatched()),
         };
@@ -887,12 +896,13 @@ fn undecided(keeping: Keeping, changed: bool) -> Undecided {
             },
             |owner, now| {
                 let state = |clock: u64| match keeping {
-                    Keeping::Outage => !duties.viewed_tenure,
+                    Keeping::Outage | Keeping::Owing => !duties.viewed_tenure,
                     Keeping::Accepted => duties.restart_accepted(),
                     Keeping::Running => duties.roll_active(),
                     Keeping::Bound => duties.roll_starting(owner, clock),
                 };
-                if phase == Phase::Entering && state(clock) {
+                let entered = phase == Phase::Entering && state(clock);
+                if entered {
                     phase = Phase::Held(number / CEILING_US + 2 + near);
                 }
                 let capture = duties.capture.as_ref().unwrap();
@@ -910,6 +920,9 @@ fn undecided(keeping: Keeping, changed: bool) -> Undecided {
                 let due = duties.capture_due(clock);
                 let before = (capture.start_at, capture.looked, due);
                 let looked = capture.looks;
+                if entered && keeping == Keeping::Owing {
+                    duties.owe_publication();
+                }
                 let exit = duties.turn(owner, clock);
                 let session = owner.tenure().get();
                 let own = owner
@@ -924,7 +937,7 @@ fn undecided(keeping: Keeping, changed: bool) -> Undecided {
                 match phase {
                     Phase::Opening if capture.published == 1 && resting && own && queued => {
                         match keeping {
-                            Keeping::Outage | Keeping::Accepted => blind.set(true),
+                            Keeping::Outage | Keeping::Accepted | Keeping::Owing => blind.set(true),
                             Keeping::Running => {}
                             Keeping::Bound => duties.roll_due = true,
                         }
@@ -980,6 +993,7 @@ fn undecided(keeping: Keeping, changed: bool) -> Undecided {
         );
         Undecided {
             fired: fired_on_entries("checkpoint-stale", &entries),
+            stuck: fired_on_entries("publication-stuck", &entries),
             under: (entries.iter())
                 .all(|entry| entry.checkpoint_age_us.is_some_and(|age| age <= number)),
             kept,
@@ -1014,6 +1028,7 @@ fn an_unchanged_tenure_whose_views_fail_past_the_rows_number_fires_no_checkpoint
         undecided(Keeping::Outage, false),
         Undecided {
             fired: 0,
+            stuck: 0,
             under: true,
             kept: true,
             looks: (apart(), 0),
@@ -1034,6 +1049,7 @@ fn an_unchanged_tenure_held_by_a_requested_restart_past_the_rows_number_fires_no
 {
     let held = Undecided {
         fired: 0,
+        stuck: 0,
         under: true,
         kept: true,
         looks: (apart(), 0),
@@ -1058,6 +1074,32 @@ fn an_unchanged_tenure_whose_due_roll_cannot_start_past_the_rows_number_fires_ch
         undecided(Keeping::Bound, false),
         Undecided {
             fired: 1,
+            stuck: 0,
+            under: false,
+            kept: true,
+            looks: (0, 0),
+            deferred: None,
+        }
+    );
+}
+
+/// A tenure that owes a publication over a current checkpoint while its views fail gets neither a deferral nor the
+/// reading for the age: `start` makes both for a tenure that owes none, and a duty whose last view did not read
+/// the record starts no pass for the publication it owes. Nothing changed behind the tenure's checkpoint, which
+/// the turns of [`Keeping::Outage`] find current over the same span. Each turn ends idle with the capture's
+/// `start_at` and `looked` and the policy as they stood, the duty reads the log for the age on none of them, the
+/// age counts on, and `checkpoint-stale` fires once, on the first entry above the number. Each entry behind the
+/// span's first reads the publication owed, so `publication-stuck` fires once as well, on the sixth of them. An
+/// arm that restarts the age while a publication is owed reads the log once on each turn a ceiling apart, keeps
+/// the age under the number and fires no `checkpoint-stale`.
+#[test]
+fn a_tenure_that_owes_a_publication_while_its_views_fail_fires_checkpoint_stale_and_publication_stuck_once_each()
+ {
+    assert_eq!(
+        undecided(Keeping::Owing, false),
+        Undecided {
+            fired: 1,
+            stuck: 1,
             under: false,
             kept: true,
             looks: (0, 0),

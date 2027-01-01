@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use super::super::cell::binding::{
     Host as CellHost, Manifest, OwnerLock, Recorded, Resolved, Unbound,
 };
-use super::super::cell::commands::{Owner, Var, once_each, own_euid, pinned, ruled, told};
+use super::super::cell::commands::{
+    Owner, Var, exit_told, once_each, own_euid, pinned, ruled, told,
+};
 use super::super::cell::exercise::last_start;
 use super::super::cell::inputs::{Base, Placed, Reader, placed};
 use super::super::cell::measure::{Ahead, Left, Reads, Steps, Unlocated, Untenured};
@@ -17,7 +19,7 @@ use super::super::cell::owner::{Cpus, Opened, Refused};
 use super::super::cell::rules::Opening;
 use super::super::cell::state;
 use super::super::cell::tools::{Printed, sha256_of};
-use super::super::cell::units::{Systemd, Units};
+use super::super::cell::units::{Hold, Systemd, Units};
 use super::commands::{self, Records, usage};
 use super::instant::{self, once};
 use super::instants::{Given, Instant};
@@ -61,7 +63,7 @@ const FORM: u64 = 1;
 const ZONE: Zone = Zone(1);
 const REPORTS: usize = 2;
 pub(crate) const FRESH_US: u64 = 900_000_000;
-const STORE_FILES: usize = 4096;
+pub(super) const STORE_FILES: usize = 4096;
 
 pub(crate) const PLAYED: &str = "the harness established the mark this takeover starts from: it played the \
                                  zone loop's record writes through the product's reconciler behind the \
@@ -221,6 +223,9 @@ pub(crate) struct Taking {
     target: Cell<Option<Target>>,
     barrier: Cell<Option<crate::storage::store::Version>>,
     pub(crate) unmarked: Cell<bool>,
+    /// What a second host's start behind a planned handoff keeps, landed or refused. Such a start has no words and takes
+    /// nothing over.
+    handed: Option<super::handoff::Standing>,
 }
 
 pub(crate) fn wall_us() -> Option<u64> {
@@ -373,7 +378,15 @@ impl Taking {
             target: Cell::new(None),
             barrier: Cell::new(None),
             unmarked: Cell::new(false),
+            handed: None,
         }
+    }
+
+    /// `handed` is `self`, which has no words, for the second host's start behind a planned handoff. Behind a refused
+    /// transfer that start is refused as waiting.
+    pub(super) fn handed(self) -> Self {
+        let handed = Some(super::handoff::Standing::default());
+        Self { handed, ..self }
     }
 
     /// `armed` is `self` for a start of the form `given`, whose record states a made mark for the forms that take one.
@@ -417,6 +430,9 @@ impl Taking {
             Err(StoreError::Absent) => return Err("the store holds no shard record".to_owned()),
             Err(error) => return Err(format!("the shard record: {error:?}")),
         };
+        if let Some(handed) = &self.handed {
+            return handed.admitted(&mut client, &record, (holder, dir));
+        }
         let Some(words) = &self.words else {
             let own = record.owner == holder.host && record.active == holder.volume;
             if !own || record.attempts == 0 {
@@ -844,6 +860,9 @@ pub(crate) struct Stated<'s> {
 
 impl Taking {
     pub(crate) fn line(&self, stated: &Stated<'_>) -> String {
+        if let Some(handed) = &self.handed {
+            return handed.line(stated);
+        }
         let tenure = |session: u64| ((session & u64::from(u32::MAX)) / 2, session);
         let (attempts, session) = match stated.session {
             Some((_, session)) => (Some(tenure(session).0), Some(session)),
@@ -947,6 +966,7 @@ pub(crate) struct Record {
     pub(crate) cycle: u64,
     pub(crate) ordinal: u64,
     pub(crate) former: Option<u64>,
+    pub(crate) former_instance: Option<String>,
     pub(crate) session: Option<u64>,
     pub(crate) acts: Vec<(String, Option<u64>, String)>,
     pub(crate) listings: Vec<u64>,
@@ -1095,6 +1115,7 @@ impl Record {
             cycle: number("cycle")?,
             ordinal: number("ordinal")?,
             former: None,
+            former_instance: None,
             session,
             acts: Vec::new(),
             listings: Vec::new(),
@@ -1169,6 +1190,11 @@ impl Record {
             let former = members(&object["former"], &TENURE, "former")?;
             record.former = optional(&former["session"], "the former's session")?;
             record.hosts.0 = host_id(&object["former"]);
+            record.former_instance = match &former["instance"] {
+                Value::Null => None,
+                Value::String(id) if InstanceId::new(id).is_some() => Some(id.clone()),
+                _ => return Err("the former's instance is no instance ID".to_owned()),
+            };
         }
         let listings = (object["listings"].as_array()).filter(|listings| listings.len() == 2);
         for listing in listings.ok_or("listings holds other than two listings")? {
@@ -1204,7 +1230,21 @@ impl Record {
         Ok(record)
     }
 
+    /// `held_to` holds an accepted open to a warm one behind the rules of [`held_beside`](Self::held_beside).
     pub(crate) fn held_to(&self, open: &Opening) -> Result<(), String> {
+        self.held_beside(open)?;
+        match open.open {
+            super::super::cell::owner::Opened::Cold => Err(format!(
+                "the open record says {}: a successor's start opens warm",
+                open.open.word()
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// `held_beside` holds the record to the open record of its start, whichever way that start opened: a takeover whose
+    /// start then opened cold took the volume over all the same.
+    pub(crate) fn held_beside(&self, open: &Opening) -> Result<(), String> {
         if (self.run.as_str(), self.cycle) != (open.run.as_str(), open.cycle) {
             return Err("the record is of another run or cycle than the open record".to_owned());
         }
@@ -1233,12 +1273,6 @@ impl Record {
         }
         if self.session.is_none() || self.session != open.session {
             return Err("the record names another tenure than the open record's".to_owned());
-        }
-        if open.open != super::super::cell::owner::Opened::Warm {
-            return Err(format!(
-                "the open record says {}: a successor's start opens warm",
-                open.open.word()
-            ));
         }
         if self.reports.is_empty() {
             return Err("the record of an accepted open holds no Report".to_owned());
@@ -1437,6 +1471,10 @@ impl Owner for Succeeding<'_> {
         self.inner.recorded_serial()
     }
 
+    fn hold(&self, at: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        self.inner.hold(at)
+    }
+
     fn release_within(
         &self,
         lock: OwnerLock,
@@ -1507,19 +1545,21 @@ pub(super) fn worded(var: Var<'_>, takes: bool) -> Result<Option<Form>, String> 
     Err(Reader::refused(takeover::TAKEOVER, form.word(), rule))
 }
 
-/// `unjoined` refuses a held instant beside `form` at a command of the second host. A takeover from a former that ended
-/// at such an instant is an exercise that no command here runs: a start that took both words would hold a tenure of its
-/// own, and its record would state a former that served up to the fence. The crash's reader takes the instant's word or
-/// the point's under either arm, and the writes record's reader takes a state of the write path under the event arm
-/// alone, so a word that arms no hold passes.
+/// `unjoined` refuses beside `form`, at a command of the second host, a held instant and the instant `late`. A start that
+/// took a held one would hold a tenure of its own, and its record would state a former that served up to the fence. No
+/// start of a form runs under `late`, whose cycle has no takeover. The rule reads this command's own words and nothing of
+/// the former's run: that the former was armed with no instant is the caller's to check. The crash's reader takes the
+/// instant's word or the point's under either arm, and the writes record's reader takes a state of the write path under
+/// the event arm alone, so a word that arms no hold passes.
 ///
 /// # Errors
 ///
 /// The takeover's variable with the form, and the refusal of an instant's word or an arm's that does not read.
 pub(super) fn unjoined(var: Var<'_>, form: Form) -> Result<(), String> {
     let crash = Given::read(&instant::crash_words(var)).map_err(|why| instant::beside(&why))?;
-    let held = crash.instant.is_some_and(Instant::held) || instant::named(var)?.is_some();
-    let rule = "the second host's takeover stands beside no held instant";
+    let ends = |instant: Instant| instant.held() || instant == Instant::Late;
+    let held = crash.instant.is_some_and(ends) || instant::named(var)?.is_some();
+    let rule = "the second host's takeover stands beside no held instant and not beside late";
     match held {
         true => Err(Reader::refused(takeover::TAKEOVER, form.word(), rule)),
         false => Ok(()),
@@ -1642,7 +1682,8 @@ pub(super) fn start_over<U: Units>(
                     return usage(&format!("the start history: {:?}", error.kind()));
                 }
             };
-            match launch(exercise, held, manifest, units, &binder, workload_sha256) {
+            let ended = launch(exercise, held, manifest, units, &binder, workload_sha256);
+            match exit_told(ended) {
                 0 => recorded_as(&pinned(held), (takes, form), before),
                 exit => exit,
             }

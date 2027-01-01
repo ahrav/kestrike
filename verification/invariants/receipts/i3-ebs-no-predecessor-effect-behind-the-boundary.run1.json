@@ -1,0 +1,38 @@
+{
+  "key": {
+    "row": "i3-ebs-no-predecessor-effect-behind-the-boundary",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i3-ebs-no-predecessor-effect-behind-the-boundary",
+      "--job",
+      "quint",
+      "--record",
+      "tenure-no-predecessor-effect-after-fb-model"
+    ],
+    "inputs": {
+      "quint/tenure.qnt": "f9f7071e91865367658b6bbac1807fb082ad4dd3ab9aed033d936e2badf76b98"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "tenure-no-predecessor-effect-after-fb-model: quint credited at a131ec793089df6a134441aae75a8d140e292ae5; tenure-NoPredecessorEffectAfterFB: ok NoPredecessorEffectAfterFB; tenure-run-midTenureResetUnregisters: ok runSafety; control tenure-mutant-restart-drops-report-2: violation NoPredecessorEffectAfterFB; control tenure-mutant-restart-ready-ignores-held: violation NoPredecessorEffectAfterFB; control tenure-run-midTenureReset-drop-report-2: violation NoPredecessorEffectAfterFB; control tenure-run-midTenureResetUnregisters-keeps-registration: violation releasedEnd"
+  },
+  "run": {
+    "started": "2026-12-31T20:56:49Z",
+    "seconds": 27.108,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "aa68e309ed36f26e94871ce8173a72575ef558006d14a80374fb8230403c8e84"
+  }
+}

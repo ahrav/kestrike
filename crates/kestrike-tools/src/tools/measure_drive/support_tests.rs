@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use super::{
-    Admission, Bound, Client, Counters, Decided, Decision, Phase, Plan, Poll, Port, StandIn, Stop,
-    TURN_US, Tape,
+    Admission, Bound, Client, Counters, Decided, Decision, Phase, Plan, Poll, Port, Readings,
+    StandIn, Stop, TURN_US, Tape,
 };
 use crate::measure::reader::{Value, parse};
 use crate::measure::tape;
@@ -350,6 +350,10 @@ struct Named {
 /// turn, fails its case at this count in place of hanging it.
 pub(super) const CALLS: usize = 100_000;
 
+/// The microseconds by which the CPU time of a rig's runtime thread rises from one read of the
+/// rig's counters to the next, where the rig gives such a reading.
+pub(super) const CPU_STEP_US: u64 = 40;
+
 /// The stand-in with planted faults. The rig's records, its busy span and its long turn are on the
 /// stand-in's clock, which is a run's sample clock where the driver takes its zero from the client
 /// and neither a [`Slow`] writer, nor a read of the rig's counters, nor an offer moves the rig's
@@ -398,6 +402,12 @@ pub(super) struct Rig {
     /// of a runtime, which gives no count of its turns where the inner value is `None`, and
     /// else that value at the rig's first read of its counters and one more at each later read.
     pub(super) runtime: Option<Option<u64>>,
+    /// What a runtime's thread reads of its own clock and of its turns at the rig's first
+    /// read of its counters, where the rig's runtime gives such readings: the thread's CPU
+    /// time in microseconds, which each later read answers [`CPU_STEP_US`] higher, and its
+    /// longest turn in microseconds, which each later read answers one higher. The rig answers
+    /// the longest turn at every bound, an opening one among them.
+    pub(super) timed: Option<(u64, u64)>,
     /// The name of a second member, at 7, that the rig's header states where this holds one.
     pub(super) member: Option<String>,
     /// The clock at each turn's start and the count of requests in flight there.
@@ -740,7 +750,11 @@ impl Client for Rig {
         }
         let poll = match self.runtime {
             None => Poll::Driver,
-            Some(first) => Poll::Runtime(first.map(|first| first + reads)),
+            Some(first) => Poll::Runtime(Readings {
+                turns: first.map(|first| first + reads),
+                cpu_us: self.timed.map(|(first, _)| first + CPU_STEP_US * reads),
+                longest_us: self.timed.map(|(_, first)| first + reads),
+            }),
         };
         let counters = Counters {
             port: Port {
@@ -800,7 +814,8 @@ pub(super) fn listed(port: &Port) -> Vec<Option<u64>> {
 
 /// One opening or closing line of a samples file, the read-back's among them: its word,
 /// whether it closes, its stamp, the six counts of the port, the client's own counters and the
-/// count of the poll's turns, where the line states one.
+/// count of the poll's turns, the polling thread's CPU time and its longest turn, each where
+/// the line states one.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Edge {
     pub(super) phase: String,
@@ -809,6 +824,8 @@ pub(super) struct Edge {
     pub(super) port: Vec<Option<u64>>,
     pub(super) handle: BTreeMap<String, u64>,
     pub(super) poll_turns: Option<u64>,
+    pub(super) poll_cpu_us: Option<u64>,
+    pub(super) poll_longest_us: Option<u64>,
 }
 
 /// A samples file: its lines, its phases and its opening and closing lines. The first line is
@@ -818,7 +835,8 @@ pub(super) struct Edge {
 /// the file holds one, is its last line: a run that stopped on its client's interface, at its
 /// budget or at a write leaves neither. A `closed` line stands behind the three phases of rows,
 /// each with its end, and the read-back's two lines. An opening or closing line holds its word,
-/// its stamp, `counters`, `handle_counters` and, as its last member or not at all, `poll_turns`.
+/// its stamp, `counters`, `handle_counters` and, behind those and in this order, each or not
+/// at all, `poll_turns`, `poll_cpu_us` and, on a closing line alone, `poll_longest_us`.
 pub(super) struct File {
     pub(super) lines: Vec<String>,
     pub(super) spans: Vec<Span>,
@@ -862,8 +880,21 @@ impl File {
                 let names: Vec<&str> = members.iter().map(|(name, _)| name.as_str()).collect();
                 let closes = names[1] == "end_us";
                 let stamp = if closes { "end_us" } else { "begin_us" };
-                let stated = ["phase", stamp, "counters", "handle_counters", "poll_turns"];
-                assert!(names == stated || names == stated[..4], "{line}");
+                assert_eq!(names[..4], ["phase", stamp, "counters", "handle_counters"]);
+                // The thread's readings stand behind the four in one order, each once or not
+                // at all, and an opening line states no longest turn.
+                let polled = ["poll_turns", "poll_cpu_us", "poll_longest_us"];
+                let places = names[4..].iter().map(|name| {
+                    let place = polled.iter().position(|polled| polled == name);
+                    place.unwrap_or_else(|| panic!("{line} holds the member {name}"))
+                });
+                let places: Vec<usize> = places.collect();
+                assert!(places.windows(2).all(|pair| pair[0] < pair[1]), "{line}");
+                assert!(closes || !places.contains(&2), "{line}");
+                let reading = |place: usize| {
+                    let at = places.iter().position(|held| *held == place);
+                    at.map(|at| whole(&members[4 + at].1))
+                };
                 let (Value::Array(port), Value::Object(handle)) = (&members[2].1, &members[3].1)
                 else {
                     panic!("{line} states no counters");
@@ -882,7 +913,9 @@ impl File {
                     handle: handle
                         .map(|(name, count)| (name.clone(), whole(count)))
                         .collect(),
-                    poll_turns: members.get(4).map(|(_, turns)| whole(turns)),
+                    poll_turns: reading(0),
+                    poll_cpu_us: reading(1),
+                    poll_longest_us: reading(2),
                 });
                 // The read-back's two lines open no phase of rows. They stand behind the steady
                 // phase, and the closing line closes the read-back its opening line opened.

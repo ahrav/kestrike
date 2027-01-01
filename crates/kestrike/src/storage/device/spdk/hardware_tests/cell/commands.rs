@@ -49,9 +49,9 @@ use super::tools::{
     Clock, Printed, PrintedWithin, children_awaited, limits_as_errors, sha256_of, window,
 };
 use super::units::{
-    OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited, beside_refused, cased_words,
-    digest_formed, ended, loaded_another, none_above, prefix, ready_name, ready_record, stop_exit,
-    stop_timeout_ms, unit_name,
+    Awaited, Hold, OWNER_CASE, POLL, Runner, Systemd, Units, Unlaunched, awaited_by,
+    beside_refused, cased_words, digest_formed, ended, loaded_another, none_above, prefix,
+    ready_name, ready_record, stop_exit, stop_timeout_ms, unit_name,
 };
 use crate::net::serving::Serving;
 use crate::storage::os::clock_ticks;
@@ -100,7 +100,8 @@ pub(crate) type Note<'n> = &'n mut dyn FnMut(
 ) -> Result<(), String>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
-/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
+/// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold and the place
+/// where it leaves the boundary record that it judged by. An
 /// `Option` of a [`Publish`] is a seam that keeps no hold: for a caller that hands `None` or
 /// `Some(publisher)` the ledger's lock is let go as `checked` returns. Such a seam, and one of
 /// [`Seam::keeping`] alone, asks for no record of the check's refills, and `checked` writes none.
@@ -108,6 +109,7 @@ pub(crate) struct Seam<'p> {
     publisher: Option<Publish<'p>>,
     kept: Option<&'p mut Option<Kept>>,
     note: Option<Note<'p>>,
+    marked: Option<&'p mut Option<super::boundary::Record>>,
 }
 
 /// What [`checked`] leaves a caller that hands [`Seam::keeping`], where it exits 0: the ledger that its
@@ -145,11 +147,11 @@ impl Kept {
 
 impl<'p> From<Option<Publish<'p>>> for Seam<'p> {
     fn from(publisher: Option<Publish<'p>>) -> Self {
-        let (kept, note) = (None, None);
         Self {
             publisher,
-            kept,
-            note,
+            kept: None,
+            note: None,
+            marked: None,
         }
     }
 }
@@ -164,11 +166,11 @@ impl<'p> Seam<'p> {
     /// caller's from there: no other command opens the ledger until the caller drops the `Book`. Where
     /// `checked` exits above 0 it leaves `kept` as it stood and lets the lock go as it returns.
     pub(crate) fn keeping(publisher: Publish<'p>, kept: &'p mut Option<Kept>) -> Self {
-        let (publisher, kept, note) = (Some(publisher), Some(kept), None);
         Self {
-            publisher,
-            kept,
-            note,
+            publisher: Some(publisher),
+            kept: Some(kept),
+            note: None,
+            marked: None,
         }
     }
 
@@ -182,6 +184,17 @@ impl<'p> Seam<'p> {
     pub(crate) fn noting(self, note: Note<'p>) -> Self {
         let note = Some(note);
         Self { note, ..self }
+    }
+
+    /// `stating` has `checked` leave in `marked`, where it exits 0, the boundary record as it read it for its own rules, or
+    /// `None` for a check that was given none. A caller whose further rules judge that record so judges the one that the
+    /// standing verdict rests on, whatever stands at its path by then.
+    #[cfg(test)]
+    pub(crate) fn stating(self, marked: &'p mut Option<super::boundary::Record>) -> Self {
+        Self {
+            marked: Some(marked),
+            ..self
+        }
     }
 }
 
@@ -377,6 +390,18 @@ pub(crate) trait Owner: Steps {
     #[cfg(test)]
     fn stated_volume(&self) -> Option<String> {
         None
+    }
+
+    /// `hold` reads, for a start of this owner at `(dir, base, ordinal)`, the hold that its words arm ahead
+    /// of the owner's open. The provided body arms none: the start waits for its open record alone. An owner
+    /// that wraps another and hands on its words hands on this call too, or its start never reads the hold
+    /// those words arm.
+    ///
+    /// # Errors
+    ///
+    /// The reason, where a record of a hold stands that is not this start's.
+    fn hold(&self, _: (&Path, &Base, u64)) -> Result<Hold<&'static str>, String> {
+        Ok(Hold::Unarmed)
     }
 
     /// `release_under` releases the device of `serial` under `lock`, which the caller holds, and checks the standing
@@ -2511,16 +2536,52 @@ pub(crate) fn prelaunch<T>(
     Err(why)
 }
 
-type OpenResult = Result<Option<(Opening, String)>, String>;
+type OpenResult = Result<Awaited<&'static str>, String>;
 
-pub(crate) fn opened_by(opened: OpenResult, out: &mut impl Write) -> Result<(), Option<String>> {
+/// How a start that did not fail left its owner.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Begun {
+    /// A warm or cold open stands, and its `OPEN` line is printed.
+    Open,
+    /// The confirmed record of the hold that the start's words armed stood, and its `INSTANT` line is printed.
+    Held,
+}
+
+/// The exit of a start that read its owner's hold and left the unit as it is: no open stands, which exit 0
+/// states, and the
+/// start did not fail.
+pub(crate) const HELD_EXIT: i32 = 3;
+
+impl Begun {
+    /// The exit of a start that began so: 0 behind an accepted open, and [`HELD_EXIT`] at a hold.
+    pub(crate) fn exit(self) -> i32 {
+        match self {
+            Self::Open => 0,
+            Self::Held => HELD_EXIT,
+        }
+    }
+}
+
+/// `opened_by` writes the line of what a start's wait found to `out`: `OPEN` with the open record's line, or
+/// `INSTANT` with the word of the hold whose record the wait read, in the form of [`super::holds::watched`]'s line.
+///
+/// # Errors
+///
+/// `None` behind the printed line of a refused open. The reason, where the wait failed, where the unit ended
+/// with no open record and where `out` did not take the line.
+pub(crate) fn opened_by(opened: OpenResult, out: &mut impl Write) -> Result<Begun, Option<String>> {
+    let unwritten = |error: std::io::Error| Some(format!("standard output: {:?}", error.kind()));
     match opened {
-        Ok(Some((opening, line))) => match tagged(out, "OPEN", line.trim_end()) {
-            Ok(()) if opening.open != Opened::Refused => Ok(()),
+        Ok(Awaited::Open(Some((opening, line)))) => match tagged(out, "OPEN", line.trim_end()) {
+            Ok(()) if opening.open != Opened::Refused => Ok(Begun::Open),
             Ok(()) => Err(None),
-            Err(error) => Err(Some(format!("standard output: {:?}", error.kind()))),
+            Err(error) => Err(unwritten(error)),
         },
-        Ok(None) => Err(Some("the unit ended with no open record".to_owned())),
+        Ok(Awaited::Open(None)) => Err(Some("the unit ended with no open record".to_owned())),
+        Ok(Awaited::Hold(word)) => match tagged(out, "INSTANT", word) {
+            Ok(()) => Ok(Begun::Held),
+            Err(error) => Err(unwritten(error)),
+        },
         Err(error) => Err(Some(error)),
     }
 }
@@ -2545,7 +2606,7 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
         kind,
         |base| Systemd::new(base.limit_s),
         |exercise, held, manifest, units, binder, workload_sha256| {
-            launched(
+            exit_told(launched(
                 var,
                 held,
                 binder,
@@ -2553,7 +2614,7 @@ pub(crate) fn start_of(var: Var<'_>, kind: Kind<'_>) -> i32 {
                 units,
                 (clocks, host_time),
                 (0, &host),
-            )
+            ))
         },
     )
 }
@@ -2637,6 +2698,14 @@ pub(crate) fn start_by<U: Units>(
 
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
+/// How a start's launch ended. `Ok` holds the exit of an end that the launch has told itself, and behind an accepted
+/// open or a hold that stands the one that [`Begun::exit`] gives. `Err` holds the reasons that [`submit_bound`] returned:
+/// a launch that failed ahead of the unit's submission, an
+/// open that did not come, an `OPEN` line that was not written by its writer's limit and a failure to hand the device
+/// back. It holds none behind a refused open where the launch met nothing of these. The launch tells no reason of an
+/// `Err`; [`exit_told`] tells each.
+pub(crate) type LaunchEnd = Result<i32, Vec<String>>;
+
 /// `start` requires a record from its bind to hand the volume back. When `whole` is `None`, `held_or_kept` returns
 /// `false` and leaves the binding for `stop`.
 pub(crate) fn held_or_kept(
@@ -2657,7 +2726,7 @@ pub(crate) fn spelled(path: std::io::Result<std::path::PathBuf>) -> Option<Strin
 }
 
 /// `held` is the state directory the caller opened through [`state_held`]. `launched` takes the lifecycle lock in
-/// that directory and writes the start's records there.
+/// that directory and writes the start's records there. The lock is free when it returns.
 pub(crate) fn launched(
     var: Var<'_>,
     held: &std::fs::File,
@@ -2666,21 +2735,23 @@ pub(crate) fn launched(
     units: &mut impl Runner,
     ((first, booted, wall), host_time): (Clocks, bool),
     (owner, host): (u32, &Host),
-) -> i32 {
+) -> LaunchEnd {
     let Some(first) = first else {
-        return usage("the clock");
+        return Ok(usage("the clock"));
     };
     let _said = super::said::Deferred::begin();
     let base = &exercise.base;
     let Some((_, boot)) = host.instance_and_boot() else {
-        return usage("the host's boot id is unreadable");
+        return Ok(usage("the host's boot id is unreadable"));
     };
     let Some(executable) = spelled(std::env::current_exe()) else {
-        return failed("the test executable's path is unreadable or not UTF-8");
+        return Ok(failed(
+            "the test executable's path is unreadable or not UTF-8",
+        ));
     };
     let launch = match launch_of(held) {
         Ok(launch) => launch,
-        Err(reason) => return failed(&reason),
+        Err(reason) => return Ok(failed(&reason)),
     };
     let launched = Base {
         state: pinned(held),
@@ -2691,13 +2762,13 @@ pub(crate) fn launched(
     let cycle = match lifecycle(&within(held)) {
         Ok(cycle) => cycle,
         Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-            return usage(BUSY);
+            return Ok(usage(BUSY));
         }
-        Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
+        Err(error) => return Ok(failed(&format!("{LIFECYCLE}: {:?}", error.kind()))),
     };
     let cycle = match idle_with_room(cycle, units, base) {
         Ok(cycle) => cycle,
-        Err(exit) => return exit,
+        Err(exit) => return Ok(exit),
     };
     #[cfg(test)]
     let replaced = std::cell::Cell::new(None);
@@ -2721,19 +2792,19 @@ pub(crate) fn launched(
     });
     #[cfg(test)]
     if let Some((exit, reason)) = replaced.take() {
-        return exited(exit, &reason);
+        return Ok(exited(exit, &reason));
     }
     let (device, lock, ordinal) = match admission {
         Ok(admitted) => admitted,
-        Err((1, reason)) => return failed(&reason),
-        Err((_, reason)) => return usage(&reason),
+        Err((1, reason)) => return Ok(failed(&reason)),
+        Err((_, reason)) => return Ok(usage(&reason)),
     };
     let record = start_record(base, ordinal, &boot, (first, booted, wall), host_time);
     if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
-        return failed(&format!("the start record: {:?}", error.kind()));
+        return Ok(failed(&format!("the start record: {:?}", error.kind())));
     }
     let Some(limit) = window(&mut clock_us, base.limit_s) else {
-        return failed("the clock");
+        return Ok(failed("the clock"));
     };
     let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
     let bound = bind_by(&device, manifest, binder, lock, clock, base, probe);
@@ -2752,10 +2823,10 @@ pub(crate) fn launched(
         Ok(admitted) => admitted,
         Err(reason) => {
             drop(cycle);
-            return failed(&reason);
+            return Ok(failed(&reason));
         }
     };
-    let unopened = submit_bound(
+    let ended = submit_bound(
         var,
         binder,
         (base, ordinal, &executable, workload_sha256),
@@ -2764,12 +2835,13 @@ pub(crate) fn launched(
         &clock_us,
     );
     drop(cycle);
-    exit_told(unopened)
+    ended.map(Begun::exit)
 }
 
-pub(crate) fn exit_told(unopened: Result<(), Vec<String>>) -> i32 {
-    let Err(reasons) = unopened else {
-        return 0;
+pub(crate) fn exit_told(ended: LaunchEnd) -> i32 {
+    let reasons = match ended {
+        Ok(exit) => return exit,
+        Err(reasons) => reasons,
     };
     for why in reasons {
         told(format_args!("{why}"));
@@ -2784,7 +2856,7 @@ pub(crate) fn submit_bound(
     admitted: &Recorded,
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
-) -> Result<(), Vec<String>> {
+) -> Result<Begun, Vec<String>> {
     let limit_s = given.0.limit_s;
     let write_open = |opened| {
         let clock = &mut || clock();
@@ -2798,16 +2870,18 @@ pub(crate) fn submit_bound(
 }
 
 /// `submitted` launches the owner of start `ordinal` as one unit with the kind's variables and waits for its open
-/// record. The unit unsets each name that start owns or the kind reads and the launch leaves unset.
+/// record, or for the hold that `binder` reads where the start's words arm one ahead of the open
+/// ([`Owner::hold`]). The unit unsets each name that start owns or the kind reads and the launch leaves unset.
+/// Behind a hold that stands it returns with the unit as it is: it sends no stop and calls no `release`.
 pub(crate) fn submitted(
     var: Var<'_>,
     binder: &dyn Owner,
     (base, ordinal, executable, workload_sha256): (&Base, u64, &str, &str),
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
-    write_open: impl FnOnce(OpenResult) -> Result<(), Option<String>>,
+    write_open: impl FnOnce(OpenResult) -> Result<Begun, Option<String>>,
     release: impl FnOnce(u64) -> bool,
-) -> Result<(), Vec<String>> {
+) -> Result<Begun, Vec<String>> {
     let dir = base.state.as_path();
     let mut env = unit_env(var, ordinal, workload_sha256);
     let image = super::tools::built()
@@ -2842,10 +2916,13 @@ pub(crate) fn submitted(
         .and_then(|()| units.deadline())
         .and_then(|limit| {
             let clock: Clock<'_> = (&mut || clock(), limit);
-            awaited((dir, base, ordinal), workload_sha256, units, clock)
+            let (at, pause) = ((dir, base, ordinal), &mut std::thread::sleep);
+            let hold = &mut || binder.hold(at);
+            awaited_by(at, workload_sha256, units, clock, pause, hold)
         });
-    let Err(unopened) = write_open(opened) else {
-        return Ok(());
+    let unopened = match write_open(opened) {
+        Ok(begun) => return Ok(begun),
+        Err(unopened) => unopened,
     };
     // The unit's environment states the path `var` holds, where `base.state` may spell a held descriptor, and
     // the launch's two variables, which tell this start's unit from one of another launch under that path.
@@ -3221,12 +3298,21 @@ pub(crate) fn tended<'s, 'a, R: super::owner::CellRig<'a>>(
 }
 
 pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Opening), String> {
-    selected(exercise, workload).map(|(last, opening, _)| (last, opening))
+    last_open_line(exercise, workload).map(|(last, opening, _)| (last, opening))
+}
+
+/// [`last_open`] with the line of the open record that it accepted.
+pub(crate) fn last_open_line(
+    exercise: &Exercise,
+    workload: &[u8],
+) -> Result<(u64, Opening, String), String> {
+    selected(exercise, workload).map(|(last, opening, _, line)| (last, opening, line))
 }
 
 /// `selected` is the last start of the exercise's state directory with its opening, as [`last_open`] returns
-/// them, and the start's record as the one read took it that held the start to the cycle. A caller that times
-/// the start, names its launch or hands it on takes the three from this one value: a second read of the
+/// them, the start's record as the one read took it that held the start to the cycle, and the line of the open
+/// record, as [`last_open_line`] returns it. A caller that times
+/// the start, names its launch or hands it on takes them from this one value: a second read of the
 /// record's name can find the record of another launch under the same ordinal.
 ///
 /// # Errors
@@ -3235,14 +3321,14 @@ pub(crate) fn last_open(exercise: &Exercise, workload: &[u8]) -> Result<(u64, Op
 pub(crate) fn selected(
     exercise: &Exercise,
     workload: &[u8],
-) -> Result<(u64, Opening, super::exercise::Started), String> {
+) -> Result<(u64, Opening, super::exercise::Started, String), String> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     serial_held(dir, base)?;
     let last =
         last_start(dir).map_err(|error| format!("the state directory: {:?}", error.kind()))?;
     none_above(dir, last)?;
     let start = started(dir, last, base)?;
-    let (opening, _) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
+    let (opening, line) = opening(dir, last, base)?.ok_or_else(|| unopened(dir, last, base))?;
     let given = (exercise.peer.is_some(), exercise.boundary.is_some());
     super::boundary::given(opening.composition, exercise.event, given)?;
     let opening = composed(dir, last, opening, base, (exercise.seed, exercise.keys))?;
@@ -3253,11 +3339,11 @@ pub(crate) fn selected(
     }
     match super::units::ready_state(dir, last, base)? {
         Some((loaded, _)) if loaded != sha256_of(workload) => Err(loaded_another(last)),
-        Some((_, true)) => Ok((last, opening, start)),
+        Some((_, true)) => Ok((last, opening, start, line)),
         _ if opening.open != Opened::Refused => Err(format!(
             "the owner of start {last} left no ready record behind its open"
         )),
-        _ => Ok((last, opening, start)),
+        _ => Ok((last, opening, start, line)),
     }
 }
 
@@ -3354,10 +3440,33 @@ pub(crate) fn fill_as<C: Call>(
     (owner, caller): (u32, (u32, &Host)),
     connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
 ) -> i32 {
+    // The admission, the gated relay and the plain fill each read the arm's word: one reading serves the three.
+    let var: Var<'_> = &once_each(var, vec![Reader::name(ARM)]);
     commanded(var, (owner, caller), |exercise| {
         let mut out = super::holds::Lined(exercise.base.limit_s);
-        super::holds::filled(var, (&exercise, owner), connect, (&mut out, &mut clock_us))
+        filled_on(var, (&exercise, owner), connect, &mut out)
     })
+}
+
+/// `filled_on` is the fill of an admitted command on `out`. In the test build's head form it first asks the
+/// gated relay, which answers with the exit of a fill behind a gated owner's hold at a state of a fill, or
+/// hands a connection back that asks again as the plain fill connects. Every other fill is
+/// [`super::holds::filled`].
+pub(crate) fn filled_on<C: Call>(
+    var: Var<'_>,
+    (exercise, owner): (&Exercise, u32),
+    connect: impl FnOnce(&Exercise, &Pattern, &Opening) -> Result<C, String>,
+    out: &mut (impl Write + Send),
+) -> i32 {
+    #[cfg(test)]
+    super::binding::head_form! {
+        let fill = (exercise, owner);
+        let connect = match super::super::gated::crash::held_fill(var, fill, connect, out) {
+            Ok(exit) => return exit,
+            Err(connect) => connect,
+        };
+    }
+    super::holds::filled(var, (exercise, owner), connect, (out, &mut clock_us))
 }
 
 pub(crate) fn inputs(exercise: &Exercise) -> Vec<(&'static str, &Path)> {
@@ -3893,6 +4002,7 @@ pub(crate) fn checked<'p, C: Call>(
         publisher,
         kept,
         note,
+        marked: stated,
     } = publisher.into();
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let taken = outside_state(&base.state, &inputs(exercise)).and_then(|()| {
@@ -3900,7 +4010,7 @@ pub(crate) fn checked<'p, C: Call>(
         super::replace::unfinished(base)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
-        let (last, opening, start) = selected(exercise, &workload)?;
+        let (last, opening, start, _) = selected(exercise, &workload)?;
         #[cfg(test)]
         if let Some(between) = SELECTED.take() {
             between();
@@ -4054,6 +4164,9 @@ pub(crate) fn checked<'p, C: Call>(
                             #[cfg(test)]
                             launch: start.launch,
                         });
+                    }
+                    if let Some(stated) = stated {
+                        *stated = marked;
                     }
                     0
                 }

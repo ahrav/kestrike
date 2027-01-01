@@ -2476,6 +2476,20 @@ pub(super) mod custody {
             Reader(&self.var()).base().unwrap()
         }
 
+        /// `reaching` replaces the cycle's workload with one whose classes each reach a segment state at the
+        /// default buffer of 16,384 bytes: payloads of 20,064 and 200,256 bytes, each a fill of more than one
+        /// write command inside one extent, whether the bound counts the payload alone or the record with its
+        /// header. The fixture's first class, of 4,160 bytes, is one write command, and a start under a segment
+        /// state refuses it. The cycle's words then state the digest of the bytes laid.
+        pub(in super::super) fn reaching(&mut self) {
+            let fixture = String::from_utf8(WORKLOAD.to_vec()).unwrap();
+            let reaching = fixture.replace("[4096,", "[20000,");
+            assert_ne!(reaching, fixture, "premise: the fixture's first object");
+            std::fs::write(self.root.join("workload.json"), &reaching).unwrap();
+            let digest = super::super::super::cell::tools::sha256_of(reaching.as_bytes());
+            self.vars.insert(Reader::name("WORKLOAD_SHA256"), digest);
+        }
+
         /// `manifested` writes a write-combining manifest a start admits at the cycle's `WC_MANIFEST` path.
         pub(in super::super) fn manifested(&self) {
             let manifest = format!(
@@ -2888,8 +2902,229 @@ fn the_owner_command_lodges_its_armed_record_ahead_of_its_tenure_and_ends_where_
             assert_eq!(standing.rounds, Some(3), "the entry that stood stays");
             // No accepted open stands without its armed record, so the next start takes the stream again.
             assert_eq!(
-                super::commands::ahead_of_launch(&exercise, &digest, &crash),
+                super::commands::ahead_of_launch(&exercise, &digest, &crash).map(drop),
                 Ok(())
+            );
+        },
+    );
+}
+
+/// When the served shape cannot reach the segment state that arms the first tenure, `served` exits 2 before
+/// lodging its armed record.
+#[test]
+fn the_owner_of_a_first_tenure_refuses_a_segment_state_that_the_shape_it_serves_cannot_reach() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_of_a_first_tenure_refuses_a_segment_state_that_the_shape_it_serves_cannot_reach",
+        std::time::Duration::from_secs(120),
+        || {
+            use super::super::cell::binding::Binder;
+            use super::super::cell::exercise::Exercise;
+            use super::hold::Armed;
+            use super::instant::Instant;
+            use super::instants::Given;
+            const RATED: &str =
+                r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
+            custody::refuse_hugepages();
+            let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+            let longer = fixture.replace("[4096,", "[16201,");
+            assert_ne!(longer, fixture, "premise: the fixture's first object");
+            let serial = crate::bind::mappings_tests::sample(None)
+                .nvme
+                .unwrap()
+                .serial;
+            let served = |workload: &str, cut: bool, armed: Armed, crash: &Given| {
+                let mut cycle = custody::Cycle::new();
+                cycle.started(1);
+                std::fs::write(cycle.root.join("workload.json"), workload).unwrap();
+                let exercise = Exercise::read(&cycle.var()).unwrap();
+                let digest = super::super::cell::tools::sha256_of(workload.as_bytes());
+                let (_, shape) = exercise.loaded().unwrap();
+                if cut {
+                    let record = format!(
+                        r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{RATED}}}"#
+                    );
+                    std::fs::write(cycle.state.join(super::cut::ARMING), record).unwrap();
+                    let kinded = sizing::kinded(shape.clone()).unwrap();
+                    let (under, _) = super::cut::shaped(&cycle.state, kinded).unwrap();
+                    assert_eq!(
+                        under.values().buffer_bytes,
+                        262_144,
+                        "premise: the buffer of the shape under the cut record"
+                    );
+                }
+                let log = custody::Log::default();
+                let state = cycle.state.clone();
+                let made = cycle.kind(&log)(Binder::new(cycle.host.clone(), state.clone()), None);
+                let binder = made.unwrap();
+                let records = cycle.records(&cycle.host.0);
+                let loaded = (serial.as_str(), digest.as_str());
+                let (exit, told) = super::instant_tests::heard(|| {
+                    super::commands::served(
+                        &exercise,
+                        (1, loaded, &shape),
+                        &*binder,
+                        (&records, crash),
+                        armed,
+                        super::clock::Provider::Scripted,
+                    )
+                });
+                let lodged = super::instants::Armed::read(&state, &exercise.base, 1).unwrap();
+                let steps: Vec<String> = (log.borrow().iter())
+                    .map(|(step, _, _)| step.clone())
+                    .collect();
+                (exit, steps, lodged.is_some(), told)
+            };
+            let stream = Given {
+                instant: Some(super::instants::Instant::Streaming),
+                rounds: 2,
+                ..Given::default()
+            };
+            let unarmed = Given::default();
+            let refused = |row: &str,
+                           served: (Option<i32>, Vec<String>, bool, String),
+                           [payload, record, buffer]: [u32; 3]| {
+                let (exit, steps, lodged, told) = served;
+                assert_eq!(
+                    (exit, steps.len(), lodged),
+                    (Some(2), 0, false),
+                    "{row}: exit 2, no custody step and no armed record: {steps:?}: {told}"
+                );
+                let line = format!(
+                    "cell: KESTRIKE_CELL_INSTANT: a class of the workload gives a payload of {payload} bytes \
+                     and, with its header, a record of {record} bytes, and a segment state needs each \
+                     class's record above the buffer's {buffer} bytes and its payload at most 253952: a \
+                     fill of more than one write command in one extent\n"
+                );
+                assert!(told.starts_with(&line), "{row}: {told}");
+            };
+            for state in [Instant::SegmentWrite, Instant::SegmentLanded] {
+                let first = served(&fixture, false, Armed::First(state), &stream);
+                let row = format!("{state:?} over the fixture");
+                refused(&row, first, [4160, 4276, 16_384]);
+            }
+            let under_cut = served(&longer, true, Armed::First(Instant::SegmentWrite), &unarmed);
+            refused("a cut record", under_cut, [16_265, 16_385, 262_144]);
+            let custody = ["admitted", "bound", "release"].map(str::to_owned);
+            let passing = [
+                (
+                    "no cut record",
+                    &longer,
+                    Armed::First(Instant::SegmentWrite),
+                ),
+                ("no instant", &fixture, Armed::Nothing),
+                (
+                    "a later tenure",
+                    &fixture,
+                    Armed::Later(Instant::SegmentWrite, 1),
+                ),
+                (
+                    "a crash's point",
+                    &fixture,
+                    Armed::Pointed(Instant::SegmentWrite),
+                ),
+            ];
+            for (row, workload, armed) in passing {
+                let (exit, steps, _, told) = served(workload, false, armed, &unarmed);
+                assert_eq!(
+                    (exit, steps.as_slice()),
+                    (Some(1), custody.as_slice()),
+                    "{row}: the tenure reaches its custody steps and ends at the arena: {told}"
+                );
+            }
+        },
+    );
+}
+
+/// The owner sizes and serves under one reading of the cut record. Where its arming found no record and a later
+/// read of its sizing finds one, it exits 2 ahead of its watch, its armed record and every custody step, and
+/// tells that the record came to stand behind its first read: an owner that went on would size its PUT width
+/// under the late record and serve the shape it took before it. The record here is laid by the hook that the
+/// workload's admission runs inside the owner's sizing, behind the arming and the first shaping read. A record
+/// that stood ahead of the owner serves it throughout: that owner is not refused for it and takes its custody
+/// steps.
+#[test]
+fn the_owner_refuses_a_cut_record_that_came_to_stand_behind_its_first_read_of_it() {
+    crate::exact_child::run(
+        "storage::device::spdk::hardware_tests::gated::commands_tests::the_owner_refuses_a_cut_record_that_came_to_stand_behind_its_first_read_of_it",
+        std::time::Duration::from_secs(120),
+        || {
+            use super::super::cell::binding::Binder;
+            use super::super::cell::commands::CHECKED;
+            use super::super::cell::exercise::Exercise;
+            use super::hold::Armed;
+            use super::instants::Given;
+            const RATED: &str =
+                r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
+            custody::refuse_hugepages();
+            let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+            let longer = fixture.replace("[4096,", "[16201,");
+            assert_ne!(longer, fixture, "premise: the fixture's first object");
+            let serial = crate::bind::mappings_tests::sample(None)
+                .nvme
+                .unwrap()
+                .serial;
+            let record =
+                format!(r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{RATED}}}"#);
+            let served = |late: bool| {
+                let mut cycle = custody::Cycle::new();
+                cycle.started(1);
+                std::fs::write(cycle.root.join("workload.json"), &longer).unwrap();
+                let exercise = Exercise::read(&cycle.var()).unwrap();
+                let digest = super::super::cell::tools::sha256_of(longer.as_bytes());
+                let (_, shape) = exercise.loaded().unwrap();
+                let at = cycle.state.join(super::cut::ARMING);
+                if late {
+                    let (at, record) = (at.clone(), record.clone());
+                    CHECKED.set(Some(Box::new(move || {
+                        std::fs::write(at, record).unwrap();
+                    })));
+                } else {
+                    std::fs::write(&at, &record).unwrap();
+                }
+                let log = custody::Log::default();
+                let state = cycle.state.clone();
+                let made = cycle.kind(&log)(Binder::new(cycle.host.clone(), state.clone()), None);
+                let binder = made.unwrap();
+                let records = cycle.records(&cycle.host.0);
+                let loaded = (serial.as_str(), digest.as_str());
+                let (exit, told) = super::instant_tests::heard(|| {
+                    super::commands::served(
+                        &exercise,
+                        (1, loaded, &shape),
+                        &*binder,
+                        (&records, &Given::default()),
+                        Armed::Nothing,
+                        super::clock::Provider::Scripted,
+                    )
+                });
+                assert!(
+                    CHECKED.take().is_none(),
+                    "late {late}: the owner's sizing ran the hook of the workload's admission"
+                );
+                assert!(at.exists(), "late {late}: the cut record stands");
+                let steps: Vec<String> = (log.borrow().iter())
+                    .map(|(step, _, _)| step.clone())
+                    .collect();
+                (exit, steps, told)
+            };
+            let line = "cell: cell-cut came to stand behind this owner's first read of it, which found none: \
+                        a cut record is laid ahead of the start, and this owner takes no tenure under one it \
+                        did not arm\n";
+            let (exit, steps, told) = served(true);
+            assert_eq!(
+                (exit, steps.len()),
+                (Some(2), 0),
+                "a record laid behind the first read: exit 2 and no custody step: {steps:?}: {told}"
+            );
+            assert!(told.starts_with(line), "{told}");
+            let custody = ["admitted", "bound", "release"].map(str::to_owned);
+            let (exit, steps, told) = served(false);
+            assert!(!told.contains("came to stand"), "{told}");
+            assert_eq!(
+                (exit, steps.as_slice()),
+                (Some(1), custody.as_slice()),
+                "a record that stood throughout: the tenure reaches its custody steps and ends at the \
+                 arena: {told}"
             );
         },
     );
@@ -3825,6 +4060,223 @@ fn a_wipe_removes_nothing_beside_a_holder_a_unit_a_mappings_record_or_a_custody_
     drop(acquired_once_free(dir).unwrap());
 }
 
+/// What stands at one name of a made state directory: a regular file's bytes, a directory, or a link's target.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Standing {
+    File(Vec<u8>),
+    Directory,
+    Link(std::path::PathBuf),
+}
+
+/// The entries of `dir` in the order of their names, each with what stands at its name.
+fn standing(dir: &std::path::Path) -> Vec<(String, Standing)> {
+    let mut entries: Vec<(String, Standing)> = (std::fs::read_dir(dir).unwrap())
+        .map(|entry| {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let stands = match (kind.is_dir(), kind.is_symlink()) {
+                (true, _) => Standing::Directory,
+                (_, true) => Standing::Link(std::fs::read_link(entry.path()).unwrap()),
+                _ => Standing::File(std::fs::read(entry.path()).unwrap()),
+            };
+            (entry.file_name().to_string_lossy().into_owned(), stands)
+        })
+        .collect();
+    entries.sort();
+    entries
+}
+
+/// One wipe in the boot `FIRST_BOOT` of a made state directory: what the directory held ahead of the wipe, the
+/// reason of the wipe's checks where they refuse, the wipe's exit and output, and what the directory holds behind
+/// it.
+struct Wipe {
+    before: Vec<(String, Standing)>,
+    why: Option<String>,
+    exit: i32,
+    out: String,
+    behind: Vec<(String, Standing)>,
+}
+
+impl Wipe {
+    /// Wipes a state directory that holds `planted` beside a host-local record and the two lock files a wipe
+    /// takes. No command holds either lock, no unit is active and no mappings record stands, so the wipe's
+    /// answer is the one of its look at the custody mark.
+    fn beside(planted: &[(&str, Standing)]) -> Self {
+        use super::super::cell::binding::OwnerLock;
+        use super::super::cell::commands::lifecycle;
+        use super::commands::{unused, wiped};
+        let _live = crate::bind::fixture::Live::enter();
+        let cycle = custody::Cycle::new();
+        let (base, dir) = (cycle.base(), cycle.state.as_path());
+        std::fs::remove_file(dir.join("mappings")).unwrap();
+        std::fs::write(dir.join("authority"), b"the local record").unwrap();
+        for (name, stands) in planted {
+            let path = dir.join(name);
+            match stands {
+                Standing::File(bytes) => std::fs::write(path, bytes).unwrap(),
+                Standing::Directory => std::fs::create_dir(path).unwrap(),
+                Standing::Link(target) => std::os::unix::fs::symlink(target, path).unwrap(),
+            }
+        }
+        drop(lifecycle(dir).unwrap());
+        drop(OwnerLock::acquire(dir).unwrap());
+        let held = std::fs::File::open(dir).unwrap();
+        let before = standing(dir);
+        let mut idle = Shown(Ok(Vec::new()));
+        let boot = Some(FIRST_BOOT);
+        let why = unused(&held, &base, &mut idle, boot).err();
+        let mut out = Vec::new();
+        let exit = wiped(&held, &base, &mut idle, boot, &mut out);
+        Self {
+            before,
+            why,
+            exit,
+            out: String::from_utf8(out).unwrap(),
+            behind: standing(dir),
+        }
+    }
+
+    /// The names the directory holds behind the wipe.
+    fn left(&self) -> Vec<&str> {
+        (self.behind.iter().map(|(name, _)| name.as_str())).collect()
+    }
+
+    /// The wipe ended at 1 over a custody mark, by a reason that opens with `entry`, printed no line and left
+    /// every entry as it stood.
+    fn refused(&self, entry: &str) {
+        let why = self.why.as_deref().unwrap_or("no check refused");
+        assert_eq!(self.exit, 1, "{why}: the wipe left {:?}", self.left());
+        let named = format!("a custody mark stands: {entry}");
+        assert!(why.starts_with(&named), "{why}: {named}");
+        assert_eq!(self.out, "", "{why}: no line");
+        assert_eq!(self.behind, self.before, "{why}: every entry left");
+    }
+
+    /// The wipe ended at 0, left the two lock files alone and printed the count of every other entry.
+    fn removed(&self) {
+        use super::super::cell::commands::LIFECYCLE;
+        use super::super::cell::exercise::OWNER_LOCK;
+        assert_eq!(self.exit, 0, "{:?}", self.why);
+        assert_eq!(self.left(), [OWNER_LOCK, LIFECYCLE]);
+        let line = format!(
+            "\nWIPED {{\"kept\":[\"{LIFECYCLE}\",\"{OWNER_LOCK}\",\"cell-node.lock\"],\"removed\":{}}}\n",
+            self.before.len() - 2
+        );
+        assert_eq!(self.out, line);
+    }
+}
+
+/// A removal that ends between its rename and its unlink leaves the mark at its process's name. A wipe that
+/// removed such a mark of the running boot would open the directory to a start in a boot whose stop was never
+/// proven, so the wipe refuses beside it, also where every other mark of the directory is stale. The first
+/// row's name is the one that a removal of this process renames the mark to.
+#[test]
+fn a_wipe_removes_nothing_beside_a_mark_of_this_boot_at_an_aside_name() {
+    use super::super::cell::measure::UNSTOPPED;
+    let own = state::aside_name(UNSTOPPED);
+    let aside = "cell-unstopped.41.aside";
+    let current = || Standing::File(FIRST_BOOT.into());
+    let stale = || Standing::File(SECOND_BOOT.into());
+    let beside_stale_marks = vec![
+        (aside, current()),
+        ("cell-unstopped.42.aside", stale()),
+        (UNSTOPPED, stale()),
+    ];
+    let rows = [
+        (vec![(own.as_str(), current())], own.as_str()),
+        (vec![(aside, current())], aside),
+        (beside_stale_marks, aside),
+    ];
+    for (planted, entry) in rows {
+        Wipe::beside(&planted).refused(&format!("{entry} holds this boot's id"));
+    }
+}
+
+/// The wipe takes a name as an aside name of the mark where an owner's admission does: in any ASCII case, and
+/// with a process's number above 0 between the mark's name and the suffix. An entry whose name only opens with
+/// the mark's name is removed with the rest, whatever it holds.
+#[test]
+fn a_wipe_reads_an_aside_name_of_the_mark_as_an_owner_s_admission_does() {
+    let current = || Standing::File(FIRST_BOOT.into());
+    let cased = "Cell-Unstopped.41.ASIDE";
+    Wipe::beside(&[(cased, current())]).refused(&format!("{cased} holds this boot's id"));
+    let others = [
+        ("cell-unstopped.0.aside", current()),
+        ("cell-unstopped.tmp", current()),
+    ];
+    Wipe::beside(&others).removed();
+}
+
+/// A mark of an earlier boot at an aside name is stale as one at the mark's own name is: the wipe removes it
+/// with the other entries and counts it.
+#[test]
+fn a_wipe_removes_and_counts_a_mark_of_an_earlier_boot_at_an_aside_name() {
+    let stale = Standing::File(SECOND_BOOT.into());
+    Wipe::beside(&[("cell-unstopped.41.aside", stale)]).removed();
+}
+
+/// An entry at an aside name that does not read as a file, or that holds no boot's id, shows no earlier boot, so
+/// the wipe refuses beside it as beside such an entry at the mark's own name. The link's target holds an earlier
+/// boot's id: the entry is judged as it stands at its name.
+#[test]
+fn a_wipe_removes_nothing_beside_an_entry_at_an_aside_name_that_is_unread_or_holds_no_boot_s_id() {
+    let aside = "cell-unstopped.41.aside";
+    let (unread, unformed) = (
+        format!("{aside}: read: "),
+        format!("{aside} holds no boot's id"),
+    );
+    let linked = vec![
+        ("earlier", Standing::File(SECOND_BOOT.into())),
+        (aside, Standing::Link("earlier".into())),
+    ];
+    let rows = [
+        (vec![(aside, Standing::Directory)], &unread),
+        (linked, &unread),
+        (vec![(aside, Standing::File(Vec::new()))], &unformed),
+        (
+            vec![(aside, Standing::File(b"no boot's id".to_vec()))],
+            &unformed,
+        ),
+    ];
+    for (planted, reason) in rows {
+        Wipe::beside(&planted).refused(reason);
+    }
+}
+
+/// The wipe's second look is the judgment of an owner's admission, so it refuses where that judgment cannot be
+/// made: beside a mark of an earlier boot whose mount does not read, at the mark's own name and at an aside
+/// name, and in a directory that does not list for the aside names. The units' hook scripts each failure under
+/// the wipe's two locks, for each of the two runs of the checks, and the judgment spends it.
+#[test]
+fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_earlier_boot() {
+    use super::super::cell::measure::UNSTOPPED;
+    use crate::bind::{INTERRUPTED, OPEN_RETRIES, UNREAD};
+    let aside = "cell-unstopped.41.aside";
+    let unread =
+        |entry: &str| format!("{entry}: read: the mount of the file {entry} or of its directory");
+    let rows: [(&str, fn(), String); 3] = [
+        (UNSTOPPED, || UNREAD.set(Some(libc::EIO)), unread(UNSTOPPED)),
+        (aside, || UNREAD.set(Some(libc::EIO)), unread(aside)),
+        (
+            UNSTOPPED,
+            || INTERRUPTED.set(OPEN_RETRIES + 1),
+            format!("{UNSTOPPED}: listing: "),
+        ),
+    ];
+    for (name, scripted, reason) in rows {
+        UNDER_THE_HOLDS.set(Some(Box::new(scripted)));
+        let wipe = Wipe::beside(&[(name, Standing::File(SECOND_BOOT.into()))]);
+        drop(UNDER_THE_HOLDS.take());
+        let left = (UNREAD.take(), INTERRUPTED.replace(0));
+        wipe.refused(&reason);
+        assert_eq!(
+            left,
+            (None, 0),
+            "{reason}: the judgment spent the scripted failure"
+        );
+    }
+}
+
 #[test]
 fn a_released_lifecycle_lock_that_a_copy_of_its_descriptor_keeps_for_300_ms_reads_held_once_and_free_asked_again()
  {
@@ -4049,6 +4501,7 @@ fn a_gated_start_whose_owner_leaves_no_open_record_by_its_limit_stops_the_unit_a
             .any(|why| why.contains("did not stand inside the limit")),
         "{reasons:?}"
     );
+    let unopened = unopened.map(super::super::cell::commands::Begun::exit);
     assert_eq!(super::super::cell::commands::exit_told(unopened), 1);
     assert_eq!((released.get(), &units.stopped[..]), (1, &[unit][..]));
     let words = &units.ran[0];
@@ -4253,11 +4706,12 @@ fn each_gated_start_reads_its_common_variables_and_its_takeover_s_words_once_on_
         &changing,
         |var, _, launch| {
             assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
-            launch(&exercise, &held, &manifest, &mut (), &owner, "digest")
+            let ended = launch(&exercise, &held, &manifest, &mut (), &owner, "digest");
+            super::super::cell::commands::exit_told(ended)
         },
         &|var, _, _, _, (), _, _| {
             assert_eq!(unit_env(var, 1, "digest"), unit_env(&given, 1, "digest"));
-            7
+            Ok(7)
         },
     );
     assert_eq!(exit, 7, "the launch ran");
@@ -4358,7 +4812,7 @@ fn an_admitted_network_disk_start_and_both_successor_starts_launch_on_the_one_re
             let unit = unit.into_iter().filter(|(name, _)| counted(name)).collect();
             let own = (owner.passed(), owner.case(), owner.read_names());
             handed.borrow_mut().push((unit, own.0, own.1, own.2));
-            7
+            Ok(7)
         };
     let caller = (own_euid(), (0, &host));
     let units = |_: &super::super::cell::inputs::Base| Lingering {
@@ -4370,7 +4824,9 @@ fn an_admitted_network_disk_start_and_both_successor_starts_launch_on_the_one_re
         super::commands::hosted_over(
             &changing,
             |var, _, launch| match succeeds {
-                None => super::commands::start_under(var, caller, units, launch),
+                None => super::commands::start_under(var, caller, units, |a, b, c, d, e, f| {
+                    super::super::cell::commands::exit_told(launch(a, b, c, d, e, f))
+                }),
                 Some(takes) => super::successor::start_over(var, takes, caller, units, launch),
             },
             recording,
@@ -4571,7 +5027,7 @@ fn the_gated_owner_s_sizing_and_storage_plan_on_the_pair_they_are_given() {
         unpaired, read,
         "the fixture's read, and the ended child's cycle"
     );
-    let served = "let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {";
+    let served = "let pattern = match carrying(exercise, loaded.1, crash, shape.cpus) {";
     assert_eq!(include_str!("commands.rs").matches(served).count(), 1);
 }
 
@@ -4903,8 +5359,8 @@ fn the_command_s_handoff_runs_its_tenure_at_the_width_carried_returned() {
         &from[..from.find("\n}\n").unwrap()]
     };
     let served = body("\npub(crate) fn served(");
-    let bound = "    let pattern = match carried(exercise, loaded.1, crash, shape.cpus) {\n        \
-                 Ok(pattern) => pattern,\n";
+    let bound = "    let pattern = match carrying(exercise, loaded.1, crash, shape.cpus) {\n        \
+                 Ok(((pattern, puts, late), _)) if cut.is_some() || !late => (pattern, puts),\n";
     assert_eq!(served.matches(bound).count(), 1, "{bound}");
     assert_eq!(
         (
@@ -5424,7 +5880,7 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (_, served) = source.split_once("pub(crate) fn served(").unwrap();
     let (served, _) = served.split_once("\n}\n").unwrap();
     let steps = [
-        "carried(exercise, loaded.1, crash, shape.cpus)",
+        "carrying(exercise, loaded.1, crash, shape.cpus)",
         "let (base, of) = (&exercise.base, (ordinal, exercise.keys));",
         "instants::Watch::of(&base.state, base, of, crash.instant, instants::parked())",
         "Armed::unopposed(&base.state, base, ordinal, crash)",
@@ -5463,13 +5919,198 @@ fn the_owner_command_sizes_and_watches_from_the_unit_s_instant_around_its_tenure
     let (_, ahead) = source.split_once("pub(super) fn ahead_of_launch(").unwrap();
     let (ahead, _) = ahead.split_once("\n}\n").unwrap();
     let steps = [
-        "carried(exercise, workload_sha256, crash, None)?;",
+        "let (_, shape) = carrying(exercise, workload_sha256, crash, None)?;",
         "instants::same_stream(&exercise.base.state, &exercise.base, crash)",
     ];
     let places = steps.map(|step| ahead.find(step).unwrap_or_else(|| panic!("{step}")));
     assert!(
         places.is_sorted(),
         "the start sizes with the stream and holds it to the earlier start's: {places:?}"
+    );
+}
+
+/// A cycle's reaching workload passes both looks of a start ahead of its launch under each segment state, and
+/// the fixture's own passes the first and is refused at the second: the cases that run a start to its launch
+/// under a segment state lay the reaching one, and those cases run their start in the host's PID namespace
+/// alone.
+#[test]
+fn a_cycle_s_reaching_workload_passes_a_start_s_looks_under_a_segment_state_and_the_fixture_s_is_refused()
+ {
+    use super::super::cell::exercise::Exercise;
+    use super::super::cell::tools::sha256_of;
+    use super::instants::Given;
+    let rows = [
+        (false, "segment-write"),
+        (true, "segment-write"),
+        (true, "segment-landed"),
+    ];
+    for (reaches, word) in rows {
+        let mut cycle = custody::Cycle::new();
+        if reaches {
+            cycle.reaching();
+        }
+        let instant = "KESTRIKE_CELL_INSTANT".to_owned();
+        cycle.vars.insert(instant, word.to_owned());
+        let var = cycle.var();
+        let exercise = Exercise::read(&var).unwrap();
+        let workload = std::fs::read(cycle.root.join("workload.json")).unwrap();
+        let digest = sha256_of(&workload);
+        let sized = super::commands::ahead_of_launch(&exercise, &digest, &Given::default());
+        let shape = sized.unwrap_or_else(|why| panic!("{word}, reaching {reaches}: {why}"));
+        let reached = super::commands::reached(&var, &shape);
+        assert_eq!(reached.is_ok(), reaches, "{word}: {reached:?}");
+    }
+}
+
+/// The start judges a segment state on the shape that its sizing returned, which stands under the cut record.
+/// One workload whose first class gives a record of 16,385 bytes passes both looks of a start with no cut
+/// record, at the default buffer of 16,384 bytes, and is refused at the second look under a cut record that
+/// rates a buffer of 262,144 bytes, for each segment state. The sizing passes in all four rows, so the refusal
+/// is the segment bound's, and it names the buffer of the shape under the record. A start that handed its
+/// second look the shape from before the cut record would pass the rows under the record, and its owner would
+/// refuse behind its launch.
+#[test]
+fn a_start_judges_a_segment_state_on_the_shape_that_its_sizing_took_under_the_cut_record() {
+    use super::super::cell::exercise::Exercise;
+    use super::super::cell::tools::sha256_of;
+    use super::instants::Given;
+    const RATED: &str =
+        r#"{"queue":48,"operations":16000,"bytes":4194304000,"gets":160,"puts":32}"#;
+    let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    let longer = fixture.replace("[4096,", "[16201,");
+    assert_ne!(longer, fixture, "premise: the fixture's first object");
+    let digest = sha256_of(longer.as_bytes());
+    let record = format!(r#"{{"listen":"127.0.0.1:0","peer":"127.0.0.1:9","rated":{RATED}}}"#);
+    for word in ["segment-write", "segment-landed"] {
+        for cut in [false, true] {
+            let mut cycle = custody::Cycle::new();
+            std::fs::write(cycle.root.join("workload.json"), &longer).unwrap();
+            let instant = "KESTRIKE_CELL_INSTANT".to_owned();
+            cycle.vars.insert(instant, word.to_owned());
+            if cut {
+                std::fs::write(cycle.state.join(super::cut::ARMING), &record).unwrap();
+            }
+            let var = cycle.var();
+            let exercise = Exercise::read(&var).unwrap();
+            let sized = super::commands::ahead_of_launch(&exercise, &digest, &Given::default());
+            let shape =
+                sized.unwrap_or_else(|why| panic!("{word}, a cut record {cut}: the sizing: {why}"));
+            let reached = super::commands::reached(&var, &shape);
+            if !cut {
+                assert_eq!(reached, Ok(()), "{word}: no cut record");
+                continue;
+            }
+            let why = reached.expect_err(word);
+            let bound = "a record of 16385 bytes, and a segment state needs each class's record above the \
+                         buffer's 262144 bytes";
+            assert!(why.contains(bound), "{word}, under the cut record: {why}");
+        }
+    }
+}
+
+#[test]
+fn a_start_refuses_a_segment_state_that_its_workload_cannot_reach() {
+    use super::super::cell::tools::sha256_of;
+    let mut cycle = custody::Cycle::new();
+    {
+        let exercise = super::super::cell::exercise::Exercise::read(&cycle.var()).unwrap();
+        let (crash, digest) = (
+            super::instants::Given::default(),
+            sha256_of(custody::WORKLOAD),
+        );
+        let (pattern, width) = super::commands::carried(&exercise, &digest, &crash, None).unwrap();
+        let (_, shape) = exercise.loaded().unwrap();
+        let wide = sizing::Wide {
+            shape: &shape,
+            width,
+            cut: None,
+        };
+        let layout = sizing::sized(&wide, pattern, &BOUNDS).unwrap().layout;
+        let storage = sizing::storage(&wide, pattern, &layout).unwrap();
+        assert_eq!(
+            storage.record.chunk_len(),
+            super::super::cell::owner::CHUNK_LEN,
+            "premise: the tenure's storage keeps the chunk the bound's header is taken at"
+        );
+    }
+    let fixture = String::from_utf8(custody::WORKLOAD.to_vec()).unwrap();
+    // The second class is the workload's large object.
+    let classes = |first: usize, second: usize| {
+        let (first, second) = (first - 64, (second - 256).to_string());
+        let sized = fixture.replace("200000", &second);
+        sized.replace("[4096,", &format!("[{first},"))
+    };
+    let asked = |cycle: &mut custody::Cycle, words: &[(&str, &str)], workload: &str| {
+        for name in ["INSTANT", "ARM", "POINT"] {
+            cycle.vars.remove(&format!("KESTRIKE_CELL_{name}"));
+        }
+        for (name, word) in words {
+            let name = format!("KESTRIKE_CELL_{name}");
+            cycle.vars.insert(name, (*word).to_owned());
+        }
+        std::fs::write(cycle.root.join("workload.json"), workload).unwrap();
+        let var = cycle.var();
+        let exercise = super::super::cell::exercise::Exercise::read(&var).unwrap();
+        super::commands::reached(&var, &exercise.loaded().unwrap().1)
+    };
+    let rows = [
+        (Some((4160, 4276)), fixture.clone()),
+        (Some((16_264, 16_384)), classes(16_264, 200_256)),
+        (None, classes(16_265, 253_952)),
+        (None, classes(16_384, 253_952)),
+        (Some((253_953, 254_193)), classes(16_265, 253_953)),
+    ];
+    let others = [
+        "activation-write",
+        "root-slot-write",
+        "header-write",
+        "header-landed",
+        "suffix-write",
+        "suffix-landed",
+    ];
+    for (short, workload) in &rows {
+        for segment in ["segment-write", "segment-landed"] {
+            let reached = asked(&mut cycle, &[("INSTANT", segment)], workload);
+            let Some((payload, record)) = short else {
+                assert_eq!(reached, Ok(()), "{segment}: each class is such a fill");
+                continue;
+            };
+            let why = reached.expect_err(segment);
+            let record = format!(
+                "a class of the workload gives a payload of {payload} bytes and, with its header, a record \
+                 of {record} bytes"
+            );
+            let bound = "record above the buffer's 16384 bytes and its payload at most 253952";
+            assert!(why.contains(&record) && why.contains(bound), "{why}");
+            assert!(why.ends_with(super::instant::WORDS), "{why}");
+        }
+        for other in others {
+            let reached = asked(&mut cycle, &[("INSTANT", other)], workload);
+            assert_eq!(reached, Ok(()), "{other}: {short:?}");
+        }
+        let unarmed: [&[(&str, &str)]; 3] = [
+            &[("ARM", "control"), ("INSTANT", "segment-write")],
+            &[],
+            &[("POINT", "segment-write")],
+        ];
+        for words in unarmed {
+            let reached = asked(&mut cycle, words, workload);
+            assert_eq!(reached, Ok(()), "{words:?}: {short:?}");
+        }
+    }
+    let source = include_str!("commands.rs");
+    let (_, start) = source.split_once("pub(crate) fn start_kinded<").unwrap();
+    let (start, _) = start.split_once("\n}\n").unwrap();
+    let refusal = "if let Err(why) = reached(var, &shape) {\n                return usage(&why);";
+    let steps = [
+        "ahead_of_launch(exercise, workload_sha256, &crash)",
+        refusal,
+        "launch(exercise, held, manifest, units, binder, workload_sha256)",
+    ];
+    let places = steps.map(|step| start.find(step).unwrap_or_else(|| panic!("{step}")));
+    assert!(
+        places.is_sorted(),
+        "the refusal stands behind the sizing and ahead of the launch: {places:?}"
     );
 }
 
@@ -5501,7 +6142,7 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     };
     let exercise = |cycle: &custody::Cycle| Exercise::read(&cycle.var()).unwrap();
     let ahead = |cycle: &custody::Cycle, crash: &Given| {
-        super::commands::ahead_of_launch(&exercise(cycle), &digest, crash)
+        super::commands::ahead_of_launch(&exercise(cycle), &digest, crash).map(drop)
     };
     let stream = |rounds: u64| Given {
         instant: Some(Instant::Streaming),
@@ -5704,7 +6345,7 @@ fn ahead_of(cycle: &custody::Cycle) -> [Result<(), String>; 4] {
         ..Given::default()
     };
     [Given::default(), held, stream_of(2), stream_of(3)]
-        .map(|crash| super::commands::ahead_of_launch(&exercise, &digest, &crash))
+        .map(|crash| super::commands::ahead_of_launch(&exercise, &digest, &crash).map(drop))
 }
 
 /// `lost` removes from `cycle` the open record of start 1 and each record of [`BESIDE_AN_OPEN`].

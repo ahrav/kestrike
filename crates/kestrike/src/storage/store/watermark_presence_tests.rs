@@ -125,8 +125,8 @@ fn an_observation_that_changes_the_presence_is_written_under_one_data_sync_and_a
     assert_eq!(read, Ok((version, named(1))), "the read");
     assert_eq!(
         reached,
-        [(RecordStep::FileSync, None)],
-        "the log's steps: one data sync"
+        [(RecordStep::Write, None), (RecordStep::FileSync, None)],
+        "the log's steps: one write call, then one data sync"
     );
     assert_eq!(changed(&path, &before), [1], "the mark's slot alone");
     let after = std::fs::read(&path).unwrap();
@@ -165,7 +165,12 @@ fn a_failed_sync_of_a_changed_presence_withdraws_the_client() {
     let (read, reached) = stepped(failing, || client.read::<ShardRecord>(key()));
     assert_eq!(read.map(drop), Err(StoreError::Log), "the read");
     let failed = (RecordStep::FileSync, Some(Scripted::Errno(libc::EIO)));
-    assert_eq!(reached, [failed], "the raise reached its data sync");
+    let written = (RecordStep::Write, None);
+    assert_eq!(
+        reached,
+        [written, failed],
+        "the raise reached its data sync"
+    );
     assert_eq!((client.alarm(), client.withdrawn()), (Alarm::Log, true));
     let requests = store.0.borrow().requests(&key());
     let next = client.read::<ShardRecord>(key()).map(drop);

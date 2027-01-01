@@ -2455,7 +2455,7 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     }
     let check = body("\npub(crate) fn checked<");
     let steps = [
-        "let (last, opening, start) = selected(exercise, &workload)?;",
+        "let (last, opening, start, _) = selected(exercise, &workload)?;",
         "let report = check_report(exercise, last, &result, unanswered);",
         "state::publish(dir, &record_name(\"check\", last), report.as_bytes())",
         "tagged(out, \"RESULT\", &result.to_string())",
@@ -2467,6 +2467,12 @@ fn the_check_judges_the_directory_and_the_start_it_held_ahead_of_the_cell_s_chec
     );
     let last = body("\npub(crate) fn selected(");
     assert_eq!(last.matches("last_start(dir)").count(), 1, "{last}");
+    let line = body("\npub(crate) fn last_open_line(");
+    assert_eq!(line.matches("selected(").count(), 1, "{line}");
+    assert_eq!(line.matches("last_start(").count(), 0, "{line}");
+    let plain = body("\npub(crate) fn last_open(");
+    assert_eq!(plain.matches("last_open_line(").count(), 1, "{plain}");
+    assert_eq!(plain.matches("last_start(").count(), 0, "{plain}");
     let held = body("\nfn checked_held_with<");
     let admitted = "state_held(&exercise.base.state, owner)";
     assert_eq!(held.matches(admitted).count(), 1, "{held}");
@@ -5766,6 +5772,8 @@ fn a_start_s_kind_reads_at_its_bind_step_only_beside_its_cycle_s_writes_record()
 #[test]
 fn the_start_reads_its_bytes_once_and_bounds_its_reading_by_the_count_it_admitted() {
     let mut cycle = Cycle::new();
+    // The start refuses the fixture's first class under a segment state, so the cycle lays its reaching workload.
+    cycle.reaching();
     cycle.manifested();
     cycle.started(1);
     let base = cycle.base();
@@ -8765,7 +8773,7 @@ fn each_state_holds_its_write_behind_its_trip_record_and_reads_as_its_hold_requi
         restarted(dir);
         // One arming a cycle: beside both records the second start arms a later tenure, which records
         // nothing and holds nothing.
-        let again = hold::armed(Some(instant), dir, (RUN, CYCLE));
+        let again = hold::armed_with(Some(instant), dir, (RUN, CYCLE)).map(|(armed, _)| armed);
         assert_eq!(again, Ok(Armed::Later(instant, 1)), "{name}");
         // The unit's other image. A landed unit's is what its range held ahead of the tenure. A kept
         // write's bytes never leave the wrapper, so that row plants bytes of the case's own and states
@@ -9178,7 +9186,7 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
             (false, UNREAD),
             "{what}"
         );
-        let armed = hold::armed(Some(HELD), dir, (RUN, CYCLE));
+        let armed = hold::armed_with(Some(HELD), dir, (RUN, CYCLE));
         assert_eq!(
             armed.is_err(),
             what == "another start's",
@@ -9190,7 +9198,7 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
     std::fs::write(dir.join(TRIP), "{}\n").unwrap();
     assert_eq!(fact_of(dir, &whole), Some(UNREAD), "no trip record's line");
     assert_eq!(printed(&whole), unread, "no trip record's line");
-    assert!(hold::armed(Some(HELD), dir, (RUN, CYCLE)).is_err());
+    assert!(hold::armed_with(Some(HELD), dir, (RUN, CYCLE)).is_err());
     std::fs::remove_file(dir.join(TRIP)).unwrap();
     assert_eq!(
         fact_of(dir, &whole),
@@ -9237,7 +9245,7 @@ fn a_trip_record_is_taken_only_as_the_hold_the_writes_record_states_last() {
     assert!(capped.contains(&past), "{capped}");
     // A commanded start arms beside a trip record only as the hold of the tenure the record states.
     std::fs::remove_file(dir.join(WRITES)).unwrap();
-    let alone = hold::armed(Some(HELD), dir, (RUN, CYCLE)).unwrap_err();
+    let alone = hold::armed_with(Some(HELD), dir, (RUN, CYCLE)).unwrap_err();
     assert!(
         alone.contains("cell-trip stands and no cell-writes does"),
         "{alone}"
@@ -10793,7 +10801,7 @@ fn a_shorter_completed_write_lost_ahead_of_a_landed_hold_reads_check_completed_w
         assert_eq!(fact_of(dir, report), Some(UNREAD), "form 1");
         let (result, _) = checked_at(dir, landed, &passing_cell());
         assert_eq!(verdict(&result), (false, UNREAD), "form 1: the check");
-        let armed = hold::armed(Some(landed), dir, (RUN, CYCLE));
+        let armed = hold::armed_with(Some(landed), dir, (RUN, CYCLE));
         assert!(armed.is_err(), "form 1: a start: {armed:?}");
         let stored = |settled: &[Judged]| observed(&mut Stored::of(&tenure.medium), settled);
         let unmade = taken(dir, &start(2), Road::Kernel, stored).unwrap();

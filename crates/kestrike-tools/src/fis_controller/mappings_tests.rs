@@ -534,9 +534,10 @@ fn a_read_that_ends_ahead_of_the_reported_size_is_refused() {
         .write(true)
         .open(&path)
         .expect("the mappings file opens");
-    large
-        .set_len(u64::try_from(length).expect("a length fits 64 bits"))
-        .expect("the mappings file grows");
+    crate::hit_gate::test_support::sparse(
+        &large,
+        u64::try_from(length).expect("a length fits 64 bits"),
+    );
     let whole = vec![b'x'; MAPPINGS_BYTES + 1];
     assert_eq!(
         read_passes(&path, &[&whole, &whole]).map(|read| read.len()),
@@ -955,4 +956,82 @@ fn the_reader_s_byte_bound_is_the_binder_s_declared_bound() {
         "crates/kestrike/src/net/mod.rs re-exports `MAX_PEERS` of `datagram` once under its own name"
     );
     assert_eq!(MAPPINGS_BYTES, peers * hop + (1 << rest));
+}
+
+/// The read of the mappings file, which keeps an open of its own for the open's error, holds
+/// the rule of an open that does not wait.
+#[test]
+fn the_mappings_file_s_read_waits_for_no_end_and_reads_a_regular_file_alone() {
+    crate::hardware_host::within::waits_for_no_end("the mappings file's read", |path| {
+        read_closing(path, fs::File::metadata, close).is_ok()
+    });
+}
+
+/// The read of the mappings file opens with `O_NOCTTY`. A session leader with no controlling
+/// terminal that opens a terminal without the flag takes it as its controlling terminal, and the
+/// open of `/dev/tty` then succeeds where it failed with `ENXIO`. The case starts the test
+/// executable again as such a leader, reads a terminal's path through `read_closing`, which
+/// refuses it as no regular file, and holds `/dev/tty` to `ENXIO` behind the read; a plain open
+/// of the same path then gives the session the terminal, so the path is one that could.
+#[test]
+fn a_terminal_at_the_mappings_path_does_not_become_the_controlling_terminal() {
+    use crate::restart::{rerun, started_again};
+    use rustix::process::{getpgid, getppid, setpgid, setsid};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+
+    const START: &str = "KESTRIKE_MAPPINGS_TERMINAL_START";
+    if started_again(START).is_none() {
+        let launcher =
+            std::process::Command::new(std::env::current_exe().expect("the test executable"));
+        rerun(
+            launcher,
+            module_path!(),
+            "a_terminal_at_the_mappings_path_does_not_become_the_controlling_terminal",
+            START,
+        );
+        return;
+    }
+    // `setsid` fails with `EPERM` for a process-group leader, so the case joins its parent's group.
+    let parent = getppid().expect("the rerun case has a parent");
+    let group = getpgid(Some(parent)).expect("the parent's group reads");
+    setpgid(None, Some(group)).expect("the case joins its parent's group");
+    setsid().expect("the case leads a new session");
+    let controlling = || {
+        fs::File::open("/dev/tty")
+            .map(drop)
+            .map_err(|error| error.raw_os_error())
+    };
+    let none = Err(Some(libc::ENXIO));
+    assert_eq!(controlling(), none, "the new session has a terminal");
+    let (mut controller, mut terminal) = (-1, -1);
+    // SAFETY: `controller` and `terminal` each give writable storage for one descriptor, and
+    // `openpty` takes null pointers for its three optional arguments.
+    let opened = unsafe {
+        libc::openpty(
+            &raw mut controller,
+            &raw mut terminal,
+            std::ptr::null_mut(),
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    assert_eq!(opened, 0, "{}", io::Error::last_os_error());
+    // The controller stays open until the process exits, so the terminal meets no hangup once
+    // the session takes it.
+    // SAFETY: `openpty` returned 0, so `terminal` is an open descriptor that this call alone owns.
+    let terminal = unsafe { OwnedFd::from_raw_fd(terminal) };
+    let path = fs::read_link(format!("/proc/self/fd/{}", terminal.as_raw_fd()))
+        .expect("the terminal's path reads");
+    let refused = read_closing(&path, fs::File::metadata, close).expect_err("no regular file");
+    assert!(
+        refused.to_string().contains("not a regular file"),
+        "{refused}"
+    );
+    assert_eq!(controlling(), none, "the read took the terminal");
+    let _taken = fs::File::open(&path).expect("the terminal opens");
+    assert_eq!(
+        controlling(),
+        Ok(()),
+        "an open without O_NOCTTY gives this session the terminal"
+    );
 }

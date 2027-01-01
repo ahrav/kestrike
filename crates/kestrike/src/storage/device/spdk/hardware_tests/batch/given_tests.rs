@@ -18,7 +18,7 @@ use super::super::cell::shape::Record;
 use super::super::cell::tools::sha256_of;
 use super::given::{Given, given, held_inputs};
 use super::kept;
-use super::requests::{Batch, Row};
+use super::requests::{Batch, Hits, Row};
 use super::run_tests::Scratch;
 use crate::bind::configfs_pin_tests::{MOUNT_FAILED, NO_MOUNT, in_a_copy};
 use crate::bind::fixture::{not_run, run_body};
@@ -61,6 +61,7 @@ impl Inputs {
             ("SEED", "7".into()),
             ("FILLS", "8".into()),
             ("HITS", "20".into()),
+            ("ADMITTED_SERIAL", "vol0123456789abcdef0".into()),
             ("WORKLOAD", workload.into()),
         ];
         Self { scratch, pairs }
@@ -134,7 +135,7 @@ fn given_takes_the_sizes_the_weights_the_population_and_the_concurrency_of_the_w
     let batch = &given.batch;
     assert_eq!(
         (batch.row, batch.pattern.keys, batch.hits),
-        (Row::Hit, 8, 20)
+        (Row::Hit, 8, Hits::Drawn(20))
     );
     assert_eq!((batch.pattern.seed, batch.count()), (u64::MAX, 20));
     let class = |metadata, body| Class { metadata, body };
@@ -1411,7 +1412,7 @@ fn given_takes_neither_the_rate_the_durations_nor_the_seed_list() {
     assert_eq!(shaped(&first), shaped(&second));
 }
 
-/// A missing variable is refused by its name, and so is each value outside its form: an unknown row, among them a word that only starts as a row's word does, a seed that is no 64-bit number, a count of 0 or past its bound, more fills than the workload's population, a workload path that is relative, absent or no workload, and a workload or a manifest whose last name starts as a batch record's does, in any directory, or that stands at a name the cell keeps in the state directory.
+/// A missing variable is refused by its name, and so is each value outside its form: an unknown row, among them a word that only starts as a row's word does, a seed that is no 64-bit number, a count of 0 or past its bound, more fills than the workload's population, a workload path that is relative, absent or no workload, and a workload or a manifest whose last name starts as a batch record's does, in any directory, or that stands at a name the cell keeps in the state directory. The hits are a count from 1 to 16777216 in digits alone or the word `each` as it is spelled: a count of 0 or past the bound, a count with a sign, the word in another case, with a space ahead of it or behind it, twice, or cut short, and the empty value are each refused in words that hold the variable's name, the value and both forms. The word gives a batch whose hits are each fill: a row `hit` of it counts the fills. A value that is no UTF-8 is refused in the same words, with its bytes shown as text, and not by a rule of its encoding. The variable is read once: where it reads one count at its first read and another at each later one, the batch holds the first. The admitted serial is a needed variable held to no form: unset, it is refused by its name, the empty word is refused by the name and the rule of a word that is not empty, and a word with a space, with an `=` or of 21 characters, which no serial of the cell's form is, is taken as stated, for the probe's comparison to refuse.
 #[test]
 fn a_missing_or_refused_variable_is_named() {
     let named = |short: &str| format!("KESTRIKE_CELL_{short}");
@@ -1427,6 +1428,7 @@ fn a_missing_or_refused_variable_is_named() {
         "SEED",
         "FILLS",
         "HITS",
+        "ADMITTED_SERIAL",
         "WORKLOAD",
     ];
     for short in all {
@@ -1436,6 +1438,7 @@ fn a_missing_or_refused_variable_is_named() {
     }
     let number = "a whole number of digits alone, at most 18446744073709551615";
     let rows = "fill or hit";
+    let hits = "1 to 16777216, or the word each";
     let route = "a path that leads to the file the input check opened, by no entry the state directory keeps";
     let refused = [
         ("ROW", "load", Some(rows)),
@@ -1448,8 +1451,21 @@ fn a_missing_or_refused_variable_is_named() {
         ("SEED", "18446744073709551616", Some(number)),
         ("FILLS", "0", Some("1 to 16777216")),
         ("FILLS", "9", Some("at most 8, the workload's population")),
-        ("HITS", "0", Some("1 to 16777216")),
-        ("HITS", "16777217", Some("1 to 16777216")),
+        ("HITS", "0", Some(hits)),
+        ("HITS", "16777217", Some(hits)),
+        ("HITS", "+20", Some(hits)),
+        ("HITS", "EACH", Some(hits)),
+        ("HITS", "Each", Some(hits)),
+        ("HITS", "each ", Some(hits)),
+        ("HITS", " each", Some(hits)),
+        ("HITS", "eacheach", Some(hits)),
+        ("HITS", "eac", Some(hits)),
+        ("HITS", "", Some(hits)),
+        (
+            "ADMITTED_SERIAL",
+            "",
+            Some("the serial of the admitted volume, not empty"),
+        ),
         ("WORKLOAD", "workload.json", Some("an absolute path")),
         ("WORKLOAD", "/nowhere/workload.json", Some(route)),
     ];
@@ -1459,7 +1475,33 @@ fn a_missing_or_refused_variable_is_named() {
         assert_eq!(refused.err(), worded, "{short}={value}");
     }
     let most = given_of(Inputs::new("ebs").with("HITS", "16777216")).unwrap();
-    assert_eq!(most.hits, 1 << 24);
+    assert_eq!(most.hits, Hits::Drawn(1 << 24));
+    let each = given_of(Inputs::new("ebs").with("HITS", "each")).unwrap();
+    assert_eq!(
+        (each.hits, each.row, each.count()),
+        (Hits::Each, Row::Hit, 8)
+    );
+    let fewer = Inputs::new("ebs").with("HITS", "each").with("FILLS", "5");
+    assert_eq!(given_of(fewer).unwrap().count(), 5, "the fills' own count");
+    let raw = Inputs::new("ebs").with("HITS", OsStr::from_bytes(b"each\xff"));
+    let worded = format!("{}: each\u{fffd}: {hits}", named("HITS"));
+    assert_eq!(given_of(raw).err(), Some(worded), "a value of no UTF-8");
+    let inputs = Inputs::new("ebs");
+    let (fixed, reads) = (inputs.var(), std::cell::Cell::new(0u32));
+    let changing = |name: &str| match name {
+        "KESTRIKE_CELL_HITS" => {
+            reads.set(reads.get() + 1);
+            Some(OsString::from(if reads.get() == 1 { "7" } else { "9" }))
+        }
+        other => fixed(other),
+    };
+    let once = given(&changing, pair()).unwrap().batch.hits;
+    assert_eq!((once, reads.get()), (Hits::Drawn(7), 1), "one read");
+    for word in ["vol0123456789abcdef0 ", "vol=0", "vol0123456789abcdef01"] {
+        let inputs = Inputs::new("ebs").with("ADMITTED_SERIAL", word);
+        let taken = given(&inputs.var(), pair()).map(|given| given.admitted_serial);
+        assert_eq!(taken.as_deref(), Ok(word), "a word of no serial's form");
+    }
 
     // The fills' own bound, over a workload whose population is past it, so the population's rule refuses no such count: one fill above the most keys of a pattern is refused by the count's rule alone.
     let inputs = Inputs::new("ebs");
