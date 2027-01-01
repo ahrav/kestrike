@@ -213,8 +213,8 @@
 //!   all of the tenure's own session, as its own reservation of unknown outcome leaves it, so the Open behind that
 //!   Confirm reserves the tenure's suffix behind no other tenure's. An Open that follows an acknowledged Publish
 //!   with no View between runs over the record that Publish returned. So a checkpoint its later shard-record
-//!   writes run over is its own. A View adopted while the open stands `Opened` is held to the checkpoint's name
-//!   and, as every View behind the set's build, to `fits`, and to no session of its suffixes.
+//!   writes run over is its own. A View adopted while the open stands `Opened` is held to the checkpoint's name,
+//!   and every View behind the set's build to `fits` and to its suffixes' sessions (`own_chain`).
 //!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
 //!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
 //!   Open.
@@ -275,8 +275,8 @@ pub enum Open {
     /// is the warm read's layout after a warm attach and the layout of the authority's volume record after a cold
     /// one, that attach bound no layout over the storage's metadata units, the first View of a tenure with no warm
     /// layout shows a record that names a checkpoint, a later View's layout
-    /// differs from the set's layout or its checkpoint from the tenure's, a View that returns the open of a tenure
-    /// with no warm layout to its Confirm holds a suffix of another session, the open's own view breaks VIEW-MANIFEST
+    /// differs from the set's layout or its checkpoint from the tenure's, a later View of a tenure with no warm
+    /// layout holds a suffix of another session (`own_chain`), the open's own view breaks VIEW-MANIFEST
     /// (`manifests`) or a later one breaks `fits`, the view shows another tenure or another
     /// active volume or a volume record that names another shard than the shard record's, a view record is missing
     /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
@@ -1452,7 +1452,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let session = owner.tenure().get();
         let unfit = (self.layout.as_ref())
             .zip(shard.as_ref().filter(|_| names))
-            .is_some_and(|(layout, read)| !fits(read.value(), session, layout));
+            .is_some_and(|(layout, read)| {
+                !(fits(read.value(), session, layout) && own_chain(owner, read.value()))
+            });
         if let Some(roll) = self.rolling.as_mut() {
             // No bound roll starts from an unfit view. An exit that runs reads each view of its tenure and judges it
             // itself, so a transfer still sees that its target is no longer the standby.
@@ -1690,11 +1692,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             Set::Here(possible) => {
                 // LOAD-BEFORE-CHAIN: the set of a tenure whose attach loaded no checkpoint took no certified end, so
                 // its open returns to its Confirm only over a record whose suffixes are all of its own session.
-                let session = owner.tenure().get();
-                let chain = record.ancestry.as_slice();
-                let reserved = owner.warm_layout().is_some()
-                    || chain.iter().all(|suffix| suffix.session == session);
-                *possible.layout() == layout && self.names_own(owner, record) && reserved
+                *possible.layout() == layout
+                    && self.names_own(owner, record)
+                    && own_chain(owner, record)
             }
             Set::Unbuilt => match owner.warm_layout() {
                 Some(loaded) => loaded == layout,
@@ -2375,6 +2375,18 @@ fn fits(record: &ShardRecord, session: u64, layout: &Layout) -> bool {
     manifests(record)
         && crate::failover::restart::layout_holds(record, layout)
         && within_region(record, session, layout)
+}
+
+/// LOAD-BEFORE-CHAIN over the record of a view behind the set's build: whether the tenure may run over its suffixes.
+/// A tenure with a warm layout passes every chain. A tenure whose attach loaded no checkpoint holds no certified end
+/// for a predecessor, so it passes suffixes of its own session alone.
+fn own_chain<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
+    owner: &Owner<'_, 'a, '_, P, D, T>,
+    record: &ShardRecord,
+) -> bool {
+    let session = owner.tenure().get();
+    owner.warm_layout().is_some()
+        || (record.ancestry.as_slice().iter()).all(|suffix| suffix.session == session)
 }
 
 fn closed_to_writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(

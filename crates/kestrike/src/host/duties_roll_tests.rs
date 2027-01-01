@@ -2512,10 +2512,11 @@ struct Behind {
 }
 
 /// Opens a tenure over `volume`, sets its roll due, puts its open at `open` and its read at `base`, and moves the
-/// stored record by `moved` to a higher version, all between two views. The tenure serves on for 64 view periods.
+/// stored record by `moved` to a higher version, all between two views. The tenure serves on for 64 view periods. A
+/// cold tenure that `publishes` names its first checkpoint ahead of the move; any other cold tenure names none.
 fn moved_behind_the_open(
     volume: (Shared, Media),
-    (open, base): (super::Open, Base),
+    (open, base, publishes): (super::Open, Base, bool),
     moved: Move,
 ) -> Behind {
     use crate::storage::store::Key;
@@ -2534,16 +2535,20 @@ fn moved_behind_the_open(
                 }
             },
             |owner, now| {
-                if cold {
+                if cold && !publishes {
                     // A cold open owes a publication, whose pass would hold the roll back.
                     duties.capture.as_mut().unwrap().start_at = u64::MAX - 1;
                 }
                 let exit = duties.turn(owner, now);
                 drained |= owner.draining().is_some();
                 let Some((at, views, version)) = held else {
+                    let named = (duties.read.as_ref())
+                        .is_some_and(|read| read.value().checkpoint.is_some());
+                    let idle = matches!(duties.capture.as_ref().unwrap().pass, Pass::Idle);
                     if duties.open == super::Open::Opened
                         && duties.viewing.is_none()
                         && !duties.writing
+                        && (!publishes || (named && idle))
                     {
                         let (session, layout) = (owner.tenure().get(), duties.layout.unwrap());
                         let key = Key::Shard(shard());
@@ -2558,12 +2563,12 @@ fn moved_behind_the_open(
                         }
                         (duties.open, duties.roll_due, duties.view_at) = (open, true, now);
                         let roll = duties.rolling.as_mut().unwrap();
-                        match cold {
-                            true => {
+                        match named {
+                            false => {
                                 assert!(roll.viewed.is_some(), "premise: an earlier view stands")
                             }
-                            // The earlier view of a warm tenure would start the roll by itself.
-                            false => roll.viewed = None,
+                            // An earlier view that names the read's checkpoint would start the roll by itself.
+                            true => roll.viewed = None,
                         }
                         let version = duties.read.as_ref().map(|read| read.version());
                         held = Some((now, duties.views, version));
@@ -2621,9 +2626,49 @@ fn a_later_view_of_a_suffix_under_no_checkpoint_starts_no_roll_and_stops_the_ope
         (Opened, Base::Stored),
         (Opening, Base::Older),
     ] {
-        let behind = moved_behind_the_open(super::tests::unnamed_volume(), at, suffix);
+        let behind =
+            moved_behind_the_open(super::tests::unnamed_volume(), (at.0, at.1, false), suffix);
         refused_behind_the_open(&format!("{at:?}"), &behind);
     }
+}
+
+/// LOAD-BEFORE-CHAIN holds a view behind the open of a tenure whose attach loaded no checkpoint: each suffix of its
+/// record is the tenure's own. The tenure has published its first checkpoint, and both rows move its own suffix one
+/// block up. The row that leaves that block empty stands; the row that puts a predecessor's suffix on it stops the
+/// open.
+#[test]
+fn a_later_view_of_a_predecessors_suffix_stops_the_open_of_a_tenure_that_loaded_no_checkpoint() {
+    use super::Open::Opened;
+    use crate::failover::records::Ancestry;
+    fn above_one_block(record: &mut ShardRecord, session: u64, predecessor: bool) {
+        let cut = record.cut;
+        let own = record.ancestry.as_slice().last().copied();
+        let own = own.expect("premise: the tenure's log is open");
+        assert_eq!(own.session, session, "premise: the tenure's own");
+        let start = own.start.max(cut + 1);
+        let moved = Suffix {
+            start,
+            certified: own.certified.max(start),
+            end: own.end.max(start + 1),
+            ..own
+        };
+        let earlier = Suffix {
+            session: session - 2,
+            start: cut,
+            certified: cut,
+            end: cut + 1,
+        };
+        let chain = [earlier, moved];
+        record.ancestry = Ancestry::new(&chain[usize::from(!predecessor)..]).unwrap();
+    }
+    let at = (Opened, Base::Older, true);
+    let stands: Move = |record, session, _| above_one_block(record, session, false);
+    let behind = moved_behind_the_open(super::tests::unnamed_volume(), at, stands);
+    assert_eq!(behind.adopted.0, Opened, "its own suffix alone: {behind:?}");
+    assert!(!behind.adopted.2, "its own suffix alone: {behind:?}");
+    let refused: Move = |record, session, _| above_one_block(record, session, true);
+    let behind = moved_behind_the_open(super::tests::unnamed_volume(), at, refused);
+    refused_behind_the_open("a predecessor's suffix", &behind);
 }
 
 /// A view behind the open is held to the layout that the set was built under, as the open's record is: the tenure's
@@ -2690,7 +2735,7 @@ fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_
         ),
     ];
     for (row, base, moved, fits) in rows {
-        let behind = moved_behind_the_open(warm_volume_certified(0), (Opened, base), moved);
+        let behind = moved_behind_the_open(warm_volume_certified(0), (Opened, base, false), moved);
         match fits {
             true => assert!(behind.starts > 0, "{row}: {behind:?}"),
             false => refused_behind_the_open(row, &behind),
