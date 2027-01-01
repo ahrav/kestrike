@@ -179,7 +179,7 @@
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/units.rs",
-   "sha256": "ff73af21a2c9849c754c5bd13453939638bb2fdbb3eb3ea83a5dbae479cf8212"
+   "sha256": "327022fbed1b2d90abfd5bc09ed78f7fab3186304775b5319ee085c035297963"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/cell/warmed.patch",
