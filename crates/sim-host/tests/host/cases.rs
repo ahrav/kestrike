@@ -282,6 +282,10 @@ pub const CASES: &[(&str, fn())] = &[
         an_unbuilt_binary_or_an_unclean_archive_publishes_nothing,
     ),
     (
+        "a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record",
+        a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record,
+    ),
+    (
         "a_refused_head_names_what_cargo_said_of_the_failed_build",
         a_refused_head_names_what_cargo_said_of_the_failed_build,
     ),
@@ -4249,6 +4253,31 @@ fn a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error() {
         "lock",
         "cannot lock ref 'refs/remotes/origin/verified'",
     );
+}
+
+/// A lock that a killed Git left in the checkout fails each pass at the checkout of the head until a
+/// person removes the file, so the record names it. Git names the file in its first line and ends with
+/// one that names none. The head is published once the lock is gone.
+fn a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record() {
+    let case = Case::new("publish-left-lock");
+    let head = "1".repeat(40);
+    fs::write(case.dir.join("git.lock"), "").expect("a left lock");
+    fs::write(case.dir.join("git.head"), &head).expect("the head");
+    let publisher = publish(&case);
+    let failed = |case: &Case| {
+        publisher_records(case)
+            .into_iter()
+            .map(|(_, record)| record)
+            .find(|record| record["outcome"] == "failed")
+    };
+    case.wait_for("a failed pass", |case| failed(case).is_some());
+    fs::remove_file(case.dir.join("git.lock")).expect("the lock is removed");
+    case.wait_for("the head behind the lock", |case| published(case, &head));
+    stop(publisher);
+    let record = failed(&case).expect("the record");
+    assert_eq!(record["head"], head, "{record:#}");
+    let reason = record["reason"].as_str().expect("a reason");
+    assert!(reason.contains(".git/index.lock'"), "{reason}");
 }
 
 fn failed_fetch(name: &str, failure: &str, reason: &str) {

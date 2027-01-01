@@ -340,7 +340,12 @@ head. A `campaign sim archive` that exits 4 (a host fault)
 or 5 (interrupted), a build step ended by a signal, one that outlives its
 wait, and a failed `git` or store call are tried again at the next
 interval. A checkout that a kill cut off
-part way reads as dirty; recover it as `sim` with
+part way reads as dirty, and a Git that SIGKILL or a power cut ended can
+leave its lock, `.git/index.lock`, in the checkout as well. Git then
+refuses every checkout, the recovery below among them: each pass reads
+`failed`, and its `reason` names the file. With the unit stopped and no
+Git running in the checkout, remove the file if it stands. Then recover
+the checkout as `sim` with
 `git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`
 and check that `git status --porcelain` prints nothing.
 

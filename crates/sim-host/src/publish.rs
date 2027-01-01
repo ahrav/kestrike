@@ -337,10 +337,10 @@ fn run(
     if output.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    let git = program == Path::new("git");
     let said = String::from_utf8_lossy(&output.stderr);
-    // Git can report a second failure during maintenance after the fetch.
-    let detail = if args.first() == Some(&"fetch") {
+    // Git names its failure first: the last line can be advice, as behind a lock that stands in the
+    // way, or a second failure, as of the maintenance behind a fetch.
+    let detail = if program == Path::new("git") {
         said.lines()
             .map(str::trim)
             .find(|line| {
@@ -348,8 +348,6 @@ fn run(
             })
             .map(|line| line.chars().take(512).collect())
             .unwrap_or_else(|| output.reason())
-    } else if git {
-        output.reason()
     } else {
         // The reason holds four lines at most, so the log takes what a person reads behind them.
         let kept = said.len().saturating_sub(SAID);
@@ -365,13 +363,10 @@ fn run(
     }
 }
 
+/// Git's text is asked for in the C locale, whose words [`run`] looks for.
 fn git(checkout: &Path, args: &[&str]) -> Result<String, String> {
-    let env: &[(&str, &str)] = if args.first() == Some(&"fetch") {
-        &[("LC_ALL", "C")]
-    } else {
-        &[]
-    };
-    run(Path::new("git"), checkout, args, env, GIT_WAIT).map_err(|failure| match failure {
+    let env = [("LC_ALL", "C")];
+    run(Path::new("git"), checkout, args, &env, GIT_WAIT).map_err(|failure| match failure {
         Failure::Refused(reason) | Failure::Retry(reason) => reason,
     })
 }

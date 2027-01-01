@@ -971,6 +971,17 @@ fn git(case: &Path, args: &[String]) -> u64 {
             "{}",
             fs::read_to_string(case.join("git.dirty")).unwrap_or_default()
         ),
+        ["checkout", ..] if case.join("git.lock").exists() => {
+            eprintln!(
+                "fatal: Unable to create '/data/checkout/.git/index.lock': File exists.\n\n\
+                 Another git process seems to be running in this repository, e.g.\n\
+                 an editor opened by 'git commit'. Please make sure all processes\n\
+                 are terminated then try again. If it still fails, a git process\n\
+                 may have crashed in this repository earlier:\n\
+                 remove the file manually to continue."
+            );
+            return 128;
+        }
         ["checkout", ..] => {
             let target = args.last().expect("a commit");
             fs::write(case.join("checkout.head"), target).expect("the checkout");
