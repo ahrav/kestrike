@@ -1,7 +1,9 @@
 //! The tenure's calls of what the tree of the kind's start commit lacks, in that commit's form: each function does what the start commit's storage and cell offer in the place of the call that `tenure_form.rs` makes. No `mod` line names this file: a lay of the module over the start commit puts it in the place of `tenure_form.rs`, which holds the same functions with the same signatures and the same type names in this tree's form. A case of `tenure_tests` holds the two files to one list of functions, signatures and type names.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
 use super::super::cell::binding::{OwnerLock, Recorded};
@@ -10,6 +12,8 @@ use super::super::cell::measure::{self, Device, Reads, Steps, Tenures};
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::phases::Plan;
+use super::super::cell::record::Ended;
+use super::super::cell::state;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
 use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits, WriteRefused};
@@ -184,5 +188,66 @@ pub(super) fn serial_named(
             refused(&serial, rule)
         }
         Err(value) => refused(&value.to_string_lossy(), "a value in UTF-8"),
+    }
+}
+
+/// The cell's seal of a run's end, through the publication and the retirement of its caller: the start commit's `sealed_by`, which takes a publication's result alone and a retirement of no argument. It holds no entry that stood at the record's name ahead of the seal and no file of a publication, and makes no sync behind a retirement, so `stood` and `settle` go unused here, each publication's file is dropped, and `retire` is handed no file.
+pub(super) fn sealed_over(
+    ended: Ended,
+    stood: Option<File>,
+    publish: &mut dyn FnMut(&[u8]) -> (Option<File>, io::Result<()>),
+    retire: &mut dyn FnMut(&[File]) -> bool,
+    settle: &dyn Fn(&str),
+) -> Ended {
+    let _ = (stood, settle);
+    let retire = || {
+        retire(&[]);
+    };
+    measure::sealed_by(ended, |line| publish(line).1, retire)
+}
+
+/// The entry that stands at `name` in the state directory `dir` ahead of a seal. The start commit's seal holds none.
+pub(super) fn standing(dir: &Path, name: &str) -> Option<File> {
+    let _ = (dir, name);
+    None
+}
+
+/// One publication of a record's bytes at `name` in `dir`, as the start commit's seal makes it: its writer hands no file back.
+pub(super) fn published(dir: &Path, name: &str, bytes: &[u8]) -> (Option<File>, io::Result<()>) {
+    (None, state::publish(dir, name, bytes))
+}
+
+/// The retirement of a seal from `name` in `dir`, as the start commit's seal makes it: the entry at the name is removed, whatever file it is, and the removal's result is dropped. It returns false: that seal makes no sync behind a retirement.
+pub(super) fn retired(dir: &Path, name: &str, held: &[File]) -> bool {
+    let _ = held;
+    let _ = state::remove(dir, name);
+    false
+}
+
+/// The cell's inputs as a judge run of the checker reads them: the state directory for the tool runner's stage file, the tools' path, the checkout the program is handed and the workload file, beside the run and the cycle. Every other member is the measure run's and is nothing here. The start commit's inputs hold no admitted serial, no stated rates of the volume and no composed workload.
+pub(super) fn judging_inputs(
+    (run, cycle): (&str, u64),
+    state: &Path,
+    (tools, top, workload): (PathBuf, PathBuf, PathBuf),
+    limit_s: u64,
+) -> Inputs {
+    Inputs {
+        run: run.to_owned(),
+        cycle,
+        device: PathBuf::new(),
+        bytes: 0,
+        state: state.to_owned(),
+        limit_s,
+        wc_manifest: PathBuf::new(),
+        workload,
+        seed: 0,
+        commit: String::new(),
+        tools,
+        top,
+        class: String::new(),
+        targets: None,
+        shape: None,
+        step: None,
+        hugepages: None,
     }
 }

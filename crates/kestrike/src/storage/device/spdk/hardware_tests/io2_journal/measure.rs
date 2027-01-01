@@ -20,7 +20,7 @@ use super::super::cell::inputs::{Base, Inputs, USAGE};
 use super::super::cell::measure::{
     Admitted, Checked, Concluded, MARK_PAUSE, Reads, Stopped, Untenured, admit, approved, begun,
     bind, checked, clock_us, concluded, inside, mark_written, marked, parted, queued, regular,
-    release, runnable, sealed_by, sealing_inputs, settled, staged, state_rule, tagged, timely,
+    release, runnable, sealing_inputs, settled, staged, state_rule, tagged, timely,
 };
 use super::super::cell::owner::Cut;
 use super::super::cell::phases::{Plan, Ran};
@@ -637,38 +637,32 @@ fn turned(line: &[u8]) -> Vec<u8> {
     }
 }
 
-/// The cell's seal of the run's record ([`sealed_by`]) with the groups turned inside its one amendment. The cell's seal amends a record whose first publication failed to exit 1 with no measure and publishes the amended record in the first one's place, only where that first failure reads neither as another writer's entry at the record's name nor as a staging conflict; it leaves what the case stated of its groups, which would read as printed beside no line. So the amended publication carries the groups turned ([`turned`]), and the end that the run prints is turned the same way: where the amendment went through, the record at the name is the one the run prints. No write of the record follows the seal: where the seal kept another writer's entry at the name, or its amended publication failed, the file stays as the seal left it, and the run, which then reads exit 1 with no measure, prints no row. `stood`, `publish`, `retire` and `settle` are the seal's own, as [`sealed_by`] states them.
+/// The cell's seal of the run's record with the groups turned inside its one amendment. The cell's seal amends a record whose first publication failed to exit 1 with no measure and publishes the amended record in the first one's place, only where that first failure reads neither as another writer's entry at the record's name nor as a staging conflict; it leaves what the case stated of its groups, which would read as printed beside no line. So the amended publication carries the groups turned ([`turned`]), and the end that the run prints is turned the same way: where the amendment went through, the record at the name is the one the run prints. No write of the record follows the seal: where the seal kept another writer's entry at the name, or its amended publication failed, the file stays as the seal left it, and the run, which then reads exit 1 with no measure, prints no row. `stood`, `publish`, `retire` and `settle` are the seal's own, as the cell's `sealed_by` of this tree states them; the seal is reached through the tenure's form ([`tenure_form::sealed_over`]), since the start commit's seal takes a publication's result alone.
 pub(super) fn sealed_turned(
     ended: Ended,
     stood: Option<std::fs::File>,
     mut publish: impl FnMut(&[u8]) -> (Option<std::fs::File>, std::io::Result<()>),
-    retire: impl FnOnce(&[std::fs::File]) -> bool,
+    mut retire: impl FnMut(&[std::fs::File]) -> bool,
     settle: impl Fn(&str),
 ) -> Ended {
-    let turning = |line: &[u8]| publish(&turned(line));
-    let mut ended = sealed_by(ended, stood, turning, retire, settle);
+    let mut turning = |line: &[u8]| publish(&turned(line));
+    let mut ended = tenure_form::sealed_over(ended, stood, &mut turning, &mut retire, &settle);
     unsealed(&mut ended.record);
     ended
 }
 
-/// [`sealed_turned`] over the state directory of `inputs`, as the cell's `sealed` seals a record there: the caller holds the directory's owner lock where `locked`, and with no lock the record reads exit 1 with `unsynced` and the seal reads and writes nothing in the directory. The cell's `sealed` keeps its retirement and its sync private to its module, so this module holds the two calls they make: the retirement hands each file of the seal to the cell's `state::unlinked` in turn, and the sync behind a replaced publication and behind a retirement that removed nothing is the cell's `state::sync_directory`, whose failure is said on the error stream.
+/// [`sealed_turned`] over the state directory of `inputs`, as the cell's `sealed` seals a record there: the caller holds the directory's owner lock where `locked`, and with no lock the record reads exit 1 with `unsynced` and the seal reads, writes and removes nothing in the directory. The entry that stood at the record's name, each publication and the retirement are the tree's own, through the tenure's form: the cell's `sealed` keeps its retirement and its sync private to its module, and the start commit's seal holds neither a file of a publication nor a sync. The sync behind a replaced publication and behind a retirement that removed nothing is the cell's `state::sync_directory`, whose failure is said on the error stream.
 fn sealed(inputs: &Inputs, ended: Ended, locked: bool) -> Ended {
     let (dir, name) = (&inputs.state, RECORD);
-    let stood = locked.then(|| state::named(dir, name)).flatten();
+    let stood = locked.then(|| tenure_form::standing(dir, name)).flatten();
     let publish = |line: &[u8]| match locked {
-        true => state::published(dir, name, line),
+        true => tenure_form::published(dir, name, line),
         false => {
             let unlocked = std::io::Error::new(std::io::ErrorKind::WouldBlock, "the owner lock");
             (None, Err(unlocked))
         }
     };
-    let retire = |held: &[std::fs::File]| {
-        let nothing = |file: &&std::fs::File| match state::unlinked(dir, name, file) {
-            Ok(removed) => !removed,
-            Err(error) => state::replaced(&error),
-        };
-        !held.is_empty() && held.iter().filter(nothing).count() == held.len()
-    };
+    let retire = |held: &[std::fs::File]| locked && tenure_form::retired(dir, name, held);
     let settle = |behind: &str| {
         if let Err(error) = state::sync_directory(dir) {
             let kind = error.kind();

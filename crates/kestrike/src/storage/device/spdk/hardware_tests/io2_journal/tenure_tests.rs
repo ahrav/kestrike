@@ -1666,6 +1666,11 @@ fn the_two_forms_of_the_tenure_s_calls_hold_the_same_functions_and_type_names() 
         "tenures",
         "probed",
         "serial_named",
+        "sealed_over",
+        "standing",
+        "published",
+        "retired",
+        "judging_inputs",
         "AdmittedDevice<'d>",
         "HeldDevice",
     ];

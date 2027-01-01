@@ -1,7 +1,9 @@
 //! The tenure's calls of what the tree of the kind's start commit lacks, in this tree's form: each function makes the call that the module makes in this tree, and each type names this tree's type. `tenure_form.start.rs`, which no `mod` line names, holds the same functions with the same signatures and the same type names in the start commit's form, and a lay of the module over that commit puts it in this file's place. A case of `tenure_tests` holds the two files to one list of functions, signatures and type names.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::MutexGuard;
 
 use super::super::cell::binding::{OwnerLock, Recorded};
@@ -10,6 +12,8 @@ use super::super::cell::measure::{Device, Reads, Steps, Tenures};
 use super::super::cell::ops::Outcome;
 use super::super::cell::owner::Shape;
 use super::super::cell::phases::Plan;
+use super::super::cell::record::Ended;
+use super::super::cell::state;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
 use crate::storage::checkpoint::{PossiblyNamed, SuffixBounds, SuffixLimits, WriteRefused};
@@ -170,4 +174,66 @@ pub(super) fn serial_named(
     var: &dyn Fn(&str) -> Option<OsString>,
 ) -> Result<Option<String>, String> {
     super::super::io2::measure::serial_named(var)
+}
+
+/// The cell's seal of a run's end, through the publication, the retirement and the sync of its caller: this tree's `sealed_by`, which holds the entry `stood` that stood at the record's name ahead of the seal, hands `retire` the files of its publications with it, and calls `settle` behind a replaced publication and behind a retirement that removed nothing.
+pub(super) fn sealed_over(
+    ended: Ended,
+    stood: Option<File>,
+    publish: &mut dyn FnMut(&[u8]) -> (Option<File>, io::Result<()>),
+    retire: &mut dyn FnMut(&[File]) -> bool,
+    settle: &dyn Fn(&str),
+) -> Ended {
+    let retire = |held: &[File]| retire(held);
+    super::super::cell::measure::sealed_by(ended, stood, |line| publish(line), retire, settle)
+}
+
+/// The entry that stands at `name` in the state directory `dir` ahead of a seal, as this tree's seal holds it.
+pub(super) fn standing(dir: &Path, name: &str) -> Option<File> {
+    state::named(dir, name)
+}
+
+/// One publication of a record's bytes at `name` in `dir`, as this tree's seal makes it: the file that it wrote, where the writer handed that file back, beside its result.
+pub(super) fn published(dir: &Path, name: &str, bytes: &[u8]) -> (Option<File>, io::Result<()>) {
+    state::published(dir, name, bytes)
+}
+
+/// The retirement of the files `held` of a seal from `name` in `dir`, as this tree's seal makes it: each file is handed to the cell's `state::unlinked` in turn, and the retirement returns whether it was handed a file and no removal removed an entry or failed.
+pub(super) fn retired(dir: &Path, name: &str, held: &[File]) -> bool {
+    let nothing = |file: &&File| match state::unlinked(dir, name, file) {
+        Ok(removed) => !removed,
+        Err(error) => state::replaced(&error),
+    };
+    !held.is_empty() && held.iter().filter(nothing).count() == held.len()
+}
+
+/// The cell's inputs as a judge run of the checker reads them: the state directory for the tool runner's stage file, the tools' path, the checkout the program is handed and the workload file, beside the run and the cycle. Every other member is the measure run's and is nothing here.
+pub(super) fn judging_inputs(
+    (run, cycle): (&str, u64),
+    state: &Path,
+    (tools, top, workload): (PathBuf, PathBuf, PathBuf),
+    limit_s: u64,
+) -> Inputs {
+    Inputs {
+        run: run.to_owned(),
+        cycle,
+        device: PathBuf::new(),
+        bytes: 0,
+        state: state.to_owned(),
+        limit_s,
+        wc_manifest: PathBuf::new(),
+        workload,
+        seed: 0,
+        commit: String::new(),
+        tools,
+        top,
+        class: String::new(),
+        targets: None,
+        shape: None,
+        step: None,
+        hugepages: None,
+        admitted_serial: None,
+        volume_rates: None,
+        composed: false,
+    }
 }

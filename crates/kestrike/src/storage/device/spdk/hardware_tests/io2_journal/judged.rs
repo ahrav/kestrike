@@ -9,7 +9,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 
 use serde_json::{Value, json};
 
@@ -29,6 +29,7 @@ use super::measure::{
     CAPTURE_SAMPLES, FILES, Filed, LOAD_SAMPLES, file_of, filed, id, judge_words, named, taken,
 };
 use super::run::Rows;
+use super::tenure_form;
 
 /// The reason of a run whose record states a cut, or an exit other than 0.
 const CUT: &str = "judged:cut";
@@ -654,34 +655,14 @@ fn judge_of(
 /// What the case's judge runs stand on, read from `var` beside the run, the cycle and the state directory `state`: the tools program, pinned as the measure case pins it, the checkout it is handed and the workload file. The cell's tool runner reads three members of the cell's inputs, the state directory for its stage file, the checkout and the tools' path for a refused start, and the judge's words a fourth, the workload; every other member is the measure run's and is left as nothing here.
 fn judging(
     reader: &Reader<'_>,
-    (run, cycle): (&str, u64),
+    scope: (&str, u64),
     state: &Path,
 ) -> Result<(Inputs, Tools), String> {
     let (tools, top) = (reader.path("TOOLS")?, reader.path("TOP")?);
     let workload = reader.path("WORKLOAD")?;
     let pinned = Tools::pinned(&tools).map_err(|_| Reader::name("TOOLS"))?;
-    let inputs = Inputs {
-        run: run.to_owned(),
-        cycle,
-        device: PathBuf::new(),
-        bytes: 0,
-        state: state.to_owned(),
-        limit_s: JUDGE_S,
-        wc_manifest: PathBuf::new(),
-        workload,
-        seed: 0,
-        commit: String::new(),
-        tools,
-        top,
-        class: String::new(),
-        targets: None,
-        shape: None,
-        step: None,
-        hugepages: None,
-        admitted_serial: None,
-        volume_rates: None,
-        composed: false,
-    };
+    // The two trees' inputs hold other members, so the inputs of a judge run are made through the tenure's form.
+    let inputs = tenure_form::judging_inputs(scope, state, (tools, top, workload), JUDGE_S);
     Ok((inputs, pinned))
 }
 
