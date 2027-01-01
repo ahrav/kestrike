@@ -347,11 +347,107 @@ fn two_runs_that_exchange_the_situations_they_reached_at_equal_counts_are_refuse
     );
 }
 
-/// A run whose lines hold their two counts and no name, as a worker printed them before a run line
-/// named what it reached, gives the judge no run line: each is a scenario line outside the form, the
-/// count line's runs stand on no line, and no name of the situations line stands on a run line.
+/// Writes `names` into the brackets of the run line of `scenario` on `root` and leaves its two counts.
+fn name_run(lines: &mut [Text], scenario: &str, root: u32, names: &[&str]) {
+    let start = Text::from(format!("fleet: scenario {scenario} root {root} "));
+    let found = lines.iter().position(|line| line.starts_with(&start));
+    let at = found.expect("the run line");
+    let [front, observed, identity] = run_parts(&lines[at]);
+    let (counts, _) = observed.split_once(" [").expect("the names");
+    lines[at] = Text::from(format!(
+        "{front}; situations {counts} [{}]; identity {identity}",
+        names.join(", ")
+    ));
+}
+
+/// The items of the sample's situations line: each name with its count, in the line's order.
+fn situation_items(lines: &[Text]) -> Vec<(String, u32)> {
+    let start = Text::from(SITUATIONS);
+    let found = lines.iter().find(|line| line.starts_with(&start));
+    let line = found.expect("the situations line").to_string();
+    let item = |item: &str| {
+        let (name, count) = item.rsplit_once(' ').expect("a name and a count");
+        (name.to_owned(), count.parse().expect("a count"))
+    };
+    line[SITUATIONS.len()..].split(", ").map(item).collect()
+}
+
+/// The judge holds each name of a run line to its scenario's list and counts it: a line names no
+/// situation more often than the list holds it. `handoff` requires `handoff-committed` and
+/// `target-lineage-served`. Two of its runs that each name one of the two twice keep every count: each
+/// line counts two of two, each name is one the scenario requires, and each name stands in as many
+/// places of the run lines as before. The judge refuses both lines. It holds a hostile run the same
+/// way: `restart-stale-current-read` requires `restart-regressed` alone, and its run that names
+/// `fault-healed`, which another entry requires, is refused, though the situations line counts the
+/// names as the run lines hold them. The judge holds no order: it takes a legal and a hostile run that
+/// name what their scenarios require in another order.
 #[test]
-fn a_run_whose_lines_name_no_situation_is_read_as_no_run_line() {
+fn a_name_counts_once_for_each_place_of_its_scenario_s_list_on_a_legal_and_a_hostile_run() {
+    let (row, sample) = fleet_sample();
+    let handoff = ["handoff-committed", "target-lineage-served"];
+    assert_eq!(declared_situations(&row, "handoff"), handoff);
+    let hostile = |name: &str| {
+        let names = super::text_list(super::at(&row, &["hostile", name, "situations"]));
+        names.iter().map(ToString::to_string).collect::<Vec<_>>()
+    };
+    assert_eq!(hostile("restart-stale-current-read"), ["restart-regressed"]);
+    assert_eq!(
+        hostile("restart-lost-write"),
+        ["fault-healed", "restart-regressed"]
+    );
+
+    let mut lines = sample.clone();
+    name_run(&mut lines, "handoff", 2, &[handoff[0], handoff[0]]);
+    name_run(&mut lines, "handoff", 3, &[handoff[1], handoff[1]]);
+    assert_eq!(
+        reasons(&row, &lines),
+        [
+            "handoff root 2 reaches ['handoff-committed', 'handoff-committed'], the row names ['handoff-committed', 'target-lineage-served'] for its scenario",
+            "handoff root 3 reaches ['target-lineage-served', 'target-lineage-served'], the row names ['handoff-committed', 'target-lineage-served'] for its scenario",
+        ]
+    );
+
+    let mut lines = sample.clone();
+    name_run(
+        &mut lines,
+        "restart-stale-current-read",
+        2,
+        &["fault-healed"],
+    );
+    let lines = recounted(&lines, |items| {
+        for (name, count) in items {
+            match name.as_str() {
+                "fault-healed" => *count += 1,
+                "restart-regressed" => *count -= 1,
+                _ => {}
+            }
+        }
+    });
+    assert_eq!(
+        reasons(&row, &lines),
+        [
+            "restart-stale-current-read root 2 reaches ['fault-healed'], the row names ['restart-regressed'] for its scenario"
+        ]
+    );
+
+    let mut lines = sample.clone();
+    name_run(&mut lines, "handoff", 2, &[handoff[1], handoff[0]]);
+    name_run(
+        &mut lines,
+        "restart-lost-write",
+        4,
+        &["restart-regressed", "fault-healed"],
+    );
+    assert_eq!(reasons(&row, &lines), Vec::<String>::new());
+}
+
+/// A run whose lines hold their two counts and no bracketed field, as a worker printed them before a
+/// run line named what it reached, gives the judge no run line: each is a scenario line outside the
+/// form, the count line's runs stand on no line, and each name of the situations line stands in no
+/// place of a run line. The row's verdict on that run gives no credit: the member expression takes no
+/// line of it as a member, and the judge's reasons follow the three of the members.
+#[test]
+fn a_run_whose_lines_hold_no_bracketed_field_is_read_as_no_run_line_and_earns_no_credit() {
     let (row, mut lines) = fleet_sample();
     let mut runs = 0;
     for line in &mut lines {
@@ -364,23 +460,37 @@ fn a_run_whose_lines_name_no_situation_is_read_as_no_run_line() {
         runs += 1;
     }
     assert_eq!(runs, 2000);
-    let found = reasons(&row, &lines);
-    assert_eq!(
-        found[..3],
-        [
-            "2000 scenario lines are outside the run line's form",
-            "the count line names 1920 legal and 80 hostile runs, the lines 0 and 0",
-            "0 hostile runs, [] among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80",
-        ]
-    );
-    assert!(found.len() > 3, "{found:?}");
-    for reason in &found[3..] {
-        assert!(
-            reason.starts_with("the situations line counts ")
-                && reason.ends_with(", 0 runs reach it"),
-            "{reason}"
-        );
+    let mut expected: Vec<String> = [
+        "2000 scenario lines are outside the run line's form",
+        "the count line names 1920 legal and 80 hostile runs, the lines 0 and 0",
+        "0 hostile runs, [] among those repeated or outside roots 1 to 16, where the row's hostile scenarios need 80",
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let items = situation_items(&lines);
+    assert!(items.len() > 100, "{items:?}");
+    expected.extend(items.iter().map(|(name, count)| {
+        format!("the situations line counts {count} of {name}, 0 runs reach it")
+    }));
+    assert_eq!(reasons(&row, &lines), expected);
+
+    let unlabelled = Text::from(UNLABELLED);
+    let (own, swept): (Vec<Text>, Vec<Text>) = lines
+        .into_iter()
+        .partition(|line| line.starts_with(&unlabelled));
+    let inventory = declared();
+    let (credited, found) = fleet_verdict(long_run_lane(&inventory), &two_tests(&swept, &own));
+    assert!(!credited);
+    let members = [
+        "skipped members ['",
+        "unexpected members ['",
+        "repeated members ['",
+    ];
+    assert_eq!(found.len(), members.len() + expected.len());
+    for (reason, start) in found.iter().zip(members) {
+        assert!(reason.starts_with(start), "no reason of {start}");
     }
+    assert_eq!(found[members.len()..], expected);
 }
 
 /// The digest row of `name` on root 1 under `label` in `credit`: `process 1 ` and `process 2 ` name the
@@ -967,7 +1077,8 @@ fn long_run_lane(inventory: &Value) -> &Value {
 }
 
 /// The run of a target whose harness prints each case's lines ahead of its outcome: `outcomes` between
-/// the target's header and a passing summary of as many cases as `outcomes` holds outcome lines.
+/// the target's header and a passing summary. The summary counts the lines `test NAME ... ok` of
+/// `outcomes` and no other outcome.
 fn harness_run(outcomes: &str) -> Text {
     let ran = outcomes
         .lines()
@@ -1136,4 +1247,48 @@ fn the_sample_run_files_each_fleet_line_under_its_test_and_one_row_moved_is_refu
             ]
         )
     );
+}
+
+/// The row's member expression takes a run line's bracketed field in the form the judge reads and in
+/// no other: no name, or names joined by a comma and a blank. A line whose field reads `[a,b]` or
+/// `[, ]` is outside the judge's form, and the member expression takes it for no member either: it
+/// reads the scenario's bare name on it, so the member of that run is skipped. The judge's reasons
+/// follow the two of the members.
+#[test]
+fn the_member_expression_takes_the_bracketed_field_in_the_judge_s_form_alone() {
+    let inventory = declared();
+    let lane = long_run_lane(&inventory);
+    let (_, sample) = fleet_sample();
+    let names = ["handoff-committed", "target-lineage-served"];
+    let counts: Vec<u32> = situation_items(&sample)
+        .into_iter()
+        .filter(|(name, _)| names.contains(&name.as_str()))
+        .map(|(_, count)| count)
+        .collect();
+    assert_eq!(counts.len(), 2);
+    let unlabelled = Text::from(UNLABELLED);
+    for field in ["handoff-committed,target-lineage-served", ", "] {
+        let mut lines = sample.clone();
+        name_run(&mut lines, "handoff", 2, &[field]);
+        let (own, swept): (Vec<Text>, Vec<Text>) = lines
+            .into_iter()
+            .partition(|line| line.starts_with(&unlabelled));
+        let mut expected = vec![
+            "skipped members ['handoff root 2']".to_owned(),
+            "unexpected members ['handoff']".to_owned(),
+            "1 scenario lines are outside the run line's form".to_owned(),
+            "the count line names 1920 legal and 80 hostile runs, the lines 1919 and 80".to_owned(),
+        ];
+        for (name, count) in names.iter().zip(&counts) {
+            expected.push(format!(
+                "the situations line counts {count} of {name}, {} runs reach it",
+                count - 1
+            ));
+        }
+        assert_eq!(
+            fleet_verdict(lane, &two_tests(&swept, &own)),
+            (false, expected),
+            "[{field}]"
+        );
+    }
 }

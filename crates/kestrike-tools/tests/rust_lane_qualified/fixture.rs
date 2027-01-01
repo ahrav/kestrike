@@ -9,7 +9,7 @@ use kestrike_tools::json::Value;
 
 use crate::pre_push_checks::push::{Run, top};
 
-use crate::recorded_support::head_form::{held_names, named_run};
+use crate::recorded_support::head_form::named_run;
 use crate::rust_lane::receipt::{credit, items, member, parsed, string, words};
 use crate::rust_lane::{LIMIT, Lane};
 use crate::rust_lane_asan_qemu::install_unsanitized;
@@ -21,19 +21,25 @@ const STEP: Duration = Duration::from_secs(120);
 static FIXTURES: LazyLock<Value> = LazyLock::new(|| parsed(include_str!("fixtures.json")));
 
 /// The recorded lines, each run line of the fleet's scenarios as the head's judge reads it. The recording predates
-/// the names on a run line, so a recorded run line takes, behind its two counts, the names that the checkout's
-/// `fleet-scenarios` row holds for its scenario: a passing run reaches each of them and names them in that order.
+/// the names on a run line, so a recorded run line takes, behind its two counts, the names that a run of the worker
+/// printed for its scenario. Those lists stand under `reached` of the `long-run` fixture, copied from the member
+/// lines of one run of the two fleet cases, each scenario's as it stood on all 16 roots. They are no copy of the
+/// inventory's row: where the row's list for a scenario and the run's differ, the judge refuses the fixture's lines.
+/// A recorded run line of a scenario that `reached` does not hold takes the name `unnamed` for each situation it
+/// counts, which the judge refuses where a span uses the line.
 static WITNESSES: LazyLock<Vec<String>> = LazyLock::new(|| {
     let recorded = read("crates/kestrike-tools/src/selector/pattern_recorded.json");
-    let inventory = parsed(&read("scripts/test-inventory.json"));
-    let lane = member(member(&inventory, "qualified"), "long-run");
-    let scenarios = items(member(lane, "rows"))
-        .iter()
-        .find(|row| string(member(row, "id")) == "fleet-scenarios");
-    let Some(Value::Object(row)) = scenarios else {
-        panic!("the long-run lane holds the row fleet-scenarios")
+    let Value::Object(reached) = member(member(&FIXTURES, "long-run"), "reached") else {
+        panic!("the long-run fixture holds the situations each scenario's run reached")
     };
-    let held = |scenario: &str, legal: bool| held_names(row, scenario, legal);
+    let held = |scenario: &str, _: bool| -> Vec<&'static str> {
+        let names = reached.get(scenario).map(items).unwrap_or_default();
+        let name = |name: &'static Value| match name {
+            Value::String(name) => name.to_str().expect("a name of scalar values"),
+            other => panic!("a situation's name, not {other:?}"),
+        };
+        names.iter().map(name).collect()
+    };
     words(member(&parsed(&recorded), "lines"))
         .into_iter()
         .map(|line| named_run(&line, "unnamed", held).unwrap_or(line))

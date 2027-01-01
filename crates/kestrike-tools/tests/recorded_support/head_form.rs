@@ -37,7 +37,8 @@ const MOST_NAMED: usize = 9;
 /// `hostile` table for any other, in their order and from the first again where the count passes them,
 /// and the first name of the witness, once for each place, for a scenario that table does not name
 /// or names without a name. The recorded member expression holds the two counts and the identity; the
-/// rule writes the form of the bracketed names ahead of each identity it holds. Every other line stays
+/// rule writes the judge's form of the bracketed field ahead of each identity it holds, in each of its
+/// alternatives: no name, or names of `[a-z0-9-]` joined by `, `. Every other line stays
 /// as it is.
 ///
 /// A case's edits stand in the recording's form, so the cases write the edited row and lines. A row
@@ -85,7 +86,9 @@ pub(crate) fn head_form(row: &Value, lines: &[Text]) -> (Value, Vec<Text>, Vec<T
         && let Value::String(member) = member
         && let Some(member) = member.to_str()
     {
-        let named = member.replace("; identity ", r" \[[a-z0-9, -]*\]; identity ");
+        // The judge's form of the names: none, or names of `[a-z0-9-]` joined by `, `.
+        const LIST: &str = r" \[(?:[a-z0-9-]+(?:, [a-z0-9-]+)*)?\]; identity ";
+        let named = member.replace("; identity ", LIST);
         head.insert("member", Value::String(Text::from(named)));
     }
     if let Some(Value::Array(groups)) = recorded.get("judged") {
@@ -190,7 +193,7 @@ fn digest_rows(scenarios: &[(&str, &str)], label: &str) -> Vec<Text> {
 /// `scenario`: those of the group of `judged` that lists it where `legal`, and those of its entry in
 /// `hostile` otherwise. It gives none for a scenario that table does not hold and for `situations`
 /// that are no list, and it leaves out a name that is no string of scalar values.
-pub(crate) fn held_names<'a>(row: &'a Object, scenario: &str, legal: bool) -> Vec<&'a str> {
+fn held_names<'a>(row: &'a Object, scenario: &str, legal: bool) -> Vec<&'a str> {
     let lists = |group: &Object| match group.get("scenarios") {
         Some(Value::Array(scenarios)) => scenarios
             .iter()
@@ -223,8 +226,11 @@ pub(crate) fn held_names<'a>(row: &'a Object, scenario: &str, legal: bool) -> Ve
 /// `named_run` writes a recorded run line with the names of the situations it reached, in brackets
 /// behind its two counts: as many names as it counts reached, from `held` of the line's scenario and
 /// of whether its profile is the legal one, in their order and from the first again where the count
-/// passes them, and `first` for each place where `held` gives none. It returns `None` for a line that
-/// is no run line in the recording's form up to its counts, and for one that counts more than
+/// passes them, and `first` for each place where `held` gives none. The rule finds a run line by its
+/// delimiters and checks no other syntax of it: the line starts with `fleet: scenario `, holds
+/// `; identity `, and ahead of the last of those `; situations ` with two counts of ASCII digits joined
+/// by ` of `; the scenario is the word behind the start and the profile the last word ahead of the
+/// first `: `. It returns `None` for every other line, and for one that counts more than
 /// [`MOST_NAMED`] situations reached.
 pub(crate) fn named_run<'a>(
     line: &str,
