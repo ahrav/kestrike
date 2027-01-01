@@ -156,7 +156,10 @@ fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link
 /// fraction, a list or an object, the wide row reads no count there, so the byte row tickets the failure. The
 /// absent member is an arm of its own beside the null that a sealed report states: an evaluator that takes
 /// whatever is not null for a known count passes the null and sets the byte row aside for a flag, and one that
-/// compares with null alone would set it aside for a member that the entry does not hold.
+/// compares with null alone would set it aside for a member that the entry does not hold. The last rise that a wide
+/// count can show, onto 4,294,967,294, beside a byte count that stands at 254, is the wide row's alone: an
+/// evaluator that takes the largest wide count for the value that states none fires the byte row there, which
+/// reads 254, or loses the wide row's ticket.
 #[test]
 fn a_byte_row_stands_aside_for_a_wide_count_that_the_wide_row_can_read_and_for_nothing_else() {
     use serde_json::{Value, json};
@@ -208,6 +211,24 @@ fn a_byte_row_stands_aside_for_a_wide_count_that_the_wide_row_can_read_and_for_n
             assert_eq!(places(byte, "ticket", &inputs), NEVER, "{byte}: {count}");
             assert_eq!(places(wide, "ticket", &inputs), NEVER, "{wide}: {count}");
         }
+    }
+    let last = [4_294_967_293, 4_294_967_294].map(|wide| {
+        report(VolumeEntry {
+            read_errors: Some(254),
+            write_errors: Some(254),
+            read_failed: Some(wide),
+            write_failed: Some(wide),
+            ..controls::owner()
+        })
+    });
+    let inputs = accepted("the last wide rise", &last);
+    for (byte, wide) in [
+        ("read-failed-byte", "read-failed"),
+        ("write-failed-byte", "write-failed"),
+    ] {
+        let who = "the rise onto 4,294,967,294 beside a byte of 254";
+        assert_eq!(places(byte, "ticket", &inputs), NEVER, "{byte}: {who}");
+        assert_eq!(places(wide, "ticket", &inputs), [1], "{wide}: {who}");
     }
 }
 
