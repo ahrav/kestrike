@@ -27,7 +27,7 @@ use super::super::instants::{DEFAULT_PACE_MS, DEFAULT_ROUNDS, Given, line};
 use super::super::instants_tests::captured_undeferred;
 use super::super::owner_tests::{Doubled, Run, rig, shape};
 use super::super::reading_tests::By;
-use super::block::{Block, Tag};
+use super::block::{Block, Start, Tag};
 use super::commands::pending;
 use super::desk::{Armed, Shared, TURNS, laid};
 use super::disk::{Kept, Recorder};
@@ -338,6 +338,15 @@ pub(super) fn asks(state: &Path, number: u64, act: Act) {
     asks_as(state, number, SESSION, act);
 }
 
+/// What a block names the start 1 of `state` by: the first 32 digits of its record's digest.
+pub(super) fn start_in(state: &Path) -> Start {
+    started_as(&digest(state))
+}
+
+pub(super) fn started_as(digest: &str) -> Start {
+    digest.as_bytes()[..32].try_into().unwrap()
+}
+
 /// The digest of the start record that stands for the start 1, which each ask to it and each answer of its disk states.
 pub(super) fn digest(state: &Path) -> String {
     let record = state::read(state, "cell-start.1").unwrap();
@@ -392,12 +401,13 @@ fn standing(setup: &Setup) -> Option<Value> {
     text.map(|text| serde_json::from_str(&text).unwrap())
 }
 
-fn block(extent: usize, sequence: u64) -> Vec<u8> {
+fn block(state: &Path, extent: usize, sequence: u64) -> Vec<u8> {
     let block = Block {
         tag: Tag::Pending,
         session: SESSION,
         extent: extent as u64,
         sequence,
+        start: start_in(state),
     };
     block.bytes()
 }
@@ -532,7 +542,8 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
             .map(|(_, bytes)| bytes.clone())
             .collect()
     };
-    let blocks = [(0, 1), (1, 2), (2, 3), (3, 4)].map(|(extent, at)| block(extent, at));
+    let blocks =
+        [(0, 1), (1, 2), (2, 3), (3, 4)].map(|(extent, at)| block(&setup.state, extent, at));
     assert_eq!(written(0), blocks);
     let ranges = units.map(|start| json!([start, start + 4096]));
     let of = json!({
@@ -553,7 +564,10 @@ fn the_stream_keeps_one_write_out_for_each_named_extent_until_a_terminal_deposes
         [tokens[1], tokens[2]],
         "each ended extent's next write"
     );
-    assert_eq!(written(EXTENTS), [block(1, 5), block(2, 6)]);
+    assert_eq!(
+        written(EXTENTS),
+        [block(&setup.state, 1, 5), block(&setup.state, 2, 6)]
+    );
     inner.ends(tokens[0], CONFLICT);
     turned(&mut disk, 8);
     assert_eq!(
@@ -985,7 +999,10 @@ fn an_ask_of_another_session_than_the_accepted_open_s_is_taken_by_no_look() {
         record,
         "the running stream keeps its session"
     );
-    let block = |extent, sequence| (inner.own(0)[extent], block(extent, sequence));
+    let block = |extent, sequence| {
+        let bytes = block(&setup.state, extent, sequence);
+        (inner.own(0)[extent], bytes)
+    };
     assert_eq!(inner.0.borrow().bytes[EXTENTS], block(0, 5));
 }
 
@@ -1569,7 +1586,8 @@ fn an_extent_whose_submit_unwound_takes_no_command_until_its_write_ends() {
         "the extent's next write behind the terminal"
     );
     // The unwound write keeps its number and its place in the count, and its terminal lands on the one stream.
-    let sequences = [(1, 2), (2, 3), (3, 4), (0, 5)].map(|(extent, at)| block(extent, at));
+    let sequences =
+        [(1, 2), (2, 3), (3, 4), (0, 5)].map(|(extent, at)| block(&setup.state, extent, at));
     let written: Vec<_> = inner
         .0
         .borrow()

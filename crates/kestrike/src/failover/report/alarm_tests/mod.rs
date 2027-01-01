@@ -1727,12 +1727,29 @@ pub(crate) fn firing_times(row: &Value, steps: &[controls::Step]) -> (Vec<u64>, 
 /// Each report row of `catalog` that fires over `steps`, with its count of firings, in catalog order. Every record
 /// of `steps` is one the readers accept.
 fn report_rows_fired(catalog: &Value, steps: &[controls::Step]) -> Vec<(String, usize)> {
-    let inputs = accepted("the report rows", steps);
+    rows_fired(catalog, &accepted("the report rows", steps))
+}
+
+/// Each shipped report row that fires over the decoded `reports`, each beside the time it was sealed at, with its
+/// count of firings, in catalog order.
+pub(crate) fn report_rows_over<'a>(
+    reports: impl IntoIterator<Item = (u64, &'a crate::failover::report::HostReport)>,
+) -> Vec<(String, usize)> {
+    let read = |(at_us, report)| Input::Record {
+        at_us,
+        source: "report",
+        view: crate::failover::report::tests::view(report),
+    };
+    let inputs: Vec<Input> = reports.into_iter().map(read).collect();
+    rows_fired(&catalog(), &inputs)
+}
+
+fn rows_fired(catalog: &Value, inputs: &[Input]) -> Vec<(String, usize)> {
     let rows = catalog["rows"].as_array().unwrap();
     (rows.iter())
         .filter(|row| row["source"] == "report")
         .filter_map(|row| {
-            let count = evaluate(row, &inputs, Deltas::ResetAware).len();
+            let count = evaluate(row, inputs, Deltas::ResetAware).len();
             (count > 0).then(|| (row["id"].as_str().unwrap().to_owned(), count))
         })
         .collect()

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 44 |
+| Revision | 45 |
 | Status | DRAFT |
 | Outcome | The zone's reconciler starts no new attach and runs no replacement step past the correlated hold's write and the mark of a lost disk that one host reaches while the hold is set, and its deploy gate admits no planned restart, handoff or host move; once it is cleared the hold stops none of them. A run that cannot read back its claim on an inherited hold at step 1 leaves the hold set, releases the lock and stops. A run of RB-zone-return records its claim at step 1 under its own hold as well, ahead of any write of the flag; where it cannot read that claim back there, it writes no flag, leaves the hold as read, releases the lock, stops and starts no host. |
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
@@ -841,7 +841,7 @@ escalate to `{escalation_owner}` with the rows.
   an owner the loop counts as lost: the owner reads lost, or it holds
   no live attach of the active volume (`need_of`). That reading does not show that no owner serves the shard: read
   the shard record and the owner's last host report ([reading a host report](README.md#reading-a-host-report)), as
-  step G1 of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, before concluding it. The file that
+  step G1 of [RB-route-standby-capacity](RB-route-standby-capacity.md) states, before concluding it. A last report that is old or lacks the entry shows no outage. The file that
   holds a host's report is `TBD - BLOCKS EXECUTION`: until one exists, whether an owner still serves such a shard
   stays undecided. A fresh need waits until a candidate that already holds a live attach entry of the active
   volume is reserved and designated, which the hold allows where that entry needs no `Attach`, or until the hold

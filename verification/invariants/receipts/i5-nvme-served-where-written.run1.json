@@ -1,0 +1,40 @@
+{
+  "key": {
+    "row": "i5-nvme-served-where-written",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i5-nvme-served-where-written",
+      "--job",
+      "tlc",
+      "--module",
+      "pr",
+      "--record",
+      "saved-state-is-served-only-on-its-device-in-its-generation"
+    ],
+    "inputs": {
+      "tla/Device.tla": "857b35f9708c47a15a7e11ef63b56caa5a5f30f71d38222652710d8575e79ed5"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "saved-state-is-served-only-on-its-device-in-its-generation: tlc credited at a131ec793089df6a134441aae75a8d140e292ae5; device: ok; device-old-serve: ok; DevNoOtherUnderPending: Error: Invariant DevNoOtherUnderPending is violated.; DevNoOtherUnderCommitted: Error: Invariant DevNoOtherUnderCommitted is violated.; DevNoBlankDevice: Error: Invariant DevNoBlankDevice is violated.; DevNoReplacementServed: Error: Invariant DevNoReplacementServed is violated.; DevNoSupersededRefusal: Error: Invariant DevNoSupersededRefusal is violated.; DevNoRedrawnLabel: Error: Invariant DevNoRedrawnLabel is violated.; DevNoLastGeneration: Error: Invariant DevNoLastGeneration is violated.; DevNoOtherUnderNoLabel: Error: Action property DevNoOtherUnderNoLabel is violated.; DevNoRaceLoss: Error: Action property DevNoRaceLoss is violated.; DevNoLateRootAdmitted: Error: Action property DevNoLateRootAdmitted is violated.; control open-skips-label-compare: Error: Invariant SupersededNeverServed is violated.; control open-admits-blank-device: Error: Invariant BlankNeverServed is violated.; control successor-keeps-label: Error: Invariant ReplacementIsNewGeneration is violated.; control kept-label-serves-old-state: Error: Invariant ServedWhereWritten is violated.; control successor-without-version: Error: Invariant RecordNotBelowEnrolled is violated.; control stale-successor-enrolls-twice: Error: Invariant EnrollsOneDevice is violated.; control attach-keeps-old-tenure: Error: Invariant LowerRootsNeverServed is violated.; control provider-statement-false: Error: Invariant ServedWhereWritten is violated.; control commit-after-one-root: Error: Action property CommitAfterBothRoots is violated.; control open-refuses-late-root: Error: Invariant LabelRootNeverRefused is violated."
+  },
+  "run": {
+    "started": "2026-12-31T15:28:50Z",
+    "seconds": 17.537,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "3ba5af6611a4b8ee7edd974dc9b8251f4b21440a82132058004851f77d0979df"
+  }
+}

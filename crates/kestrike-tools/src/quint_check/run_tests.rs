@@ -16,6 +16,8 @@ use crate::quint_check::recorded_tests;
 mod cases;
 #[path = "run_family_tests.rs"]
 mod family;
+#[path = "run_session_tests.rs"]
+mod session;
 
 const SHIMS: &str = include_str!("run_shims_recorded.json");
 const SHORT: Duration = Duration::from_secs(1);
@@ -591,7 +593,7 @@ fn an_absent_log_leaf_refuses_even_while_the_case_holds_the_file() {
     let error = io::Error::from_raw_os_error(libc::ENOENT);
     assert_eq!(
         read_case_log(&log, &path),
-        Err(format!("{}: {error}", path.display()))
+        Err(format!("{path:?}: {error}"))
     );
 }
 
@@ -606,10 +608,7 @@ fn a_log_symlink_to_the_held_file_refuses() {
 
     assert_eq!(
         read_case_log(&log, &path),
-        Err(format!(
-            "{}: is not the log opened for this case",
-            path.display()
-        ))
+        Err(format!("{path:?}: is not the log opened for this case"))
     );
 }
 
@@ -776,8 +775,7 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
         let directory = scratch.0.join(below);
         fs::create_dir_all(&directory).unwrap();
         let sentence = format!(
-            "{}: holds a colon, so its bin cannot be one entry of the case's PATH",
-            directory.display()
+            "{directory:?}: holds a colon, so its bin cannot be one entry of the case's PATH"
         );
         for session in [false, true] {
             let refused =
@@ -794,6 +792,29 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
     let quiet = ("CARGO_TERM_QUIET".into(), "false".into());
     assert_eq!(taken, Ok(vec![("PATH".into(), path), quiet]));
     assert!(sibling.join("bin/quint").is_file());
+}
+
+/// A sentence names its path in a form from which a reader can tell which path it was: a byte
+/// outside UTF-8 and a line feed stand as escapes between double quotes, so the path's field stays
+/// one line, and two names that differ in such a byte alone give two sentences. A backslash of the
+/// name stands doubled, so a name that spells an escape reads otherwise than the byte it spells.
+#[test]
+fn a_path_sentence_escapes_a_byte_outside_utf_8_and_a_line_feed_between_double_quotes() {
+    let scratch = Scratch::new("quint-path-form");
+    let exists = io::Error::from_raw_os_error(libc::EEXIST);
+    let parent = format!("{:?}", scratch.0);
+    let parent = parent.strip_suffix('"').unwrap();
+    for (name, written) in [
+        (&b"out\xffput"[..], r"out\xFFput"),
+        (b"out\xfeput", r"out\xFEput"),
+        (b"out\nput", r"out\nput"),
+        (br"out\xFFput", r"out\\xFFput"),
+    ] {
+        let standing = scratch.0.join(OsStr::from_bytes(name));
+        fs::create_dir(&standing).unwrap();
+        let sentence = format!("{parent}/{written}\": {exists}");
+        assert_eq!(mkdir(&standing), Err(sentence));
+    }
 }
 
 #[test]
