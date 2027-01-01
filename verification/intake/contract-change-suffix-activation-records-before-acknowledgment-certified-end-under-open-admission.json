@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-suffix-activation-records-before-acknowledgment-certified-end-under-open-admission",
+  "kind": "contract-change",
+  "changed": "The invariant of the record suffix-activation-records-before-acknowledgment reads otherwise in one clause: \"an evicted, an invalidated and a replaced slot's units stay held behind that persistence until the certified end that the store acknowledged lies past the block\" reads \"an evicted, an invalidated and a replaced slot's units stay held behind that persistence, while the storage's admission is open and for a slot whose removal is recorded, until the certified end that the store acknowledged lies past the block\".",
+  "property_action": {
+    "action": "none",
+    "reason": "The hold up to the certified end names open admission and a recorded removal, as the clauses beside it do. No test, control, judgment or test outcome changes."
+  }
+}
