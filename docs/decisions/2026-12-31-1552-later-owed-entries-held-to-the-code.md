@@ -25,7 +25,10 @@ day stays, and no entry's decision changes.
 
 Eight of the ten changed entries ended, as the reading found them, with
 a sentence that opens "This entry changed on", which another change
-wrote. The reading held each of those sentences against the history as
+wrote. The date in each of those eight sentences is the day on which the
+code that the changed words state reached the base branch, and not the
+day the words came onto the page, which is 31 December 2026 for all
+eight. The reading held each of those sentences against the history as
 well and changed no word of one; where such an entry gains a sentence of
 this reading, it stands behind that one.
 
@@ -87,4 +90,8 @@ and the entry of 2026-12-21 that opens "The record write for a caller
 that replaces the file it read publishes by an exchange": each named an
 entry by its date and its heading where the heading holds several
 entries of that day, and now names the one it means by its opening
-words.
+words. One of those references stands outside the words that the landing
+changed: the entry of 2026-12-17 names "the entry of 2026-12-25 below"
+in a sentence that the landing left as it was. The reading narrowed it
+with the others of its kind and held no other word of that entry outside
+the words the landing changed.
