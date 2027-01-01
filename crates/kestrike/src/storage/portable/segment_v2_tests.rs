@@ -4096,6 +4096,110 @@ fn the_production_start_reader_over_absent_files_reads_missing_and_waits_for_not
     }
 }
 
+/// The bound that the owner program waits with at its start.
+const OWNER_WAIT: Duration = Duration::from_secs(5);
+
+/// A composition whose restart is judged by a start's clock over `live`'s segment.
+fn restarting(live: &Rc<Live>) -> crate::host::plan::Hosted {
+    use crate::host::plan::{Hosted, RestartClock};
+    let opened = Rc::clone(live);
+    let clock = super::segment_v2::StartClock::opening(
+        &soak_contract(START_WIDTH),
+        OWNER_WAIT,
+        move || Some(opened.reader(true)),
+    );
+    Hosted::of(
+        RestartClock::Anew(Box::new(clock)),
+        crate::storage::LinuxPlatform,
+        Box::new(crate::storage::BootClock::default()),
+        crate::storage::EngineBudget::new(0),
+    )
+}
+
+/// A daemon's process and its segment, with one trusted ask of the restart's clock behind them.
+fn asked_beside_a_daemon(name: &str) -> (Rc<Live>, Pending, crate::host::plan::Hosted) {
+    let live = Rc::new(Live::new(name));
+    live.device();
+    live.made(2);
+    let daemon = sleeper();
+    live.records(&daemon, &live.segment);
+    let mut hosted = restarting(&live);
+    let _ = hosted.ask();
+    std::thread::sleep(SPACED);
+    live.publish(4);
+    let ahead = hosted.ask();
+    assert_eq!(
+        (cause(ahead.reading), ahead.waits),
+        (None, false),
+        "premise: an ask behind the daemon's next write is trusted"
+    );
+    (live, daemon, hosted)
+}
+
+/// A reader that the composition kept from its start reads `UnorderedWriter` at the ask and `NoWriterUpdate` at the
+/// retry.
+#[test]
+fn a_restart_asked_twice_behind_a_restarted_daemon_is_admitted_at_the_retry() {
+    let (live, mut first, mut hosted) = asked_beside_a_daemon("segment-v2-asked-twice");
+    first.kill().unwrap();
+    first.wait().unwrap();
+    std::fs::remove_file(&live.segment).unwrap();
+    live.made(2);
+    let mut second = sleeper();
+    live.records(&second, &live.segment);
+    std::thread::sleep(SPACED);
+    live.publish(4);
+    let ask = hosted.ask();
+    std::thread::sleep(SPACED);
+    live.publish(6);
+    let retry = hosted.ask();
+    second.kill().unwrap();
+    second.wait().unwrap();
+    assert_eq!(
+        (cause(retry.reading), retry.waits),
+        (None, false),
+        "the retry behind {ask:?}"
+    );
+    assert!(ask.waits, "the ask is refused: {ask:?}");
+}
+
+/// With `removed`, the segment's path names no file, as behind a stop that takes the daemon's runtime directory.
+#[test]
+fn a_restart_asked_behind_a_daemon_that_stays_away_ends_untrusted_within_the_bound() {
+    for removed in [false, true] {
+        let (live, mut daemon, mut hosted) = asked_beside_a_daemon("segment-v2-asked-away");
+        daemon.kill().unwrap();
+        daemon.wait().unwrap();
+        if removed {
+            std::fs::remove_file(&live.segment).unwrap();
+        }
+        std::thread::sleep(SPACED);
+        let begun = std::time::Instant::now();
+        let (mut asks, mut waits) = (0, true);
+        while waits {
+            assert!(begun.elapsed() < OWNER_WAIT, "{asks} asks wait on");
+            if asks > 0 {
+                std::thread::sleep(SPACED);
+            }
+            let ask = hosted.ask();
+            assert_ne!(ask.reading.trust, Trust::Trusted, "ask {asks}: {ask:?}");
+            (asks, waits) = (asks + 1, ask.waits);
+        }
+        assert_eq!(asks == 1, removed, "{asks} asks");
+    }
+}
+
+#[test]
+fn a_restart_asked_again_beside_the_same_daemon_is_admitted_at_the_first_ask() {
+    let (live, mut daemon, mut hosted) = asked_beside_a_daemon("segment-v2-asked-again");
+    std::thread::sleep(SPACED);
+    live.publish(6);
+    let ask = hosted.ask();
+    daemon.kill().unwrap();
+    daemon.wait().unwrap();
+    assert_eq!((cause(ask.reading), ask.waits), (None, false), "{ask:?}");
+}
+
 #[test]
 fn a_reader_whose_first_reading_ends_its_wait_with_no_trust_is_dropped_behind_that_reading() {
     let now = Rc::new(Cell::new(MONO));
