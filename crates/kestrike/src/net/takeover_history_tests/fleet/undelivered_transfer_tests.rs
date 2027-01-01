@@ -163,7 +163,7 @@ fn handed(report: &Report, what: &str) -> Handed {
         };
         if read.writer.host == target {
             let entry = read.entries.iter().find(|entry| of(&entry.shard));
-            ended = entry.map_or(ended, |entry| entry.ended);
+            ended = entry.and_then(|entry| entry.ended);
         }
     }
     Handed {

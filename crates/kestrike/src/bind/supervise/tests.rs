@@ -1035,10 +1035,10 @@ fn ended_with_its_starter(
 
 /// The premise of a starter's end: an exec of `/bin/sh` leaves this process's SELinux domain as it is. The kernel
 /// drops a request for a signal at the starter's end where the exec changes the domain, so no launch of the stub
-/// holds one there. A unit that names a script as its program runs it in the service manager's own domain, which
-/// an exec of `/bin/sh` leaves; one that names `/usr/bin/bash` with the script does not.
+/// holds one there. The installed policy and the unit decide whether one does; `docs/agents/ci.md` states the
+/// unit's form that kept the domain on the hosts it names.
 ///
-/// A kernel that gives no domain to read has none to change, and the check then holds.
+/// Where this process's domain does not read, the premise stays unchecked, and the case judges the child's end.
 fn an_exec_keeps_the_domain() {
     crate::exact_child::child_only();
     let text = |bytes: &[u8]| {

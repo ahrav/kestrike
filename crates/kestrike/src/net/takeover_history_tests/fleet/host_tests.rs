@@ -12983,9 +12983,20 @@ fn a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_besid
         let counts = owners::WaitCounts::default();
         let mut client = fleet.standby_client(member, &counts);
         let volume = crate::storage::store::Key::Volume(fleet.cells[at].placement.volume);
-        let _ = client.read::<crate::failover::records::VolumeRecord>(volume);
-        let _ = client.read::<ShardRecord>(crate::storage::store::Key::Shard(read.shard));
+        let shard = crate::storage::store::Key::Shard(read.shard);
+        (client.read::<crate::failover::records::VolumeRecord>(volume)).expect("the volume's read");
+        (client.read::<ShardRecord>(shard)).expect("the shard's read");
         drop(client);
+        {
+            let returned = counts.returned.borrow();
+            assert!(returned.contains_key(&volume), "the volume record waits");
+            let waits = ShardRecord::decode(&returned[&shard].value);
+            assert_eq!(
+                waits.expect("a shard record"),
+                read,
+                "ahead of the transfer"
+            );
+        }
         // The transfer's write names no standby, and a later write names H1.
         let mut named = ShardRecord {
             owner: host,
@@ -13006,7 +13017,7 @@ fn a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_besid
         fleet.publish_read(at, member, &counts.returned);
         assert!(
             counts.returned.borrow().is_empty(),
-            "both records were read"
+            "both records were taken"
         );
         let both = if other {
             [Some(third), Some(member)]
