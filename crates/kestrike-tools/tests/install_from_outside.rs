@@ -11,21 +11,19 @@
 //! the crate's `native` directory in a scratch tree, and no case writes a file of the checkout. The
 //! copy's launcher starts the tools binary that Cargo built for this test, and a stand-in
 //! `pkg-config` answers `record`'s queries from files of the install it is asked about. The cases
-//! start `bash`, `cp`, `cc` and `ar` themselves, and the digest script takes a `cc` that is GCC.
+//! start `bash`, `cp`, `cc` and `ar` through the tests' shared runner, `restart::bounded`, which ends
+//! a program's process group at `rust_lane::LIMIT` and bounds the bytes it keeps of the two streams.
+//! The digest script takes a `cc` that is GCC.
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::io::Read;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
-
-use rustix::process::{Pid, Signal, kill_process_group};
+use std::process::{Command, Output};
 
 use crate::paths::tests::Scratch;
+use crate::restart::bounded;
+use crate::rust_lane::LIMIT;
 use crate::scratch_support::scratch_root;
 
 /// The install headers that `native/bindings.h` names. On a host whose own include path holds no
@@ -49,9 +47,6 @@ const HEADERS: [&str; 17] = [
     "spdk/nvme.h",
     "spdk/nvme_spec.h",
 ];
-
-/// The longest one child may run, far above what a script takes over a stand-in install.
-const LIMIT: Duration = Duration::from_secs(300);
 
 /// The stand-in `pkg-config`. The tool's word `answer` starts it with `PKG_CONFIG_PATH` set to the
 /// metadata directory of the install `record` was given, which holds one file for each query.
@@ -81,65 +76,18 @@ fn shown(path: &Path) -> &str {
     path.to_str().expect("the path is UTF-8")
 }
 
-/// Writes `text` to `path` and makes the directories above it.
-fn write(path: &Path, text: &str) {
+/// Writes `bytes` to `path` and makes the directories above it.
+fn write(path: &Path, bytes: impl AsRef<[u8]>) {
     let above = path
         .parent()
         .expect("the path names a file below a directory");
     fs::create_dir_all(above).expect("the directories above the file are made");
-    fs::write(path, text).unwrap_or_else(|error| panic!("writing {}: {error}", path.display()));
+    fs::write(path, bytes).unwrap_or_else(|error| panic!("writing {}: {error}", path.display()));
 }
 
-/// How a child ended and what it wrote.
-struct Ran {
-    code: Option<i32>,
-    out: String,
-    err: String,
-}
-
-/// Runs `command` with no input in a process group of its own, which ends at [`LIMIT`].
-fn run(command: &mut Command) -> Ran {
-    let mut child = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn()
-        .unwrap_or_else(|error| panic!("{command:?} does not start: {error}"));
-    let out = reader(child.stdout.take());
-    let err = reader(child.stderr.take());
-    let limit = Instant::now() + LIMIT;
-    let status = loop {
-        if let Some(status) = child
-            .try_wait()
-            .expect("the child is this case's to wait for")
-        {
-            break status;
-        }
-        if Instant::now() >= limit {
-            let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
-            let _ = child.wait();
-            panic!("{command:?} ran past {LIMIT:?}");
-        }
-        thread::sleep(Duration::from_millis(2));
-    };
-    Ran {
-        code: status.code(),
-        out: out.join().expect("the reader of standard output ends"),
-        err: err.join().expect("the reader of standard error ends"),
-    }
-}
-
-/// Reads a child's stream to its end on a thread of its own, so a full pipe stops no child.
-fn reader(stream: Option<impl Read + Send + 'static>) -> thread::JoinHandle<String> {
-    let mut stream = stream.expect("the stream is a pipe");
-    thread::spawn(move || {
-        let mut text = String::new();
-        stream
-            .read_to_string(&mut text)
-            .expect("the child writes UTF-8");
-        text
-    })
+/// What a program wrote on standard error, for a failure's message. The bytes need not be UTF-8.
+fn said(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// The digest that the checkout's `native/header-digest.sh` prints for the headers under `root`: of
@@ -154,13 +102,18 @@ fn digest(root: &Path, prefixes: Option<(&Path, &Path)>) -> String {
         .arg(root)
         .arg(format!("-I{}", shown(root)))
         .args(["-include", "rte_config.h"]);
-    let ran = run(&mut command);
-    assert_eq!(ran.code, Some(0), "{command:?} is refused: {}", ran.err);
-    let digest = ran.out.trim_end_matches('\n');
+    let call = format!("{command:?}");
+    let output = bounded(command, LIMIT);
+    assert!(
+        output.status.success(),
+        "{call} is refused: {}",
+        said(&output)
+    );
+    let printed = String::from_utf8_lossy(&output.stdout);
+    let digest = printed.trim_end_matches('\n');
     assert!(
         digest.len() == 64 && digest.bytes().all(|byte| byte.is_ascii_hexdigit()),
-        "{command:?} prints {:?}, which is no SHA-256",
-        ran.out
+        "{call} prints {printed:?}, which is no SHA-256"
     );
     digest.to_owned()
 }
@@ -348,7 +301,7 @@ fn metadata(prefix: &Path, root: &Path) {
     for (query, answer) in answers {
         write(
             &prefix.join("lib/pkgconfig").join(query),
-            &format!("{answer}\n"),
+            format!("{answer}\n"),
         );
     }
 }
@@ -390,10 +343,14 @@ impl<'a> Tree<'a> {
             &["cc", "-c", "stand_in.c"][..],
             &["ar", "rcs", "stand_in.a", "stand_in.o"][..],
         ] {
-            let ran = run(Command::new(words[0])
-                .args(&words[1..])
-                .current_dir(&scratch.0));
-            assert_eq!(ran.code, Some(0), "{words:?} fails: {}", ran.err);
+            let mut command = Command::new(words[0]);
+            command.args(&words[1..]).current_dir(&scratch.0);
+            let output = bounded(command, LIMIT);
+            assert!(
+                output.status.success(),
+                "{words:?} fails: {}",
+                said(&output)
+            );
         }
         let mut tree = Self {
             scratch,
@@ -406,7 +363,7 @@ impl<'a> Tree<'a> {
             &unpinned.join("share/spdk-sys/build.txt"),
             "Source: SPDK 0 DPDK 0\n",
         );
-        let refusal = tree.install_sh(&["record", shown(&unpinned)]).err;
+        let refusal = said(&tree.install_sh(&["record", shown(&unpinned)]));
         let pins: Vec<&str> = refusal
             .split(|byte: char| !byte.is_ascii_hexdigit())
             .filter(|word| word.len() == 40)
@@ -421,16 +378,18 @@ impl<'a> Tree<'a> {
     }
 
     /// Runs the copy's `native/install.sh` with the stand-in `pkg-config` first on `PATH`.
-    fn install_sh(&self, args: &[&str]) -> Ran {
+    fn install_sh(&self, args: &[&str]) -> Output {
         let path = format!(
             "{}:{}",
             shown(&self.scratch.0.join("bin")),
             std::env::var("PATH").expect("PATH is set and UTF-8")
         );
-        run(Command::new("bash")
+        let mut command = Command::new("bash");
+        command
             .arg(self.spdk_sys.join("native/install.sh"))
             .args(args)
-            .env("PATH", path))
+            .env("PATH", path);
+        bounded(command, LIMIT)
     }
 
     /// Writes a stand-in install under the scratch directory's `name`, with `lcores` in its
@@ -456,7 +415,7 @@ impl<'a> Tree<'a> {
         }
         write(
             &prefix.join("share/spdk-sys/build-inputs.txt"),
-            &build_inputs(),
+            build_inputs(),
         );
         let work = self.scratch.0.join(format!("measure-{name}"));
         fs::create_dir(&work).expect("the directory of measure's files is made");
@@ -466,15 +425,14 @@ impl<'a> Tree<'a> {
             shown(&root),
             shown(&work),
         ]);
-        assert_eq!(
-            measured.code,
-            Some(0),
+        assert!(
+            measured.status.success(),
             "measure refuses the stand-in install {name}: {}",
-            measured.err
+            said(&measured)
         );
         write(
             &prefix.join("share/spdk-sys/build.txt"),
-            &format!("{}{}", self.source, measured.out),
+            [self.source.as_bytes(), &measured.stdout].concat(),
         );
         prefix
     }
@@ -515,20 +473,18 @@ fn record_takes_an_install_at_another_prefix_than_its_record_s() {
 
     tree.write_record(&first.join("include"), &recorded);
     let own = tree.install_sh(&["record", shown(&first)]);
-    assert_eq!(
-        own.code,
-        Some(0),
+    assert!(
+        own.status.success(),
         "premise: record takes the install its record was taken at: {}",
-        own.err
+        said(&own)
     );
 
     let taken = tree.write_record(&first.join("include"), &recorded);
     let other = tree.install_sh(&["record", shown(&second)]);
-    assert_eq!(
-        other.code,
-        Some(0),
+    assert!(
+        other.status.success(),
         "record refuses the install at the second prefix: {}",
-        other.err
+        said(&other)
     );
     let record = fs::read_to_string(tree.record_file()).expect("the record reads");
     assert!(
@@ -553,11 +509,16 @@ fn record_refuses_an_install_with_one_further_define_changed_and_names_both_dige
     let changed = digest(&twin, None);
 
     let ran = tree.install_sh(&["record", shown(&third)]);
-    assert_eq!(ran.code, Some(1), "record prints {:?}", ran.out);
+    let refusal = said(&ran);
+    assert_eq!(
+        ran.status.code(),
+        Some(1),
+        "record prints {:?}",
+        String::from_utf8_lossy(&ran.stdout)
+    );
     assert!(
-        ran.err.contains(&recorded) && ran.err.contains(&changed),
-        "record names neither {recorded} nor {changed}: {}",
-        ran.err
+        refusal.contains(&recorded) && refusal.contains(&changed),
+        "record names neither {recorded} nor {changed}: {refusal}"
     );
     let record = fs::read_to_string(tree.record_file()).expect("the record reads");
     assert_eq!(
@@ -588,19 +549,17 @@ fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
 
     tree.write_record(&first.join("include"), &raw);
     let ran = tree.install_sh(&["record", shown(&odd)]);
-    assert_eq!(
-        ran.code,
-        Some(0),
+    assert!(
+        ran.status.success(),
         "record refuses the install whose include root gives no prefix: {}",
-        ran.err
+        said(&ran)
     );
 
     tree.write_record(&scratch.0.join("elsewhere/headers"), &plain);
     let ran = tree.install_sh(&["record", shown(&first)]);
-    assert_eq!(
-        ran.code,
-        Some(0),
+    assert!(
+        ran.status.success(),
         "record refuses an install against the record whose include root gives no prefix: {}",
-        ran.err
+        said(&ran)
     );
 }
