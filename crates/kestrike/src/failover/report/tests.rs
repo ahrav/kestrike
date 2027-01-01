@@ -1439,9 +1439,10 @@ fn the_contract_s_volume_of_two_owners_reads_as_its_view_and_reseals_to_its_byte
 
 /// The contract's sealed report of schema 17, whose bytes and tag were formed outside this codec from the header and
 /// the host part of the case `owner-serving`, reads as its value and as its view with the gauge's two numbers, reads
-/// at the gauge's row behind the host rows, and reseals to its bytes. Its copy with 2 and 3 written by hand in the
-/// gauge's two words prints 2 of 3 and reseals to the copy, so a swap of the words or a print of one of them twice,
-/// which 3 of 3 hides, fails.
+/// at the gauge's row behind the host rows, and reseals to its bytes. Its copies with 2 of 3 and with 2 of 4 written
+/// by hand in the gauge's two words each read as that gauge, print it and reseal, from the host that the reader
+/// returned, to the copy. A swap of the words or a print of one of them twice, which 3 of 3 hides, fails at the
+/// first copy, and a print or a seal that gives 3 for the limit received fails at the second.
 #[test]
 fn the_contract_s_report_of_schema_17_reads_with_the_gauge_s_two_numbers_and_reseals_to_its_bytes()
 {
@@ -1471,18 +1472,21 @@ fn the_contract_s_report_of_schema_17_reads_with_the_gauge_s_two_numbers_and_res
     let slot = (report.sequence, report.sealed_at_us);
     let resealed = super::form_tests::sealed_as::<ENTRY_16>(17, id, &host, &[], slot);
     assert_eq!(resealed, bytes);
-    let two_of_three = [1, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 3];
-    let unequal = edited(&bytes, |frame| {
-        frame[331..348].copy_from_slice(&two_of_three)
-    });
-    let report = Reader::default().accept(&unequal, key_of).unwrap();
-    assert_eq!(
-        view(&report)["detector"]["declared"],
-        json!({ "used": 2, "limit": 3 })
-    );
-    host.detector.declared = known(2, 3);
-    let resealed = super::form_tests::sealed_as::<ENTRY_16>(17, id, &host, &[], slot);
-    assert_eq!(resealed, unequal);
+    for (used, limit) in [(2_u8, 3_u8), (2, 4)] {
+        let words = [1, 0, 0, 0, 0, 0, 0, 0, used, 0, 0, 0, 0, 0, 0, 0, limit];
+        let unequal = edited(&bytes, |frame| frame[331..348].copy_from_slice(&words));
+        let report = Reader::default().accept(&unequal, key_of).unwrap();
+        assert_eq!(
+            report.host.detector.declared,
+            known(used.into(), limit.into())
+        );
+        assert_eq!(
+            view(&report)["detector"]["declared"],
+            json!({ "used": used, "limit": limit })
+        );
+        let resealed = super::form_tests::sealed_as::<ENTRY_16>(17, id, &report.host, &[], slot);
+        assert_eq!(resealed, unequal, "{used} of {limit}");
+    }
 }
 
 /// The decoder refuses a volume field whose length byte counts the digits alone, so the contract's identity rule
@@ -2522,7 +2526,11 @@ type Edit = Box<dyn FnOnce(&mut [u8])>;
 /// A decoder that checks the body field by field and returns at the first failing check, the form the entry check
 /// mask must agree with on every value and first error. It is an oracle for bodies of schemas 16 and 17 alone: it
 /// reads the host part and the entry of schema 16 in every body, and the declared gauge behind that host part in
-/// each body of another schema, so its answer to an earlier schema's body is no expectation.
+/// each body of another schema, so its answer to an earlier schema's body is no expectation. It makes no check of
+/// the shape of a held entry, which the decoder makes behind an entry's fields (`VolumeEntry::held_shape`), so it
+/// is an oracle for the bodies that its cases sample alone: each of them compares its answer with the decoder's
+/// and so holds no entry that the check refuses, one of phase `Held` with a tenure and a refused recovery that
+/// holds and no held shape, and its answer to such an entry is no expectation.
 mod field_by_field {
     use super::*;
 
