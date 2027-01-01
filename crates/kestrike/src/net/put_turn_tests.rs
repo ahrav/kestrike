@@ -3341,10 +3341,7 @@ fn a_fragment_in_every_turn_leaves_the_verdicts_and_the_maintenance_call_four_tu
                 verdicts, left,
                 "{threads} threads: the turns that take verdicts"
             );
-            for _ in 0..200 {
-                checked(&scene);
-                scene.turns(1);
-            }
+            answered_turns(&mut scene, 200);
             assert_eq!(scene.owner.put_report().published, 1);
             scene.reopen(OTHER);
             assert_eq!(scene.fetch(5), object);
@@ -4805,7 +4802,7 @@ fn a_get_beside_held_fragments_is_read_and_answered_in_the_turns_of_a_get_alone(
             let (small, object) = (payload(1_000, 4617), payload(253_888, 4618));
             let (seed, count) = ready(&mut scene, PEER, request(0, 1), 8, &small);
             fragments(&mut scene, seed, &small, 0..count);
-            answered_turns(&mut scene, 8);
+            scene.turns(8);
             assert!(scene.visible(8), "premise: the object of the hit");
             let (upload, _) = ready(&mut scene, OTHER, request(1, 1), 5, &object);
             scene.turns(4);
