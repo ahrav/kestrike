@@ -49,9 +49,13 @@ impl Drop for Scratch {
 #[path = "c_abi/exports.rs"]
 mod exports;
 
-#[cfg(target_arch = "aarch64")]
 mod records {
     use super::*;
+
+    /// Whether this build's rows are held to the committed file, which holds
+    /// the rows of an AArch64 build. The one test of the architecture: on
+    /// another one no case compares a compiled row with a committed one.
+    const COMMITTED_HERE: bool = cfg!(target_arch = "aarch64");
 
     fn committed_rows() -> String {
         fs::read_to_string(crate_dir().join("tests/abi/layout.aarch64"))
@@ -83,16 +87,31 @@ mod records {
         pinned.next().map_or(Ok(()), |missing| Err((missing, "")))
     }
 
+    /// On AArch64 the rows the program prints equal the committed rows, in
+    /// order and through the end of both. On another architecture the case
+    /// compares no row: it compiles the program against the checkout's
+    /// header under the same flags and runs it to its end, so a pass there
+    /// is no comparison with the committed rows. What fails there is the
+    /// compile, on a record or a member the program names and the header
+    /// lacks or on a member under a type outside the program's list, or
+    /// the run.
     #[test]
     fn c_records_match_the_committed_rows() {
         let rows = compiled_rows(&Scratch::new(), &crate_dir().join("include"));
-        assert_eq!(
-            compare(&committed_rows(), &rows),
-            Ok(()),
-            "(committed row, C row)"
-        );
+        if COMMITTED_HERE {
+            assert_eq!(
+                compare(&committed_rows(), &rows),
+                Ok(()),
+                "(committed row, C row)"
+            );
+        }
     }
 
+    /// Holds the same on every architecture, since it reads the committed
+    /// file and the comparison alone and compiles nothing. Against the
+    /// committed rows, the same rows without the last one are unequal at
+    /// that row beside an end, and with the last one repeated at an end
+    /// beside that row.
     #[test]
     fn a_missing_or_extra_last_row_is_reported() {
         let pinned = committed_rows();
@@ -106,26 +125,54 @@ mod records {
         assert_eq!(compare(&pinned, &longer), Err(("", last)));
     }
 
-    fn check_plant(patch: &str, wanted: &str, changed: &str) {
+    /// Compiles the program against a copy of the header under `patch`. On
+    /// AArch64 the first unequal pair against the committed rows is
+    /// `(wanted, changed)`. On another architecture the program is also
+    /// compiled against the checkout's header on that host, and the first
+    /// unequal pair of the two builds' rows is a pair of rows that open with
+    /// `member`, the words ahead of a row's offset.
+    fn check_plant(patch: &str, member: &str, wanted: &str, changed: &str) {
         let own = Scratch::new();
         let header = own.plant("include/kestrike.h", patch);
         let rows = compiled_rows(&own, header.parent().unwrap());
-        assert_eq!(compare(&committed_rows(), &rows), Err((wanted, changed)));
+        if COMMITTED_HERE {
+            assert_eq!(compare(&committed_rows(), &rows), Err((wanted, changed)));
+        } else {
+            let unplanted = compiled_rows(&own, &crate_dir().join("include"));
+            let (before, after) = compare(&unplanted, &rows).expect_err("the plant changes a row");
+            assert!(
+                before.starts_with(member) && after.starts_with(member),
+                "({before:?}, {after:?}) are no rows of {member:?}"
+            );
+        }
     }
 
+    /// The stored plant that widens `ttl_ms` of `kestrike_put` reads red. On
+    /// AArch64 the member's committed row stands beside its row at the wider
+    /// type. On another architecture the first rows that differ between the
+    /// build against the checkout's header and the one against the planted
+    /// header are both that member's.
     #[test]
     fn a_wider_lifetime_changes_the_member_row() {
         check_plant(
             "a-member-widened-in-the-header.patch",
+            "field kestrike_put ttl_ms ",
             "field kestrike_put ttl_ms offset 40 width 4 type uint32_t\n",
             "field kestrike_put ttl_ms offset 40 width 8 type uint64_t\n",
         );
     }
 
+    /// The stored plant that exchanges the first two members of
+    /// `kestrike_stop_report` reads red. On AArch64 the committed row of
+    /// `outcome_present` stands beside its row at the second member's
+    /// offset. On another architecture the first rows that differ between
+    /// the build against the checkout's header and the one against the
+    /// planted header are both that member's.
     #[test]
     fn exchanging_presence_members_changes_the_offset() {
         check_plant(
             "two-members-exchanged-in-the-header.patch",
+            "field kestrike_stop_report outcome_present ",
             "field kestrike_stop_report outcome_present offset 0 width 4 type uint32_t\n",
             "field kestrike_stop_report outcome_present offset 4 width 4 type uint32_t\n",
         );

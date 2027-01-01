@@ -11276,12 +11276,7 @@
             "records::a_missing_or_extra_last_row_is_reported",
             "records::a_wider_lifetime_changes_the_member_row",
             "records::exchanging_presence_members_changes_the_offset"
-          ],
-          "unbuilt": {
-            "x86_64": [
-              "records"
-            ]
-          }
+          ]
         },
         "c_client": {
           "modules": [
