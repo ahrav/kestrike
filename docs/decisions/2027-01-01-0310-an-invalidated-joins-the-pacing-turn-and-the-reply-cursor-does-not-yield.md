@@ -4,10 +4,17 @@
   part in its peer's pacing turn as a PARKED answer does. Reason: the owner
   keeps one that a full ring refused and offers it again behind each send,
   so a backlog of them took every token ahead of the peer's ready frame.
-- Behind a prefix of replies alone the next poll stages requests first only
-  for a frame of a peer with no INVALIDATED of its own among the frames the
-  send left. The other side, that another peer's frame still leads, is held by
+- Behind a prefix of replies alone, in a batch that held no answer, the next
+  poll stages requests first only for a frame of a peer with no INVALIDATED
+  of its own among the frames the send left. The other side, that another
+  peer's frame still leads, is held by
   `kept_answers_and_another_peer_s_data_share_a_transport_that_takes_one_datagram_a_turn`.
+- That rule sets one fact for the whole poll, and an INVALIDATED has no turn
+  of its own, as an answer has none: where another peer's frame leads, the
+  next poll stages requests first, and a request frame of the INVALIDATED's
+  peer is staged ahead of it too. The wait is bounded: the INVALIDATED leads
+  the next poll that stages replies first. An order by peer is not taken: it
+  is a change of another size, and no invariant is broken.
 - An ERROR reply, a replay and a PUT reply stay outside the turn: each
   answers one frame of the peer, so the owner refills no backlog of them;
   `crates/kestrike/src/net/read_answer_tests.rs` holds that rule.

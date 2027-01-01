@@ -1518,19 +1518,23 @@ fn a_reply_that_led_a_send_that_took_nothing_keeps_the_first_place() {
     });
 }
 
-/// A request frame that the send leaves behind its peer's INVALIDATED, which the send left as well, does not lead the next poll. Peer 1's GET has its DATA ready and unsent, behind two sends that took nothing, when one page write queues its INVALIDATED and peer 0's GET, whose grant lies one above the session's window, draws an ERROR reply. The transport then takes one datagram a poll. The first batch holds the ERROR, the INVALIDATED and the DATA, and the send takes the ERROR alone; the second poll sends the INVALIDATED and the third the DATA. It rejects an owner that stages requests first behind a prefix of replies alone though the batch held an INVALIDATED: its second poll sends the DATA ahead of the INVALIDATED that stood ahead of it.
-#[test]
-fn a_request_frame_the_send_leaves_behind_an_invalidated_it_left_too_does_not_lead_the_next_poll() {
+/// The request of peer 1's INVALIDATED and the frames that each of three polls sends, one datagram a poll, behind one batch that an ERROR leads. Peer 1's GET has its DATA ready and unsent, behind two sends that took nothing, when one page write queues its INVALIDATED and peer 0's GET, whose grant lies one above the session's window, draws an ERROR reply. With `beside`, a second GET of peer 0 has its DATA ready and unsent as well.
+fn polls_behind_an_error_taken_alone(beside: bool) -> (u64, [Vec<(Kind, u64)>; 3]) {
     use crate::net::owner_drain_tests::wire_invalidate_over;
     use crate::net::owner_tests::key;
     use crate::net::put_tests::fenced_coverage;
     use crate::storage::store_tests::record;
+    let mut sent = None;
     scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
         let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
         let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
         scene.owner.install_coverage(fencing).unwrap();
         let name = (2..=u8::MAX).find(|&n| page_of(&key(n), record().pages) == 0);
         let asked = wire_invalidate_over(&mut scene, 1, 1, name.unwrap(), (3, 5)).request;
+        if beside {
+            let ready = scene.get(0, request(1, 8), 1);
+            scene.inject(0, &ready);
+        }
         let get = scene.get(1, request(0, 8), 1);
         scene.inject(1, &get);
         for _ in 0..2 {
@@ -1554,14 +1558,33 @@ fn a_request_frame_the_send_leaves_behind_an_invalidated_it_left_too_does_not_le
             left.map(|(header, _)| (header.kind, header.request))
                 .collect::<Vec<_>>()
         });
-        assert_eq!(
-            polls,
-            [
-                vec![(Kind::Error, refused.request)],
-                vec![(Kind::Invalidated, asked)],
-                vec![(Kind::Data, get.request)]
-            ],
-            "the frame each poll sends: the INVALIDATED that the first send left leaves ahead of the DATA that stood behind it"
-        );
+        sent = Some((asked, polls));
     });
+    sent.expect("the scene ran")
+}
+
+/// A request frame that the send leaves behind its peer's INVALIDATED, which the send left as well, does not lead the next poll on its own account. The first batch holds the ERROR, the INVALIDATED and the DATA, and the send takes the ERROR alone; the second poll sends the INVALIDATED and the third the DATA. It rejects an owner that stages requests first behind a prefix of replies alone for any request frame that the send left: its second poll sends the DATA ahead of the INVALIDATED that stood ahead of it.
+#[test]
+fn a_request_frame_the_send_leaves_behind_an_invalidated_it_left_too_does_not_lead_the_next_poll() {
+    let (asked, polls) = polls_behind_an_error_taken_alone(false);
+    assert_eq!(
+        polls,
+        [
+            vec![(Kind::Error, request(0, 8))],
+            vec![(Kind::Invalidated, asked)],
+            vec![(Kind::Data, request(0, 8))]
+        ],
+        "the frame each poll sends: the INVALIDATED that the first send left leaves ahead of the DATA that stood behind it"
+    );
+}
+
+/// The rule behind a prefix of replies alone reads by peer. With a DATA of peer 0 ready beside the scene, the send that takes the ERROR alone leaves peer 1's INVALIDATED and both DATA, and peer 0's DATA leads the second poll, since the send left no INVALIDATED of peer 0. It rejects an owner for which an INVALIDATED of any peer among the frames left keeps replies first: its second poll sends peer 1's INVALIDATED.
+#[test]
+fn a_request_frame_of_a_peer_none_of_whose_invalidated_the_send_left_leads_the_next_poll() {
+    let (_, polls) = polls_behind_an_error_taken_alone(true);
+    assert_eq!(
+        polls[..2].concat(),
+        [(Kind::Error, request(0, 8)), (Kind::Data, request(1, 8))],
+        "the frames the first two polls send: peer 0's DATA leaves past peer 1's INVALIDATED that the first send left"
+    );
 }
