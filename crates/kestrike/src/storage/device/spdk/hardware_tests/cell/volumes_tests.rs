@@ -332,15 +332,21 @@ fn an_owner_that_leaves_ahead_of_a_phase_ends_the_others_by_their_own_clean_stop
     assert_eq!(stood, [Some("hits".to_owned()), None, Some("hits".to_owned())]);
     // The unit's process alone held the read end of its gate, so a release behind its end meets a broken pipe.
     units[1].exited(WAIT);
-    let told = failed(|| units[1].release("hits"));
-    for words in [
-        "hits: Broken pipe",
-        "unix_wait_status(0)",
-        "/unit-1: ",
-        "life 1 cut: null",
-        "test result: ok. 1 passed",
-    ] {
-        assert!(told.contains(words), "no {words:?} in {told}");
+    // Unit 0 ends by its closed gate, which cuts its life. The gate it is given then has no reader either.
+    units[0].go = None;
+    units[0].exited(WAIT);
+    units[0].go = Some(pipe().unwrap().1);
+    for (at, cut) in [(1, "null"), (0, r#"\"hits: the gate: step\""#)] {
+        let told = failed(|| units[at].release("hits"));
+        for words in [
+            "hits: Broken pipe",
+            "unix_wait_status(0)",
+            &format!("/unit-{at}: "),
+            &format!("life 1 cut: {cut}"),
+            "test result: ok. 1 passed",
+        ] {
+            assert!(told.contains(words), "no {words:?} in {told}");
+        }
     }
     for (at, unit) in units.into_iter().enumerate() {
         let (status, lives) = unit.ended();
