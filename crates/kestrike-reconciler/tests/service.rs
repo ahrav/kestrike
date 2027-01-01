@@ -1332,7 +1332,9 @@ mod init {
     /// reads and whether it writes.
     const DOES: [&str; 12] = [
         "reads the configuration, the directory file and the status key file; writes: makes the state directory \
-         where none stands and records the empty watermark in it, once for a directory",
+         where none stands and records the empty watermark in it; run it only for the first reconciler the \
+         zone has had, and bring the recorded watermark into a directory whose zone has run before, on this \
+         host or another",
         "reads the files `init` reads, then each tick the directory file, the store table and the zone's EC2 \
          listings; writes the status files and the watermark into the state directory and no store record, \
          until SIGTERM or SIGINT",
