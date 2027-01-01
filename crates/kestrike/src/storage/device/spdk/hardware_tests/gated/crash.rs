@@ -16,8 +16,12 @@
 //! - TAKEOVER-BEHIND: for a cycle that a takeover's word arms, `check` applies [`Taken::ruled`] behind every rule
 //!   below that gives a report and a verdict, and publishes that ruling's report as its one report. The report then
 //!   holds the takeover's records also where these rules pass the standing report through, and a verdict that holds here
-//!   can still be withheld there or fail as `check:overwrite` or `check:readback`. A cycle that these rules refuse with
+//!   can still be withheld there or fail as `check:overwrite`, `check:readback` or, where the former is on another host,
+//!   by a rule on that host's records. A cycle that these rules refuse with
 //!   no verdict has the takeover's records in its report and none of the takeover's rules.
+//! - ONE-BOUNDARY: the standing check reads the boundary record once and leaves it to `check` as it judged by it. The
+//!   takeover's rules and the report take that reading, and `check` prints the standing check's lines `INVALIDATED` behind
+//!   its own verdict. So no report states another boundary than the one that its verdict rests on.
 //! - ONE-REPORT: `check` holds the standing check's report in memory and publishes at most one report under
 //!   the final name `cell-check.<ordinal>`, behind its own judgment: the standing bytes for a cycle it passes
 //!   through; the report as the crash's rules return it for a cycle they judge, with its `result` or with none;
@@ -156,6 +160,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{Binder, Host};
+use super::super::cell::boundary::{INVALIDATED, Record as Marked};
 use super::super::cell::channel::{Call, Replied, Reply};
 use super::super::cell::commands::{
     self, Seen, Var, last_open, outside_state, own_euid, stated_as, told,
@@ -4675,8 +4680,13 @@ pub(super) fn reported(
 }
 
 fn line_of(printed: &str, tag: &str) -> Option<String> {
-    let line = |line: &str| line.strip_prefix(tag)?.strip_prefix(' ').map(str::to_owned);
-    printed.lines().find_map(line)
+    lines_of(printed, tag).next().map(str::to_owned)
+}
+
+/// `lines_of` is what stands behind `tag` in each line of `printed` that it opens, in their order.
+fn lines_of<'p>(printed: &'p str, tag: &'p str) -> impl Iterator<Item = &'p str> {
+    let line = move |line: &'p str| line.strip_prefix(tag)?.strip_prefix(' ');
+    printed.lines().filter_map(line)
 }
 
 /// `left` is what the standing check of start `start` left: the `RESULT` and the `CLOCK` that it printed, and its
@@ -4914,7 +4924,8 @@ pub(crate) fn checking<C: Call>(
     let seams = (heard, tapped);
     let publisher: commands::Publish<'_> = &mut hold;
     let mut kept = None;
-    let seam = commands::Seam::keeping(publisher, &mut kept);
+    let mut marked = None;
+    let seam = commands::Seam::keeping(publisher, &mut kept).stating(&mut marked);
     let standing = commands::checked(&exercise, seen, seams, clock, &mut printed, seam);
     if unended_fill.get() {
         return 2;
@@ -4944,7 +4955,14 @@ pub(crate) fn checking<C: Call>(
             }
             let sampled = (start, launch.as_deref());
             let stood = (&handed, &*printed, &ledger);
-            concluded((&exercise, taking), sampled, &reads, stood, book, out)
+            concluded(
+                (&exercise, taking, marked),
+                sampled,
+                &reads,
+                stood,
+                book,
+                out,
+            )
         }
         // The standing check exits 0 only behind its publisher's answer and with the ledger's hold left to its
         // caller, so this arm judges no cycle.
@@ -4997,7 +5015,9 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 /// `reads`, the report it `handed`, the lines it `printed` and the `ledger` it judged, publishes the one report
 /// of the command as [`checking`] states it, prints the lines and returns the exit status. `sampled` is the
 /// last start that stood
-/// ahead of the standing check with the digest of its record, as [`checking`] sampled them. Every publication
+/// ahead of the standing check with the digest of its record, as [`checking`] sampled them. `marked` is the boundary
+/// record that the standing check judged by: the rules of a takeover and the report take that reading of it and no
+/// other. The standing check's lines `INVALIDATED` follow the verdict's. Every publication
 /// goes under the name the report was handed under, which
 /// [`read_start`] holds to the judged start.
 ///
@@ -5006,7 +5026,7 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 /// answer, ahead of the lines; on a way out that publishes nothing it drops it as it returns. A start that the check
 /// judged under another form than `taking` ends it with 2 on such a way out.
 fn concluded(
-    (exercise, taking): (&Exercise, Option<Taking>),
+    (exercise, taking, marked): (&Exercise, Option<Taking>, Option<Marked>),
     sampled: (u64, Option<&str>),
     reads: &Reads,
     (handed, printed, ledger): (&Handed, &str, &Ledger),
@@ -5034,7 +5054,7 @@ fn concluded(
                 }
             };
             Ok(Some(
-                Taken::of(exercise, read, taking).ruled(report, verdict),
+                Taken::of(exercise, read, taking, marked.clone()).ruled(report, verdict),
             ))
         });
         judged.map_err(|why| (Some(read), why))
@@ -5059,7 +5079,11 @@ fn concluded(
             }
             match verdict {
                 Ok((result, clock)) => tagged(out, "RESULT", &result.to_string())
-                    .and_then(|()| tagged(out, "CLOCK", &clock)),
+                    .and_then(|()| tagged(out, "CLOCK", &clock))
+                    .and_then(|()| {
+                        let mut stood = lines_of(printed, INVALIDATED);
+                        stood.try_for_each(|line| tagged(out, INVALIDATED, line))
+                    }),
                 Err(why) => return failed(&why),
             }
         }
@@ -5068,7 +5092,7 @@ fn concluded(
             if let Some(read) = read {
                 let voided = voided(exercise, read, handed, &why).and_then(|mut report| {
                     if let Some(taking) = taking {
-                        Taken::of(exercise, read, taking).stated(&mut report);
+                        Taken::of(exercise, read, taking, marked.clone()).stated(&mut report);
                     }
                     publish(&format!("{report}\n"))
                         .map_err(|error| format!("{name}: {:?}", error.kind()))
@@ -5493,7 +5517,7 @@ fn reuse() {
 }
 
 #[test]
-#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound behind a kill, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text"]
+#[ignore = "needs a cell: root, a disposable EBS volume that gated start bound behind a kill or that successor_start took over, a state directory of this cell alone and the KESTRIKE_CELL_* variables of the usage text, with KESTRIKE_CELL_TAKEOVER where the start was given a takeover's form"]
 fn check() {
     commands::run(check_command);
 }

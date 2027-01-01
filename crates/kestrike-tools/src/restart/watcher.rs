@@ -34,10 +34,13 @@
 //! to return free memory to the system, at most one claim of a trim in `TRIM_EVERY`
 //! (`trim_ahead_of_a_start`, on glibc).
 //!
-//! On glibc, [`arrange`] also sets the allocator's trim threshold to [`TRIM_THRESHOLD`], the
-//! value the C library starts with. The call ends the C library's raising of the trim and mmap
-//! thresholds at the free of a large mapped block, so an arena goes on returning a free top of
-//! that size or more to the system at the free itself.
+//! On glibc, [`arrange`] also fixes the allocator's trim threshold at `TRIM_THRESHOLD`, glibc's
+//! built-in default, in the place of a value the environment gave. The call ends glibc's raising
+//! of the trim and mmap thresholds at the free of a large mapped block. Not every later free
+//! tries a trim: glibc tries one at a free whose chunk, joined with the free chunks beside it,
+//! measures 64 KiB or more, and then trims an arena's top of `TRIM_THRESHOLD` bytes or more. A
+//! trim keeps the allocator's top padding and returns whole pages, so it can return nothing. The
+//! call leaves the mmap threshold at the value it had.
 
 use std::cell::Cell;
 use std::os::fd::RawFd;
@@ -94,8 +97,8 @@ const ORPHANED: &[u8] = b"kestrike-tools: a forked child of the test process end
 const UNHANDED: &[u8] = b"kestrike-tools: a forked child of the test process ends before its \
     program: the watcher did not acknowledge its process descriptor\n";
 
-/// The trim threshold in bytes that [`arrange`] sets: glibc's starting value of both the trim and
-/// the mmap threshold.
+/// The trim threshold in bytes that [`arrange`] sets: glibc's built-in default of both the trim
+/// and the mmap threshold.
 #[cfg(target_env = "gnu")]
 const TRIM_THRESHOLD: libc::c_int = 128 << 10;
 
@@ -108,7 +111,7 @@ const TRIM_THRESHOLD: libc::c_int = 128 << 10;
 ///   record socket. The field records that handshake and stays true if the watcher ends later.
 /// - `grouped`: the watcher answered [`GROUPED`]. `watched` and `grouped` are both false when
 ///   the startup handshake failed.
-/// - `fixed`: on glibc, `mallopt` took [`TRIM_THRESHOLD`] as the trim threshold.
+/// - `fixed`: on glibc, `mallopt` took `TRIM_THRESHOLD` as the trim threshold.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Arranged {
     pub(crate) withheld: bool,
@@ -167,9 +170,9 @@ extern "C" fn arrange() {
     WITHHELD.store(marked, Ordering::SeqCst);
     #[cfg(target_env = "gnu")]
     {
-        // SAFETY: `mallopt` takes two integers and writes the allocator's own settings under the
-        // allocator's lock. The C library calls `arrange` before `main`, on the process's one
-        // thread.
+        // SAFETY: `mallopt` takes two integers and writes the allocator's own settings. `arrange`
+        // assumes that the process is single-threaded during setup, as the module states, so no
+        // other thread reads or writes those settings at a free beside the call.
         let set = unsafe { libc::mallopt(libc::M_TRIM_THRESHOLD, TRIM_THRESHOLD) };
         FIXED.store(set == 1, Ordering::SeqCst);
     }

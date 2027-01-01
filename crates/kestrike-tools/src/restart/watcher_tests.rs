@@ -2804,8 +2804,10 @@ fn the_process_that_runs_the_chaos_cases_is_arranged_before_main() {
 }
 
 /// The size in bytes of the block the role frees first and of the run of chunks it then holds.
-/// The free of a mapped block of this size raises glibc's trim threshold to twice it in a
-/// process whose threshold no `mallopt` call has set.
+/// On a 64-bit target the free of a mapped block of this size raises glibc's trim threshold to
+/// about twice the block's chunk in a process whose threshold no `mallopt` call has set. On a
+/// 32-bit target glibc raises its thresholds for a mapped chunk of at most 512 KiB, and this
+/// block raises none.
 #[cfg(target_env = "gnu")]
 const RUN: usize = 8 << 20;
 
@@ -2814,39 +2816,99 @@ const RUN: usize = 8 << 20;
 #[cfg(target_env = "gnu")]
 const CHUNK: usize = 64 << 10;
 
-/// `resident` reads the resident size in kilobytes of the process `id` from that process's
-/// `smaps_rollup`, which the kernel sums from the process's page tables at the read. It
-/// returns `None` where the file does not read or holds no such line, as for a process that
-/// has ended.
+/// `anonymous` reads the anonymous memory in kilobytes of the process `id`, resident and swapped,
+/// from one read of that process's `smaps_rollup`, which the kernel sums from the process's page
+/// tables at the read. The sum holds the process's stacks and written data beside its arenas,
+/// the private copies of a file's pages that it wrote among them. It holds no page that a file
+/// backs, but for the part of a shared-memory object the process maps that is swapped out, which
+/// the kernel counts under `Swap:`. It returns `None` where the file does not read or lacks one
+/// of the two lines, as for a process that has ended.
 #[cfg(target_env = "gnu")]
-fn resident(id: u32) -> Option<usize> {
+fn anonymous(id: u32) -> Option<usize> {
     let rollup = fs::read_to_string(format!("/proc/{id}/smaps_rollup")).ok()?;
-    let size = rollup.lines().find_map(|line| line.strip_prefix("Rss:"))?;
-    size.trim().strip_suffix(" kB")?.parse().ok()
+    let kilobytes = |field: &str| -> Option<usize> {
+        let size = rollup.lines().find_map(|line| line.strip_prefix(field))?;
+        size.trim().strip_suffix(" kB")?.parse().ok()
+    };
+    kilobytes("Anonymous:")?.checked_add(kilobytes("Swap:")?)
+}
+
+/// `role_s_end` gives the exit status of the role `name` on a line of its own and then the
+/// role's standard output and standard error as the blocks of [`crate::restart::reported`] under
+/// the role's case id, each stream as [`crate::restart::decoded`] reads it. A libtest summary
+/// that the role printed stands quoted there, so it reads as no summary of the case that prints
+/// the text.
+#[cfg(target_env = "gnu")]
+fn role_s_end(name: &str, output: &Output) -> String {
+    let report = crate::restart::reported(
+        &case_id(module_path!(), name),
+        &crate::restart::decoded(&output.stdout),
+        &crate::restart::decoded(&output.stderr),
+    );
+    format!("{}\n{report}", output.status)
+}
+
+/// A failed libtest summary of a role goes into the text of [`role_s_end`] quoted: the status
+/// stands on the first line, the summary's words stand once for each stream, and no line of the
+/// text starts as a summary does. The case turns down a text that copies a stream of the role as
+/// it stands, which gives the report of the case that prints it a second summary. Each summary
+/// stands under its own stream's header: the standard output's ahead of the header of the quoted
+/// standard error, and the standard error's behind it.
+#[cfg(target_env = "gnu")]
+#[test]
+fn a_role_s_failed_summary_stands_quoted_in_the_text_of_its_end() {
+    const SUMMARY: &str = "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured";
+    const OTHER: &str = "test result: FAILED. 2 passed; 3 failed; 0 ignored; 0 measured";
+    let output = Output {
+        status: ExitStatus::from_raw(101 << 8),
+        stdout: format!("running 1 test\ntest a ... FAILED\n\n{SUMMARY}\n").into_bytes(),
+        stderr: format!("error: test failed\n{OTHER}\n").into_bytes(),
+    };
+    let text = role_s_end("a", &output);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.first(), Some(&"exit status: 101"), "{text}");
+    let quoted = |line: &str| line.ends_with(SUMMARY) && !line.starts_with("test result:");
+    assert_eq!(
+        lines.iter().filter(|line| quoted(line)).count(),
+        1,
+        "{text}"
+    );
+    let other = |line: &str| line.ends_with(OTHER) && !line.starts_with("test result:");
+    assert_eq!(lines.iter().filter(|line| other(line)).count(), 1, "{text}");
+    let header = crate::red_green::expected::QUOTED[1];
+    let header = lines.iter().position(|line| line.starts_with(header));
+    let ahead = lines.iter().position(|line| quoted(line));
+    let behind = lines.iter().position(|line| other(line));
+    assert!(ahead < header && header < behind, "{text}");
+    assert!(
+        !lines.iter().any(|line| line.starts_with("test result:")),
+        "{text}"
+    );
 }
 
 /// A process of the test executable returns to the system a run of chunks it frees at the top of
 /// an arena, also behind the free of a large mapped block. The role frees a block of [`RUN`]
-/// bytes and then holds and frees [`RUN`] bytes of chunks; the case reads the role's resident
-/// size from outside the role, ahead of the chunks, with them and behind their free.
+/// bytes and then holds and frees [`RUN`] bytes of chunks; the case reads the role's anonymous
+/// memory from outside the role, ahead of the chunks, with them and behind their free.
 ///
-/// The readings reject a start that makes no `mallopt` call: under glibc's own setting the free
-/// of the block raises the trim threshold to twice the block's size, and the freed chunks stay
-/// resident. The record of [`arranged`], which the case and the role each read, rejects a start
-/// whose call did not take.
+/// The record of [`arranged`], which the case and the role each read ahead of the readings,
+/// rejects a start that makes no `mallopt` call and a start whose call did not take. On a 64-bit
+/// target the readings reject a start whose record reads true while glibc still raises its
+/// thresholds: under glibc's own setting the free of the block raises the trim threshold to
+/// about twice the block's chunk, and the freed chunks stay resident. On a 32-bit target the
+/// block raises no threshold, so there the record alone rejects a start. The readings pin neither
+/// the option nor the value: a call of another option that ends the raise, or a trim threshold
+/// of up to the run's size, passes them.
 #[cfg(target_env = "gnu")]
 #[test]
 fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block() {
-    const NAME: &str =
-        "a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block";
-    const PHASES: [&str; 3] = ["ahead of the run", "with the run", "behind the run's free"];
     assert!(arranged().fixed, "`mallopt` took the trim threshold");
     if started_again(START).is_some() {
         let bench = PathBuf::from(std::env::var_os(BENCH).expect("the role is given its bench"));
         // A mark is one byte written to a file the role opens ahead of its first block, and a
-        // wait is a read of standard input, whose buffer the first wait makes. So the role takes
-        // no memory between the run's last chunk and the last reading, and no block of its own
-        // stands between the freed run and the arena's top.
+        // wait is a read of standard input, whose buffer the first wait makes. So the role's
+        // case takes no memory between the run's last chunk and the last reading, and no block
+        // of its own stands between the freed run and the arena's top.
         let mut marks = File::create_new(bench.join("marks")).expect("the role opens its marks");
         let mut reached = || {
             io::Write::write_all(&mut marks, b".").expect("the role marks its phase");
@@ -2862,6 +2924,25 @@ fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_la
         drop(chunks);
         reached();
         return;
+    }
+    the_role_s_freed_run_read_from_outside();
+}
+
+/// `the_role_s_freed_run_read_from_outside` starts the role of
+/// `a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block` and
+/// holds the role's three readings to that case's bounds. It pins the role by the role's id,
+/// which names the role alone only while this process holds its children unreaped. In a process
+/// that ignores `SIGCHLD` or sets `SA_NOCLDWAIT` on it the kernel would reap the role: there the
+/// reader ends in the line [`UNHELD`] and the case fails there, ahead of the role's start. The
+/// guard is one read; a disposition changed behind it, or another waiter of the process, stays
+/// outside it.
+#[cfg(target_env = "gnu")]
+fn the_role_s_freed_run_read_from_outside() {
+    const NAME: &str =
+        "a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_large_block";
+    const PHASES: [&str; 3] = ["ahead of the run", "with the run", "behind the run's free"];
+    if let Err(reaped) = waitable() {
+        panic!("{UNHELD}: {reaped}");
     }
     let bench = Scratch::new("watcher-threshold");
     let (mut role, start) = role(NAME, &bench.0);
@@ -2892,7 +2973,7 @@ fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_la
             }
             std::thread::sleep(Duration::from_millis(5));
         };
-        let size = reached.then(|| resident(child.id())).flatten();
+        let size = reached.then(|| anonymous(child.id())).flatten();
         let released = input
             .as_mut()
             .is_some_and(|input| io::Write::write_all(input, &[0]).is_ok());
@@ -2901,19 +2982,42 @@ fn a_process_started_again_returns_a_freed_run_of_chunks_behind_the_free_of_a_la
             let output = settled(child, input);
             panic!(
                 "the role did not pass its reading {phase}: {}",
-                shown(&output)
+                role_s_end(NAME, &output)
             );
         };
         sizes.push(size);
     }
     running.released();
     let output = settled(child, input);
-    assert!(output.status.success(), "{}", shown(&output));
+    assert!(output.status.success(), "{}", role_s_end(NAME, &output));
     start.expect_taken();
     let (before, with, behind) = (sizes[0], sizes[1], sizes[2]);
+    // Half the run on each side: the allocator keeps its top padding and returns a free top in
+    // whole units of its own, which a later C library can make larger than a page.
+    let half = RUN / 2 / 1024;
     assert!(
-        with.saturating_sub(before) >= 6 << 10 && behind.saturating_sub(before) < 2 << 10,
-        "{RUN} bytes of chunks at the top of an arena of the role: {before} kB resident ahead \
-         of them, {with} kB with them and {behind} kB behind their free"
+        with.saturating_sub(before) >= half && behind.saturating_sub(before) < half,
+        "{RUN} bytes of chunks at the top of an arena of the role: {before} kB of anonymous \
+         memory ahead of them, {with} kB with them and {behind} kB behind their free"
     );
+}
+
+/// The case of the trim threshold starts no role in a process that ignores `SIGCHLD`: the kernel
+/// would reap the role, and the role's id could then name another process at the pin. The case
+/// runs that case's reader in a role started with `SIGCHLD` ignored and turns down a reader that
+/// does not end in the line [`UNHELD`] there; it does not hold that the line comes ahead of the
+/// role's start.
+#[cfg(target_env = "gnu")]
+#[test]
+fn the_threshold_case_refuses_to_start_a_role_the_kernel_would_reap() {
+    const NAME: &str = "the_threshold_case_refuses_to_start_a_role_the_kernel_would_reap";
+    if started_again(START).is_some() {
+        assert!(sigchld_ignored(), "the role handles SIGCHLD");
+        let said = refusal(std::panic::catch_unwind(
+            the_role_s_freed_run_read_from_outside,
+        ));
+        assert!(said.starts_with(UNHELD), "{said}");
+        return;
+    }
+    again(NAME, ignoring_sigchld);
 }
