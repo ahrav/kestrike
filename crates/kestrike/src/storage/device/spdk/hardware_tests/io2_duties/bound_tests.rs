@@ -66,9 +66,10 @@ fn workload(changed: &[(&str, &str, u64)]) -> Workload {
 /// seconds.
 pub(super) const PACE_NS: u64 = 1_250_000_000;
 
-/// A workload of 130 objects whose steady span is 11 seconds at 50 requests a second, planned on 64 MiB, and its tape.
-/// The open section reads the keys in turn, and one key in fifteen is none of the population. The tape's other sections
-/// hold the least that its form admits.
+/// A workload of 130 objects whose steady span is 11 seconds at 50 requests a second, planned on 64 MiB and sized by its
+/// tape as a run sizes it. The open section holds the 3,000 rows of the workload's longest span at that rate. Its row
+/// `nth` stands at `nth` times 20 ms and reads key `nth * 37 % 130`, but for each fifteenth row, which reads the next
+/// key behind the population, as a miss does. The tape's other sections hold the least that its form admits.
 pub(super) fn small() -> (phases::Plan, Tape) {
     const KEYS: u64 = 130;
     let workload = workload(&[
@@ -86,16 +87,24 @@ pub(super) fn small() -> (phases::Plan, Tape) {
     for key in 0..KEYS {
         writeln!(text, "[null,\"fill\",{key},{},1]", key % 4).unwrap();
     }
-    text.push_str("{\"section\":\"open\",\"rows\":550,\"rate\":50}\n");
-    for nth in 0..550 {
-        let key = nth * 37 % (KEYS + 10);
+    text.push_str("{\"section\":\"open\",\"rows\":3000,\"rate\":50}\n");
+    let mut new = KEYS;
+    for nth in 0..3_000 {
+        let key = match nth % 15 {
+            14 => {
+                new += 1;
+                new - 1
+            }
+            _ => nth * 37 % KEYS,
+        };
         writeln!(text, "[{},\"get\",{key},{},1]", nth * 20_000, key % 4).unwrap();
     }
     writeln!(text, "{{\"section\":\"saturation\",\"rows\":{KEYS}}}").unwrap();
     for key in 0..KEYS {
         writeln!(text, "[null,\"get\",{key},{},1]", key % 4).unwrap();
     }
-    (plan, Tape::parse(&text).unwrap())
+    let tape = Tape::parse(&text).unwrap();
+    (workload.sized(&plan, &tape).unwrap(), tape)
 }
 
 /// Plays the span of `asked` over the simulated rig, under a host-local record that the module wrote itself.
@@ -150,9 +159,11 @@ fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
 }
 
 /// A run of the module's own parts over the simulated rig plays the span whole: the tenure takes the host-local record
-/// that the module wrote, and the span plays the tape's steady rows of loaded keys. The capture that the report named
-/// last stays under the slots planned. A run whose time ends ahead of its span's end is cut there, and the tenure stops
-/// clean.
+/// that the module wrote, and the span plays the tape's steady rows of loaded keys, each once and at its own offset
+/// from the span's begin, by the keys and the offsets that the tape's rule gives and the samples hold. The tape is one
+/// that the workload's own sizing admits. The capture that the report named last stays under the slots planned. A run
+/// whose time ends ahead of its span's end is cut in the stage that stood at its limit, and the tenure stops clean. A
+/// driver that plays one loaded key in another's place, or that ends a stage behind its limit, fails here.
 #[test]
 fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
     let (cell, tape) = small();
@@ -161,23 +172,48 @@ fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
         (asked.plan.paced_unit_ns, asked.plan.timed),
         (100_000, true)
     );
-    let loaded = tape.open().iter().filter(|row| row.request.key < 130);
-    assert_eq!(asked.hits.len(), loaded.count());
+    // The rows that the span plays, by the tape's own rule: each of the first 550 but every fifteenth, at its offset.
+    let rows = (0..550).filter(|nth| nth % 15 != 14);
+    let expected: Vec<(u64, u64)> = rows.map(|nth| (nth * 20_000, nth * 37 % 130)).collect();
     asked.plan.paced_unit_ns = PACE_NS;
     let left = over_the_rig(&asked);
     assert_eq!(left.span.withheld(), None, "{:?}", left.span);
-    assert_eq!(left.span.counts.hits, asked.hits.len() as u64);
+    assert_eq!(left.span.counts.hits, expected.len() as u64);
+    let text = left.samples.text();
+    let lines = text
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect(line));
+    let lines: Vec<Value> = lines.collect();
+    let at = lines.iter().position(|line| line["phase"] == "steady");
+    let at = at.expect("the span's phase");
+    let begin_us = lines[at]["begin_us"].as_u64().unwrap();
+    let rows = lines[at + 1..].iter().take_while(|line| line.is_array());
+    let mut played = Vec::new();
+    for row in rows {
+        assert_eq!((&row[3], &row[6]), (&json!("get"), &json!("hit")), "{row}");
+        let intended_us = row[0].as_u64().unwrap();
+        played.push((intended_us - begin_us, row[4].as_u64().unwrap()));
+    }
+    played.sort_unstable();
+    assert_eq!(played, expected);
     assert!(
         left.used < asked.plan.layout.slots,
         "capture {} named",
         left.used
     );
+    // Three seconds into a run, its load is over and the first of the two passes that a span opens behind, of five
+    // seconds each, still flies: the run's time ends while the span waits for its opening, and the cut says so.
     asked.limit_us = now_us() + 3_000_000;
     let left = over_the_rig(&asked);
+    let late_us = now_us().saturating_sub(asked.limit_us);
     assert_eq!(left.span.withheld(), Some("cut"), "{:?}", left.span);
     let cut = left.span.cut.unwrap();
-    let ended = cut.what.starts_with("the tenure ended while the span ");
-    assert_eq!((ended, cut.unproven), (true, false), "{cut:?}");
+    let ended = "the tenure ended while the span Loaded";
+    assert_eq!((cut.what.as_str(), cut.unproven), (ended, false));
+    assert!(
+        late_us < 2_000_000,
+        "the run ended {late_us} us behind its limit"
+    );
 }
 
 /// A run stops at the first reading of its time that gives none, whatever the readings behind it give. Each of sixteen
