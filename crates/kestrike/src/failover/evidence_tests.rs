@@ -483,12 +483,16 @@ fn a_pair_s_digest_is_the_sha_256_of_its_identifier_and_then_its_key_least_signi
 /// holder bit on a Report that shows no reservation names none, and neither does a reservation no row holds.
 /// A read that took the own row by the whole pair would pass the row under another key by and name the local
 /// pair's row, and one that read the holder bit without the reservation's type would name a holder where none
-/// holds.
+/// holds. The set with the local pair's row first, ahead of a later row of its identifier and of another
+/// host's holding row, turns down a read that took the own row by the identifier's greatest key and one that
+/// took the holder from the first holding row of another pair. Each set stands in ascending key order, the
+/// order a parsed Report holds its rows in.
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
 fn an_open_s_registrant_digests_name_the_own_row_by_its_identifier_and_the_holder_under_a_reservation()
  {
-    let (local, moved, other) = (pair(1, 1, 1), pair(1, 1, 2), pair(2, 1, 3));
+    let (other, moved, local) = (pair(2, 1, 1), pair(1, 1, 2), pair(1, 1, 3));
+    let (later, far) = (pair(1, 1, 4), pair(3, 1, 5));
     let of = |report: Option<&Report<'_>>| {
         let digests = RegistrantDigests::of(local, report);
         assert_eq!(digests.local, local.digest());
@@ -498,6 +502,16 @@ fn an_open_s_registrant_digests_name_the_own_row_by_its_identifier_and_the_holde
     let rows = [entry(1, other, false), entry(2, local, true)];
     let held = (Some(local.digest()), Some(local.digest()));
     assert_eq!(of(Some(&report(&rows))), held, "the own pair holds");
+    let rows = [
+        entry(1, local, true),
+        entry(2, later, false),
+        entry(3, far, true),
+    ];
+    assert_eq!(
+        of(Some(&report(&rows))),
+        held,
+        "the local pair's row first, ahead of its identifier's later row and another host's holder"
+    );
     let rows = [
         entry(1, other, true),
         entry(2, moved, false),
