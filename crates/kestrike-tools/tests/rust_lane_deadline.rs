@@ -1151,10 +1151,10 @@ fn a_stop_names_the_tool_and_the_copier_to_a_signal_by_their_jobs() {
         let launcher = lane.path("launcher.sh");
         let (ready, termed) = (lane.path("ready"), lane.path("termed"));
         let standing = format!(
-            "exec > /dev/null 2>&1\necho $$ > {}\ntrap ': > {}; exit 143' TERM\n: > {}\n\
+            "exec > /dev/null 2>&1\necho $$ > {}\ntrap {} TERM\n: > {}\n\
              while :; do sleep 0.05; [ -d \"$EVIDENCE\" ] || exit; done\n",
             quoted_path(&lane.path("tool")),
-            quoted_path(&termed),
+            quoted(&format!(": > {}; exit 143", quoted_path(&termed))),
             quoted_path(&ready)
         );
         fs::write(&launcher, standing).expect("the stand-in launcher is written");
@@ -1200,17 +1200,17 @@ fn a_stop_signals_the_lane_s_jobs_beside_a_job_the_startup_file_left() {
     let (ready, termed) = (lane.path("ready"), lane.path("termed"));
     let (struck, release) = (lane.path("struck"), lane.path("release"));
     let standing = format!(
-        "exec > /dev/null 2>&1\ntrap ': > {}; exit 143' TERM\n: > {}\n\
+        "exec > /dev/null 2>&1\ntrap {} TERM\n: > {}\n\
          while :; do sleep 0.05; [ -d \"$EVIDENCE\" ] || exit; done\n",
-        quoted_path(&termed),
+        quoted(&format!(": > {}; exit 143", quoted_path(&termed))),
         quoted_path(&ready)
     );
     fs::write(&launcher, standing).expect("the stand-in launcher is written");
     let left = format!(
         "disown() {{ return 0; }}\n\
-         ( : lane-supervise COPY; exec > /dev/null 2>&1; trap ': > {}; exit' TERM\n\
+         ( : lane-supervise COPY; exec > /dev/null 2>&1; trap {} TERM\n\
          echo \"$BASHPID\" > {}; until [ -e {} ]; do sleep 0.05; done ) &\n",
-        quoted_path(&struck),
+        quoted(&format!(": > {}; exit", quoted_path(&struck))),
         quoted_path(&lane.path("left")),
         quoted_path(&release)
     );
