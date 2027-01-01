@@ -74,15 +74,47 @@ const LIMITS: [&str; 4] = [
     "mark: behind a tenure that was refused with its stop marked and that handed no lock back, the boot's mark is written through the state directory's name, which can lead to another directory than the admitted one by then",
 ];
 
-/// The cell's variables that this entry takes no value of: it runs its own shape, and it has no phases to step or to end
-/// early, and one compare and one clock.
-const UNTAKEN: [&str; 5] = [
-    "KESTRIKE_CELL_STEP",
-    "KESTRIKE_CELL_SHAPE",
-    "KESTRIKE_CELL_END",
-    "KESTRIKE_CELL_COMPARE",
-    "KESTRIKE_CELL_CLOCK",
+/// The cell's variables that this entry takes a value of, each by its name behind `KESTRIKE_CELL_`.
+const TAKEN: [&str; 16] = [
+    "ADMITTED_SERIAL",
+    "BYTES",
+    "CLASS",
+    "COMMIT",
+    "CYCLE",
+    "DEVICE",
+    "HUGEPAGES",
+    "LIMIT_S",
+    "RUN",
+    "SEED",
+    "STATE",
+    "TARGETS",
+    "TOOLS",
+    "TOP",
+    "WC_MANIFEST",
+    "WORKLOAD",
 ];
+
+/// The cell's variables that this entry takes no value of: each name that the cell's own usage text states, in the tree
+/// that the module is built in, but for the ones of [`TAKEN`]. A caller that sets one asks for a step gate, a shape, an
+/// end, a compare, a clock, a count of fills in flight or a volume's rates, and this entry runs a shape and a load of its
+/// own with no phases, on an owner that states no rate. It would neither honor the request nor say so, so it refuses
+/// it. The names are read from the usage text and held in no list of this module: a control that the cell gains is
+/// refused here until the entry takes it.
+pub(super) fn untaken() -> Vec<&'static str> {
+    const PREFIX: &str = "KESTRIKE_CELL_";
+    let named = |byte: u8| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_';
+    let mut names = Vec::new();
+    for (at, _) in USAGE.match_indices(PREFIX) {
+        let rest = &USAGE[at..];
+        let end = rest.bytes().position(|byte| !named(byte));
+        let name = &rest[..end.unwrap_or(rest.len())];
+        let short = &name[PREFIX.len()..];
+        if !short.is_empty() && !TAKEN.contains(&short) && !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
 
 /// What stands behind the cell's usage text where this entry refuses its variables.
 const NOTE: &str = "\
@@ -92,8 +124,8 @@ io2 volume, which it binds as that text's volume: run its own ignored case in pl
 It takes that text's variables with these differences:
   KESTRIKE_CELL_ADMITTED_SERIAL is required: the run writes the volume and removes an earlier run's store, and a
   node's name can lead to another volume than the one its caller means.
-  KESTRIKE_CELL_STEP, KESTRIKE_CELL_SHAPE, KESTRIKE_CELL_END, KESTRIKE_CELL_COMPARE and KESTRIKE_CELL_CLOCK are
-  refused: the entry runs a shape of its own and has no phases.
+  Each variable of that text that this entry takes no value of is refused, and the refusal's last line lists them:
+  the entry runs a shape and a load of its own and has no phases, on an owner that states no rate.
   KESTRIKE_CELL_CLASS takes every class of that text but characterization, which is the raw volume's.
 A run zeroes the volume's metadata, loads the workload's population through the owner's own datagram path, and times
 the tape's steady gets of loaded keys against an owner whose duties run capture passes back to back. It prints one
@@ -107,7 +139,10 @@ steady. An admitted run removes cell-record and cell-samples of an earlier run a
 The volume stays reserved behind a run, to the pair that every run of the kind's cell issues as.";
 
 fn usage(why: &str) -> i32 {
-    said::said(format_args!("measure: {why}\n{USAGE}\n{NOTE}"));
+    let refused = untaken().join(", ");
+    said::said(format_args!(
+        "measure: {why}\n{USAGE}\n{NOTE}\nRefused: {refused}."
+    ));
     2
 }
 
@@ -126,7 +161,7 @@ pub(super) fn named(var: Var<'_>) -> Result<String, String> {
             "{SERIAL}: unset, and this run writes the volume at KESTRIKE_CELL_DEVICE: name the serial of the one it may write"
         )
     })?;
-    match UNTAKEN.into_iter().find(|name| var(name).is_some()) {
+    match untaken().into_iter().find(|name| var(name).is_some()) {
         Some(name) => Err(format!("{name}: this entry takes no value of it")),
         None => Ok(serial),
     }

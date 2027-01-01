@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 
 use super::super::cell::binding::{BOOT, Binder, Host, INSTANCE, OwnerLock, held_state};
-use super::super::cell::inputs::Inputs;
+use super::super::cell::inputs::{Inputs, USAGE};
 use super::super::cell::measure::{Stopped, Untenured, finished_held};
 use super::super::cell::owner::{Cut, cpus_of};
 use super::super::cell::record::{Ended, RECORD, Released, SAMPLES};
@@ -128,20 +128,63 @@ fn a_run_that_names_no_serial_is_refused_ahead_of_every_other_read() {
     assert_eq!(asked.into_inner(), [SERIAL]);
 }
 
-/// A run that gives a value to a variable that the entry has no use for is refused by that variable's name.
+/// A run that gives a value to a variable that the entry has no use for is refused by that variable's name. The names are
+/// the cell's own: every variable that the cell's usage text states is either one of the sixteen that the entry takes,
+/// written here by hand, or refused. The eight that this tree's cell states beside them are written here as well, the
+/// end's `KESTRIKE_CELL_ENDS` and the fills' `KESTRIKE_CELL_FILLS_IN_FLIGHT` among them. An entry that holds a list of
+/// its own, which misses a control of the cell or spells one otherwise, lets that control's request pass unhonored,
+/// and fails here.
 #[test]
 fn a_run_that_sets_a_variable_which_the_entry_takes_no_value_of_is_refused() {
+    let refused_by = |name: &str| {
+        let var = |asked: &str| [SERIAL, name].contains(&asked).then(|| OWN.into());
+        let refused = Entry::read(&var).err().unwrap();
+        refused == format!("{name}: this entry takes no value of it")
+    };
     for name in [
         "KESTRIKE_CELL_STEP",
         "KESTRIKE_CELL_SHAPE",
-        "KESTRIKE_CELL_END",
+        "KESTRIKE_CELL_ENDS",
         "KESTRIKE_CELL_COMPARE",
         "KESTRIKE_CELL_CLOCK",
+        "KESTRIKE_CELL_FILLS_IN_FLIGHT",
+        "KESTRIKE_CELL_VOLUME_IOPS",
+        "KESTRIKE_CELL_VOLUME_BYTES_PER_SEC",
     ] {
-        let var = |asked: &str| [SERIAL, name].contains(&asked).then(|| OWN.into());
-        let refused = Entry::read(&var).err().unwrap();
-        assert_eq!(refused, format!("{name}: this entry takes no value of it"));
+        assert!(refused_by(name), "{name}");
     }
+    let taken = [
+        "ADMITTED_SERIAL",
+        "BYTES",
+        "CLASS",
+        "COMMIT",
+        "CYCLE",
+        "DEVICE",
+        "HUGEPAGES",
+        "LIMIT_S",
+        "RUN",
+        "SEED",
+        "STATE",
+        "TARGETS",
+        "TOOLS",
+        "TOP",
+        "WC_MANIFEST",
+        "WORKLOAD",
+    ];
+    let word =
+        |letter: char| letter.is_ascii_uppercase() || letter.is_ascii_digit() || letter == '_';
+    let stated = USAGE.split(|letter| !word(letter));
+    let mut seen = 0;
+    for name in stated.filter(|name| name.len() > "KESTRIKE_CELL_".len()) {
+        let Some(short) = name.strip_prefix("KESTRIKE_CELL_") else {
+            continue;
+        };
+        assert_eq!(refused_by(name), !taken.contains(&short), "{name}");
+        seen += 1;
+    }
+    assert!(seen >= 24, "{seen} names in the cell's usage text");
+    // A name that no text of the cell states asks for nothing, and is no refusal's.
+    assert!(!refused_by("KESTRIKE_CELL_END"));
 }
 
 /// The entry admits the volume whose serial the caller named. Another volume's serial refuses the run inside the
