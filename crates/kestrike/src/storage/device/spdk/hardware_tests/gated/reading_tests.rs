@@ -1783,7 +1783,8 @@ fn nine_pieces() -> Vec<u8> {
 /// replay of it does not give, and each failing report print the fact with `ok` false. A
 /// reading over a writes record that is missing, of another cycle, does not replay, or stands behind a later
 /// start's tenure leaves a report that states why and reads `check:reading`. Words that name no cycle read the
-/// same. Under the control arm the check prints the cell's verdict beside any of them and no `READING` line.
+/// same. Under the control arm, which names no state, the check refuses the cycle beside any of them and prints
+/// nothing.
 #[test]
 fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never_passes() {
     let scratch = Scratch::new();
@@ -1800,9 +1801,9 @@ fn a_reading_that_is_missing_foreign_or_unreadable_reads_check_reading_and_never
             false => &["RESULT", "CLOCK"],
         };
         assert_eq!(tags, lines, "{what}");
-        let (control, tags) = checked(dir, Some("control"), &cell);
-        assert_eq!(verdict(&control), (true, "Warm"), "{what}: the cell's");
-        assert_eq!(tags, ["RESULT", "CLOCK"], "{what}");
+        let (var, mut out) = (words(dir, Some("control")), Vec::new());
+        let ended = check_by(&var, own_euid(), celled(dir, &cell), &mut out);
+        assert_eq!((ended, out.len()), (2, 0), "{what}: the control arm");
     };
     reads("no report", UNREAD, false);
     for (what, report, fact) in failing_reports() {
@@ -2148,6 +2149,7 @@ fn a_start_that_an_unreadable_header_refuses_leaves_no_report_and_the_check_read
     }
     // The control of the check's half: with the record away, the same check under the control arm prints the
     // cell's verdict, so the code above is the reading's.
+    std::fs::remove_file(cycle.state.join(WRITES)).unwrap();
     let control = |name: &str| match name {
         "KESTRIKE_CELL_ARM" => Some(OsString::from("control")),
         name => cycle.var()(name),
@@ -7614,6 +7616,55 @@ fn a_later_tenure_whose_writes_record_does_not_read_is_refused_with_the_code_rea
     }
 }
 
+/// A check that names no state is none of a cycle that armed one, under either arm: it exits 2 with the cell's
+/// check not run and prints nothing, beside the three records that such a cycle leaves, where one of them stands
+/// alone, and beside an entry at one of their names that does not read. Taken as a check of a cycle with no
+/// state, it prints the cell's pass over a reading that failed. Beside none of the three, and beside another
+/// cycle's, the cell's verdict stands.
+#[test]
+fn a_check_that_names_no_state_refuses_a_cycle_that_armed_one() {
+    let passing = passing_cell();
+    let ran = |dir: &Path, arm: Option<&'static str>, cycle: u64| {
+        let held = words(dir, arm);
+        let var = |name: &str| match name {
+            "KESTRIKE_CELL_INSTANT" => None,
+            "KESTRIKE_CELL_CYCLE" => Some(OsString::from(cycle.to_string())),
+            name => held(name),
+        };
+        let (calls, mut out) = (Cell::new(0), Vec::new());
+        let cell = |printed: &mut Vec<u8>, seen: &Witness| {
+            calls.set(calls.get() + 1);
+            celled(dir, &passing)(printed, seen)
+        };
+        let ended = check_by(&var, own_euid(), cell, &mut out);
+        (ended, calls.get(), !out.is_empty())
+    };
+    let (refused, passed) = ((2, 0, false), (0, 1, true));
+    for arm in [None, Some("event"), Some("control")] {
+        let scratch = Scratch::new();
+        let dir = scratch.path().join("state");
+        evidenced(&dir, Some(&unread_report()));
+        kept_beside(&dir, &medium_with(&[], FILL, &piece(4)), FILL);
+        let names = [WRITES, TRIP, READING];
+        assert_eq!(ran(&dir, arm, CYCLE), refused, "{arm:?}");
+        let other = ran(&dir, arm, CYCLE + 1);
+        assert_eq!(other, passed, "{arm:?}: another cycle");
+        let aside = |name: &str| scratch.path().join(name);
+        for name in names {
+            std::fs::rename(dir.join(name), aside(name)).unwrap();
+        }
+        assert_eq!(ran(&dir, arm, CYCLE), passed, "{arm:?}: none of them");
+        for name in names {
+            std::fs::rename(aside(name), dir.join(name)).unwrap();
+            assert_eq!(ran(&dir, arm, CYCLE), refused, "{arm:?}: {name} alone");
+            std::fs::rename(dir.join(name), aside(name)).unwrap();
+            std::fs::create_dir(dir.join(name)).unwrap();
+            assert_eq!(ran(&dir, arm, CYCLE), refused, "{arm:?}: {name} unread");
+            std::fs::remove_dir(dir.join(name)).unwrap();
+        }
+    }
+}
+
 /// A writes record that reads with another digest than the report states, and a name that holds no entry, owe
 /// the later tenure no reading and refuse it nothing: the first road's report stands, with what it left unread.
 #[test]
@@ -7798,14 +7849,18 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
     let root = Scratch::new();
     let path = root.path().join("state");
     evidenced(&path, Some(&whole));
-    let given = words(&path, None);
-    let changing = |asked: &Cell<u32>, first: &str, later: &str, name: &str| match name {
+    // A cycle that armed no state, which the check judges under the control arm.
+    let plain = root.path().join("plain");
+    state_dir(&plain);
+    started(&plain, 2);
+    let changing = |path: &Path, asked: &Cell<u32>, first: &str, later: &str, name: &str| match name
+    {
         "KESTRIKE_CELL_ARM" => {
             asked.set(asked.get() + 1);
             let word = if asked.get() == 1 { first } else { later };
             Some(OsString::from(word))
         }
-        name => given(name),
+        name => words(path, None)(name),
     };
     let rows: [(&str, &str, Arm, &[&str]); 2] = [
         ("control", "event", Arm::Control, &["RESULT", "CLOCK"]),
@@ -7817,13 +7872,14 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
         ),
     ];
     for (first, later, arm, tags) in rows {
+        let path = if arm == Arm::Control { &plain } else { &path };
         let (asked, read) = (Cell::new(0), Cell::new(None));
-        let var = |name: &str| changing(&asked, first, later, name);
+        let var = |name: &str| changing(path, &asked, first, later, name);
         let stand_in = |var: Var<'_>, printed: &mut Vec<u8>, seen: &Witness| {
             // As the cell's reader of an exercise reads the arm, from the words the check hands it.
             let word = Reader(var).set("ARM").unwrap();
             read.set(Arm::parse(word.as_deref()));
-            celled(&path, &cell)(printed, seen)
+            celled(path, &cell)(printed, seen)
         };
         let mut out = Vec::new();
         let ended = check_under(&var, own_euid(), stand_in, &mut out);
@@ -7845,7 +7901,7 @@ fn a_gated_command_reads_the_arm_once_for_the_cell_s_reader_and_its_own() {
         assert_eq!(printed, tags, "{first} first: the lines of that arm");
     }
     let asked = Cell::new(0);
-    let var = |name: &str| changing(&asked, "control", "event", name);
+    let var = |name: &str| changing(&path, &asked, "control", "event", name);
     let seen = super::instant::once(&var, Reader::name(super::instant::ARM));
     let named = super::instant::named(&seen);
     assert_eq!(named, Ok(None), "the writes record's reader: control");

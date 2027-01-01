@@ -34,7 +34,7 @@ use super::super::cell::units::{Systemd, Units, named as shown, prefix, unit_nam
 pub(crate) use super::authority::demanded;
 use super::clock::{self, Provider};
 use super::endings;
-use super::hold::{self, Arming, Header, WRITES, Writes};
+use super::hold::{self, Arming, Header, TRIP, Trip, WRITES, Writes};
 pub(crate) use super::instant::once;
 use super::instant::{self, Instant};
 use super::instants::{self, Armed, Given};
@@ -119,9 +119,14 @@ const NO_ROOT_SLOT_LANDED: &str = "root-slot-landed is no point of the network-d
 /// reads no instant's word and takes each interrupted start's instant from its `cell-armed.<ordinal>`
 /// record under either arm.
 ///
+/// A check that names no state judges no reading, so it is none of a cycle that armed one. Where the state
+/// directory holds a record that such a cycle alone leaves ([`armed_cycle`]), the check refuses, under either
+/// arm: the cell's verdict alone would stand as the cycle's, with the reading beside it unread.
+///
 /// # Errors
 ///
-/// As [`named`], and [`instant::refused`] for a word of a crash's instant under the event arm.
+/// As [`named`], [`instant::refused`] for a word of a crash's instant under the event arm, and
+/// [`instant::refused`] with what [`armed_cycle`] found where the words name no state.
 pub(super) fn judging(var: Var<'_>) -> Result<Option<Instant>, String> {
     if instants::pointed(var)?.is_some() {
         let point = Reader::name(instants::POINT);
@@ -129,10 +134,43 @@ pub(super) fn judging(var: Var<'_>) -> Result<Option<Instant>, String> {
     }
     match instant::worded(var)? {
         instant::Word::Crash => Err(instant::refused(CRASH_AT_CHECK)),
-        instant::Word::Unset => Ok(None),
+        instant::Word::Unset => match armed_cycle(&Reader(var)) {
+            None => Ok(None),
+            Some(found) => Err(instant::refused(&found)),
+        },
         instant::Word::State(Instant::RootSlotLanded) => Err(instant::refused(NO_ROOT_SLOT_LANDED)),
         instant::Word::State(instant) => Ok(Some(instant)),
     }
+}
+
+/// What shows that a state was armed in the cycle that the words of `reader` name: a writes record, a trip
+/// record or a reading's report of its run and cycle in its state directory, or an entry at one of the three
+/// names that is not read as such a record, which shows no absence. `None` where none of the three stands or
+/// each is of another cycle, and for words that name no directory, run or cycle, which the cell's check refuses.
+fn armed_cycle(reader: &Reader<'_>) -> Option<String> {
+    let (dir, run) = (reader.path("STATE").ok()?, reader.run().ok()?);
+    let cycle = reader.number("CYCLE").ok()?;
+    let header = |header: Header| (header.run, header.cycle);
+    let report = |report: reading::Report| (report.by.run, report.by.cycle);
+    let found = [
+        (WRITES, hold::standing(&dir).map(|of| of.map(header))),
+        (
+            TRIP,
+            Trip::standing(&dir).map(|of| of.map(|trip| header(trip.of))),
+        ),
+        (
+            reading::READING,
+            reading::standing(&dir).map(|of| of.map(report)),
+        ),
+    ];
+    found.into_iter().find_map(|(name, of)| match of {
+        Ok(of) if of != Some((run.clone(), cycle)) => None,
+        Ok(_) => Some(format!(
+            "this cycle armed a state, as its {name} shows, and the check names none: it takes the words \
+             that armed the cycle"
+        )),
+        Err(why) => Some(format!("the check names no state, and {why}")),
+    })
 }
 
 /// The rule `gated::commands::check` refuses a crash's instant by under the event arm.
