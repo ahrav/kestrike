@@ -48,6 +48,9 @@ impl Ahead {
     /// tenure's next seconds are 11, 15 and 19.
     fn next(&self, visit: &mut impl FnMut(Self)) {
         let base = 10 * self.lapsed;
+        let mut miss = plain(Act::Miss, 0);
+        miss.clock = Some(ClockSample::Seconds(base + 1));
+        visit(self.with(miss));
         for label in 0..2 {
             if label == 1 && !self.published[0] {
                 break;
@@ -158,6 +161,19 @@ impl Ahead {
 /// across another, and with each one that has an interval open across the step
 /// behind it. A publication, an invalidation, an end, a lookup, a restore, a
 /// damage row and the activation count, and a capture does not.
+///
+/// The alphabet leaves out these shapes, which named histories hold:
+///
+/// - a cover ahead of every publication, and one of a later version or of several;
+/// - a collision ahead of the takeover, damage ahead of the cut, and a restore of a
+///   label that the cut lacks;
+/// - a second takeover, a second cut, and a second capture of a label;
+/// - a capture that timed out, a lookup that got no reply or a refusal, a request
+///   that was refused, and a clock that read unavailable;
+/// - a fill apart from its publication, a request with no recorded target, and a row
+///   that a tenure records behind a later activation;
+/// - two operations open at once, and one open across more than one step;
+/// - a label of the other key, and a label's second pair of units.
 pub(super) fn each(operations: usize, visit: &mut impl FnMut(&[Step])) {
     Ahead::default().extend(operations, visit);
 }

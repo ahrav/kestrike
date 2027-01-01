@@ -190,14 +190,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_778,
-        wrong_passes: 1_266,
-        wrong_failures: 326,
-        other_rule: 311,
-        other_row: 114,
+        histories: 4_843,
+        wrong_passes: 1_268,
+        wrong_failures: 331,
+        other_rule: 312,
+        other_row: 115,
         other_key_rule: 153,
         orders_part: 0,
-        orders_differ: 68,
+        orders_differ: 69,
     };
     assert_eq!(counts, registered);
 }
@@ -207,14 +207,14 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
     let mut counts = Counts::default();
     each(4, &mut |steps| counts.take(&rows(steps).expect("a script")));
     let registered = Counts {
-        histories: 56_992,
-        wrong_passes: 2_953,
-        wrong_failures: 1_312,
+        histories: 62_328,
+        wrong_passes: 3_127,
+        wrong_failures: 1_447,
         other_rule: 113,
         other_row: 210,
-        other_key_rule: 1_743,
+        other_key_rule: 1_805,
         orders_part: 0,
-        orders_differ: 732,
+        orders_differ: 748,
     };
     assert_eq!(counts, registered);
 }
@@ -483,6 +483,13 @@ const NAMED: &[Named] = &[
     ("A1 0<A ncA T<0", PASS, 0, PARTS),
     ("A1 0<A ngA T<0 rA T<0", LOST, 2, SAME),
     ("A1 eA 0<A T<0", LOST, 3, SAME),
+    // A cover ahead of its version's publication, a collision ahead of the takeover,
+    // damage ahead of the cut and a restore of a label that the cut lacks.
+    ("x1 A1 0<A T<0", PASS, 0, SAME),
+    ("A1 x3 B3 0<B T<0", PASS, 0, SAME),
+    ("A1w? jA A2? 0<A T<0", PASS, 0, PARTS),
+    ("A1 uA 0<A T<0", LOST, 3, SAME),
+    ("A1 B2 0<B T<0 rB rA", UNCAPTURED, 6, SAME),
     // Each capture row is an obligation of its own, through an end and through
     // damage of the units that it names.
     ("A1 0<A eA 0<A T<0", LOST, 4, SAME),
