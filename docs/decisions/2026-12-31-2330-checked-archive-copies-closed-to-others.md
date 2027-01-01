@@ -5,8 +5,9 @@ the archive's permission bits without the write bits of its group and of
 others, and adds the owner's read bit. The copy has neither of those two write
 bits from its creation on. `crates/spdk-sys/build.rs` makes `archives.staged`
 and, where it needs one, `archives.attempt` under its output directory, each
-with mode 0700, which the run's umask can only narrow. The one that it
-publishes as `archives` keeps its mode.
+by a request for the Unix access bits 0700, which the run's umask can only
+narrow. A parent's set-group-ID bit can stand beside them and gives no other
+account a write. The one that it publishes as `archives` keeps its mode.
 
 Reason: the script checks the copies, and the linker reads them later. A copy
 took its archive's permission bits and the directories took the mode of an
