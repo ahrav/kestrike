@@ -181,6 +181,13 @@ fn read(path: &Path) -> Result<Vec<u8>, SystemError> {
 
 /// `read_closing` opens `path`, reads it through the open descriptor and then hands the file to `close`.
 /// A failed close takes the place of the read's outcome, its error naming no file.
+///
+/// The open is the function's own, for its error: a failed open is the system error of that
+/// open with its number and `path`, which the crate's opener does not carry for a path that
+/// holds no entry. It holds the opener's rule: `O_NONBLOCK`, so the open of a FIFO waits for no
+/// writer, `O_NOCTTY`, so a terminal at the path does not become the controlling terminal of a
+/// controller that leads a session and has none, and [`contents`] reads the bytes only where
+/// the opened descriptor names a regular file.
 fn read_closing(
     path: &Path,
     metadata: impl FnMut(&File) -> io::Result<Metadata>,
@@ -188,7 +195,7 @@ fn read_closing(
 ) -> Result<Vec<u8>, SystemError> {
     let mut file = OpenOptions::new()
         .read(true)
-        .custom_flags(libc::O_NONBLOCK)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
         .open(path)
         .map_err(|error| SystemError::of(&error, &[path]))?;
     let read = contents(&mut file, path, metadata);

@@ -113,7 +113,7 @@ use std::panic::resume_unwind;
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{self, AtomicUsize};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 use std::thread;
 
 use regex::Regex;
@@ -2209,22 +2209,33 @@ pub fn include_defects(
 /// distinct crate sources the process reads.
 static HELD: LazyLock<Mutex<HashMap<[u8; 32], Arc<Held>>>> = LazyLock::new(Mutex::default);
 
+/// Whether [`HELD`] keeps the value of the text whose SHA-256 is `key` and no later step of a
+/// survey reads that text. [`surveyed`] reads a text that the token reader refuses once more, with
+/// [`may_define`].
+fn settled(key: &[u8; 32]) -> bool {
+    let kept = HELD.lock().unwrap_or_else(PoisonError::into_inner);
+    kept.get(key)
+        .is_some_and(|held| !matches!(held.stop, Some((_, REFUSED))))
+}
+
 /// `judged` returns the [`Held`] value of each text of `pending` in order, each text paired with
-/// its SHA-256. It takes a value [`HELD`] keeps and computes each other one with [`held`], on the
-/// calling thread and on up to `workers - 1` further threads, then keeps it. A value depends on
-/// its text alone, so the result is the same for every count of workers and every order in which
-/// they finish. A thread that cannot be started leaves its share to the others.
-fn judged(pending: &[([u8; 32], String)], workers: usize) -> Vec<Arc<Held>> {
+/// its SHA-256, or its SHA-256 alone where the text is [`settled`]. It takes a value [`HELD`] keeps
+/// and computes each other one with [`held`], on the calling thread and on up to `workers - 1`
+/// further threads, then keeps it. A value depends on its text alone, so the result is the same
+/// for every count of workers and every order in which they finish. A thread that cannot be
+/// started leaves its share to the others.
+fn judged(pending: &[([u8; 32], Option<String>)], workers: usize) -> Vec<Arc<Held>> {
     let mut kept = HELD.lock().unwrap_or_else(PoisonError::into_inner);
-    let missing: Vec<&([u8; 32], String)> = pending
+    let missing: Vec<(&[u8; 32], &str)> = pending
         .iter()
         .filter(|(key, _)| !kept.contains_key(key))
+        .map(|(key, text)| (key, text.as_deref().expect("HELD drops no value")))
         .collect();
     let next = AtomicUsize::new(0);
     let read = || {
         let mut found = Vec::new();
         while let Some((key, text)) = missing.get(next.fetch_add(1, atomic::Ordering::Relaxed)) {
-            found.push((*key, held(text)));
+            found.push((**key, held(text)));
         }
         found
     };
@@ -2396,7 +2407,9 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
             continue;
         }
         let text = newlines(text);
-        pending.push((Sha256::digest(text.as_bytes()).into(), text));
+        let key = Sha256::digest(text.as_bytes()).into();
+        // The walk holds no text that it is done with: the crate's sources take over 100 MB.
+        pending.push((key, (!settled(&key)).then_some(text)));
         sources.push(path);
     }
     let results = judged(&pending, workers);
@@ -2404,7 +2417,8 @@ fn surveyed(tree: &Path, root: &Path, read: Reader<'_>, workers: usize) -> io::R
     open |= texts.into_iter().any(|((path, (_, text)), held)| {
         let refused = matches!(held.stop, Some((_, REFUSED)));
         let module = path.strip_prefix(tree).unwrap_or(path);
-        held.open || held.renamed.is_some() || refused && may_define(module, text)
+        let defines = || text.as_deref().is_none_or(|text| may_define(module, text));
+        held.open || held.renamed.is_some() || refused && defines()
     });
     let read: BTreeMap<&Path, &Held> = sources
         .iter()
@@ -3213,6 +3227,21 @@ impl Classifier<'_> {
     }
 }
 
+/// `TEXTS` finds the copy of a source's text that the classifications under way in this process
+/// share, by the text's SHA-256. The text leaves memory with the last classification that holds it.
+static TEXTS: LazyLock<Mutex<HashMap<[u8; 32], Weak<String>>>> = LazyLock::new(Mutex::default);
+
+/// The one copy of `text` in [`TEXTS`].
+fn shared(text: &str) -> Arc<String> {
+    let key = Sha256::digest(text.as_bytes()).into();
+    let mut texts = TEXTS.lock().unwrap_or_else(PoisonError::into_inner);
+    texts.get(&key).and_then(Weak::upgrade).unwrap_or_else(|| {
+        let copy = Arc::new(text.to_owned());
+        texts.insert(key, Arc::downgrade(&copy));
+        copy
+    })
+}
+
 /// The files outside the kernel package at `package` that it includes by `#[path]`, as `package_walk`
 /// lists them, classified by the declarations that load each one, relative to the checkout `root`.
 ///
@@ -3266,14 +3295,14 @@ pub fn scope_files(
     tree: &Path,
     package_walk: PackageWalk<'_>,
 ) -> io::Result<Scope> {
-    let kept = RefCell::new(BTreeMap::<String, String>::new());
+    let kept = RefCell::new(BTreeMap::<String, Arc<String>>::new());
     let confining = |path: &str| {
         if let Some(text) = kept.borrow().get(path) {
-            return Ok(text.clone());
+            return Ok(String::clone(text));
         }
         confined(root, Path::new(path)).map_err(Outside::into_error)?;
         let text = read(path)?;
-        kept.borrow_mut().insert(path.to_owned(), text.clone());
+        kept.borrow_mut().insert(path.to_owned(), shared(&text));
         Ok(text)
     };
     let mut classifier = Classifier {

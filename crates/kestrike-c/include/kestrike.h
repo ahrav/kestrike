@@ -265,7 +265,14 @@ extern "C" {
  * `contained <id>` and its line feed to fit one frame of 4096 bytes
  */
 #define KESTRIKE_START_CONFIG_SUPERVISOR 125
-/* a client's `fetch_boxes` */
+/*
+ * a client's `fetch_boxes`: below its `fetch_window` as held to 1 through
+ * 4096, or the clients' `fetch_boxes` together above the receive pool's
+ * count less `reserve`. No number of this list answers a client's
+ * `upload_retry_us` of zero: the load passes it, and a start that
+ * reaches its driver's stage is refused there, with
+ * KESTRIKE_START_STAGE_DRIVER
+ */
 #define KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES 126
 /*
  * The polling thread: the operating system refused it, or refused it the
@@ -388,7 +395,9 @@ extern "C" {
 #define KESTRIKE_CAUSE_INVALID 2
 /*
  * Admission is closed: the runtime's stop began, or its polling thread
- * unwound outside a turn of its request driver with no stop called. The
+ * unwound outside a turn of its request driver with no stop called and
+ * did not park for a function in reach. A park for a function in reach
+ * contains the runtime, which then answers KESTRIKE_CAUSE_CONTAINED. The
  * cause says that this call was not admitted, and nothing of the port's
  * stop.
  */
@@ -1026,10 +1035,11 @@ uint32_t kestrike_version(void);
  * thread attempts one
  * line on the error stream, at most once, `kestrike: the client's network
  * function may still reach memory: no stop of its port is proven, and the
- * clear of its bus mastering did not read back; custody stays held until
- * the host is contained`, in the same words where no clear was made, and
- * where the clear read back and a request of the function's own stayed
- * pending or could not be read. The
+ * function is not shown stopped, which takes its bus mastering off and no
+ * request of its own pending; custody stays held until the host is
+ * contained`, in the same words where no clear was made, where a clear
+ * was made and is not shown, and where bus mastering was shown off and a
+ * request of the function's own stayed pending or could not be read. The
  * attempt is skipped where that thread cannot first block the three
  * signals such a write can raise: SIGXFSZ and SIGPIPE, whose default
  * action would end the process there, and SIGTTOU, whose default action
@@ -1104,7 +1114,8 @@ int32_t kestrike_start(const kestrike_config *config,
  * its own deadline. The second is the function in reach: the polling
  * thread tells the containment and parks because the network function
  * could not be shown stopped, its bus mastering off and no request of its
- * own pending, behind a release with no proven stop of the port. In these
+ * own pending, behind a release with no proven stop of the port, or where
+ * the polling thread unwound outside a turn and shows no release. In these
  * two cases the parking thread sets the action of SIGINT, SIGHUP and SIGQUIT
  * to ignore for the whole process, as the head of this file states. The
  * third is a turn's unwind: a turn of the polling thread's request driver

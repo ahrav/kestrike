@@ -12,9 +12,10 @@
  * each as it stood. It reads nothing of the take's record or of the
  * rekey's and no other member of those three; the boundary's own cases
  * hold every out-parameter of every refused call.
- * Last comes one start the library refuses at load: a record that passes
+ * Last come two starts the library refuses at load: a record that passes
  * every check ahead of its client's fetch boxes, which are one below the
- * fetch window.
+ * fetch window, and the same record with boxes that hold the window and
+ * are one more than the receive buffers its reserve leaves.
  *
  * Each line it prints is a name, the number the call or the initializer
  * gave, and the number the header states for it. The test holds the two
@@ -89,6 +90,16 @@ int main(void)
 		2000000, 2000000, 2000000,
 		1, 0x0C11, 2, 4,
 		8, 4, 3,
+		8, 4, 2,
+	} };
+	/*
+	 * The same client with 7 boxes: they hold its fetch window of 4, and
+	 * the pool of 8 receive buffers less the reserve of 2 holds 6.
+	 */
+	static const kestrike_client crowded[1] = { {
+		2000000, 2000000, 2000000,
+		1, 0x0C11, 2, 4,
+		8, 4, 7,
 		8, 4, 2,
 	} };
 	static const uint8_t mappings[] = "/var/lib/kestrike/bind/mappings";
@@ -220,6 +231,20 @@ int main(void)
 	config.reserve = 2;
 	config.principal = 0x0C11;
 	line("start-few-fetch-boxes", (uint64_t)kestrike_start(&config, &result),
+	     KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES);
+	/*
+	 * The record that passes every check of its one client, its session
+	 * policy's two values among them: a ceiling of the client's opening
+	 * time, its 4 bootstrap resends and one more, each 2000000 microseconds
+	 * apart, and a floor of its retry interval. Its client's boxes are one
+	 * more than the receive buffers the reserve leaves, so the start is
+	 * refused at load with the boxes' number, ahead of the checks behind
+	 * the clients'.
+	 */
+	config.clients = crowded;
+	config.backoff_ceiling_us = 10000000;
+	config.silence_floor_us = 2000000;
+	line("start-many-fetch-boxes", (uint64_t)kestrike_start(&config, &result),
 	     KESTRIKE_START_CONFIG_CLIENTS_FETCH_BOXES);
 	return 0;
 }

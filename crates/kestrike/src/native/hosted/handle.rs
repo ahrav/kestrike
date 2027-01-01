@@ -3,7 +3,7 @@
 //! Invariants owned by this module:
 //!
 //! - NO NATIVE MEMORY: a [`Handle`] shares the table and its heap buffers with the runtime and every other handle, and so does each [`Lent`] and each [`Completion`]: the whole table, with every entry's buffer, lives until the last of them all is gone, whatever the stop released. Completions, the clock, the counters and the endpoints' rows stay readable through a handle behind a stop and behind a containment.
-//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for two: [`Handle::counters`] waits beside it for the lock of the polling thread's last report, and [`Handle::peers`] waits for that lock alone, as the C boundary's call of the rows does through [`Handle::peers_with`]. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy, which the boundary's call makes into its caller's array; [`Handle::wait`] and [`Handle::rekey`] alone block, and no longer than the deadline they are given.
+//! - A CALL WAITS FOR THE TABLE'S LOCK ALONE, whose sections are bounded, but for three: [`Handle::counters`] and [`Handle::counters_opening`] wait beside it for the lock of the polling thread's last report, [`Handle::poll_cpu_us`] waits for the lock of the polling thread's clock alone, which that thread takes twice in its life, and [`Handle::peers`] waits for the report's lock alone, as the C boundary's call of the rows does through [`Handle::peers_with`]. The polling thread holds it while it writes a report's words, a call of the counters while it builds its record and a call of the rows for one copy, which the boundary's call makes into its caller's array; [`Handle::wait`] and [`Handle::rekey`] alone block, and no longer than the deadline they are given.
 //! - A NOTE WAKES NO THREAD: [`Handle::counters`] leaves a note for the polling thread and returns its snapshot without waiting for a read of the client's port. Where the runtime's transport has a port, the next turn of the polling thread to reach its pickup takes the note: a note left behind a turn's pickup waits for the next turn's. A close of admission that a turn sees at its drain prevents that turn's pickup, and a close behind the drain does not; a stop begins with that close, and behind a stop that has ended no turn takes a note. A service that never calls the counters causes no read of the port, and neither does the C boundary's call of the counters, which copies the snapshot and leaves no note, nor [`Handle::peers`], which copies the rows and leaves none.
 //! - NO ROW IS ALLOCATED BEHIND THE START: the rows of the endpoints stand in storage of one row an endpoint that [`Shell::new`] allocates, on the thread that starts the runtime. A turn's report writes its rows within that storage, under the lock of the report, and [`Handle::peers`] copies them into the caller's slice under the same lock, whole or not at all, as the C boundary's call does into its caller's array through [`Handle::peers_with`]. None of the three allocates.
 //! - ONE WRITE HOLDS ONE READ: the snapshot's seven members of the client's port, six counts and the instant of their read, change together, in one write under the lock of the turn's report, so no snapshot holds counts of two reads. That write carries the port's two counts of its recoveries and the port's link as the same look found them, so the snapshot of the look that ends the seven counts the recovery that ended them and reads the link it left.
@@ -42,6 +42,8 @@ pub(crate) struct Shell {
     pub(crate) tell: Arc<Tell<Told>>,
     /// The bring-up's stages the start has completed, in the start's order: what a containment's notice names as held. The polling thread writes one behind each stage, and the first containment takes the list for its notice, which leaves `None`: the thread that contains copies nothing.
     acquired: Mutex<Option<Vec<bringup::Stage>>>,
+    /// The id of the polling thread's CPU-time clock while that thread runs its body: `None` until the thread names it, behind the block of its write signals and ahead of the polling body, and from the end of the thread's body on. THE NAMED CLOCK IS A LIVE THREAD'S: the polling thread alone writes the id, of its own clock, and takes it back in a section of this lock, and [`Handle::poll_cpu_us`] reads the clock inside a section of the same lock, so the thread that the id names is running its body for the whole read. The kernel gives the id of an ended thread to a later one, and no read is made through an id whose thread has ended. No turn takes this lock.
+    poll_clock: Mutex<Option<libc::clockid_t>>,
 }
 
 /// The client port's six counts as one read gave them, with the instant that dates that read: what the snapshot's seven members of the port hold. All seven are absent until a first read, and from the turn whose look at the port first finds a recovery of it begun or its link other than up.
@@ -86,6 +88,12 @@ struct Turns {
     refused_reports: u64,
     /// The finished turns, one for each report: written in the report's own section and by nothing else, so neither a stop nor a session's loss or return sets it back.
     poll_turns: u64,
+    /// The count of finished turns at which the last turn that returned from its call stood: `poll_turns`, or one less while the last counted turn is between its report and its return. [`Shell::turned`] alone writes it.
+    returned_turns: u64,
+    /// The place among the finished turns of the first turn of the span that the last opening snapshot began, one above that snapshot's `poll_turns`; zero while no snapshot has opened a span.
+    span_first: u64,
+    /// The longest turn of the span, in microseconds, among its turns that returned; zero in a span of which none has.
+    longest_us: u64,
     /// The starts the polling side's driver did not take and the table took back.
     #[cfg(test)]
     returned_starts: u64,
@@ -106,7 +114,7 @@ struct Turns {
     leases_held: u32,
 }
 
-// The report of the product build is its six members with no byte between two of them, so a member that joins the report is entered here. The sum holds no member's own size: the engine's counters grow the report as they grow.
+// The report of the product build is its members with no byte between two of them, so a member that joins the report is entered here. The sum holds no member's own size: the engine's counters grow the report as they grow.
 #[cfg(not(test))]
 const _: () = assert!(
     size_of::<Turns>()
@@ -114,6 +122,9 @@ const _: () = assert!(
             + size_of::<Option<(Recoveries, Link)>>()
             + size_of::<Vec<PeerRow>>()
             + size_of::<Option<driver::Counters>>()
+            + size_of::<u64>()
+            + size_of::<u64>()
+            + size_of::<u64>()
             + size_of::<u64>()
             + size_of::<u64>()
 );
@@ -139,7 +150,13 @@ impl Shell {
             noted: AtomicBool::new(false),
             tell: Arc::new(Tell::new()),
             acquired: Mutex::new(Some(Vec::new())),
+            poll_clock: Mutex::new(None),
         })
+    }
+
+    /// Names `clock`, the id of the calling thread's own CPU-time clock, as the polling thread's, or takes the name back with `None`. THE NAMED CLOCK IS A LIVE THREAD'S: the polling thread calls this ahead of its polling body and, with `None`, as the last act of its body, and nothing else calls it.
+    pub(crate) fn clocked(&self, clock: Option<libc::clockid_t>) {
+        *(self.poll_clock.lock()).unwrap_or_else(PoisonError::into_inner) = clock;
     }
 
     /// Notes a bring-up stage the start completed, behind the stages noted before it. Behind a containment's notice, which took the list, it notes nothing.
@@ -152,7 +169,7 @@ impl Shell {
 
     /// Publishes a containment, from whichever thread contains. WAKE FIRST, THEN HOLD: the table is contained under its lock, which ends every request that has no terminal `Contained`, refuses every later lend, get, invalidate, put and rekey `Contained` and wakes every waiter, a rekey's caller and the polling thread; the notice is then told, naming the stages the start had completed, which wakes a start or a stop that waits on the polling thread. The call returns behind both, so its caller may hold its thread for good behind it.
     ///
-    /// NOTHING IS ALLOCATED HERE, AND THE NOTICE IS TOLD ONCE: a thread that is asked to contain stands between the request and its park, where a refused allocation would end the process the park is there to keep. So the notice takes the list of the completed stages out of the shell in place of a copy, and the table's containment, its marks and its signals allocate nothing. Every containment is told behind the start's last acquisition, in a stage that refuses, in the release, while the runtime serves or behind its stop's join, so the list the first one takes is whole. A later call finds the list taken: it contains the table again, which ends no request, and tells no second notice, so it returns behind the table's containment alone. The first notice stands until a start or a stop reads it, and a second one would have held the same list.
+    /// NOTHING IS ALLOCATED HERE, AND THE NOTICE IS TOLD ONCE: a thread that is asked to contain stands between the request and its park, where a refused allocation would end the process the park is there to keep. So the notice takes the list of the completed stages out of the shell in place of a copy, and the table's containment, its marks and its signals allocate nothing. Every containment is told behind the start's last acquisition, in a stage that refuses, in the release, while the runtime serves, behind its stop's join or behind the bring-up's call, so the list the first one takes is whole. A later call finds the list taken: it contains the table again, which ends no request, and tells no second notice, so it returns behind the table's containment alone. The first notice stands until a start or a stop reads it, and a second one would have held the same list.
     pub(crate) fn contain(&self) {
         self.lock.contain();
         let mut acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
@@ -184,6 +201,17 @@ impl Shell {
         }
         turns.poll_turns = turns.poll_turns.saturating_add(1);
         turns.refused_reports = (turns.refused_reports).saturating_add(refused as u64);
+    }
+
+    /// Folds the length of the turn that returns into what the snapshot states of the longest turn. A TURN'S LENGTH ENDS AT ITS RETURN: `began_us` is the turn's own time, which its drain read, and `ended_us` one reading of the same clock that the turn makes as its last act, behind its publication and its count of refused reports. The polling side calls this once for each turn that made a report, behind that reading, and for no pass that found admission closed, which makes no report and returns ahead of it. The reading stands ahead of this call's section of the report's lock, so a turn's length holds no wait for that lock and nothing of the fold.
+    ///
+    /// The section marks the last counted turn as returned, so a snapshot can tell that the longest turn it holds is of the turns its count names, and keeps the maximum where the turn stands in the span that the last opening snapshot began. THE COST IS THE TURN'S: one reading of the clock, one section of the report's lock, a compare, and one or two stores.
+    pub(crate) fn turned(&self, began_us: u64, ended_us: u64) {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.returned_turns = turns.poll_turns;
+        if turns.span_first != 0 && turns.poll_turns >= turns.span_first {
+            turns.longest_us = turns.longest_us.max(ended_us.saturating_sub(began_us));
+        }
     }
 
     /// Takes the note a call of the counters left, and returns whether one stood. The polling side calls it once a turn where its transport has a port; a turn that finds none stores nothing to the note.
@@ -377,6 +405,14 @@ pub struct Counters {
     pub link: Link,
     /// The turns of the polling thread that ended in a report, over the runtime's life: 0 until a turn has finished and one more behind each, whatever the turn did, an idle turn, one whose poll failed and one over a transport with no port alike. The count never falls and never starts again, across a session's loss and its return and behind a stop, where it reads the last turn's count; at the largest count it stands. A pass of the polling thread that finds admission closed returns ahead of the driver's turn, makes no report and is not counted.
     pub poll_turns: u64,
+    /// The longest turn of the polling thread, in microseconds, among the turns that [`poll_turns`](Self::poll_turns) counts above the count of the last snapshot that opened a span, [`Handle::counters_opening`]: a maximum of that span, and none of the runtime's life or of its last turn. It is read in the section that reads `poll_turns`, so one snapshot states both for one range of turns.
+    ///
+    /// It reads absent, and never zero in a missing reading's place, in three cases: no snapshot has opened a span; no turn has been counted since the one that did; and the last counted turn has not returned from its call, so its length is not in the maximum yet. A snapshot taken a moment later, behind that return, states it.
+    ///
+    /// A TURN'S LENGTH ENDS AT ITS RETURN: a turn's length is the difference of two readings of the runtime's clock, in whole microseconds, so 0 and 1 are lengths. The first is the turn's own time, read as the turn takes the table's work; the second is read as the last act of the turn's call, behind the publication of what the turn decided, its wakes and the count of the reports the table refused. The length holds the turn's pickup of a note of the counters, the driver's turn with the cleanup the poll itself makes of what the device returned, and the publication. It holds no wait for the table's lock ahead of the turn's time, no recovery of the port and no look at the port with its read of the port's counts, which stand behind the call, and no wait between two turns. The fold of the length into the maximum stands behind the second reading, so the length holds no wait for the report's lock there. It is wall time: where the system had the thread off its processor inside a turn, the length holds that time. It is no bound on the wait of a datagram, which also waits through the work between two turns.
+    ///
+    /// Every turn that made a report is timed, an idle one and one whose poll failed among them; a pass that finds admission closed is neither counted nor timed. The runtime keeps no lengths beside the maximum, so it states no median and no percentile of them.
+    pub poll_longest_us: Option<u64>,
     /// The key epoch the runtime's clients hold their key at, as the table holds it at this call: the configuration's `key_epoch` from the start, and from then on the epoch of the last rekey that read [`Rekeyed::Done`] or would have. It is written with [`rekeys_decided`](Self::rekeys_decided), in one section with it, so one snapshot tells the epoch in force behind the decision it counts.
     pub key_epoch: u32,
     /// The rekeys that a turn claimed and decided, the refused ones among them. A rekey's own number, the `decision` of its [`Rekeyed`], is the value this count takes when that decision is finished.
@@ -522,7 +558,7 @@ impl Handle {
         (self.shell.lock).rekey(Rekey::new(key_epoch, *key.bytes()), deadline_us)
     }
 
-    /// An owned snapshot of the counters: the table's at this call, the engine's fetch counters and the request driver's counts as the last finished turn left them, with the count of those turns, the client port's as its last read gave them, and the port's recoveries and its link as the last look at the port found them.
+    /// An owned snapshot of the counters: the table's at this call, the engine's fetch counters and the request driver's counts as the last finished turn left them, with the count of those turns and the longest turn of the span a snapshot opened, the client port's as its last read gave them, and the port's recoveries and its link as the last look at the port found them.
     ///
     /// A NOTE WAKES NO THREAD: the call leaves a note for the polling thread and returns without waiting for a read of the port. Where the runtime's transport has a port, the next turn to reach its pickup takes the note and, at most once in [`PORT_READ_INTERVAL_US`](super::PORT_READ_INTERVAL_US), reads the port, which can cost that turn the port's admin-queue command; a service that never calls this causes no such read. A note left behind a turn's pickup waits for the next turn's, which a stop can forestall. The read can overlap the call that left its note: the polling thread can take the note and write the read while this call still copies, so the call can return that read's numbers.
     pub fn counters(&self) -> Counters {
@@ -531,11 +567,47 @@ impl Handle {
         self.counters_unnoted()
     }
 
+    /// The snapshot [`counters`](Self::counters) returns, with its note, whose section also opens a span of turns at the snapshot's own count: from this call on a snapshot's [`poll_longest_us`](Counters::poll_longest_us) is the longest of the turns counted above this snapshot's [`poll_turns`](Counters::poll_turns), until the next call opens another. The returned snapshot states the longest turn of the span that stood until it.
+    ///
+    /// A caller that measures a phase opens a span where the phase begins and reads plain snapshots where it ends. The count and the span open in one section, so the turn that the opening snapshot counts last belongs to the range ahead of it also where it returns behind this call, and the first turn of the span is the first one counted behind it. No call of [`counters`](Self::counters) empties the span, so the several snapshots a caller takes at one instant all state it. THE SPAN HAS ONE OPENER: the span is the runtime's, and a second caller that opens one ends the first caller's.
+    pub fn counters_opening(&self) -> Counters {
+        self.shell.noted.store(true, Ordering::SeqCst);
+        serialize_before_sample();
+        self.snapshot(true)
+    }
+
+    /// The CPU time, in microseconds, that the runtime's polling thread has run over its life, read at this call from that thread's own CPU-time clock; `None` until that thread has named its clock, which it does ahead of its polling body, from the end of the thread's body on, and where the clock gives no reading. A reading that is missing is `None` and never 0.
+    ///
+    /// THE NAMED CLOCK IS A LIVE THREAD'S: the read is one call of the kernel's inside a section of the lock under which the polling thread names its clock and takes the name back, so the clock read is of the thread that still runs the polling body. No turn takes that lock and no turn reads the clock, so a turn pays nothing for this reading; the call leaves no note and asks the polling thread nothing. The time is the thread's whole life's: the start's stages ran on the thread and are in it, so a caller that measures a range reads it where the range begins and where it ends and takes the difference.
+    pub fn poll_cpu_us(&self) -> Option<u64> {
+        let clock = (self.shell.poll_clock.lock()).unwrap_or_else(PoisonError::into_inner);
+        let mut read = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `read` is a `timespec` that this frame owns and that stays valid for the write of one for the whole call, and the call keeps no pointer behind its return. The kernel resolves the clock's id at the call and writes nothing where it names no clock, so no memory rests on the id.
+        let failed = unsafe { libc::clock_gettime((*clock)?, &raw mut read) };
+        drop(clock);
+        (failed == 0).then(|| micros(&read))?
+    }
+
     /// The snapshot [`counters`](Self::counters) returns, with no note left and none taken: a copy that asks the polling thread nothing. The C boundary's call of the counters reads through it, since its record maps none of the port's seven members and a note of its own would ask a port read whose numbers no C caller reads.
     pub(crate) fn counters_unnoted(&self) -> Counters {
+        self.snapshot(false)
+    }
+
+    /// One snapshot, built in one section of the report's lock, which opens a span of turns at the snapshot's count where `opens`.
+    fn snapshot(&self, opens: bool) -> Counters {
         let table = self.shell.lock.counters();
         // The record is built under the report's lock, from a borrow of the engine's counters: copying them out of the lock first costs the call one more copy of the fetch report. With the lock held, the build takes no other lock and waits for nothing.
-        let turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
+        let mut turns = (self.shell.turns.lock()).unwrap_or_else(PoisonError::into_inner);
+        // ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE: the longest turn is stated where a span stands open, a turn has been counted in it and the last counted turn has returned, so its length is in the maximum.
+        let spanned = turns.span_first != 0 && turns.poll_turns >= turns.span_first;
+        let longest =
+            (spanned && turns.returned_turns == turns.poll_turns).then_some(turns.longest_us);
+        if opens {
+            (turns.span_first, turns.longest_us) = (turns.poll_turns.saturating_add(1), 0);
+        }
         let (engine, port, looked) = (turns.engine.as_ref(), turns.port, turns.looked);
         let late = engine.map_or(0, |engine| engine.late_results);
         let [bw_in, bw_out, pps, conntrack, linklocal] = port.counts.allowances;
@@ -562,6 +634,7 @@ impl Handle {
             // No look has written: the bring-up lends a port whose link is up, and a transport with no port has no link to lose.
             link: looked.map_or(Link::Up, |(_, link)| link),
             poll_turns: turns.poll_turns,
+            poll_longest_us: longest,
             key_epoch: table.key_epoch,
             rekeys_decided: table.rekeys_decided,
         }
@@ -596,6 +669,12 @@ impl Handle {
             }),
         }
     }
+}
+
+/// `read`, a reading of a clock, in whole microseconds: a million for each of its seconds and one for each whole thousand of its nanoseconds. `None` for a reading with a negative member and for one whose microseconds pass a `u64`.
+pub(crate) fn micros(read: &libc::timespec) -> Option<u64> {
+    let whole = u64::try_from(read.tv_sec).ok()?.checked_mul(1_000_000)?;
+    whole.checked_add(u64::try_from(read.tv_nsec).ok()? / 1_000)
 }
 
 /// One entry's buffer, lent for writing ahead of a put. Dropped unused, it returns its entry; held across a stop or a containment it stays valid, and its put is then refused `Stopped` or `Contained`.

@@ -134,7 +134,8 @@ fn row(times: [u64; 4], fill: bool, key: u64, outcome: Outcome, order: u64) -> E
 /// two lines are held to their form and kept for nothing, so the file reads three phases and
 /// the saturation's place among the lines is two further on. A phase line's count of the
 /// poll's turns is held to a whole number and to the kind's rule on a candidate's file, and
-/// kept for nothing: the file is refused with the count taken off the steady phase's opening
+/// kept for the record: the file reads with each
+/// phase's two counts as its lines state them, and the file is refused with the count taken off the steady phase's opening
 /// line, and with the saturation's closing count fallen under its opening one. The same rows
 /// in the earlier form, whose phase lines state a stamp alone, read as that form: no count is
 /// asked of a file that states no counters.
@@ -146,6 +147,7 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
         end_us,
         entries,
         counters: None,
+        poll: Polled::default(),
     };
     let steady = vec![
         row([100, 100, 100, 160], false, 0, Outcome::Hit, 1),
@@ -210,6 +212,9 @@ fn the_reader_takes_the_form_s_fixture_lines_each_as_the_form_states_it() {
     for (span, counters) in expected.spans.iter_mut().zip(stated) {
         span.counters = Some(counters);
     }
+    expected.spans[0].poll.turns = LOAD.map(Some);
+    expected.spans[1].poll.turns = [Some(7), Some(26)];
+    expected.spans[2].poll.turns = [Some(27), Some(29)];
     expected.spans[2].line = 12;
     assert_eq!(read(counted().as_bytes()).as_ref(), Ok(&expected));
     for (from, to, refusal) in [
@@ -721,7 +726,8 @@ fn the_reader_holds_every_phase_line_to_the_form_of_the_file_s_first_one() {
             ",\"poll_turns\":7,\"spare\":0}".to_owned(),
             format!("line 5: {admits}"),
         ),
-        // A fifth member of another name: `poll_turns` alone stands behind the two.
+        // A fifth member of another name: the polling thread's three readings alone stand behind
+        // the two.
         (
             ",\"poll_turns\":7}".to_owned(),
             ",\"poll_spins\":7}".to_owned(),
@@ -928,13 +934,22 @@ fn the_reader_refuses_a_phase_line_with_no_count_of_the_poll_s_turns_and_a_count
         (at, line)
     };
     let refused = |changes: &[(usize, String)]| read(with(changes).as_bytes());
+    // The made file's reading with `turns` as the count that the closing line of its phase
+    // `span` states: the reader keeps each phase's two counts for the record.
+    let closing_on = |span: usize, turns: u64| {
+        let mut made = read(counted.as_bytes());
+        if let Ok(made) = &mut made {
+            made.spans[span].poll.turns[1] = Some(turns);
+        }
+        made
+    };
     // Each phase's opening line and its count, and its closing line and its count.
     let phases = [
         ("load", (2, 0), (4, 5)),
         ("steady", (5, 7), (9, 26)),
         ("saturation", (12, 27), (14, 29)),
     ];
-    for (phase, (opening, ahead), (closing, behind)) in phases {
+    for (span, (phase, (opening, ahead), (closing, behind))) in phases.into_iter().enumerate() {
         let stated = |at: usize, edge: &str, turns: u64| {
             let line = lines[at - 1];
             let named = format!("{{\"phase\":\"{phase}\",\"{edge}_us\":");
@@ -962,11 +977,15 @@ fn the_reader_refuses_a_phase_line_with_no_count_of_the_poll_s_turns_and_a_count
             ))
         );
         let level = with(&[stating(closing, Some(ahead))]);
-        assert_eq!(read(level.as_bytes()), whole, "equal counts of {phase}");
+        assert_eq!(
+            read(level.as_bytes()),
+            closing_on(span, ahead),
+            "equal counts of {phase}"
+        );
     }
     // No order between two phases, and none on the read-back's two lines, which need no count.
     let between = with(&[stating(4, Some(100))]);
-    assert_eq!(read(between.as_bytes()), whole);
+    assert_eq!(read(between.as_bytes()), closing_on(0, 100));
     let (opens, closes) = (10, 11);
     assert!(lines[opens - 1].starts_with("{\"phase\":\"read_back\",\"begin_us\":"));
     assert!(lines[closes - 1].starts_with("{\"phase\":\"read_back\",\"end_us\":"));

@@ -193,7 +193,7 @@ fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
         let reason = refused.expect_err("the copy is refused");
         let reason = reason.reason().to_string();
         let cleared = format!(
-            ": the copy {} is kept with nothing removed: once no process of the run is left, nothing is mounted in the copy or in the directory that Git keeps for its worktree, and the three are the directories that were made, clear it with `git worktree remove --force --force {}` and the directory's removal",
+            ": the copy {} is kept with nothing removed: once no process of the run is left, nothing is mounted in the copy or in the directory that Git keeps for its worktree, the three are the directories that were made, and the worktree's `.git` and that directory's `gitdir` lead to each other, clear it with `git worktree remove --force --force {}` and the directory's removal",
             copy.path.display(),
             crate::shell::join([&crate::text::Text::from_os(tree.tree.path.as_os_str())])
         );
@@ -220,6 +220,29 @@ fn a_copy_with_an_entry_of_another_device_is_refused_with_nothing_removed() {
     removal(&top, &environ, &copy, &tree).expect("the copy is removed");
     assert_eq!((copy.path.exists(), stands(&top, &copy).1), (false, 1));
     removal(&top, &environ, &copy, &tree).expect("a copy that is gone is no fault");
+}
+
+/// A copy whose worktree's `.git` leads elsewhere than to the directory that Git keeps for it
+/// stays. The refusal names the file and the path that it holds, says that the run asked Git for
+/// no removal, and names no command: the case refuses a refusal that
+/// says of such a copy how every other one is cleared, whose conditions all hold here. Nothing
+/// of the copy is removed.
+#[test]
+fn a_copy_whose_file_leads_elsewhere_is_refused_with_no_command_that_removes_it() {
+    let (base, top, copy, tree) = copied();
+    let link = tree.tree.path.join(".git");
+    let elsewhere = base.0.join("elsewhere");
+    fs::write(&link, format!("gitdir: {}\n", elsewhere.display())).expect("it leads elsewhere");
+    let refused = removal(&top, &environ(), &copy, &tree).expect_err("the copy stays");
+    assert_eq!(stands(&top, &copy), ([true, true], 2), "a removal ran");
+    assert_eq!(
+        refused.reason().to_string(),
+        format!(
+            "{} no longer joins the worktree to the directory that Git keeps for it and names {elsewhere:?}: the copy {} is kept with nothing removed, and the run asked Git for no removal; find out who wrote that file ahead of any removal by hand",
+            link.display(),
+            copy.path.display()
+        )
+    );
 }
 
 /// A copy is removed by the bytes of its path. The repository lists three copies, two of them
@@ -376,6 +399,49 @@ fn a_copy_stays_only_behind_a_reading_that_can_still_run() {
         let left = fs::read_dir(&tmp.0).expect("it lists").count();
         assert_eq!(left, stays, "{reason}");
     }
+}
+
+/// A copy is asked for its own identity directly behind the add, ahead of its first use. A program
+/// that Git starts during the add can move the worktree and leave a link at its name to it, and the
+/// comparison with the commit passes through the link: here a stand-in Git does so behind its add.
+/// The work gets no copy, the refusal names the worktree, and the copy stays with what the link
+/// leads to.
+#[test]
+fn a_copy_that_was_moved_during_its_add_is_handed_to_no_work() {
+    let Some(tmp) = Temporary::private("row-moved-add-") else {
+        return;
+    };
+    let (_base, top, ..) = copied();
+    let tools = Scratch::new("row-moved-add-tools");
+    let stand_in = tools.0.join("git");
+    let acts = r#"#!/bin/sh
+PATH=/usr/bin:/bin git "$@" || exit
+case " $* " in
+  *" worktree add "*)
+    eval "place=\${$(($# - 1))}"
+    mv "$place" "$place-aside" && ln -s "$place-aside" "$place" ;;
+esac
+"#;
+    fs::write(&stand_in, acts).expect("it is written");
+    fs::set_permissions(&stand_in, fs::Permissions::from_mode(0o755)).expect("it is executable");
+    let mut path = tools.0.clone().into_os_string();
+    path.push(":/usr/bin:/bin");
+    let mut environ = environ();
+    crate::environ::set(&mut environ, "TMPDIR", tmp.0.clone().into());
+    crate::environ::set(&mut environ, "PATH", path);
+    let head = git(&top, &["rev-parse", "HEAD"]).stdout;
+    let head = String::from_utf8(head).expect("a commit's id is text");
+    let mut used = false;
+    let ended = super::row_copy::Scratch::within(&top, &environ, head.trim(), |_| {
+        used = true;
+        Ok(())
+    });
+    let reason = ended.expect_err("no copy stands").reason().to_string();
+    assert!(!used, "the work ran in what the link leads to");
+    let named = "/tree is not the directory that the run made there";
+    assert!(reason.contains(named), "{reason}");
+    let left = fs::read_dir(&tmp.0).expect("it lists").count();
+    assert_eq!(left, 1, "the copy stays");
 }
 
 /// A copy whose directories cannot be made leaves nothing of its own behind and takes nothing

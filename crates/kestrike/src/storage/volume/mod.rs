@@ -174,6 +174,7 @@ mod metadata;
 mod metadata_submit_clock_tests;
 #[cfg(test)]
 mod metadata_tests;
+pub(crate) use metadata::BOOTSTRAP_COMMAND_BOUND_US;
 #[cfg(test)]
 pub(crate) use metadata::{Forwarded, PLANT, Plant};
 mod next_start;

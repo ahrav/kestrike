@@ -18,7 +18,7 @@ use super::{
     MarkerError, mark_dead_supervisor, unmark_custody, unmark_sentinel, write_custody_marker,
 };
 use crate::hardware_host::probe::{alone, chosen, finished};
-use crate::hardware_host::within::{fifo, partner, released, within};
+use crate::hardware_host::within::{BESIDE, fifo, partner, released, returned_during, within};
 use crate::hardware_host::{held_custody, held_custody_strict};
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
@@ -828,4 +828,135 @@ fn a_new_marker_takes_mode_0666() {
     };
     assert_eq!(mode("control"), 0o666);
     assert_eq!(mode("made.json"), 0o666);
+}
+
+/// The marker's open, which keeps `O_NOFOLLOW` and its own errors, holds the rule of an open
+/// that does not wait, for a read and for a write.
+#[test]
+fn the_marker_s_open_waits_for_no_end_and_gives_a_regular_file_alone() {
+    crate::hardware_host::within::waits_for_no_end("the marker's open for a read", |path| {
+        super::opened(path, fs::OpenOptions::new().read(true)).is_ok()
+    });
+    crate::hardware_host::within::waits_for_no_end("the marker's open for a write", |path| {
+        super::opened(path, fs::OpenOptions::new().write(true)).is_ok()
+    });
+}
+
+/// The sweep reads a dead supervisor's sentinel within a bound of its own, 32 KiB, and a longer
+/// sentinel names no case, as one that cannot be read. Each sentinel of the case is a whole
+/// record with white space behind it, written as bytes, so a read to the file's end takes the
+/// longer one for its record: the case fails there for the missing bound and not for what the
+/// file holds. A sentinel of exactly the bound still gives its case.
+///
+/// A sentinel of twice the bound holds the read to its length, which the marker does not show:
+/// the reads of that call return the bound and one byte of the sentinel to the thread, with
+/// [`BESIDE`] for the boot identity. A read to the file's end that turns the sentinel down by
+/// its length afterwards writes the same marker and fails there.
+#[test]
+fn a_sentinel_is_read_within_its_own_bound_and_one_byte_past_it_names_no_case() {
+    let bound = 32 << 10;
+    let scratch = Scratch::new("marker-sentinel-bound");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    fs::create_dir(&custody).expect("the custody directory is made");
+    let died = Text::from("unknown; its supervisor died by signal 9");
+    let (label, episode) = (Text::from("p/r"), Text::from("e"));
+    let case = |supervisor: u32, length: usize| {
+        let sentinel = custody.join(format!("starting-{supervisor}.json"));
+        let mut bytes = br#"{"case": "the::case"}"#.to_vec();
+        bytes.resize(length, b' ');
+        crate::hit_gate::test_support::fitting(&sentinel, length);
+        fs::write(&sentinel, bytes).expect("the sentinel is written");
+        let (marked, read) = returned_during(|| {
+            mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot)
+        });
+        assert_eq!(marked, None, "{length}: the marker is written");
+        let marker = parsed(&custody.join(format!("supervisor-{supervisor}.json")));
+        (marker.get("case").cloned(), read)
+    };
+    assert_eq!(
+        case(1, bound).0,
+        Some(string("the::case")),
+        "a sentinel of the bound"
+    );
+    assert_eq!(
+        case(2, bound + 1).0,
+        None,
+        "a sentinel one byte past the bound"
+    );
+    let (named, read) = case(3, 2 * bound);
+    assert_eq!(named, None, "a sentinel of twice the bound");
+    if let Some(read) = read {
+        let bound = u64::try_from(bound).expect("the bound fits 64 bits");
+        assert!(
+            bound < read && read <= bound + 1 + BESIDE,
+            "the sweep's reads returned {read} bytes beside a sentinel of twice the bound"
+        );
+    }
+}
+
+/// The sweep writes the sentinel's `case` into the supervisor's marker twice, inside `custody`
+/// and as `case`, and the marker's line writes a DEL byte as an escape of six bytes, the most a
+/// byte of a sentinel becomes. A sentinel that fills its bound with a `case` of DEL bytes shows
+/// the most that a byte of a sentinel adds to a marker: twelve bytes for each byte of the `case`,
+/// which with this case's short label, episode and custody sentence stays within the 1 MiB that
+/// the census reads of a marker, so the census names the marker's profile and role. It is the
+/// worst growth for a byte of a sentinel and not the longest marker: the label, the episode and
+/// the custody sentence that a caller hands in have no bound. A sentinel of four times the bound
+/// names no case, and the census names its marker's
+/// profile and role as well: a read that takes such a sentinel writes its `case` twice, the
+/// marker passes the census's bound, and the census reads the sweep's own marker as one that
+/// cannot be read.
+#[test]
+fn a_sentinel_at_and_past_its_bound_leaves_a_marker_the_census_reads_by_profile_and_role() {
+    const DIED: &str = "unknown; its supervisor died by signal 9";
+    let (bound, most) = (32 << 10, 1 << 20);
+    let scratch = Scratch::new("marker-sentinel-fills");
+    let (custody, boot) = (scratch.0.join("custody"), boot(&scratch));
+    let table = scratch.0.join("proc");
+    fs::create_dir(&custody).expect("the custody directory is made");
+    fs::create_dir(&table).expect("the process table is made");
+    let (label, episode) = (Text::from("p/r"), Text::from("e"));
+    let around = br#"{"case": ""}"#.len();
+    for (supervisor, length, named) in [(1, bound, true), (2, 4 * bound, false)] {
+        let filled = "\u{7f}".repeat(length - around);
+        let sentinel = custody.join(format!("starting-{supervisor}.json"));
+        let bytes = format!(r#"{{"case": "{filled}"}}"#).into_bytes();
+        assert_eq!(bytes.len(), length, "the sentinel holds {length} bytes");
+        // A sweep that takes this sentinel whole writes twelve bytes of the marker for each byte
+        // of its `case`, and a sweep that wrongly takes the second row's sentinel writes a
+        // marker past the census's bound. The soft file-size limit is asked for that marker,
+        // with a page for its other members, ahead of the row's first write: a write past the
+        // limit ends the whole test process.
+        let marker = custody.join(format!("supervisor-{supervisor}.json"));
+        crate::hit_gate::test_support::fitting(&marker, 12 * length + 4096);
+        fs::write(&sentinel, bytes).expect("the sentinel is written");
+        let died = Text::from(DIED);
+        let marked = mark_dead_supervisor(&custody, &label, supervisor, &episode, &died, &boot);
+        assert_eq!(marked, None, "{length}: the marker is written");
+        let written = fs::metadata(&marker).expect("the marker stands").len();
+        let written = usize::try_from(written).expect("a length fits usize");
+        let custody_text = if named {
+            format!("{DIED}; {filled} was starting")
+        } else {
+            DIED.to_owned()
+        };
+        let line = format!(
+            "an unknown group of p/r (episode e): {custody_text}; remove {} once its case is \
+             contained",
+            marker.display()
+        );
+        let held = held_custody(&custody, &table, &boot).expect("the census reads");
+        assert_eq!(held, [Text::from(line)], "{length}: the census's line");
+        let case = parsed(&marker).get("case").cloned();
+        if named {
+            assert_eq!(case, Some(string(&filled)), "{length}: the case");
+            assert!(
+                12 * filled.len() <= written && written <= most,
+                "{length}: the marker holds {written} bytes"
+            );
+        } else {
+            assert_eq!(case, None, "{length}: the case");
+        }
+        fs::remove_file(&marker).expect("the marker goes");
+    }
 }

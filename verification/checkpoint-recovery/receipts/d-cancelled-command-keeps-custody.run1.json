@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-cancelled-command-keeps-custody",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-cancelled-command-keeps-custody",
+      "--job",
+      "workspace",
+      "--record",
+      "cancelled-command-keeps-custody-native"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/volume/lifecycle_tests.rs": "6b29f99cab8170729e319003e19e63f96006116a531d9d87904ace7eba8a2822",
+      "crates/kestrike/src/storage/device/pool.rs": "7afb279650e5f3dcf729273cb9142c1fac450f2b71fc927f4c2f08d095782c66"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "cancelled-command-keeps-custody-native: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::volume::lifecycle_tests::a_deadline_cancels_the_command_and_holds_its_record_and_buffer_until_the_real_terminal ... ok; control storage::volume::lifecycle_tests::negative_control_a_command_released_ahead_of_the_deadline_step_leaves_nothing_held ... ok; assumes miri-cancelled-command-keeps-custody"
+  },
+  "run": {
+    "started": "2026-12-31T16:19:45Z",
+    "seconds": 24.817,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}

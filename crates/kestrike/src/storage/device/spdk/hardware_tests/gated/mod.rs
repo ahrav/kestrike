@@ -25,6 +25,7 @@ mod damage;
 mod damage_tests;
 mod endings;
 mod endings_tests;
+mod handoff;
 pub(super) mod held;
 mod held_tests;
 pub(super) mod hold;

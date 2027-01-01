@@ -683,6 +683,100 @@ fn each_row_names_the_file_the_plan_asks_the_tip_for() {
     );
 }
 
+/// The landing gate's suite, `cargo test --workspace --no-fail-fast`, runs each test target of each
+/// package of the workspace, so a row whose command is a `cargo test` of such a package judges nothing
+/// that the suite's pass does not hold: its first two words are `cargo test`, and its word behind
+/// `--package` names a directory of `crates/`, the workspace's members, whose manifest gives a package
+/// that name. Each other row stands in the table under "A landing gate outside the workflow" of
+/// `docs/agents/ci.md`: one Cover cell holds the row's words as a code span, alone or with options
+/// behind them, and says in one of the table's four phrasings which cover the command has. `RUN` holds
+/// the two by which a cell says that the gate runs its command at each landing, `every landing` and
+/// `At each landing run`, and `NOT_RUN` the two by which a cell names an entry the gate does not run
+/// yet, `Not run by the gate today` and `Not run at a landing today`. A row that joins the hook and no
+/// such cell fails the case by its check and its command, and so does a row whose cell states its
+/// cover in a fifth phrasing. The control is `bash scripts/rust-lane.sh workspace`, which a cell names
+/// as a run of every two hours and so in none of the four.
+#[test]
+fn each_row_outside_the_suite_stands_in_the_table_of_the_landing_gate() {
+    const RUN: [&str; 2] = ["every landing", "At each landing run"];
+    const NOT_RUN: [&str; 2] = ["Not run by the gate today", "Not run at a landing today"];
+    let top = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |path: &str| std::fs::read_to_string(top.join(path));
+    let workspace = read("Cargo.toml").expect("the workspace's manifest reads");
+    assert!(
+        workspace
+            .lines()
+            .any(|line| line == r#"members = ["crates/*"]"#),
+        "the workspace's members are the packages under crates/"
+    );
+    let member = |name: &str| {
+        let named = format!("name = \"{name}\"");
+        read(&format!("crates/{name}/Cargo.toml"))
+            .is_ok_and(|manifest| manifest.lines().any(|line| line == named))
+    };
+    let of_the_suite = |argv: &[&str]| {
+        argv.starts_with(&["cargo", "test"])
+            && argv
+                .windows(2)
+                .any(|pair| pair[0] == "--package" && member(pair[1]))
+    };
+    assert!(of_the_suite(Check::Judges.row().argv));
+    // `tools` names a test target of this package and no package, and `cargo build` runs no test.
+    assert!(!of_the_suite(&["cargo", "test", "--package", "tools"]));
+    assert!(!of_the_suite(&[
+        "cargo",
+        "build",
+        "--package",
+        "kestrike-tools"
+    ]));
+    let guide = read("docs/agents/ci.md").expect("the guide reads");
+    let (_, section) = guide
+        .split_once("\n### A landing gate outside the workflow\n")
+        .expect("the guide holds the section");
+    let section = section.split("\n## ").next().expect("the section has text");
+    let section = section
+        .split("\n### ")
+        .next()
+        .expect("the section has text");
+    let (_, table) = section
+        .split_once("\n| Job | Judgment | Cover |\n| --- | --- | --- |\n")
+        .expect("the section holds the table");
+    let covers: Vec<&str> = table
+        .lines()
+        .take_while(|line| line.starts_with("| "))
+        .map(|row| row.splitn(4, '|').nth(3).expect("a row has a Cover cell"))
+        .collect();
+    let stands = |command: &str| {
+        covers.iter().any(|cover| {
+            let says = RUN
+                .iter()
+                .chain(&NOT_RUN)
+                .any(|words| cover.contains(words));
+            let names = cover.split('`').skip(1).step_by(2).any(|span| {
+                span.strip_prefix(command)
+                    .is_some_and(|behind| behind.is_empty() || behind.starts_with(" --"))
+            });
+            says && names
+        })
+    };
+    assert!(!stands("bash scripts/rust-lane.sh workspace"));
+    let lacking: Vec<String> = ORDER
+        .iter()
+        .filter(|row| !of_the_suite(row.argv))
+        .map(|row| (row.check, row.argv.join(" ")))
+        .filter(|(_, command)| !stands(command))
+        .map(|(check, command)| format!("{check:?}: `{command}`"))
+        .collect();
+    assert!(
+        lacking.is_empty(),
+        "the table under \"A landing gate outside the workflow\" of docs/agents/ci.md holds no Cover \
+         cell that names the command as a code span beside one of {RUN:?}, for a command the gate \
+         runs at each landing, or of {NOT_RUN:?}, for an entry it does not run yet, for these rows \
+         of the hook:\n{}",
+        lacking.join("\n")
+    );
+}
+
 /// Each selection input, each path under the intake directory and each path under the selector
 /// library's directory selects the test selection and the receipt admission; a directory that only starts
 /// like the intake directory or the selector's selects neither. The inputs that the suite tool's cases

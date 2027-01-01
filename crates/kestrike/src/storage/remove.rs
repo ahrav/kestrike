@@ -155,8 +155,9 @@ pub enum InvalidateError {
     /// allowance was zero, or no shard is enabled; the owner's
     /// `invalidate_interval` also refuses `Contended` while its held pairs and
     /// the INVALIDATED answers it keeps for a full reply ring together fill
-    /// their bound, or while readiness reads `Detached` or `Loading` and a
-    /// bootstrap may still restore the key.
+    /// their bound, and it and the owner's `invalidate` refuse `Contended`
+    /// while readiness reads `Detached` or `Loading` and a bootstrap may still
+    /// restore the key.
     Contended,
     /// The shard's tables are malformed; the gate is poisoned.
     Corrupt,

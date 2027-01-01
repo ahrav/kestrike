@@ -116,6 +116,22 @@ whose count stands lower on a phase's closing line than on its opening line, by 
 sentence that names the line, the phase and the fault. Equal counts are taken, and no order is
 held between two phases. The counts are held once every line of the file stands in its form,
 so a fault of a line's form is named ahead of a fault of a count.
+Beside the count a phase line may state two times of the thread that turns the
+client's poll, each a whole number read at that bound: poll_cpu_us, its cumulative CPU time
+in microseconds; and, on a closing line
+alone, poll_longest_us, its longest turn of the phase in microseconds. A line with no such
+reading states no such member, and a header whose members name poll_turns, poll_cpu_us or
+poll_longest_us is refused,
+since each belongs to a phase's bound. In a file of which any phase line states poll_cpu_us or
+poll_longest_us, each opening and closing line of load, steady and saturation states
+poll_cpu_us and each of their closing lines poll_longest_us, but for a phase whose two lines
+state equal counts of turns, which states no longest turn. The file is
+refused at the first phase line, in the file's order, that lacks a reading it has to state,
+that states a longest turn of a phase whose lines count no turn, or that closes a phase or
+the read-back with a poll_cpu_us under its opening line's. The two times are held behind the
+counts, so a fault of a count is named ahead of a fault of a time. The three readings enter
+the record
+alone.
 Between the closing line of steady and the opening line of saturation stand the opening
 and the closing line of read_back, with the same members and no row between them; the two lines
 bound the read-back's checks and open no measured phase, and the command reads them for no
@@ -291,6 +307,17 @@ a phase that spans no time, written also
 where the phase's throughput row gives no line, the header's debug_assertions, each phase's two
 readings of the port's six counts with
 each count's difference, which is null where a reading is missing or the later is the lower,
+under poll, for each of the three phases, the CPU time that the thread that turns the client's
+poll took in it, the count of that thread's turns in it and its longest turn of it, each null
+where the phase's lines state no reading for it and never 0 in its place, and behind them
+longest_span, the fixed word turn-call for what a longest turn spans: the call of one turn of
+the polling thread, from the turn's own time, read as it takes the table's work, to one reading
+of the same clock as the call returns, behind the turn's publication and its wakes. It leaves
+out the wait for the table's lock ahead of the turn's time, the recovery of the port, the look
+at the port and the wait between two turns; it is wall time in whole microseconds on the
+runtime's clock, which holds time the thread spent off its processor; and it is taken over
+each turn that the phase's two lines count between them. It is no bound on the wait of a
+datagram,
 under volume_page the two groups of page lines around the saturation as the file states them,
 a side the file does not hold as missing, and a note that the saturation span has no
 attribution where the two are no pair,
