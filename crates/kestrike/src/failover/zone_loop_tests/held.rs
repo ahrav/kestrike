@@ -1,6 +1,7 @@
-//! A live owner whose report holds the diagnostic entry that `host::recover::held_status` builds gives its shard the
-//! blocker `restart-held` at the record's tenure and one attempt above it, reads blocked, plans no step and writes
-//! nothing.
+//! In the fixture of one shard on a healthy volume, a live owner reports the diagnostic entry that
+//! `host::recover::held_status` builds for a bump of unknown outcome. The entry stays at the attempt that the restart
+//! read, and the record stands there or one attempt above: at each the shard's row gives the blocker `restart-held` and
+//! reads blocked, the last survey plans no step but that owner's fence, and no commit that the fixture counts follows.
 
 use crate::failover::records::ShardRecord;
 use crate::failover::report::status::{CLASSES, Class};
