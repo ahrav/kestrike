@@ -99,7 +99,7 @@ use crate::failover::takeover::Refused;
 use crate::failover::takeover::tests::{Card, d_host, designate_fresh_host, takeover_of};
 use crate::oracle::ownership::Step;
 use crate::oracle::{
-    ActionKind, Inconclusive, KeyId, Obligation, OpId, Preserved, Tenure, Verdict,
+    ActionKind, DurableFact, Inconclusive, KeyId, Obligation, OpId, Preserved, Tenure, Verdict,
 };
 use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::gate_fixture::Strategy;
@@ -1068,6 +1068,13 @@ enum Beside {
 struct Lost {
     /// What C's INVALIDATE left, read behind D's fence.
     left: Left,
+    /// D's fenced page of object 2, decoded apart from [`left`]: whether it is saturated, and the count of its
+    /// entries.
+    page: (bool, usize),
+    /// The frozen identity of each recorded exclusion of object 2's captured entry, and the allocation that A's
+    /// checkpoint of this run captured it in.
+    excluded: Vec<Option<u64>>,
+    allocation: u64,
     /// The entries D's load installed and those it omitted.
     loaded: (u64, u64),
     served: Vec<u8>,
@@ -1234,6 +1241,11 @@ fn lost_beside(
             }
         }
         let left = left(world, tenure, session, n);
+        let stored = (world.records.0.borrow().current(&page)).map(|item| item.value.clone());
+        let fenced = CoveragePage::decode(&stored.expect("a stored coverage page"));
+        let fenced = fenced.expect("a coverage page that decodes");
+        let entries = decode_entries(&fenced.entries).expect("a page's entries decode");
+        let fenced = (fenced.saturated, entries.len());
         let fact = recorded(left).filter(|_| cut != Cut::Acknowledged);
         world.events.push(match cut {
             Cut::Acknowledged => Event::Invalidate {
@@ -1257,9 +1269,15 @@ fn lost_beside(
         // object's landed record the second block is the unflushed tail, and the load applied the record ahead of it.
         assert_eq!(warm.suffix_tails, u32::from(!landed), "{name}: {warm:?}");
         assert_eq!(warm.suffix_behind, 0, "{name}: {warm:?}");
-        (left, fact, (warm.installed, warm.omitted), served, session)
+        (
+            (left, fenced),
+            fact,
+            (warm.installed, warm.omitted),
+            served,
+            session,
+        )
     });
-    let (left, fact, loaded, served, session) = ran;
+    let ((left, page), fact, loaded, served, session) = ran;
     let judged = world.judged();
     let group = world.key_groups().into_iter().find(|of| of.contains(&n));
     let history = world.history(group.as_deref());
@@ -1269,11 +1287,20 @@ fn lost_beside(
             && row.tenure == Some(super::tenure_of(session))
     });
     let restored = restored.map(|row| row.op);
+    let excluded = history.rows().iter().filter(|row| {
+        row.fact == Some(DurableFact::RecoveryExclusion)
+            && row.key() == Some(KeyId(n))
+            && row.label == Some(super::first(n))
+    });
+    let excluded = excluded.map(|row| row.frozen).collect();
     println!(
         "{name}: left {left:?}, fact recorded {fact:?}, installed and omitted {loaded:?}, served {served:?}, judged {judged:?}"
     );
     Lost {
         left,
+        page,
+        excluded,
+        allocation: captured(&world, n).allocation,
         loaded,
         served,
         judged,
@@ -1376,13 +1403,15 @@ fn control_a_removal_of_another_object_read_as_the_held_entrys_fails_the_load_th
     let frozen = captured(&world, 2).allocation;
     assert_ne!(frozen, captured(&world, other).allocation);
     let kept: Vec<u8> = (1..=OBJECTS).filter(|&n| n != other).collect();
-    for (beside, loaded, planted) in [
-        (Beside::Acknowledged, (3, 1), Left::Covered),
-        (Beside::Landed, (3, 0), Left::Removed { frozen }),
+    for (beside, loaded, page, planted) in [
+        (Beside::Acknowledged, (3, 1), (false, 1), Left::Covered),
+        (Beside::Landed, (3, 0), (false, 0), Left::Removed { frozen }),
     ] {
         let read = lost_beside(Some(beside), Cut::Held, false, Some);
         let name = format!("{beside:?}: {read:?}");
         assert_eq!(read.left, Left::Neither, "{name}");
+        assert_eq!(read.page, page, "{name}");
+        assert!(read.excluded.is_empty(), "{name}");
         assert_eq!(read.loaded, loaded, "{name}");
         assert_eq!(read.served, kept, "{name}");
         let accounts = read.judged.as_ref().expect(&name);
@@ -1390,6 +1419,9 @@ fn control_a_removal_of_another_object_read_as_the_held_entrys_fails_the_load_th
         assert_eq!(members, [4, 3], "{name}");
         let taken = lost_beside(Some(beside), Cut::Held, false, |_| Some(planted));
         assert_eq!(taken.served, kept, "{beside:?}");
+        // The judgment reads no frozen identity, so the recorded row says which reader it was.
+        let named = (beside == Beside::Landed).then_some(taken.allocation);
+        assert_eq!(taken.excluded, [named], "{beside:?}");
         let Err(Verdict::Violation(failed)) = taken.judged else {
             panic!("{beside:?}: {taken:?}");
         };
@@ -1402,21 +1434,29 @@ fn control_a_removal_of_another_object_read_as_the_held_entrys_fails_the_load_th
 }
 
 /// C acknowledges the INVALIDATE of another object, whose entry fills object 2's coverage page, and the page write of
-/// object 2 then commits with an unknown reply. The store holds the page saturated behind D's fence, and a saturated
-/// page names no key. D omits both objects and serves the other two, and the history passes with the page read as
-/// covering object 2.
+/// object 2 then commits with an unknown reply. The store holds the page saturated behind D's fence, with no entry, and
+/// such a page names no key. D omits both objects and serves the other two, and the history passes with the page read
+/// as covering object 2. Where C is lost ahead of that page write, the page of the same room holds the other object's
+/// entry alone and is not saturated, and D restores object 2.
 #[test]
 fn a_page_write_that_saturates_its_page_leaves_the_held_entry_out_as_a_covered_one() {
     let other = beside_2(&World::new(OBJECTS, false));
     let kept: Vec<u8> = (1..=OBJECTS).filter(|n| ![2, other].contains(n)).collect();
     let full = lost_beside(Some(Beside::Filling), Cut::Unknown, false, Some);
+    assert_eq!(full.page, (true, 0), "{full:?}");
     assert_eq!(full.left, Left::Covered, "{full:?}");
     assert_eq!(full.loaded, (2, 2), "{full:?}");
     assert_eq!(full.served, kept, "{full:?}");
-    let accounts = full.judged.as_ref().expect("the history passes");
     let of = |account: &Preserved| (account.members, account.served);
-    let accounts: Vec<_> = accounts.iter().map(of).collect();
-    assert_eq!(accounts, [(4, 4), (2, 2)], "{full:?}");
+    let accounts = |lost: &Lost| {
+        let accounts = lost.judged.as_ref().expect("the history passes").iter();
+        accounts.map(of).collect::<Vec<_>>()
+    };
+    assert_eq!(accounts(&full), [(4, 4), (2, 2)], "{full:?}");
+    let filled = lost_beside(Some(Beside::Filling), Cut::Held, false, Some);
+    assert_eq!(filled.page, (false, 1), "{filled:?}");
+    assert_eq!(filled.left, Left::Neither, "{filled:?}");
+    assert_eq!(accounts(&filled), [(4, 4), (3, 3)], "{filled:?}");
 }
 
 /// Plant: the hook installs D before C's retry is forwarded and then schedules `Arm::DoubleWin`, a reply outside
