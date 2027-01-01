@@ -714,12 +714,16 @@ impl Pinned {
 
     /// `wrote` reads `/proc/<pid>/stat` and returns whether it names the id, the start time, the parent
     /// and the group of `record` while the pidfd shows a process that has not exited. A process that
-    /// lived across the read kept its id, so the record read was its own.
+    /// lived across the read kept its id, so the record read was its own. Behind the process's end
+    /// `wrote` reads nothing, since another process can have the id by then.
     ///
     /// # Errors
     ///
     /// `wrote` propagates the errors of [`Stat::read`].
     pub(crate) fn wrote(&self, record: &Stat) -> io::Result<bool> {
+        if self.ended() {
+            return Ok(false);
+        }
         let live = Stat::read(self.pid)?;
         let same = |live: Stat| {
             (live.pid, live.start, live.parent, live.group)
@@ -1282,6 +1286,7 @@ fn a_pin_tells_its_process_s_stat_record_from_one_of_another_field_or_of_an_ende
     let ended = Stat::read(pin.pid).ok().flatten();
     let unreaped = pin.wrote(&own).ok();
     child.wait().expect("the shell is reaped");
+    call_answered(libc::SYS_openat, libc::EPERM);
     let after = pin.wrote(&own).ok();
     pin.released();
     assert_eq!(lived, Some(true));
