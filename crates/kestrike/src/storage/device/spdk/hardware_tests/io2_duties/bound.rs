@@ -236,8 +236,9 @@ pub(super) fn most(of: impl Fn(u32) -> Result<Plan, String>) -> Result<Plan, Str
     Ok(best)
 }
 
-/// Plays the hit span of `asked` over one tenure of `rig`, and stops the tenure behind it or at the run's limit. Any other
-/// end of the tenure is a cut of the span, behind the span's own where it had one.
+/// Plays the hit span of `asked` over one tenure of `rig`, and stops the tenure behind it or at the run's limit. The stop
+/// stands from the first call of the watch that asks for it. Any other end of the tenure is a cut of the span, behind the
+/// span's own where it had one.
 ///
 /// # Errors
 ///
@@ -267,7 +268,9 @@ where
     let stop = AtomicBool::new(false);
     let ended = tenure(rig, adapter, (&asked.plan, local), &stop, &mut |turn| {
         let over = span.turn(turn, clock) || !inside(clock(), asked.limit_us);
-        stop.store(over, Ordering::Release);
+        // The stop is kept once it is given: a reading inside the limit takes back none that a reading behind the limit,
+        // or one that gave no time, asked for.
+        stop.fetch_or(over, Ordering::AcqRel);
     });
     let mut left = span.left();
     let ended = match ended {

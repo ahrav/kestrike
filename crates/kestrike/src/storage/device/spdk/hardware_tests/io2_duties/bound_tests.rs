@@ -100,6 +100,11 @@ pub(super) fn small() -> (phases::Plan, Tape) {
 
 /// Plays the span of `asked` over the simulated rig, under a host-local record that the module wrote itself.
 pub(super) fn over_the_rig(asked: &Asked<'_>) -> Left {
+    over_the_rig_by(asked, &mut || Some(now_us()))
+}
+
+/// [`over_the_rig`] by the readings of `clock`.
+pub(super) fn over_the_rig_by(asked: &Asked<'_>, clock: &mut dyn FnMut() -> Option<u64>) -> Left {
     let setup = owner_setup();
     let host = owner_records(&setup).host;
     let pair = Adapter::<Sim<'_>>::pair(&doubled());
@@ -108,7 +113,6 @@ pub(super) fn over_the_rig(asked: &Asked<'_>) -> Left {
     let arena = asked.shape.arena(TestPlatform::heap(4096));
     let mut rig = Sim::shaped(&arena, &asked.shape);
     let records = local.records(&setup.lock, host);
-    let clock = &mut || Some(now_us());
     let left = played(&mut rig, &doubled(), records, asked, clock).unwrap();
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
     left
@@ -169,4 +173,26 @@ fn a_run_plays_its_span_under_the_record_it_wrote_and_ends_at_its_limit() {
     let cut = left.span.cut.unwrap();
     let ended = cut.what.starts_with("the tenure ended while the span ");
     assert_eq!((ended, cut.unproven), (true, false), "{cut:?}");
+}
+
+/// A run stops at the first reading of its time that gives none, whatever the readings behind it give. Each of sixteen
+/// readings in a row is lost once, early in the load: one of them is the reading of the run's time in the watch's call
+/// ahead of the duties, which the call behind the duties follows with a reading inside the limit. A stop that the later
+/// reading takes back plays the span whole, and fails here.
+#[test]
+fn a_run_whose_time_reads_none_once_stops_whatever_the_next_reading_gives() {
+    let (cell, tape) = small();
+    let mut asked = Asked::of(&cell, &tape).unwrap();
+    asked.plan.paced_unit_ns = PACE_NS;
+    for lost in 300..316 {
+        let mut reads = 0;
+        let mut clock = || {
+            reads += 1;
+            (reads != lost).then(now_us)
+        };
+        let left = over_the_rig_by(&asked, &mut clock);
+        let span = &left.span;
+        assert_eq!(span.withheld(), Some("cut"), "reading {lost}: {span:?}");
+        assert_eq!(span.counts.hits, 0, "reading {lost}: {span:?}");
+    }
 }
