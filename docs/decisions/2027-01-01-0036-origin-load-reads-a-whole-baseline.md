@@ -1,4 +1,4 @@
-# 2027-01-01. The game-day judge's origin rule writes a breach over a baseline collected whole alone
+# 2027-01-01. The game-day judge writes an origin breach over a baseline collected whole alone, and two held details say what they measured
 
 The rule `origin-load` of `gameday-judge` compares the origin's request rate
 behind the stop with the rate of the baseline window. It writes `disproven`,
@@ -23,14 +23,25 @@ window alone, or for the clock error ahead of the stop, and covers the
 baseline window whole keeps its breach. No upper bound on the baseline's rate
 from another source stands in for the collection.
 
+The `held` details of two rules say what they measured. That of `origin-load`
+ends with the graded interval of the highest observed rate, its origin
+requests and its seconds, where the requests within the clock error of the
+stop count toward the rate and are printed apart, or says that no interval
+holds a request. That of `no-origin-before-hit` says that the rule compares
+the stamp of an origin request with the client's send time of the key's first
+hit, and that delivery order is unobserved.
+
 The library now differs from the reference judge whose results
 `crates/kestrike-tools/src/gameday/rules_recorded.json` holds: the reference
-writes the breach over a baseline collected in part. No recorded row shows
-the difference, since the one recorded breach of the rule collects the
-baseline whole.
+writes the breach over a baseline collected in part, and it writes both
+`held` details without those words. No recorded row shows the first
+difference, since the one recorded breach of the rule collects the baseline
+whole. The replay of the recorded rows states the second once and changes no
+row.
 
 The readiness judge compares a run's stored record with its own judgment of
-the evidence, key by key, so a record that an earlier build wrote over such
-evidence reads as different. The tree holds no record of a real run.
+the evidence, key by key, so a record that an earlier build wrote reads as
+different where the entry of one of the two rules changed. The tree holds no
+record of a real run.
 
 This replaces no decision.

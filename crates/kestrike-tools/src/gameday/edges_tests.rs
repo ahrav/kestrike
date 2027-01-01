@@ -2439,7 +2439,8 @@ fn each_rule_reads_its_window_from_its_first_instant_to_its_last_interval() {
     assert_eq!(
         detail(&held_baseline, "origin-load"),
         [
-            "each interval from 112 stays within 1 requests/s above the baseline's 5 requests in 50 s"
+            "each interval from 112 stays within 1 requests/s above the baseline's 5 requests in 50 s; \
+             the highest observed interval [190, 220) holds 33 origin requests in 30 s"
         ]
     );
     let past_the_bound = baseline_from_50(33);

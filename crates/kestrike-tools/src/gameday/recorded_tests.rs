@@ -6,11 +6,17 @@
 //! judges under. The row stores the exit code and either the run record or the refusal message. Trimming
 //! removes `catalog_sha256` and each rule's `text` from the stored record: the checkout's catalog supplies
 //! both. A row with a `difference` member shows a stated difference of the library from the reference.
+//! The library's `held` sentences of `origin-load` and `no-origin-before-hit` differ from the reference's
+//! in each row that holds one, and [`reworded`] states both differences once.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
+
+use regex::Regex;
 
 use crate::gameday::test_support::{
-    Fixture, Judged, Judging, RECORDED, encoded, field, object, text, watch_for,
+    Fixture, Judged, Judging, RECORDED, detail, encoded, field, field_mut, object, text, update,
+    watch_for,
 };
 use crate::json::{Integer, Object, Value, line_sorted, parse_strict};
 use crate::python::{hexdigest, str_of};
@@ -103,6 +109,51 @@ fn stated(judged: &Judged) -> String {
 /// writes it, each as `line_sorted` spells it.
 const ESCAPED: (&str, &str) = ("\\\\u0378", "\\u0378");
 
+/// The clause that ends the library's `held` sentence of `origin-load`: its fixed words around the figures
+/// of one interval, or the words for a run with no request behind the stop.
+static HIGHEST: LazyLock<Regex> = LazyLock::new(|| {
+    let number = r"-?[0-9]+(\.[0-9]+)?(e[-+]?[0-9]+)?";
+    let interval = format!(
+        r"the highest observed interval \[{number}, {number}\) holds [0-9]+ origin requests in {number} s"
+    );
+    let undecided = "(, [0-9]+ more within the clock error of the stop)?";
+    let none = "no interval holds an origin request";
+    Regex::new(&format!("^; ({interval}{undecided}|{none})$")).expect("the pattern compiles")
+});
+
+/// The `held` sentence of `no-origin-before-hit` as the reference writes it, and as the library does.
+const BEFORE_HIT: (&str, &str) = (
+    "no witness key is requested from the origin between the stop and its first hit",
+    "by send order, no origin request for a witness key is stamped between the stop and the client \
+     send time of its first hit; delivery order is unobserved",
+);
+
+/// `reworded` gives the reference's `record` the library's words where the library's record `given` states
+/// one of the two differences, and tells for `origin-load` and for `no-origin-before-hit` whether it did.
+/// The reference's sentence of `origin-load` opens the library's, and [`HIGHEST`] holds the rest.
+fn reworded(record: &mut Value, given: &Value) -> [bool; 2] {
+    let take = |record: &mut Value, rule: &str, sentence: &str| {
+        let entry = field_mut(field_mut(record, "rules"), rule);
+        update(entry, &[("detail", Value::Array(vec![text(sentence)]))]);
+    };
+    let mut taken = [false; 2];
+    if let ([recorded], [library]) = (
+        detail(record, "origin-load").as_slice(),
+        detail(given, "origin-load").as_slice(),
+    ) && recorded.starts_with("each interval from ")
+        && let Some(clause) = library.strip_prefix(recorded.as_str())
+        && HIGHEST.is_match(clause)
+    {
+        take(record, "origin-load", library);
+        taken[0] = true;
+    }
+    if detail(record, "no-origin-before-hit") == [BEFORE_HIT.0] {
+        take(record, "no-origin-before-hit", BEFORE_HIT.1);
+        taken[1] = true;
+    }
+    taken
+}
+
 #[test]
 fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
     let [blocked, set] = Judging::both();
@@ -122,6 +173,7 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
         "the document holds each row its recorder wrote"
     );
     let (mut differing, mut differences) = (Vec::new(), 0);
+    let (mut highest, mut before_hit, mut either) = (0, 0, 0);
     for (at, row) in rows.iter().enumerate() {
         let judging = match str_of(field(row, "catalog")).to_string().as_str() {
             "blocked" => &blocked,
@@ -148,8 +200,17 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
         {
             named.insert("sha256", text(&hexdigest(seal)));
         }
+        let judged = judging.judged_files(&files);
+        if let (Some(record @ Value::Object(_)), Some(library)) =
+            (expected.get_mut("record"), &judged.record)
+        {
+            let [origin, witness] = reworded(record, library);
+            highest += usize::from(origin);
+            before_hit += usize::from(witness);
+            either += usize::from(origin || witness);
+        }
         let mut expected = line_sorted(&Value::Object(expected));
-        let given = stated(&judging.judged_files(&files));
+        let given = stated(&judged);
         if object(row).get("difference").is_some() {
             // The reference's own text differs, and equals the library's once its escape reads as the
             // code point.
@@ -172,5 +233,10 @@ fn each_recorded_evidence_is_judged_to_the_result_the_reference_gives() {
         differing.len(),
         rows.len(),
         differing.join("\n")
+    );
+    assert_eq!(
+        (highest, before_hit, either),
+        (133, 123, 143),
+        "the rows that hold the reference's sentence of origin-load, of no-origin-before-hit and of either"
     );
 }

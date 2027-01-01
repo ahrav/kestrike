@@ -1013,7 +1013,7 @@ fn the_held_record_names_its_package_catalog_and_seal_in_the_scripts_bytes() {
   }},
   "no-origin-before-hit": {{
    "detail": [
-    "no witness key is requested from the origin between the stop and its first hit"
+    "by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved"
    ],
    "guardrail": null,
    "past_stop_condition": false,
@@ -1049,7 +1049,7 @@ fn the_held_record_names_its_package_catalog_and_seal_in_the_scripts_bytes() {
   }},
   "origin-load": {{
    "detail": [
-    "each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s"
+    "each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s; the highest observed interval [160, 190) holds 2 origin requests in 30 s"
    ],
    "guardrail": null,
    "past_stop_condition": false,

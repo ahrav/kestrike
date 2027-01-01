@@ -360,7 +360,9 @@ fn stamps_of_two_writers_within_the_clock_error_are_undecided() {
     assert_eq!(
         detail(&record, "origin-load"),
         [
-            "each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s"
+            "each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s; \
+             the highest observed interval [112, 160) holds 3 origin requests in 48 s, 40 more within \
+             the clock error of the stop"
         ]
     );
     let none_before = requests_around_the_stops_interval(0);

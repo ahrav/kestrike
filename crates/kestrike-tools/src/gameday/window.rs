@@ -294,7 +294,9 @@ pub fn origin_load(observed: &Observed<'_>, facts: &Facts) -> RuleResult {
 /// the stop is surely at or after it. An interval over the bound on its sure count is a finding, which meets the
 /// guardrail; otherwise, the interval is unknown if `n + more` exceeds the budget against the baseline
 /// rate computed from `base_n - blur`, even when `more` is zero. Each sentence states the baseline's
-/// whole count and, where some rows of the baseline window are undecided, their count.
+/// whole count and, where some rows of the baseline window are undecided, their count. The sentence of a
+/// rule that holds ends with the graded interval whose rows, the undecided ones included, are the most for
+/// its length, the earliest of equals, or says that no interval holds a row.
 fn origin_rates(
     base: &Value,
     run: &Value,
@@ -342,6 +344,7 @@ fn origin_rates(
         Text::new()
     };
     let (mut over, mut maybe) = (Vec::new(), Vec::new());
+    let mut highest: Option<(usize, Decimal, Text)> = None;
     for i in indices {
         let lo = if fold && *i == next {
             since.clone()
@@ -349,14 +352,15 @@ fn origin_rates(
             (&start + &i.product(&step)).max(since.clone())
         };
         let hi = &start + &(i + &one).product(&step);
+        let span = &hi - &lo;
         let n = counts.get(i).copied().unwrap_or(0);
         let more = unsure.get(i).copied().unwrap_or(0);
         let undecided = if more > 0 {
-            said!(", ", more, " more within the clock error of the stop,")
+            said!(", ", more, " more within the clock error of the stop")
         } else {
             Text::new()
         };
-        let text = said!(
+        let holds = said!(
             "[",
             shown(&lo),
             ", ",
@@ -364,9 +368,13 @@ fn origin_rates(
             ") holds ",
             n,
             " origin requests in ",
-            shown(&(&hi - &lo)),
+            shown(&span),
             " s",
-            undecided,
+            undecided
+        );
+        let text = said!(
+            holds,
+            if more > 0 { "," } else { "" },
             " against the baseline's ",
             base_n,
             " in ",
@@ -374,11 +382,18 @@ fn origin_rates(
             " s",
             of_them
         );
+        // `(n + more) / span > top / length`, with both sides multiplied by the two lengths, which are
+        // positive.
+        let higher = |(top, length, _): &(usize, Decimal, Text)| {
+            whole(n + more).product(length) > whole(*top).product(&span)
+        };
+        if highest.as_ref().is_none_or(higher) {
+            highest = Some((n + more, span.clone(), holds));
+        }
         // `k / (hi - lo) - base_k / base_len > limit`, with both sides multiplied by the two lengths,
         // which are positive here: the package check makes the baseline window nonempty, and `hi > lo`.
         let exceeds = |k: usize, base_k: usize| {
             if hi > lo {
-                let span = &hi - &lo;
                 &whole(k).product(&base_len) - &whole(base_k).product(&span)
                     > limit.product(&span).product(&base_len)
             } else {
@@ -391,6 +406,10 @@ fn origin_rates(
             maybe.push(text);
         }
     }
+    let highest = highest.map_or_else(
+        || Text::from("no interval holds an origin request"),
+        |(_, _, holds)| said!("the highest observed interval ", holds),
+    );
     let held = said!(
         "each interval from ",
         shown(&since),
@@ -401,7 +420,9 @@ fn origin_rates(
         " requests in ",
         shown(&base_len),
         " s",
-        of_them
+        of_them,
+        "; ",
+        highest
     );
     found_or_held(over, held, true, maybe)
 }
@@ -614,8 +635,10 @@ pub fn no_origin_before_hit(observed: &Observed<'_>, facts: &Facts) -> RuleResul
     let mut unknown = facts.never().to_vec();
     unknown.extend(unhit(observed, facts));
     unknown.extend(unsure);
-    let held =
-        said!("no witness key is requested from the origin between the stop and its first hit");
+    let held = said!(
+        "by send order, no origin request for a witness key is stamped between the stop and the client \
+         send time of its first hit; delivery order is unobserved"
+    );
     found_or_held(early, held, false, unknown)
 }
 

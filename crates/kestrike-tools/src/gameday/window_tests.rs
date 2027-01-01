@@ -82,7 +82,7 @@ const HELD: [(&str, &str); 6] = [
     ),
     (
         "origin-load",
-        r#"('held', ["each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s"], False)"#,
+        r#"('held', ["each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s; the highest observed interval [160, 190) holds 2 origin requests in 30 s"], False)"#,
     ),
     (
         "witness-first-hit",
@@ -90,13 +90,16 @@ const HELD: [(&str, &str); 6] = [
     ),
     (
         "no-origin-before-hit",
-        r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#,
+        r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#,
     ),
     (
         "no-replacement-receipt",
         r#"('held', ['no replacement receipt by the reconciler principal in the run window'], False)"#,
     ),
 ];
+
+const ORIGIN_REQUEST: &str = "no-origin-before-hit: origin request";
+const HELD_WITH_ORIGIN_REQUEST: &str = r#"('held', ["each interval from 112 stays within 1 requests/s above the baseline's 11 requests in 100 s; the highest observed interval [112, 160) holds 4 origin requests in 48 s"], False)"#;
 
 const DISPROVEN: [(&str, &str); 16] = [
     (
@@ -152,7 +155,7 @@ const DISPROVEN: [(&str, &str); 16] = [
         r#"('disproven', ["img/k1 is first hit at 113, before its shard's takeover write"], False)"#,
     ),
     (
-        "no-origin-before-hit: origin request",
+        ORIGIN_REQUEST,
         r#"('disproven', ['img/k2 is requested from the origin at 120, before its first hit'], False)"#,
     ),
     (
@@ -183,6 +186,9 @@ fn each_control_reads_disproven_with_the_judges_detail_and_leaves_the_other_rule
                     rule,
                     if rule == control.rule {
                         disproven
+                    } else if (label, rule) == (ORIGIN_REQUEST, "origin-load") {
+                        // The control's request at 120 is the fourth of [112, 160): 4 / 48 is over 2 / 30.
+                        HELD_WITH_ORIGIN_REQUEST
                     } else {
                         held
                     },
@@ -419,7 +425,7 @@ fn states() -> Vec<State> {
             "no stop and no origin request of a requested key",
             vec![NO_STOP, Edit::Remove("origin.jsonl", "14"), Edit::Remove("origin.jsonl", "2")],
             &[
-                ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -448,7 +454,7 @@ fn states() -> Vec<State> {
             vec![NO_STOP],
             &[
                 ("no-volume-created", r#"('held', ['the provider lists no volume created and no CreateVolume by the reconciler principal in the run window'], False)"#),
-                ("origin-load", r#"('held', ["each interval from 100 stays within 1 requests/s above the baseline's 11 requests in 100 s"], False)"#),
+                ("origin-load", r#"('held', ["each interval from 100 stays within 1 requests/s above the baseline's 11 requests in 100 s; the highest observed interval [100, 130) holds 2 origin requests in 30 s"], False)"#),
                 ("witness-first-hit", r#"('held', ['each witness key is first hit on its successor with its pinned digest'], False)"#),
                 ("no-replacement-receipt", r#"('held', ['no replacement receipt by the reconciler principal in the run window'], False)"#),
             ],
@@ -472,7 +478,7 @@ fn states() -> Vec<State> {
             [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 124, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('unobserved', ["img/k1 is first hit within the clock error of its shard's takeover write"], False)"#),
-                ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -480,7 +486,7 @@ fn states() -> Vec<State> {
             [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 126, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('unobserved', ["img/k1 is first hit within the clock error of its shard's takeover write"], False)"#),
-                ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -488,7 +494,7 @@ fn states() -> Vec<State> {
             [&[ERROR][..], &K1_GONE[..], &[Edit::Insert("witness.jsonl", "", 1, r#"{"key": "img/k1", "host": "h2", "time": 123.5, "outcome": "hit", "sha256": "2a3cea95b4092de8543406854a74486a6510c938c8357f5052b93e018e3c818a"}"#)][..]].concat(),
             &[
                 ("witness-first-hit", r#"('disproven', ["img/k1 is first hit at 123.5, before its shard's takeover write"], False)"#),
-                ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -548,7 +554,7 @@ fn states() -> Vec<State> {
             "an origin request at its key's first hit",
             vec![Edit::Insert("origin.jsonl", "", 13, r#"{"time": 141, "key": "img/k2"}"#)],
             &[
-                ("no-origin-before-hit", r#"('held', ['no witness key is requested from the origin between the stop and its first hit'], False)"#),
+                ("no-origin-before-hit", r#"('held', ['by send order, no origin request for a witness key is stamped between the stop and the client send time of its first hit; delivery order is unobserved'], False)"#),
             ],
         ),
         state(
@@ -798,7 +804,7 @@ fn states() -> Vec<State> {
             vec![Edit::Set("package.json", "working_budgets:re-enrollment-drain", "120.0"), Edit::Set("package.json", "working_budgets:origin-load", "1.0")],
             &[
                 ("standby-again", r#"('held', ['each shard the target owned or stood by for has an enrolled standby or a blocker within 120.0 s'], False)"#),
-                ("origin-load", r#"('held', ["each interval from 112 stays within 1.0 requests/s above the baseline's 11 requests in 100 s"], False)"#),
+                ("origin-load", r#"('held', ["each interval from 112 stays within 1.0 requests/s above the baseline's 11 requests in 100 s; the highest observed interval [160, 190) holds 2 origin requests in 30 s"], False)"#),
             ],
         ),
     ]
@@ -838,7 +844,7 @@ fn a_catalog_budget_bounds_its_rule_in_place_of_the_working_value() {
         ),
         [
             r#"('disproven', ['s4 names no enrolled standby and no blocker in [112, 162]'], True)"#,
-            r#"('held', ["each interval from 112 stays within 4.0 requests/s above the baseline's 11 requests in 100 s"], False)"#,
+            r#"('held', ["each interval from 112 stays within 4.0 requests/s above the baseline's 11 requests in 100 s; the highest observed interval [190, 220) holds 101 origin requests in 30 s"], False)"#,
         ]
     );
 }
@@ -1069,7 +1075,7 @@ fn a_rate_at_the_bound_exactly_stays_within_it() {
     );
     assert_eq!(
         said(found),
-        r#"('held', ["each interval from 10 stays within 1 requests/s above the baseline's 1 requests in 10 s"], False)"#
+        r#"('held', ["each interval from 10 stays within 1 requests/s above the baseline's 1 requests in 10 s; the highest observed interval [10, 20) holds 11 origin requests in 10 s"], False)"#
     );
     // 11 / 1 - 3 / 0.3 is 1 exactly; in doubles both the rate and the multiplied form read over it.
     let times = [
@@ -1086,7 +1092,7 @@ fn a_rate_at_the_bound_exactly_stays_within_it() {
     );
     assert_eq!(
         said(found),
-        r#"('held', ["each interval from 0.4 stays within 1 requests/s above the baseline's 3 requests in 0.3 s"], False)"#
+        r#"('held', ["each interval from 0.4 stays within 1 requests/s above the baseline's 3 requests in 0.3 s; the highest observed interval [0.4, 1.4) holds 11 origin requests in 1 s"], False)"#
     );
 }
 
@@ -1103,7 +1109,7 @@ fn the_stop_folds_its_cut_interval_into_the_next_unless_it_stands_on_an_edge_or_
     // A stop at 25 inside the next-to-last interval folds [25, 30) into [25, 40): six rows in 15 s.
     assert_eq!(
         graded(&times_of(&[], 25..30, &["29.5"]), "25"),
-        r#"('held', ["each interval from 25 stays within 1 requests/s above the baseline's 0 requests in 10 s"], False)"#
+        r#"('held', ["each interval from 25 stays within 1 requests/s above the baseline's 0 requests in 10 s; the highest observed interval [25, 40) holds 6 origin requests in 15 s"], False)"#
     );
     // The same six rows and ten more from 30 make sixteen in [25, 40), over the bound; the ten alone in
     // [30, 40), or the six alone in [25, 30), stay within it.
@@ -1139,8 +1145,84 @@ fn rows_on_both_sides_of_a_fractional_edge_fall_in_their_own_intervals() {
     );
     assert_eq!(
         said(found),
-        r#"('held', ["each interval from 0.1 stays within 1 requests/s above the baseline's 1 requests in 0.1 s"], False)"#
+        r#"('held', ["each interval from 0.1 stays within 1 requests/s above the baseline's 1 requests in 0.1 s; the highest observed interval [0.2, 0.3) holds 1 origin requests in 0.1 s"], False)"#
     );
+}
+
+/// The run window is [10, 40) in intervals of 10 s, over an empty baseline window [0, 10) and a bound of 1
+/// request/s. Each row names its rates as requests over seconds, in the order of the intervals.
+#[test]
+fn the_held_sentence_names_the_graded_interval_of_the_highest_rate_and_the_earliest_of_equals() {
+    let (base, run) = (window("0", "10"), window("10", "40"));
+    let rows: [(&str, Vec<String>, &str, &str, &str); 7] = [
+        (
+            "5 over the 15 s that the stop's interval joins, then 4 over 10 s",
+            times_of(&[], 16..21, &["31", "32", "33", "34"]),
+            "15",
+            "0",
+            "the highest observed interval [30, 40) holds 4 origin requests in 10 s",
+        ),
+        (
+            "7 over the 15 s that the stop's interval joins, then 4 over 10 s",
+            times_of(&[], 16..23, &["31", "32", "33", "34"]),
+            "15",
+            "0",
+            "the highest observed interval [15, 30) holds 7 origin requests in 15 s",
+        ),
+        (
+            "6 over 15 s and 4 over 10 s, which are equal",
+            times_of(&[], 16..22, &["31", "32", "33", "34"]),
+            "15",
+            "0",
+            "the highest observed interval [15, 30) holds 6 origin requests in 15 s",
+        ),
+        (
+            "2 over the 5 s behind a stop in the last interval",
+            times_of(&["20", "21", "22"], 36..38, &[]),
+            "35",
+            "0",
+            "the highest observed interval [35, 40) holds 2 origin requests in 5 s",
+        ),
+        (
+            "no request behind the stop",
+            times_of(&[], 11..15, &[]),
+            "15",
+            "0",
+            "no interval holds an origin request",
+        ),
+        (
+            "2 over 10 s with 3 more that may precede the stop, then 4 over 10 s",
+            times_of(
+                &["19.25", "19.5", "20.5"],
+                22..24,
+                &["31", "32", "33", "34"],
+            ),
+            "20",
+            "1",
+            "the highest observed interval [20, 30) holds 2 origin requests in 10 s, 3 more within the \
+             clock error of the stop",
+        ),
+        (
+            "1 over 10 s that may precede the stop, and no other",
+            times_of(&["19.5"], 0..0, &[]),
+            "20",
+            "1",
+            "the highest observed interval [20, 30) holds 0 origin requests in 10 s, 1 more within the \
+             clock error of the stop",
+        ),
+    ];
+    for (name, times, stop, error, clause) in rows {
+        let found = rates(&base, &run, "10", &times, Some(stop), error);
+        let held = format!(
+            "each interval from {stop} stays within 1 requests/s above the baseline's 0 requests in \
+             10 s; {clause}"
+        );
+        assert_eq!(
+            found,
+            (Word::Held, vec![Text::from(held.as_str())], false),
+            "{name}"
+        );
+    }
 }
 
 #[test]
@@ -1158,7 +1240,7 @@ fn the_origin_load_budget_decides_at_its_own_value() {
     );
     assert_eq!(
         said(found),
-        r#"('held', ["each interval from 50 stays within 0.29 requests/s above the baseline's 1 requests in 50 s"], False)"#
+        r#"('held', ["each interval from 50 stays within 0.29 requests/s above the baseline's 1 requests in 50 s; the highest observed interval [50, 150) holds 31 origin requests in 100 s"], False)"#
     );
     let found = rates_by(
         "0.29",
@@ -1177,7 +1259,7 @@ fn the_origin_load_budget_decides_at_its_own_value() {
     let found = rates_by("2", (&base, &run), "10", &quarters(40, 15, 2), None, "0");
     assert_eq!(
         said(found),
-        r#"('held', ["each interval from 10 stays within 2 requests/s above the baseline's 0 requests in 10 s"], False)"#
+        r#"('held', ["each interval from 10 stays within 2 requests/s above the baseline's 0 requests in 10 s; the highest observed interval [10, 20) holds 15 origin requests in 10 s"], False)"#
     );
     let found = rates_by("2", (&base, &run), "10", &quarters(40, 25, 1), None, "0");
     assert_eq!(
@@ -1198,7 +1280,7 @@ fn a_rate_one_request_over_the_bound_is_a_finding_against_a_baseline_of_another_
     let found = rates(&base, &run, "1", &["0", "1", "2", "2.5"], None, "0");
     assert_eq!(
         said(found),
-        r#"('held', ["each interval from 2 stays within 1 requests/s above the baseline's 2 requests in 2 s"], False)"#
+        r#"('held', ["each interval from 2 stays within 1 requests/s above the baseline's 2 requests in 2 s; the highest observed interval [2, 3) holds 2 origin requests in 1 s"], False)"#
     );
     // 11 / 10 - 1 / 10.000000000000002 is over 1 by about 2e-17, where both the doubles' rate form and
     // their multiplied form read it at the bound.
@@ -1236,7 +1318,7 @@ fn the_origin_rule_compares_rates_exactly_whatever_their_size() {
     let held = judged_origin(&base, &run, "1e-310", &["0.0", "1e-310"]);
     assert_eq!(
         said(held),
-        r#"('held', ["each interval from 1e-310 stays within 1 requests/s above the baseline's 1 requests in 1e-310 s"], False)"#
+        r#"('held', ["each interval from 1e-310 stays within 1 requests/s above the baseline's 1 requests in 1e-310 s; the highest observed interval [1e-310, 2e-310) holds 1 origin requests in 1e-310 s"], False)"#
     );
     // The package check, which bounds the intervals the rule indexes, counts whole intervals from the
     // decimal values of the windows' ends, at epoch scale too.
