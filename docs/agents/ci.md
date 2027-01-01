@@ -9436,7 +9436,17 @@ pull request that cites a mutation report, follow
   [Prove a bug](simulation.md#prove-a-bug) cites the receipt of its regression
   test from `bash scripts/tool.sh red-green`: the path of its `receipt.json`
   and its result line, `red-green: ID failed on BASE with "TEXT" and passed on HEAD`.
-  The command runs the test through the tool `reproduce-test` on the base
+  A successful receipt records one attempt on each side. For a case that fails
+  only at times, add two runs of `reproduce-test`, which runs one case in the
+  checkout that it starts in. The first one starts in the base's worktree, with
+  the files that the head carries over and under the same lane environment:
+  `bash scripts/tool.sh reproduce-test --package P --target T --test ID --attempts N --watchdog SECONDS`,
+  with the package, the target, the case and the `watchdog_seconds` of the
+  receipt, and with `--release` where the receipt's `release` is true. Where the
+  first failing attempt K shows the expected text, start the same command in the
+  head's checkout with more than K attempts. Report both verdicts and both
+  counts, a failure on the head included.
+  `red-green` runs the test through the tool `reproduce-test` on the base
   with the test files carried from the head, then on the head; run it with the
   toolchain and environment that the reproduction bullet above lists for the
   lane that runs the regression test. For a scripted history, the regression
@@ -9923,6 +9933,12 @@ a temporary worktree of the head commit, and writes
 bash scripts/tool.sh mutants-diff --base BASE --head HEAD
 ```
 
+Omit `--base` to compare the head with its merge base with
+`refs/remotes/origin/main`. Where that ref is missing, pass the branch point as
+`--base`. A base that you name is compared directly with the head, so where it
+moved on behind the branch point, a line that the branch never edited can come
+into scope.
+
 It prints the result line, then one `missed:` line per survivor (missed
 mutant):
 
@@ -9932,6 +9948,13 @@ mutants: HEAD against BASE on aarch64: N listed, C caught, M missed, T timeout, 
 
 HEAD and BASE there are the first 12 characters of the two commit ids;
 `report.json` holds the full ids.
+
+`complete` speaks of the listed mutants alone. A pull request names each changed
+file under `crates/kestrike/src` that holds no listed mutant.
+
+A mutant build that runs out of memory or disk can read `unviable`. The mutant's
+tests did not run. Read its build log: tell a diagnostic that the mutation caused
+from a resource failure, and say so where the log does not establish the cause.
 
 `bash scripts/tool.sh mutants-diff --help` states the runner's options, the report
 fields and the exit codes.
@@ -9960,9 +9983,13 @@ the default limit of 40 mutants takes 4 to 10 hours behind the baseline's 17
 minutes, plus the cost of each timeout. The build directory held 37 GB on
 disk after the run; plan for 40 GB. These figures grow with the crate's unit
 tests: the run of 2026-11-20 on a 16-vCPU host of the same family read an
-11-second test pass and 7 GB. A first run with `--tests=ARGS` on the changed
-module's cases is a triage run, and the run a pull request cites is the
-default one.
+11-second test pass and 7 GB.
+
+The pull request cites the default run, also where a narrower run caught every
+listed mutant. For triage pass
+`--tests='--test TARGET -- --skip bind:: --skip native:: --skip soak:: --skip soak_tests::'`,
+with `failover_unit` for `failover/` or `host/`, `net_unit` for `net/` and
+`storage_unit` for `storage/` in the place of `TARGET`.
 
 The run is optional. A reviewer asks for one when a change claims new test
 coverage or edits a guard. No check enforces the rules below, and the report
