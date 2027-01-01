@@ -9140,7 +9140,7 @@ fn a_reuse_record_at_the_earlier_of_two_opens_under_one_session_proves_no_miss_o
          the cycle is no result: {report}"
     );
     assert!(
-        told.contains("cell-reuse.1") && told.contains("filled a key that it lists"),
+        told.contains("cell-reuse.1") && told.contains("is what admits it"),
         "{report}"
     );
     let (exit, result, report) = behind;
@@ -9461,7 +9461,7 @@ fn a_reuse_record_at_a_start_ahead_of_the_cycle_s_first_fill_names_no_hit_of_a_k
              the key, and the cycle is no result, with no pass and no `check:1`: {report}"
         );
         assert!(
-            told.contains(name) && told.contains("filled a key that it lists"),
+            told.contains(name) && told.contains("is what admits it"),
             "{report}"
         );
     }
@@ -9481,6 +9481,62 @@ fn a_reuse_record_at_a_start_ahead_of_the_cycle_s_first_fill_names_no_hit_of_a_k
         (exit, result["ok"].as_bool(), &result["reason_code"]),
         (0, Some(false), &json!("check:1")),
         "the same tally at start 4, behind the fill of its key, is that start's own: {report}"
+    );
+}
+
+/// A settle record that does not read takes only the words on a settle record that was never stated out of the
+/// report. Start 1 fills and stops clean, and start 2 is killed with no act and reads as one that was armed
+/// with `late`: its owner left no record, and the bytes under its settle record's name are no record. The
+/// check of start 3 misses the first filled key, which the clean stop of start 1 settled, and the cycle fails
+/// on that miss. The report names both refusals beside it: the settle record that does not read, and the owner
+/// that left no record. A judgment that takes each reason of the late rules for the one of an absent settle
+/// record loses the second.
+#[test]
+fn a_settle_record_that_does_not_read_keeps_the_words_on_an_owner_that_left_no_record() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (&first.stopped, sent),
+        (&Stopped::Clean, (0, String::new())),
+        "{first:?}"
+    );
+    cycle.ended(1);
+    let second = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &second);
+    tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
+        kill.store(true, Ordering::Release);
+    });
+    let late = json!({
+        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "instant": "late", "rounds": null, "pace_ms": null,
+    });
+    let late: Armed = serde_json::from_value(late).unwrap();
+    state::publish(dir, &record_name("armed", 2), line(&late).as_bytes()).unwrap();
+    state::publish(dir, &record_name("settle", 2), b"no record\n").unwrap();
+    let key = first_filled(exercise);
+    let third = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &third);
+    let (third, checked, _) = tenure(&cycle, (&mut rig, &mut doubled), (3, &given), |_| {
+        check_with(exercise, Some(key), 3)
+    });
+    assert_eq!(third.open, Opened::Warm, "{third:?}");
+    let (exit, result, report) = checked;
+    assert_eq!(
+        (exit, &result["reason_code"], &report["missed_failing"]),
+        (0, &json!("check:missed-fill"), &json!(1)),
+        "premise: the miss of a fill that a clean stop settled fails the cycle: {report}"
+    );
+    let refused = report["refused"].as_str().unwrap_or_default();
+    assert!(
+        refused.contains("cell-settle.2")
+            && refused.contains("start 2 was armed with late and its owner left no record"),
+        "the report names the settle record that does not read and the owner that left no record: {report}"
     );
 }
 

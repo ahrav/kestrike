@@ -3596,11 +3596,12 @@ pub(super) fn read_start(
 /// no record, a key that a later row invalidated still does, and a record whose first count is 0 lists no key
 /// that its pass could read. A record whose first count takes in a row under a later session than that of its
 /// own start's open is refused ahead of the hit and of the miss that it names, behind an interrupted start and
-/// behind none: no writer makes one, since the pass ran ahead of each such row. A record
-/// that those rows refuse and the whole ledger admits lists such a key: no read of its pass saw the
-/// key, and the ledger does not show that the record names nothing, so its evidence is unread and the cycle
+/// behind none: no writer makes one, since the pass ran ahead of each such row. Where
+/// those rows refuse a record and the whole ledger admits it, a row behind that count is what admits it: no
+/// read of its pass saw that row, and the ledger does not show that the record names nothing, so its evidence
+/// is unread and the cycle
 /// is no result, with no pass and no `check:1`. That holds for a record that names a hit with other bytes or
-/// a miss that a later check carries: a record that names neither is passed over ahead of its admission, as
+/// a miss: a record that names neither is passed over ahead of its admission, as
 /// before. A hit with other bytes of a key that those rows show as filled stands ahead of the
 /// refusal of a ledger that has left its name. Whatever the
 /// ledger, it holds each key of the list below the exercise's count of keys, which no pass reads past.
@@ -3696,14 +3697,13 @@ fn changed(
         // A record that this check refuses proves neither a hit nor a miss, and it does not show that there was
         // none: what it names is unread evidence, at the judged start as at a start below it.
         let refused = |why: String| Err(format!("{name}: {why}"));
-        // A record that the whole ledger admits and the rows ahead of its own first count refuse lists a key
-        // that only a row behind that count shows as filled. No read of its pass saw that key, and the ledger
-        // does not show that the record names nothing either: its evidence is unread, and the cycle is no
-        // result.
-        let ahead_of_its_fill = |why: String| {
+        // Where the rows ahead of its own first count refuse a record and the whole ledger admits it, a row
+        // behind that count is what admits it. No read of its pass saw that row, and the ledger does not show
+        // that the record names nothing either: its evidence is unread, and the cycle is no result.
+        let behind_its_count = |why: String| {
             format!(
                 "{name}: {why}, and the whole ledger admits the record: a row behind the first count of the \
-                 pass of start {recovery} filled a key that it lists, so what it names is not read"
+                 pass of start {recovery} is what admits it, so what it names is not read"
             )
         };
         // No pass reads a key at or above the exercise's count of keys, whatever the ledger holds. The rule
@@ -3768,7 +3768,7 @@ fn changed(
                 }
                 Ok(()) => Ok(Carried::Misses(0, None)),
                 Err(why) if written(&reused, Some(&domain(held.ledger))).is_ok() => {
-                    Err(ahead_of_its_fill(why))
+                    Err(behind_its_count(why))
                 }
                 Err(why) => refused(why),
             };
@@ -3791,7 +3791,7 @@ fn changed(
             Err(why)
                 if admitted(&interrupted, Some(&reused), Some(&domain(held.ledger))).is_ok() =>
             {
-                Err(ahead_of_its_fill(why))
+                Err(behind_its_count(why))
             }
             Err(why) => refused(why),
         }
@@ -4640,8 +4640,10 @@ pub(super) fn judged(
             (None, Some(named)) => {
                 // A settle record that does not read is named by its own refusal. The words of the late
                 // rules on a start that no settle record stands for say more than this check read of it:
-                // where they are what `ruled` named beside the miss, they leave.
-                let absent = interrupted.last().and_then(unrecorded);
+                // where they are what `ruled` named beside the miss, they leave. Their words on an owner that
+                // left no record stay, since no settle record gives them.
+                let recorded = interrupted.last().filter(|start| start.record.is_some());
+                let absent = recorded.and_then(unrecorded);
                 if unsettled.is_some()
                     && absent.is_some()
                     && absent.as_deref() == report["refused"].as_str()
