@@ -82,11 +82,12 @@ pub(crate) fn limits() -> ReservationLimits {
     ReservationLimits::new(8, 2, 100, 100).unwrap()
 }
 
+#[cfg(test)]
 thread_local! {
     /// The Report period, in microseconds, of the bounds [`bounds_with`] builds on this thread.
-    static REPORT_PERIOD_US: std::cell::Cell<u64> = const { std::cell::Cell::new(100) };
+    static REPORT_PERIOD_US: Cell<u64> = const { Cell::new(100) };
     /// The largest window, in microseconds, of the bounds [`bounds_with`] builds on this thread.
-    static WINDOW_US: std::cell::Cell<u64> = const { std::cell::Cell::new(u64::MAX) };
+    static WINDOW_US: Cell<u64> = const { Cell::new(u64::MAX) };
 }
 
 /// Fixture authorities built on this thread while it lives take its Report period. Its drop sets back the period that
@@ -141,27 +142,35 @@ impl Drop for Windowed {
     }
 }
 
-/// Fixture authorities use these bounds: one retry, a window limit of `u64::MAX`, or a [`Windowed`]'s, and the Report
-/// timeout from `limits`.
+/// Fixture authorities use these bounds: one retry, a window limit of `u64::MAX`, and the Report timeout from
+/// `limits`.
+#[cfg_attr(test, doc = "A live [`Windowed`] of this thread caps the window.")]
 pub(crate) fn bounds_of(limits: ReservationLimits) -> crate::failover::bounds::Bounds {
     bounds_with(limits, u64::MAX, 0)
 }
 
-/// Fixture authorities use a Report period of 100 microseconds, or a [`ReportPeriod`]'s, the smaller of `window` and a
-/// [`Windowed`]'s window, and one retry. Panics when `Bounds::new` refuses that window and `clock_error`, as a fixture
-/// input error.
+/// Fixture authorities use a Report period of 100 microseconds, `window`, and one retry. Panics when `Bounds::new`
+/// refuses that window and `clock_error`, as a fixture input error.
+#[cfg_attr(
+    test,
+    doc = "A live [`ReportPeriod`] of this thread sets the period, and a live [`Windowed`] caps the window."
+)]
 #[track_caller]
 pub(crate) fn bounds_with(
     limits: ReservationLimits,
     window: u64,
     clock_error: u64,
 ) -> crate::failover::bounds::Bounds {
+    #[cfg(test)]
+    let (window, period_us) = (window.min(WINDOW_US.get()), REPORT_PERIOD_US.get());
+    #[cfg(not(test))]
+    let period_us = 100;
     crate::failover::bounds::Bounds::new(
         limits.registrants(),
         1,
-        window.min(WINDOW_US.get()),
+        window,
         limits.report_timeout(),
-        REPORT_PERIOD_US.get(),
+        period_us,
         clock_error,
     )
     .expect("a window above the larger of the Report period and the deadline, plus the deadline and the clock error")
