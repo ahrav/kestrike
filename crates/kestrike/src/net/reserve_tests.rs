@@ -573,6 +573,8 @@ fn a_late_older_begin_takes_no_slot_from_the_newer_get_that_waits_on_it() {
                 scene.polls(2);
                 let sent = scene.sent(1);
                 assert_eq!(to(&sent, begin.request), answer, "{generation}");
+                let early = to(&sent, waiting.request);
+                assert_eq!(early, [], "{generation}: the GET waits with no answer");
             }
             let live = scene.owner.put_occupancy().live;
             assert_eq!(live, puts, "{generation:?}");
