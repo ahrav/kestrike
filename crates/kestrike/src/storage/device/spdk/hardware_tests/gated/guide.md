@@ -3747,9 +3747,10 @@ of the hole's own command landed behind it: a load takes nothing of them, so a r
 damaged unit, and it stands in `takes` of a damaged block. `journal-certified` also refuses a newest suffix with
 a removal whose fill no block read names, since that block could be the lowest with a record of the pattern, and
 `journal-uncertified` one with such a removal at or behind its target. Under `checkpoint-unit` such a removal changes
-neither list and refuses nothing. A damaging word refuses a slot or a journal that holds a key of the pattern at a
-version that the pattern does not fill, and lists that the check would refuse in the record. An entry of another key
-is known and stands in no list. Such a cycle gives no result.
+neither list and refuses nothing. A damaging word refuses a slot that holds a key of the pattern at a version that
+the pattern does not fill, and lists that the check would refuse in the record. Such a version in a suffix is asked
+of what enters the record: of the inserts that stand behind the replay under `checkpoint-unit`, and as such a removal
+under a journal word. An entry of another key is known and stands in no list. Such a cycle gives no result.
 
 **The damage.** The step complements 4 bytes of the target, from byte 128 on: one burst of 32 bits, which the
 target's crc32c never misses. The header ends at or below that byte and stays whole, so the target fails its chunk
@@ -3765,9 +3766,19 @@ A wipe takes the entries of the state directory in no known order, so one that d
 leave all that a step asks for. Ahead of its write the step therefore also marks the cycle's ledger and its store,
 one line each in `cell-lifecycle.lock`, a file that a wipe keeps: `struck`, the entry's name, its inode and its birth
 in nanoseconds since the epoch. A step needs both entries, and while one stands no start and no fill makes it anew. A
-step that finds the ledger or the store of a mark refuses: the strike stays spent until a wipe that ended whole took
-both, whatever a wipe that was cut took and whatever starts came behind it. The mark then binds no later cycle. The
-lock takes its file with any content, and a file that is no text or longer than one holds no mark.
+step that finds the ledger or the store of a mark refuses: the strike stays spent until a wipe took both, whatever
+starts came behind it. The mark then binds no later cycle. The lock takes its file with any content, and a file that
+is no text or longer than one holds no mark.
+
+The two marks show that the ledger and the store are new. They do not show that the wipe ran to its end: where it was
+cut behind both and ahead of its last sync, a seed and a fill of the same run and cycle give a cycle that the step
+takes. That cycle's history is new, and the step damages it once. No run of the cell that could count holds such a
+history. Each command of a cycle has to end with 0 ahead of the next one. A command that ends above 0 or is cut ends the
+whole run with no result, and the next run takes a new name and wipes anew. The read of a damage run asks that the
+phase log shows the cycle's own wipe, ended with 0 ahead of its seed.
+
+A file system that states no birth of a file is refused under every word, `none` among them. Where one gives a new
+entry the inode and the birth of a removed one, the step refuses a good cycle.
 
 **The showing.** Behind its write the step reads the slot and the suffixes once more, and the root pair no second
 time. It ends with a record only where the target reads the damaged bytes, the cache's decode of that one read fails
@@ -3820,7 +3831,7 @@ that is the program's rendering of it. The ordinal is that of the start that fol
 | `damage.before`, `damage.after` | the SHA-256 of that range as read ahead of the write and behind it |
 | `damage.class` | `chunk`, the class that the cache's decode gave behind the write |
 | `damage.takes` | for a unit, each key and version of the pattern with a row on it; for a block, each key and version of the pattern that a record at or behind it in the suffix inserts or removes |
-| `damage.refilled` | for a unit, the fills of a key of `takes` that stand behind the cache's replay of the suffixes: a removal ends the entry that it names, and keeps out a later insert of that same entry; empty for a block |
+| `damage.refilled` | for a unit, the fill of each key of `takes` that stands behind the cache's replay of the suffixes, and none that a later record took away again. A removal that finds no entry to end keeps out a later insert of that very entry; empty for a block |
 | `lines` | the rows of the ledger at the step, which hold every act of the pattern |
 | `shard`, `volume` | the shard of the record that the step read, and the volume that it names active |
 | `started` | the SHA-256 of `cell-start.<ordinal>` of the start ahead of the step. A launch behind a wipe draws the same ordinals again, and that record's bytes are one launch's own |
@@ -3983,6 +3994,10 @@ fallback with that refusal and that cause too. No pass shows that an operator or
 
 A pass shows nothing of a unit or a block that the device cannot read, of damage to a root block, to an activation
 record or to an older suffix, and nothing of the unflushed tail.
+
+The check holds a cycle to the records that the cell's own step and owner write, and is no guard against a record that
+neither writes. Two such records pass it: a gated record that states a warm recovery beside a load that was refused
+ahead of its open, and a record of the step and a status that agree on another shard of the cycle's volume.
 
 ### The judge's files
 
