@@ -38074,6 +38074,34 @@
       "reference": "the objects each case generates itself from a key's number and its generation, and the module's simulated owner, over its link and behind sockets on the loopback address that answer from eight source ports; no run against an owner of the product stands behind the record: the ignored cases net::host_pair_tests::exercise::third_host::check, fill and load are a cell's to run"
     },
     {
+      "id": "third-host-reader-tells-each-answer-behind-its-last",
+      "property": "third-host-reader-witnesses-a-former-owner; NoAnswerUntold; AnswersUnderTheirTenure; HeardIsNoSilence; DensityCountedAndHeld",
+      "transition": "one run of the exercise's reader over the kernel's UDP socket toward one owner: an opening at once; then one GET of a filled key at a time, each to its limit; behind a read that drew no answer, that the client's session did not admit or that the owner refused as of another session, a fresh opening at once beside the session the client holds, and the next as soon as one ended unanswered; until the stated time is over or the reader is asked to stop; then one line for each tenure that answered and one line for what stands behind the last answer of all",
+      "invariant": "each answer of the owner, a read it served, missed or turned down and an opening it answered with a session, moves the last answer of its tenure's line to itself and begins the silent time anew at its own end, so no answer stands behind the last one that a line states and the silent line counts nothing from ahead of it; a tenure that answers later and an answer whose tenure is not known each stand in a line of their own; an opening that ended with no session and in which a frame of a handshake came from the owner is an answer of no known tenure; each other datagram that came from the owner's address and ports behind the last answer stands in the silent line's count of what was heard, with the time of the last; the silent line counts the asks that began behind the last answer and got none, the datagrams the kernel took and each send it turned down, whatever its error and wherever in a batch it stood; an opening of which the kernel took no datagram is no opening, and a read for which no datagram left is no ask; the counted time ends at the start of a run of turned-down sends that lasted to the reader's end and else at that end; and a counted time of two seconds or more with fewer than ten openings a second ends the reader by the name of its density",
+      "job": "workspace",
+      "tests": [
+        "net::host_pair_tests::exercise::third_host::reader::plain::the_reader_prints_its_instant_behind_its_first_answered_read_and_tells_the_silence_behind_the_last",
+        "net::host_pair_tests::exercise::third_host::reader::plain::each_tenure_that_answered_has_its_line_with_its_last_answer_a_handshake_alone_among_them",
+        "net::host_pair_tests::exercise::third_host::reader::plain::a_handshake_that_is_answered_with_no_read_behind_it_is_told_as_an_answer_of_its_own_kind",
+        "net::host_pair_tests::exercise::third_host::reader::plain::an_owner_whose_challenge_comes_behind_the_next_hello_is_told_as_a_handshake_of_no_known_tenure",
+        "net::host_pair_tests::exercise::third_host::reader::plain::a_read_that_the_owner_answered_and_whose_first_fragment_is_lost_stands_in_what_was_heard",
+        "net::host_pair_tests::exercise::third_host::reader::plain::a_read_for_which_no_slot_is_free_is_no_ask_and_is_counted_apart",
+        "net::host_pair_tests::exercise::third_host::reader::plain::the_silent_line_counts_what_began_behind_the_last_answer_and_what_the_transport_did_there",
+        "net::host_pair_tests::exercise::third_host::reader::plain::the_counting_layer_counts_what_the_kernel_took_turned_down_and_handed_on",
+        "net::host_pair_tests::exercise::third_host::reader::plain::a_run_of_turned_down_sends_that_lasts_to_the_end_closes_the_counted_time_at_its_start",
+        "net::host_pair_tests::exercise::third_host::reader::plain::turned_down_sends_with_a_taken_datagram_behind_them_stay_inside_the_counted_time",
+        "net::host_pair_tests::exercise::third_host::reader::plain::a_reader_that_opens_fewer_than_ten_times_a_second_over_its_counted_time_ends_by_that_name",
+        "net::host_pair_tests::exercise::third_host::reader::plain::the_fewest_openings_of_any_ten_seconds_stand_in_the_line_though_the_average_hides_them"
+      ],
+      "controls": [
+        {
+          "test": "net::host_pair_tests::exercise::third_host::reader::plain::control_an_answer_inside_the_silent_time_is_told_as_the_last_and_the_silence_begins_behind_it",
+          "violation": "a former owner gives no answer behind the last one that the reader's lines state"
+        }
+      ],
+      "reference": "counts and times worked by hand in each case of the ledger; the kernel's own answers to a datagram it took, to one too long for any path, to one toward the limited broadcast address and to one toward a closed port on the loopback address; and the module's simulated owner behind sockets on the loopback address that answer from eight source ports, under a transport with a planted fault; no run against an owner of the product stands behind the record: the ignored case net::host_pair_tests::exercise::third_host::reader::reader is a cell's to run"
+    },
+    {
       "id": "thp-fallback-requires-absent-control",
       "property": "thp-fallback-requires-absent-control",
       "transition": "the two page-size advice methods of LinuxPlatform over a live mapping",
