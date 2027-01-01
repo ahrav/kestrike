@@ -5,6 +5,12 @@
 //! state, and [`step_line`] holds a model's text to the choices that its replay drives. Each replay
 //! interprets its own model's steps.
 //!
+//! The check reads a model of this repository by its words and its brackets, and it is no parser of Quint. It refuses
+//! some right forms, and the replay then fails: a first line `#!`, a copy of the pinned lines inside quotes ahead of
+//! them, `any {` inside quotes, and another spacing of a draw or of the last two braces of `step`. It compares a string
+//! over several lines without its empty lines and the blanks at the end of each. [`choices`] panics over a choice that
+//! does not close.
+//!
 //! A trace's number is a single-member `#bigint` object whose text parses as the replay's integer
 //! type, or a JSON integer that type represents; [`plain`] refuses every other number as
 //! `fixture number`.
@@ -269,6 +275,11 @@ fn module_lines(model: &str) -> Option<Vec<Live>> {
     (modules == 1).then_some(lines)
 }
 
+/// Whether `mark` is a part of a name, a word or a number.
+fn in_word(mark: char) -> bool {
+    mark.is_alphanumeric() || mark == '_'
+}
+
 /// The words that stand between two parts of an expression.
 const JOINS: [&str; 6] = ["and", "else", "iff", "implies", "match", "or"];
 
@@ -283,11 +294,10 @@ fn owned(lines: &[Live], at: usize) -> bool {
         for mark in line.code.chars().chain([' ']) {
             let turned = turn(mark);
             depth += turned;
-            if depth == 1 && turned < 1 {
-                outer.push(mark);
-            }
-            if turned != 0 {
-                outer.push(' ');
+            match (depth == 1 && turned < 1, in_word(mark)) {
+                (true, true) => outer.push(mark),
+                (true, false) => outer.extend([' ', mark, ' ']),
+                _ => outer.push(' '),
             }
         }
     }
@@ -296,9 +306,10 @@ fn owned(lines: &[Live], at: usize) -> bool {
     let behind_whole = |at: usize| match &outer[..at] {
         [] => true,
         [.., "if", ")"] => false,
+        [.., ".", "*"] => true,
         [.., last] => {
-            let part = |c: char| c.is_alphanumeric() || "_\"})]".contains(c);
-            !JOINS.contains(last) && (last.ends_with(part) || last.ends_with(".*"))
+            let end = |mark: char| in_word(mark) || "\"})];".contains(mark);
+            last.ends_with(end) && !JOINS.contains(last)
         }
     };
     let mut opened = (0..outer.len()).filter(opens).chain([outer.len()]);
@@ -406,19 +417,27 @@ fn items(text: &str, mut from: usize) -> (Vec<Range<usize>>, usize) {
     panic!("premise: the choice closes: {text}")
 }
 
-/// Whether `line` draws one name from a set and holds nothing behind the draw.
+/// Whether `line` draws one name from the set of another name and holds nothing else.
 fn draws(line: &str) -> bool {
     let drawn = line.trim().strip_prefix("nondet ");
-    let drawn = drawn.and_then(|draw| draw.split_once(" = "));
-    drawn.is_some_and(|(name, set)| {
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        let set = set.strip_suffix(".oneOf()");
-        name.chars().all(word) && set.is_some_and(|set| !set.contains(".oneOf()"))
-    })
+    let drawn = drawn.and_then(|draw| draw.strip_suffix(".oneOf()")?.split_once(" = "));
+    drawn.is_some_and(|(name, set)| [name, set].concat().chars().all(in_word))
+}
+
+/// The name of the action that `item` is or calls. An argument of the call is a name or a number.
+fn called(item: &str) -> Option<&str> {
+    let (name, arguments) = match item.split_once('(') {
+        Some((name, arguments)) => (name, arguments.strip_suffix(')')?),
+        None => (item, ""),
+    };
+    let argument = |mark| in_word(mark) || mark == ',' || mark.is_whitespace();
+    let named = !name.is_empty() && name.chars().all(in_word);
+    (named && arguments.chars().all(argument)).then_some(name)
 }
 
 /// The names of the actions that `step` chooses among. `step` holds one choice, and nothing ahead of it or behind it but
-/// the draws and the braces of `action step = any { ... }` or of `action step = { ... any { ... } }` with a draw on each line.
+/// the draws and the braces of `action step = any { ... }` or of `action step = { ... any { ... } }` with a draw on each
+/// line. Each alternative is the name of an action or one call of it.
 ///
 /// # Errors
 ///
@@ -447,7 +466,7 @@ pub(crate) fn choices(step: &str) -> Result<BTreeSet<&str>, &'static str> {
     }
     let mut names = BTreeSet::new();
     for item in items {
-        let name = step[item].trim().split('(').next().unwrap();
+        let name = called(step[item].trim()).ok_or(OTHER_CHOICES)?;
         assert!(names.insert(name), "`step` names {name} twice");
     }
     Ok(names)
@@ -539,8 +558,9 @@ fn placed(model: &str, span: &Range<usize>, live: &str) -> [String; 5] {
 ///
 /// It asserts that `wrapped_choice` takes the text with a line comment that names the mark of a
 /// block ahead of the lines, the text with a comment's mark and a brace inside quotes ahead of the
-/// action, the text with another action of the same body, and the text whose lines end in a carriage
-/// return and a line feed. Each stands for every text that [`placed`] gives.
+/// action, the text with a declaration ahead of the action that a `;` ends, the text with another
+/// action of the same body, and the text whose lines end in a carriage return and a line feed. Each
+/// stands for every text that [`placed`] gives.
 pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) {
     let model = std::str::from_utf8(model).unwrap();
     for &(action, choice) in wrapped {
@@ -548,7 +568,9 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
             let held = wrapped_span(model, (action, choice));
             held.unwrap_or_else(|| panic!("premise: {action} holds {choice}"))
         };
-        for model in placed(model, &held(model).choice, choice) {
+        let first = held(model);
+        let clean = &model[first.opens.end..first.choice.end];
+        for model in placed(model, &first.choice, choice) {
             let Wrapped {
                 opens,
                 closes,
@@ -564,8 +586,10 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
             let own = &model[opens.start..closes.end];
             let inside =
                 format!("  action otherWrapper = {{\n{own}\n    val ready = true\n    init\n  }}");
+            let close = "    val ready = true\n    init\n  else init";
+            let unspaced = format!("  action otherWrapper=if(true)\n{own}\n{close}");
             let quoted = format!(
-                "  pure val marker = \"//\" /*\n  action {action} = {{{body}\n  }}\n  val other = true\n*/"
+                "  pure val marker = \"//\" /*\n  action {action} = {{{clean}\n  }}\n  val other = true\n*/"
             );
             let earlier = format!("module earlier {{\n  action {action} = {{{body}\n  }}\n}}\n");
             let nested = "    any {\n    any {\n    any {\n";
@@ -606,6 +630,10 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
                     relined(&model, &(opens.start..closes.end), &inside),
                 ),
                 (
+                    "inside another action with no blank",
+                    relined(&model, &(opens.start..closes.end), &unspaced),
+                ),
+                (
                     "a comment behind a mark in quotes",
                     ahead(&with("    init"), &quoted),
                 ),
@@ -618,6 +646,10 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
                 (
                     "marks in quotes",
                     ahead(&model, "  pure val marker = \"/* {\""),
+                ),
+                (
+                    "a mark behind a declaration",
+                    ahead(&model, "  pure val ready = true;"),
                 ),
                 ("another action as well", beside(&model)),
                 ("both marks of a line end", model.replace('\n', "\r\n")),
@@ -644,9 +676,10 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
 ///
 /// It asserts that `step_line` takes the text that keeps `step` below such a copy, below a
 /// declaration whose longer name begins or ends with those words, below a line comment that names
-/// the mark of a block, below a comment's mark and a brace inside quotes, and ahead of a declaration
-/// of each kind, and the text whose lines end in a carriage return and a line feed. Each stands for
-/// every text that [`placed`] gives and for `step` with a comment inside the declaration.
+/// the mark of a block, below a comment's mark and a brace inside quotes, below a declaration that a
+/// `;` ends, and ahead of a declaration of each kind, and the text whose lines end in a carriage
+/// return and a line feed. Each stands for every text that [`placed`] gives and for `step` with a
+/// comment inside the declaration.
 pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let model = std::str::from_utf8(model).unwrap();
     assert!(
@@ -659,7 +692,7 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
     let held = |model: &str| step_span(model, step).expect("premise: the model holds `step`");
     let span = held(model);
     let texts = placed(model, &span, step).map(|text| (text, step));
-    let noted = [(replaced(model, &span, &noted), &*noted)];
+    let noted = [(relined(model, &span, &noted), &*noted)];
     for (model, declared) in texts.into_iter().chain(noted) {
         let span = held(&model);
         let checked = |live: &str| step_line(&relined(&model, &span, live), step);
@@ -684,23 +717,22 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
         refused(&format!("  action step = init\n{declared}"));
         refused(&format!("  action /**/step = init\n{declared}"));
         let inner = format!("{declared}\n    val ready = true\n    init");
-        for ahead in [
-            "{",
-            "(",
-            "",
-            "\n    val ahead = true",
-            "if (true)",
-            "if (true) init else",
-            "true and",
-            "init.then(init)\n    .then(",
+        for (ahead, close) in [
+            (" = {", "}"),
+            (" = (", ")"),
+            (" =", ""),
+            (" =\n    val ahead = true", ""),
+            ("=val ahead = true", ""),
+            (" = if (true)", "else init"),
+            ("=if(true)", "else init"),
+            (" = if (true) init else", ""),
+            (" = true and", ""),
+            (" = init.then(init)\n    .then(", ")"),
         ] {
-            let close = [("{", "}"), ("(", ")")];
-            let close = close.iter().find(|(open, _)| ahead.ends_with(open));
-            let close = close.map_or("", |(_, close)| close);
-            refused(&format!("  action other = {ahead}\n{inner}\n  {close}"));
+            refused(&format!("  action other{ahead}\n{inner}\n  {close}"));
         }
         let quoted = "  pure val marker = \"//\" /*";
-        refused(&format!("{quoted}\n{declared}\n  val other = true\n*/"));
+        refused(&format!("{quoted}\n{step}\n  val other = true\n*/"));
         let second = format!("\nmodule second {{\n{declared}\n  val other = true\n}}\n");
         let moved = relined(&model, &span, "  val other = true") + &second;
         assert_eq!(step_line(&moved, step), Err(OTHER_CHOICES), "{second}");
@@ -709,6 +741,7 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
         }
         taken(&format!("  action stepped = init\n{declared}"));
         taken(&format!("  pure val transactionstep = 0\n{declared}"));
+        taken(&format!("  pure val ready = true;\n{declared}"));
         taken(&format!("// /*\n{declared}"));
         taken(&format!("  pure val marker = \"/* {{\"\n{declared}"));
         assert_eq!(step_line(&model.replace('\n', "\r\n"), step), Ok(()));
@@ -734,7 +767,8 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
 
 /// `refuses_a_choice_ahead` is the control of a replay's [`choices`], over a `step` whose braces hold draws ahead of its
 /// alternatives. It asserts that `choices` refuses `step` with another choice ahead of the alternatives, on their line,
-/// on one of its own, behind a draw or ahead of the braces, with a line behind them, and with a choice as one of them.
+/// on one of its own, behind a draw, between two draws of one line or ahead of the braces, with a line behind them, with
+/// a choice as one of them, and with one that goes on behind its call.
 pub(crate) fn refuses_a_choice_ahead(step: &str) {
     choices(step).expect("premise: `step` draws and then chooses");
     let other = "if (true) init else";
@@ -742,7 +776,12 @@ pub(crate) fn refuses_a_choice_ahead(step: &str) {
         ("any {", format!("{other} any {{")),
         ("any {", format!("{other}\n    any {{")),
         (".oneOf()\n", format!(".oneOf() {other}\n")),
+        (
+            ".oneOf()\n",
+            format!(".oneOf( ) {other} nondet more = SETS.oneOf()\n"),
+        ),
         ("action step = ", format!("action step = {other} ")),
+        ("),", ").then(init),".to_owned()),
         ("\n  }", "\n    .then(init)\n  }".to_owned()),
         ("any {", "any {any {init}, ".to_owned()),
     ] {
