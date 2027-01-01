@@ -52,14 +52,16 @@ observe its event, and it reads that attempt's record before the
 discard. The room that grows from attempt to attempt is the room of the
 thing the case waits for. A thread of the case that looks for a mark
 beside the command ends its look with the command, whether that returns
-or panics; one case holds a panic ahead of the mark to its case's
+or panics, and looks once more behind the command's end, so a mark
+that was made ahead of that end is found; one case holds a panic ahead
+of the mark to its case's
 failure, in a process of the test program of its own with a bound.
 What each case holds, by hit and by miss:
 
 - **The limit's case.** Every attempt: the thread has no child left,
-  running or ended and not reaped, and a fio that was seen has ended,
-  whether or not it is a child of the test program, and is reaped
-  whichever thread started it. A miss, fio not seen running
+  running or ended and not reaped, and a fio that was seen is gone: it
+  has ended and its parent, the test program or another process, has
+  reaped it. A miss, fio not seen running
   ahead of the limit's end: the command ran as long as its limit by its
   own thread's reading, the refusal is the limit's sentence whole,
   alone or with the words for a child it killed, and the record ends 1
@@ -120,10 +122,13 @@ What each case holds, by hit and by miss:
   counts that limit. The look that finds the id opens a process
   descriptor on it, which names that fio whether or not it is a child
   of the test program. At the command's return the case asks two
-  things through that descriptor: whether the fio it saw has ended,
-  which the descriptor answers for any process, and whether it is a
-  child that any thread of the process has yet to reap. A fio whose id
-  the look found only behind the return is asked the same ahead of any
+  things through that descriptor: whether the process it names still
+  stands, by a signal 0, which the kernel refuses only once the process
+  has ended and its parent has reaped it, and whether it is a
+  child that any thread of the process has yet to reap. The look's
+  read of the id behind the command's end pins a fio whose id was
+  written ahead of that end, and a fio that was pinned only there is
+  asked the same ahead of any
   discard. Whether the thread has a child left is asked of
   the kernel by a wait that reaps nothing, the form that other suites
   of the tools crate hold; one case holds that wait to its three
@@ -205,13 +210,23 @@ What each case holds, by hit and by miss:
   that expect their point to be taken run it through one helper, which
   asks for a new cell and runs the point once more, and no more, only
   where the refusal is the command's sentence for that bound, whole,
-  with one of its three ends of fio, the record ends 1 with it and
-  holds no rung, and the line that the stand-in writes as it begins its
-  run through SPDK was not found ahead of the bound's end. Only that
+  with one of its three ends of fio, the command came back from its
+  wait for fio at or behind the bound's end, and the line that the
+  stand-in writes as it begins its
+  run through SPDK was not found ahead of that end. Only that
   run writes the line, so a fio that the condition ran ahead of the
   point does not stand for it. The end is the instant
-  that the command hands the fixture's clock for the run and 42 s. A
-  run that was cut though its stand-in had begun, any other refusal and
+  that the command hands the fixture's clock for the run and 42 s, and
+  the command asks that clock as it comes back from its wait. Ahead of
+  the discard the run is held to what the end it named leaves. Where
+  the signal ended fio: each drive bound in the record, which names
+  the signal, no release in the binder's order, and a state directory
+  with its mappings for each drive. Otherwise: each drive the kernel's
+  in the record, one release a drive at the end of the binder's order,
+  and no state directory. In both the record ends 1 with the refusal
+  and holds no rung. A
+  run that was cut though its stand-in had begun or ahead of the
+  bound's end, any other refusal and
   a second cut fail the case with what each attempt showed. The case
   of a file-size limit runs its point in the cell of its refusal, on
   the drive that the refusal left; the helper's new cell is only for a
