@@ -16,6 +16,8 @@
 //! - `an_insert_into_the_other_chain_leaves_this_chains_word`: the control. The same seam with the bucket taken
 //!   from the key's third byte publishes the second key into base bucket one, so bucket zero's word stays the
 //!   first key's bits and bucket one's word holds the second key's: the union is taken over one chain.
+//! - `the_summary_word_reader_refuses_a_drained_storage_ahead_of_its_index_mapping`: the helper that reads the
+//!   summary words refuses a drained storage by the index's checked accessor.
 
 use std::sync::atomic::Ordering;
 
@@ -90,6 +92,17 @@ fn seen(storage: &Storage<TestPlatform>, step: &'static str, keys: &[Key]) -> Se
         visible: report(storage, 0).visible as u64,
         lookups,
     }
+}
+
+/// `seen` refuses a drained storage by the index's checked accessor, ahead of any reference into the index mapping
+/// the finalization released.
+#[test]
+fn the_summary_word_reader_refuses_a_drained_storage_ahead_of_its_index_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    let refusals = [("seen", refusal(|| seen(&storage, "drained", &[])))];
+    let checked = |helper| (helper, "a live storage with an index".to_owned());
+    assert_eq!(refusals, ["seen"].map(checked));
 }
 
 /// The union of `summary_bits` over `tags`.

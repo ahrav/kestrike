@@ -72,6 +72,20 @@ fn base_bucket(storage: &Storage<TestPlatform>) -> &Bucket {
     &buckets[0]
 }
 
+/// `summary` and `base_bucket` each refuse a drained storage by the index's checked accessor, ahead of any
+/// reference into the index mapping the finalization released.
+#[test]
+fn the_summary_and_base_bucket_readers_refuse_a_drained_storage_ahead_of_its_index_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    let refusals = [
+        ("summary", refusal(|| summary(&storage))),
+        ("base_bucket", refusal(|| base_bucket(&storage))),
+    ];
+    let checked = |helper| (helper, "a live storage with an index".to_owned());
+    assert_eq!(refusals, ["summary", "base_bucket"].map(checked));
+}
+
 /// The test's premises: the chain holds the two present tags and nothing else, its summary is the union of
 /// their bits, and that word excludes `EXCLUDED` and admits `ADMITTED`.
 fn premises(word: u64, visible: usize) {

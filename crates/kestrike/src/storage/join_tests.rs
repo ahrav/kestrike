@@ -2001,6 +2001,18 @@ fn claim_state(
     (pending, reserved)
 }
 
+/// `claim_state` refuses a drained storage by the index's checked accessor, ahead of any reference into the index
+/// mapping the finalization released.
+#[test]
+fn the_claim_state_reader_refuses_a_drained_storage_ahead_of_its_index_mapping() {
+    use super::attempt_tests::{drained, refusal};
+    let storage = drained(2);
+    let claims = [super::place_claim::Claimed { bucket: 0, pair: 0 }; 2];
+    let refusals = [("claim_state", refusal(|| claim_state(&storage, claims)))];
+    let checked = |helper| (helper, "a live storage with an index".to_owned());
+    assert_eq!(refusals, ["claim_state"].map(checked));
+}
+
 #[test]
 fn service_refuses_a_departed_place_word_naming_another_fills_pending_pair() {
     for foreign in [false, true] {
