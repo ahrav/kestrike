@@ -8143,48 +8143,6 @@ or one of those trees, the push ends with exit 2 and
 `pre-push: git -c core.precomposeUnicode=false ls-tree -z --full-tree TIP -- :(literal)PATH: `
 before Git's error, ahead of every scan and check.
 
-Behind the weakened-test scan of each range the tool holds the rows of the
-workload files to their files over the same FROM..TIP, by the comparison of
-[`workload-inputs --commit`](tools.md#the-tool-workload-inputs) called in
-process. It takes each `workload-*.json` directly under
-`verification/measurement/targets/` from the tree of each commit that it
-reads. At one commit a row holds its file, stands off it by the tool's line,
-or is not listed. A row that stands off its file at TIP, or that TIP does not
-list, passes only where the range took over that very state: the row's state at
-a commit of `main` that the range brings in, where that commit changed the
-row, and its state at FROM otherwise. The range brings in each merge base of
-TIP and `refs/remotes/origin/main` that is no ancestor of FROM, where the
-clone lists that ref. Such a commit changed a row where the row has another
-state there than at each merge base of that commit and FROM, and two such
-commits that leave a row in two states excuse nothing. So a range that takes
-back a repair is refused whatever line an older commit of `main` holds, and so
-is a merge that drops a repair of `main`.
-
-A row off its file that passes is listed as
-`pre-push: TIP: stale at a base too: WORKLOAD: LINE`, TIP cut to 12
-characters, unless FROM and TIP have the same such rows with the same lines.
-Every row that does not pass is a failed check,
-`pre-push: failed: WORKLOAD: LINE`, with LINE as the tool prints it, or
-`PATH: the workload file lists this row no more` for a row that TIP does not
-list. Behind the push's failures one sentence says when a row may be recorded;
-the step itself orders no recording. No word of a push says that a row is
-meant to go: a range that takes a row or a workload file away, gives a
-workload file another name or removes a listed file with its row is refused.
-Where the tool refuses a workload file at a commit that the step reads, the
-rows that the commit lists are unknown. At TIP, and at a FROM that `main` does
-not hold, that is a failed check, named
-`scripts/tool.sh workload-inputs --commit COMMIT WORKLOAD` with the tool's
-reason. At a commit that `main` holds it is one only where TIP lacks the file
-or the tool refuses it there too. Where the tool takes TIP's file the push
-goes on, so that the change which repairs the file can pass, and the step
-prints `pre-push: TIP: a commit of main lists unknown rows: ` ahead of the
-same words. Such a commit excuses no row, so a repair leaves none that stands
-off its file: it puts the file's bytes back, or it states the row again. A
-change of a listed file therefore states the file's row again in the same push,
-in each workload file that lists it, where that sentence lets the row be
-recorded; otherwise the file goes back. A ref line with no comparison base
-runs no such comparison.
-
 Behind the weakened-test scans and before the guard, the tool scans each
 commit the push sends with the research-artifact scan of
 `scan-research-artifacts`, called inside the tool with the push's environment
