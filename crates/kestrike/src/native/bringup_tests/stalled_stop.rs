@@ -34,8 +34,7 @@ struct Left {
 
 /// One served start under `plant`, on a thread of its own, whose port's scripted driver stays in its stop until this call lets it go. With the stop still in its driver, inside one wait of [`BOUND`], the call reads that the supervisor was asked once; that the script recorded every acquisition and, of the release, the stages `ahead` alone; that no registration was undone; and that the arena made no unmap call and stays mapped, from the platform's log, which the scripted driver hands across ahead of its hold. It then lets the one stop go and closes the gate behind it, so a second stop of the driver finds no permission and fails the release's thread, and returns what the release left.
 fn stood_in_its_driver(plant: Plant, ahead: &[ReleaseStage]) -> Left {
-    let (recorder, asked) = Recorder::gated();
-    let supervisor = Arc::new(recorder);
+    let supervisor = Arc::new(Recorder::new());
     let (stands, stood) = mpsc::channel();
     let (let_go, gate) = mpsc::channel::<()>();
     let given = Arc::clone(&supervisor);
@@ -68,9 +67,14 @@ fn stood_in_its_driver(plant: Plant, ahead: &[ReleaseStage]) -> Left {
     let (steps, memory) = stood
         .recv_timeout(BOUND)
         .expect("the release reached the stalled stop");
-    let left = until.saturating_duration_since(Instant::now());
-    let contained = asked.recv_timeout(left);
-    contained.expect("the watch asked the supervisor with the stop still in its driver");
+    // The recorder counts its requests and wakes no waiter, so the call looks at the count once a millisecond until the supervisor was asked or the bound has passed.
+    while supervisor.requests() == 0 && Instant::now() < until {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        supervisor.requests() > 0,
+        "the watch asked the supervisor with the stop still in its driver"
+    );
     assert_eq!(supervisor.requests(), 1, "the watch asked once");
     let recorded = (UP.len(), ahead.len());
     assert_eq!(steps.read(), recorded, "no stage behind the stop");
