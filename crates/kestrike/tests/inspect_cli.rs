@@ -3315,7 +3315,7 @@ mod plan_word {
   for a sizing the plan refuses, one line follows: the plan's refusal, which names the keys
   --config stands with one of --layout and --owner or by itself and takes an owner's configuration file; its plan is of the device that the mappings file of the configuration's state directory records, at the configuration's rates, and holds each key of the file, its clients among them; a file that names several owners is refused without --owner, and that refusal is no verdict on their starts; one line is printed: shape=, one JSON object of the bounds that the plan asks of its volume, under the names an owner's own line shape= has, then kind=, body_check_threads=, the checking threads that the plan asks, and tails_lack_bytes=, as on the line engine; an owner whose driver keeps fewer commands runs lower bounds than these; for a device of kind hdd open_writes_at_64_entries= ends the line, the open writes of a start whose controller gives a queue pair 64 entries
   --owner is the number of one owner of a configuration that states several, from 0, the number in the name of its state directory, owner.<k>; the plan is then of a start of that owner over a new range of the device, and range=, base_bytes= and length_bytes= end the line, the range's name, by which the owner's start names what it serves, and its bytes of the device; a configuration of one owner is refused with it
-  exit 0 with --config and no --layout is the word of a plan over a new volume or a new range; with --layout the plan is held to the layout that the option states and to no other record of the volume; it asks neither the build's gate nor the host for its processors, its pages and its table of budgets, each of which can refuse the start
+  exit 0 with --config and no --layout is the word of a plan over a new volume or a new range; with --layout the plan is held to the layout that the option states and to no other record of the volume; it asks neither the build's gate nor the host for its processors, its pages and its table of budgets, and it reads no key file, so a client or a PUT grant whose principal has no key or is no client is not seen; each of them can refuse the start
   exit 0: the plan's figures are printed
   exit 1: the plan refuses the values
   exit 2: an argument, a configuration that cannot be read, a mappings file that cannot be read or names no volume, or an answer that cannot be written; standard error names the cause where it can be written";
@@ -3785,6 +3785,21 @@ mod plan_word {
                 "each range has a table of its own: {owner}"
             );
         }
+        let third = asked("owners=3\n", &["--owner", "2"]);
+        let range = format!(
+            " range=vol-0123456789abcd32 base_bytes={} length_bytes={}\n",
+            42u64 << 30,
+            21u64 << 30
+        );
+        assert_eq!(
+            third,
+            printed(&format!("{}{range}", whole.1.trim_end())),
+            "a third of 64 GiB is rounded down to 21 GiB"
+        );
+        let held: Vec<_> = (fs::read_dir(dir.join("state")).unwrap())
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(held, ["mappings"], "the plans left no file beside it");
         let shared = "2 owners share the device, each over a range of its own, and this plan is one owner's over the \
                       whole device; --owner <k> gives the plan of one owner, 0 to 1";
         assert_eq!(asked(two, &[]), refused(shared));
@@ -3822,6 +3837,12 @@ mod plan_word {
             !printed.contains("--owner"),
             "no owner of an ebs volume of two plans: {printed}"
         );
+        let (ended, printed, said) = of_40_gib(DeviceKind::Ebs, two, &["--owner", "0"]);
+        assert_eq!((ended, said.as_str()), (Some(1), ""), "{printed}");
+        assert!(
+            printed.starts_with("the values of owners are refused: "),
+            "{printed}"
+        );
         assert_eq!(asked(two, &["--owner", "2"]), none(2, 2));
         let lost = |owners: &str| {
             laid(
@@ -3840,7 +3861,12 @@ mod plan_word {
             refused_alone,
             "the file alone refuses the option"
         );
-        assert_eq!(lost(two).0, Some(2), "a plan needs the host's mappings");
+        let (ended, printed, said) = lost(two);
+        assert_eq!((ended, printed.as_str()), (Some(2), ""), "{said}");
+        assert!(
+            said.starts_with("kestrike-inspect: plan: the mappings of "),
+            "a plan needs the host's mappings: {said}"
+        );
         let usage = |sentence: &str| {
             let said = format!("kestrike-inspect: plan: {sentence}; {PLAN}\n");
             (Some(2), String::new(), said)
@@ -4064,6 +4090,9 @@ mod plan_word {
         let two = ["--volume-bytes", "1073741824", "--keys-max", "1024"];
         assert_eq!(run(&two.map(OsStr::new)), refused(required));
         assert_eq!(run(&["--owner", "0"].map(OsStr::new)), refused(required));
+        let sized = [&two[..], &["--object-bytes", "4096", "--owner", "0"]].concat();
+        let sized: Vec<_> = sized.into_iter().map(OsStr::new).collect();
+        assert_eq!(run(&sized), refused(required));
         let paired = "--volume-iops and --volume-bytes-per-sec are given together or not at all";
         for (name, rate) in [
             ("--volume-iops", "64000"),

@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 135 |
+| Revision | 136 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -287,7 +287,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   `begin` parks it with check `records` ([RB-blocker](RB-blocker.md#a-single-reach-sequence-that-refused)). The mappings
   can have changed behind that read: first compare the record's reach with the device the holding host's
   mappings name (its recorded kind and PCI identity, which `identity_reach` classifies). On that
-  host `kestrike-inspect plan --config <file>`, with the owner's configuration file, prints the recorded kind
+  host `kestrike-inspect plan --config <file>`, with the owner's configuration file and, where it states several
+  owners, `--owner <k>`, prints the recorded kind
   behind `kind=` and not the PCI identity. The read of the host's
   mappings file: `TBD - BLOCKS EXECUTION`; escalate to `{escalation_owner}` for it. Where they differ, a
   refusal recurs until the mapping or the record changes, and a provider case repairs neither: escalate to
@@ -1451,10 +1452,11 @@ The longest road through the bounds is a drive that proves its stop late: 366 s 
 
 The owner's unit is set for one owner. It ends the process by a kill 150 s behind the stop (`TimeoutStopSec`), which is
 shorter than each sum, so a stop that still runs then ends by that kill. On a host with an IOMMU the next
-start goes on to its ordinary admission where no mark of this boot stands. On a host with no IOMMU the kill leaves the
-mark of the boot. The next start lifts it where its proofs hold, and ends; a pool file that it could not remove stays
-on the host. The start behind that one is an ordinary start, which the host's free pages can still
-refuse. Where the mark stands, the act is the one that the
+start goes on to its ordinary admission where no mark of this boot stands. On a host with no IOMMU a kill
+leaves the mark of the boot where the process had written it and had not lifted it. Where no mark stands, the next
+start is an ordinary one. Where it stands, the next start lifts it where its proofs hold, and ends; a pool file that it
+could not remove stays on the host. The start behind that one is an ordinary start, which the host's free pages can
+still refuse. Where the mark still stands behind it, the act is the one that the
 start's line names ([the section on the mark](#a-start-that-the-mark-of-the-boot-refuses)). Ahead of the first start of several owners on such a unit, state `TimeoutStopSec` in a
 drop-in of that instance: the sum, 8 s for each owner's reset and 24 s for the steps between the stages, which is 526 s
 for 2 owners, 662 s for 4 and 934 s for 8. A store call that does not end outlasts each of them. The rows are
