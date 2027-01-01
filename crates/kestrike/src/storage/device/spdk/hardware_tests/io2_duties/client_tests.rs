@@ -15,10 +15,10 @@ use super::super::cell::sim::Sim;
 use super::super::gated::owner::boot_ticks;
 use super::super::io2::tenure::Counted;
 use super::client::{
-    Flight, Handed, Objects, TapeClient, config, fetched, offers, prepares, uploaded, waits,
+    Flight, Handed, Memory, Objects, TapeClient, config, fetched, offers, places, prepares,
+    uploaded, waits,
 };
-use super::host_form;
-use super::sizing::{Cased, Plan, RECORD};
+use super::sizing::{Plan, RECORD};
 use super::sizing_tests::small;
 use super::tenure::{TICKS, Turn, tenure};
 use super::tenure_tests::{WAIT, doubled};
@@ -26,16 +26,18 @@ use crate::bind::authority_tests::{owner_records, owner_setup};
 use crate::host::Exit;
 use crate::net::link::{Faults, Net};
 use crate::net::{
-    Caps, FRAGMENT_LEN, GetRefused, HEADER_LEN, Header, KIND_AT, Kind, Outcome as Fetched,
-    OwnerConfig, PrepareRefused, PutRefused, Status, SupplyRefused, UploadOutcome, parse,
+    Caps, FRAGMENT_LEN, GetRefused, HEADER_LEN, Header, KIND_AT, Kind, MAX_DATAGRAM,
+    Outcome as Fetched, OwnerConfig, PrepareRefused, PutRefused, Status, SupplyRefused,
+    UploadOutcome, parse,
 };
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::seeded::SplitMix64;
-use crate::storage::{Crc32c, EXTENT_PAYLOAD};
+use crate::storage::{Crc32c, EXTENT_PAYLOAD, PoolKind};
 
 /// The tape's seed of these cases.
 pub(super) const SEED: u64 = 5;
-/// The longest wait of the owner that a plan gives, in microseconds. The first case below holds the plan's to it.
+/// The longest wait of the owner that a fixture's endpoint gives, in microseconds. The first case below holds the plan's
+/// to it.
 pub(super) const WAIT_US: u64 = 30_000_000;
 /// The cut of a list that holds a class which no flight is started under.
 const UNFIT: &str = "client: a class has no body, is under 8 bytes or passes one extent's payload";
@@ -63,10 +65,38 @@ pub(super) fn now_us() -> u64 {
     boot_ticks().unwrap() / 1_000
 }
 
+/// A plan of a tenure beside the shape that it was made of, since a plan gives no reading of its shape.
+pub(super) struct Planned {
+    pub(super) shape: Shape,
+    pub(super) plan: Plan,
+}
+
 /// The plan of a tenure for the keys of `shape`, `residents` of them of each class, and as many fills again.
-pub(super) fn planned((shape, residents): &(Shape, Vec<u64>)) -> Plan {
+pub(super) fn planned((shape, residents): &(Shape, Vec<u64>)) -> Planned {
     let fills = shape.keys.checked_mul(2).expect("twice the keys");
-    Plan::new(shape, residents, fills, 32).unwrap()
+    Planned {
+        shape: shape.clone(),
+        plan: Plan::new(shape, residents, fills, 32).unwrap(),
+    }
+}
+
+/// The endpoint that a tenure of `planned` gives its owner: the plan's, over the response buffers of the shape's own arena,
+/// as the tenure asks it.
+pub(super) fn endpoint(planned: &Planned) -> OwnerConfig {
+    let pools = planned.shape.pools().unwrap();
+    let responses = pools.pool(PoolKind::ReadResponse).count;
+    planned.plan.endpoint(responses).unwrap()
+}
+
+/// Hands `case` a client of the endpoint `owner` over a link of its own, at whose far end no owner stands, so its session
+/// never opens.
+pub(super) fn unheard(owner: &OwnerConfig, case: &mut dyn FnMut(&mut TapeClient<'_>)) {
+    let memory = Memory::new(owner).unwrap();
+    let pool = memory.pool().unwrap();
+    let links = [Default::default(); 2];
+    let (near, _far, net) = crate::net::link::network(64, MAX_DATAGRAM, 21, links);
+    let mut client = TapeClient::new((&memory, &pool), (near, net)).unwrap();
+    case(&mut client);
 }
 
 /// Runs a tenure of the plan that [`planned`] makes of `sized` over the simulated rig, and has `watch` run in both calls
@@ -91,7 +121,7 @@ pub(super) fn watched_on(
 
 /// [`watched_on`] over a plan that the case made.
 pub(super) fn watched_over(
-    plan: &Plan,
+    plan: &Planned,
     change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
 ) {
@@ -101,7 +131,7 @@ pub(super) fn watched_over(
 /// [`watched_over`] under `bound` in the place of [`WAIT`].
 fn passes_within(
     bound: Duration,
-    plan: &Plan,
+    plan: &Planned,
     change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
 ) {
@@ -116,13 +146,14 @@ fn passes_within(
 /// Nothing interrupts a call or a teardown that runs past the bound.
 pub(super) fn watched_within(
     bound: Duration,
-    plan: &Plan,
+    planned: &Planned,
     change: &mut dyn FnMut(&mut Sim<'_>),
     watch: &mut dyn FnMut(&Turn<'_, '_>) -> bool,
 ) -> (Result<Exit, Cut>, bool) {
     let setup = owner_setup();
-    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
-    let mut rig = Sim::shaped(&arena, plan.shape());
+    let (shape, plan) = (&planned.shape, &planned.plan);
+    let arena = shape.arena(TestPlatform::heap(4096));
+    let mut rig = Sim::shaped(&arena, shape);
     change(&mut rig);
     let (stop, mut done, mut late) = (AtomicBool::new(false), false, false);
     let mut serving = None;
@@ -188,12 +219,12 @@ pub(super) fn standing(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_
 
 /// [`standing`] over a plan that the case made, with the objects of that plan's classes.
 pub(super) fn standing_over(
-    plan: &Plan,
+    plan: &Planned,
     case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>),
 ) {
     let objects = Objects {
         seed: SEED,
-        classes: &plan.shape().classes,
+        classes: &plan.shape.classes,
     };
     watched_over(plan, &mut |_| {}, &mut |turn| {
         let client = &mut *turn.client.borrow_mut();
@@ -231,16 +262,15 @@ pub(super) fn frames(net: &RefCell<Net<'_>>, side: usize) -> Vec<Header> {
 /// as send the cancels that the gets ahead owe behind the first batch of them. The requests of each wave take every slot in
 /// the wave's first turn, so the wave ahead of it left none taken.
 ///
-/// The deadline is the longest that the owner's endpoint keeps a request, as the plan of the tenure states it. The slots
-/// are the client's own, two more than its places for large PUTs, however many the owner's session has beside them. The
+/// The deadline is the longest that the owner's endpoint keeps a request, as the plan of the tenure gives it. The slots
+/// are the client's own, two more than its places for PUTs, however many the owner's session has beside them. The
 /// wave's first turn sends as many of its requests as the client has slots and room in its batch.
 #[test]
 fn a_request_past_its_deadline_ends_failed_and_frees_its_slot() {
     let sized = mixed(32);
-    let plan = Plan::new(&sized.0, &sized.1, 64, 32).unwrap();
-    let endpoint = plan.endpoint();
-    let places = plan.host().places.client_large;
-    assert_eq!(endpoint.serve.max_wait_us, WAIT_US);
+    let endpoint = endpoint(&planned(&sized));
+    let places = places(&endpoint);
+    assert_eq!((endpoint.serve.max_wait_us, places), (WAIT_US, 8));
     let wide = OwnerConfig {
         caps: Caps {
             slots: 65_536,
@@ -327,59 +357,58 @@ fn a_request_that_the_client_refuses_for_good_ends_at_its_deadline() {
     });
 }
 
-/// The client holds its requests to the longest wait of its own owner's endpoint. Over a wait of 7 s a fill and a get that
-/// the owner leaves with no answer stand a microsecond ahead of 7 s behind their start and end failed in the turn that
-/// opens there. The wait is the most that a request stands, and no get's life: with a poll at each of its resends, which the
-/// case leaves out, a get that hears nothing ends behind the last of them. The product's client is given the resends of a
-/// fill's control frame for the same wait, one each 3 ms, and none at the wait's end, where the deadline comes first. Over a
-/// wait of 9 ms with a poll at each of those instants the fill's BEGIN leaves three times, and the fill stands up to 9 ms.
+/// The client holds its requests to the longest wait of its own owner's endpoint. Over an endpoint whose wait is 7 s, a fill
+/// and a get that no owner answers stand a microsecond ahead of 7 s behind their start and end failed in the turn that
+/// opens there. The client of this arm stands over a link of its own with no owner behind it, since a fixture's plan gives a
+/// case no other wait than its own: its session never opens, so each turn up to the deadline is the cut of a request ahead
+/// of the session, and no frame of either request leaves. The product's client is given the resends of a
+/// fill's control frame for the same wait, one each 3 ms, and none at the wait's end, where the deadline comes first.
 /// The client counts the resends in 32 bits, so the longest wait that it is made for is one of 4,294,967,295 resends and
 /// the 3 ms behind the last one. A longer one is refused: a count cut to those bits would be 0 there, and each fill would
 /// end at its first resend.
 #[test]
 fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
     const OTHER_US: u64 = 7_000_000;
-    let (shape, residents) = mixed(4);
-    let plan = Plan::new(&shape, &residents, 8, 32).unwrap();
-    let places = plan.host().places.client_large;
-    let resends = |wait_us| {
-        let mut endpoint = plan.endpoint();
+    let sized = mixed(4);
+    let endpoint = endpoint(&planned(&sized));
+    let waiting = |wait_us| {
+        let mut endpoint = endpoint;
         endpoint.serve.max_wait_us = wait_us;
-        config(&endpoint, places).map(|configured| configured.upload.attempts)
+        endpoint
+    };
+    let resends = |wait_us| {
+        let configured = config(&waiting(wait_us), places(&endpoint));
+        configured.map(|configured| configured.upload.attempts)
     };
     assert_eq!(resends(12_884_901_888_000), Ok(4_294_967_295));
     let why = Cut::new("client: 12884901888001 us of resends of a fill");
     assert_eq!(resends(12_884_901_888_001), Err(why));
     assert_eq!(resends(OTHER_US), Ok(2_333));
+    assert_eq!(resends(9_000), Ok(2));
     let objects = Objects {
         seed: SEED,
-        classes: &shape.classes,
+        classes: &sized.0.classes,
     };
-    let polls = [(0, 2), (OTHER_US - 1, 2), (OTHER_US, 0)];
-    let resent = [(0, 2), (3_000, 2), (6_000, 2), (8_999, 2), (9_000, 0)];
-    let waits = [Cased::WaitOfSevenSeconds, Cased::WaitOfNineMillis];
-    for (wait, polls, begins) in [(waits[0], &polls[..], 2), (waits[1], &resent, 3)] {
-        let plan = plan.cased(wait);
-        standing_over(&plan, &mut |client, at, _| {
-            let mut ends = Vec::new();
-            let end = &mut |flight: Flight, outcome, _| {
-                ends.push((flight.request.op, outcome));
+    unheard(&waiting(OTHER_US), &mut |client| {
+        let (at, mut ends) = (now_us(), Vec::new());
+        let ops = [Op::Fill, Op::Get];
+        for op in ops {
+            client.start((at, at), request(op, 0), objects).unwrap();
+        }
+        for (behind_us, stand) in [(0, 2), (OTHER_US - 1, 2), (OTHER_US, 0)] {
+            let end = &mut |flight: Flight, outcome, end_us: u64| {
+                ends.push((flight.request.op, outcome, end_us - at));
                 Ok(())
             };
-            let ops = [Op::Fill, Op::Get];
-            for op in ops {
-                client.start((at, at), request(op, 0), objects).unwrap();
-            }
-            for &(behind_us, stand) in polls {
-                client.turn(&mut || Some(at + behind_us), end).unwrap();
-                assert_eq!(client.in_flight(), stand, "{behind_us} us behind the start");
-            }
-            assert_eq!(ends, ops.map(|op| (op, Outcome::Error)));
-            let sent = frames(&client.net, 1).into_iter();
-            let sent = sent.filter(|frame| frame.kind == Kind::PutBegin).count();
-            assert_eq!(sent, begins, "the BEGINs under {wait:?}");
-        });
-    }
+            let turned = client.turn(&mut || Some(at + behind_us), end);
+            let refused = Err(Cut::new("client: a request, NoSession"));
+            assert_eq!(turned, if stand > 0 { refused } else { Ok(()) });
+            assert_eq!(client.in_flight(), stand, "{behind_us} us behind the start");
+        }
+        assert_eq!(ends, ops.map(|op| (op, Outcome::Error, OTHER_US)));
+        let sent = frames(&client.net, 1);
+        assert!(sent.iter().all(|frame| frame.kind == Kind::Hello));
+    });
 }
 
 /// A client whose buffers pass what it can number, or whose window the product's client takes no session with, is refused
@@ -389,7 +418,7 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
 /// more, at one whose boxes pass 32 bits, at one whose boxes leave no batch under them, and at a window of none.
 #[test]
 fn a_client_with_more_buffers_than_it_can_number_is_refused_ahead_of_its_arenas() {
-    let endpoint = planned(&mixed(4)).endpoint();
+    let endpoint = endpoint(&planned(&mixed(4)));
     let refused = |slots: u32, window: u32| {
         let caps = Caps { slots, window };
         config(&OwnerConfig { caps, ..endpoint }, slots - 2).err()
@@ -433,8 +462,7 @@ fn a_request_that_no_tape_holds_starts_no_flight() {
 /// A get names a key and no version, so a class whose bytes do not name the version starts no flight. Of 257 versions of a
 /// key two share the first byte, so with one byte an object the get of the one hits on the bytes of the other. The client
 /// refuses a list that holds such a class, for a get and for a fill, up to seven bytes. It takes eight, as metadata and body
-/// together, and no two of the same 257 versions share those. A get of such a class starts, and a fill of it is refused as one
-/// of another class than the plan's.
+/// together, and no two of the same 257 versions share those. A get and a fill of such a class each start.
 #[test]
 fn a_class_whose_bytes_do_not_name_their_version_starts_no_flight() {
     let bytes = |version, len| content(SEED, 0, version, len);
@@ -458,21 +486,18 @@ fn a_class_whose_bytes_do_not_name_their_version_starts_no_flight() {
     let words: BTreeSet<_> = (1..=257).map(|version| bytes(version, 8)).collect();
     assert_eq!(words.len(), 257, "premise: eight bytes do");
     standing(&mut |client, at, objects| {
-        for (metadata, body, taken) in [(0, 1, 0), (0, 7, 0), (6, 1, 0), (0, 8, 1), (7, 1, 2)] {
+        for (metadata, body, taken) in [(0, 1, 0), (0, 7, 0), (6, 1, 0), (0, 8, 2), (7, 1, 4)] {
             let classes = [Class { metadata, body }];
             let objects = Objects {
                 classes: &classes,
                 ..objects
             };
-            let unplanned = Err(Cut::new("client: the class of key 0 is not the plan's"));
-            let unfit = Err(Cut::new(UNFIT));
-            let expected = match taken {
-                0 => [unfit.clone(), unfit],
-                _ => [Ok(()), unplanned],
-            };
-            let started = [Op::Get, Op::Fill]
-                .map(|op| client.start((at, at), Request { op, ..named }, objects));
-            assert_eq!(started, expected, "{classes:?}");
+            for op in [Op::Get, Op::Fill] {
+                let started = client.start((at, at), Request { op, ..named }, objects);
+                let refused = Err(Cut::new(UNFIT));
+                let expected = if taken > 0 { Ok(()) } else { refused };
+                assert_eq!(started, expected, "{op:?} of {classes:?}");
+            }
             assert_eq!(client.in_flight(), taken, "{classes:?}");
         }
     });
@@ -874,7 +899,7 @@ fn a_get_whose_last_bytes_come_ahead_of_its_deadline_hits_though_its_sample_ends
         // The object has two fragments, so one poll reads both of them.
         let last = |frame: &Header| {
             let whole = frame.kind != Kind::Data || frame.index + 1 == frame.count;
-            frame.kind == host_form::hit_end() && whole && Some(frame.request) == asked
+            frame.kind == Kind::Data && whole && Some(frame.request) == asked
         };
         let stood = frames(&client.net, 0).iter().any(last);
         if stood {
@@ -921,8 +946,7 @@ fn eight_largest_fills_each_send_data_with_no_receipt_heard() {
     let extent = EXTENT_PAYLOAD as usize;
     let unfit = [(1, extent), (48, 0)].map(|(metadata, body)| Class { metadata, body });
     let unfit = unfit.map(|class| [objects.classes[0], class]);
-    let plan = Plan::new(&sized.0, &sized.1, 64, 32).unwrap();
-    let window = plan.endpoint().put.window;
+    let window = endpoint(&planned(&sized)).put.window;
     let granted = 8 * window as usize;
     let mut started = None;
     let mut sending = BTreeMap::<_, BTreeSet<u32>>::new();
@@ -1026,15 +1050,15 @@ fn one_other_byte_in_any_fragment_is_no_hit() {
         let mut other = bytes.clone();
         other[at] ^= 1;
         let outcome = complete(&handed(&other));
-        assert_eq!(outcome, host_form::mismatched(), "byte {at}");
+        assert_eq!(outcome, Outcome::Mismatched, "byte {at}");
     }
     let long = content(SEED, 2, 1, LARGEST.staged() + 1);
     for other in [&bytes[..bytes.len() - 1], &long] {
-        assert_eq!(complete(&handed(other)), host_form::mismatched());
+        assert_eq!(complete(&handed(other)), Outcome::Mismatched);
     }
     let mut split = Handed::of(SEED, request(Op::Get, 2), LARGEST);
     split.take((0, LARGEST.staged()), &bytes);
-    assert_eq!(complete(&split), host_form::mismatched());
+    assert_eq!(complete(&split), Outcome::Mismatched);
 }
 
 /// What a turn does behind each refusal of the product's client to take a fill's PREPARE or a fragment. One that passes
@@ -1118,7 +1142,7 @@ fn an_end_that_is_no_success_counts_as_refused_or_failed_and_as_no_hit_or_acknow
         counted.row(op, outcome);
         counted
     };
-    let mismatched = host_form::mismatched();
+    let mismatched = Outcome::Mismatched;
     let failed = one(|c| &mut c.failed);
     for (end, handed, outcome, count) in [
         (

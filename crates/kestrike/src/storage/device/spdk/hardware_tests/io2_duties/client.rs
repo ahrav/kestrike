@@ -17,9 +17,6 @@
 //! - ONE-SEED: two seeds can give two versions of a key the same bytes, to the last one. So the seed of the first flight is
 //!   the client's for its life, and a flight under another one is a cut. No object outlives that life at the owner: a tenure
 //!   makes its store, its storage and its one client anew, and no request reaches the owner but through that client.
-//! - FILLS-AS-PLANNED: a fill is of a class that the plan of the client's own owner has at the same index, so no object is
-//!   filled that the owner was not planned for. A get can name another class, for an end that is no hit. Where such a get
-//!   misses, the fill that would answer it is the cut.
 //! - DECIDED: each flight ends once, at the latest in the first turn that opens the owner's longest wait behind the
 //!   flight's own start or later and that no cut ends ahead of it. Each turn whose poll finds the link failed is a cut, and
 //!   so is each turn behind an opening of the session that failed: no such turn polls, so an answer of the owner that comes
@@ -41,27 +38,25 @@
 use std::cell::RefCell;
 use std::fmt::Debug;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use super::super::cell::ops::{Class, Op, Outcome, Pattern, Request, content, key_bytes};
 use super::super::cell::owner::Cut;
-use super::host_form;
-use super::sizing::{self, Plan};
 use crate::entropy::os_entropy;
 use crate::net::link::{LinkEnd, Net};
 use crate::net::owner_tests::{PRINCIPALS, configured_client, packet_arena};
 use crate::net::{
-    Caps, Client, ClientConfig, FRAGMENT_LEN, FetchConfig, GetRefused, MAX_WINDOW,
-    Outcome as Fetched, OwnerConfig, PacketPool, PrepareRefused, PutRefused, Releases, RequestId,
-    SessionState, ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome,
+    Caps, Client, ClientConfig, FRAGMENT_LEN, FetchConfig, FragmentGeometry, GetRefused,
+    MAX_WINDOW, Outcome as Fetched, OwnerConfig, PacketPool, PrepareRefused, PutRefused, Releases,
+    RequestId, SessionState, ShardRoutes, Status, SupplyRefused, UploadConfig, UploadOutcome,
 };
 use crate::storage::owner_fixture::{TestPlatform, arena};
 use crate::storage::{BufferArena, CacheVersion, EXTENT_PAYLOAD, EngineBudget, PoolKind, contain};
 
-/// The bytes of a receive buffer at the client's end of the link. The start commit's form gives the owner's end the same
-/// length. In this tree the owner receives into the pool of its plan, whose length is the host's.
-pub(super) const PACKET_LEN: u32 = 16_384;
+/// The bytes of a receive buffer at the client's end of the link, the length that the tenure gives the owner's end.
+const PACKET_LEN: u32 = 16_384;
 /// A fill's time to live, about 49.7 days. An object expires for a tape only where its get comes that long behind its fill:
 /// nothing here holds a tape's offsets under it.
 const TTL_MS: u32 = u32::MAX;
@@ -86,9 +81,8 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// request's deadline, since the owner can hold a fill in silence until then, while the fill waits for a free run, a write
 /// command or a buffer. Its resends are those that fall due ahead of the owner's longest wait, and none at its end, where
 /// the fill's deadline comes first.
-/// The owner of this tree can also answer a repeated PREPARE with its authority while it claims, places
-/// or primes the fill, and the count of the resends starts anew there. The start commit's owner answers one only once the
-/// fill is ready for its data. No outcome rests on such an answer. A resend falls due its whole wait behind the one ahead of
+/// The owner can also answer a repeated PREPARE with its authority while it claims, places or primes the fill, and the
+/// count of the resends starts anew there. No outcome rests on such an answer. A resend falls due its whole wait behind the one ahead of
 /// it and once a poll at most, so a stall of the owner's thread spends one resend of a ladder in the poll behind it, and a
 /// further poll spends one only behind a further wait.
 /// The session's opening gives up behind 50 resends 20 ms apart.
@@ -128,11 +122,29 @@ pub(super) fn config(owner: &OwnerConfig, places: u32) -> Result<ClientConfig, C
     })
 }
 
-/// Whether no flight takes an object of `class`, for which [`TapeClient::start`] cuts and a plan is refused. The wire's
+/// Whether no flight takes an object of `class`, for which [`TapeClient::start`] cuts. The wire's
 /// lengths, a fill's allocation and the source buffers each rest on the bound of one extent, a sample states its class's
 /// body, which the samples' reader refuses at 0, and a hit rests on bytes that name their version.
 pub(super) fn unfit(class: &Class) -> bool {
     class.body == 0 || class.staged() < LEAST || class.staged() as u64 > EXTENT_PAYLOAD
+}
+
+/// The client's share of the places that `owner` has for live PUTs, the most flights that a front keeps over the client,
+/// since each flight can be a fill. The fixture's endpoint counts every PUT as a large one and gives its one client all of
+/// them. Where an endpoint sorts its PUTs into two classes, the share is the lesser of the client's two, since a fill of
+/// either class can come.
+pub(super) fn places(owner: &OwnerConfig) -> u32 {
+    let put = &owner.put;
+    match put.small_puts {
+        0 => put.peer_puts,
+        _ => (put.peer_small_puts).min(put.peer_puts.saturating_sub(put.peer_small_puts)),
+    }
+}
+
+/// The largest metadata and the largest body of `classes`, which two classes can hold.
+fn caps(classes: &[Class]) -> (usize, usize) {
+    let largest = |bytes: fn(&Class) -> usize| classes.iter().map(bytes).max().unwrap_or(0);
+    (largest(|class| class.metadata), largest(|class| class.body))
 }
 
 /// What a client borrows for its life.
@@ -149,19 +161,17 @@ pub(super) struct Memory {
     places: u32,
     /// The owner's longest wait, which [`TapeClient`] holds each flight to.
     wait_us: u64,
-    /// The classes of the owner's plan, which [`TapeClient::start`] holds a fill's class to.
-    planned: Vec<Class>,
 }
 
 impl Memory {
-    /// The memory of a client of the owner that `plan` states, which has a place for each fill of as many flights as the
-    /// plan's places take ([`sizing::Places::flights`]).
+    /// The memory of a client of the owner that `owner` configures, the endpoint of a fixture's owner, which has a place for
+    /// each fill of as many flights as [`places`] counts.
     ///
     /// # Errors
     ///
     /// The cut is that of [`config`], or it names an arena that does not map or the refused release board.
-    pub(super) fn new(plan: &Plan) -> Result<Self, Cut> {
-        let (owner, places) = (&plan.endpoint(), plan.flights());
+    pub(super) fn new(owner: &OwnerConfig) -> Result<Self, Cut> {
+        let places = places(owner);
         let config = config(owner, places)?;
         let releases = Releases::new(config.caps.slots, &mut EngineBudget::unlimited())
             .map_err(|error| Cut::new(format!("client: releases {error:?}")))?;
@@ -172,7 +182,6 @@ impl Memory {
             releases,
             places,
             wait_us: owner.serve.max_wait_us,
-            planned: plan.shape().classes.clone(),
             config,
         })
         .map_err(|_| Cut::new("client: an arena does not map"))
@@ -405,14 +414,25 @@ pub(super) fn offers(refused: SupplyRefused, at: u32) -> Result<Option<u32>, Cut
     }
 }
 
-/// Copies the fragments of `bytes` from `next` on, as the form file cuts them, into the client's source slots, as far as
-/// [`offers`] goes on behind a refusal. The form file gives no fragment past the object's last one.
+/// The bytes of fragment `index` of a fill of `len` bytes, and none behind the last one. There is none either while the
+/// client may send no data of the fill. For most fills that lasts until the owner's READY, which names the length of the
+/// first fragment, short where the owner writes the fill from its packets. A fill of one fragment that the session lets the
+/// client send ahead has its cut without a READY. The product's client takes a fragment under that cut alone.
+fn fragment(client: &Wire<'_>, fill: RequestId, index: u32, len: usize) -> Option<Range<usize>> {
+    let (first, total) = (client.put_first(fill)?, len as u64);
+    let held = u64::from(index) < FragmentGeometry::cut_fragments(first, total);
+    let range = held.then(|| FragmentGeometry::cut_fragment(first, index, total))?;
+    Some(range.start as usize..range.end as usize)
+}
+
+/// Copies the fragments of `bytes` from `next` on, as [`fragment`] cuts them, into the client's source slots, as far as
+/// [`offers`] goes on behind a refusal. There is no fragment past the object's last one.
 ///
 /// # Errors
 ///
 /// The cut is that of [`offers`].
 fn supplied(client: &mut Wire<'_>, id: RequestId, bytes: &[u8], next: &mut u32) -> Result<(), Cut> {
-    while let Some(range) = host_form::fragment(client, id, *next, bytes.len()) {
+    while let Some(range) = fragment(client, id, *next, bytes.len()) {
         *next = match client.supply(id, *next, &bytes[range]) {
             Ok(_) => *next + 1,
             Err(refused) => match offers(refused, *next)? {
@@ -430,8 +450,8 @@ fn supplied(client: &mut Wire<'_>, id: RequestId, bytes: &[u8], next: &mut u32) 
 pub(super) fn fetched(outcome: Fetched, handed: &Handed) -> Outcome {
     match outcome {
         Fetched::Complete if handed.whole() => Outcome::Hit,
-        Fetched::Complete => host_form::mismatched(),
-        _ if handed.other() => host_form::mismatched(),
+        Fetched::Complete => Outcome::Mismatched,
+        _ if handed.other() => Outcome::Mismatched,
         Fetched::Missing => Outcome::Miss,
         Fetched::Pressure(_) => Outcome::Refused,
         Fetched::Failed(_) | Fetched::Incomplete(_) => Outcome::Error,
@@ -471,10 +491,9 @@ pub(super) struct TapeClient<'m> {
     flights: Vec<Flight>,
     /// Requests that ended and whose slots the product's client has not freed.
     ended: Vec<RequestId>,
-    /// The most flights that a front takes over this client: the lesser of its shares of the owner's places for live PUTs
-    /// ([`sizing::Places::flights`]), since each flight can be a fill of any class, and the owner refuses one past the share
-    /// of its class. In this tree the host gives one client half of the owner's places of each class. In the start commit's
-    /// the one share is all of them, one for each request that the shape keeps in flight.
+    /// The most flights that a front takes over this client: its share of the owner's places for live PUTs ([`places`]),
+    /// since each flight can be a fill of any class, and the owner refuses one past the share. The fixture's endpoint gives
+    /// its one client all of them, one for each request that the shape keeps in flight.
     pub(super) places: u32,
     /// The deadline of a request, in microseconds behind its flight's construction: the longest that the owner's endpoint
     /// keeps a request, which cuts a longer wait of a client to its own. A fill is held to it at the reading that ends its
@@ -486,8 +505,6 @@ pub(super) struct TapeClient<'m> {
     wait_us: u64,
     /// The requests that the product's client holds at once.
     slots: usize,
-    /// The classes of the owner's plan.
-    planned: &'m [Class],
     /// The seed of the first flight, and so of each later one.
     seed: Option<u64>,
     /// The last reading of the clock.
@@ -521,7 +538,6 @@ impl<'m> TapeClient<'m> {
                 places: memory.places,
                 wait_us: memory.wait_us,
                 slots: config.caps.slots as usize,
-                planned: &memory.planned,
                 seed: None,
                 read_us: 0,
             })
@@ -582,7 +598,7 @@ impl<'m> TapeClient<'m> {
     /// # Errors
     ///
     /// The cut names a request of no class, a class among the objects that has no body, holds fewer than eight bytes or
-    /// passes one extent, a fill of a class that is not the plan's at that index, an invalidation, which no tape holds,
+    /// passes one extent, an invalidation, which no tape holds,
     /// another seed than that of the client's first flight, a start below the client's last reading, or one whose deadline
     /// passes the clock's end. The client then holds no flight for the request.
     pub(super) fn start(
@@ -597,17 +613,12 @@ impl<'m> TapeClient<'m> {
             version,
             class,
         } = request;
-        let planned = self.planned.get(class);
         let Some(&class) = objects.classes.get(class) else {
             return Err(Cut::new(format!("client: key {key} names no class")));
         };
         if objects.classes.iter().any(unfit) {
             let why =
                 "client: a class has no body, is under 8 bytes or passes one extent's payload";
-            return Err(Cut::new(why));
-        }
-        if op == Op::Fill && planned != Some(&class) {
-            let why = format!("client: the class of key {key} is not the plan's");
             return Err(Cut::new(why));
         }
         if let Some(seed) = self.seed.filter(|&seed| seed != objects.seed) {
@@ -621,7 +632,7 @@ impl<'m> TapeClient<'m> {
             .ok_or_else(|| Cut::new("client: a deadline past the clock"))?;
         let doing = match op {
             Op::Get => {
-                let (metadata, body) = sizing::caps(objects.classes);
+                let (metadata, body) = caps(objects.classes);
                 Doing::Get {
                     caps: (metadata as u32, body as u32),
                     handed: Handed::of(objects.seed, request, class),

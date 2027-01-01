@@ -20,9 +20,11 @@
 //! - FLIGHTS-BOUNDED: no step starts a flight beside as many as the front's limit, which is one at the least and the
 //!   most flights that the client has places for at the owner. A row that is due then waits, and the wait stands inside its
 //!   sample.
-//! - LIMIT-IS-LOAD: a front takes its limit from the load of the plan that it is made for, and a record takes its load from
-//!   a front ([`Plan::stated`]), so none is stated without one. Over the front that played the record's rows, which its
-//!   caller hands over, the two are one count, also where a case gave that front another limit ([`Front::limited`]).
+//! - LIMIT-IS-LOAD: a front takes its limit from the client that it is made over: the most flights that the client has
+//!   places for at its owner ([`TapeClient::places`]). The endpoint of a fixture's owner gives its one client a place for
+//!   each request that the tenure's shape keeps in flight, so that count is the load of the tenure's plan. A record of a
+//!   front's rows takes its load from the front ([`Front::flights`]), also where a case gave that front another limit
+//!   ([`Front::limited`]).
 //! - ENDS-AT-READ: a sample's end is the reading of the front's clock that stands directly behind the client's poll in
 //!   which it read the request's end. One reading ends each request of that poll, and each start of a step has a reading of
 //!   its own directly ahead of it. Where the front is stepped in both calls of the watch, a request is timed from its
@@ -63,7 +65,6 @@ use super::super::cell::owner::Cut;
 use super::super::cell::timed::{Row, Sample};
 use super::super::io2::tenure::Counted;
 use super::client::{Flight, Objects, TapeClient};
-use super::sizing::Plan;
 
 /// The request that a front sends behind `request`, which ended as `outcome`: a load's refused fill again, and a fill of
 /// the object that a tape's get missed. A tape's refused or failed request is sent once. A refusal is one that can pass
@@ -140,17 +141,18 @@ pub(super) struct Front<'r> {
 }
 
 impl<'r> Front<'r> {
-    /// A load: `rows` are the tape's load rows, each a fill, in a closed loop of as many flights as the load of `plan`. A
+    /// A load: `rows` are the tape's load rows, each a fill, in a closed loop of as many flights as `client` has places for
+    /// at its owner, the load of a fixture's tenure. A
     /// fill that the owner refused is sent again, ahead of the next row, until the owner acknowledges it. The owner refuses
     /// a fill that comes to its publication while the storage asks a log record of it and the log is not open, a stretch
     /// that a load meets in a cold tenure, around the first Publish. A load whose fills stay refused does not end, and its
     /// caller bounds it: over a device that fails each write the owner's status is one that can pass. A load that ended had
     /// each row acknowledged once. That says nothing of a key that the owner evicted since, to make room for a later one.
-    pub(super) fn load(rows: &'r [Row], objects: Objects<'r>, plan: &Plan) -> Self {
+    pub(super) fn load(rows: &'r [Row], objects: Objects<'r>, client: &TapeClient<'_>) -> Self {
         Self {
             rows,
             objects,
-            flights: plan.shape().concurrency,
+            flights: client.places,
             begin_us: None,
             next: 0,
             owed: VecDeque::new(),
@@ -161,7 +163,7 @@ impl<'r> Front<'r> {
     }
 
     /// The open-loop tape: each row of `tape` is due its offset behind `begin_us`, a reading of the clock that the turns of
-    /// `client` take, over as many flights as the load of `plan`. The work of this call between that reading and the first
+    /// `client` take, over as many flights as that client has places for. The work of this call between that reading and the first
     /// step does not grow with the tape. The begin counts as the client's last reading, so no step's reading stands ahead of
     /// it, or it is a cut. A caller can turn the client on between this call and the first step.
     ///
@@ -172,7 +174,6 @@ impl<'r> Front<'r> {
     pub(super) fn tape(
         (tape, begin_us): (Tape<'r>, u64),
         objects: Objects<'r>,
-        plan: &Plan,
         client: &mut TapeClient<'_>,
     ) -> Result<Self, Cut> {
         if begin_us.checked_add(tape.last_us).is_none() {
@@ -181,11 +182,11 @@ impl<'r> Front<'r> {
         client.read(&mut || Some(begin_us))?;
         Ok(Self {
             begin_us: Some(begin_us),
-            ..Self::load(tape.rows, objects, plan)
+            ..Self::load(tape.rows, objects, client)
         })
     }
 
-    /// This front over `flights` flights in the place of its plan's load, for a case. A measure plays no such front, and a
+    /// This front over `flights` flights in the place of its client's places, for a case. A measure plays no such front, and a
     /// record of its rows states `flights`.
     ///
     /// # Panics

@@ -15,9 +15,9 @@
 //!   shipped poll lacks, and this module holds no timed span.
 //! - CHECKED-AHEAD: the thread, the rig and the records are held to what the tenure asks of them before it writes a
 //!   record or starts a driver: no earlier driver left with the rig, the rig's device bound to the records' volume, the
-//!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table,
-//!   a storage poll and an arena that carry the plan, with the buffers free that the open takes, an attach that a dry run
-//!   takes, a clock that reads, and no entry at the store's name in the state directory.
+//!   adapter's pair in the host-local record, under the key of the attach that the seed writes, a cap, a command table
+//!   and an arena that carry the plan, with the buffers free that the open takes, an attach that a dry run takes, a clock
+//!   that reads, and no entry at the store's name in the state directory.
 //! - SEED-ONCE: the tenure makes the store's directory itself, by a create that asks mode 0700 and refuses a taken
 //!   name, directly ahead of the open of the store's client, and it refuses a state directory that holds an entry at the
 //!   store's name, whatever the entry holds. The module does these two things for a fresh store and no more. That open
@@ -50,9 +50,6 @@
 //!   three the tenure has nothing of the driver in hand, and it calls `contain` all the same, so a rig that counts those
 //!   calls refuses the next tenure over it. Where the rig's own refusal of a start reads unproven, the cut takes that
 //!   word and the rig keeps the record. The caller of a tenure whose cut reads unproven keeps the arena mapped.
-//! - CHECKS-ENDED: no thread that the owner checked bodies on outlives the tenure, also where the owner stays with the
-//!   rig. A kept owner that has a job out with such a thread is turned at the tenure's last reading until it took the job
-//!   back, a bounded count of turns, and a cut whose owner still has one out then says that the threads run on.
 //!
 //! The tenure starts its driver by `CellRig::driver`, the one start that both trees the module is built in hold. Over
 //! a bound volume that start reads the canary ahead of the fence, so a volume that another pair holds reserved
@@ -71,7 +68,7 @@ use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_tick
 use super::super::gated::sizing::INTERVALS;
 use super::client::{Memory, TapeClient};
 use super::host_form;
-use super::sizing::{Journal, Plan};
+use super::sizing::Plan;
 use crate::bind::{FreshRecords, OwnerLock};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
@@ -88,15 +85,14 @@ use crate::failover::report::{Captures, RecoveryStatus};
 use crate::failover::restart::LocalSource;
 use crate::failover::serving::State;
 use crate::host::duties::{Open, Periods, Records};
-use crate::host::fencer::Fencer;
+use crate::host::fencer::{Fencer, Release};
 use crate::host::link::StatusCell;
 use crate::host::recover::{Reached, Recovery, Role, Sources};
-use crate::host::serve::{Custody, Served};
+use crate::host::serve::{Custody, Endpoint, Served};
 use crate::host::{Duties, Exit, HostGate, Inputs, Lane};
 use crate::net::ownership::{Shard, ShardGeneration};
-use crate::net::{Datagrams, Keys, MAX_DATAGRAM, Owner, PacketPool, owner_tests};
+use crate::net::{Keys, MAX_DATAGRAM, PacketPool, owner_tests};
 use crate::soak::STORE_DIR;
-use crate::storage::checkpoint::SuffixBounds;
 use crate::storage::device::spdk::connect::ConnectError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::page_coverage::page_len;
@@ -104,7 +100,7 @@ use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::store::{Client, Key, Store, WatermarkLog};
 use crate::storage::{
     BootClock, Disk, EngineBudget, INLINE_RECOVERY, PARK_RECOVERY, PoolKind, ReservationLimits,
-    ServingClock, SpdkAttachError, Storage, contain,
+    ServingClock, SpdkAttachError, contain,
 };
 
 const REPORT_PERIOD_US: u64 = 100_000;
@@ -123,6 +119,7 @@ const STORE_DEADLINE_US: u64 = 5_000;
 /// drain. Each is held at a reading of the turn clock: the fencer's, one ahead of each poll of the bring-up, and the
 /// tenure's own behind it. It interrupts no connect, no store request and no poll, which can each pass it.
 const PATIENCE_US: u64 = 10_000_000;
+const PACKET_LEN: u32 = 16_384;
 /// The number of the seed's one attach event, whose reservation key the host-local record holds.
 const ATTACH: u32 = 0;
 
@@ -131,16 +128,6 @@ thread_local! {
     pub(super) static TICKS: Cell<fn() -> Option<u64>> = const { Cell::new(boot_ticks) };
     /// The count of the tenure's [`Turns::own`] readings on this thread, the one under way among them.
     pub(super) static OWN: Cell<u32> = const { Cell::new(0) };
-    /// What the drain at the end of this thread's last tenure left in its link: the references to the owner's buffers, and the
-    /// datagrams that stood in either direction, copies with no such reference among them. It reads `None` from a tenure's
-    /// first line until that drain has run, so a reading of nothing left is one that the drain of this tenure wrote. No other
-    /// file of the module sets it: a case reads it by [`linked`].
-    static LINKED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
-}
-
-/// What the drain at the end of this thread's last tenure left in its link, and `None` where that tenure ended ahead of it.
-pub(super) fn linked() -> Option<(usize, usize)> {
-    LINKED.get()
 }
 
 /// What the owner takes of a rig's driver: the driver as the fencer connects it, the pair it issues reservation
@@ -183,8 +170,6 @@ pub(super) struct Turn<'t, 'l> {
     pub(super) behind: bool,
     /// The duties' counts of refused and abandoned captures.
     pub(super) captures: Captures,
-    /// The bounds of the journal that the tenure handed its duties.
-    pub(super) handed: Journal,
     /// Set by a watch, in the second call, that asks the duties for a pass over a tenure that changed nothing
     /// ([`host_form::owe`]).
     pub(super) owed: &'t Cell<bool>,
@@ -192,9 +177,6 @@ pub(super) struct Turn<'t, 'l> {
     /// the watch turns it, so on the owner's thread. A client that no watch turns asks for no session.
     pub(super) client: &'t RefCell<TapeClient<'l>>,
     named: &'t dyn Fn() -> Option<NamedCheckpoint>,
-    room: &'t dyn Fn() -> Option<usize>,
-    checks: &'t dyn Fn() -> Option<usize>,
-    journal: &'t dyn Fn() -> Option<(u64, u64)>,
     stray: &'t dyn Fn(),
 }
 
@@ -202,24 +184,6 @@ impl Turn<'_, '_> {
     /// The checkpoint in the owner's report entry, which the last record view read. Each call builds an entry.
     pub(super) fn checkpoint(&self) -> Option<NamedCheckpoint> {
         (self.named)()
-    }
-
-    /// The payload writes that the owner's volume has room for at this reading: over an idle volume the bound on them that
-    /// the tenure set, and none on a tree whose owner gives no such reading. A write of the journal or of a checkpoint is
-    /// none of them.
-    pub(super) fn write_room(&self) -> Option<usize> {
-        (self.room)()
-    }
-
-    /// The threads beside the owner's own that the owner checks bodies on, and none on a tree whose owner has no such thread.
-    pub(super) fn check_threads(&self) -> Option<usize> {
-        (self.checks)()
-    }
-
-    /// What the tenure's own log stands open under, read from the log as [`journal`] says. The first figure is of the kind of
-    /// `gathers_ns` of [`handed`](Self::handed), and the second of `queue`.
-    pub(super) fn journal(&self) -> Option<(u64, u64)> {
-        (self.journal)()
     }
 
     /// Ends the tenure's second use of its journal blocks and checkpoint slots, as a write of its metadata area
@@ -319,17 +283,7 @@ pub(super) fn timed(limits: ReservationLimits) -> Result<(Bounds, Periods), Cut>
     Ok((bounds, periods))
 }
 
-/// What the journal log of `storage` stands open under, as far as the log itself gives it back: the nanoseconds of the
-/// setting by which it seals an open block, and then the blocks that it lets be not durable. The first is no reading of how
-/// long a block gathered records: a call that asks it seals one sooner, and the log's pace can hold one longer. The answer
-/// is `None` ahead of the log's opening, and where another thread holds the log at this reading.
-pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<(u64, u64)> {
-    let read = storage.with_suffix(|log| Some((log.flush_ns(), log.backlog(|| None)?.limit)));
-    read.ok().flatten()
-}
-
-/// The duties of a serving tenure of `plan` over `lane`, with the plan's capture policy counted from `now_us` and under the
-/// bounds `handed` of the journal.
+/// The duties of a serving tenure of `plan` over `lane`, with the plan's capture policy counted from `now_us`.
 ///
 /// # Errors
 ///
@@ -339,7 +293,6 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
     lane: Lane<'l, S, L, TestPlatform>,
     (holder, periods): (Holder, Periods),
     (plan, now_us): (&Plan, u64),
-    handed: SuffixBounds,
 ) -> Result<Duties<'l, S, L, TestPlatform>, String> {
     let policy = plan.policy(now_us)?;
     let records = Records {
@@ -347,7 +300,7 @@ pub(super) fn capturing<'l, S: Store, L: WatermarkLog>(
         instance: &|_| None,
     };
     let gates = (gate, StandbyGate::qualified());
-    Duties::new(gates, lane, records, None, handed, periods)
+    Duties::new(gates, lane, records, None, BOUNDS, periods)
         .capturing(policy, EngineBudget::unlimited())
         .map_err(|refused| format!("capturing: {:?}", refused.cause))
 }
@@ -424,45 +377,6 @@ fn made(lock: &OwnerLock) -> Result<(), Cut> {
 fn kept<'a, R: CellRig<'a>, T>(rig: &RefCell<&mut R>, held: T, what: &str) -> Cut {
     rig.borrow_mut().contain(held);
     Cut::unproven(what)
-}
-
-/// The turns that a kept owner is given to take back what its checks have out, and the wait ahead of each of them.
-const VERDICT_TURNS: u32 = 200;
-const VERDICT_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
-
-/// [`kept`] for an owner. The threads that it checks bodies on are no part of what stays: each turns on its CPU until its
-/// owner ends it, which a kept owner does no more. So they end here. The owner refuses that while a check has a job out,
-/// whether the thread is done with it or not, and a turn of the owner alone takes a job back. Nobody turns a kept owner
-/// again, so the tenure turns it here, at `last`, its last reading of the turn clock and no later one, for a bounded count
-/// of turns with a bounded wait ahead of each, until the threads end. A cut whose owner still has a job out behind them
-/// says that the threads run on. Nothing of the owner's driver, its commands or their buffers is given up for it.
-fn kept_owner<'a, 'r, R, D, T>(
-    rig: &RefCell<&mut R>,
-    mut owner: Owner<'_, 'r, '_, TestPlatform, D, T>,
-    (what, last): (String, u64),
-) -> Cut
-where
-    R: CellRig<'a>,
-    D: Disk,
-    T: Datagrams<'r>,
-{
-    let ended = contain(|| {
-        let mut ended = host_form::end_checks(&mut owner);
-        for _ in 0..VERDICT_TURNS {
-            if ended.is_ok() {
-                break;
-            }
-            std::thread::sleep(VERDICT_WAIT);
-            owner.poll(last);
-            ended = host_form::end_checks(&mut owner);
-        }
-        ended
-    });
-    let what = match ended.unwrap_or_else(|_| Err("their end unwound".to_owned())) {
-        Ok(()) => what,
-        Err(why) => format!("{what}; the threads of its checks run on: {why}"),
-    };
-    kept(rig, owner, &what)
 }
 
 /// Creates the shard and the volume record of a tenure's start, each by the file store's create, and returns the reach
@@ -562,32 +476,12 @@ where
     W: Adapter<'a, R>,
 {
     let gate = HostGate::qualified();
-    LINKED.set(None);
     checked(rig, adapter, (plan, &local))?;
     let limits = adapter.limits();
     let (bounds, periods) = timed(limits)?;
-    // The one value that the duties take and that each turn shows. No plan gives it: it is the gated owner's of the tree that
-    // the module is built in.
-    let suffix = BOUNDS;
     let (arena, planner) = (rig.arena(), rig.planner());
-    // The claim comes ahead of the tenure's storage and of the store, and the view is read once it is the tenure's own: a
-    // packet that another holder took behind the check of the arena is found here, where the refusal leaves no record. From
-    // the claim on, the endpoint alone leases from the view.
-    let receive = PacketPool::new(arena, PoolKind::PacketReceive, plan.host().reserve)
-        .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
-    match receive.not_free() {
-        0 => {}
-        1 => {
-            let why = "packets: 1 of the pool's packets is lent at the claim of its view";
-            return Err(Cut::new(why));
-        }
-        lent => {
-            let why =
-                format!("packets: {lent} of the pool's packets are lent at the claim of its view");
-            return Err(Cut::new(why));
-        }
-    }
-    let config = plan.endpoint();
+    let responses = arena.config().pool(PoolKind::ReadResponse).count;
+    let config = plan.endpoint(responses).map_err(Cut::new)?;
     let storage = plan.storage().map_err(Cut::new)?;
     plan.attachable(&storage, arena, (&planner, limits))
         .map_err(Cut::new)?;
@@ -595,9 +489,15 @@ where
     let volume = VolumeId::new(&local.binding.volume).ok_or_else(|| Cut::new("binding: volume"))?;
     let instance =
         InstanceId::new(&local.binding.instance).ok_or_else(|| Cut::new("binding: instance"))?;
+    let windows = config.put.puts * config.put.window;
+    // The fixture's arena panics where it does not map.
+    let packets = contain(|| owner_tests::packet_arena(windows + config.batch, PACKET_LEN));
+    let packets = packets.map_err(|_| Cut::new("packets: the arena does not map"))?;
+    let receive = PacketPool::new(&packets, PoolKind::PacketReceive, config.batch)
+        .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
     let principals = &owner_tests::PRINCIPALS[..1];
-    let memory = Memory::new(plan)?;
+    let memory = Memory::new(&config)?;
     let pool = memory.pool()?;
 
     let rig = RefCell::new(rig);
@@ -608,6 +508,7 @@ where
         opened: Cell::new(None),
         unread: Cell::new(false),
     };
+    // The link and the wire client stand ahead of the store, so a client that is refused leaves no record.
     let links = [Default::default(); 2];
     let (near, transport, net) = crate::net::link::network(64, MAX_DATAGRAM, 21, links);
     let link = Rc::clone(&net);
@@ -655,7 +556,7 @@ where
         down: 0,
     };
     let mut status = RecoveryStatus::NO_ATTEMPT;
-    let reached = seed(&mut client, (shard, &holder, namespace), plan.layout())?;
+    let reached = seed(&mut client, (shard, &holder, namespace), plan.layout)?;
     let started = turns.own()?;
     turns.opened.set(Some(started));
     let recovered = crate::host::recover(
@@ -684,13 +585,13 @@ where
         Recovery::Ended(ended) => {
             let what = turns.ended(format!("recover: {:?} {:?}", ended.exit, ended.refusal));
             let unsettled = starting.get() || adapter.unproven(&**rig.borrow());
-            let released = match host_form::released(ended.device) {
-                Some(Ok(disk)) => stopped(disk),
-                Some(Err(table)) => Err(kept(&rig, table, "the fencer's table")),
-                None if unsettled => {
+            let released = match ended.device {
+                Release::Driver(disk) => stopped(disk),
+                Release::Outstanding(table) => Err(kept(&rig, table, "the fencer's table")),
+                Release::Unconnected | Release::Refused if unsettled => {
                     Err(kept(&rig, (), "the rig did not settle its driver's start"))
                 }
-                None => Ok(()),
+                Release::Unconnected | Release::Refused => Ok(()),
             };
             let cut = Cut::new(what).behind(released);
             // A connect that this tenure or its rig refused says so, and whether the rig proved the stop behind it.
@@ -710,7 +611,7 @@ where
     let mut budget = EngineBudget::new(planner.budget);
     let hand_over = host_form::handover((holder, shard, run), (&handed, &mut unwritten), status);
     let bring_up = || {
-        let brought = crate::host::bring_up(
+        crate::host::bring_up(
             host_form::gated(&gate),
             *tenure,
             host_form::attachment(
@@ -719,20 +620,18 @@ where
                 planner.table_depth,
                 planner.tick,
             ),
-            host_form::endpoint(
-                (
-                    config,
-                    Keys {
-                        principals,
-                        entries: &entries[..1],
-                        epoch: 1,
-                        put: principals,
-                    },
-                ),
-                &plan.host().checks,
+            Endpoint {
+                config,
+                keys: Keys {
+                    principals,
+                    entries: &entries[..1],
+                    epoch: 1,
+                    put: principals,
+                },
                 transport,
-                &receive,
-            ),
+                receive: &receive,
+                body_check_cpus: Vec::new(),
+            },
             &mut budget,
             None,
             || {
@@ -744,15 +643,7 @@ where
                 now
             },
             hand_over,
-        );
-        // A serving start sets this bound between its attach and its owner's start. Here it follows both, inside the boundary
-        // that holds them, so an unwind of it ends as one of the bring-up does. No fill comes ahead of it: the client sends
-        // nothing until a serving turn shows it to the watch. It holds the payload writes, and a write of the journal or of a
-        // checkpoint stands beside them.
-        brought.map(|mut owner| {
-            host_form::bound_writes(&mut owner, plan.host().open_writes);
-            owner
-        })
+        )
     };
     // The attach takes the driver, and an unwind of it leaves by this call with the driver dropped.
     let brought = contain(bring_up).map_err(|_| kept(&rig, (), "the bring-up unwound"))?;
@@ -766,7 +657,7 @@ where
                 Custody::Volume { volume, .. } => Err(kept(&rig, volume, "the volume")),
                 Custody::Owner(owner) => {
                     let what = format!("the owner, {:?}", owner.open_reason());
-                    Err(kept_owner(&rig, *owner, (what, turns.last.get())))
+                    Err(kept(&rig, owner, &what))
                 }
             };
             return Err(Cut::new(what).behind(released));
@@ -785,7 +676,7 @@ where
             threaded()?;
             let lane = host_form::lane(&gate, threads, client, &storage, storage.recovery.cpus)
                 .map_err(|error| format!("lane: {error:?}"))?;
-            capturing(&gate, lane, (holder, periods), (plan, now), suffix)
+            capturing(&gate, lane, (holder, periods), (plan, now))
         });
         let mut duties = setup.unwrap_or_else(|_| Err("the duties' setup unwound".to_owned()));
         // Set by the hook of each serving turn and cleared by each reading of the loop's clock, so a reading that finds it
@@ -826,14 +717,10 @@ where
                             session,
                             behind,
                             captures: duties.captures(),
-                            handed: Journal::of(suffix, "fixture"),
                             owed: &owed,
                             client: &wire,
                             named: &|| owner.report_entry(now, &duties.observed())?.checkpoint,
-                            room: &|| host_form::write_room(owner),
-                            checks: &|| host_form::check_threads(owner),
-                            journal: &|| journal(&storage),
-                            stray: &|| host_form::stray(&storage),
+                            stray: &|| storage.stray(),
                         });
                         if behind && owed.get() {
                             host_form::owe(duties);
@@ -854,16 +741,6 @@ where
                 PATIENCE_US,
             )
         });
-        // A teardown that lost its clock ahead of that reading has left the link as it was. Neither end takes anything from
-        // it behind the loop, so what stands in it goes here, with the references to the owner's buffers.
-        let drained = || {
-            let mut link = link.borrow_mut();
-            link.kill(0);
-            link.kill(1);
-            link.release_tx();
-            LINKED.set(Some((link.nic_held(), link.pending(0) + link.pending(1))));
-        };
-        drained();
         // The driver stops ahead of the lane's end, which waits for the running job and joins the thread.
         let ended = match served {
             Ok(Served::Ended { exit, shutdown }) => match stopped(shutdown.disk) {
@@ -871,13 +748,8 @@ where
                 failed => Err(Cut::new(format!("serve: {exit:?}")).behind(failed)),
             },
             Ok(Served::Kept { ending, kept: held }) => {
-                let (owner, blockers) = *held;
-                let what = format!("shutdown: {ending:?} {blockers:?}");
-                let cut = kept_owner(&rig, owner, (what, turns.last.get()));
-                // The turns that took the checks' jobs back can have sent the client an end, which nobody takes out of the
-                // link any more.
-                drained();
-                Err(cut)
+                let what = format!("shutdown: {ending:?} {:?}", held.1);
+                Err(kept(&rig, held, &what))
             }
             Err(_) => Err(kept(&rig, (), "the owner's release unwound")),
         };
