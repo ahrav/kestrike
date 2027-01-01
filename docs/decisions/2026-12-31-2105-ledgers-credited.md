@@ -58,12 +58,15 @@ module": the freeze commit holds `quint/suffix.qnt` and `quint/attempt.qnt`.
 The other causes of that entry were read on the former build. One check with
 the new build gave no verdict either. It ran on the module `attempt` of
 `quint/attempt.qnt`, through a wrapper that sets the model's bound and with a
-witness of its own, since the former target can not run unchanged on this tree.
+witness of its own, since the target itself can not run unchanged on
+this tree.
 It ended after 17 seconds with `tool-failure`: that build starts `quint verify`
 and names no backend, so Quint 0.33.0 takes Apalache 0.62.1, which refused the
 model ahead of any search, since a string that it is handed is longer than the
 20,000,000 characters it reads. The other model was not run with the new build.
-So `formal/ledger.json` still holds no property, and its contract stays open.
+`formal/ledger.json` held no property when that build validated it. Its two
+properties have returned to it since and both read `unchecked`: no verdict of
+any build stands for either, and the contract stays open.
 
 **The agreed sentence of a property is wider than what some credited rows
 read.** A credit covers the part that the row's bounds name and no more. The
