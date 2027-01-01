@@ -108,15 +108,16 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     search path is no rustup proxy, the rerun builds with that Cargo, whatever the workflow\n\
     pins, and a run of exact tests reads HEAD's targets with it. The lane's steps, the\n\
     reading of HEAD's targets and a rerun inherit no CARGO_PROFILE_* variable of the\n\
-    caller's: the lane's script exports its own values, and the other two hold the lane's\n\
-    three values of the dev profile alone. A profile that a Cargo configuration file states,\n\
-    the compiler's flags and a compiler wrapper stay the caller's. The reading and a rerun\n\
-    run under a home directory of their own beside their scratch copy, which goes with the\n\
-    copy, and read the caller's rustup and Cargo homes: RUSTUP_HOME and CARGO_HOME as the\n\
-    caller names them, and for one that the caller does not name .rustup or .cargo below the\n\
-    caller's HOME. A test that writes below its HOME so leaves the caller's home as it stood;\n\
-    a test's other writes are not bounded. A rerun of the workspace lane builds its target\n\
-    over the workspace's\n\
+    caller's: the lane's script exports its own values, and the other two hold three values\n\
+    of the dev profile alone, of which the long-run lane's script sets two: the third is the\n\
+    debug information of build scripts and procedural macros. A profile that a Cargo\n\
+    configuration file states, the compiler's flags and a compiler wrapper stay the caller's.\n\
+    The reading and a rerun run under a home directory of their own beside their scratch\n\
+    copy, which goes with the copy, and read the caller's rustup and Cargo homes: RUSTUP_HOME\n\
+    and CARGO_HOME as the caller names them, and for one that the caller does not name .rustup\n\
+    or .cargo below the caller's HOME. A test that writes below its HOME so leaves the caller's\n\
+    home as it stood; a test's other writes are not bounded. A rerun of the workspace lane\n\
+    builds its target over the workspace's\n\
     packages, as the lane's cargo test --locked --workspace does, so with the features that the\n\
     workspace's members ask of each package, and runs the test executable of the test's own\n\
     package and target; a build that names no one such executable is exit 2. Ahead of the\n\

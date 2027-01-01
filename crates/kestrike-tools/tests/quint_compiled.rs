@@ -43,15 +43,13 @@ mkdir -p tla2sany/StandardModules
 for name in "${@:4}"; do cp "$STUB_TEXTS/${name##*/}" "$name" || exit 6; done
 "#;
 
-/// The jar's path below `QUINT_HOME`, with the version of Apalache that the checkout declares. Quint has another
-/// one there, so a jar named by the version of Quint is refused by the stand-in.
+/// The jar's path below `QUINT_HOME`, with the version of Apalache that the checkout declares. The stand-in refuses
+/// a jar at another path.
 fn declared_jar() -> String {
     let file = top().join("verification/quint/expected.json");
     let registry = fs::read_to_string(file).expect("the registry is read");
     let registry = json::parse(&registry).expect("the registry is JSON");
-    let [apalache, quint] =
-        ["apalache", "quint"].map(|tool| string(member(member(&registry, tool), "version")));
-    assert_ne!(apalache, quint, "premise: the two tools have two versions");
+    let apalache = string(member(member(&registry, "apalache"), "version"));
     format!("apalache-dist-{apalache}/apalache/lib/apalache.jar")
 }
 

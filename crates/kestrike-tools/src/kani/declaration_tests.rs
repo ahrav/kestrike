@@ -110,18 +110,21 @@ fn the_committed_declaration_names_each_harness_once_in_one_profile() {
 }
 
 /// What the project file `project` states under `tools` where its one item for `tool` is not `tool` with `release`.
+/// An item is one line, `  - ` and its text, and names the tool by its first word.
 fn release_gap(project: &str, tool: &str, release: &str) -> Option<String> {
     let items = yaml_list(&Text::from(project), "tools", None);
     let named = items.iter().filter_map(Text::to_str);
     let named: Vec<&str> = named
-        .filter(|item| item.split(" ").next() == Some(tool))
+        .filter(|item| item.split_whitespace().next() == Some(tool))
         .collect();
     let due = format!("{tool} {release}");
     (named != [due.as_str()]).then(|| format!("{named:?} under tools, and {due:?} alone is due"))
 }
 
-/// The formal project file copies the releases that the hosted lanes declare, and no lane reads the copy. Its sentence
-/// on Quint and Apalache in `trusted_base` is the one place that states Apalache's.
+/// The formal project file copies the releases that the hosted lanes declare, and no lane reads the copy. Of
+/// `trusted_base` the case holds the one item whose first word is Quint, the pin of Quint and Apalache. Two more items
+/// there state a release: of the Quint that made the two texts, which is history, and of the Apalache whose modules
+/// the texts extend. The case holds neither, and not the item on Kani.
 #[test]
 fn the_formal_project_file_states_the_releases_that_the_hosted_lanes_declare() {
     let project = fs::read_to_string(checkout().join("formal/project.yaml"));
@@ -136,7 +139,7 @@ fn the_formal_project_file_states_the_releases_that_the_hosted_lanes_declare() {
     let trusted: Vec<&str> = trusted.iter().filter_map(Text::to_str).collect();
     let stated: Vec<&&str> = trusted
         .iter()
-        .filter(|item| item.ends_with(&pinned))
+        .filter(|item| item.split_whitespace().next() == Some("Quint"))
         .collect();
     assert_eq!(
         stated,
@@ -159,6 +162,10 @@ fn a_release_that_the_project_file_leaves_out_repeats_or_states_otherwise_is_a_g
             Some(r#"["kani 1.2.3", "kani 1.2.2"]"#),
         ),
         ("  - kani 1.2.30\n", Some(r#"["kani 1.2.30"]"#)),
+        (
+            "  - kani 1.2.3\n  - kani\t1.2.2\n",
+            Some(r#"["kani 1.2.3", "kani\t1.2.2"]"#),
+        ),
     ] {
         let project = format!("tools:\n  - cbmc 1.2.3\n{items}trusted_base:\n  - kani 1.2.3\n");
         let said =

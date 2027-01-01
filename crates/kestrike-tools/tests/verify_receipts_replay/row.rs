@@ -1212,8 +1212,9 @@ pub(super) struct Case {
     /// `untracked-beside` a file in the package's directory under no name that Cargo builds it
     /// from, and, under a rule by which Git ignores them, `ignored-source` and `ignored-beside`
     /// the same two, `ignored-test` an integration test, `ignored-manifest` the manifest of a
-    /// second package and `ignored-build-script` the package's build script. Each of these shows
-    /// the refusal by the file's path: no case builds a test that leans on such a file. Under
+    /// second package and `ignored-build-script` the package's build script. The two beside the
+    /// inputs pass, and the five others show the refusal by the file's path: no case builds a
+    /// test that leans on such a file. Under
     /// `move-receipts-inside` the lane moves the receipts' directory into a new directory of
     /// the checkout and leaves a link to it at its old name. Under `configured-trace` the
     /// caller's own Git configuration, in the home directory, names a file of the receipts'
@@ -2889,7 +2890,7 @@ const CASES: &[Case] = &[
         committed: LATER_SOURCE, standin: "ignored-source",
         said: "the checkout holds crates/replay/src/later.rs, which Git does not track", ..REFUSED },
     Case { name: "an ignored integration test that the judged commit lacks, over a stored lane run",
-        shows: "one full commit: a credit for a test that no commit holds: the lane that made the stored run built the package's tests from the checkout, a file that Git ignores among them; exit 2, by the file's name",
+        shows: "one full commit: an ignored file at a path from which Cargo builds an integration test stands in the judging checkout, over a stored run that did not build it; exit 2, by the file's name",
         standin: "ignored-test",
         said: "the checkout holds crates/replay/tests/later.rs, which Git does not track", ..REFUSED },
     Case { name: "an ignored package with its manifest, which the judged commit lacks, over a stored lane run",
@@ -2901,10 +2902,10 @@ const CASES: &[Case] = &[
         standin: "ignored-build-script",
         said: "the checkout holds crates/replay/build.rs, which Git does not track", ..REFUSED },
     Case { name: "a file of the checkout that no commit names, beside a package's inputs",
-        shows: "the twin of the rows above: a file that Git does not track in a package's directory, under no name that Cargo builds from by default and that no reader of the admission opens, refuses nothing; exit 0 as before",
+        shows: "the twin that passes: a file that Git does not track in a package's directory, under no name that Cargo builds from by default and that no reader of the admission opens, refuses nothing; exit 0 as before",
         standin: "untracked-beside", said: CREDITED, ..GOOD },
     Case { name: "such a file under a rule by which Git ignores it",
-        shows: "the twin of the three rows above: an ignored file that is none of a package's inputs, as a build's output is, refuses nothing; exit 0",
+        shows: "the ignored twin that passes: an ignored file that is none of a package's inputs, as a build's output is, refuses nothing; exit 0",
         standin: "ignored-beside", said: CREDITED, ..GOOD },
     Case { name: "a link of the judged commit that leaves the tree by parent components",
         shows: "one full commit: a credit over a file outside the commit: a copy and each comparison hold a link by its own text and never by what it leads to, so a link whose target leaves the tree names bytes that the caller supplies; exit 2 ahead of a credit on a stored lane run",
