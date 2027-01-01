@@ -246,22 +246,23 @@ fn recorded_install(tool: &Value) -> Result<&Value, Error> {
 
 pub fn declared_versions(top: &Path) -> Result<[Text; 2], Error> {
     let registry = read_json(top, Path::new(REGISTRY))?.0;
-    Ok([version(&registry, "quint")?, version(&registry, "java")?])
+    Ok([
+        Text::from(version_of(&registry, "quint")?),
+        Text::from(version_of(&registry, "java")?),
+    ])
 }
 
-/// The version that the registry of the checkout `top` declares for `tool`.
-///
-/// # Errors
-///
-/// The errors of [`read_json`], and one for a tool with no version that is a string, or with one
-/// that holds a surrogate.
-pub fn declared_version(top: &Path, tool: &str) -> Result<Text, Error> {
-    version(&read_json(top, Path::new(REGISTRY))?.0, tool)
+/// The version of the one tool `tool` as [`REGISTRY`] declares it. A caller makes a path of it, so a string with a
+/// lone surrogate, which no path holds, is refused.
+pub fn declared_version(top: &Path, tool: &str) -> Result<String, Error> {
+    version_of(&read_json(top, Path::new(REGISTRY))?.0, tool)
 }
 
-fn version(registry: &Object, tool: &str) -> Result<Text, Error> {
+fn version_of(registry: &Object, tool: &str) -> Result<String, Error> {
     match registry.get(tool).map(|row| lookup(row, "version")) {
-        Some(Ok(Some(Value::String(version)))) if version.to_str().is_some() => Ok(version.clone()),
+        Some(Ok(Some(Value::String(version)))) if let Some(version) = version.to_str() => {
+            Ok(version.to_owned())
+        }
         _ => Err(tool_failure(format!(
             "{REGISTRY} declares no version of {tool} as a string"
         ))),

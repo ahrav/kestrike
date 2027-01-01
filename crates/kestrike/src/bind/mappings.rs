@@ -2578,8 +2578,8 @@ impl Mappings {
 
     /// The parse of a record's text. `strict` gates the rules that hold a well-formed value to what a station
     /// can be: each next hop names one station and each hop address one MAC, the ENI's address is one it can
-    /// hold in its recorded subnet and one of the addresses the record saves, and the ENI's MAC names one
-    /// station. Every read that feeds a start, a bind,
+    /// hold in its recorded subnet and one of the addresses the record saves, the ENI's MAC names one
+    /// station, and the ENI stands at another PCI address than the controller. Every read that feeds a start, a bind,
     /// a release or a write is strict.
     fn parse_under(text: &str, strict: bool) -> Result<Self, MappingsError> {
         // A file of another format can name keys outside this format, so its
@@ -2724,6 +2724,14 @@ impl Mappings {
             // so a record whose saved addresses lack it, an empty list among them, is one no bind wrote.
             if strict && !binding.net.holds(binding.eni.ipv4) {
                 return Err(MappingsError::Format(ipv4.0));
+            }
+            // A release tells the two devices of a record apart by their addresses.
+            if strict
+                && nvme
+                    .as_ref()
+                    .is_some_and(|nvme| nvme.bdf == binding.eni.bdf)
+            {
+                return Err(MappingsError::Format(bdf.0));
             }
             marks.eni = mark(instance, marked)?;
             Some(binding)

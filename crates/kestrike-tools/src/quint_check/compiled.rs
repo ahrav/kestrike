@@ -8,7 +8,6 @@ use std::fmt::Display;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -91,17 +90,18 @@ fn compare(top: &Path, options: &Options, mut differs: impl FnMut(String)) -> Re
     let output = fs::canonicalize(output).map_err(|error| at(output, error))?;
     let home = std::env::var_os("QUINT_HOME").ok_or("QUINT_HOME is unset")?;
     let home = Path::new(&home);
-    // `quint` and `jar` start in each text's directory, and Quint reads the variable itself.
+    // `quint` and `jar` start in each text's directory, and Quint reads the variable itself. A name with no
+    // `/` is looked for on `PATH`.
     if home.is_relative() {
         return Err("QUINT_HOME is no absolute path".into());
     }
-    // A name with no `/` is searched for, and every other relative one would name a file there.
-    if Path::new(&options.quint).is_relative() && options.quint.as_bytes().contains(&b'/') {
-        return Err("--quint is no absolute path and no bare name".into());
+    let quint = &options.quint;
+    if quint.as_encoded_bytes().contains(&b'/') && Path::new(quint).is_relative() {
+        return Err("--quint is a relative path".into());
     }
-    let apalache = declared_version(top, "apalache").map_err(|error| error.to_string())?;
+    let version = declared_version(top, "apalache").map_err(|error| error.to_string())?;
     let jar = home
-        .join(format!("apalache-dist-{apalache}"))
+        .join(format!("apalache-dist-{version}"))
         .join("apalache/lib/apalache.jar");
     let source = top.join("quint");
     for text in &TEXTS {
