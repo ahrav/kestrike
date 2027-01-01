@@ -349,7 +349,8 @@ pub(crate) fn seeded<S: Store>(
 /// # Errors
 ///
 /// As the text its caller prints to its operator: a volume ID of the mapping that is no canonical name, a
-/// read the store did not answer, and a record that does not decode or names another volume.
+/// read that gave no value, by no answer, a timeout or the class's own error, and a record that does
+/// not decode or names another volume.
 pub(crate) fn recorded_layout<S: Store>(
     store: &mut S,
     nvme: &NvmeBinding,
@@ -509,7 +510,8 @@ pub fn lab_layout<S: Store>(store: &mut S, nvme: &NvmeBinding) -> Result<Option<
 ///
 /// # Errors
 ///
-/// As the text its caller prints to its operator: a read the store did not answer, a store that holds no
+/// As the text its caller prints to its operator: a read that gave no value, by no answer, a timeout or
+/// the class's own error, a store that holds no
 /// such record, a record that does not decode, and one that names another shard than its key's or
 /// another store than the one read.
 #[cfg(kestrike_lab)]
