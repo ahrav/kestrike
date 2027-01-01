@@ -390,6 +390,9 @@ impl Seconds {
     /// the tenure of the takeover that ends that wait. A client then gets the first object of the warm volume, and the
     /// incarnation stops at a serving turn behind that GET. B's agent takes the statuses of the wait, one second at a
     /// time, and those of the tenure come back in the end.
+    ///
+    /// B enters with its enrolled pair's write-back settled, as the harness gives each enrolled standby. A standby
+    /// whose write-back is unread owes the shard record one write of its own value, and no such write is laid here.
     fn third_comes_up(&mut self) -> Served {
         let world = World {
             store: self.world.store.clone(),
@@ -401,16 +404,17 @@ impl Seconds {
         let ahead = (road(&world.store), commands(&world.registry).len());
         let link = Rc::clone(&self.peer(b_host()).link);
         let now = Rc::clone(&self.now);
-        // The fence writes the shard record back, so the count of versions starts at the last view period, behind it.
-        let first = Rc::new(Cell::new(version(&world.store)));
-        let connected = Rc::new(Cell::new(None));
+        // B's own requests alone: the fence and the cases' other writes go through clients of their own.
+        let recorder = Recorder::new(&world.store);
+        let connected = Rc::new(Cell::new(false));
         let connecting = {
-            let (link, store) = (Rc::clone(&link), world.store.clone());
-            let (first, connected) = (Rc::clone(&first), Rc::clone(&connected));
+            let (link, recorder) = (Rc::clone(&link), recorder.clone());
+            let connected = Rc::clone(&connected);
             move || {
                 // B's agent turns no more while the tenure runs, so the last status of the wait goes here.
                 let _ = link.status.take();
-                connected.set(Some(version(&store) - first.get()));
+                recorder.device("connect");
+                connected.set(true);
             }
         };
         let statuses = RefCell::new(Vec::new());
@@ -426,8 +430,11 @@ impl Seconds {
         key.copy_from_slice(principals[0].key);
         let (fence, periods) = (self.laid.fence, self.laid.until - self.at);
         let mut park = || {
+            let unfenced = self.fenced.is_none();
             self.waited(b_host(), fence);
-            first.set(version(&world.store));
+            if unfenced && self.fenced.is_some() {
+                recorder.device("fence");
+            }
         };
         let drive = Drive {
             holder: holder_of(b_host()),
@@ -437,30 +444,33 @@ impl Seconds {
             park_periods: periods as u32,
             connecting: Box::new(connecting),
             reading: Box::new(|_, _, _| {
-                if connected.get().is_some() {
+                if connected.get() {
                     take();
                 }
             }),
             keyed: Some((keys, key)),
+            recorder: Some(recorder.clone()),
             ..Drive::plain()
         };
         let mut ran = incarnation(&world, &link, drive);
         take();
         let got = (ran.client, std::mem::take(&mut ran.fetched));
+        let mut writes = vec![Vec::new()];
+        for request in [std::mem::take(&mut ran.before_stop), recorder.take()].concat() {
+            match request {
+                Request::Device(_) => writes.push(Vec::new()),
+                Request::Write(key, _) => writes.last_mut().expect("a part").push(key),
+                Request::Read(_) => {}
+            }
+        }
         let (ends, _) = ends_of(&world, ahead, ran, statuses.take());
         Served {
             at: self.at,
             ends,
-            writes: connected.get(),
+            writes,
             got,
         }
     }
-}
-
-/// The version at which the store holds the shard record.
-fn version(store: &Shared) -> u64 {
-    let current = store.0.borrow().current(&Key::Shard(shard())).cloned();
-    current.expect("the shard record").version.get()
 }
 
 /// What the production incarnation of B left.
@@ -470,9 +480,10 @@ struct Served {
     at: u64,
     /// Its end, with the statuses of its tenure.
     ends: Ends,
-    /// The versions that the shard record rose by from the wait's last view period to the connect of the takeover,
-    /// which follows its compare-and-swap, and none where no takeover connected.
-    writes: Option<u64>,
+    /// The keys of the store writes that B's process issued over its whole incarnation, in three parts: ahead of the
+    /// fence of A, from that fence to the connect of its takeover, and behind that connect. A write of the value
+    /// that stands counts as any other.
+    writes: Vec<Vec<Key>>,
     /// The state of the client's session with the outcome of its GET, and the bytes the GET returned.
     got: (Option<(SessionState, Option<Fetched>)>, Vec<u8>),
 }
@@ -770,6 +781,11 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
 /// - The fence's own second: B's takeover writes the record once, registers B's pair, preempts A's, and serves warm at
 ///   the epoch of its attempt.
 /// - One second on: the record names B alone, one attempt up, and A's host owns nothing that could turn its bit.
+///
+/// B's process issues no store write ahead of the fence, over each view period of its wait. Between the fence and its
+/// connect it writes the shard record once. Behind the connect it fences the two coverage pages and then, as the
+/// tenure opens, writes its own shard record twice: the confirm of the value that stands and the start of its own
+/// suffix.
 #[test]
 fn a_host_whose_agent_alone_starts_again_behind_its_stopped_take_back_loses_the_shard_to_its_named_standby()
  {
@@ -819,10 +835,15 @@ fn a_host_whose_agent_alone_starts_again_behind_its_stopped_take_back_loses_the_
         ],
         ..Ends::serves(beside, RecoveryKind::Lineage, Label::Rerun)
     };
+    let (record, page) = (Key::Shard(shard()), |at| Key::Page(shard(), at));
     let served = Served {
         at: fenced,
         ends,
-        writes: Some(1),
+        writes: vec![
+            Vec::new(),
+            vec![record],
+            vec![page(0), page(1), record, record],
+        ],
         got: (
             Some((SessionState::Active, Some(Fetched::Complete))),
             content(1, 1),

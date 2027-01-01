@@ -495,6 +495,9 @@ struct Drive<'d> {
     arena: Option<&'d BufferArena<TestPlatform>>,
     range: Option<&'d owner_body::Hands<'d>>,
     window_ends: Option<&'d AtomicU64>,
+    /// The recorder of the incarnation's store requests, for a case that marks points of its own among them
+    /// ([`Recorder::device`]). The harness makes one for a plain drive.
+    recorder: Option<Recorder>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -587,6 +590,7 @@ impl Drive<'_> {
             arena: None,
             range: None,
             window_ends: None,
+            recorder: None,
         }
     }
 }
@@ -909,6 +913,7 @@ fn incarnation_over(
         arena: lent,
         range,
         window_ends,
+        recorder,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -936,7 +941,7 @@ fn incarnation_over(
     };
     let ahead = Cell::new(if connect_us == 0 { 0 } else { STEPS_BASE_US });
     let steps = StepsAhead(&*steps, &ahead);
-    let mut recorder = Recorder::new(&world.store);
+    let mut recorder = recorder.unwrap_or_else(|| Recorder::new(&world.store));
     recorder.request_us = request_us;
     let client = Client::open(recorder.clone(), log).unwrap();
     let local = records.unwrap_or_else(|| world.local());
