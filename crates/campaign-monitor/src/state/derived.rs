@@ -315,6 +315,23 @@ impl Derived {
         mask
     }
 
+    /// The row that takes the place of a signal whose key is gone: a key
+    /// changes with the subjects of its signal, so it is the first row of the
+    /// same `detector` that names one of its `jobs`.
+    pub(crate) fn successor<'a>(
+        &self,
+        detector: &str,
+        jobs: impl IntoIterator<Item = &'a String>,
+    ) -> Option<usize> {
+        let jobs = self.job_mask(jobs);
+        self.signals
+            .iter()
+            .zip(&self.named)
+            .position(|(signal, named)| {
+                signal.detector == detector && named.iter().any(|&job| jobs[job])
+            })
+    }
+
     /// The jobs a failure group's findings name.
     pub(crate) fn group_jobs(&self, group: &FailureGroup) -> BTreeSet<String> {
         group

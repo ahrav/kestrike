@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use super::App;
+use super::{App, Derived};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -123,12 +123,35 @@ impl App {
     /// The row of `mark`'s item in `tab`, or its saved row when the item is
     /// no longer listed.
     pub(super) fn locate(&self, tab: Tab, mark: &Mark) -> usize {
-        mark.identity
-            .as_deref()
-            .and_then(|identity| {
-                (0..self.rows(tab)).find(|&row| self.identity(tab, row) == Some(identity))
-            })
-            .unwrap_or(mark.row)
+        self.row_of(tab, mark).unwrap_or(mark.row)
+    }
+
+    fn row_of(&self, tab: Tab, mark: &Mark) -> Option<usize> {
+        let identity = mark.identity.as_deref()?;
+        (0..self.rows(tab)).find(|&row| self.identity(tab, row) == Some(identity))
+    }
+
+    /// Gives `mark` the key that its signal has in the snapshot shown, where
+    /// `before` is the snapshot that `mark` was last resolved against. A mark
+    /// on another tab stays as it is, and so does one whose signal kept its
+    /// key, is gone, or names no job to find it by.
+    pub(super) fn follow(&self, tab: Tab, mark: &mut Mark, before: Option<&Derived>) {
+        let (Some(d), Some(before), Some(key)) = (self.derived(), before, &mark.identity) else {
+            return;
+        };
+        if tab != Tab::Signals || self.row_of(tab, mark).is_some() {
+            return;
+        }
+        let keys = &before.keys[tab.index()];
+        let Some(old) = keys.iter().position(|row| row == key) else {
+            return;
+        };
+        let detector = before.signals[old].detector;
+        let jobs = before.named[old].iter();
+        let jobs = jobs.map(|&job| &before.snapshot.jobs[job].id);
+        if let Some(row) = d.successor(detector, jobs) {
+            mark.identity = self.identity(tab, row).map(str::to_owned);
+        }
     }
 
     /// The body height of the current tab's last draw, or 1 before its first.

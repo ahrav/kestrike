@@ -13,11 +13,12 @@ impl App {
     /// Applies one poller result. A snapshot replaces the shown one,
     /// re-resolves the active focus and those on the back stack, and keeps
     /// each tab's selection on the first item with the same identity, else
-    /// on the saved row, clamped; its history write error, if any, replaces
-    /// the shown error. A snapshot with the shown one's `observed_ms` keeps
-    /// the shown one's fetch time, so a source that serves the same
-    /// observation again ages and turns stale. An error keeps the previous
-    /// snapshot and shows the message.
+    /// on the saved row, clamped. A selected signal, and the one that an open
+    /// search started from, is followed to its new key first. The snapshot's
+    /// history write error, if any, replaces the shown error. A snapshot with
+    /// the shown one's `observed_ms` keeps the shown one's fetch time, so a
+    /// source that serves the same observation again ages and turns stale. An
+    /// error keeps the previous snapshot and shows the message.
     /// Returns the snapshot replaced, so the caller chooses the thread that
     /// frees it.
     /// While paused, a snapshot is held instead, its history write error
@@ -69,7 +70,12 @@ impl App {
         let replaced = self.derived.replace(derived);
         self.refocus_all();
         self.relist();
-        for (tab, kept) in Tab::ALL.into_iter().zip(kept) {
+        if let Some(mut edit) = self.edit.take() {
+            self.follow(self.tab, &mut edit.origin, replaced.as_deref());
+            self.edit = Some(edit);
+        }
+        for (tab, mut kept) in Tab::ALL.into_iter().zip(kept) {
+            self.follow(tab, &mut kept, replaced.as_deref());
             let rows = self.rows(tab);
             let row = self.locate(tab, &kept);
             self.selections[tab.index()] = row.min(rows.saturating_sub(1));

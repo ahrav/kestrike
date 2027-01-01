@@ -142,12 +142,10 @@ impl App {
         };
         if let Target::Signal { key, detector } = &mut focus.target {
             let keys = &d.keys[Tab::Signals.index()];
-            let row = keys.iter().position(|row| row == key).or_else(|| {
-                let focused = d.job_mask(&focus.jobs);
-                d.signals.iter().zip(&d.named).position(|(signal, named)| {
-                    signal.detector == *detector && named.iter().any(|&job| focused[job])
-                })
-            });
+            let row = keys
+                .iter()
+                .position(|row| row == key)
+                .or_else(|| d.successor(detector, &focus.jobs));
             let Some(row) = row else {
                 return;
             };

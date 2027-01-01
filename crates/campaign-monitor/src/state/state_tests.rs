@@ -1511,6 +1511,50 @@ fn the_label_of_an_opened_failure_group_follows_its_profiles() {
     assert_eq!(label(&app), "violation in p,q", "a group that is gone");
 }
 
+/// A signal is selected in row 0, and a search is opened on it. The next
+/// snapshot adds a job to the signal, which changes its key, and puts a
+/// worse one in row 0. Rejects a selection, and an origin that Esc returns
+/// to, that stay in the row and so stand on the other signal.
+#[test]
+fn a_signal_keeps_its_selection_and_its_search_when_a_poll_changes_its_key() {
+    let first = settled(1, "a", "unsuccessful");
+    let grown = |more: usize| {
+        let mut jobs = vec![first.clone(), settled(9, "z", "engine-failure")];
+        jobs.extend((2..2 + more).map(|n| settled(n, "b", "unsuccessful")));
+        snapshot(jobs)
+    };
+    for searching in [false, true] {
+        let mut app = Monitor::new();
+        app.feed(snapshot(vec![first.clone()]), Duration::ZERO);
+        app.tab = Tab::Signals;
+        assert_eq!(app.signals()[0].title, "unsuccessful in 1 job(s)");
+        if searching {
+            press(&mut app, KeyCode::Char('/'));
+            keys(&mut app, "nothing");
+        }
+        for (more, title) in [
+            (1, "unsuccessful in 2 job(s)"),
+            (2, "unsuccessful in 3 job(s)"),
+        ] {
+            app.feed(grown(more), Duration::ZERO);
+            assert_eq!(
+                app.signals()[app.selected()].title,
+                title,
+                "searching: {searching}"
+            );
+        }
+        if searching {
+            app.select(0);
+            press(&mut app, KeyCode::Esc);
+            assert_eq!(
+                app.signals()[app.selected()].title,
+                "unsuccessful in 3 job(s)",
+                "Esc returns to the signal the search started from"
+            );
+        }
+    }
+}
+
 #[test]
 fn n_on_the_last_matching_row_wraps_to_the_first_match() {
     let mut app = profiles(5);
