@@ -352,6 +352,16 @@ fn threads() -> usize {
 /// low 32 bits of its first argument, ANDed with `mask`, equal `value`. The thread's children
 /// inherit the filter.
 pub(crate) fn refused(call: libc::c_long, first: First, errno: libc::c_int) {
+    refused_at(call, first.map(|matched| (0, matched)), errno);
+}
+
+/// `refused_at` is [`refused`] with the match on the argument of the call that `matched` names
+/// first, counted from 0, in the place of the call's first argument.
+pub(crate) fn refused_at(
+    call: libc::c_long,
+    matched: Option<(usize, (u32, u32))>,
+    errno: libc::c_int,
+) {
     let statement = |code: u32, jt: u8, jf: u8, k: u32| libc::sock_filter {
         code: u16::try_from(code).expect("a filter code fits u16"),
         jt,
@@ -364,11 +374,12 @@ pub(crate) fn refused(call: libc::c_long, first: First, errno: libc::c_int) {
     let equal = libc::BPF_JMP | libc::BPF_JEQ | libc::BPF_K;
     let mut filter = vec![
         statement(load, 0, 0, 0),
-        statement(equal, 0, if first.is_some() { 4 } else { 1 }, call),
+        statement(equal, 0, if matched.is_some() { 4 } else { 1 }, call),
     ];
-    if let Some((mask, value)) = first {
+    if let Some((argument, (mask, value))) = matched {
         let low = if cfg!(target_endian = "big") { 4 } else { 0 };
-        let at = std::mem::offset_of!(libc::seccomp_data, args) + low;
+        let word = std::mem::size_of::<u64>() * argument;
+        let at = std::mem::offset_of!(libc::seccomp_data, args) + word + low;
         let at = u32::try_from(at).expect("an offset fits u32");
         filter.push(statement(load, 0, 0, at));
         filter.push(statement(

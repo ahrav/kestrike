@@ -810,7 +810,7 @@ fn each_device_job_empties_its_workspace_ahead_of_its_checkouts() {
         let held = mounted.join("held");
         directory(&held, 0o700);
         fs::write(mounted.join("kept"), "").expect("a file beside the mount point");
-        let probe = lane.run(lane.under_mounts(&held, &["-c".as_ref(), "true".as_ref()]));
+        let probe = lane.unshared(&crate::rust_lane::PRIVATE);
         if probe.code != Some(0) {
             eprintln!(
                 "skipped: {name}: no mount in a user namespace: {}",

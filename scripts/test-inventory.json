@@ -6241,6 +6241,7 @@
             "storage::capture_replay_tests",
             "storage::coverage_replay_tests",
             "storage::displaced_replay_tests",
+            "storage::join_replay_tests",
             "storage::keyops_replay_tests",
             "storage::prefix_replay_tests",
             "storage::suffix_replay_tests"
@@ -14926,6 +14927,18 @@
           "witnesses": [
             "^deeper-suffix: depth=4 children=3 faults=12 advances=16: [1-9][0-9]* nodes credited, [1-9][0-9]* leaves walked alike, [0-9]+ unexplored, deepest leaf 4, 0 problems$",
             "^deeper-suffix: depth=7 children=2 faults=12 advances=16: [1-9][0-9]* nodes credited, [1-9][0-9]* leaves walked alike, [0-9]+ unexplored, deepest leaf 7, 0 problems$"
+          ]
+        },
+        {
+          "id": "grace-other-seeds",
+          "kind": "campaign",
+          "tests": [
+            "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words"
+          ],
+          "bound": "^grace-seeds: 0x16a00,0x26a00,0x36a00,0x46a00,0x56a00,0x66a00,0x76a00,0x86a00,0x96a00,0xa6a00,0xb6a00,0xc6a00,0xd6a00,0xe6a00,0xf6a00,0x106a00: 16 traces replayed, 256 steps$",
+          "witnesses": [
+            "^grace-seeds: [1-9][0-9]* pairs of action and outcome reached: .+$",
+            "^grace-seeds: control: seed 0x36a00 under UnpinDropped: words at [1-9][0-9]*: .+$"
           ]
         }
       ]

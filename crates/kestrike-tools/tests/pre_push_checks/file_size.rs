@@ -5,12 +5,14 @@ use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::time::Duration;
 
 use kestrike_tools::hook::Check;
 
 use super::push::{BINARY, Fixture, Run, Tool, finished, masked, spawn_with_input};
 use super::sent::PROJECT;
+use crate::restart::bounded;
 
 const LIMIT: u64 = 1024;
 const TOO_LARGE: &str = "scan-weakened-tests: step summary: File too large (os error 27)\n";
@@ -18,8 +20,9 @@ const REPORT: &str =
     "reports assertions-removed:crates/plain.rs assert lines: 1 removed -> 0 added\n";
 
 /// The child starts with `SIGXFSZ` unblocked, its disposition set to `disposition`, and its core
-/// limit set to 0. `Some(soft)` sets the soft file size limit to `soft` bytes and preserves the
-/// inherited hard limit, which must be at least `soft`.
+/// limit set to 0, unless a later hook of `command` changes one of them. `Some(soft)` sets the soft
+/// file size limit to `soft` bytes and preserves the inherited hard limit, which must be at least
+/// `soft`.
 ///
 /// # Panics
 ///
@@ -31,9 +34,9 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
     );
     // SAFETY: `disposition` is `SIG_DFL` or `SIG_IGN` by the assertion above, so `signal` installs no
     // handler function in the child. The hook calls `signal`, `sigemptyset`, `sigaddset` and
-    // `sigprocmask`, which are
-    // async-signal-safe, and `getrlimit64` and `setrlimit64`, each a single system call in the C library
-    // that takes no lock and allocates nothing. It reads values it captured and writes its own locals.
+    // `sigprocmask`, which are async-signal-safe, and `setrlimit`, `getrlimit64` and `setrlimit64`, each
+    // a single system call in the C library that takes no lock and allocates nothing. It reads values it
+    // captured and writes its own locals.
     unsafe {
         command.pre_exec(move || {
             let mut set: libc::sigset_t = std::mem::zeroed();
@@ -64,13 +67,38 @@ pub(crate) fn started(command: &mut Command, disposition: libc::sighandler_t, so
     }
 }
 
+/// `case_alone` selects the one case whose test id is `case` in a child of the test executable that
+/// starts as [`started`] states: `SIGXFSZ` at its default action and the soft file size limit at `soft`
+/// bytes. It returns the child's status and its standard output followed by its standard error. The
+/// caller passes a case's whole id and asserts on the status: an id that no case has, or that of a case
+/// marked `#[ignore]`, gives a child that runs no case and ends at status 0, which is returned.
+///
+/// # Panics
+///
+/// `case_alone` panics where the test executable's path cannot be read, and as [`bounded`] does, with a
+/// limit of 60 seconds.
+pub(crate) fn case_alone(case: &str, soft: u64) -> (ExitStatus, String) {
+    let mut child = Command::new(std::env::current_exe().expect("the test executable"));
+    child
+        .args(["--exact", case, "--nocapture", "--test-threads", "1"])
+        // A coverage profile written at the child's exit could pass the limit.
+        .env("LLVM_PROFILE_FILE", "/dev/null");
+    started(&mut child, libc::SIG_DFL, Some(soft));
+    let run = bounded(child, Duration::from_secs(60));
+    let shown = [run.stdout, run.stderr].concat();
+    (run.status, String::from_utf8_lossy_owned(shown))
+}
+
 fn full() -> Vec<u8> {
     vec![b'x'; usize::try_from(LIMIT).expect("the limit fits usize")]
 }
 
 /// `soft_file_size_at_least` panics unless the test process's soft file size limit is unlimited or at
-/// least `bytes`, naming both figures, so a case that grows a file to `bytes` fails on the limit
-/// before it writes.
+/// least `bytes`, the length that the case's file reaches, and names both figures; where the limit
+/// cannot be read, it panics with the system's error. A case calls it ahead of the operation that
+/// grows the file to that length, and so fails by name ahead of `SIGXFSZ`, whose default action ends
+/// the process that grows the file: where the case itself grows it, that is the test process with every
+/// case in it.
 pub(crate) fn soft_file_size_at_least(bytes: u64) {
     let mut bounds = libc::rlimit64 {
         rlim_cur: 0,
@@ -81,7 +109,7 @@ pub(crate) fn soft_file_size_at_least(bytes: u64) {
     assert_eq!(read, 0, "getrlimit: {}", io::Error::last_os_error());
     assert!(
         bounds.rlim_cur == libc::RLIM64_INFINITY || bounds.rlim_cur >= bytes,
-        "the soft file size limit of {} bytes is below the {bytes} bytes the case writes",
+        "the soft file size limit of {} bytes is below the {bytes} bytes the case's file reaches",
         bounds.rlim_cur
     );
 }

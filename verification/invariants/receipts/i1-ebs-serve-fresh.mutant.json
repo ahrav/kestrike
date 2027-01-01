@@ -1,0 +1,40 @@
+{
+  "key": {
+    "row": "i1-ebs-serve-fresh",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i1-ebs-serve-fresh",
+      "--job",
+      "tlc",
+      "--module",
+      "pr",
+      "--record",
+      "recovered-binding-is-authorized-and-fresh"
+    ],
+    "inputs": {
+      "tla/Recovery.tla": "38dcc4939488f6123339b9df879e71a03f9ff856bf81651d447c94dd78e74c4e"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "mismatch",
+    "detail": "control recover-invalidated: Error: Invariant ServeFresh is violated."
+  },
+  "run": {
+    "started": "2026-12-31T15:29:11Z",
+    "seconds": 17.209,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "3ba5af6611a4b8ee7edd974dc9b8251f4b21440a82132058004851f77d0979df"
+  }
+}
