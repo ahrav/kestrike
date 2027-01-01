@@ -65,7 +65,12 @@
 //!   A start refused ahead of the caller's attach holds no
 //!   device and asks for no second count; a start refused at its arena's
 //!   stage or ahead of it, and one whose release holds at the environment's
-//!   finish or ahead of it, makes no reading ahead of the arena's release;
+//!   finish or ahead of it, makes no reading ahead of the arena's release,
+//!   and neither does one whose environment's stage refused at or behind
+//!   its native initialization's call, whose network function is asked to
+//!   show itself stopped behind the arena's release: the reading lists a
+//!   directory, and an allocation that failed ahead of that asking would
+//!   end the process with nothing asked;
 //!   a start the hosted
 //!   configuration's checks refuse calls no stage and reads its first and
 //!   third count alone. The counts are the host's: they

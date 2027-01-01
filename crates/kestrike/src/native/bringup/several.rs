@@ -281,7 +281,7 @@ where
         supervisor,
         lines: Some(lines),
         contained: observed.contained(),
-        ran: Vec::new(),
+        ran: Vec::with_capacity(ReleaseStage::COUNT),
         platform: PhantomData,
     };
     let ring = match observed.frames() {

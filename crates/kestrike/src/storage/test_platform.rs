@@ -253,6 +253,13 @@ impl Log {
         log.calls.push(call);
         log.calls.iter().filter(|c| c.op == call.op).count()
     }
+
+    /// Makes room for `calls` further calls, so that a case whose allocator
+    /// refuses while the platform records them meets no growth of the log.
+    #[cfg(test)]
+    pub(crate) fn reserve(&self, calls: usize) {
+        self.0.lock().unwrap().calls.reserve(calls);
+    }
 }
 
 pub(crate) enum Backing {

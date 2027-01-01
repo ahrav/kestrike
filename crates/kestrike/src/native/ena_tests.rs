@@ -984,6 +984,33 @@ fn attach_refuses_an_address_a_live_port_holds() {
     );
 }
 
+/// A reading of the port at an address asks the allocator for nothing, whatever it shows. A start makes it behind its bus probe, ahead of the asking it owes its network function, where an allocation that fails ends the process with nothing asked. Over the linked library with no environment initialized, an address that no port bears reads as no port there, and so do an address that is longer than a port's name and one that is no C string. A port that stands reads with its driver's name, which the reading holds by reference to the driver's own static string, and its MAC.
+///
+/// The case rejects a reading that forms the address's C string on the heap, and one that keeps a copy of the driver's name.
+#[test]
+fn a_reading_of_a_port_asks_the_allocator_for_nothing() {
+    // No port of this process bears the address.
+    const BDF: &str = "0000:7f:1f.6";
+    const MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
+    let env = Environment::detached();
+    let long = "0".repeat(64);
+    let asked = crate::instrument::allocations();
+    let absent = [BDF, long.as_str(), "0000:7f\0:1f.6"].map(|bdf| EnaPort::read(&env, bdf));
+    // SAFETY: all zeroes is the info record's empty form, which the reading reads the driver's name of alone.
+    let mut info: sys::rte_eth_dev_info = unsafe { std::mem::zeroed() };
+    info.driver_name = c"net_ena".as_ptr();
+    let standing = PortReading::of(&Ok((0, info, MAC)));
+    let asked = crate::instrument::allocations() - asked;
+    let none = [
+        PortReading::Absent,
+        PortReading::Absent,
+        PortReading::Absent,
+    ];
+    assert_eq!(absent, none, "no port bears any of the three");
+    assert_eq!(standing, PortReading::Port(c"net_ena", MAC));
+    assert_eq!(asked, 0, "the readings ask the allocator for nothing");
+}
+
 /// A failed restart reports the native step's error number, `EIO` for the function's configuration space, `ENOTSUP` for a lost low-latency placement, `ENODATA` for missing counters, and `EINVAL` otherwise.
 #[test]
 fn restart_errors_map_to_error_numbers() {

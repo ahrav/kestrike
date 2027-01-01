@@ -201,7 +201,7 @@ fn cover(host: &Host, bdf: &str, entry: &str) {
 
 /// The reading of a port of the ENA driver with the MAC `mac`, at whatever address it is asked for.
 fn ena_port(mac: [u8; 6]) -> PortReading {
-    PortReading::Port(c"net_ena".to_owned(), mac)
+    PortReading::Port(c"net_ena", mac)
 }
 
 fn stop_of(
@@ -231,7 +231,7 @@ const RECORDED_MAC: [u8; 6] = [0x0a, 0x11, 0x22, 0x33, 0x44, 0x55];
 #[test]
 fn the_stop_of_the_allowed_functions_writes_one_only_where_the_start_is_shown_to_control_it() {
     let recorded = mappings(false);
-    let other = PortReading::Port(c"net_other".to_owned(), RECORDED_MAC);
+    let other = PortReading::Port(c"net_other", RECORDED_MAC);
     let rows = [
         (ena_port(RECORDED_MAC), true, LIVE, Ok(()), QUIET),
         (ena_port([0x0a, 0, 0, 0, 0, 1]), true, LIVE, Ok(()), QUIET),
@@ -974,9 +974,9 @@ fn an_owner_s_record_is_held_to_its_interface_s_mark_and_passes_with_no_interfac
     let _ = std::fs::remove_dir_all(root);
 }
 
-/// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood. Either way the function is shown stopped only where it has no request pending: over one whose Transactions Pending stays set, the held stop fails behind its clear, and the stop with no port fails over a register that reads bus mastering off, with nothing written.
+/// A claimed function's command register is written only where a port of the start's environment holds the function. Held, the stop clears bus mastering and reads the clear back, on the recorded function alone. Not held, the stop writes nothing and passes only over a register that reads bus mastering off: one that reads it on, and one that reads all zeroes, each fail with the register as it stood. Either way the function is shown stopped only where it has no request pending: over one whose Transactions Pending stays set, the held stop fails behind its clear, and the stop with no port fails over a register that reads bus mastering off, with nothing written. Whatever the stop answers, it asks the allocator for nothing: a hosted start is asked this behind its bus probe, with the function in reach of memory, where an allocation that fails ends the process in the place of the answer. The stop of the allowed functions, which words each refusal for its reader, says of a function with no control shown whose register reads bus mastering on what the refusal's kind stands for.
 ///
-/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, one that writes the decoy, one whose opener goes to a fixed address whatever the inventory records, one that takes bus mastering off for a stop while a request stays pending, and one that waits for the pending request in its clear alone.
+/// The case rejects a stop that writes by the recorded address alone, one that passes over a register that reads bus mastering on, one that takes an all-zero read for bus mastering off, one that writes the decoy, one whose opener goes to a fixed address whatever the inventory records, one that takes bus mastering off for a stop while a request stays pending, one that waits for the pending request in its clear alone, one whose refusal carries its message on the heap, and a stop of the allowed functions that prints that refusal's kind in the place of its words.
 #[test]
 fn a_claimed_function_is_written_only_where_a_port_holds_it() {
     let recorded = mappings(false);
@@ -1002,10 +1002,21 @@ fn a_claimed_function_is_written_only_where_a_port_holds_it() {
             file_backed(host, bdf).inspect(|command| command.pause_with(|| {}))
         };
         let claimed = claim(&host, &recorded, unpaused).expect("the function is claimed");
-        assert_eq!(claimed.stop(held).is_ok(), shown, "{what}");
+        let asked = crate::instrument::allocations();
+        let stopped = claimed.stop(held);
+        let asked = crate::instrument::allocations() - asked;
+        assert_eq!(stopped.is_ok(), shown, "{what}");
+        assert_eq!(asked, 0, "{what}: the stop asks the allocator for nothing");
         assert_eq!(registers(&host), [Some(left), Some(LIVE)], "{what}");
         let _ = std::fs::remove_dir_all(root);
     }
+    // A function with no control shown whose register reads bus mastering on, under the stop of the allowed functions.
+    let (host, root) = two_functions(LIVE);
+    let read = file_backed(&host, RECORDED).map(|command| (command, Stop::<Card>::Read));
+    let refused = stop_functions([(RECORDED, read)]);
+    let worded = "the function at 0000:00:06.0: bus mastering reads on, and the start is not shown to control the function";
+    assert_eq!(refused, Err(worded.to_owned()));
+    let _ = std::fs::remove_dir_all(root);
     // The inventory records the second function's address: the claim opens that function, and a held stop writes its register alone.
     let (host, root) = two_functions(LIVE);
     let mut second = mappings(false);

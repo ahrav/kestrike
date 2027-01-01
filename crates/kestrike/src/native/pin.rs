@@ -101,6 +101,7 @@ impl Ring for Box<dyn Ring + Send> {
 pub(crate) struct Pins<R> {
     ring: R,
     pieces: BTreeMap<usize, (u32, usize)>,
+    /// The slots that pieces left, with room for every slot of the table from the table's making on, which stands ahead of the native initialization: an unpin runs where a start releases behind its bus probe, with a device in reach of memory, and an allocation the allocator refuses there would end the process ahead of the start's asking of its function. So a freed slot is kept with no growth.
     free: Vec<u32>,
     next: u32,
 }
@@ -110,7 +111,7 @@ impl<R: Ring> Pins<R> {
         Self {
             ring,
             pieces: BTreeMap::new(),
-            free: Vec::new(),
+            free: Vec::with_capacity(SLOTS as usize),
             next: 0,
         }
     }
@@ -177,16 +178,16 @@ impl<R: Ring> Pins<R> {
         Ok(self.next - 1)
     }
 
+    /// Takes out of the table each piece that lies whole in the range. It asks the allocator for nothing, as the room of `free` states why: each piece leaves the table where the walk finds it, and no list of the pieces is made.
     pub(crate) fn unpin(&mut self, va: usize, len: usize) {
         let end = va.saturating_add(len);
-        let inside: Vec<usize> = self
-            .pieces
-            .range(va..end)
-            .filter(|&(&base, &(_, len))| base + len <= end)
-            .map(|(&base, _)| base)
-            .collect();
-        for base in inside {
-            let (slot, _) = self.pieces.remove(&base).expect("the piece was listed");
+        let mut at = va;
+        while let Some((&base, &(slot, piece))) = self.pieces.range(at..end).next() {
+            at = base + 1;
+            if base + piece > end {
+                continue;
+            }
+            self.pieces.remove(&base);
             if self.ring.unpin(slot).is_ok() {
                 self.free.push(slot);
             }

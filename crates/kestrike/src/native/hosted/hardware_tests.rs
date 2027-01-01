@@ -721,7 +721,7 @@ fn a_refused_stage_of_the_bring_up_parks_its_thread_whatever_the_claim_s_stop_re
             let claimed = claim(&host, &inventory, open);
             let custody = RefCell::new(Custody::default());
             (custody.borrow_mut()).claim(claimed.expect("the scripted function is claimed"));
-            let port = PortReading::Port(c"net_ena".to_owned(), mac);
+            let port = PortReading::Port(c"net_ena", mac);
             custody.borrow_mut().record(port);
             let left = catch_unwind(AssertUnwindSafe(|| {
                 raised_or_held(&custody, || {

@@ -524,6 +524,13 @@ fn an_environment_that_fails_behind_its_probe_keeps_the_process_and_the_mark() {
         let mark = if stopped { None } else { laid() };
         assert_eq!(state.mark(), mark, "{plant:?}");
         assert_eq!(process.latched(), !stopped, "{plant:?}");
+        // The release recorded its one stage in a list made with the room of a whole release, ahead of the environment's stage, so its push behind the probe asked the allocator for nothing.
+        let Ok(report) = ended.release else {
+            panic!("{plant:?}: the release ran to its end");
+        };
+        assert_eq!(report.stages, [ReleaseStage::ArenaRelease], "{plant:?}");
+        let room = report.stages.capacity();
+        assert!(room >= DOWN.len(), "{plant:?}: the list's room is {room}");
     }
 }
 

@@ -36,9 +36,12 @@ pub(crate) enum Event {
 pub(crate) struct Journal(Arc<Mutex<Vec<Event>>>);
 
 impl Journal {
+    /// Records `event`. The journal is the made kernel's own, so its growth stays out of a count of what the pin's table asks of the allocator.
     fn push(&self, event: Event) {
-        let mut events = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        events.push(event);
+        crate::instrument::unmeasured(|| {
+            let mut events = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            events.push(event);
+        });
     }
 
     pub(crate) fn frame(&self, va: usize, len: usize) {
@@ -344,7 +347,15 @@ fn the_table_refuses_an_empty_a_wrapping_and_an_overlapping_range() {
 
 /// The table holds 16,384 ranges, the kernel's bound for one ring, and
 /// refuses the next with `ENOSPC`; a range that leaves the table frees its
-/// slot for the next.
+/// slot for the next. One unpin over the whole table takes every piece out
+/// and asks the allocator for nothing, and each slot it freed serves again:
+/// a start unpins behind its bus probe, with a device in reach of memory,
+/// where an allocation that fails ends the process ahead of the start's
+/// asking of its function.
+///
+/// The case rejects an unpin that lists its pieces first, and a list of the
+/// freed slots that grows as they are freed: each asks the allocator for
+/// room.
 #[test]
 fn the_table_holds_its_slots_and_no_more_and_reuses_a_freed_one() {
     let (mut pins, _) = table();
@@ -363,6 +374,15 @@ fn the_table_holds_its_slots_and_no_more_and_reuses_a_freed_one() {
     };
     let text = full.to_string();
     assert!(text.contains("table of 16,384 ranges is full"), "{text}");
+    let asked = crate::instrument::allocations();
+    pins.unpin(page(0), (SLOTS as usize + 1) * PAGE);
+    let asked = crate::instrument::allocations() - asked;
+    assert_eq!(asked, 0, "the unpin of a full table asks for nothing");
+    for index in 0..SLOTS as usize {
+        assert!(!pins.covers(page(index), PAGE), "page {index} is out");
+        assert_eq!(pins.pin(page(index), PAGE), Ok(()), "page {index} again");
+    }
+    assert_eq!(pins.pin(page(SLOTS as usize), PAGE), Err(libc::ENOSPC));
 }
 
 /// An unpin takes out the pieces that lie whole in its range and leaves a

@@ -406,6 +406,8 @@ pub(super) struct Script {
     allowed: Cell<bool>,
     /// A case's act on the polling thread where the scripted port's driver refuses its stop: the driver's last act ahead of its failure's return, behind which the port asks its supervisor with no step of a case between.
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's act on the polling thread where the claim's stop answered an asking of the scripted stages ([`Stages::stop_function`]), ahead of everything the stages do behind that answer.
+    pub(super) at_answer: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -423,6 +425,17 @@ struct Listed {
 }
 
 impl Script {
+    /// Gives the lists that record a release and its askings their room: the script's log, the scripted card's and the platform log of a hosted start's arena. The environment's stage calls it ahead of its initialization, so a case whose allocator refuses from that initialization on meets no growth of the scripted stages' own.
+    fn room(&self) {
+        // The release stages and the askings of one start.
+        let steps = DOWN.len() + 2;
+        self.log.borrow_mut().reserve(steps);
+        self.card.reserve(steps);
+        if let Some(memory) = self.counted.memory.get() {
+            memory.reserve(steps);
+        }
+    }
+
     fn log(&self, step: Step) {
         self.log.borrow_mut().push(step);
         if let Some(watch) = self.watch.borrow().as_ref() {
@@ -530,7 +543,7 @@ impl Scripted {
     fn reading(&mut self) -> PortReading {
         let at = self.readings as usize;
         self.readings += 1;
-        let own = || PortReading::Port(c"net_ena".to_owned(), PORT_MAC);
+        let own = || PortReading::Port(c"net_ena", PORT_MAC);
         if let Some(seen) = self.script.seen.get() {
             return match seen[at.min(seen.len() - 1)] {
                 Seen::Own => own(),
@@ -541,7 +554,7 @@ impl Scripted {
         if self.script.unheld.get() || (at == 0 && self.script.late.get()) {
             PortReading::Absent
         } else if self.script.foreign.get() {
-            PortReading::Port(c"net_ena".to_owned(), OTHER_MAC)
+            PortReading::Port(c"net_ena", OTHER_MAC)
         } else {
             own()
         }
@@ -773,6 +786,7 @@ impl Stages<TestPlatform> for Scripted {
         let inventory = || allowed_devices(&mappings(self.script.volume.get()));
         assert_eq!(config.allowed, allowed.unwrap_or_else(inventory));
         let refused = self.script.up(Stage::Environment);
+        self.script.room();
         if let Some(command) = self.script.function.get() {
             self.pci.set_command(command);
         }
@@ -1429,6 +1443,9 @@ impl Stages<TestPlatform> for Scripted {
             panic!("the scripted function's stop unwinds");
         }
         let stopped = self.custody.stop();
+        if let Some(act) = self.script.at_answer.borrow_mut().as_mut() {
+            act();
+        }
         if let Some(command) = self.pci.command_read() {
             let behind = LEFT | u32::from(command);
             self.script.counted.behind.store(behind, Ordering::SeqCst);
@@ -2684,17 +2701,23 @@ fn negative_control_a_pool_recorded_behind_the_arena_fails_the_stop_s_order() {
 }
 
 /// The caller's stage is called once between the finish and the arena's
-/// release by every start whose release reaches that place, and told
+/// release by every start whose release reaches that place with no
+/// function in reach ahead of an asking, and told
 /// whether the start made a view: a start that came up, a start refused
 /// behind its view's stage, a start refused at that stage or ahead of it,
-/// which made none, one whose environment's stage refused, behind which no
-/// finish runs, and one whose release then holds at the arena's release
+/// which made none, one whose environment's stage refused its
+/// configuration, ahead of its native initialization's call, behind which
+/// no finish runs, and one whose release then holds at the arena's release
 /// itself. A start refused at its arena's stage, which maps nothing, and a
 /// start whose release holds at the environment's finish or ahead of it
-/// get no call.
+/// get no call. Neither does a start whose environment's initialization
+/// failed: its function is in reach of memory until its caller has asked
+/// it to show itself stopped, behind the bring-up's return, and the place
+/// stands ahead of that asking.
 ///
 /// The case rejects a start that makes no call, one that calls where its
-/// release held, and one that calls ahead of a refused arena.
+/// release held, one that calls ahead of a refused arena, and one that
+/// calls behind a failed initialization, ahead of its asking.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2713,14 +2736,20 @@ fn the_caller_is_called_once_between_the_finish_and_the_arena_s_release() {
     );
     let view = UP.iter().position(|up| *up == Stage::View).unwrap();
     for (at, stage) in UP.into_iter().enumerate() {
-        // A start refused at its arena's stage maps nothing, and one refused at its view's stage or ahead of it made no view.
-        let expected = if stage == Stage::Arena {
+        // A start refused at its arena's stage maps nothing, one whose environment's initialization failed is asked behind the bring-up's return, and one refused at its view's stage or ahead of it made no view.
+        let expected = if matches!(stage, Stage::Arena | Stage::Environment) {
             vec![]
         } else {
             vec![at > view]
         };
         assert_eq!(calls(Some(stage), None), (expected, true), "{stage:?}");
     }
+    let unconfigured = calls(Some(Stage::Environment), Some(Plant::Unconfigured));
+    assert_eq!(
+        unconfigured,
+        (vec![false], true),
+        "a configuration the environment's stage refused"
+    );
     let held = [
         // The finish holds for want of its watchdog, behind a refused registration.
         (Some(Stage::Registration), Plant::NoWatchdog, vec![]),

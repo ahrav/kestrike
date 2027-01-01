@@ -403,6 +403,11 @@ pub enum ReleaseStage {
     ArenaRelease,
 }
 
+impl ReleaseStage {
+    /// How many release stages there are: the arena's release is the last. One release runs each stage once at the most, so a list with this room records a whole release with no growth.
+    const COUNT: usize = Self::ArenaRelease as usize + 1;
+}
+
 /// Why a start did not reach its body: the stage that refused, holding that
 /// stage's error. `E` is the caller's stage's error.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -771,7 +776,13 @@ pub trait CallerStage<P: Platform> {
     /// the arena's unmap, so every release stage of the start ran but the
     /// arena's. `view` says whether the start made a receive view, which
     /// the finish then dropped. A start whose environment's stage refused
-    /// gets the call too, behind no finish and with no view. A start
+    /// ahead of its native initialization's call gets the call too, behind
+    /// no finish and with no view. A start whose environment's stage
+    /// refused at or behind that call, with no finish behind it, gets
+    /// none: its network function is in reach of memory until the start's
+    /// caller has asked it to show itself stopped, the place stands ahead
+    /// of that asking, and an allocation that the allocator refuses there
+    /// would end the process with nothing asked. A start
     /// refused at its arena's stage or ahead of it gets none, and neither
     /// does a start whose release held at the environment's finish or ahead
     /// of it. No teardown watchdog stands by then: the finish ended the
@@ -1109,7 +1120,7 @@ impl Custody {
         };
         match reading {
             PortReading::Port(driver, mac) => {
-                self.held = identified(&driver, mac, claimed.mac());
+                self.held = identified(driver, mac, claimed.mac());
             }
             PortReading::Absent => self.held = false,
             PortReading::Failed => {}
@@ -1948,7 +1959,7 @@ where
         supervisor,
         lines,
         contained: observed.contained(),
-        ran: Vec::new(),
+        ran: Vec::with_capacity(ReleaseStage::COUNT),
         platform: PhantomData,
     };
     // With the guest IOMMU disabled, devices address physical frames directly. Pinning before environment initialization keeps those addresses stable during probing.
@@ -1986,16 +1997,17 @@ where
             (body, ended)
         }
     };
-    // The caller's place between the finish and the arena's release: behind a finish that returned, and where the environment's stage refused, behind which no finish runs. A release that held gets no call. The finish records the view's drop last, and only for a view the start made. An unwind out of the call leaves the arena mapped and the reservation kept.
-    if ended.is_ok() && !matches!(body, Err(StartError::Pin(_))) {
+    // Whether the start ends behind an environment's stage that may have probed and that no finish followed. Its network function is then in reach of memory until the start's caller has asked it to show itself stopped, behind this call's return.
+    let probed = matches!(&body, Err(StartError::Environment(refused)) if refused.probed());
+    let unfinished = probed && !start.ran.contains(&ReleaseStage::EnvironmentFinish);
+    // The caller's place between the finish and the arena's release: behind a finish that returned, and where the environment's stage refused ahead of its native initialization's call, behind which no finish runs. A release that held gets no call. Neither does a start whose function is in reach behind a stage no finish followed: the place stands ahead of that start's asking, and what a caller does there can ask the allocator for memory, whose refusal would end the process with nothing asked. The finish records the view's drop last, and only for a view the start made. An unwind out of the call leaves the arena mapped and the reservation kept.
+    if ended.is_ok() && !unfinished && !matches!(body, Err(StartError::Pin(_))) {
         caller.ahead_of_arena_release(start.ran.last() == Some(&ReleaseStage::ViewDrop));
     }
     let released = ended.and_then(|()| {
         if let Ok(Some(made)) = ring {
-            // Behind an environment's stage that may have probed and that no finish followed, the libraries' pages stay pinned, because a device may still write to them.
-            let probed = matches!(&body, Err(StartError::Environment(refused)) if refused.probed());
-            let finished = start.ran.contains(&ReleaseStage::EnvironmentFinish);
-            start.stages.unpin(&arena, made && (finished || !probed));
+            // Behind such a stage the libraries' pages stay pinned, because a device may still write to them.
+            start.stages.unpin(&arena, made && !unfinished);
         }
         start.release_arena(ManuallyDrop::into_inner(arena))
     });
@@ -2107,6 +2119,7 @@ struct Start<'s, P, S> {
     /// The writer the start's caller lent for the port's reset log.
     lines: Option<&'s Handoff>,
     contained: bool,
+    /// The release stages that completed, in order. A start makes the list with the room of a whole release ([`ReleaseStage::COUNT`]), ahead of its pin and of its environment's stage, whose native initialization puts the network function in reach of memory: from there on the start ends by a road that asks the function to show itself stopped, or parks, and an allocation the allocator refuses would end the process ahead of that asking. So no push of a release asks the allocator for anything.
     ran: Vec<ReleaseStage>,
     platform: PhantomData<fn(P)>,
 }

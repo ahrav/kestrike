@@ -75,6 +75,12 @@ impl Card {
         self.given.borrow_mut().clear();
     }
 
+    /// Makes room for `acts` further acts, so that a case whose allocator refuses while the card records them meets no growth of the card's lists.
+    pub(crate) fn reserve(&self, acts: usize) {
+        self.acts.borrow_mut().reserve(acts);
+        self.given.borrow_mut().reserve(acts);
+    }
+
     pub(crate) fn started(&self) {
         self.receives.set(true);
     }

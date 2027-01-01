@@ -76,7 +76,7 @@
 
 use std::cell::Cell;
 use std::collections::BTreeSet;
-use std::ffi::{CStr, CString, c_int, c_void};
+use std::ffi::{CStr, c_int, c_void};
 use std::fmt;
 use std::io::{self, Write};
 use std::marker::PhantomData;
@@ -121,6 +121,8 @@ const TX_OFFLOADS: u64 = (sys::RTE_ETH_TX_OFFLOAD_IPV4_CKSUM
     | sys::RTE_ETH_TX_OFFLOAD_UDP_CKSUM
     | sys::RTE_ETH_TX_OFFLOAD_MULTI_SEGS) as u64;
 const DRIVER: &CStr = c"net_ena";
+/// The bytes of a port's name with the NUL that ends it, as the linked DPDK bounds the name of an Ethernet device (`RTE_ETH_NAME_MAX_LEN`): no port bears a longer name.
+const NAME_BYTES: usize = 64;
 /// Descriptor bytes ahead of the pushed header in each low-latency queue entry: two 16-byte descriptors.
 const LLQ_DESCRIPTORS: u16 = 32;
 /// The driver's counters of datapath reset causes, the ones its watchdog
@@ -437,8 +439,8 @@ pub(crate) fn identified(driver: &CStr, mac: [u8; 6], expected: [u8; 6]) -> bool
 /// What one reading of the port at an address shows of the environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PortReading {
-    /// A port stands there: its driver's name and its MAC, as the driver reports them.
-    Port(CString, [u8; 6]),
+    /// A port stands there: its driver's name and its MAC, as the driver reports them. The name is the driver's own static record of it, held by reference: a start reads its port behind its bus probe, with the function in reach of memory, where a copy's allocation that failed would end the process ahead of the start's asking of that function.
+    Port(&'static CStr, [u8; 6]),
     /// The environment names no port there: none was probed, or the port has left the environment.
     Absent,
     /// The reading failed, or none was made: it shows nothing either way.
@@ -449,9 +451,9 @@ impl PortReading {
     /// What `read`, the answer of [`port_at`], shows.
     ///
     /// LEFT OR UNREAD: the lookup by name refuses exactly where no port of the environment bears the name, and the info's and the MAC's reads answer `ENODEV` exactly where the id the lookup gave names no port any more. Behind an earlier reading of a port, each is the port having left the environment, so each reads [`Absent`](Self::Absent). An address that is no C string reads [`Absent`](Self::Absent) as well, since no port can bear it. Every other error of the info's or the MAC's read leaves a port standing there whose driver or MAC was not read, and reads [`Failed`](Self::Failed).
-    fn of(read: &Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError>) -> Self {
+    pub(super) fn of(read: &Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError>) -> Self {
         match read {
-            Ok((_, info, mac)) => Self::Port(driver(info).to_owned(), *mac),
+            Ok((_, info, mac)) => Self::Port(driver(info), *mac),
             Err(PortError::Identity) => Self::Absent,
             Err(PortError::Native(_, code)) if *code == -libc::ENODEV => Self::Absent,
             Err(_) => Self::Failed,
@@ -1143,12 +1145,18 @@ impl<'e> EnaPort<'e> {
 ///
 /// # Errors
 ///
-/// `Identity` where `bdf` is no C string or the environment names no port by it, and the native error of the info's or the MAC's read.
+/// `Identity` where `bdf` is no C string, is longer than a port's name or the environment names no port by it, and the native error of the info's or the MAC's read.
 fn port_at(bdf: &str) -> Result<(u16, sys::rte_eth_dev_info, [u8; 6]), PortError> {
-    let name = CString::new(bdf).map_err(|_| PortError::Identity)?;
+    // The name's C string stands in this frame and asks the allocator for nothing: a start reads its port behind its bus probe, ahead of the asking it owes its function.
+    let mut name = [0u8; NAME_BYTES];
+    let fits = bdf.len() < name.len() && !bdf.as_bytes().contains(&0);
+    if !fits {
+        return Err(PortError::Identity);
+    }
+    name[..bdf.len()].copy_from_slice(bdf.as_bytes());
     let mut id = 0;
-    // SAFETY: `name` is a C string and `id` a valid output.
-    if unsafe { sys::rte_eth_dev_get_port_by_name(name.as_ptr(), &mut id) } != 0 {
+    // SAFETY: `name` holds the address with a NUL behind it and no NUL inside it, and `id` is a valid output.
+    if unsafe { sys::rte_eth_dev_get_port_by_name(name.as_ptr().cast(), &mut id) } != 0 {
         return Err(PortError::Identity);
     }
     let info = info(id)?;
@@ -1193,8 +1201,8 @@ pub(crate) fn unported(mut lines: &Handoff, why: &str) {
 }
 
 /// The name of the driver that serves the port `info` was read from.
-fn driver(info: &sys::rte_eth_dev_info) -> &CStr {
-    // SAFETY: a successful info call points the driver name at a static string.
+fn driver(info: &sys::rte_eth_dev_info) -> &'static CStr {
+    // SAFETY: a successful info call points the driver name at the name in the record of the driver that serves the port, the string its registration wrote there from a literal. The product links each of its drivers as a static archive, the ENA's among them (the `static:+whole-archive` rows of `crates/spdk-sys/build.rs`), so the record and its literal stand in the process's own image for the process's life.
     unsafe { CStr::from_ptr(info.driver_name) }
 }
 

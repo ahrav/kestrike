@@ -678,7 +678,7 @@
 //! page size, joined by commas, and `unread` where the host showed none.
 //! In an `end` record `arena`, `environment`, `share`, `second` and `view` read
 //! `unasked` where the start ended ahead of the place that count is read
-//! at, or, for `view`, where its release held ahead of that place, and `share` and `stayed` read `unread` where their two counts give
+//! at, or, for `view`, where its release held ahead of that place or its environment's stage refused at or behind its native initialization's call: such a start is asked to show its network function stopped behind its arena's release, and its release makes no reading ahead of that asking. `share` and `stayed` read `unread` where their two counts give
 //! no difference: one is unread, they name other page sizes, or the later
 //! is above the earlier. The `ready` record holds `format`, `word`, `run` (the
 //! start's identity, which no other start has), `first`, `second`,

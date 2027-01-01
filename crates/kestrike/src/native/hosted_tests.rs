@@ -1279,14 +1279,23 @@ fn a_start_whose_release_holds_at_the_finish_or_ahead_of_it_publishes_no_view_re
 /// all the same, and its end record holds the reading as `noview`, in the
 /// reading's place between `second` and `third`: a start refused ahead of
 /// its view's stage, one refused at that stage, and one whose environment's
-/// stage refused, behind which no finish runs. The reading stands one
+/// stage refused its configuration, ahead of its native initialization's
+/// call, behind which no finish runs. The reading stands one
 /// release step, the arena's, ahead of the third count. A start refused at
 /// its arena's stage maps nothing and makes no reading: its record holds
-/// `view` as `unasked`.
+/// `view` as `unasked`. Neither does a start whose environment's
+/// initialization failed: its network function is in reach of memory until
+/// the start has asked it to show itself stopped, and the reading, which
+/// lists a directory and so asks the allocator for memory, would stand
+/// ahead of that asking. Its record holds `view` as `unasked` as well, and
+/// its three counts are the first, the one behind its arena's stage and
+/// the third.
 ///
 /// The case rejects a start that reads only where it dropped a view, one
-/// that writes the reading of a start with no view as `view`, and one
-/// that reads behind a refused arena.
+/// that writes the reading of a start with no view as `view`, one
+/// that reads behind a refused arena, one that reads behind a failed
+/// initialization, ahead of its asking, and one that reads behind no
+/// refusal of its environment's stage at all.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -1294,22 +1303,22 @@ fn a_start_whose_release_holds_at_the_finish_or_ahead_of_it_publishes_no_view_re
 #[test]
 fn a_start_that_made_no_view_records_its_reading_as_noview() {
     let attached = [free(10), free(9), free(9), free(6), free(8), free(10)];
-    // The environment's stage refused: no environment count, and no second count ahead of the caller's attach.
+    // The environment's stage refused its configuration: no environment count, and no second count ahead of the caller's attach.
     let unattached = [free(10), free(9), free(8), free(10)];
     let rows = [
-        (Stage::Verify, &attached[..], "2048kB:6,1048576kB:0"),
-        (Stage::View, &attached[..], "2048kB:6,1048576kB:0"),
-        (Stage::Environment, &unattached[..], "unasked"),
+        (Stage::Verify, None, &attached[..], "2048kB:6,1048576kB:0"),
+        (Stage::View, None, &attached[..], "2048kB:6,1048576kB:0"),
+        (
+            Stage::Environment,
+            Some(Plant::Unconfigured),
+            &unattached[..],
+            "unasked",
+        ),
     ];
-    for (fail, counts, second) in rows {
+    for (fail, plant, counts, second) in rows {
         let state = scratch("noview");
-        // A start whose environment's initialization failed holds no port of its function, so it returns only over a function that reads bus mastering off.
-        let scene = Scene {
-            function: (fail == Stage::Environment).then_some(QUIET),
-            ..Scene::default()
-        };
-        let script = (Some(fail), None);
-        let shown = run_given(scene, "start-fail", &state, UNROUTED, script, counts, true);
+        let script = (Some(fail), plant);
+        let shown = run_start("start-fail", &state, UNROUTED, script, counts, true);
         let end = record(&state, "end");
         // The reader takes the record: `check` judges the start by its rule, as it does a start whose record holds `view`.
         let judged = check(Ok((&held(&state), trusted())), &mut || free(10)).0;
@@ -1340,19 +1349,31 @@ fn a_start_that_made_no_view_records_its_reading_as_noview() {
         ];
         assert_eq!(facts, expected, "{fail:?}");
     }
-    // A start refused at its arena's stage: nothing is mapped, and no reading is made.
-    let state = scratch("noview-arena");
-    let script = (Some(Stage::Arena), Some(Plant::ShortMap));
+    // A start refused at its arena's stage: nothing is mapped, and no reading is made. A start whose environment's initialization failed: its function is asked behind its arena's release, and no reading is made ahead of that asking. It holds no port of its function, so it returns only over a function that reads bus mastering off.
     let two = [free(10), free(10)];
-    let shown = run_start("start-fail", &state, UNROUTED, script, &two, true);
-    let end = record(&state, "end");
-    let _ = std::fs::remove_dir_all(&state);
-    assert!(!shown.ok);
-    assert_eq!(shown.reads.len(), two.len(), "no read behind the first");
-    let keys: Vec<_> = end.iter().map(|(key, _)| key.as_str()).collect();
-    assert!(!keys.contains(&"noview"), "{keys:?}");
-    let facts = ["failed", "view"].map(|key| value(&end, key));
-    assert_eq!(facts, ["Arena", "unasked"]);
+    let three = [free(10), free(9), free(10)];
+    let unread = [
+        (Stage::Arena, Some(Plant::ShortMap), &two[..], None),
+        (Stage::Environment, None, &three[..], Some(QUIET)),
+    ];
+    for (fail, plant, counts, function) in unread {
+        let state = scratch("noview-unread");
+        let scene = Scene {
+            function,
+            ..Scene::default()
+        };
+        let script = (Some(fail), plant);
+        let shown = run_given(scene, "start-fail", &state, UNROUTED, script, counts, true);
+        let end = record(&state, "end");
+        let _ = std::fs::remove_dir_all(&state);
+        assert!(!shown.ok, "{fail:?}");
+        let read = shown.reads.len();
+        assert_eq!(read, counts.len(), "{fail:?}: no reading beside its counts");
+        let keys: Vec<_> = end.iter().map(|(key, _)| key.as_str()).collect();
+        assert!(!keys.contains(&"noview"), "{fail:?}: {keys:?}");
+        let facts = ["failed", "view"].map(|key| value(&end, key));
+        assert_eq!(facts, [&format!("{fail:?}"), "unasked"], "{fail:?}");
+    }
 }
 
 /// A reading changes no verdict, whatever it holds. A `serve` whose count
@@ -1959,7 +1980,7 @@ fn unstopped(shown: bool) -> [Unstopped; 5] {
         (
             "an environment whose initialization failed",
             (Some(Stage::Environment), None),
-            vec![free(10), free(9), free(9), free(10)],
+            vec![free(10), free(9), free(10)],
             ["Environment", "none"],
             "Init(",
             false,
@@ -2210,8 +2231,16 @@ fn a_start_whose_function_s_clear_cannot_be_shown_parks_behind_its_end_record() 
             ..Scene::default()
         };
         let uninitialized = (Some(Stage::Environment), None);
-        let four = [free(10), free(9), free(9), free(10)];
-        let ended = started_over(unheld, false, start, &state, UNROUTED, uninitialized, &four);
+        let three = [free(10), free(9), free(10)];
+        let ended = started_over(
+            unheld,
+            false,
+            start,
+            &state,
+            UNROUTED,
+            uninitialized,
+            &three,
+        );
         let Ended::Parked(parked) = ended else {
             panic!(
                 "a failed initialization over a live function: the start ended in place of parking"
@@ -2641,7 +2670,7 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
         (
             UNROUTED,
             environment,
-            &[free(10), free(9), free(9), free(10)],
+            &[free(10), free(9), free(10)],
             "Environment",
             "unasked",
         ),

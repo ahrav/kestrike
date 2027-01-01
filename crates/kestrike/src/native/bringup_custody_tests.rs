@@ -28,7 +28,7 @@ fn controlling(host: &Host, recorded: &Mappings, register: &Dir) -> Native {
     let claimed = claim(host, recorded, open).expect("the function is claimed");
     stages.custody.claim(claimed);
     let mac = recorded.eni.as_ref().unwrap().eni.mac;
-    let reading = PortReading::Port(c"net_ena".to_owned(), mac);
+    let reading = PortReading::Port(c"net_ena", mac);
     stages.custody.record(reading);
     stages
 }
