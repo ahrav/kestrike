@@ -9716,11 +9716,11 @@ fn in_flight_row(
     let ahead = if invalidated { 2 } else { 0 };
     let _run = invalidated.then(|| HeldRun::of(2));
     if ahead > 0 && first_write(&mut dev, first).is_none() {
-        return Err("the first two blocks were not staged".to_owned());
+        return Err("the first two blocks were not submitted".to_owned());
     }
     let out = first + ahead as u64;
     let Some(token) = first_write(&mut dev, out) else {
-        return Err("no command from the durable end was staged".to_owned());
+        return Err("no command from the durable end was submitted".to_owned());
     };
     dev.control.fault(token, Fault::DropCompletion);
     for _ in 0..8 {
