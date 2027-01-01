@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-warm-attach-counts-what-each-corruption-row-installs-and-gives-up-second",
+  "kind": "contract-change",
+  "changed": "The invariant of warm-attach-counts-what-each-corruption-row-installs-and-gives-up in verification/obligations.json changes. The clause on the class of attach-unreadable read \"and for attach-unreadable requires the reader's final-set Entries refusal;\" and reads \"and for attach-unreadable requires the reader's final-set Entries refusal at 51 entries; for the unit rows header-session and attach-stale-write it requires that reader's passed guard with a final set of 3 entries;\": the classes of header-session and attach-stale-write compare the verdict, the refusal of the final set and the size of that set, as the test's slot reader gives them, as well, which the record did not say, and the clause gives the count that the class of attach-unreadable compares.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause on the classes states what three rows of the table already compare. No property, judgment, test, control or expected outcome changes."
+  }
+}
