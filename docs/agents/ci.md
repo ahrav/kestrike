@@ -1113,8 +1113,9 @@ A plain declaration stays lawful. Wrap one only where all of this holds:
   the call keeps. One without an attribute, in a test-only file, gains
   `#[cfg(test)]` on its call.
 - No list of `frozen_paths`, in the `project.yaml` of `chaos/`,
-  `verification/invariants/` and `verification/checkpoint-recovery/`, covers
-  the declaring file or a file at or below the module.
+  `verification/invariants/`, `verification/checkpoint-recovery/` and
+  `verification/recovery-and-handoff/`, covers the declaring file or a file at
+  or below the module.
 - No JSON record under `scripts/`, `verification/` or `chaos/` holds, as a whole
   string, the path by which the test listings name the module or a module or
   test below it. Neither check below judges this; search as with
