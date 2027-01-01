@@ -742,14 +742,16 @@ fn overlapping_calls_give_what_one_lock_gives_for_one_order_of_them() {
                     let (ahead, behind) = gave.split_at(at);
                     one_lock.gives(ahead.iter().chain([&own]).chain(behind), &left)
                 });
-                let accepted = |gave: &Gave, planted: bool| {
+                // Only the outer take holds a slot around a planted call: the second, where a final status waited.
+                let held = matches!(call, TAKE) && one_lock.last.is_some();
+                let accepted = |gave: &Gave, held: bool| {
                     let Gave::Published(status, false) = gave else {
                         return true;
                     };
-                    planted && status.phase == Phase::Held
+                    held && status.phase == Phase::Held
                 };
                 let accepted =
-                    accepted(&own, false) && gave.iter().all(|gave| accepted(gave, true));
+                    accepted(&own, false) && gave.iter().all(|gave| accepted(gave, held));
                 let places: Vec<Between> = others.iter().map(|(place, _)| *place).collect();
                 assert!(
                     ordered && accepted && !cell.waiting(),

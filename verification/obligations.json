@@ -32857,13 +32857,14 @@
     {
       "id": "status-cell-calls-give-what-one-lock-gives",
       "property": "status-cell-calls-give-what-one-lock-gives",
-      "transition": "StatusCell::publish and StatusCell::take of host/link.rs over Loom's mutexes and atomics, on two threads: a publisher that publishes an incarnation's status and its final status, a successor's status and the successor's final status, and takes a successor's status back, beside one take or two of the agent's caller, behind a cell that is empty, holds one status or holds both",
-      "invariant": "in the model, what the calls of both threads gave and what they left in the cell is what a cell of one lock gives and leaves for one order of them that keeps each thread's own, where a refused call has no effect and a take that gave nothing can have been refused; a successor's status is accepted beside one take of a lone final status, and a final status is accepted beside one take of its incarnation's waiting status, which that take gives",
+      "transition": "StatusCell::publish and StatusCell::take of host/link.rs over Loom's mutexes and atomics, on two threads, in twelve programs: one to three calls of a publisher, which publish an incarnation's status, its final status, also behind a successor's status, a successor's status or the successor's final status, or take, behind the publication of a successor's status or ahead of it, beside one take or two of the agent's caller, behind a cell that is empty, holds one status or holds both",
+      "invariant": "in each execution that Loom explores of those programs at a preemption bound of 3, what the calls of both threads gave and what they left in the cell is what a cell of one lock gives and leaves for one order of them that keeps each thread's own, where a refused call has no effect and a take that gave nothing can have been refused; a successor's status is accepted beside one take of a lone final status, and a final status is accepted beside one take of its incarnation's waiting status, which that take gives",
       "job": "loom",
       "module": "link_model",
       "tests": [
         "host::link::link_model::a_take_beside_a_retracted_successor_gives_no_superseded_final_status",
         "host::link::link_model::two_takes_beside_a_publisher_give_what_one_lock_gives",
+        "host::link::link_model::a_take_beside_a_first_slot_that_its_publisher_empties_gives_what_one_lock_gives",
         "host::link::link_model::a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither"
       ],
       "controls": [
@@ -32876,7 +32877,7 @@
           "violation": "no order of the calls gives"
         }
       ],
-      "reference": "the loom model over the production publish and take, at a preemption bound of 3 and at most three calls behind at most two publications; each control relaxes one half of the pair on the first slot's flag, the Release of a take's clear or the Acquire of its load, in the model's own flag type, and runs the program of the first test; the cell's other words and the inbox stand outside the model, and the one-thread cases of host/link_tests.rs hold the same two calls to the same reference in the workspace job"
+      "reference": "the loom model over the production publish and take, at a preemption bound of 3, with at most three calls of the publisher and at most two takes beside them, behind at most two publications; each control relaxes one half of the pair on the first slot's flag, the Release of a take's clear or the Acquire of its load, in the model's own flag type, and runs the program of the first test; the cell's other words and the inbox stand outside the model, and the one-thread cases of host/link_tests.rs hold the same two calls to the same reference in the workspace job"
     },
     {
       "id": "stop-proof-gates-driver-and-return",

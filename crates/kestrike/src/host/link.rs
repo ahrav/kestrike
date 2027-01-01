@@ -39,19 +39,20 @@
 //!   until the next drain, and the second slot's stays true over a superseded final status until a take drops it.
 //!   [`StatusCell::take`] and [`Inbox::drain`] load a flag ahead of its lock and try no lock whose flag reads
 //!   false, so the owner's turn with nothing delivered costs one load and a take of an empty cell costs two. The
-//!   lock orders every read and write of its status or of the queue, so a false load ahead of the flag's own lock
-//!   is a missed poll, as a contended `try_lock` is: it may be relaxed, and a later call takes what waits.
+//!   lock orders every read and write of its status or of the queue, so a load that only skips its own lock may be
+//!   relaxed: where it reads false too long it is a missed poll, as a contended `try_lock` is, and a later call
+//!   takes what waits.
 //!   [`StatusCell::waiting`] is a poll as well: it loads the second slot's flag only where the first slot's reads
 //!   false, and gives no picture of both at one time. The one publisher of a cell that reads it `false` behind its
 //!   own accepted publication learns that a take has followed that publication.
 //! - CROSS-SLOT-LOADS: two loads of a flag decide what a call does with the other slot. Both rest on the order of a
 //!   cell's publications, which stand one behind another by one thread, a join or a spawn. A take that holds the
-//!   second slot gives the final status where the first slot's flag reads false. Its hold orders that load behind
-//!   the first-slot publications ahead of the final status it found. Where the load reads the clear of another
-//!   call's take, the incarnation that the taken status superseded has to be read as well, so a take clears that
-//!   flag with `Release` and loads it with `Acquire`. A publication into the first slot supersedes a final status
-//!   only where the second slot's flag reads true: it reads the last final status's store, or a later one made
-//!   under the second lock.
+//!   second slot gives the final status where the first slot's flag reads false and that status is not below the
+//!   superseded incarnation. Its hold orders the load of the flag behind the first-slot publications ahead of the
+//!   final status it found. Where the load reads the clear of another call's take, the incarnation that the taken
+//!   status superseded has to be read as well, so a take clears that flag with `Release` and loads it with
+//!   `Acquire`. A publication into the first slot supersedes a final status only where the second slot's flag reads
+//!   true: it reads the last final status's store, or a later one made under the second lock.
 //! - LINK-CARRIES-VALUES: a nomination starts the takeover sequence, and that sequence's step 1 and its
 //!   compare-and-swap determine whether the takeover commits. A peer read time is an availability input. A status
 //!   and a request carry observations and bytes. The owner's records and its device change only through the
@@ -905,10 +906,11 @@ impl StatusCell {
     /// waits in the second. A call that loads two false flags returns without a lock, and a slot's flag clears on
     /// the take that empties the slot.
     ///
-    /// The agent's caller takes twice in a turn and stops at the first `None`. Both slots reach the agent in that
-    /// turn where neither take is refused a slot or misses a flag, and no publication into the first slot comes
-    /// between the two. Otherwise the final status waits for a later take, as it does for a caller that takes once,
-    /// unless a successor's publication supersedes it first.
+    /// The agent's caller takes twice in a turn and stops at the first `None`. The final status that waits at the
+    /// first take reaches the agent in that turn, behind the first slot's status, where it is still pending at the
+    /// second take, no publication into the first slot came between the two, and neither take is refused a slot or
+    /// misses a flag. Otherwise it waits for a later take, as it does for a caller that takes once, unless another
+    /// call takes it, a later final status replaces it or a successor's publication supersedes it first.
     ///
     /// The take tries the second slot where its flag reads true, and holds it to the end, ahead of its look at the
     /// first. A take that looked at the first slot ahead of that hold could find it empty, and then give the final

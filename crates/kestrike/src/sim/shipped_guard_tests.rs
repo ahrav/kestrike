@@ -4,17 +4,18 @@
 //! so a change of that statement alone fails none. The guard therefore
 //! refuses such a range in a named function, and asks that a shipped build
 //! compile the call there. A call that a shipped build compiles stands in
-//! the function's own block, in a statement that bears no attribute: a
+//! the function's own block, in a statement that bears no attribute, and no
+//! `cfg` or `cfg_attr` stands ahead of the function or of a block around it: a
 //! `cfg_attr`, or several conditions together, can leave a call out of every
 //! test build where no single `cfg` does. What a test plants stands beside
 //! the call, in a block that a shipped build leaves out, and may make it.
+//! A file holds one function of a row's name, in whatever module.
 //!
 //! The guard judges the named functions alone. It reads the files that
 //! `chaos_guard_tests::compiled` gives, and prints for each that holds one
-//! the count of ranges that every test build leaves out. Of an attribute
-//! ahead of the function or of a block around it, it reads an outer `cfg`
-//! alone, each by itself; a `cfg` on a declaration that loads the file from
-//! another is not read. The guard matches tokens: it resolves no name, and a
+//! the count of ranges that every test build leaves out. It does not read an
+//! inner attribute, `#![cfg(..)]`, or a `cfg` on a declaration that loads the
+//! file from another. The guard matches tokens: it resolves no name, and a
 //! call's text in a macro's input, `stringify!` for one, counts as the call.
 
 use std::path::Path;
@@ -59,38 +60,51 @@ const CALLS: [Call; 4] = [
 ];
 
 /// Whether token `at` stands in the own block of the function whose `fn` stands at `start`, in a statement that
-/// bears no attribute. A statement begins behind the block's brace, behind a `;`, and behind a closed block that a
-/// name or an attribute follows; a brace of a pattern or of an expression has another token behind it.
+/// bears no attribute, with no `cfg` or `cfg_attr` ahead of the function or of a block around it. An item or a
+/// statement begins behind its block's brace, behind a `;`, and behind a closed block that a name or an attribute
+/// follows; a brace of a pattern or of an expression has another token behind it.
 fn stands_bare(tokens: &[&str], start: usize, at: usize) -> bool {
     let opens = |next: &str| {
         next.starts_with(|c: char| c.is_alphabetic() || matches!(c, '_' | '#'))
             && !matches!(next, "else" | "as" | "in")
     };
-    let (mut block, mut group, mut statement) = (0_i32, 0_i32, start);
-    for i in start..at {
-        match tokens[i] {
-            "{" => block += 1,
-            "}" => block -= 1,
-            "(" | "[" => group += 1,
-            ")" | "]" => group -= 1,
+    let conditional = |head: &[&str]| {
+        (head.windows(3)).any(|open| matches!(open, ["#", "[", "cfg" | "cfg_attr"]))
+    };
+    // For the file and each block open at a token: where its current item or statement begins, its open groups, and
+    // whether a condition stands ahead of it.
+    let (mut around, mut outside) = (vec![(0, 0_i32, false)], 0);
+    for i in 0..at {
+        if i == start {
+            outside = around.len();
+        }
+        match (tokens[i], around.last()) {
+            ("{", Some(&(begins, ..))) => {
+                around.push((i + 1, 0, conditional(&tokens[begins..i])));
+            }
+            ("}", _) => drop(around.pop()),
             _ => {}
         }
-        let ends = match tokens[i] {
-            "{" | ";" => true,
-            "}" => opens(tokens[i + 1]),
-            _ => false,
+        let Some((begins, groups, _)) = around.last_mut() else {
+            return false;
         };
-        if ends && (block, group) == (1, 0) {
-            statement = i + 1;
+        match tokens[i] {
+            "(" | "[" => *groups += 1,
+            ")" | "]" => *groups -= 1,
+            ";" if *groups == 0 => *begins = i + 1,
+            "}" if *groups == 0 && opens(tokens[i + 1]) => *begins = i + 1,
+            _ => {}
         }
     }
-    block == 1 && !tokens[statement..at].contains(&"#")
+    around.len() == outside + 1
+        && !tokens[around[outside].0..at].contains(&"#")
+        && !around.iter().any(|&(_, _, conditional)| conditional)
 }
 
-/// The findings over `calls` in `units`: each range of a named function
-/// that every test build leaves out, each call of a shipped build that
-/// [`stands_bare`] refuses, and each row whose function or call no shipped
-/// build compiles.
+/// The findings over `calls` in `units`: a second function of a row's name, each
+/// range of a named function that every test build leaves out, each call of a
+/// shipped build that [`stands_bare`] refuses, and each row whose function or
+/// call no shipped build compiles.
 fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
     let mut found = Vec::new();
     for row in calls {
@@ -102,6 +116,10 @@ fn violations(units: &[Compiled<'_>], calls: &[Call]) -> Vec<String> {
         let mut shipped = false;
         for unit in units.iter().filter(|unit| unit.file == *file) {
             let functions = functions(unit.source, &unit.tokens);
+            let bear = (functions.iter()).filter(|held| held.qualified() == *function);
+            if bear.count() > 1 {
+                found.push(format!("{file} {function}: two functions bear the name"));
+            }
             let holder = |at: usize| {
                 enclosing(&functions, at)
                     .filter(|held: &&Function<'_>| held.qualified() == *function)
@@ -220,6 +238,7 @@ fn a_named_call_that_one_kind_of_build_leaves_out_is_a_finding() {
         "held.rs Held::submitted: no shipped build compiles `self.sent(job)` there";
     const AROUND: &str =
         "held.rs Held::submitted: a statement or a block around `self.sent(job)` can leave it out";
+    const TWICE: &str = "held.rs Held::submitted: two functions bear the name";
     let held = |body: &str| judged(ROW, &format!("impl Held {{ {body} }}"));
     let under = |predicate: &str| {
         held(&format!(
@@ -268,6 +287,38 @@ fn a_named_call_that_one_kind_of_build_leaves_out_is_a_finding() {
         let found = held(&format!("fn submitted(&self) {{ {other}; }}"));
         assert_eq!(found, [ABSENT], "{other}");
     }
+    let around = |source: &str| {
+        let body = "impl Held { fn submitted(&self) { self.sent(job); } }";
+        judged(ROW, &source.replace("HELD", body))
+    };
+    for source in [
+        "#[cfg_attr(test, cfg(any()))] HELD",
+        "#[cfg(unix)] HELD",
+        "#[cfg_attr(not(test), cfg(any()))] mod inner { HELD }",
+    ] {
+        assert_eq!(around(source), [AROUND], "{source}");
+    }
+    for source in [
+        "#[cfg(unix)] use held::Job; HELD",
+        "#[cfg(unix)] fn other() {} HELD",
+        "#[allow(unused)] mod inner { HELD }",
+    ] {
+        assert_eq!(around(source), [""; 0], "{source}");
+    }
+    for attribute in [
+        "cfg_attr(test, cfg(any()))",
+        "cfg_attr(not(test), cfg(any()))",
+    ] {
+        let found = held(&format!(
+            "#[{attribute}] fn submitted(&self) {{ self.sent(job); }}"
+        ));
+        assert_eq!(found, [AROUND], "{attribute}");
+    }
+    assert_eq!(
+        around("impl Held { fn submitted(&self) {} } mod inner { HELD }"),
+        [TWICE],
+        "the call in a function of the same name"
+    );
     assert_eq!(held("fn submitted(&self) {}"), [ABSENT], "no call");
     assert_eq!(
         held("fn sends(&self) { self.sent(job); }"),
@@ -277,8 +328,12 @@ fn a_named_call_that_one_kind_of_build_leaves_out_is_a_finding() {
     let twins = held(
         "#[cfg(test)] fn submitted(&self) {} #[cfg(not(test))] fn submitted(&self) { self.sent(job); }",
     );
+    let [twice, leaves_out, around] = &twins[..] else {
+        panic!("a function of shipped builds alone: {twins:?}");
+    };
+    assert_eq!([twice, around], [TWICE, AROUND]);
     assert!(
-        matches!(&twins[..], [one] if one.contains("every test build leaves out")),
-        "a function of shipped builds alone: {twins:?}"
+        leaves_out.contains("every test build leaves out"),
+        "{twins:?}"
     );
 }

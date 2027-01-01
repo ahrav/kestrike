@@ -23,9 +23,11 @@ schema 4"**, in its rule REPORT-PER-PERIOD (`Agent::seal` of
   tenure and carries no entry, where that status is labelled `held` or the role
   has begun more than once since it last served (`Agent::began_short`). It makes
   it at any age of the status: a fresh one at its row's place, a stale one
-  behind the listed pass and its latches and ahead of the unlisted pass. A
-  volume with a latch gives none, and a report at `MAX_ENTRIES` can leave one
-  out.
+  behind the listed pass and its latches and ahead of the unlisted pass. The
+  latch of a hold on a collided or metadata-failed load whose volume has no row
+  that would itself seal follows both passes, as the entry says, and so follows
+  such a start as well. A volume with a latch gives no such entry, and a report at
+  `MAX_ENTRIES` can leave one out.
 
 **The entry of 2026-12-27 that opens "The held-restart latch stands through a
 later incarnation's `Starting` status"**:

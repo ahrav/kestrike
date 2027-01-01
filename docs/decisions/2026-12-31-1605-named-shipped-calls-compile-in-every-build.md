@@ -1,9 +1,10 @@
 # 2026-12-31. Four shipped calls stand in one statement that every build compiles
 
 Each call below stands in one statement that a shipped build compiles. The
-statement stands in the function's own block and bears no attribute, and what a
-test plants stands beside it in a block of test builds, which may make the call
-as well:
+statement stands in the function's own block and bears no attribute, no `cfg` or
+`cfg_attr` stands ahead of the function or of a block around it, and what a test
+plants stands beside it in a block of test builds, which may make the call as
+well:
 
 | Function | File under `crates/kestrike/src/` | Call |
 | --- | --- | --- |
@@ -20,11 +21,14 @@ The table `CALLS` of `crates/kestrike/src/sim/shipped_guard_tests.rs` holds the
 four rows. Its case fails where a range under a `cfg` that is false in every
 test build stands in a named function, a range that makes no call included,
 where a call that a shipped build compiles stands in an inner block of the
-function or in a statement that bears an attribute, and where the function or
-its call is not found in what a shipped build compiles. Any attribute is
-refused there, `#[cfg(unix)]` among them: a `cfg_attr`, or several conditions
+function or in a statement that bears an attribute, where a `cfg` or a
+`cfg_attr` stands ahead of the function or of a block around it, where a second
+function of the file bears the name, and where the function or its call is not
+found in what a shipped build compiles. Any attribute on the statement is
+refused, `#[cfg(unix)]` among them: a `cfg_attr`, or several conditions
 together, can leave the call out of every test build, and no row needs one. It
-judges no other function: it prints the count of such ranges in each file that
+does not read an inner attribute or a `cfg` on a declaration that loads the file.
+It judges no other function: it prints the count of such ranges in each file that
 holds one. The
 crate holds many of them, most of them items and bindings, and a rule for all
 would ask a reason for each. A shipped call that no test build compiles is

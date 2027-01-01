@@ -182,6 +182,7 @@
       "target": "kestrike",
       "tests": [
         "host::link::link_model::a_publication_into_one_slot_and_a_take_of_the_other_refuse_neither",
+        "host::link::link_model::a_take_beside_a_first_slot_that_its_publisher_empties_gives_what_one_lock_gives",
         "host::link::link_model::a_take_beside_a_retracted_successor_gives_no_superseded_final_status",
         "host::link::link_model::negative_control_a_relaxed_clear_lets_a_take_give_a_superseded_final_status",
         "host::link::link_model::negative_control_a_relaxed_look_lets_a_take_give_a_superseded_final_status",

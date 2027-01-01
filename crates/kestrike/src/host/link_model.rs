@@ -7,7 +7,8 @@
 //! for one order of them that keeps each thread's own.
 //!
 //! Bounds: loom 0.7.2 with a preemption bound of 3, two threads, and the programs named below, of at most three calls
-//! behind at most two publications. The cell's other words and the inbox stand outside the programs.
+//! of the publisher and two takes beside them, behind at most two publications. The cell's other words and the inbox
+//! stand outside the programs.
 //!
 //! Run with `RUSTFLAGS="--cfg loom" CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 CARGO_PROFILE_RELEASE_LTO=false cargo test -p kestrike --lib --release link_model`.
 
@@ -164,23 +165,36 @@ fn negative_control_a_relaxed_look_lets_a_take_give_a_superseded_final_status() 
 
 /// An incarnation's status and its final status, a successor with its own final status, a successor taken back ahead
 /// of a late final status, a final status behind a later incarnation's status, and a status behind its own final
-/// status, each beside two takes.
+/// status, which differs from the one that waits, each beside two takes.
 #[test]
 fn two_takes_beside_a_publisher_give_what_one_lock_gives() {
     let [starting, last] = starting_and_final(7);
     let [successor, later] = starting_and_final(8);
+    let again = Status { io: 1, ..starting };
     let programs: [(&[Status], &[Call]); 7] = [
         (&[], &[Some(starting), Some(last)]),
         (&[last], &[Some(successor), Some(later)]),
         (&[last], &[Some(successor), TAKE, Some(later)]),
         (&[last], &[Some(successor), Some(last)]),
         (&[starting, last], &[Some(successor), TAKE]),
-        (&[starting, last], &[Some(starting)]),
+        (&[starting, last], &[Some(again)]),
         (&[successor], &[Some(last)]),
     ];
     for (before, calls) in programs {
         explored(before, calls, 2, |_| {});
     }
+}
+
+/// Both slots wait, and the publisher's own take empties the first beside one take: of a successor's status, ahead of
+/// the successor's final status, and of the status that waited, ahead of a successor's. A take that read the first
+/// slot's flag true can then hold that slot empty and refuse the publication.
+#[test]
+fn a_take_beside_a_first_slot_that_its_publisher_empties_gives_what_one_lock_gives() {
+    let [starting, last] = starting_and_final(7);
+    let [successor, later] = starting_and_final(8);
+    let before = [starting, last];
+    explored(&before, &[Some(successor), TAKE, Some(later)], 1, |_| {});
+    explored(&before, &[TAKE, Some(successor)], 1, |_| {});
 }
 
 /// A call on one slot is refused by no call on the other. A successor's status is accepted beside a take of a lone

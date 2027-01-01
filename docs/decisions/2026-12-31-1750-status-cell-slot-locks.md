@@ -34,9 +34,9 @@ Two rules read both slots:
 A take that reads the first slot's flag false holds no lock of that slot: a
 `Starting` publication beside it would be refused by that lock. One that read the
 flag true can find the slot emptied by a park's own take. It then refuses a
-publication for the length of its look, as one lock did in that moment, and the
-next try is accepted. One state that both sides claim would remove that refusal;
-it is a new mechanism for a moment that a retry covers.
+publication for the length of its look, as one lock did in that moment, and a try
+that finds the slot free is accepted. One state that both sides claim would
+remove that refusal; it is a new mechanism for a moment that a retry covers.
 
 This replaces one sentence of the entry of 2026-12-20 in
 [the decisions](../DECISIONS.md) that opens "A bring-up held on a warm load that
@@ -78,10 +78,12 @@ take goes first.
 
 The basis is two sets of cases. Those of `crates/kestrike/src/host/link_tests.rs`
 plant whole calls inside another call on one thread, at five places: three in a
-take and two in a publication into the first slot. They run in every suite, and
-show no load that reads an older value than the last store and no two calls that
-each wait partway. Those of `crates/kestrike/src/host/link_model.rs` run the same
-`publish` and `take` on two threads under Loom, within the bounds that the file
-states. Both hold what the calls give to one small model of the cell of one lock.
+take and two in a publication into the first slot. They build in the test target
+`failover_unit`, which each run of the workspace's suite holds, and show no load
+that reads an older value than the last store and no two calls that each wait
+partway. Those of `crates/kestrike/src/host/link_model.rs` run the same
+`publish` and `take` on two threads under Loom, in the Loom lane's module
+`link_model` and within the bounds that the file states. Both hold what the calls
+give to one small model of the cell of one lock.
 The Loom cases fail where either half of the `Release` and `Acquire` pair is
 relaxed.
