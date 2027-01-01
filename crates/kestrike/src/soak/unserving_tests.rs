@@ -141,7 +141,7 @@ fn a_window_that_closes_between_two_reports_inside_their_deadline_is_refused_at_
     let (failure, held, open) = run(least, 1_950);
     assert_eq!(
         open, held,
-        "each held Report's certificate came while the window of the certificate before it stood open"
+        "each held Report's release found the window of the certificate before it open"
     );
     assert_eq!(failure, None);
     assert!(held >= 2, "the double held {held} Reports for 1.95 ms each");
