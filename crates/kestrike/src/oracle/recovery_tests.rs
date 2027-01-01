@@ -2135,9 +2135,10 @@ enum Step {
 /// passed and one that stands as recovery evidence with no live request leave
 /// the binding to decide.
 ///
-/// An invalidation of one version that is not the entry's takes it out only
-/// where an exclusion of the judged recovery records it, and `check` then asks a
-/// tenure that left the entry out for no restore of it, with or without damage. No
+/// An entry whose version is nonzero and outside the interval of an invalidation leaves
+/// under it only where an exclusion of the judged recovery records the removal, and
+/// `check` then asks a tenure that left the entry out for no restore of it, with or
+/// without damage. No
 /// miss shows that the tenure held it, also where the miss names the entry's label.
 /// `check` itself fails an owed entry that is neither restored nor excused, at its
 /// capture: with no fact, with a binding, with an exclusion of another hypothesis, and
@@ -2178,7 +2179,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
     // The tenure of each account with its members, its served and its excused, or the violated rule, or `None` for an
     // unknown exclusion.
     type Expected = Result<&'static [(Tenure, u32, u32, usize)], Option<&'static str>>;
-    let cases: [(&[Step], Expected); 56] = [
+    let cases: [(&[Step], Expected); 58] = [
         (
             &[Invalidated, Excluded(A), Activated, Missed],
             Ok(&[(T1, 0, 0, 0)]),
@@ -2459,6 +2460,31 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             ],
             Err(None),
         ),
+        // The latest exclusion stands behind the fence of the binding, which disputes the
+        // earlier one alone. The first load is from another cut, so it owes nothing.
+        (
+            &[
+                InvalidatedAt(7),
+                Excluded(A),
+                Bound,
+                ActivatedElsewhere,
+                Excluded(A),
+                ActivatedAbove,
+                Missed,
+            ],
+            Ok(&[(T1, 0, 0, 0), (T2, 0, 0, 0)]),
+        ),
+        (
+            &[
+                InvalidatedAt(7),
+                Excluded(A),
+                Bound,
+                ActivatedElsewhere,
+                ActivatedAbove,
+                Missed,
+            ],
+            Err(None),
+        ),
         // The acknowledged one takes the entry out in every order, whatever the facts say.
         (
             &[
@@ -2472,7 +2498,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
             Ok(&[(T1, 0, 0, 0)]),
         ),
         // A page with no room for the entry, or the applied record of its removal, took it
-        // out. The later request for its version was sent behind the activation, and with no
+        // out. The later request that names it was sent behind the activation, and with no
         // row of the removal it leaves a loss.
         (
             &[
@@ -2678,6 +2704,10 @@ fn an_omission_passes_only_where_one_of_its_two_excuses_is_whole() {
         for excluded in [None, Some(true), Some(false)] {
             for version in [3, 7] {
                 for cover in places {
+                    // With no acknowledged request the version stands in no row.
+                    if cover.is_none() && version == 7 {
+                        continue;
+                    }
                     let mut s = Script::new();
                     let mut publication = s.begin_publish(K, A, BODY, None);
                     publication.set_version(3);
@@ -2731,8 +2761,8 @@ fn an_omission_passes_only_where_one_of_its_two_excuses_is_whole() {
             }
         }
     }
-    // The removal is whole in 8 of the 48, and a cover in 12, of which 2 hold both.
-    assert_eq!(judged, [30, 18]);
+    // The removal is whole in 7 of the 42, and a cover in 12, of which 2 hold both.
+    assert_eq!(judged, [25, 17]);
 }
 
 /// The members and the served of each account, or the violated rule, or `None` where
@@ -2777,16 +2807,15 @@ fn a_fact_decides_an_entry_only_under_the_hypothesis_of_its_capture_and_its_acti
             attached("declared-512", IDENTITY),
         ],
     ];
-    let orders = pairs.iter().flat_map(|pair| {
-        let pairs = pair
-            .iter()
-            .flat_map(move |a| pair.iter().map(move |b| (a, b)));
-        pairs.flat_map(move |(captured, activated)| {
-            pair.iter()
-                .map(move |read| [captured[0], read[1], activated[2]])
-        })
-    });
-    for [captured, read, activated] in orders {
+    // Which scope of the pair the capture, the fact and the activation stand under. The fact
+    // is evidence of the load where the three are one, by these numbers and not by the
+    // scope that the judgment reads from a row.
+    let scopes = (0..8).map(|of| [of & 1, of >> 1 & 1, of >> 2]);
+    let orders = pairs
+        .iter()
+        .flat_map(|pair| scopes.clone().map(move |of| (pair, of)));
+    for (pair, of) in orders {
+        let [captured, read, activated] = [0, 1, 2].map(|row| pair[of[row]][row]);
         for (fact, restored, due) in [
             (DurableFact::RecoveryExclusion, false, Ok(vec![(0, 0)])),
             (DurableFact::Binding, false, Err(Some(NEVER_SERVED))),
@@ -2809,7 +2838,7 @@ fn a_fact_decides_an_entry_only_under_the_hypothesis_of_its_capture_and_its_acti
             } else {
                 s.lookup(K, MISSING, None);
             }
-            let of_this = [captured, activated].map(Evidence::scope) == [read.scope(); 2];
+            let of_this = of == [of[1]; 3];
             let due = if of_this || restored { due } else { Err(None) };
             let under = (captured, read, activated, fact, restored);
             assert_eq!(accounts(&s.finish(), op), due, "{under:?}");

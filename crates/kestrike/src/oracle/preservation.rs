@@ -61,8 +61,9 @@
 //! row states that neither holds for the invalidations
 //! invoked ahead of the row: with no exclusion beside it, an entry that the
 //! retained set holds once those of them that can take hold below its fence
-//! alone are left out is a member. A binding of the exclusion's fence or of a
-//! later one disputes the exclusion, and an entry that some order keeps is then
+//! alone are left out is a member. A binding that speaks of such an invalidation, read
+//! at the exclusion's fence or at a later one, disputes the exclusion, and an entry that
+//! at least one order keeps is then
 //! unknown, also where no interval holds its version. One of an earlier fence
 //! does not, since what removed the entry can have landed behind that fence. An
 //! entry that
@@ -187,10 +188,12 @@ pub(crate) struct Preserved {
 /// The verdict of `check` when it is not a pass; then a `Restart` violation
 /// naming the first member of a retained set that was neither served nor
 /// excused, in any activation; then `UnknownExclusion` naming the first
-/// captured entry that is a member in some orders of its key alone.
+/// captured entry that is a member in some orders of its key alone and that no
+/// fact row settles ([`observed`]), or that at least one order keeps where a
+/// binding that speaks of the unanswered invalidation, read at the exclusion's
+/// fence or at a later one, disputes its exclusion.
 /// A `Restart` violation of an activation names a revived exclusion ahead of
-/// an unserved member, and an entry that a fact row settles ([`observed`])
-/// is no unknown one.
+/// an unserved member.
 pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
     let (verdict, joined) = check_keeping(history);
     let (Verdict::Pass(_), Some(joined)) = (verdict, joined) else {

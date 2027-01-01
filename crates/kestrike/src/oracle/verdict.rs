@@ -174,10 +174,11 @@ pub(crate) enum Inconclusive {
     PerClientScope {
         op: OpId,
     },
-    /// `op` is a captured entry that leaves an activation's retained set
-    /// only through a cancelled or timed-out publication, replacement or
-    /// invalidation and that no fact row settles, so whether the successor
-    /// had to serve it is unknown.
+    /// `op` is a captured entry that some legal orders of its key keep in an
+    /// activation's retained set and others take out, and that no fact row
+    /// settles, or one that at least one order keeps where a binding that speaks of
+    /// the unanswered invalidation, read at the exclusion's fence or at a later one,
+    /// disputes its exclusion. So whether the successor had to serve it is unknown.
     UnknownExclusion {
         op: OpId,
     },
