@@ -4919,7 +4919,9 @@ fn record_fed() -> Vec<String> {
 /// before. Behind a firing such a record ends neither the run nor the firing: the row's control, that record and
 /// the control once more fire once, at the original control's firing time, and with the row's count of clean ticks
 /// that read their store behind that record the second control fires again, each firing at the place that the
-/// input gives it. The histories of the hold flags carry rising ticks of one boot throughout.
+/// input gives it. Behind clean ticks under a hold flag the same count of clean ticks that read their store ends
+/// the firing as well, and the control behind them fires again. The histories of the hold flags carry rising ticks
+/// of one boot throughout.
 /// `each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone` tests each guard of a row with more than one.
 #[test]
 fn each_record_fed_status_row_holds_an_inconclusive_tick() {
@@ -5079,6 +5081,14 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
                 on,
                 [at[first]],
                 "{signal}: clean ticks under {field} behind a firing end neither the run nor the firing"
+            );
+            let rearmed = [&control[..], &holds[..], &clears[..], &control[..]].concat();
+            let (on, at) = firing_times(row, &rising(rearmed));
+            assert_eq!(
+                on,
+                [at[first], at[control.len() + 2 * again + first]],
+                "{signal}: the row's count of clean ticks behind clean ticks under {field} ends the firing, and \
+                 the control behind them fires again"
             );
         }
         let short = vec![whole.clone(); again.saturating_sub(1)].concat();

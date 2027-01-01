@@ -1780,36 +1780,43 @@ fn a_held_issued_receipt_counts_under_held_alone_and_keeps_replacement_issued_si
 /// ticks, the receipt then reads open at attempt 2, the survey behind the freed unit starts shard 2's receipt,
 /// unheld, which stands behind every later round to the history's end under the request that shard 2's opening
 /// record gives, its namespace, its shard and the next generation, and the row
-/// stays silent. Shard 2's record opens one generation above shard 1's, so the request of one shard is none of the
+/// stays silent. Shard 2's record is provisioned one generation above shard 1's, ahead of the fence and the
+/// designation, so the request of one shard is none of the
 /// other's. The row stays silent as well where the active volume reads no status value on the tick of the
 /// bound, which breaks the run of healthy readings and moves the withdrawal back by the loss run's count. The
-/// window stands above the stage's ticks, the loss run and one tick for the clock's two readings together.
+/// window stands above the stage's ticks, the loss run and one tick for the clock's two readings together. At the
+/// default times the two counts read 90 and 92, which the case holds against the statuses it observed.
 #[test]
 fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_window_and_one_run_withdraws_the_attempt()
  {
-    use super::actuate::plant_shard;
+    use super::config::bounds;
+    use super::observe::Fixture;
     use super::observe::unvalued;
     use super::slot_host::part_tick;
+    use super::survey::with_room;
     use crate::failover::report::alarm_tests::controls::{self, Twin};
     use crate::failover::report::alarm_tests::{fired_on_boots, window_of};
     use crate::failover::report::status::{RECEIPTS, ReceiptCount, ZonePart};
     use crate::failover::zone_loop::evidence::loss_run;
+    use crate::storage::store_tests::record;
     const ROW: &str = "replacement-created-past-window";
     let window = window_of(ROW);
     let created_at = at(RECEIPTS, ReceiptCount::Created);
     let evaluated =
         |part: &ZonePart| !(part.flags.warm_up || part.flags.zone_host || part.flags.operator);
     let history = |rebuilt: bool, breaks: bool| {
-        let (mut cell, _) = lost_zone();
-        plant_shard(&cell, 2, |record| {
-            let next = record.generation.get() + 1;
-            record.generation = crate::net::ownership::ShardGeneration::new(next).unwrap();
-        });
+        let apart = |number: u32| {
+            let opens = record().generation.get() + u64::from(number == 2);
+            crate::net::ownership::ShardGeneration::new(opens).unwrap()
+        };
+        let fixture = with_room(Fixture::opening(4, 2, apart), 4, 2);
+        let mut cell = Cell::over(fixture, 4, 2, true, bounds());
+        cell.run_until(80, Cell::designated);
+        cell.fixture.world.volume(volume(1), error());
         let config = cell.bounds.config();
         assert_eq!(config.replacements_inflight_max, 1);
         let stage = usize::try_from(cell.bounds.fence_us() / config.tick_us).unwrap();
         let needed = usize::try_from(loss_run(config.loss_ticks)).unwrap();
-        let made = created(&mut cell);
         let opening: ShardRecord = stored(cell.store(), Key::Shard(shard(2)));
         assert_ne!(
             opening.generation,
@@ -1822,6 +1829,7 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
             generation: crate::net::ownership::ShardGeneration::new(opening.generation.get() + 1)
                 .unwrap(),
         };
+        let made = created(&mut cell);
         cell.fixture.world.volume(volume(2), error());
         let rounds = if rebuilt { 3 * window } else { window };
         let mut boots = vec![Vec::new()];
@@ -1904,6 +1912,11 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
             .take_while(|part| part.receipts[created_at] == 1)
             .count();
         assert_eq!(stood, stage + late, "{breaks}");
+        assert_eq!(
+            (breaks, stood),
+            if breaks { (true, 92) } else { (false, 90) },
+            "the default pair of the runbook's section, 90 statuses and 92"
+        );
         let twin = Twin {
             fault: runs[window - 1].receipts[created_at],
             clean: once[stood].receipts[created_at],

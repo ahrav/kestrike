@@ -510,7 +510,17 @@ impl Cell {
     }
 
     pub(super) fn with(hosts: u64, shards: u32, fenced: bool, zone: ZoneBounds) -> Self {
-        let mut fixture = roomy_fixture(hosts, shards);
+        Self::over(roomy_fixture(hosts, shards), hosts, shards, fenced, zone)
+    }
+
+    /// [`Cell::with`] over `fixture`, which holds `shards` shards on `hosts` hosts.
+    pub(super) fn over(
+        mut fixture: Fixture,
+        hosts: u64,
+        shards: u32,
+        fenced: bool,
+        zone: ZoneBounds,
+    ) -> Self {
         let mut client = owner(&fixture.store);
         for number in 1..=shards {
             let read = client

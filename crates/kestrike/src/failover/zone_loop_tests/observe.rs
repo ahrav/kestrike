@@ -156,6 +156,15 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) fn new(hosts: u64, shards: u32) -> Self {
+        Self::opening(hosts, shards, |_| record().generation)
+    }
+
+    /// [`Fixture::new`] with the record of shard `number` provisioned at the generation `opening(number)`.
+    pub(crate) fn opening(
+        hosts: u64,
+        shards: u32,
+        opening: impl Fn(u32) -> ShardGeneration,
+    ) -> Self {
         let store = Shared::new();
         let mut provisioner =
             Reconciler::new(Client::open(AsProvisioner(store.clone()), MemLog::default()).unwrap());
@@ -164,6 +173,7 @@ impl Fixture {
         for shard in 1..=shards {
             let created = ShardRecord {
                 shard: id(shard),
+                generation: opening(shard),
                 active: volume(shard),
                 owner: owner_of(shard, hosts),
                 spare: None,

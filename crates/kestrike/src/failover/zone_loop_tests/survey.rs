@@ -2727,7 +2727,11 @@ pub(super) fn warm(fixture: &mut Fixture, ticks: u64) {
 }
 
 pub(super) fn roomy_fixture(hosts: u64, shards: u32) -> Fixture {
-    let mut fixture = Fixture::new(hosts, shards);
+    with_room(Fixture::new(hosts, shards), hosts, shards)
+}
+
+/// `fixture`, of `shards` shards on `hosts` hosts, with the headroom and the listing of [`roomy_fixture`].
+pub(super) fn with_room(mut fixture: Fixture, hosts: u64, shards: u32) -> Fixture {
     fixture.headroom = crate::failover::report::Headroom {
         attachments: Gauge::known(0, 64),
         recovery: Gauge::known(0, 2),
