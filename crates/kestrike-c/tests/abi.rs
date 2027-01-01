@@ -517,33 +517,45 @@ fn controller() -> u32 {
     }))
 }
 
+/// The one number that `numbers` read, or zero, which numbers no result,
+/// where two of them differ.
+fn agreed<const COUNT: usize>(numbers: [u32; COUNT]) -> u32 {
+    match numbers.iter().all(|number| *number == numbers[0]) {
+        true => numbers[0],
+        false => 0,
+    }
+}
+
 /// The number of a turned-away rekey in each of the four forms the header
 /// states under `KESTRIKE_REKEY_REFUSED`: claimed and refused for a live
 /// request, with its decision, and unclaimed for another rekey's place, for
-/// a stop and for a containment, with none. Zero, which numbers no result,
-/// where two of the four read two numbers.
+/// a stop and for a containment, with none. Zero where two of the four read
+/// two numbers.
 fn turned_away() -> u32 {
     let unclaimed = |cause| Rekeyed::Refused {
         cause,
         live: None,
         decision: None,
     };
-    let claimed = Rekeyed::Refused {
+    let live = Rekeyed::Refused {
         cause: Refusal::Busy,
         live: Some(1),
         decision: Some(1),
     };
-    let [first, rest @ ..] = [
-        claimed,
+    let forms = [
+        live,
         unclaimed(Refusal::Busy),
         unclaimed(Refusal::Stopped),
         unclaimed(Refusal::Contained),
-    ]
-    .map(|form| boundary::rekeyed(&form));
-    match rest.iter().all(|number| *number == first) {
-        true => first,
-        false => 0,
-    }
+    ];
+    agreed(forms.map(|form| boundary::rekeyed(&form)))
+}
+
+/// The number of the claimed kind of a rekey's result that `kind` forms of
+/// a decision, read on decision 0, which no claimed rekey has, and on
+/// decision 1, the first a turn gives. Zero where the two read two numbers.
+fn claimed(kind: fn(u64) -> Rekeyed) -> u32 {
+    agreed([0, 1].map(|decision| boundary::rekeyed(&kind(decision))))
 }
 
 /// The rows of [`VALUES`]: `<name> = <number>;` for a row of the literal and
@@ -689,15 +701,15 @@ const VALUES: &[Value] = values! {
     KESTRIKE_SESSION_OPENING = 2, boundary::session_state(SessionState::Opening);
     KESTRIKE_SESSION_ACTIVE = 3, boundary::session_state(SessionState::Active);
     KESTRIKE_SESSION_FAILED = 4, boundary::session_state(SessionState::Failed);
-    KESTRIKE_REKEY_DONE = 1, boundary::rekeyed(&Rekeyed::Done { decision: 1 });
+    KESTRIKE_REKEY_DONE = 1, claimed(|decision| Rekeyed::Done { decision });
     KESTRIKE_REKEY_REFUSED = 2, turned_away();
-    KESTRIKE_REKEY_SAME_EPOCH = 3, boundary::rekeyed(&Rekeyed::SameEpoch { decision: 1 });
-    KESTRIKE_REKEY_DRAW = 4, boundary::rekeyed(&Rekeyed::Draw {
+    KESTRIKE_REKEY_SAME_EPOCH = 3, claimed(|decision| Rekeyed::SameEpoch { decision });
+    KESTRIKE_REKEY_DRAW = 4, claimed(|decision| Rekeyed::Draw {
         error: EntropyError::Zero,
-        decision: 1,
+        decision,
     });
     KESTRIKE_REKEY_EXPIRED = 5, boundary::rekeyed(&Rekeyed::Expired);
-    KESTRIKE_REKEY_UNKNOWN = 6, boundary::rekeyed(&Rekeyed::Unknown { decision: 1 });
+    KESTRIKE_REKEY_UNKNOWN = 6, claimed(|decision| Rekeyed::Unknown { decision });
 };
 
 /// The name of the table's one number, the interface's generation: the
