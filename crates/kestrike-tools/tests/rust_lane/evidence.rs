@@ -249,13 +249,18 @@ fn the_workspace_and_the_loom_lane_record_their_commit_ahead_of_their_first_comm
     }
 }
 
-const JUDGED: [&[&str]; 26] = [
+/// The lanes that the case below starts, each by its words: every lane of the script's dispatch that records its
+/// commit through `commit_record`, the two ISA qualification lanes among them, but for `fis` and `plants`, which no
+/// case of this file starts.
+const JUDGED: [&[&str]; 28] = [
     &["preflight"],
     &["workspace"],
     &["long-run"],
     &["campaigns"],
     &["search"],
     &["search-nightly"],
+    &["isa-x86-64"],
+    &["isa-aarch64"],
     &["loom", "a_module"],
     &["miri"],
     &["sweep"],
@@ -280,21 +285,24 @@ const JUDGED: [&[&str]; 26] = [
 
 /// The machines that the case below presents to a lane through `uname -m`, one start for each, where the lane reads
 /// the machine ahead of its first tool; `None` is the host's own `uname`. `tsan` and `litmus` end ahead of their first
-/// tool on any machine but AArch64. `asan` reads the machine ahead of its commit record and takes both, so it is
-/// started on both.
+/// tool on any machine but AArch64, and each ISA lane on any machine but its own. `asan` reads the machine ahead of
+/// its commit record and takes both, so it is started on both.
 fn machines(lane: &str) -> &'static [Option<&'static str>] {
     match lane {
-        "tsan" | "litmus" => &[Some("aarch64")],
+        "tsan" | "litmus" | "isa-aarch64" => &[Some("aarch64")],
+        "isa-x86-64" => &[Some("x86_64")],
         "asan" => &[Some("x86_64"), Some("aarch64")],
         _ => &[None],
     }
 }
 
 /// Each lane of [`JUDGED`] writes its commit record ahead of its first tool, in an evidence directory that holds the
-/// record of another commit: the first tool that starts reads the lane's own commit there. One start stands ahead of
-/// every record by the script's own order and is answered, not probed. The script takes the digest of the checkout's
+/// record of another commit: the first tool that starts reads the lane's own commit there. Two starts stand ahead of
+/// a record by the script's own order and are answered, not probed. The script takes the digest of the checkout's
 /// tracked `Cargo.lock` at its start, ahead of every dispatch: the stand-in for `sha256sum` answers a digest of that
-/// file with the host's tool and is a probe at every other start, and each lane's run must have asked it.
+/// file with the host's tool and is a probe at every other start, and each lane's run must have asked it. An ISA lane
+/// asks the launcher for its inventory row, `lane-read isa`, ahead of its record: the launcher answers the lane's
+/// architecture with no feature, so the case holds such a lane from behind that read.
 #[test]
 fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of_another() {
     let lane = Lane::new();
@@ -320,6 +328,7 @@ fn each_judged_lane_records_its_commit_ahead_of_its_first_tool_in_an_evidence_of
     let launcher = format!(
         "#!/bin/bash\ncase \"$1 ${{2-}}\" in\n  'lane-read evidence') exit 0 ;;\n  \
          'lane-read provisioned-apart') exit 0 ;;\n  \
+         'lane-read isa') case $3 in isa-x86-64) echo x86_64 ;; isa-aarch64) echo aarch64 ;; esac; exit 0 ;;\n  \
          'lane-supervise '*) case $3 in git) shift 2; exec \"$@\" ;; esac ;;\nesac\n{first}\nexit 1\n"
     );
     let started = JUDGED.into_iter().flat_map(|words| {
