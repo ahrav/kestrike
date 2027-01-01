@@ -1202,7 +1202,7 @@ fn driven_put(
 ///
 /// The case moves the timer by its own hand, through the lock's script of it, over three readings, each above the one before: a put is lent and submitted at the first, drained and its admission reported at the second, and ended at the third, by its deadline, which stands there, or by the stop. The stamp a completion carries is the second reading. No act waits on the host's clock.
 ///
-/// The case rejects a table that gives a put's attempt for its admission, which reads the first reading, and one that stamps an admission where it ends the put, which reads the third: with every act at one reading each passes.
+/// The case rejects a table that gives a put's attempt for its admission, which reads the first reading, and one that stamps an admission where the stop ends the put, which reads the third. A case that made every act at one reading would pass both.
 #[test]
 fn an_admission_is_carried_by_the_ending_it_was_published_ahead_of() {
     /// The timer's reading where each put is lent and submitted.
