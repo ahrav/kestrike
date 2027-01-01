@@ -90,8 +90,8 @@ fn top() -> &'static Path {
 
 /// The whole listing holds each case of the dispatch in its order: the declaration's fields, the
 /// input texts the dispatch gives for the case, and for a join case behind its typecheck the module
-/// of the two models its name joins, as `captureSuffix` of `join-capture-suffix-safety`. Read back,
-/// the listed members give the declaration again.
+/// named by its projection ID, as `captureSuffix` of `join-capture-suffix-safety` and of
+/// `join-replay-capture-suffix`. Read back, the listed members give the declaration again.
 #[test]
 fn the_whole_listing_holds_each_declared_case_with_its_input_texts_and_its_module() {
     use crate::quint_check::case_tests::{fields, object};
@@ -134,7 +134,8 @@ fn the_whole_listing_holds_each_declared_case_with_its_input_texts_and_its_modul
         let joined = f
             .name
             .strip_prefix("join-")
-            .filter(|rest| *rest != "typecheck");
+            .filter(|rest| *rest != "typecheck")
+            .map(|rest| rest.strip_prefix("replay-").unwrap_or(rest));
         let module = joined.map_or(Value::Null, |rest| {
             modules += 1;
             let [first, second] = rest.splitn(3, '-').take(2).collect::<Vec<_>>()[..] else {
