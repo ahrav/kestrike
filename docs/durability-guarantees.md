@@ -1580,7 +1580,7 @@ object's absence is accounted to it.
   record still names no checkpoint is in that state while the record it views shows no suffix of its own. That state ends with the tenure at a capture start refused for want of a slot: where the duties' read still names no checkpoint, the duties hold the set without a free slot, no attempt is unsettled, no planned exit runs and the owner is open to writes (its authority is neither withdrawn nor closed, its readiness is live, and it is neither lost nor poisoned), the refusal ends the incarnation with a rerun (`crates/kestrike/src/host/duties_capture.rs`, `Duties::first_unplaced` and `Duties::unreplaced`). The
   record as the tenure's own open left it shows none, since `Duties::begin` requires empty ancestry when no
   checkpoint is named (`crates/kestrike/src/host/duties.rs`:
-  "let manifest = record.checkpoint.is_some() || record.ancestry.as_slice().is_empty();") and the open asks
+  "record.checkpoint.is_some() || record.ancestry.as_slice().is_empty()") and the open asks
   for no reservation over that record
   (`crates/kestrike/src/storage/checkpoint.rs`, `open_suffix`:
   "While `read.value().checkpoint` or `storage.block_write()` is `None`, `open_suffix` returns `read` with `false` ahead of every store request.");
