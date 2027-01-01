@@ -23,7 +23,7 @@ use core::slice;
 use serde_json::Value;
 
 use super::controls::{self, STEP, Step};
-use super::{Deltas, Fired, Input, accepted, catalog, evaluate, row, with_value};
+use super::{Deltas, Fired, Input, accepted, catalog, evaluate, row, row_at, validate, with_value};
 use crate::failover::report::VolumeEntry;
 use crate::net::ownership::ActivatedEpoch;
 
@@ -398,15 +398,25 @@ fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_
     assert!(refusals.is_empty(), "{}", refusals.join("\n"));
 }
 
+/// The shipped row `id` with `key` counting `reports`, a number that the owner of the edited row chooses. The edited
+/// row stands in the shipped catalog and passes its validator, so a case walks no row that the catalog would refuse.
+fn edited(id: &str, key: &str, reports: u64) -> Value {
+    let mut catalog = catalog();
+    let at = row_at(&catalog, id);
+    let row = &mut catalog["rows"][at];
+    row[key] = serde_json::json!({"reports": reports});
+    row["basis"][format!("{key}.reports")] = "owner".into();
+    assert_eq!(validate(&catalog, &controls::names()), []);
+    catalog["rows"][at].take()
+}
+
 /// A row fires once over flips where one clear record ends no firing, and no shipped row has either form:
 /// `shard-blocked` over one report, whose `again` of 30 outlasts each clear record, and `read-defect` over two
 /// reports, whose window holds a rise on every record behind the first.
 #[test]
 fn a_firing_that_one_clear_record_does_not_end_stands_over_every_flip() {
     for (id, reports) in [("shard-blocked", 1), ("read-defect", 2)] {
-        let mut row = row(&catalog(), id);
-        row["window"]["reports"] = reports.into();
-        let (line, refusals) = walk(&row);
+        let (line, refusals) = walk(&edited(id, "window", reports));
         assert_eq!(refusals, [""; 0]);
         assert!(line.contains("Flipping 1 of "), "{line}");
     }
@@ -416,9 +426,7 @@ fn a_firing_that_one_clear_record_does_not_end_stands_over_every_flip() {
 /// row has both: `hold-device` with an `again` of three reports, whose clean twin holds nothing, fires at each flip.
 #[test]
 fn a_clear_record_outside_the_row_s_filter_ends_a_firing_whatever_the_again_count() {
-    let mut row = row(&catalog(), "hold-device");
-    row["again"] = serde_json::json!({"reports": 3});
-    let (line, refusals) = walk(&row);
+    let (line, refusals) = walk(&edited("hold-device", "again", 3));
     assert_eq!(refusals, [""; 0]);
     assert!(line.ends_with("Flipping 6 of 6"), "{line}");
 }
