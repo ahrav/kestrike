@@ -1614,6 +1614,10 @@ fn finish_all<'m, D: Datagrams<'m>>(
 }
 
 /// One poll hands its request frames to the transport together: three due GETs leave as one packed datagram, which a transport taking one datagram per call takes in that poll; a refused datagram's frames stay due until the next poll sends them; a call that fails counts its packed datagram as sent and lost, and each of its GETs completes through its own retry. Every GET then completes.
+///
+/// Behind the failed call no GET was taken, so each wire slot keeps the receipt of the hit that finished on it: the three frames that leave ahead of the retry are those hits' final ACKs, each under its hit's wire ID. The retry is the first GET of each request that the transport takes, and it takes that receipt away: a DATA frame of a finished hit that reaches the client behind the taken retry, ahead of the owner's answer to it, draws no final ACK.
+///
+/// The case rejects a client that drops a slot's kept receipt only at a taken GET that is the request's first handed over: behind a failed first call the taken retry is the second, the receipt stays, and the late frame draws a final ACK that the owner, which ended the hit on the later GET, no longer reads.
 #[test]
 fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
     let source = object(20_000, 11);
@@ -1643,6 +1647,13 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
             })
             .collect()
     }
+    /// The wire IDs of the live GETs `ids`, sorted.
+    fn wires<'m>(client: &Client<'m, Throttled<'m>>, ids: &[RequestId]) -> Vec<u64> {
+        let wire = |id: &RequestId| client.get_wire(*id).expect("a live GET");
+        let mut wires: Vec<u64> = ids.iter().map(wire).collect();
+        wires.sort_unstable();
+        wires
+    }
 
     limits.per_call.set(1);
     let ids = get(&mut client, turn);
@@ -1664,6 +1675,7 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
 
     limits.allowance.set(Some(0));
     let ids = get(&mut client, turn);
+    let earlier = wires(&client, &ids);
     let report = client.poll(turn * 100);
     assert_eq!((report.sent, report.blocked), (0, true));
     limits.allowance.set(None);
@@ -1685,6 +1697,13 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
 
     limits.fail_next.set(true);
     let ids = get(&mut client, turn);
+    let later = wires(&client, &ids);
+    let slots = |wires: &[u64]| wires.iter().map(|wire| wire >> 48).collect::<Vec<_>>();
+    assert_eq!(
+        slots(&later),
+        slots(&earlier),
+        "premise: each GET of this round took the wire slot of a finished hit of the round before"
+    );
     let report = client.poll(turn * 100);
     assert_eq!(
         (report.sent, report.blocked, report.failed),
@@ -1708,8 +1727,77 @@ fn a_poll_sends_its_request_frames_together_and_keeps_refused_ones_due() {
         turn = turn.max(due_us.div_ceil(100));
     }
     assert_eq!(acks, 3, "the final ACK of each finished hit leaves");
+    // The kind and wire ID of each frame in flight toward the owner, a packed datagram's frames each, sorted by wire ID; the link keeps them.
+    let toward_owner = || {
+        let mut frames = Vec::new();
+        net.borrow_mut().retain(1, |datagram| {
+            for frame in super::rules::frames_of(datagram) {
+                let (kind, request, _) = kind_request_sequence(frame);
+                frames.push((kind, request));
+            }
+            true
+        });
+        frames.sort_by_key(|frame| frame.1);
+        frames
+    };
+    let final_acks: Vec<(Kind, u64)> = earlier.iter().map(|wire| (Kind::Ack, *wire)).collect();
+    assert_eq!(
+        toward_owner(),
+        final_acks,
+        "the three datagrams are the finished hits' final ACKs, each under its hit's wire ID"
+    );
     assert_eq!(client.next_deadline_us(), Some(retry_us));
     let retries = client.fetch_report().get_retries;
+    // The retry: the transport takes the three GETs, which is the first GET of each request that it took, and each takes its wire slot's kept receipt away.
+    let report = client.poll(retry_us);
+    assert_eq!(
+        (report.sent, report.blocked),
+        (1, false),
+        "the retried GETs leave as one packed datagram, which the transport takes"
+    );
+    turn = turn.max(retry_us.div_ceil(100)) + 1;
+    // A DATA frame of each finished hit, late on its path, reaches the client behind the taken retry and ahead of the owner's answer to it. The owner ends each finished hit on the later GET of its wire slot, so the client answers none of the three frames with a final ACK.
+    let (owner_nonce, client_nonce) = owner.sessions.nonces(PeerId(0)).expect("a session");
+    let epoch = owner.sessions.active(PeerId(0)).expect("a session").epoch;
+    for wire in &earlier {
+        let sequence = owner.sessions.next_sequence(PeerId(0)).expect("a sequence");
+        let late = Header {
+            principal: PRINCIPAL,
+            key_epoch: 1,
+            owner_nonce,
+            client_nonce,
+            sequence,
+            epoch,
+            allocation: 0x5_0000_0001,
+            total: source.len() as u64,
+            body_len: source.len() as u32,
+            count: 3,
+            datagram_len: 8192,
+            ..header(Kind::Data, *wire, [1; 32])
+        };
+        let fragment = [&source[..8192], &[][..]];
+        assert!(sealed_send(
+            owner.crc,
+            &owner.ring,
+            &mut owner_end,
+            &late,
+            fragment
+        ));
+    }
+    net.borrow_mut().advance(turn);
+    let report = client.poll(turn * 100);
+    assert_eq!(
+        report.received, 3,
+        "premise: the three late frames reached the client"
+    );
+    let mut behind_the_retry = final_acks.clone();
+    behind_the_retry.extend(later.iter().map(|wire| (Kind::Get, *wire)));
+    behind_the_retry.sort_by_key(|frame| frame.1);
+    assert_eq!(
+        toward_owner(),
+        behind_the_retry,
+        "a late frame of a finished hit draws no second final ACK behind the taken retry"
+    );
     finish_all(
         &mut client,
         &mut owner,
