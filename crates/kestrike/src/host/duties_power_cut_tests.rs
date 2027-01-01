@@ -4480,10 +4480,16 @@ fn the_served_set_s_record_repeats_the_counts_that_the_sweep_case_of_each_reach_
         .and_then(|(_, clause)| clause.split_once(" and on Attached reach"))
         .and_then(|(instance, rest)| Some((instance, rest.split_once(" of the same,")?.0)))
         .expect("the invariant states the counts of each reach");
+    // A word that holds a digit has to be a whole unsigned decimal number, with or without the clause's comma after it.
+    // `parse` alone would take a leading `+`.
     let counts = |clause: &str| -> Vec<usize> {
-        clause
-            .split(|c: char| !c.is_ascii_digit())
-            .filter_map(|digits| digits.parse().ok())
+        (clause.split_whitespace())
+            .map(|word| word.strip_suffix(',').unwrap_or(word))
+            .filter(|word| word.contains(char::is_numeric))
+            .map(|word| match word.parse() {
+                Ok(count) if word.bytes().all(|byte| byte.is_ascii_digit()) => count,
+                _ => panic!("{word:?} in the clause is no unsigned decimal count"),
+            })
             .collect()
     };
     assert_eq!(counts(instance), INSTANCE_COUNTS, "Instance reach");
@@ -4671,12 +4677,18 @@ fn a_key_under_an_unacknowledged_cover_restarts_missing_or_at_the_value_of_the_s
 /// A key whose covered INVALIDATE a page completion acknowledged stands outside the prefix comparison. So the GET mark
 /// alone shows that its GET ended otherwise than with bytes or a miss, and the BYTES mark alone that no FILL wrote
 /// the bytes it serves.
+///
+/// The ledger and the other answers are those of a cut of a covered sweep: the tenure removed one of two held objects
+/// and filled a third, the coverage page's completion came while the tenure's durable floor was 0, and the restart
+/// serves the other held object. That object's GET completes behind the failed one, so the failure ends one request
+/// and not the tenure.
 #[test]
 fn a_key_under_an_acknowledged_cover_is_judged_by_the_get_and_bytes_marks_as_every_key_is() {
-    let n = 1_u8;
-    let [held, filled, unwritten] = [0, 1, 2].map(|fill| sized(n, fill, 40));
-    let start: Held = [(n, held)].into();
-    let acked = [Mutation::Fill(n, filled), Mutation::Invalidate(n)];
+    let (n, beside) = (9_u8, 10_u8);
+    let [held, unwritten] = [0, 1].map(|fill| sized(n, fill, 40));
+    let kept = sized(beside, 4, 40);
+    let start: Held = [(n, held), (beside, kept.clone())].into();
+    let acked = [Mutation::Invalidate(n), Mutation::Fill(5, sized(5, 5, 40))];
     let ledger = Ledger {
         acked: &acked,
         pending: None,
@@ -4687,19 +4699,21 @@ fn a_key_under_an_acknowledged_cover_is_judged_by_the_get_and_bytes_marks_as_eve
     };
     let marks = |got: Got| {
         let mut served: BTreeMap<u8, Got> = KEYS.map(|key| (key, Got::Missing)).collect();
+        served.insert(beside, Got::Bytes(kept.clone()));
         served.insert(n, got);
         prefix_and_marks(&ledger, &start, &served).1
     };
-    let unanswered = marks(Got::Other(UNANSWERED.to_owned()));
+    let failure = Fetched::Failed(crate::net::Status::IntegrityError);
+    let failed = marks(Got::Other(format!("{failure:?}")));
     let foreign = marks(Got::Bytes(unwritten));
     let marked = |marks: &[String], mark: &str| marks.iter().any(|of| of.starts_with(mark));
     assert_eq!(
         [
-            marked(&unanswered, "GET: object 1 "),
-            marked(&foreign, "BYTES: object 1 "),
+            marked(&failed, "GET: object 9 "),
+            marked(&foreign, "BYTES: object 9 "),
         ],
         [true, true],
-        "GET over {unanswered:?}, BYTES over {foreign:?}"
+        "GET over {failed:?}, BYTES over {foreign:?}"
     );
 }
 
