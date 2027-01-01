@@ -1132,25 +1132,24 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
 #[test]
 fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     bounded(|bound| {
-        // The first attempt is a default point under a limit of 11 s, a second more than the
-        // tool gives `fio --version`: its own bound of 42 s stands behind the 29 s in which the
-        // command may return. A later attempt states its seconds, so that its own bound stands
-        // 25 s behind its limit, where the time for the command's return ends.
+        // Every attempt is the default point under a limit of `bound + 1` s, a second more on
+        // the first than the tool gives `fio --version`. `--start-at-us` holds the point's load
+        // back to 11 s ahead of the limit's end, on the clock that `begun` is read from, so the
+        // point's own bound of 42 s ends 31 s behind the limit on every attempt, past the 29 s
+        // in which the command may return. A longer limit gives the starts ahead of the load
+        // more room and the load itself none.
         let limit = bound + 1;
-        let (length, returns) = match bound {
-            10 => (String::new(), 29),
-            _ => (format!(" --seconds {}", limit - 5), 25),
-        };
         let cell = Cell::new("measure-raw-limit");
         cell.write("behavior", "exec sleep 600\n");
+        let begun = Instant::now();
+        let at = now_us().expect("the clock") + (limit - 11) * 1_000_000;
         let line = format!(
-            "{} --cpus 0 --limit-s {limit} {POINT}{length}",
+            "{} --cpus 0 --limit-s {limit} {POINT} --start-at-us {at}",
             cell.drive(0)
         );
-        let begun = Instant::now();
         let end = std::time::SystemTime::now() + Duration::from_secs(limit);
         let refusal = cell
-            .run(Word::Point, &line)
+            .run_from(Word::Point, &line, begun)
             .expect_err("a run past the limit");
         let took = begun.elapsed();
         let id = fs::read_to_string(cell.at("fio.pid")).unwrap_or_default();
@@ -1163,12 +1162,10 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         }
         let started = fs::metadata(cell.at("fio.pid")).and_then(|made| made.modified());
         if !(whole && started.is_ok_and(|started| started < end)) {
-            if !refusal.starts_with("--seconds ") {
-                missed(limit, took, &refusal);
-            }
+            missed(limit, took, &refusal);
             return false;
         }
-        let within = Duration::from_secs(limit)..Duration::from_secs(limit + returns);
+        let within = Duration::from_secs(limit)..Duration::from_secs(limit + 29);
         assert!(within.contains(&took), "{took:?}");
         assert_eq!(
             refusal,
