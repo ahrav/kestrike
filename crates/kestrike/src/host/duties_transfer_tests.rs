@@ -7516,6 +7516,10 @@ struct WatchedExit {
     /// The health bit behind the tenure, behind three turns in order: over the status the exit turn left, over the
     /// stored record, and over a stipulated successor's `Starting` status.
     behind: [bool; 3],
+    /// The health bit behind the first of those three turns, read one microsecond past the staleness bound with no
+    /// further turn: the record and the agent's rows stand as that turn left them, the last receipt is no longer fresh,
+    /// the agent's last turn is as old as the receipt, and the silence behind it is inside the restart grace.
+    between: bool,
     /// The health bit behind one more turn, between the first and the second of those three, which takes no status and
     /// syncs the record that the first synced, past the staleness bound behind it: at that turn of the agent's clock
     /// the last receipt is no longer fresh, and the silence behind it is inside the restart grace.
@@ -7597,6 +7601,7 @@ fn watched_exit(
     // The turns from here on stand in `behind`, so the turns with no status are those beside the duties alone.
     let idle = idle.take();
     let ended = turn(None);
+    let between = (agent.borrow()).healthy(now.get() + crate::host::agent::STALE_US + 1);
     now.set(now.get() + crate::host::agent::STALE_US);
     let stale = turn(None);
     trails.set(false);
@@ -7613,6 +7618,7 @@ fn watched_exit(
         records: (read, left.record),
         took: took.into_inner(),
         behind: [ended, synced, succeeded],
+        between,
         stale,
         idle,
         successor: starting.ended,
@@ -7623,10 +7629,13 @@ fn watched_exit(
 /// under. Under `Held` the host reads unhealthy at each `Withdrawn` status while the record the agent syncs still names
 /// the owner with its standby, and healthy again once that record names the target or a stipulated successor's
 /// `Starting` status carries the exit's own label. A hold does not end with the freshness of its status: behind the
-/// exit's turn the agent turns once more past the staleness bound, over no status and the record as that turn read it,
-/// and the bit is the bit of that turn, which a rule that counts a hold only while its receipt is fresh turns healthy,
-/// by the time the bit is asked at as by the agent's own last turn. Under `Rerun` and under none the host reads healthy
-/// at each status, at each turn beside the duties that took no status, behind the tenure and past the staleness bound.
+/// exit's turn the bit is read one microsecond past the staleness bound with no further turn, and the agent then turns
+/// once more past that bound, over no status and the record as that turn read it. At both readings the bit is the bit
+/// of the exit's turn. A rule that counts a hold only while its receipt is fresh turns it healthy: by the time the bit
+/// is asked at, at both; by the agent's own last turn, at the second alone. A rule that gives a hold out only while the
+/// agent's last turn is fresh turns it healthy at the first alone, where no turn stands at the time asked. Under
+/// `Rerun` and under none the host reads healthy at each status, at each turn beside the duties that took no status,
+/// behind the tenure and past the staleness bound.
 /// Under `Held` it reads healthy at each turn that took no status ahead of the first `Withdrawn` status, the turns
 /// ahead of the first status among them, and a later such turn is held to no bit. The
 /// four cases are a requested restart, a transfer the store commits beside a prompt sync and beside a trailing one, and
@@ -7708,6 +7717,11 @@ fn a_planned_exit_under_the_label_held_reads_unhealthy_until_the_record_moves_or
                 (watched.behind, watched.successor),
                 (behind.map(under), Some(ended)),
                 "{arm}: the health bit behind the tenure"
+            );
+            assert_eq!(
+                watched.between,
+                under(behind[0]),
+                "{arm}: the health bit behind the exit's turn, past the staleness bound and inside the grace, with no turn there"
             );
             assert_eq!(
                 watched.stale,
