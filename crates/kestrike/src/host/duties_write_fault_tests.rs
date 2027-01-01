@@ -2093,7 +2093,7 @@ fn each_report_behind_a_loop_of_tenures_that_end_on_failed_writes_carries_an_end
         .filter_map(|(_, entry)| Some(entry.as_ref()?.0))
         .collect();
     assert_eq!(carried.len(), behind.len(), "{behind:?}");
-    assert_eq!(heard.fired, 1, "{behind:?}");
+    assert_eq!(heard.fired, behind.len(), "{behind:?}");
 }
 
 #[test]
