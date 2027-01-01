@@ -8786,9 +8786,10 @@ impl Given {
 /// # Errors
 ///
 /// The first reading that differs, in this order: a row that refuses leaves no resident entry; the outcome is the
-/// case's; an open attach installs exactly the untouched set, so no entry of the damage set; the four counts and
-/// the form are the case's; the attach's report and the medium's first hole, as the test's reader decodes it, show
-/// the row's class, with that reader's verdict and the entries of its final set for `attach-unreadable`,
+/// case's; an open attach installs exactly the untouched set, each entry once, so no entry of the damage set; the
+/// four counts and the form are the case's, and the recovery report counts as many entries installed as the pool
+/// holds resident; the attach's report and the medium's first hole, as the test's reader decodes it, show
+/// the row's class, with that reader's verdict and the number of entries of its final set for `attach-unreadable`,
 /// `header-session` and `attach-stale-write`.
 fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], String> {
     let damage = written.damaged(walk);
@@ -8812,13 +8813,15 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     };
     let left = lacking(&untouched, &shown.installed);
     let outside = lacking(&shown.installed, &untouched);
-    if !refuses && !(outside.is_empty() && left.is_empty()) {
+    let once = shown.installed.len() == untouched.len();
+    if !refuses && !(outside.is_empty() && left.is_empty() && once) {
         return Err(format!(
             "an open attach installs the untouched set alone: {} entries installed outside it, {} of its {} not \
-             installed, by allocation {outside:x?} and {left:x?}",
+             installed, by allocation {outside:x?} and {left:x?}, of {} drained",
             outside.len(),
             left.len(),
-            untouched.len()
+            untouched.len(),
+            shown.installed.len()
         ));
     }
     let counts = [shown.resident, damage.len(), untouched.len(), left.len()];
@@ -8829,6 +8832,12 @@ fn judged(walk: &Walk, written: &Written, shown: &Shown) -> Result<[usize; 4], S
     };
     if (counts, form) != (stated, cost) {
         return Err(format!("the counts and the form are {counts:?} {form:?}"));
+    }
+    if shown.warm.installed != shown.resident as u64 {
+        return Err(format!(
+            "the counts and the form are {counts:?} {form:?}, and the recovery report counts {} entries installed",
+            shown.warm.installed
+        ));
     }
     if !(walk.class)(shown) {
         return Err(format!(
@@ -9525,8 +9534,8 @@ fn control_a_refusal_read_with_another_outcome_fails_the_attach_table_by_its_out
 }
 
 /// Control of the judge's third reading, the installed set of an open attach. The attach of `unit-chunk` opens and
-/// installs its 43 untouched entries; read with one of them left out of the installed set, it fails the judge by
-/// the set.
+/// installs its 43 untouched entries; read with one of them left out of the installed set, or with one of them in it
+/// twice, it fails the judge by the set.
 #[test]
 fn control_an_open_attach_read_without_an_untouched_entry_fails_the_attach_table_by_its_installed_set()
  {
@@ -9539,15 +9548,34 @@ fn control_an_open_attach_read_without_an_untouched_entry_fails_the_attach_table
         ),
         "{refused}"
     );
+    let refused = misread("unit-chunk", |shown| {
+        shown.installed.extend_from_within(..1);
+    });
+    assert_eq!(
+        refused,
+        "an open attach installs the untouched set alone: 0 entries installed outside it, 0 of its 43 not installed, \
+         by allocation [] and [], of 44 drained"
+    );
 }
 
 /// Control of the judge's fourth reading, the counts and the form. The attach of `suffix-damage` refuses and is
 /// droppable by the volume's rule; read as not droppable, it fails the judge by the form, a hold where the case
-/// states a drop.
+/// states a drop. Read with a recovery report of one entry installed beside a pool that holds none, it fails by the
+/// counts, and so does the open attach of `unit-chunk` read with a report of one entry fewer than its pool holds.
 #[test]
 fn control_a_droppable_refusal_read_as_a_hold_fails_the_attach_table_by_its_counts_and_form() {
     let refused = misread("suffix-damage", |shown| shown.droppable = false);
     assert_eq!(refused, "the counts and the form are [0, 1, 51, 51] Hold");
+    let refused = misread("suffix-damage", |shown| shown.warm.installed = 1);
+    assert_eq!(
+        refused,
+        "the counts and the form are [0, 1, 51, 51] Drop, and the recovery report counts 1 entries installed"
+    );
+    let refused = misread("unit-chunk", |shown| shown.warm.installed = 42);
+    assert_eq!(
+        refused,
+        "the counts and the form are [43, 9, 43, 0] Installs, and the recovery report counts 42 entries installed"
+    );
 }
 
 /// Control of the judge's fifth reading, the row's class. The attach of `unit-chunk` reports a failed chunk check
