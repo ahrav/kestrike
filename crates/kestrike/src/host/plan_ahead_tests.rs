@@ -27,6 +27,8 @@ struct Pause {
     ended: Vec<UploadOutcome>,
     /// `gets[0]` and `gets[1]` store `(count, longest_us)` for GETs that complete before and during the pause, respectively.
     gets: [(u64, u64); 2],
+    /// The longest time that a GET sent ahead of the pause's end stood without its object, one that never completed among them.
+    oldest_us: u64,
     published_behind: [u64; 2],
     report: Option<PutReport>,
 }
@@ -79,6 +81,9 @@ fn paused(pause_us: u64) -> (u32, Pause) {
         }
         if fetch.is_none() {
             asked = now;
+        }
+        if asked < until {
+            seen.oldest_us = seen.oldest_us.max(now - asked);
         }
         if let Some((outcome, bytes)) = get(second, &mut fetch, read_key(read), now) {
             assert_eq!((outcome, bytes == object), (Fetched::Complete, true));
@@ -135,7 +140,11 @@ fn the_other_goes_on(pause_us: u64, each: u32, seen: &Pause) {
     );
     let [(calm, calm_us), (inside, inside_us)] = seen.gets;
     assert!(
-        calm_us.max(inside_us) <= GET_US,
+        calm > 0 && inside > 0,
+        "GETs complete ahead of the pause and in it: {seen:?}"
+    );
+    assert!(
+        calm_us.max(inside_us).max(seen.oldest_us) <= GET_US,
         "the answers to PUTs hold a GET for one turn at most: {seen:?}"
     );
     assert!(
