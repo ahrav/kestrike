@@ -9401,11 +9401,12 @@ fn a_name_of_host_in_a_trailing_comment_of_a_lane_script_line_is_no_name_a_lane_
 /// An array in the command's place is one that the script assigns once, by a list that is a Cargo
 /// command up to its word `cargo`. The lane's own `lab_rustdoc` is, through two arrays more, and an
 /// assignment of it in a comment is none. Each of
-/// the last five rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
+/// the last seven rows of `read` has an array that is none: one holds a `--` behind its `cargo test`,
 /// where Bash hands the path to the test executable, one gets those words by a second assignment,
 /// one gets a `--` as an element whose subscript holds brackets of its own,
-/// one ends in itself, and one opens with an assignment and no `env`, where Bash takes the expanded
-/// word for the command's name.
+/// one ends in itself, one opens with an assignment and no `env`, where Bash takes the expanded
+/// word for the command's name, and two hand `env` an option behind an assignment, in one list and
+/// through two, where `env` takes the option for the command's name.
 ///
 /// A line that assigns `TSAN_FILTERS[3]` puts a value in the place of a filter of the lane's list, so
 /// it takes a refusal of its own beside the one of its path.
@@ -9588,6 +9589,8 @@ fn a_path_that_names_a_documentation_case_in_the_lane_script_is_no_name_a_lane_r
         "nested=(cargo)\nnested[${#nested[@]}]=--\nstep a deadline 1m \"${nested[@]}\" test --skip --doc PATH\n",
         "ring=(env \"${ring[@]}\")\nstep a deadline 1m \"${ring[@]}\" test --doc PATH\n",
         "doc=(FLAG=on cargo)\nstep a deadline 1m \"${doc[@]}\" test --doc PATH\n",
+        "late=(env FLAG=on -u RUSTFLAGS cargo)\nstep a deadline 1m \"${late[@]}\" test --doc PATH\n",
+        "unset=(-u RUSTFLAGS cargo)\nlater=(env FLAG=on \"${unset[@]}\")\nstep a deadline 1m \"${later[@]}\" test --doc PATH\n",
     ];
     let unread = [
         "step doctests deadline 6m cargo \"+$NIGHTLY\" test --locked --doc PATH\n",
@@ -11984,12 +11987,20 @@ fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
 /// Bash runs a Cargo command that stands on a line only where the words ahead of `cargo` run what
 /// follows them. With the registry's rows of the keeper of [`CHURN_CASE`] gone, each line names a test
 /// of it behind such words.
-/// - Run, with no problem: behind assignments; behind the script's `step` or `judged` with a name,
-///   its `deadline` with a limit and an `env` with its operands; and behind the operator that ends
-///   another command.
+/// - Run, with no problem: behind assignments, a profile's value and the target directory among them;
+///   behind the script's `step` or `judged` with a name, its `deadline` with a limit and an `env` with
+///   its operands; and behind the `;`, `&` or `|` that ends another command, also where that command
+///   ends a list of `&&`.
 /// - Not run, so that the name is refused and the keeper keeps its problem: as the words that `printf`
 ///   formats and `echo` prints, where `cargo` is the value of `env`'s `-u` or the file of a
-///   redirection, and behind an assignment that `step` takes for the command's name.
+///   redirection, behind an assignment that `step` takes for the command's name, and behind an option
+///   that `env` takes for the command's name, since an assignment stands ahead of it.
+/// - Run in another build, where the Loom build leaves the keeper's module out and Cargo passes with no
+///   test: behind an assignment of a variable that gives the compiler its flags or its program, for the
+///   command, through `env` and by another command of the line. The name is refused.
+/// - Behind `&&` or `||`, where the command ahead decides whether Bash runs this one, also through a
+///   pipe of the same arm. The reader asks no command for its status and refuses the name behind `true &&`
+///   as well, which Bash runs.
 #[test]
 fn a_command_that_the_words_ahead_of_it_do_not_run_answers_for_no_keeper() {
     const COMMAND: &str = "cargo test -p kestrike --lib -- --exact";
@@ -11997,7 +12008,11 @@ fn a_command_that_the_words_ahead_of_it_do_not_run_answers_for_no_keeper() {
         "FLAG=on ",
         "step extra deadline 1m env -u RUSTFLAGS FLAG=on ",
         "judged seen ",
-        "true && ",
+        "CARGO_PROFILE_DEV_OPT_LEVEL=1 CARGO_TARGET_DIR=t ",
+        "true; ",
+        "true & ",
+        "true | ",
+        "false && true; ",
     ];
     let refused = vec![
         format!("the module storage::churn_tests:: of storage{NO_LANE}"),
@@ -12011,6 +12026,17 @@ fn a_command_that_the_words_ahead_of_it_do_not_run_answers_for_no_keeper() {
         "step extra env -u ",
         "echo x >& ",
         "step extra FLAG=on ",
+        "step extra env FLAG=on -u RUSTFLAGS ",
+        "RUSTFLAGS='--cfg loom' ",
+        "step extra deadline 1m env CARGO_BUILD_RUSTFLAGS='--cfg loom' ",
+        "export RUSTFLAGS='--cfg loom'; ",
+        "CARGO_PROFILE_DEV_RUSTFLAGS='--cfg loom' ",
+        "RUSTC_WRAPPER=/bin/false ",
+        "false && ",
+        "true || ",
+        "true && ",
+        "false && true | ",
+        "false && true |& ",
     ];
     let rows: Vec<_> = (run.iter().map(|ahead| (*ahead, vec![])))
         .chain(not_run.iter().map(|ahead| (*ahead, refused.clone())))

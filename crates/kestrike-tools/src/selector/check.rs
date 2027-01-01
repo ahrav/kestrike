@@ -5575,14 +5575,14 @@ static DOC_NAME: LazyLock<Regex> = LazyLock::new(|| {
 static DOC_COUNT: LazyLock<Regex> = LazyLock::new(|| compiled(r#"^:[0-9]+['"]\)?$"#));
 
 /// `CARGO_LIST` matches the text between the parentheses of an array that holds a Cargo command up to
-/// its word `cargo`. Group 1 is an `env` that opens it, and group 2 the operands ahead of the
-/// command's word: any options `-u NAME`, words `"$NAME"` and assignments of a name or of `"$NAME"`.
-/// At the end stands `cargo`, `cargo` with a
-/// toolchain word of the form `"+$NAME"`, or `"${NAME[@]}"`, whose name is group 3.
+/// its word `cargo`. Group 1 is an `env` that opens it, and the operands ahead of the command's word
+/// are group 2, any options `-u NAME`, and behind them group 3, words `"$NAME"` and assignments of a
+/// name or of `"$NAME"`. At the end stands `cargo`, `cargo` with a
+/// toolchain word of the form `"+$NAME"`, or `"${NAME[@]}"`, whose name is group 4.
 static CARGO_LIST: LazyLock<Regex> = LazyLock::new(|| {
     let name = "[0-9A-Za-z_]+";
     compiled(&format!(
-        r#"^\s*(env\s+)?((?:(?:-u\s+{name}|"\${name}"|{name}=(?:{name}|"\${name}"))\s+)*)(?:cargo(?:\s+"\+\${name}")?|"\$\{{({name})\[@\]\}}")\s*$"#
+        r#"^\s*(env\s+)?((?:-u\s+{name}\s+)*)((?:(?:"\${name}"|{name}=(?:{name}|"\${name}"))\s+)*)(?:cargo(?:\s+"\+\${name}")?|"\$\{{({name})\[@\]\}}")\s*$"#
     ))
 });
 
@@ -5607,10 +5607,11 @@ static ASSIGNED: LazyLock<Regex> = LazyLock::new(|| {
 /// script assigns the array once, by a list that [`CARGO_LIST`] matches, and so each array that such a
 /// list ends in. Operands ahead of `cargo` are `env`'s: a list holds them only behind an `env` of its own
 /// or of a list that ends in it, since Bash takes an expanded `NAME=VALUE` that opens a command for the
-/// command's name. A variable that a list names is not followed, and no command that fills an array
-/// otherwise, as `read -a`, is seen.
+/// command's name, and `env` takes its options ahead of its assignments, so none stands behind an
+/// assignment of an outer list either. A variable that a list names is not followed, and no command that
+/// fills an array otherwise, as `read -a`, is seen.
 fn holds_cargo(script: &str, name: &str) -> bool {
-    let (mut name, mut seen, mut env) = (name, BTreeSet::new(), false);
+    let (mut name, mut seen, mut env, mut settled) = (name, BTreeSet::new(), false, false);
     while seen.insert(name) {
         let assigned = compiled(&format!(r"{}(?:\(([^()]*)\))?", assignment(name)));
         let mut places = assigned.captures_iter(script);
@@ -5621,11 +5622,14 @@ fn holds_cargo(script: &str, name: &str) -> bool {
         let Some(list) = list.and_then(|list| CARGO_LIST.captures(list)) else {
             return false;
         };
-        env |= list.get(1).is_some();
-        if !env && !list[2].is_empty() {
+        let (own, options, assignments) = (list.get(1).is_some(), &list[2], &list[3]);
+        (env, settled) = (env || own, settled && !own);
+        let operands = !(options.is_empty() && assignments.is_empty());
+        if (operands && !env) || (settled && !options.is_empty()) {
             return false;
         }
-        let Some(inner) = list.get(3) else {
+        settled |= !assignments.is_empty();
+        let Some(inner) = list.get(4) else {
             return true;
         };
         name = inner.as_str();
@@ -6597,15 +6601,36 @@ const VALUED: [&str; 6] = [
     "--shuffle-seed",
 ];
 
+/// `builds_otherwise` is true where `word` gives a value to a variable by which Cargo can build other
+/// tests than the ones whose lists judge a name, or run them by another program: each whose name holds
+/// `RUSTFLAGS`, and each that opens with `RUSTC` or `CARGO_`, but for `CARGO_TARGET_DIR` and the
+/// values of a profile, `CARGO_PROFILE_*`. Those two are what the options `--target-dir` and
+/// `--profile` give, which [`cargo_test`] takes.
+fn builds_otherwise(word: &Word) -> bool {
+    let Some((name, _)) = word.text.split_once('=') else {
+        return false;
+    };
+    let name = name.strip_suffix('+').unwrap_or(name);
+    let kept = name == "CARGO_TARGET_DIR" || name.starts_with("CARGO_PROFILE_");
+    name.contains("RUSTFLAGS") || name.starts_with("RUSTC") || (name.starts_with("CARGO_") && !kept)
+}
+
 /// `runs` is true where Bash runs the command behind `ahead`, the words of `code`, one line's code,
-/// ahead of it. It reads the words behind the last one that ends another command, which ends in `;`,
+/// ahead of it, and runs it in the build that the lists judge. It reads the words behind the last one
+/// that ends another command, which ends in `;`,
 /// `&` or `|` and in no redirection's `<&`, `>&` or `>|`. Each of them
 /// is text alone. They stand in this order, and each part can be left out: assignments;
 /// the lane script's `step` or `judged` with a name; its `deadline` with a limit; and `env` with
-/// operands, which are options `-u NAME` and assignments. Every other word, as `printf` and `echo`,
+/// operands, which are options `-u NAME` and behind them assignments: GNU `env` takes an option behind
+/// an assignment for the command's name. Every other word, as `printf` and `echo`,
 /// takes the command for its own operands, or runs it in a form that the lane script does not use, as
 /// `exec` and `then`: the function answers no for both. It judges the line alone, so it sees no
 /// command that an earlier line leaves open.
+///
+/// It answers no as well where a word of the line ahead of the command, one of another command among
+/// them, [`builds_otherwise`], and where the command stands behind a `&&` or a `||` of its list, which a
+/// `;` or a single `&` ends and a pipe does not: whether Bash runs it there is the word of a command
+/// that the function asks nothing, `true` among them.
 fn runs(code: &str, ahead: &[Word]) -> bool {
     let ends = |word: &Word| {
         let redirection = ["<&", ">&", ">|"]
@@ -6613,6 +6638,17 @@ fn runs(code: &str, ahead: &[Word]) -> bool {
             .any(|open| word.shell.ends_with(open));
         word.closes(&[';', '&', '|']) && !redirection
     };
+    let goes_on = |word: &Word| {
+        ["&&", "|", "|&"]
+            .iter()
+            .any(|join| word.shell.ends_with(join))
+    };
+    let list = ahead.iter().rposition(|word| ends(word) && !goes_on(word));
+    let list = &ahead[list.map_or(0, |at| at + 1)..];
+    let decides = |word: &Word| word.shell.contains("&&") || word.shell.contains("||");
+    if ahead.iter().any(builds_otherwise) || list.iter().any(decides) {
+        return false;
+    }
     let own = ahead.iter().rposition(ends);
     let own = &ahead[own.map_or(0, |at| at + 1)..];
     let mut rest = own.iter().peekable();
@@ -6624,11 +6660,12 @@ fn runs(code: &str, ahead: &[Word]) -> bool {
         }
     }
     if rest.next_if(|word| word.text == "env").is_some() {
-        while let Some(word) = rest.next_if(|word| word.text == "-u" || assigns(code, word)) {
-            if word.text == "-u" && rest.next().is_none() {
+        while rest.next_if(|word| word.text == "-u").is_some() {
+            if rest.next().is_none() {
                 return false;
             }
         }
+        while rest.next_if(|word| assigns(code, word)).is_some() {}
     }
     rest.next().is_none() && own.iter().all(|word| word.shell.is_empty())
 }
