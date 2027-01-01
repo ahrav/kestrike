@@ -1058,6 +1058,39 @@ fn a_shard_whose_owner_s_last_report_is_refused_pages_at_the_bound_once_its_host
     fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
 }
 
+/// The owner's instance has ended and every read of its report fails. A directory that retires the host proves its loss
+/// by itself; the loss of an active host needs reads that answer.
+#[test]
+fn a_retired_host_whose_instance_has_ended_pages_at_the_bound_where_its_report_s_read_fails() {
+    for retired in [true, false] {
+        let mut cell = served_cell(1);
+        let owner = cell.shard(1).owner;
+        if retired {
+            cell.list(owner, DirectoryState::Retired);
+        }
+        cell.lose(owner.get());
+        cell.fixture.world.faults.reports.insert(owner);
+        let mut parts = Vec::new();
+        for at in 0..2 * BOUND_TICKS {
+            publish(&mut cell, |_, _| Vec::new());
+            let tick = acted(&mut cell);
+            let hosts = &tick.survey.observation().zone.as_ref().unwrap().hosts;
+            let held = hosts.iter().find(|held| held.entry.host == owner).unwrap();
+            let lost = held.verdict == HostEvidence::Lost;
+            assert_eq!((lost, held.down), (retired, true), "tick {at}");
+            // The owner's last report stays fresh for three ticks.
+            let runs = retired && at >= FRESH_TICKS;
+            assert_eq!(clock(&tick).is_some(), runs, "retired {retired}, tick {at}");
+            parts.push(tick.part);
+        }
+        assert_eq!(cell.shard(1).owner, owner);
+        match retired {
+            true => fires_first_at(UNSERVED, &parts, FRESH_TICKS + BOUND_TICKS),
+            false => assert_eq!(fired_on_parts(UNSERVED, &parts), 0),
+        }
+    }
+}
+
 #[test]
 fn a_retired_owner_that_can_still_serve_pages_nobody_where_its_service_is_unread() {
     for (silent, ended) in [(true, false), (false, false), (false, true)] {
