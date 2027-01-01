@@ -245,8 +245,9 @@ fn wait_us(change: Option<Change>) -> u64 {
 }
 
 /// Puts a body of `len` bytes over a link that makes `change` on the way to the owner, then gets the key over
-/// a link that changes nothing. Returns how the put ended, what the get's caller saw, and the put's carrier.
-fn put_over(len: usize, change: Option<Change>) -> (Outcome, Saw, Carrier) {
+/// a link that changes nothing. Returns how the put ended with the count of puts the owner published by the
+/// scene's end, what the get's caller saw, and the put's carrier.
+fn put_over(len: usize, change: Option<Change>) -> ((Outcome, u64), Saw, Carrier) {
     let body = body(len);
     let mut shown = None;
     scene(SEED, |mut scene| {
@@ -257,7 +258,9 @@ fn put_over(len: usize, change: Option<Change>) -> (Outcome, Saw, Carrier) {
         let id = scene.submit(key(1), Request::Get, &[], WAIT_US);
         let read = saw(&scene.end(id, ROUNDS), &body, change);
         scene.drain();
-        shown = Some((put.outcome, read, carrier));
+        let owner = scene.owner.as_ref().expect("an owner stands");
+        let published = owner.put_report().published;
+        shown = Some(((put.outcome, published), read, carrier));
     });
     shown.expect("the scene ran")
 }
@@ -313,7 +316,11 @@ fn assert_whole(pieces: &BTreeSet<(usize, usize)>, (len, fewest): (usize, usize)
 fn a_body_of_each_length_comes_back_byte_for_byte() {
     for (len, fewest) in LENGTHS {
         let (put, read, carrier) = put_over(len, None);
-        assert_eq!((put, read), (Outcome::Published, Saw::Bytes), "{len} bytes");
+        assert_eq!(
+            (put, read),
+            ((Outcome::Published, 1), Saw::Bytes),
+            "{len} bytes"
+        );
         assert_whole(&carrier.pieces, (len, fewest));
         let (read, carrier) = get_over(len, None);
         assert_eq!(read, Saw::Bytes, "{len} bytes");
@@ -367,22 +374,24 @@ fn a_put_whose_piece_first_arrives_changed_publishes_the_bytes_it_was_given() {
             let (put, read, carrier) = put_over(len, Some(Change { at, copies }));
             assert_eq!(
                 (put, read, carrier.changed),
-                (Outcome::Published, Saw::Bytes, 1),
+                ((Outcome::Published, 1), Saw::Bytes, 1),
                 "{len} bytes, byte {at}"
             );
         }
     }
 }
 
-/// A piece arrives at the owner with one byte changed each time it is sent: the put does not end well, and a
-/// get behind it gives no byte.
+/// A piece arrives at the owner with one byte changed each time it is sent: the put does not end well, the owner
+/// publishes nothing, and a get behind it gives no byte. An owner that publishes the changed body and tells its
+/// client nothing passes the first and the last: its get ends in an error, as the stored bytes fail their check.
 #[test]
 fn a_put_whose_piece_always_arrives_changed_does_not_publish() {
     for (len, _) in LENGTHS {
         for at in outer_places(&put_over(len, None).2.pieces) {
             let copies = Copies::Every;
             let (put, read, carrier) = put_over(len, Some(Change { at, copies }));
-            assert_ne!(put, Outcome::Published, "{len} bytes, byte {at}");
+            assert_ne!(put.0, Outcome::Published, "{len} bytes, byte {at}");
+            assert_eq!(put.1, 0, "the owner published: {len} bytes, byte {at}");
             assert!(
                 matches!(read, Saw::NoByte(_)),
                 "the owner never received the body: {len} bytes, byte {at}"
