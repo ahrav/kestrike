@@ -914,7 +914,9 @@ makes, `pure val J = 4` by `pure val J = 3` and by `pure val J = 5`, took the SH
 module behind it. `blobs` of the two suffix heads names the blob of that module, and `PROVENANCE` of
 `tests/quint_suffix.rs` holds the second head whole. The tool `suffix_fixtures` wrote the 40 replay traces
 at that commit. The cases that the family adds, those of the ring and of the journal command among them,
-stand in `added_cases.json` and take no row of these recordings.
+stand in `added_cases.json` and take no row of these recordings. Behind that commit, the mutations of
+`suffix-mutant-transfer-unsealed` and `suffix-mutant-transfer-with-open-block` in `suffix_recorded.json`
+lost the line feed at the end of each text, which leaves the copy of the model as it was.
 The preservation model that holds the committed coverage, with the `quint/joins.qnt` whose projection
 `coveragePreserve` commits it, was laid this way under four recordings. In `preserve_recorded.json` and
 `preserve_cli_recorded.json`: the pin and each digest of a copy of the model, mutated or not. In

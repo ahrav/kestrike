@@ -17,21 +17,22 @@ change of a file under it sets each credited row of that ledger to `open`. With
 credit of the other eight. The list of the older contract is the one that stood
 before the 33 rows came, with one path more, 25 in all:
 `crates/kestrike/src/storage/volume/tick.rs`, on which its row
-`d-closed-release-recovers-intact` leans. A row that leans on a file opens again
-when that file changes.
+`d-closed-release-recovers-intact` leans. Since that file is frozen there, a
+change of it opens each credited row of the older ledger.
 
-The new contract freezes 195 paths. Fifteen belong to no one row: the row judge
-with its launcher and its lane, the tool `reproduce-test` by which it runs a
-row's test again under the mutant, the readers of that test's outcome and of its
-text, the files of the toolchain with the manifest that names the test targets,
-and the contract's own policy and project file. The other 180 come from the
-rows: the file of each row's statement and of its mutant, which the ledger
-names, and the files that were found under the row's tests, which
+With this change the new contract freezes 195 paths. Fifteen belong to no one
+row: the row judge with its launcher and its lane, the tool `reproduce-test` by
+which it runs a row's test again under the mutant, the readers of that test's
+outcome and of its text, the files of the toolchain with the manifest that names
+the test targets, and the contract's own policy and project file. The
+other 180 come from the rows: the file of each row's statement and of its
+mutant, which the ledger names, and the files that were found under the row's
+tests, which
 `verification/recovery-and-handoff/row-inputs.json` names:
 
 - `tests`: the files of the tests and controls that the row's `judge` selects;
-- `helpers`: the files of test modules found under those tests: what gives them a
-  history, an expected value or a verdict, the doubles of the device and the
+- `helpers`: the files of test modules found under those tests: what gives them
+  a history, an expected value or a verdict, the doubles of the device and the
   store, the draws of a seed, the oracle and the harness that starts a host.
   Four harness directories stand as directories;
 - `code`: a product file that the row's history leans on and that neither its
@@ -74,13 +75,17 @@ Limit: no check holds the table to the code. The list holds the files that
 five readings and a program found, and it is not proven complete. The program
 follows names from each test through the test modules of the crate. It reads no
 types, so it can name a file that a test does not run and miss one that it does.
-It does not follow a test helper that stands inside a product file; one such
-file, `crates/kestrike/src/net/packet.rs`, was added by hand, and there are
-others. Nor does it follow product code: a product file beyond a row's
-statement, mutant and `code` is not followed for that row, and where it stands
-in the list through another row, a change of it opens the whole ledger. A file
-that a row rests on and the list lacks is a gap to add, with its row, and a
-credit says what ran at its own commit.
+It does not follow a test helper that stands inside a product file. Files of
+that kind were added by hand where the helper sets a geometry, a budget, a
+hasher, a device's acceptance, an authority or a record, drives a step of a
+history or feeds a verdict. They stand under `crates/kestrike/src/storage/`,
+with `net/packet.rs` beside them. Left out are those of `net/owner.rs`,
+`net/client.rs` and `net/serve.rs`, most of which read a state, and those under
+`host/` and `failover/`. Nor does it follow product code: a product file beyond
+a row's statement, mutant and `code` is not followed for that row, and where it
+stands in the list through another row, a change of it opens the whole ledger.
+A file that a row rests on and the list lacks is a gap to add, with its row, and
+a credit says what ran at its own commit.
 
 Left out by name are `scripts/test-inventory.json`,
 `scripts/test-registry.json` and `verification/atomics/census.json`, which the

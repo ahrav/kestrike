@@ -124,7 +124,7 @@
         "text": "fn committed_marklog_traces_replay() {"
       },
       "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-marklog-trace-correspondence --job workspace --record marklog-trace-correspondence",
-      "bounds": "class simulation result; four of the 5 tests of the record marklog-trace-correspondence, over twelve committed traces of the mark-log model of quint/marklog.qnt, replayed against the store client's file log in a directory of the host and the store double; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these twelve traces and for no other schedule; limits, by the record: no committed trace holds a raise with no free slot, a failing log write, which is outside the model, or a torn slot; a read or a crash is one read_all call that returns before the replay writes the crash image, so the replay interrupts no client inside its log write; the replay reads the trace's file, store and ev and compares no mark, acked, before, after or turn of the model; the replay reads the file back through the file system, so it sees no sync; under the mutant, which leaves out the whole replacement of the file, the first test fails at the way the log recorded, ahead of its comparison of the file's slots, and the three others pass; at the commit of this run the record listed 4 tests and 6 controls, and it has since gained the test a_slot_of_another_shard_fails_the_reading_of_the_file and eleven controls: no run of this row has held them, and what the fifth test does under the mutant is not shown",
+      "bounds": "class simulation result; the 5 tests of the record marklog-trace-correspondence, over twelve committed traces of the mark-log model of quint/marklog.qnt, replayed against the store client's file log in a directory of the host and the store double; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these twelve traces and for no other schedule; limits, by the record: no committed trace holds a raise with no free slot, a failing log write, which is outside the model, or a torn slot; a read or a crash is one read_all call that returns before the replay writes the crash image, so the replay interrupts no client inside its log write; the replay reads the trace's file, store and ev and compares no mark, acked, before, after or turn of the model; the replay reads the file back through the file system, so it sees no sync; under the mutant, which leaves out the whole replacement of the file, the first test fails at the way the log recorded, ahead of its comparison of the file's slots, and the four others pass; the record's 17 controls ran in no run of this row",
       "assumptions": [
         "the store double stands for the store below its seam"
       ],
@@ -1212,6 +1212,791 @@
       },
       "oracle": "Record planned-handoff-to-a-target-of-one-pool-slot-fewer-resumes-ahead-of-the-withdrawal of verification/obligations.json, whose invariant reads: \"the machine of a transfer to the standby started and resumed with the cause target, and the tracked exit reads resumed-target\". The main arm writes the target's pair from the limits that a storage of 63 slots reports, and expects the resume, since that count is one below the owner's. No standby restarts on that storage. The control restarts the standby on storage of 64 slots.",
       "status": "open"
+    },
+    {
+      "id": "c-takeover-history-holds-each-loads-report-to-its-rows",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/report_match.rs",
+        "text": "fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names_it() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row c-takeover-history-holds-each-loads-report-to-its-rows --job workspace --record takeover-history-holds-each-loads-report-to-its-rows",
+      "bounds": "class simulation result; the 17 tests of the record takeover-history-holds-each-loads-report-to-its-rows, one of which holds its 2 controls, over the simulated device and the store double: histories of a takeover whose judge holds the owner's recovery report to the rows that the history recorded; of the invariant the row states the installed leg alone, that the installed count which a load reports, less the slots retired ahead of the harness's reading, is the number of Restore rows of its tenure, which is a premise of invariant 2; it is a count of a load, so the row shows no byte of an object and no membership; limits, by the record: the legs run in World::judged alone, and a history that fails by the oracle or by the ownership monitor returns that verdict ahead of them; a load that names no cut stays unjudged; the legs hold installed and failed_units and no other figure of the report, so the lost entries, the covered omissions and the exclusions by cause are not held; the rows are the harness's own reading of the resident slots behind the load, and no independent reconstruction of the storage history; under the mutant, which raises by one the count that the load hands the report at its commit, the true report fails the installed leg, and the change is caught elsewhere as well: ten further tests of the record fail beside this one",
+      "assumptions": [
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record takeover-history-holds-each-loads-report-to-its-rows, job workspace: the record's 17 tests and its 2 controls, both in net::takeover_history_tests::report_match::a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names_it, ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::report_match::a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names_it ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm.rs",
+        "old": "self.recovery.warm_installed(warm.installed);",
+        "new": "self.recovery.warm_installed(warm.installed + 1);",
+        "expect": "left: [\"a load's installed count differs from the restores of its tenure\"]"
+      },
+      "oracle": "Record takeover-history-holds-each-loads-report-to-its-rows of verification/obligations.json, whose invariant reads: \"on the lost arm the true report, 41 installed and 1 failed unit, passes both legs\". The count expected of the load is the number of Restore rows of its tenure, which the harness writes from the resident slots it reads behind the load; the test states the 41 kept entries by the nine that the damaged unit held.",
+      "status": "open"
+    },
+    {
+      "id": "b-coverage-write-covers-before-its-request-and-commits-each-merge",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/cache/coverage/index_tests.rs",
+        "text": "fn an_acknowledged_entry_stays_blocked_in_the_stored_pages_the_fencing_and_a_successor() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row b-coverage-write-covers-before-its-request-and-commits-each-merge --job workspace --record coverage-write-covers-before-its-request-and-commits-each-merge",
+      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; the 22 tests of the record coverage-write-covers-before-its-request-and-commits-each-merge, with its 5 controls in the live run, one of them inside one of the tests and the other four not under the mutant, over the store double's coverage pages, serial: 300 seeded histories of writes, raced requests, a foreign writer, timeouts that commit or not, unavailable re-reads and size limits, each with the key index and without it; of the invariant the row states what an acknowledged invalidation leaves in the store: each entry that a coverage write acknowledged is blocked by the stored pages behind that acknowledgment; no recovery loads anything in this test and no read is served, so the row shows the exclusion that a load takes and no load; limits, by the record: sampled histories over the store double; that a current index lists every chunk of a key rests on its build; under the mutant, which takes an interval that only overlaps or touches a stored one for one that the page blocks already, the first history's pages lack 28 of the 120 acknowledged entries behind their own steps, and six further tests of the record fail beside this one, by other texts; that the entries stay blocked behind the last step, in the fencing's own coverage and at a successor is what the record states beside it, and the text that is expected shows none of these three, only the reading behind each acknowledging step",
+      "assumptions": [
+        "the store double stands for the store below its seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record coverage-write-covers-before-its-request-and-commits-each-merge, job workspace: the record's 22 tests and the 5 controls the record names ran and passed in the lane's run",
+        "expect": "storage::cache::coverage::index_tests::an_acknowledged_entry_stays_blocked_in_the_stored_pages_the_fencing_and_a_successor ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/cache/coverage.rs",
+        "old": "blocked |= interval.within(other);",
+        "new": "blocked |= interval.meets(other);",
+        "expect": "left: Judgment { acknowledged: 120, lost_at_once: 28,"
+      },
+      "oracle": "Record coverage-write-covers-before-its-request-and-commits-each-merge of verification/obligations.json, whose invariant reads: \"each entry of the batch the fencing awaited when cover_end returned Ok(Cover::Done) is blocked by the exact blocked set of the stored pages at once\". The expected judgment counts no acknowledged entry lost: the test counts the entries of a batch that it handed in as acknowledged where the fencing ends that batch as Done, and reads what the stored pages block by Coverage::of_pages, the exact blocked set of stored page values.",
+      "status": "open"
+    },
+    {
+      "id": "c-damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/volume/suffix_sim_tests.rs",
+        "text": "fn a_durable_invalidate_block_damaged_above_the_certified_end_is_read_as_the_tail_and_no_read_returns_the_invalidated_version()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row c-damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version --job workspace --record damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version",
+      "bounds": "class simulation result; the 3 tests of the record damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version, with its 2 controls in the live run and not under the mutant, over the simulated device and the store double under scripted clocks: the history with the removal's block damaged at rest and its intact sibling, each on roots 0 to 499 and both on the pinned roots 33538, 7897 and 3857; of the invariant the row states its second half: behind an INVALIDATE whose coverage page is committed and whose durable removal block is damaged at rest, no read behind the takeover's warm load returns a byte of the invalidated version; that every bystander reads its own published bytes is what the record states beside it, and the mutant leaves it unshown; limits, by the record: every object is at version 0, so the exclusion is judged by key; the coverage page is laid by the helper and not by the owner's own coverage write; no refill by the invalidated key and no expiry as the removal; the atomic layout alone, and a certified end that the harness sets; the takeover's preempt runs on the harness's reservation table, a double apart from the device, so the row rests on neither END-foreign nor NEW-EXCLUSION; the store double answers every request; under the mutant, whose load asks the coverage for another key, the damaged arm alone serves the invalidated version, since a whole block's replay excludes the entry ahead of that question",
+      "assumptions": [
+        "DURABLE",
+        "the deployment assumption DEPLOYED-COMPOSITION (HOST-GATE is one of its stating places)",
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version, job workspace: the record's 3 tests and its 2 controls, storage::volume::warm::suffix_sim_tests::negative_control_an_invalidation_with_no_committed_coverage_write_serves_the_invalidated_version and storage::volume::warm::suffix_sim_tests::the_judgment_of_the_damaged_invalidate_block_history_rejects_the_omitted_count_of_the_other_arm, ran and passed in the lane's run",
+        "expect": "storage::volume::warm::suffix_sim_tests::a_durable_invalidate_block_damaged_above_the_certified_end_is_read_as_the_tail_and_no_read_returns_the_invalidated_version ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm.rs",
+        "old": ".excludes(&named.key, CacheVersion(named.version))",
+        "new": ".excludes(&[0; 32], CacheVersion(named.version))",
+        "expect": "no read behind the load returns a byte of the invalidated version: RemovalSeen { removal: Invalidated, at_rest: Damaged, draw: RemovalDraw { root: 0,"
+      },
+      "oracle": "Record damaged-removal-block-of-an-acknowledged-invalidate-serves-no-invalidated-version of verification/obligations.json, whose invariant reads: \"no read behind the load returns a byte of the invalidated version, judged before the exact reading by whether the read of the entry's key delivered no byte\". The test expects the read of the invalidated key to deliver no byte, by the removal that its history draws and not by the load's own count.",
+      "status": "open"
+    },
+    {
+      "id": "d-mc-certificate-handoff",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/grace_model.rs",
+        "text": "fn a_certificate_handed_from_certifier_to_reclaimers_releases_once() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row d-mc-certificate-handoff --job loom --module grace_model --record mc-certificate-handoff",
+      "bounds": "class bounded check; the 1 test of the record mc-certificate-handoff, with its 5 controls in the live run and not under the mutant, over the handoff kernel of the module grace_model over every schedule of its five loom threads within preemption bound 2, on loom 0.7.2: one slot, a certifier, a retiring writer, a reader whose right outlives its interval, and two reclaimers at the production pool gate over a loom word, the first with two attempts and the second with one; of the invariant the row states the gate's part in a slot's reuse: a holder of the gate reads and writes the table behind it only after the previous holder's access; limits: the kernel's service and reclaimers are the module's own code, so the row judges the release of the production gate and no call of the production service; no buffer, no extent and no device command stands in the kernel; by the record, the count of returns covers the returns of the gate-held reclaimer attempts of one execution and not the service pass behind the joins; under the mutant, which releases the gate with no ordering, two holders' writes of the table race; the order of the certificate's publication and acquisition, the slot's one return and its reuse are what the record states beside it, and the mutant leaves them unshown; the control that plants a second return of the slot rests on a fault of the model alone, and the row shows nothing about it",
+      "assumptions": [
+        "loom's model of threads and atomics, over the substitutions the module's head states, in which loom atomics stand for the index entry, the slot's record, the claimed bound and the gate's word, and the strength Model stands in for the production Sequential"
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "record mc-certificate-handoff, job loom, module grace_model: the record's 1 test and its 5 controls ran and passed in the lane's run",
+        "expect": "storage::grace_model::a_certificate_handed_from_certifier_to_reclaimers_releases_once ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/gate.rs",
+        "old": "self.gate.0.store(OPEN, Ordering::Release);",
+        "new": "self.gate.0.store(OPEN, Ordering::Relaxed);",
+        "expect": "Causality violation: Concurrent write accesses to `UnsafeCell`."
+      },
+      "oracle": "Record mc-certificate-handoff of verification/obligations.json, whose invariant reads: \"the gate orders each holder's table access after the previous holder's\". The expected order is loom's own cell causality over the table that every holder of the gate writes, and no value that the code under test returns.",
+      "status": "open"
+    },
+    {
+      "id": "d-long-run-churn-failed-terminal-control-fails-by-name",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/churn_tests.rs",
+        "text": "fn a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row d-long-run-churn-failed-terminal-control-fails-by-name --job workspace --package kestrike --target lib --test storage::churn_tests::a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal",
+      "bounds": "class simulation result; one exact test of the record long-run-churn-failed-terminal-control-fails-by-name, since another test of the record prints the same text at the same reading; the record states no class, and the form of its check gives this one; over the churn's storage on the simulated device: one aborted fill per last-terminal status with three writes held at the device, of which one ends failed while two stay outstanding; of the invariant the row states that a failed terminal is not the last one: behind it, with two writes of the fill still at the device, slot service leaves the fill's extent charged; limits: the simulated device posts the failed status, and no byte is read in this test, so the row shows no write that lands on a reused extent; a script holds and ends each write, so no race of a terminal with service is shown; under the mutant, which returns the fill's write right at its first failed terminal, service frees the extent beside the two outstanding writes; the custody behind the sibling's terminal and behind the idle round, the volume's two counters and the return behind the last terminal are what the test reads behind that point, and the mutant leaves them unshown; the record's five other tests and its 20 controls are no part of the row",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "the exact test storage::churn_tests::a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal of the record long-run-churn-failed-terminal-control-fails-by-name, job workspace, ran and passed in the lane's run",
+        "expect": "storage::churn_tests::a_failed_terminal_beside_held_writes_keeps_the_extent_until_the_last_terminal ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/write.rs",
+        "old": "let last = record.progress.outstanding_commands == 0;",
+        "new": "let last = !written || record.progress.outstanding_commands == 0;",
+        "expect": "an extent freed under an outstanding write"
+      },
+      "oracle": "Record long-run-churn-failed-terminal-control-fails-by-name of verification/obligations.json, whose invariant reads: \"with no plant the custody reading passes behind the failed terminal\". The test holds the two writes at the device by its own script and reads the slot's state behind service reporting full slot coverage; the expected state is any but Free.",
+      "status": "open"
+    },
+    {
+      "id": "d-a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill",
+      "property": {
+        "text": "An asynchronous operation that completes late, fails or is cancelled leaves unchanged what a recovery reads: the checkpoint that the store names and the journal above its cut.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 4"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/held_write.rs",
+        "text": "fn a_journal_block_failed_ahead_of_the_owners_kill_is_written_again_and_read_whole() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row d-a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill --job workspace --record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill",
+      "bounds": "class simulation result; the 4 tests of the record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill, with its 1 control in the live run and not under the mutant, over the simulated device and the store double: in this row's test one owner whose journal block write ends in a failed status, is written again and is durable ahead of the owner's kill, and the takeover behind it, under the pick of root 17; of the invariant the row states what the successor's load reports under BlockWrite::Atomic and DURABLE: four checkpoint entries plus three journal fills installed, and a certified end one past the final block that failed and was written again, which is a premise of invariant 4; limits, by the record: one kill of one owner and one write that fails once, inside the journal block's retry budget; the kill falls behind the durable second write, so no arm kills the owner between the failed terminal and that write; the status moved no byte, which is a property of the scripted fault and no guarantee of a device; the journal blocks hold INSERT records alone; under the mutant, whose load offers each certified end one block short, the objects served and the seven installed entries read as before, so the text shows the end alone, and two further tests of the record fail beside this one, the table at the same assertion under another pick and the payload unit's at the sibling's end; the checkpoint unit's and the payload unit's histories, and that the recovery reads what the sibling's does, are what the record states beside it, and the mutant leaves them unshown",
+      "assumptions": [
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill, job workspace: the record's 4 tests and its 1 control, net::takeover_history_tests::held_write::control_a_late_write_landed_on_a_unit_of_the_named_checkpoint_fails_retention, ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::held_write::a_journal_block_failed_ahead_of_the_owners_kill_is_written_again_and_read_whole ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm.rs",
+        "old": "(end > suffix.certified).then_some((suffix.session, end))",
+        "new": "(end > suffix.certified).then_some((suffix.session, end.saturating_sub(1)))",
+        "expect": "Journal Failed under Pick { write: 9260656408219841379, rounds: 1 }: the objects served, the entries installed and the certified ends offered"
+      },
+      "oracle": "Record a-takeover-reads-the-same-checkpoint-and-journal-behind-a-write-that-failed-ahead-of-the-owners-kill of verification/obligations.json, whose invariant reads: \"the load installs 7 entries and offers the certified end one past the block for C's session\". The expected end is the position of the picked write's block, taken from the pre-write durable prefix and checked against the failed write's unit, plus one, and the expected count is the four entries of the named checkpoint and the three fills.",
+      "status": "open"
+    },
+    {
+      "id": "b-unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/stale_owner.rs",
+        "text": "fn an_owner_lost_at_each_cut_of_an_invalidate_leaves_its_entry_out_exactly_where_a_committed_page_write_or_a_whole_removal_record_stands()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row b-unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal --job workspace --record unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal",
+      "bounds": "class simulation result; the 3 tests of the record unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal, with its 2 controls in the live run and not under the mutant, over the simulated device and the store double: one owner lost in seven cases at five cuts of an INVALIDATE of one object at version 0, behind a checkpoint captured ahead of it; of the invariant the row states the reported counts with committed coverage: where the coverage write committed, and first at the cut whose reply is unknown, the successor's load reports three installed and one omitted; limits, by the record: one member at version 0, which no interval spares; the local form of the INVALIDATE, with no wire asker; no saturated coverage page; the landed removal at Held and Begun alone, in a hole-free one-block suffix opened at a step production refuses; a removal record behind a tail hole, and one at or above the certified end of a followed suffix, is applied by no load; under the mutant, whose load asks the coverage for another key, the entry is installed at that cut, and the record's second test fails beside this one by another text; that the entry is restored where neither a coverage write nor a removal record stands holds under the mutant too, and the exclusion by the removal's record is what the record states beside it and the mutant leaves unshown",
+      "assumptions": [
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal, job workspace: the record's 3 tests and its 2 controls ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::stale_owner::an_owner_lost_at_each_cut_of_an_invalidate_leaves_its_entry_out_exactly_where_a_committed_page_write_or_a_whole_removal_record_stands ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/volume/warm.rs",
+        "old": ".excludes(&named.key, CacheVersion(named.version))",
+        "new": ".excludes(&[0; 32], CacheVersion(named.version))",
+        "expect": "Unknown, removal landed false: Lost { left: Covered, loaded: (4, 0),"
+      },
+      "oracle": "Record unanswered-invalidate-leaves-its-entry-out-exactly-where-the-store-or-the-media-hold-its-removal of verification/obligations.json, whose invariant reads: \"it installs 3 and omits 1\". The expected pair of each cut stands in the test's own table, and what the INVALIDATE left is read apart from the load's report, from the stored coverage page behind the successor's fence and from the suffix's blocks on the media.",
+      "status": "open"
+    },
+    {
+      "id": "a-a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/duties_later_walk_tests.rs",
+        "text": "fn a_warm_start_behind_a_pass_dropped_in_its_walk_installs_the_rows_that_stood_at_the_next_pass_s_cut()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference --job workspace --record a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference",
+      "bounds": "class simulation result; over the committed seeds, the 7 tests of the record a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference, with its 3 controls in the live run and not under the mutant, over the simulated media and the store double: in this row's test one owner whose second capture pass is dropped in its walk behind the removal of a member that the walk had not reached, a fill and a second removal with no pass in flight, a third pass that is published, and a restart behind a clean stop; of the invariant the row states that the warm restart from the third checkpoint and suffix installs the membership expected at that cut: the rows that the restart installs equal the expected ones field by field; limits, by the record: the seven tests are apart from each other, and no test joins what two of them show; this test cuts no power, and its restart follows a clean stop; the rows of both sides are listed by the function that builds a pass's own rows; no model walks a second capture pass; this test does not assert reuse of the dropped pass's memory; under the mutant, whose pass begins with the rows that the pass ahead of it had saved, the restart installs the removed member's row beside the expected ones, and the record's six other tests pass; that each of the 12 GETs gives the last bytes or a miss is what the record states beside it, and the mutant leaves it unshown",
+      "assumptions": [
+        "DEPLOYED-COMPOSITION",
+        "DURABLE",
+        "STORE-CONTRACT",
+        "COMPLETED-LANDS-NO-LATER where a slot or journal unit is rewritten",
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference, job workspace: the record's 7 tests and its 3 controls ran and passed in the lane's run",
+        "expect": "host::duties::step_tests::power_cut_tests::later_walk_tests::a_warm_start_behind_a_pass_dropped_in_its_walk_installs_the_rows_that_stood_at_the_next_pass_s_cut ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/recovery/capture.rs",
+        "old": "side.clear();",
+        "new": "if false { side.clear(); }",
+        "expect": "left: Err(([CaptureEntry { key: [1, 0, 0, 0, 0,"
+      },
+      "oracle": "Record a-warm-start-behind-a-tenure-s-later-checkpoint-matches-its-membership-or-serving-reference of verification/obligations.json, whose invariant reads: \"The installed rows equal, field by field, the rows listed at the opening less the two removed keys and with the fresh key's row\". The expected rows are the ones that the storage listed at the opening, less the keys that the test removed, with the row that the storage listed behind the test's own fill.",
+      "status": "open"
+    },
+    {
+      "id": "a-a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/duties_walk_removal_tests.rs",
+        "text": "fn a_restart_misses_a_key_whose_row_its_checkpoint_saved_from_inside_the_walk_by_the_journal_s_remove_alone()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone --job workspace --record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone",
+      "bounds": "class simulation result; over the seeds named, the 2 tests of the record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone, with its 2 controls, both in one test, in the live run and not under the mutant, over the simulated device and the store double: in this row's test qualifying cuts (one draw per serving round after the first) of the first four seeds from 1 to 256 whose uncut tenures end with a witness at which an INVALIDATE took a member inside the walk of the pass whose checkpoint the store names, ahead of the walk's visit, with part already copied, one side row added, the INVALIDATE within the durable floor and no later fill taking its key, slot or payload units; pending-fill, later-refusal and teardown cuts are excluded; of the invariant the row states what the media show: the inspected blocks in the computed suffix range hold one record that excludes the row, the REMOVE of that INVALIDATE; limits, by the record: one node, twelve keys, and cuts at round boundaries alone; the INVALIDATE is made under no coverage page; the rows that the tenure's notes give are listed by the function that builds a pass's own rows; no case asserts that the pass is the tenure's first; under the mutant, which records the removal of an INVALIDATE with an eviction's cause, the blocks still hold a REMOVE of the row, so the text shows the record's cause and no lost exclusion, and the record's second test passes; that the restart answers the key missing with no byte, and that its twelve answers are one durable prefix of the ledger, are what the record states beside it, and the mutant leaves them unshown",
+      "assumptions": [
+        "DURABLE",
+        "STORE-CONTRACT",
+        "S2",
+        "DEPLOYED-COMPOSITION",
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone, job workspace: the record's 2 tests and its 2 controls, both in one test, ran and passed in the lane's run",
+        "expect": "host::duties::step_tests::power_cut_tests::later_walk_tests::walk_removal_tests::a_restart_misses_a_key_whose_row_its_checkpoint_saved_from_inside_the_walk_by_the_journal_s_remove_alone ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/remove.rs",
+        "old": "Self::Always { .. } => Some(Cause::Invalidate),",
+        "new": "Self::Always { .. } => Some(Cause::Evict),",
+        "expect": "extents: [1236950581251] }: `None` where the blocks that the restart can read exclude the row otherwise than once by its INVALIDATE's REMOVE"
+      },
+      "oracle": "Record a-restart-misses-a-member-removed-inside-the-walk-of-its-checkpoint-s-pass-by-the-journal-s-remove-alone of verification/obligations.json, whose invariant reads: \"exclude that row once, by the REMOVE of this INVALIDATE, with no INSERT of it ahead of that REMOVE\". The expected record is the REMOVE that the test builds from the member's row as the storage listed it ahead of the INVALIDATE, and the records in the computed suffix range are decoded from the media at the cut.",
+      "status": "open"
+    },
+    {
+      "id": "a-prefix-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/prefix_replay_tests.rs",
+        "text": "fn committed_prefix_traces_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-prefix-trace-correspondence --job workspace --record prefix-trace-correspondence",
+      "bounds": "class simulation result; the 7 tests of the record prefix-trace-correspondence, over eleven committed traces of quint/prefix.qnt, 86 steps, replayed against the set of slots the store may name, the checkpoint's publish and confirm over the store double and the slot reader over a byte image of the prefix, with no device; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these eleven traces and for no other schedule; limits, by the record: the set's slots are compared at 61 of the 97 states, those outside a publish or confirm call; no trace holds a write submitted at a version the record has passed or a success that leaves the set unshrunk; no unit write is lost, torn or late, since the image takes each as a copy; that the set starts with an empty quarantine and frees the slot of the start rests on END, which the record assumes; under the mutant, which leaves the first own pending write out of the set's slots, five of the 7 tests fail, each at state 1 of its trace, the statement's test in slotsExhausted, where a capture has published into slot 1 with its write in flight and the model holds slots 0 and 1 possible; the quarantine, the stored record, the bytes of the slots and the load are left unshown",
+      "assumptions": [
+        "the store double stands for the store below its seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record prefix-trace-correspondence, job workspace: the record's 7 tests and the 13 controls the record names in 3 tests ran and passed in the lane's run",
+        "expect": "storage::prefix_replay_tests::committed_prefix_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/checkpoint.rs",
+        "old": "for slot in self.pending.iter().filter_map(|p| p.slot) {",
+        "new": "for slot in self.pending.iter().skip(1).filter_map(|p| p.slot) {",
+        "expect": "slotsExhausted: state 1: possible"
+      },
+      "oracle": "Record prefix-trace-correspondence of verification/obligations.json, whose invariant reads: \"at each of the 61 states outside a publish or confirm call the set's slots are the model's possible\". The trace's possible at each state is the model's, recorded by the model's own run, and the replay compares it with the slots the set gives, in no other reading of the code.",
+      "status": "open"
+    },
+    {
+      "id": "a-coverage-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/coverage_replay_tests.rs",
+        "text": "fn committed_coverage_traces_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-coverage-trace-correspondence --job workspace --record coverage-trace-correspondence",
+      "bounds": "class simulation result; the 11 tests of the record coverage-trace-correspondence, over seventeen committed traces of the coverage model, 249 steps, replayed against the fencing of two tenures and its page requests over the store double; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these seventeen traces and for no other schedule; limits, by the record: the admissible fills are asked for the model's three keys at version 1 alone; the model holds them in no variable, and the replay computes them from the trace's coverage and withdrawals and the client's known pages, using its copy of the model's fill decision; the calling tenure retains its pre-call observation at 115 interior states by the traces' count, rather than the record's 103; the model's repeat and answer stand in no trace, and two differences are excepted at the states the record names; the record says nothing of a production store or of a deployed composition; under the mutant, which turns the admission's answer round, nine of the 11 tests fail, the statement's test at state 6 of successorRefusesAckedFill, where tenure 1 has fenced both pages with nothing covered, so that the model leaves each of the three keys open and the fencing admits none; that the fencing refuses a covered key, or any key ahead of a full fence or behind a withdrawal, is left unshown",
+      "assumptions": [
+        "the store double stands for the store below its seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record coverage-trace-correspondence, job workspace: the record's 11 tests and the 13 controls the record names in 7 tests ran and passed in the lane's run",
+        "expect": "storage::coverage_replay_tests::committed_coverage_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/cache/coverage.rs",
+        "old": ".is_some_and(|coverage| !coverage.excludes(key, version))",
+        "new": ".is_some_and(|coverage| coverage.excludes(key, version))",
+        "expect": "successorRefusesAckedFill: state 6: admissible fills of tenure 1"
+      },
+      "oracle": "Record coverage-trace-correspondence of verification/obligations.json, whose invariant reads: \"admits through Fencing::admits exactly the keys that the model's covered set leaves uncovered, once every page is fenced\". The covered set and the withdrawals at each state are the trace's; whether every page is fenced is read from the pages that the client knows, which a comparison of its own holds to the trace's fenced pages. The expected keys follow from the three by the model's rule of a fill, whose text the statement's test holds to the model's file.",
+      "status": "open"
+    },
+    {
+      "id": "a-recovery-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/recovery_replay_tests.rs",
+        "text": "fn committed_recovery_behaviors_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-recovery-trace-correspondence --job workspace --record recovery-trace-correspondence",
+      "bounds": "class simulation result; the 4 tests of the record recovery-trace-correspondence, over three committed behaviors of tla/Recovery.tla, 25 steps, replayed against the storage and its volume over the simulated device; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these three behaviors and for no other schedule; limits, by the record: a TLC made the behaviors once, from a directed module that no lane runs; the driver itself calls the attach, the start of the replay, the advance of the coverage and the end of the replay, so nothing shows when an owner makes those calls, and the source's coverage excludes no key; a death is a drop inside one process; the behaviors take nine of the twenty actions of the model's recovery envelope; under the mutant, which leaves the word of the applied position as it stood where an advance raises it, three of the 4 tests fail, the statement's test at state 5 of recoverReuse, behind the one advance of its second tenure, where the model's replay position has risen and the storage's word has not; the bindings, the media, the checkpoint's entries and what an advance refuses are left unshown",
+      "assumptions": [
+        "the simulated device stands for the device below the Disk seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record recovery-trace-correspondence, job workspace: the record's 4 tests and the 19 controls the record names in 3 tests ran and passed in the lane's run",
+        "expect": "storage::recovery_replay_tests::committed_recovery_behaviors_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/coverage/advance.rs",
+        "old": "let applied = words.applied.fetch_max(position, Ordering::Release);",
+        "new": "let applied = words.applied.fetch_min(position, Ordering::Release);",
+        "expect": "recoverReuse: state 5: feed position"
+      },
+      "oracle": "Record recovery-trace-correspondence of verification/obligations.json, whose invariant reads: \"the applied feed position is the model's replay position\". The replay position at each state is the behavior's, as TLC printed it, and the replay compares it, while a tenure is attached, with the word that the storage's service reads, and at the 5 of the 28 states where none is with a zero of the driver's own; the mutant fails at an attached state.",
+      "status": "open"
+    },
+    {
+      "id": "a-suffix-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/suffix_replay_tests.rs",
+        "text": "fn committed_suffix_traces_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-suffix-trace-correspondence --job workspace --record suffix-trace-correspondence",
+      "bounds": "class simulation result; the 5 tests of the record suffix-trace-correspondence, over 36 committed traces of quint/suffix.qnt, of whose 429 steps the replay drives 242 against the suffix log over an image of its region in memory and the store double, with no volume and no device command; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these traces and for no other schedule; limits, by the record: every trace but two stops ahead of a step that this replay does not drive, a loss, a damage or a planned exit in all but one, so no successor and no recovery is replayed here; the replay reads the count of pending blocks from the log by a reading that is compiled for tests, and from an append that splits a record to its seal, and behind a landed write, it adds the blocks that the model counts elsewhere; no complete stands behind a land in the steps that the replay drives; the log's region is four blocks long, below the least length that an owner takes; under the mutant, which keeps the last sealed block in the queue once its write is durable, four of the 5 tests fail, the statement's test at state 3 of tombLost, behind the write of its first block, where the model has no block pending and the log holds one; the durable prefix and the certified and reserved ends agree up to that state, the region's bytes and the store's record up to state 2, since they are compared behind the count, and all of them are left unshown behind it",
+      "assumptions": [
+        "the store double stands for the store below its seam",
+        "an image in memory stands for the units of the delta region"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record suffix-trace-correspondence, job workspace: the record's 5 tests and the 29 controls the record names in 3 tests ran and passed in the lane's run",
+        "expect": "storage::suffix_replay_tests::committed_suffix_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/recovery/suffix.rs",
+        "old": "if let Some(written) = self.sealed.pop_front() {",
+        "new": "if let Some(written) = (self.sealed.len() > 1).then(|| self.sealed.pop_front()).flatten() {",
+        "expect": "tombLost: state 3: pending blocks"
+      },
+      "oracle": "Record suffix-trace-correspondence of verification/obligations.json, whose invariant reads: \"the count of blocks pending is the model's\". The pending blocks at each state are the trace's, recorded by the model's own run, and the replay compares the log's count (sealed blocks plus one if its open block holds bytes) with the trace's pending count plus three indicators: the log reports open bytes, the driver holds an open split record, and the driver has a landed write awaiting acknowledgment. All three add zero at tombLost state 3.",
+      "status": "open"
+    },
+    {
+      "id": "a-preserve-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/net/takeover_history_tests/preserve_replay.rs",
+        "text": "fn committed_preserve_traces_replay() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-preserve-trace-correspondence --job workspace --record preserve-trace-correspondence",
+      "bounds": "class simulation result; the 10 tests of the record preserve-trace-correspondence, over nine committed traces of quint/preserve.qnt, 89 steps, replayed against an owner's storage, its possibly named set, the store double and the takeover's steps over simulated media; the comparison is exhaustive over no bound of the model or of the code, and the evidence is for these nine traces and for no other schedule; limits, by the record: the clause on free units is held at the states in which a tenure serves, ahead of the first loss and behind the recover; 22 of the family's 31 recipes have no trace, the cold fallback's among them; the expected side of this clause is the code's own list of the extents that slots hold, and the replay holds that list apart to the unit that each fill took; under the mutant, which leaves the last unit of each free run taken as the allocator's map is built, all 10 tests fail, the statement's test at state 0 of slotsExhausted, ahead of any step of the trace, where no slot holds that unit and the map gives it as taken, while the ledger's count of free bytes agrees; no unit that a slot holds reads free under it, an earlier mutant of the unit-return path passed all 10 tests, which did not distinguish that particular change; this result does not say whether a return ran, and what an allocation or a later load does with the map is left unshown",
+      "assumptions": [
+        "the simulated media and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record preserve-trace-correspondence, job workspace: the record's 10 tests and the 21 controls the record names in 9 tests ran and passed in the lane's run",
+        "expect": "net::takeover_history_tests::preserve_replay::committed_preserve_traces_replay ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/extent/bitmap.rs",
+        "old": "self.mark(start, len, true);",
+        "new": "self.mark(start, len - 1, true);",
+        "expect": "slotsExhausted: state 0: allocator's free units"
+      },
+      "oracle": "Record preserve-trace-correspondence of verification/obligations.json, whose invariant reads: \"the units of the volume that no slot holds are the allocator's free set\". The replay lists the extents that the storage's slots hold, holds each to the one unit its fill took, and asks the allocator's map for each payload unit of the volume: a unit is free there exactly where no listed extent begins at it.",
+      "status": "open"
+    },
+    {
+      "id": "a-tenure-handoff-trace-correspondence",
+      "property": {
+        "text": "Production behavior conforms to each formal model that a claim cites, within the bounds that the model's conformance check documents.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 6"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/failover/tenure_replay_tests.rs",
+        "text": "fn each_handoff_trace_ends_at_the_step_that_reaches_its_witness() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-tenure-handoff-trace-correspondence --job workspace --record tenure-handoff-trace-correspondence",
+      "bounds": "class simulation result; the 2 tests of the record tenure-handoff-trace-correspondence, with the 24 controls the record names in the live run and not under the mutant, over seven committed traces of the tenure model from its reclaim root, 98 steps, replayed against the production transfer job on the inline lane of a test build and the restarts behind it, over the store double and driver doubles, with no device; the evidence is for the seven traces and for no other schedule; of the invariant the row states that the store commits the transfer's write exactly where the model's store commits it, at a write that the model commits and at one that it refuses; limits, by the record: the store is the fixture's double, which judges the write by its exact-version condition (the model tests record fields; EMAX is 3) at the step that the trace names, and the trace decides whether the reply is lost, so the row says nothing of a real store, and the double's answer is a local call and no acknowledgment of a store; the read the job writes over is the replay's own; no trace holds a transfer that commits while its reply is lost; that the target's preempt ends every open command of the outgoing owner is a premise on the device that the record does not establish; under the mutant, which conditions the transfer's write on the version immediately above the one that the job read, both tests fail: in four traces at the decision of a write that the model commits and the store then refuses, and in three at one that the model refuses and the store then commits; the row's own test stops at the first of the four; that the outgoing attempt serves while it drains, that the three admissions refuse from the withdrawal on, where the job and the restarts stand and what each trace ends at is what the record states beside it, and the mutant leaves each unshown",
+      "assumptions": [
+        "the driver doubles and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record tenure-handoff-trace-correspondence, job workspace: the record's 2 tests and the 24 controls the record names in 4 tests ran and passed in the lane's run",
+        "expect": "failover::tenure_replay_tests::each_handoff_trace_ends_at_the_step_that_reaches_its_witness ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/store/client.rs",
+        "old": "let committed = self.shard_write(read, &next)?;",
+        "new": "let committed = self.shard_write(&Read { version: read.version.next().unwrap(), ..read.clone() }, &next)?;",
+        "expect": "called `Result::unwrap()` on an `Err` value: \"decide at 3: the store's write commits false, the model commits true\""
+      },
+      "oracle": "Record tenure-handoff-trace-correspondence of verification/obligations.json, whose invariant reads: \"the transfer's write commits exactly when the model's store commits it\". The expected answer of each transfer decision is the model's: the replay reads it from the variable decided of the trace's own next state, and compares it with whether the store double committed the write that the transfer job issued.",
+      "status": "open"
+    },
+    {
+      "id": "b-coverage-step-ends-done-only-on-its-own-acknowledged-commit",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/cache/coverage/crash_tests.rs",
+        "text": "fn a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row b-coverage-step-ends-done-only-on-its-own-acknowledged-commit --job workspace --record coverage-step-ends-done-only-on-its-own-acknowledged-commit",
+      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; the 13 tests of the record coverage-step-ends-done-only-on-its-own-acknowledged-commit, two of which hold 2 of its 3 controls, with the third control in the live run and not under the mutant, over the coverage pages of one shard record in the store double and 400 baseline seeds of the coverage simulation plus its control runs; as a premise for invariant 1, the row checks how the coverage write ends: a coverage step whose re-read shows a page below the tenure's fence ends in a withdrawal with a regression, also where the form check would refuse that page; a withdrawal is no showing of bytes: no recovery and no hit runs in any of the 13 tests; that a step which ends Done has an acknowledged reply to its own write, and that the withdrawal adopts nothing and latches, is what the record states beside it, and the mutant leaves both unshown; limits, by the record: the store double, whose reply is a local call and no acknowledgment of a store; the owner's queueing of INVALIDATED behind Done and its authority gate are other records'; under the mutant, which skips reread's early lower-fence test, 5 of the 13 tests fail, each at a page that is refused for its form in the place of the regression; the test whose page is well formed passes, since the comparison with the known page behind that test refuses it with the same regression, so the mutant shows which check answers first and not that a page below the fence is adopted",
+      "assumptions": [
+        "the store double stands for the store below its seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record coverage-step-ends-done-only-on-its-own-acknowledged-commit, job workspace: the record's 13 tests and the 3 controls the record names in 3 tests, 2 of them among the 13, ran and passed in the lane's run",
+        "expect": "storage::cache::coverage::crash_tests::a_reread_of_an_oversized_page_below_the_fence_withdraws_as_a_regression ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/cache/coverage.rs",
+        "old": ".is_ok_and(|read| read.value().fence < self.own)",
+        "new": ".is_ok_and(|read| false && read.value().fence < self.own)",
+        "expect": "oversized: the re-read of the stored page"
+      },
+      "oracle": "Record coverage-step-ends-done-only-on-its-own-acknowledged-commit of verification/obligations.json, whose invariant reads: \"a re-read that shows a fence below the tenure's session withdraws with a regression\". The test plants a page one fence below the session that the fencing holds, with two entries under a bound of one, and states the regression of that page's key as the whole answer of the coverage write.",
+      "status": "open"
+    },
+    {
+      "id": "b-a-coverage-re-read-below-the-known-version-withdraws-the-tenure",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/cache/coverage/crash_tests.rs",
+        "text": "fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row b-a-coverage-re-read-below-the-known-version-withdraws-the-tenure --job workspace --record a-coverage-re-read-below-the-known-version-withdraws-the-tenure",
+      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; the 4 tests of the record a-coverage-re-read-below-the-known-version-withdraws-the-tenure, which names no control, over the store double under one shard record of two pages; as a premise for invariant 1, the row checks how the coverage write ends: a re-read that returns a page the tenure fenced, under that tenure's fence and in accepted form, at a version below the one the fencing knows ends in a withdrawal with the regression of that page, behind a failed condition; a withdrawal is no showing of bytes: no recovery and no hit runs, and by the record no row tests the restoration of an entry; that the same answer follows a size rejection, that the read is not adopted, that no write follows it and that the client which carried it is not withdrawn is what the record states beside it, and the mutant leaves each unshown; limits, by the record: the store double, whose reply is a local call and no acknowledgment of a store; the version is tested behind the fence and the form, by inspection and by no test of the record; the refusal stops further cover by this fencing; under the mutant, which compares a re-read with the known page at the known version alone, one of the 4 tests fails, at its first route, the failed condition, where the page that the re-read returns equals the known page two versions below it, and the step ends Unresolved in the place of the withdrawal; the route behind it, the size rejection, is not reached; the test of a page below the version of an acknowledged write that was never applied passes, since that page breaks the successor rule over the known page as well",
+      "assumptions": [
+        "the store double stands for the store below its seam"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record a-coverage-re-read-below-the-known-version-withdraws-the-tenure, job workspace: the record's 4 tests ran and passed in the lane's run; the record names no control",
+        "expect": "storage::cache::coverage::crash_tests::a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/cache/coverage.rs",
+        "old": "read.version() <= known.version() && read != known",
+        "new": "read.version() == known.version() && read != known",
+        "expect": "failed condition: the re-read of the stored page"
+      },
+      "oracle": "Record a-coverage-re-read-below-the-known-version-withdraws-the-tenure of verification/obligations.json, whose invariant reads: \"at a version below the version the fencing knows for the page withdraws with Withdraw::Store(StoreError::Regression(Regression::Value(Key::Page(shard, page)))), behind a failed condition\". The test raises the stored page's version by two commits of the same page, lets the fencing accept a re-read there, sets the store double back to the fence's own write, and states the regression of that page's key as the whole answer of the next coverage write.",
+      "status": "open"
+    },
+    {
+      "id": "c-fuzzed-recovery-images-load-entries-of-the-stored-generation-or-refuse",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/storage/recovery_judge_tests.rs",
+        "text": "fn a_seeded_sweep_of_edits_of_each_stored_generation_agrees() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row c-fuzzed-recovery-images-load-entries-of-the-stored-generation-or-refuse --job workspace --record fuzzed-recovery-images-load-entries-of-the-stored-generation-or-refuse",
+      "bounds": "class simulation result; the 14 tests of the record fuzzed-recovery-images-load-entries-of-the-stored-generation-or-refuse, with its 6 controls in the live run and not under the mutant, over four stored generations, an atomic and a sealed checkpoint slot and an atomic and a sealed pair of journal blocks, read from bytes in memory with no device: 600 seeded edits of each generation from one seed, and each byte of each generation edited alone at bit 0, 1 or 7, recomputing the checksums except any checksum being edited; the row checks entry provenance for an installable slot load with an OK verdict: over an image whose edited units are all damaged, an entry that the load installs equals an entry of the stored generation field for field; entries are compared and no object-payload byte is read, no hit runs, and what a load gives up and the cause it names for that are not judged; that nothing panics, that accepted blocks and written-form slots round-trip subject to the byte exceptions, compact slots match by entries, and the specified partial units and a one-byte-overlong block read as unread is what the record states beside it, and the mutant leaves each unshown; limits, by the record: a read that the load asks for a second time returns the same bytes; blocks replay over no slot; a unit whose checksums hold over other bytes than the stored ones, the spare entry of its chunk table excepted, is outside the property; an entry is compared in every field but its read mark; the warm attach behind the load does not run; under the mutant, which leaves out the comparison of a slot data unit's chunk checksum, one of the 14 tests fails, the sweep, at edit 502 of the atomic slot, and the sweep ends there, so the mutant shows the property for one image of that generation and shows nothing of the sealed slot or of the journal blocks",
+      "assumptions": [
+        "the four stored generations stand for the bytes that a device returns for a checkpoint slot and for the journal behind it"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "record fuzzed-recovery-images-load-entries-of-the-stored-generation-or-refuse, job workspace: the record's 14 tests and the 6 controls the record names in 6 tests ran and passed in the lane's run",
+        "expect": "storage::recovery_judge::tests::a_seeded_sweep_of_edits_of_each_stored_generation_agrees ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/recovery/checkpoint.rs",
+        "old": "if self.crc.checksum(&bytes[start..]) != verified.chunk_crc(0) {",
+        "new": "if false && self.crc.checksum(&bytes[start..]) != verified.chunk_crc(0) {",
+        "expect": "generation 0, edit 502: a load over damaged units installs an entry that the stored generation does not hold"
+      },
+      "oracle": "Record fuzzed-recovery-images-load-entries-of-the-stored-generation-or-refuse of verification/obligations.json, whose invariant reads: \"each entry it installs from the edited bytes equals, field for field, an entry of the stored generation: an entry of its slot\". The expected entries are the literals of the cases that hold the stored generations, and the judge finds which units are damaged by its own checksums over its own offsets, so neither comes from a decoder.",
+      "status": "open"
+    },
+    {
+      "id": "e-transfer-keeps-the-sealed-record-in-the-suffix-model",
+      "property": {
+        "text": "After a planned handoff, the successor serves exactly the membership that was eligible at the withdrawal.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 3"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/suffix.qnt",
+        "text": "val TransferKeepsRecord = Set(\"sealed\", \"transferred\").contains(phase) implies (cut, base, chain, named) == sealedRecord"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row e-transfer-keeps-the-sealed-record-in-the-suffix-model --job quint --record suffix-transfer-keeps-record-model",
+      "bounds": "class bounded check; three exhaustive searches of a model within their bounds, and no execution of the product, so the row shows nothing of the product. TLC searches quint/suffix.qnt from three roots, suffix-handoff-safety at BOUND 14 (1,630,498 distinct states, depth 15), suffix-standing-safety and suffix-pass-safety at BOUND 16 (1,186,867 and 1,016,623, depth 17), each root of four, six and six actions with ten turns of drainStep behind it, over one tenure chain, two keys, two units and a region of four blocks. The statement is a conjunct of safety, which all three check. The row states of the record's invariant the clause \"in the phases sealed and transferred the record's cut, checkpoint, chain of earlier suffixes and checkpoint presence equal the ghost sealedRecord\", which is a premise of invariant 3 and no recovery. The tenure's own suffix, its session, start, certified end and reserved end are outside it, and so is an exit with a Publish unanswered, which drainStep leaves out. Under the mutant the transfer writes the tenure's start as the cut of a standing checkpoint. The judge reruns nothing for the mutant: the same lane run holds the control's end, and the mutant's expected text is the control's name with its declared outcome.",
+      "assumptions": [
+        "The statement is about the model. That an action of the model stands for the code it names rests on review and on the replays of the model's traces, and this row judges neither.",
+        "END, DURABLE and NEW-EXCLUSION, which the suffix model takes as assumptions."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "record suffix-transfer-keeps-record-model, job quint: the record's three searches end ok, and each of its seven controls ends in its declared violation, in the lane's run.",
+        "expect": "suffix-handoff-safety: ok safety"
+      },
+      "mutant": {
+        "path": "quint/suffix.qnt",
+        "old": "      sameRecord, sameLive,",
+        "new": "      chain' = chain, owed' = owed, applied' = applied, departed' = departed, cut' = if (origin > 0 and not(drainPublished)) start else cut, base' = base, passCut' = passCut, passBase' = passBase, recovered' = recovered, damage' = damage, conflict' = conflict, excludedIds' = excludedIds, supersededIds' = supersededIds, droppedIds' = droppedIds, session' = session, named' = named, drainPublished' = drainPublished, sameLive,",
+        "expect": "control suffix-mutant-transfer-lowers-standing-cut: violation TransferKeepsRecord"
+      },
+      "oracle": "The ghost sealedRecord, which stopMutations alone writes behind the initial state. Neither the certify nor the transfer writes it.",
+      "status": "open"
+    },
+    {
+      "id": "e-drain-loss-recovers-the-live-set-behind-a-certified-seal-in-the-suffix-model",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/suffix.qnt",
+        "text": "val DrainLossAccountsDamage = drainLoss != noLoss implies {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row e-drain-loss-recovers-the-live-set-behind-a-certified-seal-in-the-suffix-model --job quint --record suffix-drain-loss-accounts-damage-model",
+      "bounds": "class bounded check; three exhaustive searches of a model within their bounds, and no execution of the product, so the row shows nothing of the product. TLC searches quint/suffix.qnt from three roots, suffix-handoff-safety at BOUND 14 (1,630,498 distinct states, depth 15), suffix-standing-safety and suffix-pass-safety at BOUND 16 (1,186,867 and 1,016,623, depth 17), over one tenure chain, two keys, two units and a region of four blocks. The statement is a conjunct of safety, which all three check. The row states of the record's invariant the clause \"a warm load that is not refused recovers exactly the entries that were live at the loss\", where the loss ended the phase sealed with the certified end at the head. The clauses on blocks and on a dropped record are what the record states beside it, and the mutant leaves both unshown. A loss ahead of the certify through the head is outside the clause: a load there can take a damaged last block for the tail. Under the mutant the stop of all mutations asks for no closed block, so a REMOVE stands in the open block at the loss, and the load brings its entry back. The judge reruns nothing for the mutant: the same lane run holds the control's end, and the mutant's expected text is the control's name with its declared outcome.",
+      "assumptions": [
+        "The statement is about the model. That an action of the model stands for the code it names rests on review and on the replays of the model's traces, and this row judges neither.",
+        "END, DURABLE and NEW-EXCLUSION, which the suffix model takes as assumptions."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "record suffix-drain-loss-accounts-damage-model, job quint: the record's three searches end ok, the directed run reaches a loss inside the drain with its removal's block damaged, and each of its three controls ends in its declared violation, in the lane's run.",
+        "expect": "suffix-handoff-safety: ok safety"
+      },
+      "mutant": {
+        "path": "quint/suffix.qnt",
+        "old": "    val sealed = open.length() == 0",
+        "new": "    val sealed = true",
+        "expect": "control suffix-mutant-drain-loss-with-open-block: violation DrainLossAccountsDamage"
+      },
+      "oracle": "The live set and the head at the loss, which the model's prior holds from the state ahead of the recovery. The load computes its recovered set from the record and the blocks alone.",
+      "status": "open"
+    },
+    {
+      "id": "e-named-checkpoint-is-the-placed-one-read-back-in-the-joined-pass-model",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/joins.qnt",
+        "text": "val NamedCutGivesOneMembership = {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row e-named-checkpoint-is-the-placed-one-read-back-in-the-joined-pass-model --job quint --record join-pass-publication-named-cut-membership-model",
+      "bounds": "class bounded check; one exhaustive search of a model within its bound, and no execution of the product, so the row shows nothing of the product. TLC searches the projection passPublication of quint/joins.qnt, join-pass-publication-safety at BOUND 27, from a root of eight steps: 2,208,898 distinct states at depth 28, with no state left. It joins the capture, the suffix and the prefix model over one capture pass of one tenure from two durable entries. The row states of the record's invariant the clause \"the named slot is the placed one with both units read back\", which holds from the store's commit of the pass's Publish on and is a premise of invariant 2 and no recovery; what a recovery then loads is what the record states beside it, and the mutant leaves it unshown. One pass runs in a trace. A checkpoint slot has two units. Under the mutant the pass submits its Publish with a unit not read back. The judge reruns nothing for the mutant: the same lane run holds the control's end, and the mutant's expected text is the control's name with its declared outcome.",
+      "assumptions": [
+        "The statement is about the model. That an action of the model stands for the code it names rests on review and on the replays of the model's traces, and this row judges neither.",
+        "END, DURABLE and NEW-EXCLUSION, which the suffix model takes as assumptions."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "record join-pass-publication-named-cut-membership-model, job quint: the record's search ends ok, its four reach cases each reach their state, a recovery behind a loss ahead of the commit among them, and each of its two controls ends in its declared violation, in the lane's run.",
+        "expect": "join-pass-publication-safety: ok safety"
+      },
+      "mutant": {
+        "path": "quint/joins.qnt",
+        "old": "pub == 0, back == STAGE, joint(\"submit\"),",
+        "new": "pub == 0, joint(\"submit\"),",
+        "expect": "control join-pass-publication-mutant-publish-before-read-back: violation NamedCutGivesOneMembership"
+      },
+      "oracle": "The slot that the pass placed and the count of its units read back, which the join holds beside the prefix model's named slot. The store's commit writes the name and neither of the two.",
+      "status": "open"
+    },
+    {
+      "id": "e-recovery-loads-no-covered-entry-in-the-joined-coverage-model",
+      "property": {
+        "text": "After a recovery, a hit returns the exact bytes of an object version that was published for the requested key, and recovery serves no byte of an invalidated object.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 1"
+        }
+      },
+      "kind": "model",
+      "artifact": "model",
+      "statement": {
+        "path": "quint/joins.qnt",
+        "text": "val CoveredExcluded = act == \"recover\" implies"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row e-recovery-loads-no-covered-entry-in-the-joined-coverage-model --job quint --record join-coverage-ack-recovered-membership-model",
+      "bounds": "class bounded check; one exhaustive search of a model within its bound, and no execution of the product, so the row shows nothing of the product. TLC searches the projection coveragePreserve of quint/joins.qnt, join-coverage-preserve-safety at BOUND 19, from a root of five steps: 6,363,673 distinct states at depth 20. It joins the coverage and the preservation model over two tenures and two keys, of which key 0 alone is invalidated. The row states of the record's invariant the clause \"a recovery loads no entry that the recovering tenure's fenced coverage covers, whether or not its INVALIDATE was acknowledged\". A run issues at most four page writes behind the root. No page is saturated, so the clause meets coverage by an exact entry alone. The model holds no bytes and no hit: the row states the part of the property by which a recovered entry, from which a hit can start, is no covered one. Under the mutant the commit of an INVALIDATE adds no entry to the covered set that the recovery reads. The judge reruns nothing for the mutant: the same lane run holds the control's end, and the mutant's expected text is the control's name with its declared outcome.",
+      "assumptions": [
+        "The statement is about the model. That an action of the model stands for the code it names rests on review and on the replays of the model's traces, and this row judges neither.",
+        "END, DURABLE and NEW-EXCLUSION, which the preservation model takes as assumptions."
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "record join-coverage-ack-recovered-membership-model, job quint: the record's search ends ok, its five reach cases each reach their state, a recovery that leaves out an entry whose committed coverage write timed out among them, and each of its six controls ends in its declared violation, in the lane's run.",
+        "expect": "join-coverage-preserve-safety: ok safety"
+      },
+      "mutant": {
+        "path": "quint/joins.qnt",
+        "old": "P::cover(r.k - 1)",
+        "new": "keepP",
+        "expect": "control join-coverage-preserve-mutant-recover-reads-acks-alone: violation CoveredExcluded"
+      },
+      "oracle": "The coverage model's own pages, as the recovering tenure fenced them. The preservation model's recovery reads its covered set and no page.",
+      "status": "open"
     }
   ],
   "excluded": [
@@ -1249,6 +2034,81 @@
       "property": "e: The volume-name field check admits exactly the names that open with vol- and go on in lowercase hexadecimal digits, for each length from 5 to 21, with zero bytes behind them.",
       "reason": "owner-declined",
       "detail": "A standing check, cited and not checked again. Record volume-field-lane-check-verified of verification/obligations.json; lane kani, module pr; class bounded check; bound: a symbolic length byte and 21 symbolic name bytes at unwinding 22, over the source under the cfg(kani) build; the harness restates the grammar one byte at a time, separately from the lane arithmetic; covers: accepted lengths 5 and 21 and a rejected field with an in-range length and the vol- prefix; control: the verdict of the lane with the harness's three covers; the record lists no symbolic-schedule control and reports an unpatched pass and a separate negative run that failed the equality on a valid length-21 field; the library case failover_identity_control_tests::each_planted_volume_check_differs_from_the_grammar is a fixed witness beside it and takes no place in the symbolic schedule; assumptions: none. Coverage of the names by which a record says which volume a handoff or a restart attaches, and of no invariant. The landing that touched the record worded its reference again and changed no part of the harness."
+    },
+    {
+      "property": "b: In the coverage model no tenure holds a resident FILL of an entry that it or an earlier tenure acknowledged as invalidated, each acknowledged INVALIDATE rests on a committed write of the tenure's own whose reply it learned, and a tenure that fenced every page covers every INVALIDATE an earlier tenure acknowledged.",
+      "reason": "owner-declined",
+      "detail": "A standing check, cited and not checked again. Record coverage-fence-and-acknowledgment-model of verification/obligations.json; lane quint; class bounded check; bound: quint/coverage.qnt at BOUND = 9: one shard's two coverage pages, three keys of one version and two tenures, from a start with tenure 1's pages fenced, and for the conjunction of the properties from an unfenced start as well, with each directed run at its recipe's length; limits, by the record: six requests a run, two of which a fenced start uses, and one entry a page before an INVALIDATE that writes alone saturates it, where a write of several held entries takes either form; a passing case of a property covers every schedule of the model's step up to its bound, a passing witness shows one schedule, a run covers its recipe alone, and no case is an inductive or refinement proof; at 9 steps no schedule holds a fill of tenure 2 behind an acknowledgment of tenure 1, so directed runs of ten steps and more hold that case; the check holds for the model alone, and a load, its reads and the bytes of a hit lie outside it; record coverage-trace-correspondence replays the committed traces of seventeen of its runs against the code; control: the 19 controls the record names, each a text replacement of the model's copy that breaks the property it is judged by; assumptions: none. Coverage of invariant 1 in the model alone, for the exclusion of an acknowledged invalidation and for no byte of an object."
+    },
+    {
+      "property": "c: The oracle's account of an activation counts the distinct entries that its dropped cut captured ahead of the activation, and no entry of a cut that was not dropped.",
+      "reason": "no-mutant",
+      "detail": "A check of this work, cited and given no row. Record history-oracle-account-counts-the-entries-of-a-dropped-cut of verification/obligations.json; lane workspace; the record states its class as a result over scripted rows, and it is a simulation result; bound: the record's 15 tests, whose histories are rows that the tests write by hand or that the takeover harness takes from its own world; control: the 1 control the record names, a kept cut that counts no dropped entry; assumptions: none. The count that every assertion of the record compares comes from the oracle's own code over those rows, and by the record it decides no verdict and the oracle's own cases run no code of the cache. So no change of the product makes one of these assertions fail, and none was tried. What would bring a row: a count of the entries lost with a dropped cut in the report of a load, and a test that holds that figure to this account."
+    },
+    {
+      "property": "c: On the ancestry field of a shard record the decoder admits exactly the ordered and bounded chains of suffixes, and each chain that it admits encodes back to its bytes.",
+      "reason": "no-lane",
+      "detail": "A check of this work, cited and given no row. Record recovery-ancestry-codec-verified of verification/obligations.json; lane kani, module pr; class bounded check; bound: every image of the 129-byte field, with a symbolic generation and cut and an attempt count at most ATTEMPTS_MAX, under the end bound of a symbolic stored version; limits, by the record: the decoder's own bound on the cut, its last check of the stored version and its mapping of a record's length to a version stand outside the harness, and sampled cases hold them; control: none that a lane runs, as the record's no_control says: its failing form is a stored patch of the source that leaves out the comparison of a suffix's start with the end ahead of it; assumptions: none. No arm of the row judge serves the job kani. What would bring a row: such an arm, which takes a one-line change of the source and the harness's failure under it, as the stored patch gives one today."
+    },
+    {
+      "property": "c: On an AArch64 host the clock's production reader trusts no fresh segment whose writer's order it cannot tell.",
+      "reason": "no-lane",
+      "detail": "A check of this work, cited and given no row. Record isa-writer-order-verdict-aarch64 of verification/obligations.json; lane isa-aarch64; class simulation result; bound: one reading of one case that compiles on AArch64 alone, over a fixture that stands for the clock daemon and the host's own clocks; limits, by the record: a host that has not suspended since its boot and has no admitted writer for the fixture's segment; control: none, as the record's no_control says, since the host's opposite answer is a comparison of a pull request and no case of this lane; assumptions: the host's clocks as given. No arm of the row judge serves the job isa-aarch64, and by the record the lane's job is listed as pending for want of a runner. What would bring a row: an arm for this job, with a run of the lane that the judge can read; the rule on a scripted host stands in the case an_unordered_writer_withholds_trust_after_every_other_cause, which no row names."
+    },
+    {
+      "property": "a: In the six scenarios of successive owners at their scheduled root each attempt of a shard has one winner, and a deposed tenure's device command behind its successor's fence ends in a reservation conflict and changes no byte of the volume.",
+      "reason": "no-lane",
+      "detail": "A check of this work, cited and given no row. Record successive-owner-scenarios-pass-on-their-scheduled-roots of verification/obligations.json; lane search-nightly; the record states no class, and its case is a simulation result; bound: the six scenarios on root 2 and the planted controls on root 1, over the fleet's simulated devices, store double and reservation table; control: the 1 control the record names, inside the same test, whose plants each fail a rule of the fleet's judge; assumptions: the doubles stand for the store, the devices and the reservation service. No arm of the row judge serves the job search-nightly. The record successive-owners-of-a-retained-volume-keep-one-winner-and-the-deposed-tenure-acknowledges-nothing states the same assertions for root 1 in the lane workspace, and no row names it. What would bring a row: an arm for this job, or a row over that record of the lane workspace, which would hold root 1 alone."
+    },
+    {
+      "property": "a: The committed traces of the model quint/capture.qnt are the ones that the pinned Quint makes from the model's text as it stands.",
+      "reason": "no-mutant",
+      "detail": "A check of this work, cited and given no row. Record capture-trace-regeneration of verification/obligations.json; lane quint; the record states no class, and its case is a simulation result; bound: the case capture-replay makes the declared traces again, four in number, compares each with its committed fixture byte for byte and then replays them against the storage and its capture pass, and no other schedule; control: none, as the record's no_control says, since a regeneration fails where a trace differs from its fixture or a step of the replay disagrees, and the planted disagreements are the controls of capture-trace-correspondence; assumptions: the pinned Quint that the case starts. The row a-capture-trace-correspondence holds the code to the committed traces. The judge gives a row of the lane quint its verdict from the one control of its record that declares the row's replacement, and this record holds none. What would bring a row: a control of this record that changes one line of quint/capture.qnt and fails the case at a named text."
+    },
+    {
+      "property": "a: The committed traces of the model quint/prefix.qnt are the ones that the pinned Quint makes from the model's text as it stands.",
+      "reason": "no-mutant",
+      "detail": "A check of this work, cited and given no row. Record prefix-trace-regeneration of verification/obligations.json; lane quint; the record states no class, and its case is a simulation result; bound: the case prefix-replay makes the declared traces again, eleven in number, compares each with its committed fixture byte for byte and then replays them against the set of slots that the store may name and its slot reader, and no other schedule; control: none, as the record's no_control says, since a regeneration fails where a trace differs from its fixture or a step of the replay disagrees, and the planted disagreements are the controls of prefix-trace-correspondence; assumptions: the pinned Quint that the case starts. The row a-prefix-trace-correspondence holds the code to the committed traces. The judge gives a row of the lane quint its verdict from the one control of its record that declares the row's replacement, and this record holds none. What would bring a row: a control of this record that changes one line of quint/prefix.qnt and fails the case at a named text."
+    },
+    {
+      "property": "b: The committed traces of the model quint/coverage.qnt are the ones that the pinned Quint makes from the model's text as it stands.",
+      "reason": "no-mutant",
+      "detail": "A check of this work, cited and given no row. Record coverage-trace-regeneration of verification/obligations.json; lane quint; the record states no class, and its case is a simulation result; bound: the case coverage-replay makes the declared traces again, seventeen in number, compares each with its committed fixture byte for byte and then replays them against the coverage client of two tenures over one store, and no other schedule; control: none, as the record's no_control says, since a regeneration fails where a trace differs from its fixture or a step of the replay disagrees, and the planted disagreements are the controls of coverage-trace-correspondence; assumptions: the pinned Quint that the case starts. The row a-coverage-trace-correspondence holds the code to the committed traces. The judge gives a row of the lane quint its verdict from the one control of its record that declares the row's replacement, and this record holds none. What would bring a row: a control of this record that changes one line of quint/coverage.qnt and fails the case at a named text."
+    },
+    {
+      "property": "a: The committed traces of the model quint/suffix.qnt are the ones that the pinned Quint makes from the model's text as it stands.",
+      "reason": "no-mutant",
+      "detail": "A check of this work, cited and given no row. Record suffix-trace-regeneration of verification/obligations.json; lane quint; the record states no class, and its case is a simulation result; bound: the case suffix-replay makes the declared traces again, 40 in number, compares each with its committed fixture byte for byte and then replays them against the suffix log and the parts of the storage that the row over its traces names, and no other schedule; control: none, as the record's no_control says, since a regeneration fails where a trace differs from its fixture or a step of the replay disagrees, and the planted disagreements are the controls of suffix-trace-correspondence; assumptions: the pinned Quint that the case starts. The row a-suffix-trace-correspondence holds the code to the committed traces. The judge gives a row of the lane quint its verdict from the one control of its record that declares the row's replacement, and this record holds none. What would bring a row: a control of this record that changes one line of quint/suffix.qnt and fails the case at a named text."
+    },
+    {
+      "property": "a: The committed traces of the model quint/preserve.qnt are the ones that the pinned Quint makes from the model's text as it stands.",
+      "reason": "no-mutant",
+      "detail": "A check of this work, cited and given no row. Record preserve-trace-regeneration of verification/obligations.json; lane quint; the record states no class, and its case is a simulation result; bound: the case preserve-replay makes the declared traces again, nine in number, compares each with its committed fixture byte for byte and then replays them against a takeover history, and no other schedule; control: none, as the record's no_control says, since a regeneration fails where a trace differs from its fixture or a step of the replay disagrees, and the planted disagreements are the controls of preserve-trace-correspondence; assumptions: the pinned Quint that the case starts. The row a-preserve-trace-correspondence holds the code to the committed traces. The judge gives a row of the lane quint its verdict from the one control of its record that declares the row's replacement, and this record holds none. What would bring a row: a control of this record that changes one line of quint/preserve.qnt and fails the case at a named text."
+    },
+    {
+      "property": "b: At the fence of a tenure's start a stored coverage page that reads saturated and holds entries is refused as malformed, and nothing of it is adopted or written.",
+      "reason": "hypothesis",
+      "detail": "A check of this work, cited and given no row. Record a-coverage-fence-refuses-a-saturated-page-that-holds-entries of verification/obligations.json; lane workspace; class simulation result; bound: six planted values of one coverage page under a shard record of two pages, each read by the fence of a later tenure over the store double, with fixed rows and no seed swept; control: none, as the record's no_control says; assumptions: the store double stands for the store below its seam. Under a one-line change that leaves the clause out of the form check the record's three tests fail, the first at the answer of the fence. No number of the six invariants fits what that answer shows: the refused page is one that no coverage write of the tree makes, and by the premise on the store, STORE-CONTRACT, a read returns a value that was written. What would bring a row: an agreed property that says what a tenure's start owes over a stored page that no correct writer makes."
+    },
+    {
+      "property": "e: A process that a device command held gets its next run from the queue in the eighth round behind the round that it ended and in none ahead of it, and the retry of its activation serves the shard cold.",
+      "reason": "hypothesis",
+      "detail": "A check of this work, cited and given no row. Record fleet-rerun-arm-queues-a-held-process-s-next-incarnation of verification/obligations.json; lane workspace; the record states no class, and the form of its check is a simulation result; bound: the record's 6 tests, scripted histories of the fleet harness and one scene of the planner; control: none, as the record's no_control says; assumptions: the simulated device and the store double stand for the device and the store below their seams. Under a one-line change of failover/restart.rs that refuses the pages of a record with no checkpoint as malformed, one of the six tests fails, at the shards that came up cold and the activations that were refused. No number of the six invariants fits what that comparison shows: it reads neither the checkpoint nor the journal, and no byte. What would bring a row: an agreed property on when a process whose start a device held runs again, and on what its activation then serves."
+    },
+    {
+      "property": "e: An owner whose declaration is the only one that stands is nominated on its own word, whatever declared ahead of it.",
+      "reason": "hypothesis",
+      "detail": "A check of this work, cited and given no row. Record owners-that-declare-in-turn-are-each-nominated of verification/obligations.json; lane workspace; the record states no class, and the form of its check is a simulation result; bound: the record's 1 test, one observer's detector on scripted heartbeats and probe answers under one stagger, with no device, no store and no takeover; control: none, as the record's no_control says; assumptions: none. Under a one-line change of Watch::braked, whose brake then holds from the first standing declaration on, the test fails at the shards that the observer published. No number of the six invariants fits what that comparison shows: it is a step ahead of a recovery, and no object is offered to one. What would bring a row: an agreed property on which owners an observer nominates."
+    },
+    {
+      "property": "d: A shard hold that the cutoff of a closed storage refuses leaves no lease credit in use and no index place named that was not so ahead of the close.",
+      "reason": "hypothesis",
+      "detail": "A check of this work, cited and given no row. Record fill-cutoff-refusal-takes-no-credit-and-names-no-place of verification/obligations.json; lane workspace; class unit-test result on test builds; bound: the record's 1 test, on one thread and one tenure with no device, one fill of three extents that was placed whole while the admission was open; control: the 1 control the record names, claims left behind a refused hold that fail by the name of each reading; assumptions: DEPLOYED-COMPOSITION of docs/storage-assumptions.md. Under a one-line change that claims the credits and the place ahead of the check, the test fails at the count of credits in use, a place word and the reserved count of the shard, which all moved. No number of the six invariants fits what that comparison shows: a credit and an index place are no buffer and no extent, no operation is issued, and nothing is used again. What would bring a row: an agreed property on what a refused hold owes back."
+    },
+    {
+      "property": "c: A refused load on a recorded damage of a journal block excuses each member of its cut, and no member without that record.",
+      "reason": "no-mutant",
+      "detail": "A check of this work, cited and given no row. Record history-oracle-excuses-a-refused-load-on-recorded-journal-damage-alone of verification/obligations.json; lane workspace; class simulation result, over histories of rows and over takeover histories on the simulated device; bound: the record's 7 tests, whose histories are rows that the tests write by hand or that the takeover harness takes from its own world; control: the 1 control the record names, a refused cut with no recorded damage on a block that its load names, which loses its members; assumptions: none. The count of excused members that its assertion compares comes from the oracle's own code over those rows. What the product gives, the outcome of the load and the block that its refusal names, is asserted ahead of that count, and a change of the product that alters neither leaves the oracle the same rows. So no change of the product makes this assertion fail, and none was tried. What would bring a row: a figure of the excused members in the report of a load, and a test that holds that figure to this account."
     }
   ]
 }
