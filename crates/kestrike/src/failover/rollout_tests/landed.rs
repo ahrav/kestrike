@@ -922,16 +922,18 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         }
     }
     for rollback in [false, true] {
-        assert_eq!(
-            compatible(&sealing_16, &sealing_17, rollback),
-            Err(FormatRefusal::PresentReads(report)),
-            "onto a build that writes schema 17, beside a reader that ends at 16, rollback {rollback}"
-        );
-        assert_eq!(
-            compatible(&sealing_17, &sealing_16, rollback),
-            Err(FormatRefusal::TargetReads(report)),
-            "onto a reader that ends at 16, beside a build that writes schema 17, rollback {rollback}"
-        );
+        for older in [&reading_16, &sealing_16] {
+            assert_eq!(
+                compatible(older, &sealing_17, rollback),
+                Err(FormatRefusal::PresentReads(report)),
+                "onto a build that writes schema 17, beside a reader that ends at 16, rollback {rollback}"
+            );
+            assert_eq!(
+                compatible(&sealing_17, older, rollback),
+                Err(FormatRefusal::TargetReads(report)),
+                "onto a reader that ends at 16, beside a build that writes schema 17, rollback {rollback}"
+            );
+        }
     }
     for earlier in [Versions::one(written - 7), writers.versions(link)] {
         let level = with(earlier, current.versions(report));
