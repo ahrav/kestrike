@@ -21,9 +21,9 @@ use super::preservation::{NEVER_SERVED, preserved};
 use super::retention::sparing;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
-    COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LATE_PUBLICATION,
-    LIVE_ONLY, LOST, Membership, NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE, UNCAPTURED,
-    UNPUBLISHED_HIT, UNRECORDED_CUT, UNSAMPLED, given_up, judged, memberships,
+    COLD_START, COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, FILL_CURRENT, Fault,
+    LATE_PUBLICATION, LIVE_ONLY, LOST, Membership, NO_ORDER, REMOVED_HIT, REVIVED, REVOKED, STALE,
+    UNCAPTURED, UNPUBLISHED_HIT, UNRECORDED_CUT, UNSAMPLED, excuses, given_up, judged, memberships,
 };
 use super::retention_notation::{Act, Step, line, rows, steps, stored};
 use super::retention_order::Member;
@@ -266,12 +266,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_703,
+        histories: 6_905,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 229,
+        other_key_rule: 233,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -663,6 +663,11 @@ const NAMED: &[Named] = &[
     // The other key's sample: one that is open beside an end, and one that alone orders a
     // row against the capture or the restore that it is open across.
     ("A1<5 0<A (1C3@9 nxA )1 T<0", PASS, 0),
+    // The end is answered ahead of the later hit of second 1, and that one comes ahead of the
+    // hit of second 9. So the end stands ahead of second 9 and has not read it. Without the
+    // later hit it can have.
+    ("A1<5 C2 0<A (1hC@9 nxA hC@1 )1 T<0", EARLY_END, 5),
+    ("A1<5 C2 0<A (1hC@9 nxA )1 T<0", PASS, 0),
     // What the end read of the other key's sample holds for each row behind the end, and a
     // sample answered ahead of an attempt whose tenure no row records for that attempt.
     ("A1<5 0<A (1C3@9 nxA B2<5 )1 T<0", LATE_PUBLICATION, 5),
@@ -731,6 +736,10 @@ const NAMED: &[Named] = &[
     // A cover of the attempt that the later capture needs, and of the other one.
     ("A1? 0<A T<0 D0 T A2? 1<A T<1 x2 rA hA", REVIVED, 11),
     ("A1? 0<A T<0 D0 T A2? 1<A T<1 x1 rA hA", PASS, 0),
+    // An expiry at second 2 needs the attempt with that deadline, so the other one did not
+    // land. Its cover bars the hit behind the restore.
+    ("A1?<9 A2?<2 dA@2 0<A T<0 rA x2 hA", COVERED_HIT, 8),
+    ("A1?<9 A2?<2 dA@2 0<A T<0 rA x1 hA", PASS, 0),
     // A removal that is open across a restore takes what that restore gave, unless an
     // earlier restore supplies it. Two removals take two.
     ("A1? 0<A 1<A T<0 D0 T<1 (1dA rA )1 2<A T<2 rA hA", REVIVED, 13),
@@ -739,9 +748,21 @@ const NAMED: &[Named] = &[
     // An eviction waits for the key's current fill, so it stands behind the restore.
     ("A1? 0<A 1<A T<0 D0 T<1 rA fB (1eA rA pB3 )1 2<A T<2 rA hA", REVIVED, 16),
     ("A1? 0<A 1<A T<0 D0 T<1 rA (1eA rA B3 )1 2<A T<2 rA hA", PASS, 0),
+    // A fill that an invalidation revoked is current no longer, so the eviction needs not
+    // wait for it. An invalidation behind the eviction comes too late.
+    ("fB x*? A1 eA pB2!", PASS, 0),
+    ("fB A1 eA x*? pB2!", FILL_CURRENT, 3),
     // An invalidation of no named version, above the tenure that the label landed in.
     ("A1? 0<A T<0 D0 T A2? 1<A T<1 rA T<1 rA hA", PASS, 0),
     ("A1? 0<A T<0 D0 T A2? 1<A T<1 rA x* T<1 rA hA", COVERED_RESTORE, 12),
+    // The invalidation leaves an attempt behind it alone to supply the capture's tenure, and
+    // that one is too late to vouch for the capture. Without it the earlier one does.
+    (
+        "A1? 0<A T<0 D0 T A2? 1<A uA T<1 x* A3? T<1 rA hA",
+        REVIVED,
+        14,
+    ),
+    ("A1? 0<A T<0 D0 T A2? 1<A uA T<1 A3? T<1 rA hA", PASS, 0),
     // A refused load with damage on the unit that it names, recorded behind the capture and
     // ahead of the refusal, while the tenure made no use of the cut.
     ("A1 0<A J T<0 L0", PASS, 0),
@@ -821,11 +842,12 @@ impl Accounts {
     }
 }
 
-/// Whether the account of `rows` tells what the definition does, where a binding of `bound`
-/// settles the invalidations invoked ahead of it: the members and the dropped entries of each
-/// activation, an unknown exclusion where a membership is open, and an unserved member only
-/// where there is a member. An activation that dropped its cut has no member, and no doubt
-/// either.
+/// Whether the account of `rows` is the one that the definition has due, where a binding of
+/// `bound` settles the invalidations invoked ahead of it. A member that no damage accounts for
+/// is unserved, since no delivery stands among the letters, and the first one names the
+/// failure. Else the first open membership is an unknown exclusion. Else there is one account
+/// for each activation that names a cut, with its tenure, its members, each excused, and its
+/// dropped entries. An activation that dropped its cut has no member, and no doubt either.
 fn tells(rows: &[Row], bound: Option<Label>) -> bool {
     let ahead = |row: &&Row| {
         let read = rows.iter().find(|row| row.kind == ActionKind::Persistence);
@@ -837,11 +859,15 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
     let settled: Vec<OpId> = rows.iter().filter(ahead).map(|row| row.op).collect();
     let spared = bound.filter(|_| !settled.is_empty());
     let spared = spared.map(|label| (label, memberships(rows, K, Some((label, settled)))));
-    let (mut members, mut unknown) = (HashSet::new(), false);
+    let captured = |at: u32| {
+        let mut rows = rows.iter();
+        rows.find(|row| row.responded.is_some_and(|of| of.0 == at))
+            .expect("a capture of the history")
+    };
+    let (mut members, mut doubts) = (Vec::new(), Vec::new());
     for key in [K, J] {
         for of in memberships(rows, key, None).unwrap_or_default() {
-            let named = |row: &&Row| row.responded.is_some_and(|at| at.0 == of.at);
-            let label = rows.iter().find(named).and_then(|row| row.label);
+            let label = captured(of.at).label;
             let doubt = of.ever && !of.always;
             let (member, doubt) = match &spared {
                 Some((bound, _)) if of.always || Some(*bound) != label => (of.always, doubt),
@@ -854,29 +880,47 @@ fn tells(rows: &[Row], bound: Option<Label>) -> bool {
                 }
                 None => (of.always, doubt),
             };
-            unknown |= doubt;
-            if member {
-                members.insert((of.by, key, label));
-            }
+            doubts.extend(doubt.then_some((of.by, of.at)));
+            members.extend(member.then_some((of.by, of.at)));
         }
     }
+    members.sort_unstable();
+    let named = |at: u32| captured(at).key().zip(captured(at).label);
+    let unserved = members.iter().find(|&&of| {
+        let (key, _) = named(of.1).expect("an entry");
+        !excuses(rows, key, of, &members)
+    });
+    let judged = preserved(&stored(rows));
+    if let Some(&(_, at)) = unserved {
+        let due = (NEVER_SERVED, captured(at).op);
+        return matches!(judged, Err(Verdict::Violation(said)) if (said.rule.text(), said.op) == due);
+    }
+    if let Some(&(_, at)) = doubts.iter().min() {
+        let op = captured(at).op;
+        return judged == Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { op }));
+    }
+    let Ok(accounts) = judged else {
+        return false;
+    };
     let given_up = given_up(rows);
-    match preserved(&stored(rows)) {
-        Ok(accounts) => {
-            let named = rows.iter().filter(|row| row.kind == ActionKind::Restart);
-            let named = named.enumerate().filter(|(_, row)| row.cut.is_some());
-            !unknown
-                && accounts.iter().zip(named).all(|(account, (by, _))| {
-                    let of = |of: &&(usize, KeyId, Option<Label>)| of.0 == by + 1;
-                    let dropped = given_up.iter().find(|of| of.0 == by + 1);
-                    account.members as usize == members.iter().filter(of).count()
-                        && account.dropped as usize == dropped.map_or(0, |of| of.1)
-                })
-        }
-        Err(Verdict::Violation(said)) => said.rule.text() == NEVER_SERVED && !members.is_empty(),
-        Err(Verdict::Inconclusive(Inconclusive::UnknownExclusion { .. })) => unknown,
-        Err(verdict) => panic!("{verdict:?}"),
-    }
+    let starts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
+    let starts: Vec<_> = (1..).zip(starts).filter(|of| of.1.cut.is_some()).collect();
+    accounts.len() == starts.len()
+        && accounts.iter().zip(starts).all(|(account, (by, start))| {
+            let mut entries: Vec<(KeyId, Label)> = Vec::new();
+            for entry in members.iter().filter(|of| of.0 == by).map(|of| named(of.1)) {
+                let entry = entry.expect("an entry");
+                if !entries.contains(&entry) {
+                    entries.push(entry);
+                }
+            }
+            let dropped = given_up.iter().find(|of| of.0 == by);
+            start.tenure.is_none_or(|tenure| tenure == account.tenure)
+                && account.members as usize == entries.len()
+                && account.excused == entries
+                && account.served == 0
+                && account.dropped as usize == dropped.map_or(0, |of| of.1)
+        })
 }
 
 fn sorted(claims: &[Member]) -> Vec<Membership> {
@@ -925,11 +969,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_119,
+        histories: 2_191,
         parted: 0,
-        bound: 540,
+        bound: 543,
         bound_parted: 0,
-        told: 5_339,
+        told: 5_503,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);

@@ -190,9 +190,10 @@ struct Word {
 
 impl Word {
     /// Counts the members of `order`. A capture shows that its label landed, so an order
-    /// in which one holds nothing counts only where each order has such a capture.
-    fn keep(&mut self, order: &Order) {
-        let hollow = order.hollow != 0;
+    /// in which one that is `asked` holds nothing counts only where each order has such a
+    /// capture.
+    fn keep(&mut self, order: &Order, asked: u128) {
+        let hollow = order.hollow & asked != 0;
         if self.members.as_ref().is_none_or(|of| of.0 && !hollow) {
             self.members = Some((hollow, order.members.clone(), order.members.clone()));
         }
@@ -333,8 +334,8 @@ impl<'r, 'l> Orders<'r, 'l> {
         let later = self.constraints[step.i].published_later;
         let taken = |row: &Row| {
             let second = match row.clock {
-                Some(ClockSample::Seconds(second)) => second,
-                _ => 0,
+                Some(ClockSample::Seconds(second)) if row.ends_by_expiry() => second,
+                _ => row.sample().unwrap_or(0),
             };
             (second, from.key.step(row, step.at, later))
         };
@@ -773,6 +774,7 @@ impl<'r, 'l> Orders<'r, 'l> {
     /// what it read is a part.
     fn word(&self, budget: &mut SearchBudget) -> Result<Word, Inconclusive> {
         let word = RefCell::new(Word::default());
+        let asked = (self.spared).map_or(u128::MAX, |of| self.captures[of.label]);
         let step = |state: &Order, step: Step| {
             self.step(state, step, true, |from, failure| {
                 if failure.rule == REGRESSED {
@@ -805,7 +807,7 @@ impl<'r, 'l> Orders<'r, 'l> {
                 };
             }
             if !order.other {
-                word.keep(&order);
+                word.keep(&order, asked);
             }
             let Some(first) = order.first else {
                 let landed = order.landed.iter().flatten();
@@ -927,8 +929,9 @@ impl<'r, 'l> Orders<'r, 'l> {
     }
 
     /// The claims of the key over the orders in which no effect of unknown outcome that
-    /// `settled` picks covers the entry of `label`, and none where the rows admit no such
-    /// order with a landing ahead of each capture.
+    /// `settled` picks newly covers the entry of `label` or lands ahead of it over its
+    /// version, and none where the rows admit no such order with a landing ahead of each
+    /// capture of that label.
     pub(super) fn sparing(
         &mut self,
         label: Option<Label>,
@@ -950,7 +953,8 @@ impl<'r, 'l> Orders<'r, 'l> {
 
     /// Gives each end by expiry the seconds of the rows of `live` that it `reads`, each with
     /// the operations that come ahead of that row in the end's tenure. An end that stands
-    /// ahead of one of them stands ahead of the row, and has not read it.
+    /// ahead of one of them stands ahead of the row, and has not read it. Nor has one that
+    /// comes ahead of the row itself.
     pub(super) fn date(&mut self, live: &[&Row], reads: &dyn Fn(&Row, &Row) -> bool) {
         let ends = self.ops.iter().enumerate().map(|(at, end)| {
             if !end.ends_by_expiry() {
@@ -973,7 +977,8 @@ impl<'r, 'l> Orders<'r, 'l> {
                 });
                 ahead.fold(0_u128, |ahead, (op, _)| ahead | 1 << op)
             };
-            let read = live.iter().filter(|row| reads(row, end));
+            let ahead_of = |row: &Row| precedes(live, end, row, tenure, self.log);
+            let read = live.iter().filter(|row| reads(row, end) && !ahead_of(row));
             let mut read: Vec<(u64, &Row)> =
                 read.filter_map(|row| Some((row.sample()?, *row))).collect();
             read.sort_by_key(|of| std::cmp::Reverse(of.0));

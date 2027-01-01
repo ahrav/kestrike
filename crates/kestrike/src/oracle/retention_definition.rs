@@ -136,7 +136,7 @@ const NOT_LAPSED: &str = "Expired without a published label past its deadline";
 const UNPUBLISHED_END: &str = "a removal of a label the key never held";
 pub(super) const COVERED_END: &str = "a removal selected a label an invalidation covered";
 const SECOND_END: &str = "a removal selected a label already removed";
-const FILL_CURRENT: &str = "an eviction while a fill is current";
+pub(super) const FILL_CURRENT: &str = "an eviction while a fill is current";
 const EARLY_EXPIRY: &str = "expiry removed a label before its deadline";
 pub(super) const EARLY_END: &str = "a visibility end by expiry before the deadline";
 pub(super) const UNSAMPLED: &str = "a publication acknowledged without a clock sample";
@@ -273,7 +273,8 @@ struct State {
     assumed: usize,
     /// The covers of the spared entry's invalidations that landed.
     settled: Vec<Cover>,
-    /// Whether a capture stands ahead of every landing of its label.
+    /// Whether a capture stands ahead of every landing of its label. Where a binding is
+    /// asked, only a capture of its own entry counts.
     hollow: bool,
     /// The held captures whose entry their activation's retained set holds.
     members: Vec<usize>,
@@ -353,13 +354,13 @@ impl<'r> Judge<'r> {
         };
         for row in recorded(ActionKind::Restart) {
             let last = started.last().map_or(Tenure::INITIAL, |of| of.tenure);
-            let next = Tenure {
+            let next = || Tenure {
                 g: last.g + 1,
                 a: 0,
             };
             started.push(Started {
                 at: instant(row),
-                tenure: row.tenure.unwrap_or(next),
+                tenure: row.tenure.unwrap_or_else(next),
                 cut: row.cut,
                 op: row.op,
             });
@@ -541,7 +542,7 @@ impl<'r> Judge<'r> {
             if start.cut.is_some() && of_it.any(|of| of.1.cut == start.cut) {
                 return None;
             }
-            let first = self.first_look(by);
+            let first = self.first_look(&|row| self.tag(row) == by);
             let volume = recorded(ActionKind::Damaged).any(|(at, row)| {
                 row.damaged_unit.is_none()
                     && self.tag(row) <= by
@@ -566,17 +567,18 @@ impl<'r> Judge<'r> {
         })
     }
 
-    /// The instant by which tenure `by` had looked a key up and given a reply, whatever it
-    /// said. Such a lookup took place ahead of its own reply. "The seconds of one tenure
+    /// The instant by which a lookup that `counts` had taken place, if it got a reply,
+    /// whatever that said. Such a lookup took place ahead of its own reply. "The seconds of one tenure
     /// are read from one clock that does not go back", so it took place as well ahead of
     /// the reply of a row that read a later second there.
-    fn first_look(&self, by: usize) -> Option<u32> {
+    fn first_look(&self, counts: &dyn Fn(&Row) -> bool) -> Option<u32> {
         let looks = self.rows.iter().filter(|row| {
             row.kind == ActionKind::Lookup
-                && self.tag(row) == by
+                && counts(row)
                 && (row.outcome).is_some_and(Outcome::is_answer)
         });
         let passed = looks.flat_map(|look| {
+            let by = self.tag(look);
             let later = self.units.iter().filter(move |unit| {
                 let seconds = look.sample().zip(unit.row.sample());
                 unit.tenures == (by, by) && seconds.is_some_and(|(look, read)| look < read)
@@ -636,10 +638,11 @@ impl<'r> Judge<'r> {
     }
 
     /// Whether damage excuses the omission of a held capture, where the activation is
-    /// held to the captures of `owed`: a damage row behind it, at or below the activated
-    /// tenure and ahead of the place of each lookup that the tenure answered
-    /// ([`first_look`](Self::first_look)), on a unit that the
-    /// capture names or on the whole volume.
+    /// held to the captures of `owed`: a damage row that `counts`, behind it and at or below
+    /// the activated tenure, on a unit that the capture names or on the whole volume. For a
+    /// loss a row counts ahead of the place of each lookup that the tenure answered
+    /// ([`first_look`](Self::first_look)). Damage that a refusal names is held to that bound
+    /// wherever it is asked.
     ///
     /// The row units that a restore can have read are those of every capture of the
     /// entry in its cut ahead of the restoring tenure's activation. For each of them,
@@ -656,7 +659,12 @@ impl<'r> Judge<'r> {
     /// it took out answer for no unit. The restore has to name the activation's cut. One
     /// of an earlier tenure counts only where it answered ahead of the activation, and
     /// one of the activated tenure counts whenever it answered.
-    fn is_excused(&self, held: usize, owed: &[(usize, Option<usize>)]) -> bool {
+    fn is_excused(
+        &self,
+        held: usize,
+        owed: &[(usize, Option<usize>)],
+        counts: &dyn Fn(&Row) -> bool,
+    ) -> bool {
         let Held {
             by,
             label,
@@ -667,7 +675,7 @@ impl<'r> Judge<'r> {
         let rows = self.rows;
         let cut = self.started[by].cut;
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
-        let first = self.first_look(by);
+        let first = self.first_look(&|row| self.tag(row) == by);
         let refusals = self.of_load(by, ActionKind::LoadRefused);
         let refused = refusals.iter().map(|of| of.0).min();
         let damage: Vec<&Row> = (rows.iter())
@@ -675,7 +683,7 @@ impl<'r> Judge<'r> {
                 row.kind == ActionKind::Damaged
                     && row.records_event()
                     && self.tag(row) <= by
-                    && first.is_none_or(|first| instant(row) < first)
+                    && counts(row)
             })
             .collect();
         let of_refusal = |row: &Row, behind: u32| {
@@ -683,6 +691,7 @@ impl<'r> Judge<'r> {
             behind < instant(row)
                 && row.damaged_unit.is_some()
                 && refused.is_some_and(|refused| instant(row) < refused)
+                && first.is_none_or(|first| instant(row) < first)
                 && refusals.iter().any(named)
         };
         let struck = |unit: u32, behind: u32| {
@@ -815,6 +824,9 @@ impl<'r> Judge<'r> {
 
     fn end_tenure(&self, state: &mut State) {
         let owed = std::mem::take(&mut state.owed);
+        let first = self.first_look(&|row| self.tag(row) == state.tenure);
+        let counts =
+            |row: &Row| first.is_none_or(|first| row.responded.map_or(0, |at| at.0) < first);
         for &(number, place) in &owed {
             let held = &self.held[number];
             let landing = place.map(|place| &state.landings[place]);
@@ -824,7 +836,7 @@ impl<'r> Judge<'r> {
             }
             if state.restored.contains(&held.label)
                 || landing.is_some_and(|landing| state.is_covered(landing))
-                || self.is_excused(number, &owed)
+                || self.is_excused(number, &owed, &counts)
             {
                 continue;
             }
@@ -897,7 +909,8 @@ impl<'r> Judge<'r> {
                     (state.landings.iter()).position(|landing| row.label == Some(landing.label));
                 let is_held =
                     |&held: &usize| row.responded.map(|at| at.0) == Some(self.held[held].at);
-                state.hollow |= stood.is_none();
+                let asked = (self.spared.as_ref()).is_none_or(|of| row.label == Some(of.0));
+                state.hollow |= stood.is_none() && asked;
                 let captured = (0..self.held.len()).filter(is_held);
                 state.captured.extend(captured.map(|held| (held, stood)));
                 let at = row.responded.map_or(0, |at| at.0);
@@ -1202,10 +1215,10 @@ pub(super) struct Membership {
 }
 
 /// The membership of each capture of `key`, over the orders in which none of the
-/// invalidations of `spared` covers the entry of its label. Each of those may still have
-/// landed for another version. `None` where no order is left, and with `spared` also where
-/// each one left has a capture ahead of every landing of its label: a binding speaks of an
-/// entry that landed.
+/// invalidations of `spared` newly covers the entry of its label or lands ahead of it over its
+/// version. Each of those may still have landed for another version. `None` where no order is
+/// left, and with `spared` also where each one left has a capture of that label ahead of every
+/// landing of it: a binding speaks of an entry that landed.
 pub(super) fn memberships(
     rows: &[Row],
     key: KeyId,
@@ -1226,6 +1239,40 @@ pub(super) fn memberships(
         ever: ever.contains(&number),
     });
     Some(members.collect())
+}
+
+/// Whether damage accounts for an entry that activation `by` claims, captured at `at`, and that
+/// no delivery served: the account's rule, beside the `members` of the same activation. It
+/// is the rule of a loss with another bound. "The bound is the member's own key's lookup", a
+/// live one at or above the tenure behind its activation, or that of any key "when that one
+/// was never looked up". And "a damage row that names no unit" excuses nothing.
+pub(super) fn excuses(
+    rows: &[Row],
+    key: KeyId,
+    (by, at): (usize, u32),
+    members: &[(usize, u32)],
+) -> bool {
+    let judge = Judge::of(rows, key);
+    let number = |of: &(usize, u32)| {
+        let mut held = judge.held.iter();
+        held.position(|held| (held.by, held.at) == *of)
+    };
+    let owed = members.iter().filter(|of| of.0 == by).filter_map(number);
+    let owed: Vec<_> = owed.map(|number| (number, None)).collect();
+    let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
+    let since = |row: &Row| {
+        !row.evidence.is_recovery()
+            && judge.tag(row) >= by
+            && instant(row) > judge.started[by].at
+            && row.outcome.is_some_and(Outcome::is_answer)
+    };
+    let of_key = |row: &Row| row.key() == Some(key) || row.acquired_key() == Some(key);
+    let mut lookups = rows.iter().filter(|row| row.kind == ActionKind::Lookup);
+    let looked_up = lookups.any(|row| since(row) && of_key(row));
+    let first = judge.first_look(&|row| since(row) && (!looked_up || of_key(row)));
+    let counts =
+        |row: &Row| row.damaged_unit.is_some() && first.is_none_or(|first| instant(row) < first);
+    number(&(by, at)).is_some_and(|number| judge.is_excused(number, &owed, &counts))
 }
 
 /// Each activation whose own tenure gave its cut up, by its number, with the number of

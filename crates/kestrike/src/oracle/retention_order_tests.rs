@@ -14,7 +14,7 @@ use super::obligation::Obligation;
 use super::outcome::{LoadCause, VisibilityCause};
 use super::preservation::{NEVER_SERVED, preserved};
 use super::retention_definition::{
-    LIVE_ONLY, LOST, STALE, UNCAPTURED, UNRECORDED_CUT, definition, judged,
+    EARLY_END, LIVE_ONLY, LOST, STALE, UNCAPTURED, UNRECORDED_CUT, definition, judged,
 };
 use super::retention_notation::{Act, Step, rows, steps, stored};
 use super::script::Script;
@@ -198,6 +198,10 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("A1w? A2? 0<A T<0 (1x2 rA )1", unserved(3)),
         ("A1w? A2? 0<A T<0 rA x2", unserved(3)),
         ("A1w? A2? 0<A T<0 x2", members(0)),
+        // A binding speaks of its own entry. That a cut which no load took up captured another
+        // one with no publication on record leaves it standing.
+        ("A1 0<A 1<B x1? bA T<0 m", unserved(2)),
+        ("A1 0<A 1<B x1? T<0 m", unknown(2)),
         // A was superseded where B at version 9 landed, and is owed where B at 8 did.
         ("B8? A1? B9? 0<A 0<B T<0 rB hB", unknown(4)),
         ("B8? A1? B9? 0<A T<0", unknown(4)),
@@ -501,6 +505,42 @@ fn a_start_with_no_recorded_tenure_follows_the_generation_ahead_of_it() {
         panic!("the later tenure dropped no cut");
     };
     assert_eq!(said.rule.text(), LOST);
+}
+
+/// An invalidation samples no clock, so a second on its row explains no end behind it and
+/// makes no later lookup go back. The rows are those of a history with no such second.
+#[test]
+fn a_second_on_an_invalidation_is_no_sample() {
+    for (history, due) in [
+        ("A1<5 0<A x2 nxA T<0", Some(EARLY_END)),
+        ("A1 0<A x2 hA@1 T<0 rA", None),
+    ] {
+        let mut rows = rows(&steps(history)).expect(history);
+        let covers = rows
+            .iter_mut()
+            .find(|row| row.kind == ActionKind::Invalidate);
+        covers.expect("the invalidation").clock = Some(ClockSample::Seconds(9));
+        let defined = judged(&rows, &[K, J]).map(|fault| fault.text);
+        assert_eq!(defined, due, "{history}");
+        let said = match check(&stored(&rows)) {
+            Verdict::Pass(_) => None,
+            Verdict::Violation(said) => Some(said.rule.text()),
+            verdict => panic!("{history}: {verdict:?}"),
+        };
+        assert_eq!(said, due, "{history}");
+    }
+}
+
+/// The last generation has none above it. A start that records its tenure asks for none.
+#[test]
+fn a_recorded_tenure_needs_no_generation_above_the_last_one() {
+    let mut s = Script::new();
+    for a in [0, 1] {
+        s.activate(RECOVERED, Some(Tenure { g: u64::MAX, a }), None);
+    }
+    let history = s.finish();
+    assert!(matches!(check(&history), Verdict::Pass(_)));
+    assert_eq!(judged(history.rows(), &[K]), None);
 }
 
 /// The rows name no key, and the second start takes up a cut that the first one dropped.
