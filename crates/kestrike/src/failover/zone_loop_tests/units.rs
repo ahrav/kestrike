@@ -1459,7 +1459,7 @@ struct TickRead {
     slots: [Option<(Host, Option<Entry>)>; 4],
     /// The entries of shards 1 to 4 that their volumes' records hold ended or gone.
     ended: Vec<Entry>,
-    /// The steps that the plan gives the slots of shards 1 to 4.
+    /// The steps other than an end that the plan gives shards 1 to 4, a reservation among them.
     steps: usize,
     /// The shard and the host of each entry of shards 1 to 4 that the plan ends.
     ends: Vec<(u32, Host)>,
@@ -1641,12 +1641,7 @@ fn read_tick(cell: &Cell, survey: &Survey, owner: Host) -> TickRead {
         slots,
         ended,
         steps: own()
-            .filter(|step| {
-                matches!(
-                    step,
-                    Step::RecordAttach { .. } | Step::Attach { .. } | Step::Designate { .. }
-                )
-            })
+            .filter(|step| !matches!(step, Step::End { .. }))
             .count(),
         ends: own()
             .filter_map(|step| match *step {
@@ -1769,8 +1764,8 @@ fn all_end_at_the_bound(runs: &[(usize, Silence)], start: Start) {
 
 /// A start whose owner reads other than live takes no step (UNKNOWN-BLOCKS) and holds no unit (the record
 /// `zone-loop-in-flight-units`). So four starts of one silent owner, reserved, recorded or enrolled, stand to the
-/// run's end as the silence found them, each on its host and with its live entry, and a shard of another owner is
-/// reserved beside them and ends protected. Where
+/// run's end as the silence found them, each on its host and with its live entry where it has one, and a shard of
+/// another owner is reserved beside them and ends protected. Where
 /// that shard's owner is lost with its standby, its fresh need is reserved as well (the same record). An enrolled
 /// entry passes the stuck bound and is not ended. The control's owner reports: its four starts hold the four units
 /// at once, and shard 5 is reserved behind them.
