@@ -8,8 +8,8 @@
 //! fenced.
 //!
 //! Each case states the ends it holds: the road of the shard record, an exit, an open, the reservation commands, a
-//! recovery part, the statuses, or what an agent sealed. The seconds are those of a scripted timeline over
-//! fixtures. They bound no deployment.
+//! recovery part, the statuses, or what an agent sealed. The seconds are a schedule that the case hands the agent
+//! over fixtures: no case measured one, and they bound no deployment.
 
 use super::standby::c_holder;
 use super::*;
@@ -529,10 +529,11 @@ impl Sealed {
     }
 }
 
-/// The production agent of C's host over `seconds` seconds at the product's constants: one turn a second, the status
-/// period, and one report each ten. Each turn syncs the record that `records` lists from the latest second at or
-/// before it and takes the statuses of `feed` at its second. Each sealed report goes through the production reader
-/// and, as its contract view, to the reference evaluator of the alarm catalog.
+/// The production agent of C's host over `seconds` seconds of a schedule: one turn a second, which is the product's
+/// status period, and one report each ten, a writer period that the case sets. Each turn syncs the record that
+/// `records` lists from the latest second at or before it and takes the statuses of `feed` at its second. Each
+/// sealed report goes through the production reader and, as its contract view, to the reference evaluator of the
+/// alarm catalog.
 fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
     let own = c_host();
     let placement = [own, a_host(), b_host(), host(22)].map(|host| (host, Partition(1)));
@@ -605,16 +606,18 @@ fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
     sealed
 }
 
-/// The seconds of one handoff as the agent of its target's host meets it.
+/// The seconds of one handoff as a schedule that the case hands the agent of its target's host. No supervisor timed
+/// one of them.
 #[derive(Debug, Clone, Copy)]
 struct Clock {
     /// The second of the first sync that lists the record the transfer wrote.
     write: u64,
     /// The seconds the wait goes on publishing behind that sync, short of its next role read.
     view: u64,
-    /// The supervisor's backoff between the wait's end and the restart's `Starting` status.
+    /// The seconds laid between the wait's end and the restart's `Starting` status, for the supervisor's backoff.
     backoff: u64,
-    /// The seconds from the `Starting` status to the first serving status: the sequence, the bring-up and the load.
+    /// The seconds laid from the `Starting` status to the first serving status, for the sequence, the bring-up and
+    /// the load.
     load: u64,
 }
 
