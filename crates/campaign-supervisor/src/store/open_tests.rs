@@ -553,6 +553,87 @@ fn a_directory_at_another_depth_than_its_path_is_refused_by_the_walk_by_handles(
     }
 }
 
+/// Each open takes the private `state` of a directory of mode 1777. By the
+/// time it reads the two mount IDs of that edge the directory has left its
+/// name, which then leads to nothing, and it takes the name again at the first
+/// step behind the walk. The open passes, so it read both IDs through the
+/// handles that it holds. Where either of the two reads fails instead, the
+/// open is refused for the edge. Rejects an open that reads the mode through
+/// a handle and a mount ID through a name.
+#[test]
+fn an_open_reads_both_mount_ids_of_a_sticky_edge_through_its_handles() {
+    /// The open, its name, and whether the steps reached end behind the
+    /// last one that looks the directory up by its name.
+    type Row = (
+        &'static str,
+        fn(&Path) -> Result<(), Error>,
+        fn(&[Step]) -> bool,
+    );
+    let opened = |reached: &[Step]| reached.ends_with(&[Step::Open, Step::Open, Step::Open]);
+    let rows: [Row; 3] = [
+        (
+            "View::open",
+            |path| view::View::open(path).map(drop),
+            opened,
+        ),
+        (
+            "View::open_no_symlinks",
+            |path| view::View::open_no_symlinks(path).map(drop),
+            opened,
+        ),
+        (
+            "Store::open",
+            |path| Store::open(path).map(drop),
+            |reached| reached.ends_with(&[Step::Check, Step::Open]),
+        ),
+    ];
+    for (open, call, due) in rows {
+        let case = Case::new();
+        let [at, aside] = ["at", "aside"].map(|name| case.root.join(name));
+        let state = at.join("state");
+        fs::create_dir_all(&state).expect("the directories are created");
+        for (dir, mode) in [(&state, 0o700), (&at, 0o1777)] {
+            fs::set_permissions(dir, fs::Permissions::from_mode(mode)).expect("the mode changes");
+        }
+        let (name, left, mut reached) = (at.clone(), aside, Vec::new());
+        let mut away = None;
+        let leave = move |step| {
+            reached.push(step);
+            if away.is_none() && due(&reached) {
+                fs::rename(&name, &left).expect("the directory leaves its name");
+                away = Some(true);
+            } else if away == Some(true) && !matches!(step, Step::Open | Step::Stat) {
+                fs::rename(&left, &name).expect("the directory takes its name again");
+                away = Some(false);
+            }
+        };
+        let (passed, reached) = traced(leave, || call(&state));
+        passed.unwrap_or_else(|error| panic!("{open}: {error:?} {reached:?}"));
+        let behind = (1..=reached.len()).find(|&at| due(&reached[..at]));
+        let behind = behind.unwrap_or_else(|| panic!("{open}: no step is due: {reached:?}"));
+        let edge = [Step::Open, Step::Stat, Step::Stat, Step::Stat];
+        let first = reached[behind..].windows(4).position(|steps| steps == edge);
+        let first = behind + first.expect("the walk reads two IDs at the edge");
+        for read in [first + 2, first + 3] {
+            let (walked, _) = scripted([(read, Outcome::Errno(libc::EACCES))], || call(&state));
+            let told = match walked.expect("the open ran") {
+                Err(Error::Refused(Refusal::Ancestor(told))) => told,
+                walked => panic!("{open} {read}: {walked:?}"),
+            };
+            assert_eq!(
+                told,
+                format!(
+                    "the mount ID of {} is unread or is not that of {}, the sticky directory \
+                     above it that its group or others can write",
+                    state.display(),
+                    at.display()
+                ),
+                "{open} {read}"
+            );
+        }
+    }
+}
+
 /// Two directories that hold a private `state` take turns at one name: a
 /// private one, and one that its group can write with no sticky bit, whose
 /// entries every walk refuses. Each open takes the `state` of the second,
