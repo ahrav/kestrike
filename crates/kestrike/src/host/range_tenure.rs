@@ -78,6 +78,14 @@ impl fmt::Display for Stuck {
 }
 
 /// [`tenure`] stops a range's driver and its port through `Devices`.
+///
+/// The caller pairs `Devices` with the connector of the composition it hands [`tenure`]: that connector
+/// attaches no controller of its own, and the one driver it can return is the leased driver that
+/// [`unconnected`](Self::unconnected) returns until the connector takes it. [`tenure`] rests its proof on
+/// that pairing. Behind a connect that refused or unwound, a driver that `unconnected` still returns attests
+/// that the connect never took it, so its stop is the range's whole proof. A connector that can attach a
+/// controller this value does not lease is outside this contract: its unwind would leave a controller that
+/// no stop here reaches and no proof here covers.
 pub trait Devices<D: Disk, T> {
     type Port;
     type Serial<'g>
@@ -99,7 +107,8 @@ pub trait Devices<D: Disk, T> {
     /// Returns the cause when the drain stays unproven.
     fn driver(&self, disk: D) -> Result<DeviceStopped, String>;
 
-    /// Returns the leased driver until a connect takes it.
+    /// Returns the leased driver until a connect takes it. `Some` says that no connect of this range took the
+    /// driver, and by the pairing the trait states that the connect attached none.
     fn unconnected(&self) -> Option<D>;
 
     /// Stops the port of `transport`. The caller holds [`serial`](Self::serial).

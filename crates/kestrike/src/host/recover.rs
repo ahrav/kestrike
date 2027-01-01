@@ -520,6 +520,12 @@ pub struct Sources<'r, S: Store, L: WatermarkLog, R, K> {
 /// where that check refused, the call ends ahead of the role's match, [`Rerun::TimeNamespace`] with the refusal
 /// as its cause, and the end carries that [`Release::Refused`]. A role or refusal that reaches no device
 /// step drops the connect closure uncalled.
+/// A caller hands this function no fencer whose connect was called and did not return ([`Fencer::unreturned`]):
+/// one that contains the unwind of a start of its own hands that fencer to no phase, and no entry here checks
+/// for it. Where one is handed in all the same, a sequence's start finds no closure to call and its ready step
+/// refuses; the fresh single-reach sequence passes its admission and commits its bump ahead of that refusal,
+/// which consumes one attempt; a waiting role returns [`Recovery::Waits`], which has no field for it; and
+/// each end carries [`Ended::unreturned`].
 /// `clock` goes into the authority of the sequence's tenure, taken inside the sequence's unwind boundary on its
 /// success. An end whose sequence took no clock drops it inside an unwind boundary, behind the sequence's mapping
 /// of its refusal and ahead of the fencer's release; the end of a fencer that had connected at entry, which a
@@ -1106,7 +1112,9 @@ pub struct Signals<'w, W, N, T> {
 /// behind both gives that.
 ///
 /// If `fencer` holds a device at entry, the arm returns that device with [`Exit::Fault`] before the first view
-/// period.
+/// period. A caller hands this arm no fencer whose connect was called and did not return, on the terms
+/// [`recover`] states: the arm does not check for one, and one handed in all the same holds no device and
+/// enters the wait.
 ///
 /// `clock` goes into the authority of a takeover's tenure. A return with no tenure whose takeover took no clock
 /// drops it inside an unwind boundary ahead of the fencer's release, the return of a fencer that held a device

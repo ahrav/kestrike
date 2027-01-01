@@ -156,12 +156,12 @@ use kestrike::storage::device::{Exclusion, exclusion};
 use kestrike::storage::portable::Absent;
 use kestrike::storage::store::{Client, Store, WatermarkLog};
 use kestrike::storage::{
-    BootClock, CpuSet, DeviceNotes, LinuxPlatform, ServingClock, SpdkAttachError, SpdkDisk,
-    StatisticsHandle, Storage,
+    BootClock, CommandTable, CpuSet, DeviceNotes, Disk, LinuxPlatform, ServingClock,
+    SpdkAttachError, SpdkDisk, StatisticsHandle, Storage,
 };
 
 use super::clock::Clocks;
-use super::hold::Unproven;
+use super::hold::{Holds, Unproven};
 use super::lines::{Counted, Last, Under, offered, said, tell, tell_passes};
 use super::stage::Stage;
 
@@ -296,6 +296,65 @@ const STEP_US: u64 = 1_000;
 
 /// The fault of an incarnation whose turn clock failed and whose end was the stop that clock requested.
 pub(crate) const CLOCK: &str = "clock: the boot clock gave no reading";
+
+/// What the run's stop halts ahead of its port: the driver or the fencer's table its incarnation handed it, or
+/// the handle of the stage's withheld attach that no connect took.
+pub(crate) enum Halting<'a, D: Disk, N> {
+    Driver(D),
+    Table(CommandTable<'a, D>),
+    Pending(N),
+}
+
+/// The run's one stop of the custody its incarnation handed it (STOP-ORDER): the halt of the disk side, then
+/// the stop of the transport's port, and that stopped port.
+///
+/// `take` gives the stage's handle of the withheld attach where no connect took it, `halt` takes what it is
+/// handed to its proven stop, and `port` stops the port of the transport and returns it with whether that
+/// stop is proven. `hold` keeps the process behind a stop that is not proven and does not return, so what
+/// such a stop still held stays in this frame and is never dropped: a volume or an owner that kept its
+/// driver, the transport behind a halt that failed, and a port whose stop failed.
+///
+/// The custody of an unwind says that a frame dropped what it held. A connect reads ahead of its take of the
+/// stage's handle and attaches no controller of its own, so a handle the stage still holds is the one
+/// controller of this run: the stop halts it and goes on to the port, as behind a connect that never ran.
+/// Where the stage holds none, a release or a connect took the handle and dropped its driver unstopped, and
+/// where the custody carries no transport an owner's shutdown dropped it: neither has a proven stop, and
+/// the process is held with no halt and no stop of the port.
+pub(crate) fn stop_held<'a, D: Disk, T, N, O>(
+    held: Held<'_, 'a, '_, LinuxPlatform, D, T>,
+    take: impl FnOnce() -> Option<N>,
+    halt: impl FnOnce(Halting<'a, D, N>) -> Result<(), String>,
+    port: impl FnOnce(T) -> (O, bool),
+    hold: &impl Holds,
+) -> O {
+    let (handed, transport) = match held {
+        Held::Driver { disk, transport } => (Some(Halting::Driver(disk)), transport),
+        Held::Table { table, transport } => (Some(Halting::Table(table)), transport),
+        // Behind a connect that ran and refused, as where no connect ran, the handle the stage holds is the
+        // controller to stop: the connect returns an attach error only where it took no handle from the
+        // stage, and a refused install hands its driver back. Where the stage held a handle it still holds
+        // it, and where it held none the connect kept none.
+        Held::Transport(transport) | Held::Refused(transport) => {
+            (take().map(Halting::Pending), transport)
+        }
+        Held::Volume { .. } => hold.hold("a volume that did not quiesce keeps its driver"),
+        Held::Owner(_) => hold.hold("an owner that did not shut down keeps its driver"),
+        Held::Unwound(transport) => match (take(), transport) {
+            (Some(pending), Some(transport)) => (Some(Halting::Pending(pending)), transport),
+            _ => hold.hold("a release or a connect that unwound left no proven stop"),
+        },
+    };
+    if let Some(handed) = handed
+        && let Err(cause) = halt(handed)
+    {
+        hold.hold(&cause);
+    }
+    let (port, proven) = port(transport);
+    if !proven {
+        hold.hold("the port's stop stayed unproven");
+    }
+    port
+}
 
 /// One reading of `clock` for the turn clock (TURNS-GO-ON): its reading, and behind a suspend it detected
 /// the reading that follows its acknowledgment, which counts the suspended time. `None` where the clock
@@ -992,46 +1051,23 @@ where
             },
             |held: Held<'_, '_, '_, LinuxPlatform, _, Burst<'b, EnaPort<'e>>>| {
                 parking.set(Parking::Stopped);
-                let (handed, transport) = match held {
-                    Held::Driver { disk, transport } => (Some(LabHanded::Driver(disk)), transport),
-                    Held::Table { table, transport } => (Some(LabHanded::Table(table)), transport),
-                    // Behind a connect that ran and refused, as where no connect ran, the handle the stage
-                    // holds is the controller to stop: the connect returns an attach error only where it
-                    // took no handle from the stage, and a refused install hands its driver back. Where
-                    // the stage held a handle it still holds it, and where it held none the connect kept
-                    // none.
-                    Held::Transport(transport) | Held::Refused(transport) => {
-                        (stage.take().map(LabHanded::Pending), transport)
-                    }
-                    Held::Volume { .. } => {
-                        unproven.hold("a volume that did not quiesce keeps its driver")
-                    }
-                    Held::Owner(_) => {
-                        unproven.hold("an owner that did not shut down keeps its driver")
-                    }
-                    // A frame that unwound dropped what it held. A connect reads ahead of its take of the
-                    // stage's handle and attaches no controller of its own, so a handle the stage still
-                    // holds is the one controller of this run, and its stop below is the whole proof. Where
-                    // the stage holds none, a release or a connect took the handle and dropped its driver
-                    // unstopped.
-                    Held::Unwound(transport) => match (stage.take(), transport) {
-                        (Some(pending), Some(transport)) => {
-                            (Some(LabHanded::Pending(pending)), transport)
-                        }
-                        _ => {
-                            unproven.hold("a release or a connect that unwound left no proven stop")
-                        }
+                let port = stop_held(
+                    held,
+                    || stage.take(),
+                    |handed| {
+                        stage.halt(match handed {
+                            Halting::Driver(disk) => LabHanded::Driver(disk),
+                            Halting::Table(table) => LabHanded::Table(table),
+                            Halting::Pending(pending) => LabHanded::Pending(pending),
+                        })
                     },
-                };
-                if let Some(handed) = handed
-                    && let Err(cause) = stage.halt(handed)
-                {
-                    unproven.hold(&cause);
-                }
-                let mut port = transport.into_port();
-                if port.stop().is_err() {
-                    unproven.hold("the port's stop stayed unproven");
-                }
+                    |transport: Burst<'b, EnaPort<'e>>| {
+                        let mut port = transport.into_port();
+                        let proven = port.stop().is_ok();
+                        (port, proven)
+                    },
+                    unproven,
+                );
                 stopped_port.set(Some(port));
                 Ok::<(), Infallible>(())
             },

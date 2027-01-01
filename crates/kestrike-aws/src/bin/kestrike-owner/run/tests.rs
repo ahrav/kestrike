@@ -73,7 +73,7 @@ use kestrike::storage::{
 
 use super::clock::{Clocks, clocks};
 use super::exits::{ENDS, End, LABELS, usage, word};
-use super::hold::{Parked, Unproven, in_reach};
+use super::hold::{Holds, Parked, Unproven, in_reach};
 use super::lines::{
     Counted, Last, Lines, Under, kept_panic, kept_places, offered, panicked, quiet_panics, tell,
     tell_passes,
@@ -83,7 +83,9 @@ use super::start::{
     Built, Seated, Start, Words, cleaned, closed, finished, first_records, guarded, held_under,
     left, mapped, on, over, permits_format, settled,
 };
-use super::tenure::{Cycle, Outcome, Paging, Parking, Turns, lane_behind, park, reading};
+use super::tenure::{
+    Cycle, Halting, Outcome, Paging, Parking, Turns, lane_behind, park, reading, stop_held,
+};
 use crate::lab_tests::{
     identity_host, lab_host, locking, mapping, record, simulated, snapshot, spawning, state_dir,
     verified,
@@ -2599,8 +2601,12 @@ fn a_run_reads_its_cycle_as_whole_only_behind_a_returned_client_and_exits_that_d
 /// count starts again; a stop request that stands behind a slice ends the call there. A park that waits out
 /// a standby's period, so that the wait reads its role and goes on, one that ends a parked exit's period
 /// with no sleep, and one that returns behind one slice of a longer bound each fail it.
+///
+/// The composition's stop itself is held here under the custody of an unwind, by the rows of
+/// [`the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port`].
 #[test]
 fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_waits_its_period() {
+    the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port();
     let (parking, parked) = (Cell::new(Parking::Unstopped), Cell::new(0_u64));
     let stop = AtomicBool::new(false);
     let unslept = |_: Duration| panic!("a standby's wait is ended, not slept");
@@ -2649,6 +2655,114 @@ fn a_park_ahead_of_every_stop_ends_a_standby_s_wait_and_one_behind_the_stop_wait
     stop.store(true, Ordering::Release);
     assert!(!park(&parking, &stop, &parked, 500_000, sleeps));
     assert_eq!((slept.take(), parked.get()), (vec![50_000], 50_000));
+}
+
+/// The hold of a case: a run's hold never returns, and this one leaves by an unwind that carries the cause.
+struct Unwinds;
+
+impl Holds for Unwinds {
+    fn hold(&self, why: &str) -> ! {
+        std::panic::resume_unwind(Box::new(why.to_owned()))
+    }
+}
+
+/// What one call of the run's stop did over a recording stage and port: the calls in their order, and its end,
+/// the port it returned or the cause it held the process with.
+fn stop_of_an_unwound_custody(
+    transport: Option<&'static str>,
+    pending: Option<&'static str>,
+    (halts, stops): (Result<(), &'static str>, bool),
+) -> (Vec<&'static str>, Result<&'static str, String>) {
+    type Custody<'a> = kestrike::host::incarnation::Held<
+        'a,
+        'a,
+        'a,
+        kestrike::storage::LinuxPlatform,
+        kestrike::storage::SpdkDisk<'a>,
+        &'static str,
+    >;
+    let calls = std::cell::RefCell::new(Vec::new());
+    let held: Custody<'_> = kestrike::host::incarnation::Held::Unwound(transport);
+    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stop_held(
+            held,
+            || {
+                calls.borrow_mut().push("take");
+                pending
+            },
+            |handed| {
+                calls.borrow_mut().push(match handed {
+                    Halting::Pending("the stage's handle") => "halt the stage's handle",
+                    _ => "halt another custody",
+                });
+                halts.map_err(str::to_owned)
+            },
+            |transport: &'static str| {
+                calls.borrow_mut().push("stop the port");
+                (transport, stops)
+            },
+            &Unwinds,
+        )
+    }));
+    let ended = ended.map_err(|held| *held.downcast::<String>().expect("the hold's cause"));
+    (calls.into_inner(), ended)
+}
+
+/// STOP-ORDER under the custody of an unwind, over a recording stage and port. A connect reads ahead of its
+/// take of the stage's handle, so it can unwind with the handle still the stage's. The rows:
+///
+/// - Ahead of the take the stage holds the handle: the stop takes it, halts it, then stops the port, and
+///   returns the stopped port, as behind a connect that never ran.
+/// - Behind the take the stage holds none, since a release or a connect took the handle and dropped its
+///   driver: the process is held with the cause of an unwind, with no halt and no stop of the port.
+/// - A halt that fails holds the process with the halt's own cause, and the port is not stopped.
+/// - A stop of the port that is not proven behind a proven halt holds the process with its cause.
+/// - A custody with no transport, as an owner's shutdown that unwound leaves, holds the process.
+///
+/// A stop that holds the process for every custody of an unwind, as the run's did before a connect's unwind
+/// reached it, fails the first row: it halts no handle and returns no port.
+fn the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port() {
+    const HANDLE: Option<&str> = Some("the stage's handle");
+    const UNWOUND: &str = "a release or a connect that unwound left no proven stop";
+    const PROVEN: (Result<(), &str>, bool) = (Ok(()), true);
+    assert_eq!(
+        stop_of_an_unwound_custody(Some("the transport"), HANDLE, PROVEN),
+        (
+            vec!["take", "halt the stage's handle", "stop the port"],
+            Ok("the transport")
+        ),
+        "ahead of the take"
+    );
+    assert_eq!(
+        stop_of_an_unwound_custody(Some("the transport"), None, PROVEN),
+        (vec!["take"], Err(UNWOUND.to_owned())),
+        "behind the take"
+    );
+    assert_eq!(
+        stop_of_an_unwound_custody(
+            Some("the transport"),
+            HANDLE,
+            (Err("the halt stayed unproven"), true)
+        ),
+        (
+            vec!["take", "halt the stage's handle"],
+            Err("the halt stayed unproven".to_owned())
+        ),
+        "a halt that fails"
+    );
+    assert_eq!(
+        stop_of_an_unwound_custody(Some("the transport"), HANDLE, (Ok(()), false)),
+        (
+            vec!["take", "halt the stage's handle", "stop the port"],
+            Err("the port's stop stayed unproven".to_owned())
+        ),
+        "a stop of the port that is not proven"
+    );
+    assert_eq!(
+        stop_of_an_unwound_custody(None, None, PROVEN),
+        (vec!["take"], Err(UNWOUND.to_owned())),
+        "no transport"
+    );
 }
 
 /// A clock that gives no reading while it holds a suspend, as the boot clock does, and none at all where

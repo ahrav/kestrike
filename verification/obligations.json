@@ -1039,6 +1039,7 @@
         "host::incarnation::tests::refused_connect::a_connect_closure_that_keeps_a_controller_and_unwinds_hands_its_stop_the_unproven_custody",
         "host::incarnation::tests::refused_connect::control_a_takeover_that_unwinds_ahead_of_its_connect_runs_no_stop",
         "host::incarnation::tests::refused_connect::a_connect_that_returned_its_driver_hands_it_to_the_stop_where_the_reading_behind_it_unwinds",
+        "host::incarnation::tests::single_reach::an_admitted_connect_that_unwinds_reaches_the_stop_beside_an_admission_whose_drop_unwinds",
         "host::incarnation::tests::a_fresh_request_parks_on_an_entry_a_report_seals",
         "host::incarnation::tests::a_bring_up_s_request_parks_on_its_own_tenure_s_entry",
         "host::incarnation::tests::a_restart_s_request_is_handed_over_and_publishes_nothing",

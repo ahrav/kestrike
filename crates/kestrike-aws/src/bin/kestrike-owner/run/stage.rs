@@ -15,15 +15,22 @@
 //! Down, every end gives the controller to one stop, and the stop has one of two callers. The incarnation's
 //! own stop, where one runs, takes the driver or the fencer's table it is handed, or the handle of the
 //! withheld attach where it is handed the transport alone, as ahead of an exit's park, or in the custody
-//! of a connect that ran and refused, or in the custody of a connect that unwound ahead of its take of the
-//! handle, and leaves the
-//! stopped controller in the stage's place. A stop that stays unproven there keeps the process in the stop
-//! itself and never comes back to the release. Where no stop of the incarnation ran, as behind a bring-up
+//! of a connect that ran and refused, or in the custody of an unwind where no connect took the handle, and
+//! leaves the stopped controller in the stage's place. The custody of an unwind ends there in one of four
+//! ways. Ahead of a connect's take of the handle, a halt of it that is proven is followed by the port's
+//! stop and the stop's return, and the run ends behind its release, its cycle's end unproven; a halt that
+//! stays unproven does not return, and neither does a stop of the port that stays unproven behind it.
+//! Behind the take the stage holds no handle, since the driver dropped with the frame that unwound, and
+//! the stop does not return. A stop that does not return never comes back to the release: on a host whose
+//! IOMMU contains its devices the process is kept in the stop itself, and on a host that may run without
+//! one the process ends there with the status of an unproven stop, the start's files and the mark of the
+//! boot standing (`hold`). Where no stop of the incarnation ran, as behind a bring-up
 //! that ended ahead of its body or a standby's run that returned its transport, the handle is still the
 //! stage's, and the stage stops it where the release asks for its proof. That stop, where it stays
 //! unproven, is returned to the release as the stage's refusal, which ends the release there with the port
 //! running or stopped as it stands, every pool allocated and the arena mapped, and `run` then keeps the
-//! process. The release detaches the stopped controller against the proof of the registration's undo.
+//! process or, on a host that may run without an IOMMU, ends it with the start's files and the mark of the
+//! boot standing. The release detaches the stopped controller against the proof of the registration's undo.
 
 use std::cell::Cell;
 use std::time::Duration;
