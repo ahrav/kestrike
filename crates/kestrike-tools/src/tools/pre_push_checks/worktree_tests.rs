@@ -5168,7 +5168,8 @@ fn a_directory_in_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is
 
 /// The holder reads mode 0700 at its own open and gets mode 1777 at the open of `inner`, so the `..`
 /// step alone reads the write bits. The walk then refuses `other`, whose planted mount id differs
-/// from the holder's.
+/// from the holder's. It passes the same path ahead of that, where the holder keeps its mode, so the
+/// refusal comes of the bits and not of the two ids alone.
 #[test]
 fn a_holder_s_write_bits_read_at_a_parent_step_reach_the_mount_test_of_a_directory_in_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -5184,26 +5185,31 @@ fn a_holder_s_write_bits_read_at_a_parent_step_reach_the_mount_test_of_a_directo
         std::fs::create_dir(path).expect("the directory is made");
         set(path, 0o700);
     }
-    let entries = Stubbed {
-        mount: &|held| {
-            if holds(held, &inner) {
-                set(&holder, 0o1777);
-            }
-            Some(Ok(Some(if holds(held, &other) { 8 } else { 7 })))
-        },
-        probe: &|_| None,
-        owner: &|found| found.owner,
-    };
     let mounts = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
-    let walk = walked(
-        Some(&scratch.0),
-        &inner.join("../other"),
-        crate::ownership::real_uid(),
-        Mapping::Whole,
-        &entries,
-        || Some(mounts.into_bytes()),
-    );
-    assert_eq!(walk, Ok(Walk::Foreign(other.clone(), Exposure::Crossed)));
+    for (mode, expected) in [
+        (0o700, reached(&other)),
+        (0o1777, Walk::Foreign(other.clone(), Exposure::Crossed)),
+    ] {
+        let entries = Stubbed {
+            mount: &|held| {
+                if holds(held, &inner) {
+                    set(&holder, mode);
+                }
+                Some(Ok(Some(if holds(held, &other) { 8 } else { 7 })))
+            },
+            probe: &|_| None,
+            owner: &|found| found.owner,
+        };
+        let walk = walked(
+            Some(&scratch.0),
+            &inner.join("../other"),
+            crate::ownership::real_uid(),
+            Mapping::Whole,
+            &entries,
+            || Some(mounts.clone().into_bytes()),
+        );
+        assert_eq!(walk, Ok(expected), "{mode:o}");
+    }
 }
 
 /// The holder reads mode 0700 at its own open. A `..` step reads it again ahead of the lookup of
