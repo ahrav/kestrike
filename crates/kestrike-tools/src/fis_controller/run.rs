@@ -25,8 +25,11 @@
 //! 6. The frontier: the observer log's highest ordinal, or 0, read before the case starts, so every
 //!    event the new case appends lies past it and a `ready` event an earlier run left lies behind it.
 //! 7. The case's start through [`start`]: both streams to `fis-<episode>.case.log` under the resolved
-//!    artifacts directory, opened `O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW` with mode 0644 and
-//!    closed once the start returns; the reservation, where the invocation holds one.
+//!    artifacts directory, opened `O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK |
+//!    O_NOCTTY` with mode 0644, as a regular file alone, and closed once the start returns; the
+//!    reservation, where the invocation holds one. An entry at the log's name that is no regular
+//!    file ends the run there with the open's error, ahead of the case's start: a link, a FIFO
+//!    with no reader, and what the opened descriptor shows to be none, as a FIFO with a reader.
 //! 8. The run's deadline: one monotonic reading behind the start plus [`run_bound`].
 //! 9. The readiness window of the profile's `ready_seconds`: until a `ready` event of the lane's
 //!    role and profile stands past the frontier, each turn ends the run as `INCONCLUSIVE` where the
@@ -322,7 +325,18 @@ impl<C: Case> Episode<'_, C> {
 
     /// Records the case log's path, `fis-<episode>.case.log` under the resolved artifacts directory,
     /// makes that directory and opens the log for writing, truncated, made with mode 0644 when
-    /// absent and refused where a link stands at its name.
+    /// absent and refused where a link stands at its name. The open holds the rule of the crate's
+    /// opener for an open that writes: with `O_NONBLOCK` a FIFO with no reader at the name fails
+    /// it at once with `ENXIO`, where a plain open waits for a reader, with `O_NOCTTY` a terminal
+    /// there does not become the controlling terminal, and the opened descriptor decides what
+    /// stands at the name. `O_NONBLOCK` stays set on the description that the lane inherits as its
+    /// two streams; the descriptor names a regular file then, which reads and writes the same with
+    /// the flag.
+    ///
+    /// # Errors
+    ///
+    /// The system error of the open, and `[Errno 22] not a regular file` with the path for a
+    /// descriptor that names no regular file, as a FIFO with a reader does.
     fn open_case_log(&mut self, files: &impl Files) -> Result<File, Stopped> {
         let resolved = paths::resolve(Path::new(self.invocation.artifacts))
             .map_err(|error| SystemError::of(&error, &[]))?;
@@ -338,9 +352,16 @@ impl<C: Case> Episode<'_, C> {
             .create(true)
             .truncate(true)
             .mode(0o644)
-            .custom_flags(libc::O_NOFOLLOW)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY)
             .open(&path)
             .map_err(|error| SystemError::of(&error, &[&path]))?;
+        let status = log
+            .metadata()
+            .map_err(|error| SystemError::of(&error, &[&path]))?;
+        if !status.is_file() {
+            let words = "not a regular file";
+            return Err(SystemError::worded(Some(libc::EINVAL), words, &[&path]).into());
+        }
         Ok(log)
     }
 

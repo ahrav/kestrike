@@ -653,12 +653,15 @@ esac
 /// With `ROW_STANDIN=interrupt-opening` it sends the SIGTERM where the command reads the commit
 /// that `HEAD` names, ahead of every read of the checkout's files in a run, and
 /// `ROW_STANDIN=cut-opening` sends it there to the command and then to the stand-in itself.
+/// `ROW_STANDIN=cut-comparison` does the same where the command compares the `HEAD` of a scratch
+/// copy with the judged commit.
 const GIT: &str = r#"#!/bin/sh
 git=$(PATH=/usr/bin:/bin command -v git)
 [ -z "${BASH_ENV-}${ENV-}" ] || : > "${0%/work/bin/git}/out/git-held-a-start-up-file"
 case "${ROW_STANDIN-}: $* " in
   interrupt-opening:*" rev-parse --verify HEAD^{commit} "*) kill -TERM "$PPID" ;;
-  cut-opening:*" rev-parse --verify HEAD^{commit} "*) kill -TERM "$PPID"; kill -TERM "$$" ;;
+  cut-opening:*" rev-parse --verify HEAD^{commit} "* | cut-comparison:*" rev-parse HEAD "*"^{commit} "*)
+    kill -TERM "$PPID"; kill -TERM "$$" ;;
   interrupt-copy:*" worktree add "*) kill -TERM "$PPID" ;;
   interrupt-removal:*" worktree remove "*) kill -TERM "$PPID" ;;
   interrupt-second-copy:*" worktree add "* | interrupt-second-removal:*" worktree remove "*)
@@ -707,8 +710,10 @@ exec "$git" "$@"
 /// Cargo does not test and whose integration test bears the name of the first package's,
 /// which the first package builds under a feature alone; under `second-member-apart` the
 /// second package's integration test bears a name of its own, `guest_it`, and the first
-/// package builds its own under no feature. Under `spoil-target` the listing that the command
-/// asks with no dependencies adds a line to the target of the fixture's mutant, in the copy
+/// package builds its own under no feature. Under `spoil-target` the second listing of a run that the
+/// command
+/// asks with no dependencies, the one in the mutant's own copy, adds a line to the target of the
+/// fixture's mutant, in the copy
 /// it runs in; the reproducer's own listing adds none. In a scratch copy that listing fails where
 /// its build directory does not stand by then as one of the caller's alone. Under `link-target` that same listing
 /// makes the target a second name of the checkout's own file. Under four values that listing
@@ -834,7 +839,9 @@ case "$1" in
           || printf '// a line that the reading of the targets left\n' >> crates/replay/src/lib.rs ;;
     esac
     case "${ROW_STANDIN-}: $* " in
-      spoil-target:*" --no-deps "*) echo '// A line of the listing.' >> crates/replay/src/lib.rs ;;
+      spoil-target:*" --no-deps "*)
+        mkdir "${PWD%/tmp/verify-receipts-row-*/tree}/listed" 2> /dev/null \
+          || echo '// A line of the listing.' >> crates/replay/src/lib.rs ;;
       link-target:*" --no-deps "*)
         ln -f "${PWD%/tmp/verify-receipts-row-*/tree}/checkout/crates/replay/src/lib.rs" crates/replay/src/lib.rs || exit 9 ;;
       link-output:*" --no-deps "*)
@@ -2120,7 +2127,8 @@ const OUTCOMES: [&str; 4] = ["credited", "mismatch", "tool-failure", "incomplete
 
 /// `difference` says how a run of `case` departs from what the case states, and `None` where
 /// it ends with the case's exit, says the case's text in its detail line, its crash or its
-/// standard error, names the lane run it judged as a stored one or its own from a clean tree,
+/// standard error, names the lane run it judged as a stored one or its own from a clean tree, or
+/// says that it judged none where a signal ended the reading of its plan,
 /// and leaves the case's receipt: the row, the run's mode, the judge's words, the digests of
 /// the row's statement file and mutant target at the commit, the verifier's name with a
 /// digest, the report's outcome and detail, the head as the judged commit, the report's word
@@ -2139,7 +2147,13 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
     let unkept = judged && matches!(case.exit, 2 | 3);
     let placed = detail.split_whitespace().any(|word| word.starts_with('/'));
     let outcome = OUTCOMES[usize::from(case.exit)];
-    let evidence = if case.stored { "stored" } else { "clean-tree" };
+    let planning = case.standin == "cut-comparison"
+        || case.standin == "interrupt-copy" && case.said.contains(" stopped the reading of ");
+    let evidence = match case.stored {
+        _ if planning => "none",
+        true => "stored",
+        false => "clean-tree",
+    };
     let mut holds = run.code == case.exit
         && told.iter().any(|told| told.contains(&said))
         && !placed
@@ -2173,6 +2187,7 @@ fn difference(case: &Case, run: &Ran) -> Option<String> {
             " stopped the lane's run",
             " ended the lane's step ",
             " stopped the reading of ",
+            " stopped the comparison of ",
         ];
         let stopped = stopped.iter().any(|stopped| case.said.contains(stopped));
         let digit = |digit: u8| matches!(digit, b'0'..=b'9' | b'a'..=b'f');
@@ -2960,6 +2975,14 @@ const SCRATCH: &[Case] = &[
         shows: "the receipt is the one write: a scratch copy left behind by a signal ahead of the lane's first step; exit 3 behind the copy's removal",
         stored: false, standin: "interrupt-copy", exit: 3,
         said: "unit-one: workspace interrupted: signal 15 stopped the lane's run", leaves: "incomplete", ..GOOD },
+    Case { name: "a signal while the copy that reads an exact test's target is added",
+        shows: "the receipt names the lane run that was judged: a signal in the plan of a row on a stored lane run ends the run ahead of that lane run's judgment, so the receipt of the incomplete run, and its report, say that none was judged; exit 3",
+        row: UNITS, standin: "interrupt-copy", exit: 3,
+        said: "replay lib: workspace interrupted: signal 15 stopped the reading of the package's targets", leaves: "incomplete", ..GOOD },
+    Case { name: "a signal that ends the command and Git in the comparison of the plan's copy",
+        shows: "a signal of a terminal reaches the comparison's Git too: the run ends as interrupted, with the comparison's failure behind the signal, and not as a Git that failed; exit 3",
+        row: UNITS, standin: "cut-comparison", exit: 3,
+        said: "replay lib: workspace interrupted: signal 15 stopped the comparison of the plan's copy with the judged commit: git rev-parse HEAD failed", leaves: "incomplete", ..GOOD },
     Case { name: "a mutant the row's own check rejects, by a record",
         shows: "the mutant: one line in a scratch copy, the record's tests rerun through the reproducer; the inventory lists the record's test under the executable replay, which Cargo's metadata of the judged commit gives as the package's library, and the test is rerun from the library; the home directory of that reading, which the command moves aside in the copy ahead of the rerun, is gone with the copy, and the temporary directory holds no entry behind the run; exit 1",
         said: REJECTION, ..REJECTED },
@@ -3114,7 +3137,7 @@ const SCRATCH: &[Case] = &[
         standin: "interrupt-second-copy", mutated: true, exit: 3,
         said: "unit-one: workspace interrupted: signal 15 stopped the reading of the package's targets", leaves: "", ..GOOD },
     Case { name: "a reading of a record's targets that changes the mutant's target in its copy",
-        shows: "the rejection is the row's own check's: a rejection on other bytes than the commit's with the mutant's one line: the reading of a record's targets starts a child in the mutant's copy ahead of the mutant's line, and a child that changed the target there would hand the mutant another text to change; the copy is held to the judged commit behind that reading; exit 2 and no receipt",
+        shows: "the rejection is the row's own check's: a rejection on other bytes than the commit's with the mutant's one line: the reading of a record's targets starts a child in the mutant's copy ahead of the mutant's line, and a child that changed the target there would hand the mutant another text to change; the copy is held to the judged commit behind that reading, the second of the run; exit 2 and no receipt",
         standin: "spoil-target", said: "the scratch copy differs from the judged commit at crates/replay/src/lib.rs behind the reading of the record's targets", ..UNJUDGED },
     Case { name: "a signal while the lane's copy is removed",
         shows: "an interrupted run: a signal recorded by the end of the live judgment ends the run ahead of the mutant's copy; exit 3, and no mutant receipt from a line that was never applied; the lane's copy is the second of a record's mutant run from a clean tree, behind the copy that reads the record's targets",
@@ -3263,10 +3286,14 @@ const SCRATCH: &[Case] = &[
         shows: "the rejection is the row's own check's: a surviving mutant from a case that did not run: each rerun holds KESTRIKE_REQUIRE_BODY, under which a case whose body cannot run on the host fails, as the lane's own rerun of its mount cases holds it; the stand-in test passes without that variable and fails with it, with a text that is not the row's, so the run ends at exit 2 with no receipt, where it would report a surviving mutant at exit 0",
         mutant: [OLD, "fetch_add(32, Ordering::Relaxed)"],
         said: "unit::one failed without the row's expected text in its stored output", ..UNJUDGED },
-    Case { name: "a reading of the package's targets that changes the mutant's target in the copy",
-        shows: "the mutant: one line and no other: the mutant's own copy is held to the judged commit behind the reading of the package's targets, ahead of the mutant's line; the stand-in Cargo adds a line to the target as it lists the packages, and the run ends at exit 2 with no receipt, where a rerun would give a verdict on a text that is not the commit's with the row's one line changed",
+    Case { name: "a reading of the package's targets that changes a file of the plan's copy, under --mutant",
+        shows: "one full commit: the plan of a mutant run reads where the record's targets stand in a copy of its own, which it drops, so that copy is held to the judged commit behind the reading; the stand-in Cargo adds a line to the mutant's target as it lists the packages, and the run ends at exit 2 ahead of the live judgment",
         standin: "metadata-edit",
-        said: "the scratch copy differs from the judged commit at crates/replay/src/lib.rs behind the reading of the record's targets, ahead of the mutant's line", ..UNJUDGED },
+        said: "the scratch copy holds \"crates/replay/src/lib.rs\" otherwise than the judged commit lists it, behind a child's run in it", ..UNJUDGED },
+    Case { name: "a reading of an exact test's target that changes a file of the plan's copy",
+        shows: "one full commit: the plan of a row of exact tests takes the target's place from what Cargo printed in a copy that it drops, and a file that a child changed there can place another target than the judged commit's: exit 2, where the stored lane run would credit the row at exit 0",
+        row: UNITS, standin: "metadata-edit",
+        said: "the scratch copy holds \"crates/replay/src/lib.rs\" otherwise than the judged commit lists it, behind a child's run in it", ..REFUSED },
     Case { name: "a failure of another test of the target's own harness, beside the selected test that passed",
         shows: "the rejection is the row's own check's: a rejection from another test's failure: the reproducer's exit states a failed attempt by its summary's count, whichever test failed, and the other test's line holds the row's text; the attempt's outcomes name the other test alone as failed; exit 2 with no receipt",
         mutant: [OLD, "fetch_add(13, Ordering::Relaxed)"],

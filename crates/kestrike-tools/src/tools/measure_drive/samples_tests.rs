@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use super::samples::{Op, Outcome, Pair, Patches, Phase, Row, Samples};
-use super::{Counters, Poll, Port};
+use super::{Counters, Poll, Port, Readings};
 use crate::heap;
 
 /// The fixture rows of the form, with 64 digits in the place of the workload's digest. The run's
@@ -85,7 +85,10 @@ fn the_samples_writer_writes_the_fixture_lines_byte_for_byte() {
             ("fetch.get_retries".to_owned(), retries),
             ("fetch.outcomes.complete".to_owned(), complete),
         ]),
-        poll: Poll::Runtime(Some(1)),
+        poll: Poll::Runtime(Readings {
+            turns: Some(1),
+            ..Readings::default()
+        }),
     };
     let none = Counters {
         port: Port::default(),
@@ -345,7 +348,10 @@ fn a_line_of_the_client_s_names_is_written_whole_at_65_536_bytes_and_not_at_all_
             let named = BTreeMap::from([(name, 7)]);
             // The opening line's count of 3 is a runtime's, and the closing line states none.
             let poll = match what {
-                "the opening line of steady" => Poll::Runtime(Some(3)),
+                "the opening line of steady" => Poll::Runtime(Readings {
+                    turns: Some(3),
+                    ..Readings::default()
+                }),
                 _ => Poll::Unstated,
             };
             let counters = Counters {
@@ -434,8 +440,11 @@ fn the_lines_of_names_state_each_text_in_the_one_escaped_form_byte_for_byte() {
     // The opening line's count of 0 is a runtime's, and at the closing line the runtime
     // gives none.
     let (ahead, behind) = (
-        counted(Poll::Runtime(Some(0))),
-        counted(Poll::Runtime(None)),
+        counted(Poll::Runtime(Readings {
+            turns: Some(0),
+            ..Readings::default()
+        })),
+        counted(Poll::Runtime(Readings::default())),
     );
     let mut out = Vec::new();
     let mut samples = Samples::new(&mut out, true, None);
@@ -508,7 +517,10 @@ fn a_line_far_past_the_bound_is_refused_by_its_whole_length_from_the_room_of_one
         assert_eq!(frame.len() + 2 + 2 + 6 * 100_000, bytes, "{what}");
         // The opening line's count of 3 is a runtime's, and the closing line states none.
         let poll = match what {
-            "the opening line of steady" => Poll::Runtime(Some(3)),
+            "the opening line of steady" => Poll::Runtime(Readings {
+                turns: Some(3),
+                ..Readings::default()
+            }),
             _ => Poll::Unstated,
         };
         let counters = Counters {

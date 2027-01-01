@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-owner-report-entry-fills-owner-fields-from-own-state-and-observed-seventh",
+  "kind": "contract-change",
+  "changed": "The invariant of owner-report-entry-fills-owner-fields-from-own-state-and-observed, in the clause on the events that raise the capture's flag which the report entry carries as publication_due. It named five: a suffix step that sampled the log's publication signal, the open of a cold tenure, a suffix reservation refused Chain, a start considered while the volume's readiness word holds its replacing bit, and the projection of publish_ahead. The start reads one condition more beside the replacing bit, and the clause names it: the duties raise the flag the same way, on such a start, while that word holds a warm load's hold on fills that the suffix log's open leaves standing, or its mark of data units that the load left out (Word::awaits_publish of crates/kestrike/src/storage/readiness.rs), and no cited case reads the entry there either. Every other word of the invariant stands. No code changes: Duties::start of crates/kestrike/src/host/duties_capture.rs reads owner.awaits_publish() beside owner.replacing() in one condition, and the invariant named the second alone.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "owner-report-entry-fills-owner-fields-from-own-state-and-observed",
+    "reason": "The clause stayed true of the five causes it named and did not name every cause: the start raises the flag under a hold on fills that stands past the log's open, and under units that the load left out, where the replacing bit is clear. The sixth cause is stated with its limit, as the fourth and the fifth are: the record cites no case that reads the entry there. A run of the modules that hold the record's cited duty cases, with one line printed where the start raises the flag from the readiness word, showed which cases reach that condition; the line and the run are in no commit. The record's tests list does not change."
+  }
+}

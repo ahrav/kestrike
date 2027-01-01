@@ -153,8 +153,33 @@ impl Drop for Load<'_> {
     }
 }
 
-struct Timing<'a, D> {
+/// `binding::forward_single_reach!` forwards `Timing`'s four queries through `Inner`, whose `drained` returns
+/// `false` after `pick_arrived` and `self.disk.drained()` after `pick_completions`.
+struct Inner<D> {
     disk: D,
+    reaped: bool,
+}
+
+impl<D: Disk> Inner<D> {
+    fn single_reach(&self) -> Option<crate::storage::SingleReach<'_>> {
+        self.disk.single_reach()
+    }
+
+    fn drained(&self) -> bool {
+        !self.reaped && self.disk.drained()
+    }
+
+    fn lost(&self) -> bool {
+        self.disk.lost()
+    }
+
+    fn loss_word(&self) -> Option<crate::storage::LossWord> {
+        self.disk.loss_word()
+    }
+}
+
+struct Timing<'a, D> {
+    disk: Inner<D>,
     load: Option<Load<'a>>,
     now: fn() -> Instant,
     drain: Patience,
@@ -184,7 +209,10 @@ impl<'a, D: Disk> Timing<'a, D> {
             Some((facts.block_write, unit))
         });
         Self {
-            disk,
+            disk: Inner {
+                disk,
+                reaped: false,
+            },
             load,
             now: Instant::now,
             drain,
@@ -271,7 +299,7 @@ impl<'a, D: Disk> Timing<'a, D> {
             let token = CommandToken::from_raw(LOAD_TOKEN | at as u64);
             load.flying[at] = true;
             // SAFETY: `load` must retain buffer `at` and defer references to its bytes until the read completes or the driver confirms it has stopped. `flying[at]` and `callers` must keep `token` unique among the driver's outstanding tokens.
-            let sent = unsafe { self.disk.submit_read(token, device, memory) };
+            let sent = unsafe { self.disk.disk.submit_read(token, device, memory) };
             load.flying[at] = sent.is_ok();
             self.span.borrow_mut().refused_loads += u64::from(sent.is_err());
         }
@@ -306,15 +334,15 @@ impl<'a, D: Disk> Timing<'a, D> {
 // SAFETY: `callers` rejects caller tokens carrying `LOAD_TOKEN` before inner submission. The caller must satisfy the inner driver's preconditions for the unchanged `token`, `device`, and `memory`. `Load` holds the buffers for reads submitted by `refill`, and `quiesce` clears their flags only after the inner driver returns `Stopped`. `pick_completions` hands on the completions of an unwinding inner pick; a panic in its own routing loop drops the batch. `ended` changes a write's status only after the inner driver returns its completion.
 unsafe impl<D: Disk> Disk for Timing<'_, D> {
     fn geometry(&self) -> DeviceGeometry {
-        self.disk.geometry()
+        self.disk.disk.geometry()
     }
 
     fn long_write(&self) -> u32 {
-        self.disk.long_write()
+        self.disk.disk.long_write()
     }
 
     fn long_read(&self) -> u32 {
-        self.disk.long_read()
+        self.disk.disk.long_read()
     }
 
     unsafe fn submit_read(
@@ -326,7 +354,7 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.callers(token)?;
         let (len, at) = (device.byte_len(), (self.now)());
         // SAFETY: The caller must satisfy the inner driver's `submit_read` preconditions for the unchanged `token`, `device`, and `memory`.
-        let sent = unsafe { self.disk.submit_read(token, device, memory) };
+        let sent = unsafe { self.disk.disk.submit_read(token, device, memory) };
         self.answered((token, Operation::Read, len), at, sent)
     }
 
@@ -339,7 +367,7 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.callers(token)?;
         let (len, at) = (device.byte_len(), (self.now)());
         // SAFETY: The caller must satisfy the inner driver's `submit_write` preconditions for the unchanged `token`, `device`, and `memory`.
-        let sent = unsafe { self.disk.submit_write(token, device, memory) };
+        let sent = unsafe { self.disk.disk.submit_write(token, device, memory) };
         self.answered((token, Operation::Write, len), at, sent)
     }
 
@@ -352,7 +380,7 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         self.callers(token)?;
         let (len, at) = (device.byte_len(), (self.now)());
         // SAFETY: The caller must satisfy the inner driver's `submit_write_list` preconditions for the unchanged `token`, `device`, and `pieces`.
-        let sent = unsafe { self.disk.submit_write_list(token, device, pieces) };
+        let sent = unsafe { self.disk.disk.submit_write_list(token, device, pieces) };
         if sent.is_err_and(|refusal| refusal.reason == RefusalReason::Unsupported) {
             return sent;
         }
@@ -360,13 +388,13 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
     }
 
     fn reservation_limits(&self) -> Option<ReservationLimits> {
-        self.disk.reservation_limits()
+        self.disk.disk.reservation_limits()
     }
 
     binding::forward_single_reach!();
 
     fn check_reservation_report(&self, bytes: &[u8]) -> Result<(), ReportError> {
-        self.disk.check_reservation_report(bytes)
+        self.disk.disk.check_reservation_report(bytes)
     }
 
     unsafe fn submit_reservation(
@@ -377,16 +405,17 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
     ) -> Result<(), SubmitRefusal> {
         self.callers(token)?;
         // SAFETY: The caller must satisfy the inner driver's `submit_reservation` preconditions for the unchanged `token`, `command`, and `memory`.
-        unsafe { self.disk.submit_reservation(token, command, memory) }
+        unsafe { self.disk.disk.submit_reservation(token, command, memory) }
     }
 
     fn pick_completions(&mut self, sink: &mut CompletionSink<'_>) {
+        self.disk.reaped = false;
         loop {
             let mut picked = std::mem::take(&mut self.picked);
             let limit = sink.remaining().min(picked.capacity());
             let unwound = {
                 let mut inner = CompletionSink::new(&mut picked, limit);
-                let disk = &mut self.disk;
+                let disk = &mut self.disk.disk;
                 let pick = std::panic::AssertUnwindSafe(|| disk.pick_completions(&mut inner));
                 std::panic::catch_unwind(pick).err()
             };
@@ -417,12 +446,14 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
 
     /// The timing driver hands nothing over here, as the trait's default does: its pick refills its own load,
     /// which is a submission, and the cycles it times make no deadline collection.
+    /// After `pick_arrived`, `Inner::drained` returns `false` until the next `pick_completions` call.
     fn pick_arrived(&mut self, _sink: &mut CompletionSink<'_>) -> usize {
+        self.disk.reaped = true;
         0
     }
 
     fn admit_medium(&mut self, gate: &Fenced) {
-        self.disk.admit_medium(gate);
+        self.disk.disk.admit_medium(gate);
         if let Some(load) = &mut self.load {
             load.admitted = true;
         }
@@ -436,7 +467,7 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
         if self.drain.allows(*polls, asked.elapsed()) && self.waits() {
             return QuiesceStatus::Pending;
         }
-        let status = self.disk.quiesce();
+        let status = self.disk.disk.quiesce();
         if status == QuiesceStatus::Stopped {
             self.stopped = true;
             self.discard();
@@ -445,27 +476,27 @@ unsafe impl<D: Disk> Disk for Timing<'_, D> {
     }
 
     fn service(&mut self) {
-        self.disk.service();
+        self.disk.disk.service();
     }
 
     fn service_waits(&self) -> bool {
-        self.disk.service_waits()
+        self.disk.disk.service_waits()
     }
 
     fn statistics_handle(&self) -> Option<crate::storage::StatisticsHandle> {
-        self.disk.statistics_handle()
+        self.disk.disk.statistics_handle()
     }
 
     fn ring(&mut self) -> u32 {
-        self.disk.ring()
+        self.disk.disk.ring()
     }
 
     fn attach_facts(&self) -> Option<&AttachFacts> {
-        self.disk.attach_facts()
+        self.disk.disk.attach_facts()
     }
 
     fn write_lane(&mut self, lane: Option<(u32, u64)>) {
-        self.disk.write_lane(lane);
+        self.disk.disk.write_lane(lane);
     }
 }
 
@@ -705,7 +736,7 @@ impl<'a, R: Start<'a>> CellRig<'a> for TimingRig<R> {
         }
         let left = disk.loads() + disk.timed.len();
         let Timing { disk, mut load, .. } = disk;
-        let stopped = self.rig.halted(disk);
+        let stopped = self.rig.halted(disk.disk);
         if let (Ok(()), Some(load)) = (&stopped, &mut load) {
             load.flying.fill(false);
         }

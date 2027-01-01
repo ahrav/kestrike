@@ -14,11 +14,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::entry::{Prepared, RoleHost, cases, object};
-use super::lane::{Host, Lane, Role};
+use super::lane::{Host, Lane, Role, recorded};
 use super::options::Options;
 use crate::cpuinfo::cpu_model;
 use crate::fixtures::close;
-use crate::hardware_host::{ObserverError, System, host_facts};
+use crate::hardware_host::{System, host_facts};
 use crate::hardware_lane as hl;
 use crate::host_stop::{Delivered, Disk, Files, Links, Record, within};
 use crate::json::{self, Integer, Object, Value};
@@ -472,7 +472,9 @@ impl<'a> Execution<'a> {
     /// neither the code nor the receipt; the save, the append, the custody and the output's
     /// write still decide how the role ends. An append whose unlock or close failed behind its
     /// whole line,
-    /// [`ObserverError::Written`], leaves the role as that line says. Where the append fails
+    /// [`ObserverError::Written`](crate::hardware_host::ObserverError::Written), leaves the
+    /// role as that line says: [`recorded`] reads it as the event the role recorded. Where the
+    /// append fails
     /// otherwise under the code 0, no whole line stands: the role's failure is that it could
     /// not record its end, its code is 2, and the receipt is written again as uncredited.
     /// Where that second write fails too, `finish` removes the receipt of the first write,
@@ -523,8 +525,8 @@ impl<'a> Execution<'a> {
             self.prepared
                 .observer
                 .append(&mut System, &mut Record::new(&delivered), "end", status);
-        match appended {
-            Ok(_) | Err(ObserverError::Written(_)) => {}
+        match recorded(appended) {
+            Ok(_) => {}
             Err(error) if code == CREDITED => {
                 self.fail(text!(
                     "the role could not record its end: ",

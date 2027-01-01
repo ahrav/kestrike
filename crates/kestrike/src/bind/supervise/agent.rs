@@ -54,14 +54,21 @@
 //!   status's sake: an entry stands in it only where a seal was due while the agent held the entry's status
 //!   fresh and unreplaced, held it latched, kept it as the final status of an incarnation that ended held
 //!   ahead of a tenure (`Agent::held_short` of `host::agent`), or
-//!   kept it as a tenure's last status one of whose counts of refused capture starts, failed reads and
-//!   failed writes stands above what a sealed report carried for that tenure. The agent keeps such a final
+//!   kept it as a tenure's last status one of whose counts that `Agent::kept_counts` of `host::agent` names
+//!   stands above what a sealed report carried for that tenure. The agent keeps such a final
 //!   status apart from its volume's row, through a successor's `Starting` status that names no tenure,
 //!   until a sealed report carried its entry, whether or not that report was installed, until a later
 //!   final status of that kind or a tenure's kept last status of the volume replaces it, until a later
 //!   status of the volume names a tenure, or until it is older than the restart grace from its receipt,
 //!   whichever comes first: its entry can stand in no report, and in more than one while the row also
-//!   holds the status fresh.
+//!   holds the status fresh. A tenure's kept last status stands apart from its volume's row too, and in
+//!   the next sealed report its entry takes the row's place, where the row by then holds the successor's
+//!   status. The agent keeps it from the turn on which a status of another tenure or incarnation took the
+//!   row, and not from its receipt: until a sealed report carried an entry of its tenure, until a later
+//!   kept last status of the volume replaces it, until the agent is told that the volume's record was
+//!   erased (`Agent::erased`), or until it is older than the restart grace from that turn, whichever comes
+//!   first. A later status of the volume that names a tenure leaves it in place, and so does a later
+//!   final status, whose own entry waits for the report behind the one that carries the kept last status.
 //!   This agent is given no sync, so its latch keeps every final
 //!   held status (HELD-RESTART-LATCH of `host::agent`), and each seal carries that status's entry outside
 //!   the freshness rule: for as long as the agent has no evidence of a later child and its record does not

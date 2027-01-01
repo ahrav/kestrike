@@ -186,7 +186,7 @@ whole object ahead of the client's first receipt. Its gets may hold 32
 receive buffers for each of the `--slots` at once: 64 here, 1,048,576 bytes
 of the ten pages. They come from the receive buffers that `--reserve`
 leaves, 424 of the 1,024, so these pools take 13 slots at the most, and a
-start with more is refused at its driver's stage as `Driver(Boxes)`. A unit
+start with more is refused at load as `Config(Boxes)`, ahead of every stage. A unit
 of an owner and its standby holds as many at each of the two: 32 receive
 buffers for each of the
 `--slots` at each owner, so these pools take 6 slots at the most for a unit of
@@ -202,7 +202,9 @@ buffers, 1,024 from there to 4,095 and 2,048 from 4,096 to 8,191, within the
 device's maximum. A pool of 4,096 to 8,191 buffers therefore takes a
 `--reserve` of 2056 under `--batch 8` and one of 2,048 to 4,095
 takes a `--reserve` of 1032 under `--batch 8`, and a smaller reserve is
-refused at the driver's stage as well.
+refused at the driver's stage, behind every stage of the bring-up, where it
+lies below the ring in use plus the batch. A device whose maximum holds the
+ring smaller admits a reserve as much smaller.
 
 A short hit whose frames arrive behind the train of a large one waits in the
 client's receive ring: its wait is the bytes ahead of it, up to a whole object

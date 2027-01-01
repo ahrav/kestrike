@@ -1,15 +1,15 @@
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{self, Read};
-use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-use super::run::{Run, decoded, exited, read};
+use super::run::{OUTPUT_BYTES, Run, decoded, exited, read};
 use super::select::spelling;
 use super::{BUILD_FAILURE, REJECTED, Stop};
 use crate::json::{self, Integer, Object, Value};
+use crate::ownership::{Opened, open_regular};
 use crate::python::{self, truthy};
 use crate::text::{Text, text};
 
@@ -92,7 +92,7 @@ pub fn build(run: &mut Run<'_>) -> Result<PathBuf, Stop> {
         ));
     }
     let target = run.target().clone();
-    let listed = decoded(&read("build", &out)?);
+    let listed = decoded(&read("build", &out, OUTPUT_BYTES)?);
     let executables = named(&listed, &target, run.is_binary(), package.as_ref())?;
     let listed = Value::Array(executables.clone());
     let refused = || {
@@ -298,43 +298,30 @@ fn named(
     Ok(executables)
 }
 
-/// `digested` opens `path` once, following links, checks that the opened file is a regular file and
-/// returns the SHA-256 of the bytes read through that descriptor. `O_NONBLOCK` makes the open of a FIFO
-/// return immediately, and `O_NOCTTY` keeps a terminal from becoming the caller's controlling terminal.
-/// `digested` returns `None` where the opened descriptor identifies a non-regular file.
+/// `digested` opens `path` once through the crate's opener, [`open_regular`], following links,
+/// and returns the SHA-256 of the bytes read through that descriptor. The opener waits for no
+/// writer of a FIFO, keeps a terminal from becoming the caller's controlling terminal, and gives
+/// the file only where the opened descriptor names a regular file.
+/// `digested` returns `None` where the path holds no entry and where its entry is no regular
+/// file.
 ///
 /// # Errors
 ///
-/// `digested` returns `Ok(None)` for open errors `InvalidInput`, `ENOENT`, `ENOTDIR`, and `ELOOP`, and
-/// for another open error where the entry, links followed, is absent or no regular file. It propagates
-/// other open errors.
+/// `digested` returns `Ok(None)` for a path that holds a NUL byte or whose lookup fails with
+/// `ENOENT`, `ENOTDIR` or `ELOOP`, and for another error of the opener where the entry, links
+/// followed, is absent or no regular file. It propagates the opener's other errors.
 fn digested(path: &Path) -> io::Result<Option<String>> {
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY)
-        .open(path);
-    let mut file = match opened {
-        Ok(file) => file,
-        Err(error)
-            if error.kind() == io::ErrorKind::InvalidInput
-                || matches!(
-                    error.raw_os_error(),
-                    Some(libc::ENOENT | libc::ENOTDIR | libc::ELOOP)
-                ) =>
-        {
-            return Ok(None);
-        }
+    let mut file = match open_regular(path) {
+        Ok(Opened::File(file)) => file,
+        Ok(Opened::Absent | Opened::Other) => return Ok(None),
         Err(error) => {
             return match fs::metadata(path) {
                 Ok(status) if !status.is_file() => Ok(None),
                 Err(missing) if missing.kind() == io::ErrorKind::NotFound => Ok(None),
-                _ => Err(error),
+                _ => Err(error.into_error()),
             };
         }
     };
-    if !file.metadata()?.is_file() {
-        return Ok(None);
-    }
     let mut digest = Sha256::new();
     let mut block = vec![0; 1 << 20];
     loop {

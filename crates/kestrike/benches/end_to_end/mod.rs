@@ -8,7 +8,10 @@
 //!
 //! - ABOVE THE HANDLE: the adapter reaches a cache through [`adapter::Hosted`] alone, the seam
 //!   whose every call of a cache is one call of the hosted client's public handle, and for the
-//!   peer rows two; beside those the seam reads the host's wall clock, for the header. No file
+//!   peer rows two. From the handle the seam reads the runtime's clock, the counters, with a
+//!   span of turns opened or without, and at a phase's bound the CPU time of the runtime's
+//!   polling thread, which the handle reads from that thread's own clock; beside the handle
+//!   it reads the host's wall clock alone, for the header. No file
 //!   here names the request driver, its transport or an engine's client. The volume's
 //!   statistics page is no call of a cache: the adapter asks it of a child of the program,
 //!   which runs the command the settings file names, and reads the seam's clock for the wait.
@@ -36,6 +39,14 @@ mod client;
 mod closed;
 #[path = "../../../kestrike-tools/src/tools/measure_drive/content.rs"]
 mod content;
+// The driver calls one method of the determinism lint's list, `std::thread::Builder::spawn`, for
+// the thread that writes the lines of the load's progress, so that no turn of the load waits for
+// the write of a line. The expectation stands at the declaration and so covers the
+// whole file in this program.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the writer of the load's progress is a thread of a measuring program on a host, which no simulated code runs"
+)]
 #[path = "../../../kestrike-tools/src/tools/measure_drive/driver.rs"]
 mod driver;
 #[path = "../../../kestrike-tools/src/tools/measure_drive/plan.rs"]

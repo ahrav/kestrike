@@ -1024,43 +1024,47 @@ fn a_counted_record_with_no_open_of_its_start_refuses_the_lookup_above_the_start
 /// The owner of a start below the asked one publishes its accepted open and then a record of each counted kind,
 /// all behind the lookup's listings of those kinds and ahead of its listing of the open records. No record left
 /// the directory, so the lookup refuses no entry and answers that start. A lookup that listed the open records
-/// first would hold no open of that start beside its entries, and would refuse the first of them.
+/// first would hold no open of that start beside its entries, and would refuse the first of them. An owner with no
+/// recording disk publishes its open and an endings record alone, and that start answers too: a lookup that listed
+/// the open records first and once more for an entry of [`DISK`] would refuse the endings entry.
 #[test]
 fn an_open_and_an_entry_of_each_counted_kind_that_a_start_below_publishes_between_the_lookup_s_listings_answer_it_with_that_start()
  {
     use super::super::cell::state;
-    let (setup, accepted) = standing();
-    let (dir, base) = (setup.state.clone(), based(&setup.state));
-    let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
-    assert_eq!(found(), Ok(Some(1)), "ahead of the owner of start 2");
-    let between = Rc::new(Cell::new(0));
-    let (counted, held) = (Rc::clone(&between), dir.clone());
-    let publishing = move |reader: &str| {
-        assert_eq!(reader, "earlier");
-        counted.set(counted.get() + 1);
-        state::publish(&held, "cell-open.2", accepted(2).as_bytes()).unwrap();
-        for kind in COUNTED {
-            std::fs::write(held.join(record_name(kind, 2)), b"").unwrap();
-        }
-    };
-    BETWEEN.with(|hook| *hook.borrow_mut() = Some(Box::new(publishing)));
-    let answered = found();
-    BETWEEN.with(|hook| hook.borrow_mut().take());
-    assert_eq!(
-        between.get(),
-        1,
-        "the hook runs once, behind the last listing of a counted kind"
-    );
-    assert_eq!(
-        answered,
-        Ok(Some(2)),
-        "an open and its entries that came between the listings are no lost record"
-    );
-    assert_eq!(
-        found(),
-        Ok(Some(2)),
-        "and a lookup behind them answers the same"
-    );
+    for entries in [&COUNTED[..], &["endings"][..]] {
+        let (setup, accepted) = standing();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let found = || earlier(&dir, &base, 3).map(|found| found.map(|(before, _)| before));
+        assert_eq!(found(), Ok(Some(1)), "ahead of the owner of start 2");
+        let between = Rc::new(Cell::new(0));
+        let (counted, held) = (Rc::clone(&between), dir.clone());
+        let publishing = move |reader: &str| {
+            assert_eq!(reader, "earlier");
+            counted.set(counted.get() + 1);
+            state::publish(&held, "cell-open.2", accepted(2).as_bytes()).unwrap();
+            for kind in entries {
+                std::fs::write(held.join(record_name(kind, 2)), b"").unwrap();
+            }
+        };
+        BETWEEN.with(|hook| *hook.borrow_mut() = Some(Box::new(publishing)));
+        let answered = found();
+        BETWEEN.with(|hook| hook.borrow_mut().take());
+        assert_eq!(
+            between.get(),
+            1,
+            "the hook runs once, behind the last listing of a counted kind"
+        );
+        assert_eq!(
+            answered,
+            Ok(Some(2)),
+            "an open that came between the listings with {entries:?} is no lost record"
+        );
+        assert_eq!(
+            found(),
+            Ok(Some(2)),
+            "and a lookup behind {entries:?} answers the same"
+        );
+    }
 }
 
 /// A `start` holds its stream to the start it stands behind through the lookup, so the lookup's refusal is the
@@ -1723,6 +1727,19 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
             "{other}: {refused}"
         );
     }
+    // The reader takes a record of at most the text limit's bytes. The record padded to that limit is read
+    // whole and is another text than its writer's one line; one byte more is an entry that it cannot read.
+    let limit = super::super::cell::state::TEXT_LIMIT;
+    let padded = |bytes: usize| {
+        let spaces = " ".repeat(bytes - whole.len());
+        format!("{}{spaces}\n", whole.trim_end())
+    };
+    publish("cell-armed.1", &padded(limit));
+    let refused = Armed::read(&dir, &base, 1).unwrap_err();
+    assert_eq!(refused, "cell-armed.1 is no record", "{limit} bytes");
+    publish("cell-armed.1", &padded(limit + 1));
+    let refused = Armed::read(&dir, &base, 1).unwrap_err();
+    assert_eq!(refused, "cell-armed.1: InvalidData", "one byte more");
     // A stream is read as armed inside the domain the variables' reader admits: rounds above 0 and a pace of at
     // most the longest.
     let longest = format!("\"pace_ms\":{MAX_PACE_MS}");

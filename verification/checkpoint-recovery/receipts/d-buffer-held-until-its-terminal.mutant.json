@@ -1,0 +1,39 @@
+{
+  "key": {
+    "row": "d-buffer-held-until-its-terminal",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/checkpoint-recovery/ledger.json",
+      "--project",
+      "verification/checkpoint-recovery/project.yaml",
+      "--row",
+      "d-buffer-held-until-its-terminal",
+      "--job",
+      "workspace",
+      "--record",
+      "exact-token-terminal-returns-buffer-once"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/device/table_tests.rs": "94404cbb6a0480b021be12c9f12f7a773c8833688230242e36a263959c6f9be3",
+      "crates/kestrike/src/storage/device/pool.rs": "7afb279650e5f3dcf729273cb9142c1fac450f2b71fc927f4c2f08d095782c66"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "mismatch",
+    "detail": "storage::device::table_tests::cancel_quarantines_and_only_the_terminal_event_frees FAILED: a cancelled read's buffer stays quarantined until its terminal"
+  },
+  "run": {
+    "started": "2026-12-31T16:43:59Z",
+    "seconds": 330.276,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}
