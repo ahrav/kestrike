@@ -1124,10 +1124,22 @@ fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
         cell.write("binder-behavior", &slow);
         let drives = format!("{} {}", cell.drive(0), cell.drive(1));
         let line = format!("{drives} --cpus 0-1 --limit-s {limit} {POINT}");
+        let asked = asked(&cell, Word::Point, "spdk", &line);
         let begun = Instant::now();
-        let refusal = ran(&cell, Word::Point, "spdk", &line).expect_err("the limit");
+        // The event is the first bind's line in the binder's order, found ahead of the limit's
+        // end on the clock of `begun`.
+        let (refusal, began) = seen(
+            || !lines(&cell, "order").is_empty(),
+            begun + Duration::from_secs(limit),
+            || done(&cell.host, Word::Point, &asked, begun).expect_err("the limit"),
+        );
         let order = lines(&cell, "order");
-        if order.is_empty() {
+        // No attempt holds a second bind, whether or not its first began ahead of the limit.
+        assert!(
+            order.is_empty() || order == ["bind wc-manifest", "bind release"],
+            "{order:?}"
+        );
+        if !began {
             missed(&cell, limit, begun.elapsed(), &refusal);
             return false;
         }

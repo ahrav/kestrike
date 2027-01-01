@@ -1172,12 +1172,45 @@ fn a_fio_of_another_release_or_a_limit_that_has_passed_writes_no_drive() {
     assert_eq!(*of(&cell.record(), "refusal"), text(&refusal));
 }
 
+/// `seen` runs `command` beside a thread that looks for `mark` every 5 ms, and returns what the
+/// command returned and whether that thread found the mark ahead of `end`. The thread reads the
+/// clock behind the look that found the mark, so a mark found ahead of `end` was made ahead of
+/// `end`, on the clock of the `Instant` from which the command counts its limit.
+fn seen<T>(mark: impl Fn() -> bool + Sync, end: Instant, command: impl FnOnce() -> T) -> (T, bool) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let over = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let look = scope.spawn(|| {
+            loop {
+                if mark() {
+                    return Instant::now() < end;
+                }
+                if over.load(Ordering::SeqCst) || Instant::now() >= end {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let ran = command();
+        over.store(true, Ordering::SeqCst);
+        (ran, look.join().expect("the look for the mark"))
+    })
+}
+
 /// The children of the calling thread that nobody has waited for, as the kernel lists them. It
 /// keeps an ended child in that list until its parent reaps it. The command starts each child on
 /// the thread that called it and libtest runs each case on a thread of its own, so the list is
 /// empty behind a command that ended and reaped every child it started.
 fn unreaped() -> String {
     fs::read_to_string("/proc/thread-self/children").expect("the thread's children")
+}
+
+/// The process id in `fio.pid`, where the stand-in wrote it whole, with its line's end.
+fn started(cell: &Cell) -> Option<u32> {
+    written(&cell.at("fio.pid"))?
+        .strip_suffix('\n')?
+        .parse()
+        .ok()
 }
 
 #[test]
@@ -1198,28 +1231,30 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
             "{} --cpus 0 --limit-s {limit} {POINT} --start-at-us {at}",
             cell.drive(0)
         );
-        let end = std::time::SystemTime::now() + Duration::from_secs(limit);
-        let refusal = cell
-            .run_from(Word::Point, &line, begun)
-            .expect_err("a run past the limit");
+        let end = begun + Duration::from_secs(limit);
+        // The event is the process id that fio's stand-in wrote, found whole ahead of the
+        // limit's end on the clock of `begun`. The times of the file stand on another clock
+        // and are not read.
+        let (refusal, running) = seen(
+            || started(&cell).is_some(),
+            end,
+            || {
+                let ran = cell.run_from(Word::Point, &line, begun);
+                ran.expect_err("a run past the limit")
+            },
+        );
         let took = begun.elapsed();
         // The kernel's list is read on every attempt, ahead of any look at the stand-in's
         // files: a child that the command left behind fails the attempt that left it, whether
         // or not it had come as far as the line that writes `fio.pid`.
         assert_eq!(unreaped(), "", "the command reaps each child it started");
-        let id = written(&cell.at("fio.pid")).unwrap_or_default();
-        let whole = id.ends_with('\n') && id.trim().parse::<u32>().is_ok();
-        if whole {
+        if let Some(id) = started(&cell) {
             assert!(
-                !Path::new("/proc").join(id.trim()).exists(),
+                !Path::new("/proc").join(id.to_string()).exists(),
                 "fio is reaped"
             );
         }
-        let started = whole.then(|| {
-            let made = fs::metadata(cell.at("fio.pid")).and_then(|made| made.modified());
-            made.expect("the time of the file that was read")
-        });
-        if !started.is_some_and(|started| started < end) {
+        if !running {
             missed(&cell, limit, took, &refusal);
             return false;
         }
@@ -1234,15 +1269,25 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
     });
 }
 
-/// The stand-in writes the limit's seconds into the mark `late`. The check that finds the mark
-/// sleeps for those seconds, which end behind the limit, and then moves the mark to `outlasted`.
+thread_local! {
+    /// The end of the limit of the case on this thread, on the clock that its command counts
+    /// from.
+    static LIMIT_END: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The stand-in leaves the mark `late` while the point's fio runs, and the command asks for a
+/// drive's number next once it has read that fio's end. The check reads the clock as it is
+/// asked. Ahead of `LIMIT_END` the point finished ahead of its limit: the check waits for that
+/// end and moves the mark to `outlasted`. At or behind it the mark moves to `behind`.
 fn number_that_outlasts_the_limit(path: &Path) -> Result<u64, String> {
     let root = fs::canonicalize(path).map_err(|error| error.to_string())?;
     let late = root.parent().expect("the cell").join("late");
-    if let Some(limit) = written(&late) {
-        let limit = limit.trim().parse().expect("the limit's seconds");
-        std::thread::sleep(Duration::from_secs(limit));
-        fs::rename(&late, late.with_file_name("outlasted")).expect("the mark moves");
+    if written(&late).is_some() {
+        let end = LIMIT_END.get().expect("the end of the case's limit");
+        let entered = Instant::now();
+        std::thread::sleep(end.saturating_duration_since(entered));
+        let mark = if entered < end { "outlasted" } else { "behind" };
+        fs::rename(&late, late.with_file_name(mark)).expect("the mark moves");
     }
     number(path)
 }
@@ -1253,12 +1298,13 @@ fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
         // The fixture's clock gives the point's fio 12 s, and each limit stands above them.
         let limit = bound + 5;
         let mut cell = Cell::new("measure-raw-finished");
-        cell.write("behavior", &format!("echo {limit} > \"$dir/late\"\n"));
+        cell.write("behavior", "touch \"$dir/late\"\n");
         cell.host.number = number_that_outlasts_the_limit;
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
         let begun = Instant::now();
+        LIMIT_END.set(Some(begun + Duration::from_secs(limit)));
         let refusal = cell
-            .run(Word::Point, &line)
+            .run_from(Word::Point, &line, begun)
             .expect_err("the limit passed behind the point");
         if written(&cell.at("outlasted")).is_none() {
             missed(&cell, limit, begun.elapsed(), &refusal);
