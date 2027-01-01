@@ -9,7 +9,7 @@
     "\nRuntimeDirectory=kestrike-clock\nRuntimeDirectoryMode=0750\nRuntimeDirectoryPreserve=yes\n",
     "\nExecStartPre=+/bin/chmod a+r /dev/vmclock0\nExecStartPre=+/bin/rm -rf /run/kestrike-clock-writer\n",
     "\nExecStartPre=/bin/sh -c 'f=/run/kestrike-clock/shm0; [ ! -e \"$$f\" ] || [ \"$$(stat -c %%s \"$$f\")\" = 80 ] || rm -f \"$$f\"'\n",
-    "\nExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ \"$$(echo \"$$c\" | grep -i \"^maxclockerror \" | tail -n 1)\" = \"maxclockerror 50\" ] && ! echo \"$$c\" | grep -qi \"^refclock PHC \" || { echo \"chronyd runs without maxclockerror 50, or with a refclock PHC\" >&2; exit 1; }'\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
+    "\nExecStartPre=+/bin/sh -c 'c=$$(/usr/sbin/chronyd -p) && [ \"$$(echo \"$$c\" | grep -i \"^maxclockerror \" | tail -n 1)\" = \"maxclockerror 50\" ] && [ \"$$(echo \"$$c\" | grep -i \"^maxslewrate \" | tail -n 1)\" = \"maxslewrate 100\" ] && ! echo \"$$c\" | grep -qi \"^refclock PHC \" || { echo \"chronyd runs without maxclockerror 50, without maxslewrate 100, or with a refclock PHC\" >&2; exit 1; }'\nExecStart=/usr/local/bin/kestrike-clockbound --max-drift-rate 50\nRestart=always\nRestartSec=1\n"
    ],
    "count": {"ExecStartPre=": 4, "ExecStart=": 1}
   },
@@ -82,7 +82,12 @@
    "in": [
     "removes a segment file whose size is not the segment's 80 bytes",
     "reading of its configuration (`chronyd -p`) and starts the daemon only where the last `maxclockerror` line",
-    "that chronyd takes reads `maxclockerror 50` and chronyd takes no `refclock PHC` line",
+    "that chronyd takes reads `maxclockerror 50`, the last `maxslewrate` line reads `maxslewrate 100` and chronyd takes no `refclock PHC` line",
+    "that clock runs at most 200 ppm too slow or too fast, with every correction by the time service included (`rate_error_ppb` of `CLOCK` in `crates/kestrike/src/host/plan.rs`)",
+    "While that is more than 5 ms, a reading is wider than the 10 ms that the contract takes, so fills store no deadline, and a start waits",
+    "A `makestep` line in `/etc/chrony.d/90-kestrike-clock.conf` has no effect there",
+    "No code of the owner measures the rate of its clock.",
+    "while chronyd has no good one, as in the first updates of a chronyd with no drift file, the steady clock can run further off than the contract allows, with both lines in place",
     "Each source that chronyd can select therefore has `maxpoll` 6 or less",
     "where the unit gives the daemon 50 ppm (`--max-drift-rate 50`)",
     "Do not run the vendor's daemon beside this one on a host."
@@ -104,10 +109,13 @@
    "in": [
     "Install it at `/usr/local/bin/kestrike-clockbound`, the path the unit's `ExecStart=` names",
     "Install `kestrike-inspect` at `/usr/local/bin/kestrike-inspect`, the path the record's unit names",
-    "Write the line `maxclockerror 50` to `/etc/chrony.d/90-kestrike-clock.conf` and run",
+    "Write the two lines `maxclockerror 50` and `maxslewrate 100` to `/etc/chrony.d/90-kestrike-clock.conf` and run",
     "`systemctl restart chronyd`, ahead of the unit's first start",
     "The unit makes that read at its own start alone",
     "takes the read by hand, behind the change and ahead of chronyd's restart",
+    "the last `maxslewrate` line reads `maxslewrate 100`, and it prints no line that opens with `refclock PHC`",
+    "For `maxslewrate` a stop of the daemon is not enough",
+    "Go on once its `Skew` reads below 50 ppm and its `Leap status` is not `Not synchronised`.",
     "The unit is bound to no stop and no restart of chronyd (`PartOf=`)",
     "Put the `ExecStartPre=` line of \"The units\" in each owner's unit, which waits at most 30 s for the record,",
     "Read `/run/kestrike-clock-writer`"
