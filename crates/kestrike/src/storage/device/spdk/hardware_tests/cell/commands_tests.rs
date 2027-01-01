@@ -14708,7 +14708,8 @@ fn private_scratch_over(
     selected.unwrap_or_else(|why| panic!("no usable scratch directory: {why}"))
 }
 
-fn made(make: impl FnOnce() -> Scratch) -> Result<Scratch, String> {
+/// `made` returns what `make` makes, or the text of its panic.
+pub(super) fn made<T>(make: impl FnOnce() -> T) -> Result<T, String> {
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make));
     made.map_err(|panic| match panic.downcast::<String>() {
         Ok(why) => *why,

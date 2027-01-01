@@ -1455,15 +1455,46 @@ impl super::super::device_tests::BuildScratch {
         crate::scratch::checked(build, super::super::commands_tests::euid())
     }
 
-    /// `ruled_root` makes the root of `new` by the rule's `verdict` on the test executable's directory: in that
-    /// directory, at the path that the rule returns, where the rule admits it, and under the crate's checked base
-    /// on a disk where the rule refuses it, whatever level the refusal names. A refusal of `/` or of the user ID
-    /// holds for that base as well, and the base's selection then panics with its own refusal, as it does for each
-    /// refusal of every base it tries. So no root stands in a directory that the rule refused. `ruled_root` panics
-    /// as `made` does.
-    pub(crate) fn ruled_root(verdict: Result<std::path::PathBuf, std::path::PathBuf>) -> Self {
-        let other = |_| crate::bind::fixture::disk_temp_base();
-        Self::made(&verdict.unwrap_or_else(other), "cell-store")
+    /// `ruled_root` makes the root of `new` by the rule's `verdict` on `build`, the test executable's directory: in
+    /// that directory, at the path that the rule returns, where the rule admits it. Where the rule refuses it,
+    /// whatever level the refusal names, the root stands under the crate's checked base on a disk, and where no
+    /// root can be made there, as in a base that the user cannot write to, under the crate's checked fallback in
+    /// the home directory, on a disk as well. So a root stands beside the executable only where a walk of the rule
+    /// admits that directory, and a refusal of `/` or of the user ID, which holds for every base, leaves no base.
+    ///
+    /// # Panics
+    ///
+    /// `ruled_root` panics as `made` does in an admitted directory. Where no other base takes the root it panics
+    /// with the refusal of `build` and of each base it tried. Where it made the root under another base and `held`
+    /// refuses that root, it panics with the refusal and tries no further base.
+    pub(crate) fn ruled_root(
+        build: &std::path::Path,
+        verdict: Result<std::path::PathBuf, std::path::PathBuf>,
+    ) -> Self {
+        use super::super::commands_tests::{euid, made};
+        const PREFIX: &str = "cell-store";
+        let level = match verdict {
+            Ok(checked) => return Self::made(&checked, PREFIX),
+            Err(level) => level,
+        };
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let based = |temporary: &std::path::Path| {
+            let base = crate::scratch::select(temporary, home.as_deref(), euid())?;
+            made(|| crate::bind::fixture::disk_base(base))
+        };
+        let rooted = |base: std::path::PathBuf| made(|| crate::scratch::own_dir(&base, PREFIX, 0o700));
+        // The rule refused `build`, so the selection, which walks it again, goes to its fallback in the home directory.
+        let fallback = |unmade: String| {
+            let root = based(build).and_then(rooted);
+            root.map_err(|why| format!("{unmade}; {why}"))
+        };
+        let root = based(&std::env::temp_dir()).and_then(|base| rooted(base).or_else(fallback));
+        let root = root.unwrap_or_else(|why| {
+            let (build, level) = (build.display(), level.display());
+            panic!("no base takes a build scratch: {build} refused at {level}; {why}")
+        });
+        let held = Self::held(root, &super::super::owner::mount_root, euid());
+        held.unwrap_or_else(|why| panic!("{why}"))
     }
 }
 
@@ -1586,6 +1617,52 @@ fn a_build_scratch_stands_beside_the_executable_by_the_rule_alone_and_under_a_le
     assert!(ended.contains(&selection), "the refusal of every base: {ended}");
 }
 
+/// `BuildScratch::new` makes its root in a child whose executable's directory its group can write and whose
+/// temporary directory the rule admits and its user cannot write to. The root stands under the fallback in the
+/// child's home directory. Where the user cannot write to the fallback either, the child fails with one line that
+/// names the executable's directory and each base that was tried. So the case rejects a fixture that stops at the
+/// first base it cannot write to and one whose refusal leaves a base out.
+#[test]
+fn a_build_scratch_goes_on_to_the_home_fallback_where_no_root_can_be_made_at_the_checked_base() {
+    const ID: &str = concat!(
+        "storage::device::spdk::hardware_tests::cell::owner_tests::reach::",
+        "a_build_scratch_goes_on_to_the_home_fallback_where_no_root_can_be_made_at_the_checked_base",
+    );
+    if Linked::told(ID) {
+        return;
+    }
+    assert_eq!(super::super::tools::children_awaited(), Ok(()));
+    let linked = Linked::new();
+    moded(&linked.build, 0o770);
+    let own = Scratch::new();
+    let (temporary, home) = (own.path().join("temporary"), own.path().join("home"));
+    private(&temporary);
+    private(&home);
+    moded(&temporary, 0o500);
+    let owner = super::super::commands_tests::euid();
+    let temporary = crate::scratch::checked(&temporary, owner);
+    let temporary = temporary.expect("premise: the rule admits the temporary directory");
+    if std::fs::create_dir(temporary.join("probe")).is_ok() {
+        eprintln!("skipped: a base without room for a root: its user makes entries at mode 0500");
+        return;
+    }
+    let env = [("TMPDIR", temporary.as_os_str()), ("HOME", home.as_os_str())];
+    let fallback = std::fs::canonicalize(&home).unwrap().join(crate::scratch::HOME_BASE);
+    let stood = Ok(Linked::root(1, &fallback));
+    assert_eq!(linked.started(ID, &env), stood, "a temporary directory of mode 0500");
+
+    moded(&fallback, 0o500);
+    let refused = linked.started(ID, &env).expect_err("no base takes the root");
+    let build = linked.build.display();
+    let unmade = |base: &std::path::Path| format!("; create {}/cell-store-", base.display());
+    let refusal = format!("no base takes a build scratch: {build} refused at {build}");
+    let mut rest = refused.as_str();
+    for part in [refusal, unmade(&temporary), unmade(&fallback)] {
+        let at = rest.find(&part).unwrap_or_else(|| panic!("{part:?} is not named: {refused}"));
+        rest = &rest[at + part.len()..];
+    }
+}
+
 /// The rule refuses the executable's directory at a level it names: `/` by a reader that fails at the first level,
 /// the file of the overflow user ID for an owner that the ID aliases, and the directory itself where its group can
 /// write it. Each refusal sends the root to the checked base on a disk and leaves the directory without an entry.
@@ -1616,7 +1693,7 @@ fn a_refusal_at_any_level_keeps_a_build_scratch_out_of_the_executable_s_director
             false => level.to_owned(),
         };
         assert_eq!(verdict, Err(canonical), "premise: the level that the rule refuses");
-        let scratch = BuildScratch::ruled_root(verdict);
+        let scratch = BuildScratch::ruled_root(dir, verdict);
         let under = scratch.path().parent().unwrap();
         let other = crate::bind::fixture::disk_temp_base();
         assert_eq!(under, other, "{}: the checked base on a disk", level.display());

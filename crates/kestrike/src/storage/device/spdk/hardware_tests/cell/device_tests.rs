@@ -181,7 +181,7 @@ impl BuildScratch {
         let build = executable.parent().unwrap();
         let ruled = Cell::new(None);
         super::binding::head_form! {
-            ruled.set(Some(Self::ruled_root(Self::ruled(build))));
+            ruled.set(Some(Self::ruled_root(build, Self::ruled(build))));
         }
         let unruled = || Self::made(build, "cell-store");
         ruled.into_inner().unwrap_or_else(unruled)
@@ -204,7 +204,7 @@ impl BuildScratch {
     }
 
     /// `held` requires `path` to name an empty directory directly, with UID `owner` and `(mode & 0o777) == 0o700`. The mask admits directories that inherit set-group-ID from their parent. If the open or a UID, mode, or emptiness check fails, `held` returns an error naming `path` before constructing the fixture.
-    fn held(path: PathBuf, mounted: Mounted<'_>, owner: u32) -> Result<Self, String> {
+    pub(crate) fn held(path: PathBuf, mounted: Mounted<'_>, owner: u32) -> Result<Self, String> {
         let refused = |why: String| format!("{}: {why}", path.display());
         let failed = |error: std::io::Error| refused(error.to_string());
         let root = Self::directory(&path).map_err(failed)?;
