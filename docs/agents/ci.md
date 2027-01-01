@@ -4652,11 +4652,11 @@ stands in DIR, which the judge names by its last component and opens following n
                              and the SHA-256 of the
                              operator's record that GD-2's abort steps were done before the start: 64 hex digits when
                              `abort.json` stands, null when it does not. `time` is the earliest time at which that
-                             instance may have run again, and the drill's observation is cut at that time less
-                             `clock_error_seconds`. A `time` at or after the run window's start and
-                             less than `clock_error_seconds` after its end ends observation (the rules' common part
-                             below). The controller's `restore` dates `time` from the instance's launch record; the
-                             time of the status read that found the instance running is no field; the witness rows
+                             instance may have run again. Where it lies at or after the run window's start and less
+                             than `clock_error_seconds` after that window's end, the drill's observation is cut at
+                             that time less `clock_error_seconds` (the rules' common part below); any other `time`
+                             cuts nothing. The controller's `restore` dates `time` from the instance's launch record;
+                             the time of the status read that found the instance running is no field; the witness rows
                              of a staging run date when the client sent each GET, and this mark does not. Optional.
   injection/watch.json      {instance, state, from, to, reads, launch}: the controller's reads of the target's status
                              behind
@@ -4884,8 +4884,9 @@ report's, the provider dates there the instance's last launch, and so no start l
 Without the mark, or with one whose reads end earlier, each of the eight rules that read the run window
 to its end reads unobserved unless a line contradicts it, with the absent or short watch as its detail (takeover's
 end state is then not read, as under an earlier end of observation); the other
-three are judged as stated. A restoration at or after the run window's end shows the target running then and does not
-show it stopped before, so it stands in for no read. Under an earlier end of observation the eight rules read
+three are judged as stated. A restoration at or after the run window's end dates the earliest time at which the
+target may have run again. It shows the target neither running at that time nor stopped up to it, so it stands in for
+no read. Under an earlier end of observation the eight rules read
 unobserved for the restoration, as above. A `simulation` export carries no watch mark and its rules read without
 one.
   takeover               clause 1: each owned shard's last version before the run window's end names its standby as
