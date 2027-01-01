@@ -15405,8 +15405,9 @@ fn received_reports(run: &Declared) -> Vec<(u64, u64, serde_json::Value)> {
 /// Behind the owners' healthy heartbeats the last report of each host reads 0 of 3, and the row raises nothing
 /// more. A report that stated no count, a count that left the writer's own declaration out, which would read 2 of
 /// 3 on the three declaring hosts, and a row that read another field each fail here. The control judges the same
-/// reports with the count taken out of each, the form of a report that states none: the judgment fails by its
-/// rule, and the row pages nobody.
+/// reports with no count in each, once as a report of schema 17 prints a count that its producer did not state,
+/// `unavailable`, and once with the member taken out, as the view of an earlier schema holds none: under each the
+/// judgment fails by its rule, and the row pages nobody.
 #[test]
 fn three_standing_declarations_read_full_on_every_host_s_report_and_page_once_a_host_until_they_end()
  {
@@ -15473,7 +15474,9 @@ fn three_standing_declarations_read_full_on_every_host_s_report_and_page_once_a_
         paged.iter().all(|(_, round)| standing.contains(round)),
         "{paged:?}"
     );
-    // The control: the same reports with no count in the detector part, the form of a report that states none.
+    // The control: the same reports with no count. A report of schema 17 whose producer states none prints
+    // `unavailable` in the count's place, and the view of an earlier schema holds no such member: each form is
+    // judged.
     let violation = "a report received while three declarations stood states no full count";
     let shown = |reports: &[(u64, u64, serde_json::Value)]| {
         let stood = reports
@@ -15486,26 +15489,35 @@ fn three_standing_declarations_read_full_on_every_host_s_report_and_page_once_a_
         }
     };
     assert_eq!(shown(&reports), Ok(()));
-    let unstated: Vec<_> = (reports.iter().cloned())
-        .map(|(round, host, mut view)| {
-            let detector = view["detector"].as_object_mut().expect("a detector part");
-            detector.remove("declared");
-            (round, host, view)
-        })
-        .collect();
-    assert_eq!(shown(&unstated), Err(violation));
     let catalog = catalog();
     let rows = catalog["rows"].as_array().expect("the catalog's rows");
     let row = rows.iter().find(|row| row["id"] == "declared-brake");
-    let inputs: Vec<Input> = (unstated.into_iter())
-        .map(|(round, _, view)| Input::Record {
-            at_us: round * ROUND_US,
-            source: "report",
-            view,
-        })
-        .collect();
-    let quiet = evaluate(row.expect("the row"), &inputs, Deltas::ResetAware);
-    assert_eq!(quiet, [], "a report with no count pages nobody");
+    for printed in [Some(json!("unavailable")), None] {
+        let unstated: Vec<_> = (reports.iter().cloned())
+            .map(|(round, host, mut view)| {
+                let detector = view["detector"].as_object_mut().expect("a detector part");
+                match &printed {
+                    Some(printed) => detector.insert("declared".to_owned(), printed.clone()),
+                    None => detector.remove("declared"),
+                };
+                (round, host, view)
+            })
+            .collect();
+        assert_eq!(shown(&unstated), Err(violation), "{printed:?}");
+        let inputs: Vec<Input> = (unstated.into_iter())
+            .map(|(round, _, view)| Input::Record {
+                at_us: round * ROUND_US,
+                source: "report",
+                view,
+            })
+            .collect();
+        let quiet = evaluate(row.expect("the row"), &inputs, Deltas::ResetAware);
+        assert_eq!(
+            quiet,
+            [],
+            "a report with no count pages nobody: {printed:?}"
+        );
+    }
 }
 
 /// A refused runnable-actor decision steps no actor of its round and is not counted as recorded. One recorded round
