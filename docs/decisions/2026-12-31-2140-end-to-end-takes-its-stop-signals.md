@@ -52,11 +52,19 @@ and the samples file then states the close as unanswered.
   guard in `run`, behind its entry and ahead of its starts, reads the record
   there and at each pass of the wait in `ran`, and its adapter answers the
   driver's ask with the record (`adapter.rs`). `ran` forms the run's lines
-  and writes none. `run` stops the client and then writes the run's report.
-  Behind a stop whose report holds no release, and in the stop's frame where
-  the stop unwinds, ahead of the unwind's way on, it writes the report only
-  behind the library's call that sets the three signals of a refused write
-  ignored, and not at all where that call is refused. Behind a stop whose
+  and writes none. `run` stops the client and then writes the run's report,
+  in the stop's frame where the stop unwinds, ahead of the unwind's way on.
+  Between the start of its children and its client's start the program sets
+  the three signals of a refused write ignored, through the library's
+  `native::ignore_write_signals`, which `main` hands in as it hands in the
+  guard's install. The children keep the dispositions the program was
+  started with. A refusal of the call ends the run at status 2 with `the
+  write signals: ` and the system's word, with both children ended and no
+  client started. From its client's start on no write of the program ends
+  the process, the report behind a stop that reported no release or that
+  unwound among them: a samples file at the limit of a file's size stops the
+  run with the driver's sentence of a file that is not written whole, and
+  the client's stop follows. Behind a stop whose
   report holds no release it attempts the run's lines once and the run's
   sentence once, of bytes that were formed ahead of the stop's call, and drops
   the result of each: the process gives no exit status there, so a write
@@ -123,7 +131,10 @@ executable again as a child that
 sends itself the signal, over the cases' double: `SIGTERM`, `SIGINT` and
 `SIGHUP` in the wait, `SIGTERM` in a turn of the load under `measure` and of
 the read-back under `load`, ahead of the starts and inside the client's
-stop, and a `SIGINT` in a child that was started with it ignored. One case
+stop, a `SIGINT` in a child that was started with it ignored, and `SIGTERM`
+in a turn of the load of a child that was started with `SIGXFSZ` at its
+default action and whose samples file stands at the limit of a file's size.
+One case
 holds the stop ahead of the report over the double, whose streams read at
 their first write whether the client is stopped: behind a stop that reported
 a release and, each in a child that was started with `SIGXFSZ` at its default

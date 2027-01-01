@@ -6,7 +6,8 @@
 //!
 //! A run sets its core limit, reads its settings file, its plan and its tape, takes the
 //! library's guard of its stop signals, starts the two children of `page_command` where the
-//! settings file names one, starts the hosted client, waits for the first active session,
+//! settings file names one, sets the three signals of a refused write ignored, starts the
+//! hosted client, waits for the first active session,
 //! creates the samples file, drives the tape through the adapter and stops the client.
 //! Behind that stop it prints one line for each measured phase the driver began,
 //! `statuses`, the phase's word and the phase's failed puts by wire status as a JSON object, in
@@ -62,7 +63,8 @@
 //! sentence that the error stream does not take where the status would be 0; and 2 for a
 //! fault of the words, of the core limit, of an input, of the guard of the stop signals, of
 //! a child that was not made, of a `SIGCHLD` under which a run with `page_command` makes no
-//! child, or of a start that was refused and not contained. Among the
+//! child, of the three signals of a refused write where they are not set ignored, or of a
+//! start that was refused and not contained. Among the
 //! driver's stops at status 1 is an open of the saturation's span that got no answer, under
 //! `load` as well: its sentence is `the run stopped ahead of saturation: ` and the reason.
 //! Behind such an open the driver flushes the samples file, and a flush that fails is the
@@ -110,17 +112,18 @@
 //! its port. It reads whether the stop's report holds a release. Where it holds one, the
 //! program writes the run's report and the exit status is the run's. Where it holds none, the
 //! stop returned on a containment's notice, as where the port's stop stays unproven: no
-//! release is known to have run, and the program sets the three signals of a refused write
-//! ignored, writes the run's report, says on the error stream that no release is known to
-//! have run and parks for good, so the process stays, with the run's report written behind
-//! that call, until the host or the device is confirmed contained from outside. A start that
+//! release is known to have run, and the program attempts the run's report once, says on the
+//! error stream that no release is known to have run and parks for good, so the process
+//! stays until the host or the device is confirmed contained from outside. No write of these
+//! ends the process: the program set the three signals of a refused write ignored ahead of
+//! its client's start. A start that
 //! the runtime returns as contained parks the program the same way, with no run and no exit
 //! status. The guard is one catch of an unwinding panic around the whole of the program, from
 //! the read of its words to the report behind the stop. A panic that unwinds to it, the
 //! polling thread's own among them, which the stop hands on, has dropped the runtime on its
 //! way where one was started, and the drop takes the stop's path. Where the stop itself hands
-//! such a panic on, the program sets the three signals of a refused write ignored in the
-//! stop's frame and writes the run's report there, no byte of it where that call is refused,
+//! such a panic on, the program writes the run's report in the stop's frame, under the three
+//! signals of a refused write that it set ignored ahead of its client's start,
 //! and the unwind then goes on. The program then parks for good and gives no exit status: the
 //! process stays, with its memory, until it is ended from outside. The guard takes a panic of
 //! a build whose panics unwind, as the workspace's profiles build; a build whose panics abort
@@ -154,9 +157,11 @@
 //!   the launcher of a measured run ends what such an end leaves. A thread of the runtime
 //!   that parks sets `SIGINT`, `SIGHUP` and `SIGQUIT` to ignore for the whole process, over
 //!   the guard's handler too, and the program sets `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` to
-//!   ignore for it ahead of the report of a run whose client's stop reported no release,
-//!   ahead of the report of a run whose client's stop unwound and ahead of its sentence of a
-//!   containment, and at no other place. The run's report is
+//!   ignore for it once, between its children's start and its client's start, and at no
+//!   other place: its children keep the dispositions it was started with, and every write
+//!   behind its client's start stands behind that call, the report of a run whose client's
+//!   stop reported no release or unwound and its sentence of a containment among them. The
+//!   run's report is
 //!   written behind the client's stop and under the guard: a stream that takes no byte holds
 //!   the program in that write, with its client stopped, and `SIGTERM` sets the record there
 //!   and ends nothing. The guard is given back as the program's body returns, ahead of the
@@ -183,7 +188,8 @@
 //!   of its call of the client's start, and makes no process from that call on: an ask turns
 //!   a waiting shell into the command. Both children end as [`ran`] returns, at every end of
 //!   a run that returns or unwinds, and inside [`started`] where the start is refused or
-//!   unwinds, so they end ahead of the client's stop and of each park of the program. A
+//!   unwinds or the signals of a refused write are not set ignored, so they end ahead of the
+//!   client's stop and of each park of the program. A
 //!   signal whose action ends the process is no such end, as the second limit above states.
 //! - A CHILD'S END IS READ, OR NO CHILD IS MADE: with `page_command` set, [`started`] reads
 //!   the disposition of `SIGCHLD` ahead of its first child, through the library's
@@ -210,12 +216,23 @@
 //!   the load's progress on standard error with a plain write: a standard error that takes
 //!   no byte holds the load at that line, ahead of the driver's next ask, so a signal in
 //!   that state reaches no stop until the stream takes the line.
+//! - NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: between the start of its children and its
+//!   call of the client's start, in [`started`], the program sets `SIGXFSZ`, `SIGPIPE` and
+//!   `SIGTTOU` ignored for the process, through the library's `native::ignore_write_signals`,
+//!   which [`main`] hands in. The children are made ahead of the call, so each starts with
+//!   the dispositions the program was started with. A call that is refused ends the run at
+//!   status 2 with `the write signals: ` and the system's word, behind the end of both
+//!   children and with no start of its client called. From its client's start on, a write
+//!   that starts at or past the limit of a file's size, or into a pipe whose reader has
+//!   closed, fails with the system's word and ends no process, and one from the background
+//!   of a terminal that stops such writers goes to the terminal. So a samples file at that
+//!   limit stops the run with the driver's sentence of a file that is not written whole,
+//!   and the client's stop follows, as behind every other end of a run.
 //! - THE STOP STANDS AHEAD OF THE REPORT: behind a client that started, the program writes
 //!   no byte of the run's lines or of its sentence ahead of the return of that client's
 //!   stop. [`ran`] forms the lines and writes none, and [`run`] writes the report behind
-//!   the stop: behind a report of the stop that holds a release, behind the library's call
-//!   of the three signals of a refused write where it holds none, and behind that call, in
-//!   the stop's frame, where the stop unwinds, ahead of the unwind's way on. So a stream that
+//!   the stop: behind a report of the stop that holds a release or none, and in the stop's
+//!   frame where the stop unwinds, ahead of the unwind's way on. So a stream that
 //!   takes no byte holds a program whose client is stopped, and never one with its device and
 //!   its port.
 //! - ACTIVATION FIRST: the driver is called, and with it the first key of the tape is offered,
@@ -230,12 +247,11 @@
 //!   and behind a stop whose report holds no release, the device is not shown stopped and no
 //!   release is known to have run, so the program gives no exit status: [`behind`] decides it
 //!   from the start's refusal or the stop's report, and the program then parks its thread for
-//!   good behind one attempt at its sentence on the error stream. It sets the three signals of
-//!   a refused write ignored ahead of that attempt, through the library's own call, and makes
-//!   no attempt where that call is refused: the sentence's write does not end the process.
-//!   Behind such a stop the run's report stands ahead of that sentence under the same rule:
-//!   [`run`] makes the library's call ahead of the report's first byte, and writes no byte
-//!   of it where that call is refused. It attempts the run's lines once and the run's
+//!   good behind one attempt at its sentence on the error stream. The sentence's write does
+//!   not end the process, as NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT holds it: each stay
+//!   stands behind a call of the client's start.
+//!   Behind such a stop the run's report stands ahead of that sentence under the same
+//!   dispositions. [`run`] attempts the run's lines once and the run's
 //!   sentence once and drops the result of each, since the process gives no exit status:
 //!   every byte it writes there was formed ahead of the stop's call, the sentence's line
 //!   among them, and no text is formed for a write that is refused, so nothing is formed
@@ -455,6 +471,9 @@ pub(super) enum Unstarted {
     /// end, at status 2, whose sentence names the setting and holds the reason, the system's
     /// word where a call failed.
     Children(Ended),
+    /// The three signals of a refused write were not set ignored, and no client was started:
+    /// the run's end, at status 2, with the system's word. Both children have ended.
+    Signals(Ended),
     /// The client's start was refused, and both children have ended.
     Client(StartError),
 }
@@ -467,6 +486,12 @@ const REAPED: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so a child's 
 /// settings name one, and only behind them the client, through `start`, so the program
 /// creates no process behind its client's start. A run with no `page_command` has no child.
 ///
+/// NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: between the children and the client stands
+/// the call of `writes`, which sets the three signals of a refused write ignored for the
+/// process as the library's `native::ignore_write_signals` does. The children are made
+/// ahead of it and keep the dispositions the program was started with, and the client
+/// starts only behind its return.
+///
 /// A CHILD'S END IS READ, OR NO CHILD IS MADE: a run with `page_command` reads the
 /// disposition of `SIGCHLD` ahead of its first child, through the library's reader of it,
 /// and makes its children only where the system keeps an ended child until a wait reaps it.
@@ -476,10 +501,12 @@ const REAPED: &str = "SIGCHLD is ignored or set with SA_NOCLDWAIT, so a child's 
 ///
 /// With `page_command`, ahead of any child and of any call of `start`: a `SIGCHLD` that is
 /// ignored or set with `SA_NOCLDWAIT`, and a disposition that is not read, with the system's
-/// word. A child that was not made, ahead of any call of `start`; and the refusal of
-/// `start`, behind the end of both children, which the return drops.
+/// word. A child that was not made, ahead of any call of `writes` and of `start`. A refusal
+/// of `writes`, with the system's word, ahead of any call of `start`, and the refusal of
+/// `start`, each behind the end of both children, which the return drops.
 pub(super) fn started<R>(
     order: &Order,
+    writes: impl FnOnce() -> io::Result<()>,
     start: impl FnOnce(Config) -> Result<R, StartError>,
 ) -> Result<(R, Option<Children>), Unstarted> {
     let run = order.tape.plan().run();
@@ -496,6 +523,12 @@ pub(super) fn started<R>(
     }
     let children = command.map(|command| Children::start(command, run, page::WAIT_US));
     let children = children.transpose().map_err(|error| unmade(&error))?;
+    // NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: behind the children, which keep the
+    // dispositions the program was started with, and ahead of the first custody.
+    if let Err(error) = writes() {
+        let refused = format!("the write signals: {error}");
+        return Err(Unstarted::Signals((2, Some(refused))));
+    }
     let client = start(order.settings.config.clone()).map_err(Unstarted::Client)?;
     Ok((client, children))
 }
@@ -685,14 +718,11 @@ pub(super) fn behind(client: Result<(&StopReport, u8), &StartError>) -> Behind {
 /// Keeps the process for good behind one attempt at `why` on `err`: it parks the calling
 /// thread as the guard's arm does. The sentence is a constant, and behind a stop whose report
 /// holds no release [`run`] writes only bytes that were formed ahead of that stop's call, so
-/// nothing is formed between the runtime's notice and the park.
+/// nothing is formed between the runtime's notice and the park. The attempt ends no process:
+/// each stay stands behind a call of the client's start, and NO WRITE ENDS A PROGRAM THAT
+/// HOLDS A CLIENT.
 fn stay(why: &str, err: &mut dyn Write) -> ! {
-    // A write that starts at or past the file size limit raises a signal whose action ends
-    // the process, and the hold with it. The library's call sets the signals of a refused
-    // write ignored first; where the kernel refuses that call, the sentence is not attempted.
-    if kestrike::native::ignore_write_signals().is_ok() {
-        let _ = writeln!(err, "{NAME}: {why}").and_then(|()| err.flush());
-    }
+    let _ = writeln!(err, "{NAME}: {why}").and_then(|()| err.flush());
     loop {
         std::thread::park();
     }
@@ -723,11 +753,13 @@ impl Running for Runtime {
 
 /// The program behind its words `args`, from its first read of them to its client's stop.
 /// `--version` or `-V` among the words is answered through `answer` with the program's name,
-/// its build's revision and its formats, ahead of everything else: `bound`, `signals` and
-/// `start` are not called, and no file is read. Every other list of words is a run: the entry
+/// its build's revision and its formats, ahead of everything else: `bound`, `signals`,
+/// `writes` and `start` are not called, and no file is read. Every other list of words is a
+/// run: the entry
 /// as [`entered`] reads it under `bound`, the guard of the stop signals, which `signals`
 /// installs as the library's `StopRequest::install` does, the starts as [`started`] orders
-/// them around `start`, the run of the order over the client's handle with the children of
+/// them around `writes` and `start`, the run of the order over the client's handle with the
+/// children of
 /// `page_command`, the client's stop and, behind it, the run's report: its lines on `out`
 /// and its sentence on `err`, where each other sentence goes as well. A run with no line
 /// makes no call of `out`, so a refusal keeps its status and its sentence whatever the
@@ -738,15 +770,19 @@ impl Running for Runtime {
 /// stream that takes no byte holds a program whose client is stopped. Behind a stop whose
 /// report holds a release the report is written as [`printed`] and [`closed`] write it, and
 /// the status is theirs. Behind a stop whose report holds none, A CONTAINED CLIENT KEEPS ITS
-/// PROCESS: the report is attempted only behind the library's call that sets the three
-/// signals of a refused write ignored, and not at all where that call is refused. The attempt
-/// is [`attempted`]'s, the run's lines once and the run's sentence once, each of bytes that
+/// PROCESS: the report is [`attempted`]'s, the run's lines once and the run's sentence once,
+/// each of bytes that
 /// were formed ahead of the stop's call, the sentence's line among them. The result of
 /// each is dropped, since the process gives no exit status: no text is formed for a write
 /// that is refused, and the stay follows whatever the streams took. Where the stop
-/// unwinds, the program parks behind the unwind with no exit status, so the report is written
-/// under the same rule, behind that call or not at all, and the unwind then goes on from
-/// this call.
+/// unwinds, the report is written in this frame and the unwind then goes on from this call.
+///
+/// NO WRITE ENDS A PROGRAM THAT HOLDS A CLIENT: `writes` sets the three signals of a refused
+/// write ignored as the library's `native::ignore_write_signals` does, between the children
+/// and the client, and a refusal of it ends the run at status 2 with the system's word and
+/// no client started. Every write behind the client's start stands behind that call, the
+/// report behind a stop that reported no release or unwound among them, where the process
+/// stays.
 ///
 /// A STOP SIGNAL REACHES THE CLIENT'S STOP: the guard stands from ahead of the starts to
 /// this call's return, which is behind the client's stop wherever a client started. A guard
@@ -757,11 +793,13 @@ impl Running for Runtime {
 /// Returns what the program does next, and stays nowhere itself: the process's end at the
 /// answer's status or at the run's, and the stay behind a start that was contained or a stop
 /// whose report holds no release, as [`behind`] decides it.
+#[expect(clippy::too_many_arguments)]
 pub(super) fn run<R: Running, G>(
     args: &[OsString],
     answer: impl FnOnce(&str, Option<&str>, &[Format]) -> u8,
     bound: impl FnOnce() -> io::Result<bool>,
     signals: impl FnOnce() -> io::Result<G>,
+    writes: impl FnOnce() -> io::Result<()>,
     start: impl FnOnce(Config) -> Result<R, StartError>,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -786,9 +824,11 @@ pub(super) fn run<R: Running, G>(
         let asked = "the run was asked to stop ahead of the client's start";
         return Behind::Ends(closed((1, Some(format!("{asked}: {signal}"))), err));
     }
-    let (running, children) = match started(&order, start) {
+    let (running, children) = match started(&order, writes, start) {
         Ok(started) => started,
-        Err(Unstarted::Children(ended)) => return Behind::Ends(closed(ended, err)),
+        Err(Unstarted::Children(ended) | Unstarted::Signals(ended)) => {
+            return Behind::Ends(closed(ended, err));
+        }
         Err(Unstarted::Client(refused)) => {
             return match behind(Err(&refused)) {
                 Behind::Stays(why) => Behind::Stays(why),
@@ -805,30 +845,20 @@ pub(super) fn run<R: Running, G>(
     // release.
     let said = ended.1.as_ref().map(|said| format!("{NAME}: {said}\n"));
     // THE STOP STANDS AHEAD OF THE REPORT: a stop that unwinds leaves the report unwritten,
-    // so this frame writes it and hands the unwind on. The program parks behind that unwind,
-    // and a write that starts at or past the file size limit raises a signal whose action
-    // ends the process: the library's call sets the signals of a refused write ignored
-    // first, and where the kernel refuses that call, the report is not attempted.
+    // so this frame writes it and hands the unwind on.
     let report = match catch_unwind(AssertUnwindSafe(|| running.stop())) {
         Ok(report) => report,
         Err(unwinding) => {
-            if kestrike::native::ignore_write_signals().is_ok() {
-                closed(printed(&lines, ended, out), err);
-            }
+            closed(printed(&lines, ended, out), err);
             resume_unwind(unwinding)
         }
     };
-    // A CONTAINED CLIENT KEEPS ITS PROCESS: behind a report with no release, a write that
-    // starts at or past the file size limit raises a signal whose action ends the process,
-    // and the hold with it. The library's call sets the signals of a refused write ignored
-    // first; where the kernel refuses that call, the report is not attempted. The process
-    // gives no exit status there, so the report is one attempt at the lines and one at the
+    // A CONTAINED CLIENT KEEPS ITS PROCESS: behind a report with no release the process
+    // gives no exit status, so the report is one attempt at the lines and one at the
     // sentence, of bytes formed ahead of the stop, and the result of neither is read.
     let status = match report.release {
         None => {
-            if kestrike::native::ignore_write_signals().is_ok() {
-                attempted(&lines, said.as_deref(), out, err);
-            }
+            attempted(&lines, said.as_deref(), out, err);
             ended.0
         }
         Some(_) => closed(printed(&lines, ended, out), err),
@@ -837,7 +867,8 @@ pub(super) fn run<R: Running, G>(
 }
 
 /// The program: reads its words and hands them to [`run`] with the library's version answer,
-/// the library's bound of the core file, the library's guard of the stop signals and the
+/// the library's bound of the core file, the library's guard of the stop signals, the
+/// library's call that sets the three signals of a refused write ignored and the
 /// hosted client's start, and ends or stays as that call says, inside the one catch of an
 /// unwinding panic that the module's text states.
 pub(crate) fn main() -> ExitCode {
@@ -850,6 +881,7 @@ pub(crate) fn main() -> ExitCode {
             version::answer,
             bound,
             signals,
+            kestrike::native::ignore_write_signals,
             start,
             &mut out,
             &mut err,

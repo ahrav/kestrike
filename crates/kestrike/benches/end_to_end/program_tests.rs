@@ -981,18 +981,26 @@ fn a_page_command_that_leads_to_no_file_to_run_is_refused_by_its_setting_at_stat
 /// command has not run; the children that no ask reached end at their drop. A start that is
 /// refused and one that unwinds each leave no child at the return: as the drop, the refusal
 /// and the unwinding each return, the system holds no entry of a child that the start saw, a
-/// zombie's among them. A child that is not made ends the run at status 2 with the setting's
+/// zombie's among them. The call that sets the signals of a refused write ignored finds both
+/// children as well, and its refusal ends the run at status 2 with the system's word: both
+/// children have ended at the return, neither command has run and no start is called. A
+/// child that is not made ends the run at status 2 with the setting's
 /// name and the system's word, here for a path longer than one word of a command line, and
-/// calls no start. A program that started its client first, kept a child across a refused
-/// start, killed a child and left it unreaped or named the path fails.
+/// calls neither. A program that started its client first, kept a child across a refused
+/// start, killed a child and left it unreaped or named the path fails, and so does one that
+/// set the signals ignored ahead of its children or started its client behind a refusal of
+/// that call.
 #[test]
 fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails() {
     let dir = scratch("started");
     let command = command(&dir.0, "exit 0", "exit 0");
     let mut order = ordered(false, &dir.0.join("samples"));
-    assert!(matches!(started(&order, |_| Ok(())), Ok(((), None))));
+    assert!(matches!(
+        started(&order, || Ok(()), |_| Ok(())),
+        Ok(((), None))
+    ));
     order.settings.page_command = Some(command.clone());
-    let Ok((born, children)) = started(&order, |_| Ok(living(&dir.0))) else {
+    let Ok((born, children)) = started(&order, || Ok(()), |_| Ok(living(&dir.0))) else {
         panic!("the children and the client start");
     };
     let edges: Vec<&str> = born.iter().map(|child| &child.words[4][..]).collect();
@@ -1005,10 +1013,14 @@ fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails()
     assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
 
     let mut born = Vec::new();
-    let refused = started(&order, |_| -> Result<(), StartError> {
-        born = living(&dir.0);
-        Err(StartError::Started)
-    });
+    let refused = started(
+        &order,
+        || Ok(()),
+        |_| -> Result<(), StartError> {
+            born = living(&dir.0);
+            Err(StartError::Started)
+        },
+    );
     assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
     assert!(matches!(
         refused,
@@ -1020,16 +1032,36 @@ fn the_children_start_ahead_of_the_client_and_none_outlives_a_start_that_fails()
         born = living(&dir.0);
         panic!("the start unwinds")
     };
-    let unwound = catch_unwind(AssertUnwindSafe(|| started(&order, unwinds).is_ok()));
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        started(&order, || Ok(()), unwinds).is_ok()
+    }));
     assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
     assert!(unwound.is_err() && born.len() == 2);
+
+    // The signals of a refused write: the call stands behind both children, and its refusal
+    // ends them and calls no start.
+    let mut born = Vec::new();
+    let unset = started(
+        &order,
+        || {
+            born = living(&dir.0);
+            Err(io::Error::other("refused"))
+        },
+        |_| -> Result<(), StartError> { panic!("no client is started") },
+    );
+    assert!(gone(&born) && living(&dir.0).is_empty(), "{born:?}");
+    let said = "the write signals: refused";
+    assert!(matches!(unset, Err(Unstarted::Signals((2, Some(reason)))) if reason == said));
+    assert!(born.len() == 2 && runs(&command).is_empty());
 
     // One word of a command line holds at most 32 pages, and a page at most 64 KiB.
     let long = format!("{}/{}", dir.0.display(), "k".repeat(4 << 20));
     order.settings.page_command = Some(PathBuf::from(long));
-    let unmade = started(&order, |_| -> Result<(), StartError> {
-        panic!("no client is started")
-    });
+    let unmade = started(
+        &order,
+        || -> io::Result<()> { panic!("no signal is set ignored") },
+        |_| -> Result<(), StartError> { panic!("no client is started") },
+    );
     // The system's word for a list of words that is too long, E2BIG.
     let said = format!(
         "page_command did not start: {}",
@@ -1335,6 +1367,7 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
     let double = serving(&[Some(true)]);
     held(&double, &command);
     let (mut bounds, mut guards, mut starts) = (0, 0, 0);
+    let ignores = Cell::new(0);
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let ended = run(
         &words,
@@ -1349,16 +1382,25 @@ fn the_program_s_body_takes_a_run_with_page_command_from_its_words_to_its_client
             assert!(living(&dir.0).is_empty());
             Ok(())
         },
+        || {
+            ignores.set(ignores.get() + 1);
+            // The signals of a refused write are set ignored behind the children.
+            assert_eq!(living(&dir.0).len(), 2);
+            Ok(())
+        },
         |_| {
             starts += 1;
             // The children stand ahead of the client's start, and neither command has run.
             assert!(living(&dir.0).len() == 2 && runs(&command).is_empty());
+            // The signals of a refused write were set ignored ahead of it.
+            assert_eq!(ignores.get(), 1);
             Ok(double.clone())
         },
         &mut out,
         &mut err,
     );
     assert_eq!((ended, bounds, guards, starts), (Behind::Ends(0), 1, 1, 1));
+    assert_eq!(ignores.get(), 1);
     assert!(double.0.borrow().stopped && err.is_empty(), "{err:?}");
     let file = fs::read_to_string(&samples).expect("the run created its samples file");
     let lines: Vec<&str> = file.lines().collect();
@@ -1394,6 +1436,7 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
     let printed = version::text("kestrike-end-to-end", revision, &formats);
     let unstarted = |_| -> Result<Double, StartError> { panic!("no client is started") };
     let unheld = || -> io::Result<()> { panic!("no guard of the stop signals is taken") };
+    let unset = || -> io::Result<()> { panic!("no signal is set ignored") };
     let measure = ["measure", "/absent/settings"].map(OsString::from);
     for word in ["--version", "-V"].map(OsString::from) {
         let among = [&measure[..], std::slice::from_ref(&word)].concat();
@@ -1411,6 +1454,7 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
                     Ok(true)
                 },
                 unheld,
+                unset,
                 unstarted,
                 &mut out,
                 &mut err,
@@ -1430,6 +1474,7 @@ fn a_version_word_is_answered_ahead_of_the_entry_and_of_every_start() {
             Ok(true)
         },
         unheld,
+        unset,
         unstarted,
         &mut out,
         &mut err,
@@ -1555,18 +1600,49 @@ impl Running for Marked {
     }
 }
 
+/// The soft limit of a file's size that the capped row of the stop signal's case sets: under
+/// the first line of a samples file, its header, and over the one line of the client's
+/// marker.
+const CAP: libc::rlim_t = 64;
+
+/// Sets this process's soft limit of a file's size to `bytes`, or to its hard limit for
+/// `None`, and bounds its core file as the program's entry does, so a process that `SIGXFSZ`
+/// ends leaves no core file of any size.
+fn limited(bytes: Option<libc::rlim_t>) {
+    kestrike::soak::core_bounded().expect("premise: the core limit is set");
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: `getrlimit` writes one `rlimit` through its pointer and `setrlimit` reads one
+    // through its own, and `limit` outlives both calls.
+    let set = unsafe {
+        let read = libc::getrlimit(libc::RLIMIT_FSIZE, &raw mut limit);
+        limit.rlim_cur = bytes.unwrap_or(limit.rlim_max);
+        (read, libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit))
+    };
+    assert_eq!(
+        set,
+        (0, 0),
+        "premise: the soft limit of a file's size is set"
+    );
+}
+
 /// The child of the stop signal's case: the program's body over the double in `room`, under
 /// the library's guard of the stop signals, as the three words of `row` say: the place the
 /// signal is sent from, the signal and the run's word. The child sends itself the signal
 /// once. For `ahead` it is sent behind the guard's install, ahead of the body's read of the
 /// record, and for `late` inside the client's stop. For the other places it is sent inside
 /// an answer of the double: a read of the peer rows that shows no session for `wait` and
-/// `ignored`, the first take of the load's first fill for `load`, and the first take of the
-/// read-back of key 8, the tape's first new key, for `read_back`. At `wait`, `load` and
-/// `read_back` that answer then stays as it is and the clock stands: no wait passes, no
-/// deadline comes and the request stays pending, so the run ends at the signal or not at
-/// all. The child writes the body's lines and its sentence to the files `out` and `err` and
-/// ends at the body's status, as `main` does, and at status 3 where the body stays.
+/// `ignored`, the first take of the load's first fill for `load` and `capped`, and the first
+/// take of the read-back of key 8, the tape's first new key, for `read_back`. At `wait`,
+/// `load`, `capped` and `read_back` that answer then stays as it is and the clock stands: no
+/// wait passes, no deadline comes and the request stays pending, so the run ends at the
+/// signal or not at all. For `capped` the child sets its soft limit of a file's size to
+/// [`CAP`] ahead of the send, so the samples file takes no byte past it, and lifts the limit
+/// behind the body's return. The child writes the body's lines and its sentence to the files
+/// `out` and `err` and ends at the body's status, as `main` does, and at status 3 where the
+/// body stays.
 fn stopped(row: &str, room: &Path) -> ! {
     let [place, signal, word] = row.split(' ').collect::<Vec<&str>>()[..] else {
         panic!("a row of three words: {row}");
@@ -1581,7 +1657,7 @@ fn stopped(row: &str, room: &Path) -> ! {
     {
         let mut table = double.0.borrow_mut();
         match place {
-            "load" => {
+            "load" | "capped" => {
                 let pends = [Step::Pend(Outcome::Unknown)];
                 table.script.insert(tape().load()[0].key, pends.into());
             }
@@ -1592,8 +1668,12 @@ fn stopped(row: &str, room: &Path) -> ! {
             _ => {}
         }
         let (once, name) = (Rc::clone(&sent), signal.to_owned());
+        let capped = place == "capped";
         table.waits = Some(Box::new(move || {
             if !once.replace(true) {
+                if capped {
+                    limited(Some(CAP));
+                }
                 signalled(&name);
             }
         }));
@@ -1619,10 +1699,14 @@ fn stopped(row: &str, room: &Path) -> ! {
             }
             Ok(held)
         },
+        kestrike::native::ignore_write_signals,
         |_| Ok(client),
         &mut out,
         &mut err,
     );
+    if place == "capped" {
+        limited(None);
+    }
     fs::write(room.join("out"), out).expect("the lines' file");
     fs::write(room.join("err"), err).expect("the sentence's file");
     match ended {
@@ -1643,7 +1727,13 @@ fn stopped(row: &str, room: &Path) -> ! {
 /// behind it, the row of the tape's second fill, which ended in the turn of the signal, and
 /// no row of the first, which was in flight at the stop: the fixture's plan holds two
 /// requests in flight. The read-back's file ends with the read-back's opening line, since a
-/// read-back writes no row. `SIGTERM` ahead of the starts starts no client, so nothing is
+/// read-back writes no row. The capped row is the load's row in a child that was started
+/// with `SIGXFSZ` at its default action as well and that sets its limit of a file's size,
+/// at the signal, under the bytes the driver flushes at its stop: the flush fails, so the
+/// run ends at status 1 behind one stop of its client all the same, with the sentence of a
+/// samples file that is not written whole and the system's word for a file too large, and
+/// the file holds no byte past the limit. `SIGTERM` ahead of the starts starts no client, so
+/// nothing is
 /// stopped. `SIGTERM` inside the client's stop, behind the driver's return, changes nothing:
 /// the run ends at status 0 with its file closed and its digest printed. The last row is a
 /// control: a child that was started with `SIGINT` ignored runs on past a `SIGINT` to status
@@ -1653,7 +1743,9 @@ fn stopped(row: &str, room: &Path) -> ! {
 /// client. One that failed the requests in flight at the signal ends the read-back's row at
 /// status 0 under `load`, where a read-back that is no hit is the exercise's own end. One
 /// whose driver left the rows that had ended out of the file behind such a stop leaves the
-/// load's file with no row of the second fill. One
+/// load's file with no row of the second fill. One that left `SIGXFSZ` at the action it was
+/// started with ends the capped row at that signal, in the driver's flush, with no stop of
+/// its client. One
 /// that gave its guard back ahead of its client's stop ends the late row at the signal, and
 /// one that took a `SIGINT` it was started to ignore stops the last row at status 1.
 #[test]
@@ -1665,11 +1757,18 @@ fn a_stop_signal_ends_the_run_at_status_1_behind_one_stop_of_its_client() {
     // A child takes each of the three signals by its default action, whatever this process
     // was started with, but for the control's `SIGINT`.
     const TAKEN: &str = "--default-signal=TERM,INT,HUP";
+    // The capped row's child takes `SIGXFSZ` by its default action as well.
+    const CAPPED: &str = "--default-signal=TERM,INT,HUP,XFSZ";
     const START: &str =
         "kestrike-end-to-end: the run was asked to stop ahead of the client's start: SIGTERM\n";
     const WAIT: &str = "kestrike-end-to-end: the run was asked to stop ahead of its first request";
     const TURN: &str = "kestrike-end-to-end: the run was asked to stop: SIGTERM\n";
     let once = "stopped\n";
+    // The system's word for a write at the limit of a file's size.
+    let unwritten = format!(
+        "kestrike-end-to-end: the samples file is not written whole: {}\n",
+        io::Error::from_raw_os_error(libc::EFBIG)
+    );
     let rows = [
         (
             "wait TERM measure",
@@ -1693,6 +1792,7 @@ fn a_stop_signal_ends_the_run_at_status_1_behind_one_stop_of_its_client() {
             format!("{WAIT}: SIGHUP\n"),
         ),
         ("load TERM measure", TAKEN, 1, once, TURN.to_owned()),
+        ("capped TERM measure", CAPPED, 1, once, unwritten),
         ("read_back TERM load", TAKEN, 1, once, TURN.to_owned()),
         ("ahead TERM measure", TAKEN, 1, "", START.to_owned()),
         ("late TERM measure", TAKEN, 0, once, String::new()),
@@ -1758,6 +1858,11 @@ fn a_stop_signal_ends_the_run_at_status_1_behind_one_stop_of_its_client() {
                     "{row}: {file}"
                 );
             }
+            Some("capped") => {
+                assert_eq!(out, "statuses load {}\n", "{row}");
+                let held = libc::rlim_t::try_from(file.len());
+                assert!(held.is_ok_and(|held| held <= CAP), "{row}: {file}");
+            }
             Some("read_back") => {
                 assert_eq!(out, "statuses load {}\nstatuses steady {}\n", "{row}");
                 assert!(
@@ -1805,6 +1910,7 @@ fn a_run_whose_guard_of_the_stop_signals_is_refused_starts_nothing_and_ends_at_s
         |_, _, _| panic!("the words hold no version word"),
         || Ok(true),
         || -> io::Result<()> { Err(io::Error::other("refused")) },
+        || -> io::Result<()> { panic!("no signal is set ignored") },
         |_| -> Result<Double, StartError> { panic!("no client is started") },
         &mut out,
         &mut err,
@@ -1909,13 +2015,14 @@ fn missing_a_read_back() -> Double {
 }
 
 /// The program's body over `double` in `room`, for a run of `word` whose client's stop ends
-/// as `stops` says, with `out` and `err` as its two streams: what the body returned, and
-/// `None` where it unwound.
+/// as `stops` says, with `out` and `err` as its two streams and `writes` as its call of the
+/// signals of a refused write: what the body returned, and `None` where it unwound.
 fn bodied(
     room: &Path,
     double: Double,
     word: &str,
     stops: Stops,
+    writes: fn() -> io::Result<()>,
     out: &mut dyn io::Write,
     err: &mut dyn io::Write,
 ) -> Option<Behind> {
@@ -1927,6 +2034,7 @@ fn bodied(
             |_, _, _| panic!("the words hold no version word"),
             || Ok(true),
             || Ok(()),
+            writes,
             |_| Ok(client),
             out,
             err,
@@ -1942,9 +2050,10 @@ fn reported(
     double: Double,
     word: &str,
     stops: Stops,
+    writes: fn() -> io::Result<()>,
 ) -> (Option<Behind>, Watched, Watched) {
     let (mut out, mut err) = (Watched::over(&double), Watched::over(&double));
-    let ended = bodied(room, double, word, stops, &mut out, &mut err);
+    let ended = bodied(room, double, word, stops, writes, &mut out, &mut err);
     (ended, out, err)
 }
 
@@ -1958,7 +2067,8 @@ const UNSEEN: &str = "kestrike-end-to-end: no peer row of the handle's counters 
                       session inside start_wait_us, so no request was submitted\n";
 
 /// The child of the case below, for a stop that leaves the process no exit status: the
-/// program's body under `load` over [`missing_a_read_back`] in `room`, whose client's stop
+/// program's body under `load` over [`missing_a_read_back`] in `room`, with the library's
+/// call of the signals of a refused write as `main` hands it in, whose client's stop
 /// ends as `row` names it, `unwinding` by a panic and `unreleased` with a report that holds
 /// no release. It leaves the bytes of the body's two streams in the files `out` and `err` and
 /// what each stream recorded at its first write in the file `first`. It ends at status 5
@@ -1971,7 +2081,8 @@ fn unstatused(row: &str, room: &Path) -> ! {
         "unreleased" => Stops::Unreleased,
         _ => panic!("a row of the case: {row}"),
     };
-    let (ended, out, err) = reported(room, missing_a_read_back(), "load", stops);
+    let writes = kestrike::native::ignore_write_signals;
+    let (ended, out, err) = reported(room, missing_a_read_back(), "load", stops, writes);
     fs::write(room.join("out"), &out.bytes).expect("the lines' file");
     fs::write(room.join("err"), &err.bytes).expect("the sentence's file");
     let first = format!("{:?} {:?}", out.first, err.first);
@@ -1997,12 +2108,12 @@ fn unstatused(row: &str, room: &Path) -> ! {
 /// sentence of the run stand on the streams and the unwind goes on through the body; behind
 /// the second the body stays, behind the run's lines and its sentence. In both, each stream
 /// reads at its first write that the process ignores `SIGXFSZ`, which the library's call of
-/// the three signals of a refused write set.
+/// the three signals of a refused write set ahead of the client's start.
 ///
 /// A body that wrote the run's report ahead of its client's stop reads the double as not
 /// stopped at each first write. One that dropped the report behind a stop that unwound or
-/// that reported no release leaves a stream empty, and one that wrote behind either of the
-/// two ahead of the library's call reads `SIGXFSZ` at its default action.
+/// that reported no release leaves a stream empty, and one that made no call of the library
+/// ahead of the report of either reads `SIGXFSZ` at its default action.
 #[test]
 fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sentence() {
     const CASE: &str =
@@ -2031,7 +2142,7 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
     let (mut left, mut files) = (Vec::new(), Vec::new());
     for (row, double, word, stops) in rows {
         let dir = scratch(row);
-        let (ended, out, err) = reported(&dir.0, double, word, stops);
+        let (ended, out, err) = reported(&dir.0, double, word, stops, || Ok(()));
         left.push((row, ended, took(&out), took(&err)));
         files.push(fs::read(dir.0.join("samples")).unwrap_or_default());
     }
@@ -2067,7 +2178,8 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
 /// status 4 otherwise.
 fn refused(room: &Path) -> ! {
     let (double, mut err) = (missing_a_read_back(), Vec::new());
-    let ended = bodied(room, double, "load", Stops::Unreleased, &mut Shut, &mut err);
+    let (writes, stops) = (kestrike::native::ignore_write_signals, Stops::Unreleased);
+    let ended = bodied(room, double, "load", stops, writes, &mut Shut, &mut err);
     fs::write(room.join("err"), &err).expect("the sentence's file");
     let notice = "the hosted client's stop returned on a containment's notice: ";
     match ended {
@@ -2132,6 +2244,7 @@ fn a_run_with_no_line_makes_no_call_of_its_output() {
         double,
         "measure",
         Stops::Released,
+        || Ok(()),
         &mut out,
         &mut err,
     );
@@ -2155,20 +2268,28 @@ fn a_run_with_no_line_makes_no_call_of_its_output() {
 fn reaping(room: &Path) {
     let mut order = ordered(false, &room.join("samples"));
     let mut starts = 0;
-    let unasked = started(&order, |_| {
-        starts += 1;
-        Ok(())
-    });
+    let unasked = started(
+        &order,
+        || Ok(()),
+        |_| {
+            starts += 1;
+            Ok(())
+        },
+    );
     assert!(matches!(unasked, Ok(((), None))) && starts == 1);
     // One word of a command line holds at most 32 pages, and a page at most 64 KiB.
     let long = format!("{}/{}", room.display(), "k".repeat(4 << 20));
     for command in [room.join("command"), PathBuf::from(long)] {
         order.settings.page_command = Some(command);
         let mut starts = 0;
-        let refused = started(&order, |_| -> Result<(), StartError> {
-            starts += 1;
-            Ok(())
-        });
+        let refused = started(
+            &order,
+            || -> io::Result<()> { panic!("no signal is set ignored") },
+            |_| -> Result<(), StartError> {
+                starts += 1;
+                Ok(())
+            },
+        );
         let said = match refused {
             Err(Unstarted::Children((2, said))) => said,
             _ => None,
@@ -2199,10 +2320,14 @@ fn page_command_starts_no_child_where_sigchld_reaps_by_itself() {
     let mut order = ordered(false, &dir.0.join("samples"));
     order.settings.page_command = Some(command);
     let mut starts = 0;
-    let both = started(&order, |_| {
-        starts += 1;
-        Ok(living(&dir.0).len())
-    });
+    let both = started(
+        &order,
+        || Ok(()),
+        |_| {
+            starts += 1;
+            Ok(living(&dir.0).len())
+        },
+    );
     assert!(matches!(both, Ok((2, Some(_)))) && starts == 1);
     drop(both);
     let ended = again(CASE, &["--ignore-signal=CHLD"], "", &dir.0);
