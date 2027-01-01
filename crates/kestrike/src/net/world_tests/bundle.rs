@@ -1012,6 +1012,10 @@ fn read_or_unpublished(world: &Mixed<'_, '_, '_>) -> bool {
 /// [`Episode::healed`](super::Episode::healed) requires. `rekey-stalled` is
 /// `rekey` with the GET client's episode left unread. `failing` reads the
 /// stranger key until the owner refuses it as `Missing`.
+/// `warm-covered-entry` runs the warm-load script whose successor's load is
+/// offered an entry its coverage covers
+/// ([`covered_entry`](super::histories::warm_loads::covered_entry)), until
+/// the script completes.
 pub(super) fn named(name: &str, root: u64) -> Option<Scenario> {
     std::hint::black_box(CONTROL_MARK);
     if !super::catalog::listed(name) {
@@ -1220,6 +1224,7 @@ pub(super) fn named(name: &str, root: u64) -> Option<Scenario> {
         "control" => control,
         "deferring" => deferring,
         "uncertain" => uncertain,
+        "warm-covered-entry" => return Some(super::histories::warm_loads::covered_entry(root)),
         _ => return None,
     };
     Some((profile, plan, covered))

@@ -168,6 +168,8 @@ pub use lane_listings::{LaneJudge, libtest_roots};
 pub use module_walk::{CFG_ATOMS, ModuleWalk, Read, WALK_NAMES, Walked, cfg_met};
 #[cfg(target_os = "linux")]
 pub use peak::{peak_gap, run_gap};
+#[cfg(target_os = "linux")]
+pub(crate) use pointer_sides::{Departure, Stands, departure};
 pub use policy::PENDING_JOBS;
 pub use ratchet::ratchet_judgment;
 #[cfg(target_os = "linux")]
