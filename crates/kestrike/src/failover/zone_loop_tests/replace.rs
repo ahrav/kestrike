@@ -1780,12 +1780,14 @@ fn a_held_issued_receipt_counts_under_held_alone_and_keeps_replacement_issued_si
 /// ticks, the receipt then reads open at attempt 2, the survey behind the freed unit starts shard 2's receipt,
 /// unheld, which stands behind every later round to the history's end under the request that shard 2's opening
 /// record gives, its namespace, its shard and the next generation, and the row
-/// stays silent. It stays silent as well where the active volume reads no status value on the tick of the
+/// stays silent. Shard 2's record opens one generation above shard 1's, so the request of one shard is none of the
+/// other's. The row stays silent as well where the active volume reads no status value on the tick of the
 /// bound, which breaks the run of healthy readings and moves the withdrawal back by the loss run's count. The
 /// window stands above the stage's ticks, the loss run and one tick for the clock's two readings together.
 #[test]
 fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_window_and_one_run_withdraws_the_attempt()
  {
+    use super::actuate::plant_shard;
     use super::observe::unvalued;
     use super::slot_host::part_tick;
     use crate::failover::report::alarm_tests::controls::{self, Twin};
@@ -1799,12 +1801,21 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
         |part: &ZonePart| !(part.flags.warm_up || part.flags.zone_host || part.flags.operator);
     let history = |rebuilt: bool, breaks: bool| {
         let (mut cell, _) = lost_zone();
+        plant_shard(&cell, 2, |record| {
+            let next = record.generation.get() + 1;
+            record.generation = crate::net::ownership::ShardGeneration::new(next).unwrap();
+        });
         let config = cell.bounds.config();
         assert_eq!(config.replacements_inflight_max, 1);
         let stage = usize::try_from(cell.bounds.fence_us() / config.tick_us).unwrap();
         let needed = usize::try_from(loss_run(config.loss_ticks)).unwrap();
         let made = created(&mut cell);
         let opening: ShardRecord = stored(cell.store(), Key::Shard(shard(2)));
+        assert_ne!(
+            opening.generation,
+            cell.shard(1).generation,
+            "the two shards open at distinct generations"
+        );
         let expected = crate::failover::loss::Request {
             namespace: opening.namespace,
             shard: shard(2),
