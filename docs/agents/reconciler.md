@@ -79,7 +79,13 @@ configuration, and no command ends by that signal.
 - `init` validates the configuration and every file it names, creates the
   state directory with mode 0700 when it is absent (its parent must exist),
   syncs the directory's parent, takes the directory's lock and records the
-  empty store watermark. It runs once per state directory: a directory that
+  empty store watermark. Run it only for the first reconciler the zone has
+  had: for a zone that has run before, on this host or another, bring the
+  recorded watermark into the directory as [Deployment](#deployment) states,
+  and run no `init`. An empty directory does not show which of the two it
+  is: `init` checks the directory alone, and a run over an empty watermark
+  accepts a store that has gone back to any version. In one state directory
+  it records once: a directory that
   already holds a watermark is refused, so a watermark the service raised is
   never reset. A directory that holds no watermark but another entry is
   refused too. The other
