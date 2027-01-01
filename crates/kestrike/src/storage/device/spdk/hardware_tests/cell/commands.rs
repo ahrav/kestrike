@@ -3119,6 +3119,7 @@ pub(crate) fn ready_confirmed(
     let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     let line = ready_record(base, ordinal, workload_sha256);
+    // The attempt stays open over the final write as well, so that write's file reaches no attempt of a caller's.
     let attempt = state::Attempt::begin(within, &name);
     if let Err(error) = publish(within, &name, pending.as_bytes(), Put::Replacing) {
         if withdrew(&error) {
@@ -3138,7 +3139,6 @@ pub(crate) fn ready_confirmed(
         }
         return false;
     }
-    drop(attempt);
     if !admitted() {
         notes.push(WITHDRAWN.to_owned());
         return false;

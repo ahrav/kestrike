@@ -11868,21 +11868,23 @@ fn a_ready_publication_that_installed_nothing_leaves_the_line_that_an_earlier_ca
 
 /// A publisher that confirms another record inside itself, ahead of its own write or behind it, and then fails leaves
 /// the cleanup the file of its own write. So does one that spells its target otherwise than its caller, and one whose
-/// directory sync failed and whose file the attempt could not see at its name, each beside a ready
-/// record that stands. The open record that each installed goes, and the refusal takes its name beside the confirmed
-/// ready record.
+/// directory sync failed, beside a ready record that stands. The attempt's one look at the open record's name fails in
+/// that last row, and once more where the publisher confirmed the ready record ahead of its own write. The open record
+/// that each installed goes, and the refusal takes its name beside the confirmed ready record. A reader finds both.
 #[test]
 fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() {
     use super::binding::{RecordStep, Scripted};
     #[derive(Clone, Copy, Debug, PartialEq)]
     enum Row {
         NestsAhead,
+        NestsAheadUnseen,
         NestsBehind,
         Respells,
         Unseen,
     }
     for row in [
         Row::NestsAhead,
+        Row::NestsAheadUnseen,
         Row::NestsBehind,
         Row::Respells,
         Row::Unseen,
@@ -11899,9 +11901,16 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
             super::commands::ready_confirmed(dir, (base, 1, &digest), by, &mut Vec::new())
         };
         let mut confirmed = matches!(row, Row::Respells | Row::Unseen) && ready();
+        let unseen = || {
+            let name = record_name("open", 1);
+            state::UNSEEN.set(Some((name, libc::EIO)));
+        };
         let mut failing = |dir: &Path, name: &str, bytes: &[u8], form: Put| {
             match row {
-                Row::NestsAhead => {
+                Row::NestsAhead | Row::NestsAheadUnseen => {
+                    if row == Row::NestsAheadUnseen {
+                        unseen();
+                    }
                     confirmed = ready();
                     put(dir, name, bytes, form)?;
                 }
@@ -11911,11 +11920,15 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
                 }
                 Row::Respells => put(dir, &format!("./{name}"), bytes, form)?,
                 Row::Unseen => {
-                    state::UNSEEN.set(Some(libc::EIO));
+                    unseen();
                     let unsynced = (RecordStep::DirectorySync, Scripted::Errno(libc::EIO));
                     let act = || put(dir, name, bytes, form);
                     let quiet = Box::new(|_| {});
-                    super::owner_tests::scripted(vec![unsynced], quiet, act).0?;
+                    let (written, reached) =
+                        super::owner_tests::scripted(vec![unsynced], quiet, act);
+                    let failed = reached.contains(&(unsynced.0, Some(unsynced.1)));
+                    assert!(failed, "premise: the directory's sync failed: {reached:?}");
+                    return written;
                 }
             }
             Err(std::io::Error::other("behind the link"))
@@ -11932,6 +11945,9 @@ fn a_publisher_that_fails_leaves_its_own_file_to_the_cleanup_however_it_wrote() 
         let refused = open_record(base, 1, &super::commands::refusal("publication"));
         let stands = std::fs::read_to_string(dir.join(record_name("open", 1))).unwrap();
         assert_eq!(stands, refused, "{row:?}");
+        let read = super::exercise::opening(dir, 1, base).unwrap();
+        let (opening, _) = read.expect("a reader finds the refusal");
+        assert_eq!(opening.open, Opened::Refused, "{row:?}");
     }
 }
 

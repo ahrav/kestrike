@@ -1960,7 +1960,7 @@ fn named(
 /// that its doc states, syncs the directory behind it and returns whether it removed one. Another file there stays,
 /// with the error that `state::replaced` reads true for. The removal goes by a name of the file's inode and this
 /// process, whose length does not grow with that of the final name. It ends in [`PENDING`] twice, which neither a
-/// samples file's final name nor its second one can.
+/// samples file's final name nor its second one can in a directory that takes note of case.
 fn withdrawn(samples: &Path, file: &std::fs::File) -> std::io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
     let name = samples.file_name().and_then(std::ffi::OsStr::to_str);

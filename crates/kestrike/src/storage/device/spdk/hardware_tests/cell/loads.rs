@@ -72,7 +72,7 @@ pub(super) mod turns {
     const OWNER: usize = 0;
     /// The most of one gap between two looks of the owner that counts as looked through.
     const GAP: Duration = Duration::from_millis(16);
-    /// The host's time at which a planted stand ends with too few looks of the owner.
+    /// The host's time at which a planted stand is over with too few looks of the owner.
     const STANDS: Duration = Duration::from_secs(60);
 
     struct Clock {
@@ -85,13 +85,25 @@ pub(super) mod turns {
         stood: Option<Stood>,
     }
 
-    /// The stand of a peer's thread: the host's time that the owner looked at its clock through, and its last look while
-    /// the stand lasts.
-    #[derive(Default)]
+    /// The stand of a peer's thread, which began at `begun`: the host's time that the owner looked at its clock through,
+    /// and its last look while the stand lasts. `met` is none until the stand ends, and then whether the owner had looked
+    /// through `stretch` ahead of [`STANDS`].
     struct Stood {
+        stretch: Duration,
+        begun: Instant,
         through: Duration,
         last: Option<Instant>,
-        over: bool,
+        met: Option<bool>,
+    }
+
+    impl Stood {
+        /// Ends the stand at the host's time `now` where the stretch is met or the time is over, the time first.
+        fn judged(&mut self, now: Instant) {
+            let (over, met) = (now - self.begun >= STANDS, self.through >= self.stretch);
+            if over || met {
+                self.met.get_or_insert(!over);
+            }
+        }
     }
 
     #[derive(Clone)]
@@ -126,11 +138,12 @@ pub(super) mod turns {
             let mut clock = self.turns.clock();
             let now = clock.now;
             if self.at == OWNER
-                && let Some(stood) = clock.stood.as_mut().filter(|stood| !stood.over)
+                && let Some(stood) = clock.stood.as_mut().filter(|stood| stood.met.is_none())
             {
                 let look = Instant::now();
                 let gap = stood.last.replace(look).map(|last| look - last);
                 stood.through += gap.unwrap_or_default().min(GAP);
+                stood.judged(look);
             }
             if clock.reads[self.at] >= Some(READS) {
                 let moved = &self.turns.0.1;
@@ -212,11 +225,13 @@ pub(super) mod turns {
     }
 
     /// The host's time that the owner of the calling thread's scene looked at its clock through while the planted stand
-    /// lasted, a gap between two looks counted up to [`GAP`], or `None` where no peer's thread stood.
-    pub(in super::super) fn looked_through() -> Option<Duration> {
+    /// lasted, a gap between two looks counted up to [`GAP`], and whether that was the planted stretch ahead of
+    /// [`STANDS`]. `None` where no peer's thread stood.
+    pub(in super::super) fn stood() -> Option<(Duration, bool)> {
         SEAT.with_borrow(|seat| {
             let seat = seat.as_ref().expect("a scene");
-            (seat.turns.clock().stood.as_ref()).map(|stood| stood.through)
+            let clock = seat.turns.clock();
+            (clock.stood.as_ref()).map(|stood| (stood.through, stood.met == Some(true)))
         })
     }
 
@@ -230,17 +245,21 @@ pub(super) mod turns {
         let Some(stretch) = turns.clock().stands.take() else {
             return;
         };
-        turns.clock().stood = Some(Stood::default());
-        let begun = Instant::now();
-        let through = || {
-            let clock = turns.clock();
-            clock.stood.as_ref().map(|stood| stood.through)
+        turns.clock().stood = Some(Stood {
+            stretch,
+            begun: Instant::now(),
+            through: Duration::ZERO,
+            last: None,
+            met: None,
+        });
+        let lasts = || {
+            let mut clock = turns.clock();
+            let stood = clock.stood.as_mut().expect("the stand");
+            stood.judged(Instant::now());
+            stood.met.is_none()
         };
-        while through() < Some(stretch) && begun.elapsed() < STANDS {
+        while lasts() {
             std::thread::sleep(LOOK);
-        }
-        if let Some(stood) = &mut turns.clock().stood {
-            stood.over = true;
         }
     }
 
