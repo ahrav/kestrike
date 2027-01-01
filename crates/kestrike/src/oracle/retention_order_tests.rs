@@ -183,6 +183,13 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         // a member that the damage excuses, and without the sample either can have.
         ("C1?@5 A2w?<5 A3? 0<A uA T<0", members(1)),
         ("C1? A2w?<5 A3? 0<A uA T<0", unknown(4)),
+        // The first sample of the other key bars the plain attempt where the later tenure
+        // read it. The second one has the key judged in both readings, and the entry is a
+        // member in some orders of one of them alone.
+        (
+            "T<0 A1w? C2?~@10 A3?<9 1<A uA T<1 B4<5 m@6 C5?~@12 nxB",
+            unknown(5),
+        ),
         // A cover that is open across the restore leaves the restored entry a member.
         ("A1w? A2? 0<A T<0 (1x2 rA )1", unserved(3)),
         ("A1w? A2? 0<A T<0 rA x2", unserved(3)),
@@ -363,15 +370,19 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
 /// With the sample in the later tenure only the plain attempt can have landed. It expired
 /// ahead of its capture, and the next tenure lost it. Without the sample the live-only one
 /// landed, and nothing is owed. So the key does not pass. The controls record the sample's
-/// tenure, and let a later second of that tenure refuse it.
+/// tenure, and let a later second of that tenure refuse it. In the last history only the
+/// earlier tenure can have read the sample, from behind the activation, so the end that it
+/// makes legal stands behind the activation too and takes nothing out of the cut.
 #[test]
 fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
     let unplaced = "T<0 A1w?<5 A2?<9 m@5 C3?~@10 nxA 1<A T<1";
-    let said = failure(&steps(unplaced));
-    assert!(
-        matches!(said, Err(Inconclusive::UnplacedSample { .. })),
-        "{said:?}"
-    );
+    for history in [unplaced, "A1<5 0<A (1nxA T<0 C2?~@10 )1 m@1"] {
+        let said = failure(&steps(history));
+        assert!(
+            matches!(said, Err(Inconclusive::UnplacedSample { .. })),
+            "{history}: {said:?}"
+        );
+    }
     let account = preserved(&stored(&rows(&steps(unplaced)).expect(unplaced)));
     assert!(
         matches!(
