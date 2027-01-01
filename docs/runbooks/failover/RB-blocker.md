@@ -903,28 +903,28 @@ record's tenure while that owner's report is fresh, then `Silent` (`shard-silent
 
 An entry of the shard that the agent took before the hold leaves the reports first. At receipt the agent rejects a
 status from an incarnation below the newest known for that volume (`ordered` in `host/agent.rs`). Acceptance need not
-replace the volume's row. Where that row supplies its own encodable entry, no latch or saved entry displaces it and
-the report [has room for it](README.md#an-entry-that-a-report-leaves-out), the agent seals the row's entry until a
-later accepted status of the volume replaces the row (`receive` in `host/agent.rs`), until the final status of a
-bring-up held on a `collided` or `metadata-failed` load latches for the volume, which `receive` takes with no status
-row, or until the status is more than `STALE_US`, three status periods, past its arrival (`fresh_at`). A latched entry
-of an earlier run stands outside that bound: each rerun held on one of the three bumps publishes a `Starting` status
-labelled held and hands over no final status, so the earlier run's entry can stand in the reports for up to the
-restart grace behind the first of those statuses, and step S1 then reads the earlier run's class. A second entry
-stands outside it, and no latch keeps it: the final entry of a bring-up that held short of `Live` on a detected
-suspend, on a first format held back or on a root of an unsupported version is the volume's one entry in the first
-report the agent seals behind the end, also behind a later status that names no
-tenure, and stands in no report behind that one (`leave` and `seal` in `host/agent.rs`). An incarnation's `Starting` status, which its starter publishes before the
-recovery runs (`recover` in `host/recover.rs`), holds no entry for the agent to seal (`Status::idle`;
-`own_entry`): the held incarnation's replaces an earlier incarnation's status, and the rerun's replaces a status
-the held incarnation published behind its own. While the agent seals the entry, `producer.missing` leaves the
-volume uncounted unless the entry credits no owned role (`seal`): an entry of phase `Standby`, a final held
-entry, and the final entry of an incarnation that ended ahead of serving, which names no tenure under a phase
-other than `standby`, `parked` and `held`, credit none; and the shard's row reads the class of the
-owner's entry at the record's tenure (`class` in `failover/report/status/build.rs`). So the producer's gauge
-shows the hold once an entry that credits the volume has left the reports, and the shard's row once the entry at
-the record's tenure has left them: an entry that credits no owned role masks nothing in the gauge, and one that
-names no tenure masks nothing in the row.
+replace the volume's row. Where that row is no final status of a held bring-up (`final_held` in `host/agent.rs`) and
+supplies its own encodable entry, where no latch or saved entry displaces it, and where the report
+[has room for it](README.md#an-entry-that-a-report-leaves-out), the agent seals the row's entry until a later accepted
+status of the volume replaces the row (`receive` in `host/agent.rs`), until the final status of a bring-up held on a
+`collided` or `metadata-failed` load latches for the volume, which `receive` takes with no status row, or until the
+status is more than `STALE_US`, three status periods, past its arrival (`fresh_at`). A latched entry of an earlier run
+stands outside that bound: each rerun held on one of the three bumps publishes a `Starting` status labelled held and
+hands over no final status, so the earlier run's entry can stand in the reports for up to the restart grace behind the
+first of those statuses, and step S1 then reads the earlier run's class. A second entry stands outside it, and no
+latch keeps it: the final entry of a bring-up that held short of `Live` on a detected suspend, on a first format held
+back or on a root of an unsupported version is the volume's one entry in the first report the agent seals behind the
+end, also behind a later status that names no tenure, and stands in no report behind that one (`leave` and `seal` in
+`host/agent.rs`). An incarnation's `Starting` status, which its starter publishes before the recovery runs (`recover`
+in `host/recover.rs`), holds no entry for the agent to seal (`Status::idle`; `own_entry`): the held incarnation's
+replaces an earlier incarnation's status, and the rerun's replaces a status the held incarnation published behind its
+own. While the agent seals the entry, `producer.missing` leaves the volume uncounted unless the entry credits no owned
+role (`seal`): an entry of phase `Standby`, a final held entry, and the final entry of an incarnation that ended ahead
+of serving, which names no tenure under a phase other than `standby`, `parked` and `held`, credit none; and the
+shard's row reads the class of the owner's entry at the record's tenure (`class` in
+`failover/report/status/build.rs`). So the producer's gauge shows the hold once an entry that credits the volume has
+left the reports, and the shard's row once the entry at the record's tenure has left them: an entry that credits no
+owned role masks nothing in the gauge, and one that names no tenure masks nothing in the row.
 
 For those three holds step S1's precondition has no entry to read, and no report names the hold's class. One cause has a source
 outside the report, the read of the writer principal's denied calls, which is `TBD - BLOCKS EXECUTION`. It shows a
@@ -1336,8 +1336,10 @@ three. The command that starts a host's agent again reads `TBD - BLOCKS EXECUTIO
 - **Target proof:** the shard record names a standby on another host, and the host part's `health` reads
   `unhealthy`, or, where the owner entry matches the held-load form in the Target proof of
   [RB-hold-device](RB-hold-device.md) step D1, reads as
-  [the paragraph on the health bit](#a-volume-whose-stored-format-this-build-refuses) states. The bit is the host's:
-  the agent sets it from the statuses it keeps and from the waits of roles without one, under its last accepted sync
+  [the paragraph on the health bit](#a-volume-whose-stored-format-this-build-refuses) states. Where the record names a
+  standby on another host and the part reads `healthy` over any other held entry of this shard, go on all the same, by
+  this step's reads and the Deviation's road for that reading alone. The bit is the host's: the agent sets it from the
+  statuses it keeps and from the waits of roles without one, under its last accepted sync
   ([the health bit of a host](#the-health-bit-of-a-host)). If that sync named no standby for this shard, its role
   cannot lower the bit; another role can. While the record names no standby, a takeover cannot end this hold; it ends
   at a rerun, the fresh-host attach or a replacement on control-plane evidence of volume loss.
