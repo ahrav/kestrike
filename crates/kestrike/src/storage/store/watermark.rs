@@ -1526,7 +1526,9 @@ impl WatermarkLog for FileLog {
     /// each whole. Both load the marks the reload read where the format 2 file's bytes and its name were durable
     /// ahead of the reload; behind a raise or a record whose sync did not return, the format 2 file keeps that
     /// write's own crash outcomes until the record's directory sync returns, and a reload that returns the marks
-    /// has made them durable. A record whose directory sync fails returns that error with the new file in place;
+    /// has made them durable. The reload syncs the format 2 file through a descriptor that it opened for its read, and
+    /// that sync says nothing of a block that an earlier writer lost. A record whose directory sync fails returns that
+    /// error with the new file in place;
     /// behind it the log stands outside this guarantee, as behind any failed writeback.
     ///
     /// A crash inside the record leaves one of the images the writer's text lists, and the next open of the

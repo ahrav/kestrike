@@ -729,13 +729,20 @@ fn a_rename_that_fails_leaves_its_entry_and_ends_refused_first_and_stopped_behin
 
 #[test]
 fn a_sync_that_fails_stops_the_run_and_a_second_run_syncs_both_directories_with_nothing_to_move() {
+    let [time, sync] = Scripted::behind(libc::EIO);
+    for outcome in [Scripted::Errno(libc::EIO), time, sync] {
+        a_second_run_syncs_both_directories_behind(outcome);
+    }
+}
+
+fn a_second_run_syncs_both_directories_behind(outcome: Scripted) {
     let _live = super::fixture::Live::enter();
     let root = root("unsynced");
     let state = state_in(&root);
     let store = store_in(&state);
     file(&state.join("mappings.tmp"), b"abc");
     file(&store.join("watermark.tmp"), b"abc");
-    let refused = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let refused = [(RecordStep::DirectorySync, outcome)];
     let ((ended, lines), _) = scripted_run(&refused, |_| {}, || run(&state));
     let between = (names(&state), names(&store));
     let ((again, _), steps) = scripted_run(&[], |_| {}, || kept_moved_once_free(&state));

@@ -58,6 +58,11 @@ impl Placing for Recorded {
         Real.sync(file, step)
     }
 
+    fn sync_named(&mut self, file: &File, step: Step) -> io::Result<()> {
+        self.note(format!("named {step:?}"), file)?;
+        Real.sync_named(file, step)
+    }
+
     fn link(&mut self, file: &File, directory: &File, name: &OsStr, kind: Name) -> io::Result<()> {
         self.note(format!("link {kind:?}"), file)?;
         Real.link(file, directory, name, kind)
@@ -69,14 +74,16 @@ impl Placing for Recorded {
     }
 }
 
-const ORDER: [&str; 7] = [
+const ORDER: [&str; 9] = [
     "sync Kept",
     "link Kept",
     "sync New",
     "sync Entries",
+    "named Entries",
     "link Stage",
     "rename",
     "sync Placed",
+    "named Placed",
 ];
 
 fn sha256sum(path: &Path) -> String {
@@ -233,7 +240,9 @@ fn an_install_writes_and_syncs_the_kept_copy_and_the_new_file_ahead_of_the_renam
     let copy = place(&kept);
     assert_eq!(
         placing.files,
-        [copy, copy, new, directory, new, directory, directory],
+        [
+            copy, copy, new, directory, copy, new, directory, directory, new
+        ],
         "the file each call reached, read from the entries behind the install"
     );
     assert!(
@@ -512,10 +521,11 @@ fn a_step_that_fails_up_to_the_placing_leaves_the_former_file_and_a_second_run_g
         "the copy of the former file",
         "the sync of the new file",
         "the sync of the directory ahead of the placing",
+        "the sync of the directory ahead of the placing",
         "the placing of the new file",
         "the placing of the new file",
     ];
-    for (at, step) in ORDER[..6].iter().zip(steps) {
+    for (at, step) in ORDER[..7].iter().zip(steps) {
         let site = Site::new("install-unplaced");
         let (candidate, digest) = site.candidate(raised);
         let former = fs::read(&site.configured).unwrap();
@@ -575,13 +585,19 @@ fn a_step_that_fails_up_to_the_placing_leaves_the_former_file_and_a_second_run_g
 
 #[test]
 fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_second_run_syncs_it() {
+    for (at, calls) in [("sync Placed", 8), ("named Placed", 9)] {
+        an_unconfirmed_placing_stands(at, &ORDER[..calls]);
+    }
+}
+
+fn an_unconfirmed_placing_stands(at: &'static str, calls: &[&str]) {
     let site = Site::new("install-unconfirmed");
     let (candidate, digest) = site.candidate(raised);
     let kept = site.kept(&site.configured, 0);
     let was = sha256sum(&site.configured);
     let former = fs::read(&site.configured).unwrap();
     let words = Words::default();
-    let mut placing = Recorded::failing("sync Placed");
+    let mut placing = Recorded::failing(at);
     let stopped = site
         .install(&candidate, &digest, &words, &mut placing)
         .unwrap_err();
@@ -595,7 +611,7 @@ fn a_sync_that_fails_behind_the_placing_reports_the_new_file_in_place_and_a_seco
             kept.display()
         )
     );
-    assert_eq!(placing.calls, ORDER);
+    assert_eq!(placing.calls, calls);
     assert_eq!(sha256sum(&site.configured), digest);
     assert_eq!(fs::read(&kept).unwrap(), former);
     let mut placing = Recorded::new();
@@ -679,7 +695,10 @@ fn a_first_file_goes_in_place_only_where_no_entry_stands_at_the_configured_name(
     let installed = site
         .install(&candidate, &digest, &words, &mut placing)
         .unwrap();
-    assert_eq!(placing.calls, [&first[..], &["sync Placed"]].concat());
+    assert_eq!(
+        placing.calls,
+        [&first[..], &["sync Placed", "named Placed"]].concat()
+    );
     assert!(matches!(installed.checked.change, Change::First(_)));
     assert_eq!(installed.kept, None);
     assert_eq!(sha256sum(&site.configured), digest);
@@ -998,5 +1017,5 @@ fn a_parent_path_that_comes_to_name_another_directory_is_not_reported_as_install
     assert_eq!(sha256sum(&first.join("directory.json")), digest);
     let directory = place(&first);
     assert_eq!(placing.files[3], directory, "sync Entries");
-    assert_eq!(placing.files[6], directory, "sync Placed");
+    assert_eq!(placing.files[7], directory, "sync Placed");
 }

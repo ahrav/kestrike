@@ -25,7 +25,7 @@ use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use kestrike::bind::HeldDirectory;
+use kestrike::bind::{HeldDirectory, sync_named};
 use kestrike::storage::store::{
     FileLog, Key, LogReading, Unloaded, UnreadFormat, Watermark, WatermarkLog,
 };
@@ -218,11 +218,11 @@ impl LockedState {
 
     /// Makes the directory at `path` with mode 0700 when it is missing (its parent must exist), syncs its parent so
     /// the directory's entry is durable, whether this call or an earlier one made it, then opens it as
-    /// [`LockedState::open`] does.
+    /// [`LockedState::open`] does and asks the directory itself once more behind its parent's sync ([`sync_named`]).
     ///
     /// # Errors
     ///
-    /// [`StateError::Io`] for a failed create or parent sync, then [`LockedState::open`]'s errors.
+    /// [`StateError::Io`] for a failed create, parent sync or `sync_named`, and [`LockedState::open`]'s errors.
     pub fn create(path: &Path) -> Result<Self, StateError> {
         match DirBuilder::new().mode(0o700).create(path) {
             Err(error) if error.kind() != io::ErrorKind::AlreadyExists => {
@@ -231,7 +231,10 @@ impl LockedState {
             _ => {}
         }
         sync_parent(path).map_err(StateError::Io)?;
-        Self::open(path)
+        let state = Self::open(path)?;
+        let made = opened(path).and_then(|made| sync_named(&made));
+        made.map_err(StateError::Io)?;
+        Ok(state)
     }
 
     pub fn holds(&self, directory: (u64, u64)) -> bool {

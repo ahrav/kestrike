@@ -199,7 +199,11 @@ user than this tool: the directory's owner is that owner's user, and the
 tool reads no record in a directory that its group or other users can
 write or whose owner reads as the overflow user ID, and takes a mappings
 file there only where root or the directory's owner owns it and neither
-its group nor other users can write it. A release, and a bind with
+its group nor other users can write it. Where such a directory holds no
+mappings file, the tool syncs it, sets its modification time and syncs it
+again, so that a record removed there stays removed behind a power cut. A
+directory on a read-only mount therefore fails the bind or release, before
+any driver write as well. A release, and a bind with
 `--earlier-boot`, take the mappings file of their own state directory
 under the same rule, with root and the state directory's owner: the tool
 writes that file with mode 0600, and a file that another user owns or

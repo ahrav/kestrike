@@ -645,11 +645,19 @@ fn a_failed_unlink_keeps_its_staging_file_and_a_failed_sync_is_reported_behind_t
             "the directory sync behind the staging sweep's unlinks failed",
         ),
     ];
-    for (step, left, gone, report) in rows {
+    let fails = Scripted::Errno(libc::EIO);
+    let [unlink, unsynced] = rows;
+    let [time, sync] = Scripted::behind(libc::EIO);
+    for ((step, left, gone, report), outcome) in [
+        (unlink, fails),
+        (unsynced.clone(), fails),
+        (unsynced.clone(), time),
+        (unsynced, sync),
+    ] {
         let dir = scratch("failed-step");
         private(&dir.join("mappings.tmp"), b"");
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+            outcomes: vec![(step, outcome)],
             reached: Vec::new(),
             observe: Box::new(|_| {}),
         }));
@@ -657,13 +665,13 @@ fn a_failed_unlink_keeps_its_staging_file_and_a_failed_sync_is_reported_behind_t
         let reached = SCRIPT.take().unwrap().reached;
         let names = listed(&dir);
         fs::remove_dir_all(&dir).unwrap();
-        let failed = (step, Some(Scripted::Errno(libc::EIO)));
+        let failed = (step, Some(outcome));
         assert!(reached.contains(&failed), "{reached:?}");
-        assert_eq!(names, left, "{step:?}");
+        assert_eq!(names, left, "{outcome:?}");
         let reported = reports(&kept);
         let (failed, removals) = reported.split_last().unwrap();
-        assert_eq!(removals, gone, "{step:?}: the removals reported");
-        assert!(failed.starts_with(report), "{step:?}: {reported:?}");
+        assert_eq!(removals, gone, "{outcome:?}: the removals reported");
+        assert!(failed.starts_with(report), "{outcome:?}: {reported:?}");
     }
 }
 

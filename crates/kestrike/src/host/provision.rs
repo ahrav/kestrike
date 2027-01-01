@@ -1514,7 +1514,7 @@ impl Provision {
             File::Keys,
             made.absent[0],
             || Mappings::create_bytes_in(&self.above, &self.name, &self.text),
-            || Mappings::sync_in(&self.above),
+            || Mappings::sync_entries_in(&self.above),
             || self.look(lock, File::Keys),
         )?;
         let [host_key, assignment] = self.published_in(lock, made)?;
@@ -1529,7 +1529,7 @@ impl Provision {
                 file,
                 absent,
                 || Mappings::create_bytes_in(directory, OsStr::new(name), bytes),
-                || Mappings::sync_in(directory),
+                || Mappings::sync_entries_in(directory),
                 || self.look(lock, file),
             )
         };

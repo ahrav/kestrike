@@ -9521,17 +9521,20 @@ fn a_state_directory_that_a_call_makes_is_synced_into_its_parent_and_one_that_st
     let (again, reached) = scripted_run(&[], |_| {}, make);
     assert_eq!((again, steps(reached)), (Ok(()), Vec::new()));
 
-    let fails = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
-    let unsynced = root.join("unsynced");
-    let (refused, _) = scripted_run(
-        &fails,
-        |_| {},
-        || super::binder::make_state_dir(&unsynced, owner),
-    );
-    assert!(
-        refused.is_err() && !unsynced.exists(),
-        "a directory whose name no sync carried is taken back: {refused:?}"
-    );
+    let [time, sync] = Scripted::behind(libc::EIO);
+    for outcome in [Scripted::Errno(libc::EIO), time, sync] {
+        let fails = [(RecordStep::DirectorySync, outcome)];
+        let unsynced = root.join("unsynced");
+        let (refused, _) = scripted_run(
+            &fails,
+            |_| {},
+            || super::binder::make_state_dir(&unsynced, owner),
+        );
+        assert!(
+            refused.is_err() && !unsynced.exists(),
+            "{outcome:?}: a directory whose name no sync carried is taken back: {refused:?}"
+        );
+    }
 
     let below = root.join("above").join("below");
     let (levels, reached) = scripted_run(&[], |_| {}, || prepare_state_dir(&below, owner));
@@ -9545,7 +9548,15 @@ fn a_state_directory_that_a_call_makes_is_synced_into_its_parent_and_one_that_st
 #[test]
 fn a_release_whose_directory_sync_failed_keeps_its_device_lock_until_a_later_release_s_sync_answers()
  {
-    use super::record_step::{Scripted, scripted_run};
+    use super::record_step::Scripted;
+    let [time, sync] = Scripted::behind(libc::EIO);
+    for outcome in [Scripted::Errno(libc::EIO), time, sync] {
+        a_release_keeps_its_device_lock_behind(outcome);
+    }
+}
+
+fn a_release_keeps_its_device_lock_behind(outcome: super::record_step::Scripted) {
+    use super::record_step::scripted_run;
     let fixture = Fixture::new(4096);
     let binder = new_binder(&fixture);
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
@@ -9556,7 +9567,7 @@ fn a_release_whose_directory_sync_failed_keeps_its_device_lock_until_a_later_rel
             .map_err(|error| error.kind())
     };
     let kept = Err(io::ErrorKind::WouldBlock);
-    let fails = [(RecordStep::DirectorySync, Scripted::Errno(libc::EIO))];
+    let fails = [(RecordStep::DirectorySync, outcome)];
 
     let (first, _) = scripted_run(&fails, |_| {}, || binder.release(&[]));
     let unlinked = !mappings_path(&fixture.state_dir()).exists();
@@ -9567,14 +9578,17 @@ fn a_release_whose_directory_sync_failed_keeps_its_device_lock_until_a_later_rel
             ..
         })
     );
-    assert!(failed && unlinked, "{first:?}, unlinked {unlinked}");
+    assert!(
+        failed && unlinked,
+        "{outcome:?}: {first:?}, unlinked {unlinked}"
+    );
     assert_eq!(taken(), kept, "behind the sync that failed");
 
     let (second, _) = scripted_run(&fails, |_| {}, || binder.release_found(&[]).0);
     assert!(
         matches!(&second, Err(BindError::Mappings(MappingsError::Io(error)))
             if error.kind() != io::ErrorKind::NotFound),
-        "an absent record behind a sync that failed is no release: {second:?}"
+        "{outcome:?}: an absent record behind a sync that failed is no release: {second:?}"
     );
     assert_eq!(taken(), kept, "behind the second sync that failed");
 
@@ -9610,22 +9624,25 @@ fn a_bind_beside_another_owner_s_absent_record_syncs_that_directory_and_refuses_
         device: other.dev(),
         inode: other.ino(),
     };
-    let fails = [(RecordStep::DirectorySync, fails)];
+    let [time, sync] = Scripted::behind(libc::EIO);
 
     let bind = || bind_beside(&binder, (true, false), &others);
-    let (refused, reached) = scripted_run(&fails, |_| {}, bind);
-    assert!(
-        matches!(&refused, Err(BindError::Mappings(MappingsError::Io(error)))
+    for outcome in [fails, time, sync] {
+        let fails = [(RecordStep::DirectorySync, outcome)];
+        let (refused, reached) = scripted_run(&fails, |_| {}, bind);
+        assert!(
+            matches!(&refused, Err(BindError::Mappings(MappingsError::Io(error)))
             if error.kind() == io::ErrorKind::Other),
-        "an absent record behind a sync that failed admits no bind: {refused:?}"
-    );
-    assert_eq!(
-        reached.last(),
-        Some(&(RecordStep::DirectorySync, Some(fails[0].1))),
-        "the other directory's sync is the bind's last record step"
-    );
-    assert!(!mappings_path(&fixture.state_dir()).exists(), "no record");
-    assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
+            "{outcome:?}: an absent record behind a sync that failed admits no bind: {refused:?}"
+        );
+        assert_eq!(
+            reached.last(),
+            Some(&(RecordStep::DirectorySync, Some(outcome))),
+            "the other directory's sync is the bind's last record step"
+        );
+        assert!(!mappings_path(&fixture.state_dir()).exists(), "no record");
+        assert_eq!(observed(&fixture, BDF).0.as_deref(), Some("nvme"));
+    }
 
     let (bound, reached) = scripted_run(&[], |_| {}, bind);
     bound.expect("the bind behind the sync that answered");

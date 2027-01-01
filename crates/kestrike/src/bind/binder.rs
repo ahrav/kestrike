@@ -1439,11 +1439,14 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     private_to(trusted, state_dir)
 }
 
-/// `named` syncs the parent of `made`, a directory its caller created, so that a power cut keeps the name ahead
-/// of the first record in it. Where the sync fails it removes the empty directory, and the next call creates
+/// `named` syncs the parent of `made`, a directory its caller created, and then `made` itself
+/// ([`sync_named`](super::sync_named)), so that a power cut keeps the name ahead
+/// of the first record in it. Where either fails it removes the empty directory, and the next call creates
 /// and syncs it again.
 fn named(made: &Path) -> io::Result<()> {
-    Mappings::sync_directory_of(made).inspect_err(|_| {
+    let synced = Mappings::sync_directory_of(made)
+        .and_then(|()| super::record_step::sync_named(&fs::File::open(made)?));
+    synced.inspect_err(|_| {
         let _ = fs::remove_dir(made);
     })
 }
@@ -2528,7 +2531,7 @@ impl<K: Kernel> Binder<K> {
                     match held.link_metadata(name) {
                         lookup if absent(&lookup) => {
                             // The sync makes an earlier unlink in that directory durable.
-                            Mappings::sync_in(&held).map_err(|error| {
+                            Mappings::sync_entries_in(&held).map_err(|error| {
                                 let text = format!(
                                     "no record stands in {} and that directory's sync failed: {error}",
                                     state_dir.display()
@@ -3387,7 +3390,7 @@ impl<K: Kernel> Binder<K> {
     /// If the directory open or sync fails, `absent_synced` returns `Mappings(Io(..))` with kind `Other` and the
     /// underlying error text. The thread retains the locks.
     fn absent_synced(&self, lock: &OwnerLock) -> Result<(), BindError> {
-        Mappings::sync_in(lock.directory()).map_err(|error| {
+        Mappings::sync_entries_in(lock.directory()).map_err(|error| {
             let text = format!("the record is absent and its directory's sync failed: {error}");
             BindError::Mappings(MappingsError::Io(io::Error::other(text)))
         })?;

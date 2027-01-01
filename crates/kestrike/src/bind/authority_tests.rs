@@ -4771,22 +4771,25 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     let authority = fs::read(setup.state.join("authority")).unwrap();
     let entries = fs::read_dir(&setup.state).unwrap().count();
     let mut local = owner_records(&setup);
-    let failing = |step| {
+    let failing = |step, outcome| {
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::EIO))],
+            outcomes: vec![(step, outcome)],
             reached: vec![],
             observe: Box::new(|_| {}),
         }));
     };
     let path = hold_path(&setup, &own);
     let earlier = [0x5a; 64];
+    let fails = Scripted::Errno(libc::EIO);
+    let behind = Scripted::behind(libc::EIO).map(|outcome| (RecordStep::DirectorySync, outcome));
+    let failures = WRITE.map(|step| (step, fails)).into_iter().chain(behind);
     for standing in [false, true] {
-        for step in WRITE {
+        for (step, outcome) in failures.clone() {
             if standing {
                 local.hold(&own).unwrap();
                 fs::write(&path, earlier).unwrap();
             }
-            failing(step);
+            failing(step, outcome);
             let held = local.hold(&own);
             SCRIPT.take().unwrap();
             assert_eq!(
@@ -4796,7 +4799,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                     failed_at(step),
                     libc::EIO
                 )),
-                "{step:?}"
+                "{step:?} with {outcome:?}"
             );
             let landed = matches!(step, RecordStep::DirectoryOpen | RecordStep::DirectorySync);
             let entry = fs::symlink_metadata(&path)
@@ -4823,16 +4826,17 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
     }
     // A hold read as absent is synced before it counts as absent, so an unlink whose directory sync never ran
     // cannot come back behind a tenure that the read let through. A hold that stands needs no sync.
-    for step in [RecordStep::DirectoryOpen, RecordStep::DirectorySync] {
+    let failures = [RecordStep::DirectoryOpen, RecordStep::DirectorySync].map(|step| (step, fails));
+    for (step, outcome) in failures.into_iter().chain(behind) {
         for through_the_lock in [false, true] {
-            failing(step);
+            failing(step, outcome);
             let read = match through_the_lock {
                 true => setup.lock.held(&own),
                 false => local.held(&own),
             };
             SCRIPT.take().unwrap();
-            assert_eq!(read, Err(Local::Unreadable), "{step:?}");
-            failing(step);
+            assert_eq!(read, Err(Local::Unreadable), "{step:?} with {outcome:?}");
+            failing(step, outcome);
             let released = match through_the_lock {
                 true => setup.lock.release_held(&own),
                 false => local.release_hold(&own),
@@ -4845,7 +4849,7 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
                     LocalStep::Removal,
                     libc::EIO
                 )),
-                "{step:?}: a release of an absent hold fails where its sync fails"
+                "{step:?} with {outcome:?}: a release of an absent hold fails where its sync fails"
             );
             assert_eq!(hold_files(&setup), 0, "{step:?}: no hold where none stood");
         }
@@ -4892,16 +4896,18 @@ fn a_failed_hold_write_or_release_leaves_the_local_record_and_the_hold_as_its_st
         RecordStep::DirectoryOpen,
         RecordStep::DirectorySync,
     ];
-    let failures = [libc::EIO, libc::ENOENT]
-        .into_iter()
-        .flat_map(|errno| removal.map(|step| (errno, step)));
-    for (errno, step) in failures {
+    let failures = [libc::EIO, libc::ENOENT].into_iter().flat_map(|errno| {
+        let behind = Scripted::behind(errno).map(|outcome| (RecordStep::DirectorySync, outcome));
+        let failures = removal.map(|step| (step, Scripted::Errno(errno)));
+        (failures.into_iter().chain(behind)).map(move |(step, outcome)| (errno, step, outcome))
+    });
+    for (errno, step, outcome) in failures {
         for through_the_lock in [false, true] {
-            let at = format!("{step:?} with errno {errno}");
+            let at = format!("{step:?} with {outcome:?}");
             local.hold(&own).unwrap();
             fs::write(&path, planted).unwrap();
             SCRIPT.set(Some(Script {
-                outcomes: vec![(step, Scripted::Errno(errno))],
+                outcomes: vec![(step, outcome)],
                 reached: vec![],
                 observe: Box::new(|_| {}),
             }));

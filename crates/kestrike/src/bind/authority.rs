@@ -575,7 +575,7 @@ impl OwnerLock {
         let absent = match probed {
             Ok(_) => return Ok(true),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Mappings::sync_in(self.directory())
+                Mappings::sync_entries_in(self.directory())
             }
             Err(error) => Err(error),
         };
@@ -601,7 +601,7 @@ impl OwnerLock {
         let probe = || step(RecordStep::Probe, || self.directory().link_metadata(entry));
         let removed = match probe() {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                Mappings::sync_in(self.directory())
+                Mappings::sync_entries_in(self.directory())
             }
             Err(error) => Err(error),
             Ok(_) => self.unlink_hold(entry).inspect_err(|_| {
@@ -631,9 +631,10 @@ impl OwnerLock {
         .and_then(|file| {
             StepWriter(&file).write_all(&bytes)?;
             reached = RecordStep::FileSync;
-            step(RecordStep::FileSync, || file.sync_all())
-        })
-        .and_then(|()| Mappings::sync_in(self.directory()));
+            step(RecordStep::FileSync, || file.sync_all())?;
+            Mappings::sync_in(self.directory())?;
+            super::record_step::sync_named(&file)
+        });
         written.map_err(|error| unwritten(UNCONFIRMED_PREFIX, failed_step(reached), &error))
     }
 
@@ -641,7 +642,7 @@ impl OwnerLock {
         use super::record_step::step;
         let directory = step(RecordStep::DirectoryOpen, || self.directory().readable())?;
         step(RecordStep::Unlink, || self.directory().unlink(name))?;
-        super::record_step::sync_directory(&directory)
+        super::record_step::sync_entries(&directory)
     }
 
     fn stored_identity(&self, record: &LocalRecord) -> Result<(), AdmissionError> {

@@ -233,7 +233,8 @@ impl Partial {
         ahead(Step::Rename)?;
         self.directory.rename(&self.partial, &self.name)?;
         ahead(Step::Settle)?;
-        directory.sync_all()
+        crate::bind::record_step::sync_directory(&directory)?;
+        crate::bind::sync_named(written)
     }
 }
 

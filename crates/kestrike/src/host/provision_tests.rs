@@ -1188,21 +1188,24 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
         )),
         "written"
     );
-    let (ended, _) = run(&[(RecordStep::DirectorySync, on_files)]);
-    let unsynced = Unprovisioned::Unsynced(File::Keys, eio.clone());
-    assert_eq!(ended, Err(unsynced), "kept");
-    assert_eq!(provision.stand(&lock), stands, "kept");
-    assert_eq!(
-        line(ended, || provision.stand(&lock)),
-        Err(format!(
-            "the principal key file stands and is kept as it stood, and this run's sync of its directory \
+    let [time, sync] = Scripted::behind(libc::EIO);
+    for outcome in [on_files, time, sync] {
+        let (ended, _) = run(&[(RecordStep::DirectorySync, outcome)]);
+        let unsynced = Unprovisioned::Unsynced(File::Keys, eio.clone());
+        assert_eq!(ended, Err(unsynced), "kept");
+        assert_eq!(provision.stand(&lock), stands, "kept");
+        assert_eq!(
+            line(ended, || provision.stand(&lock)),
+            Err(format!(
+                "the principal key file stands and is kept as it stood, and this run's sync of its directory \
              failed: {eio}; this failure is no ground to remove it, since init writes no kept file again as \
              it was, and where an earlier run reported a failed write under this file's name, that \
              run's line stands; the next run syncs its directory again, and nothing is written behind it \
              in this run; of the three files these stand: the principal key file"
-        )),
-        "kept"
-    );
+            )),
+            "kept"
+        );
+    }
     let (wrote, reached) = run(&[]);
     assert_eq!(wrote, Ok([false, true, true]));
     let first = |step| reached.iter().position(|(at, _)| *at == step);
@@ -1267,13 +1270,17 @@ fn a_write_that_failed_is_reported_by_what_its_name_links_and_stops_the_provisio
     // The three files stand. A kept host key whose directory's sync fails is reported as kept, apart from the
     // host key this host's second run wrote, and its bytes stay.
     let host_key = fs::read(rig.state.path("host.key")).unwrap();
-    assert_eq!(
-        run(&[(sync, pass), (sync, on_state)]),
-        (
-            Err(Unprovisioned::Unsynced(File::HostKey, eio.clone())),
-            [Some(true); 3]
-        )
-    );
+    let [time, file] = Scripted::behind(libc::EIO);
+    for outcome in [on_state, time, file] {
+        assert_eq!(
+            run(&[(sync, pass), (sync, outcome)]),
+            (
+                Err(Unprovisioned::Unsynced(File::HostKey, eio.clone())),
+                [Some(true); 3]
+            ),
+            "{outcome:?}"
+        );
+    }
     assert_eq!(fs::read(rig.state.path("host.key")).unwrap(), host_key);
     assert_eq!(
         line(

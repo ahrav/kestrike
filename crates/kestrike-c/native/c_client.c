@@ -166,6 +166,7 @@
 #include <stdlib.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1389,15 +1390,17 @@ static size_t lined(char *pairs)
  * the state directory `state`, one pair a line: staged under one name of this
  * program's own, an entry removed and then made anew so that no entry another
  * left there is written through, synced and renamed, and the directory
- * synced. Returns whether the record stands: a staged entry is not left
- * behind a failure, nor a record whose directory did not sync.
+ * synced. A directory's sync can succeed over an entry that a failed device
+ * lost, so behind it the file's time is set and the file synced once more.
+ * Returns whether the record stands: a staged entry is not left
+ * behind a failure, nor a record for which one of these calls failed.
  */
 static int recorded(int state, const char *name, const char *pairs)
 {
 	static const char staged[] = "c_client.tmp";
 	char text[RECORD + 1];
 	size_t length;
-	int file, written;
+	int file, stood, written;
 
 	strcpy(text, pairs);
 	length = lined(text);
@@ -1407,8 +1410,10 @@ static int recorded(int state, const char *name, const char *pairs)
 	if (file < 0)
 		return 0;
 	written = write(file, text, length) == (ssize_t)length && fsync(file) == 0;
-	written = close(file) == 0 && written && renameat(state, staged, state, name) == 0;
-	if (written && fsync(state) == 0)
+	written = written && renameat(state, staged, state, name) == 0;
+	stood = written && fsync(state) == 0 && futimens(file, NULL) == 0 && fsync(file) == 0;
+	stood = close(file) == 0 && stood;
+	if (stood)
 		return 1;
 	(void)unlinkat(state, written ? name : staged, 0);
 	return 0;

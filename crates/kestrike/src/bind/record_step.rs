@@ -1,7 +1,7 @@
 //! Tests can script individual filesystem calls in mappings record and
 //! single-reach hold operations, in the removals and directory syncs of
-//! a lab cycle's reset of the soak store, and in a lay and a removal of the
-//! mark of the boot.
+//! a lab cycle's reset of the soak store, in the publication of the soak's
+//! receipt, and in a lay and a removal of the mark of the boot.
 //!
 //! A scripted outcome governs one occurrence of its step on the calling
 //! thread: an errno fails the step before the call takes effect, an
@@ -13,6 +13,7 @@
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::time::SystemTime;
 
 /// Each `RecordStep` identifies one filesystem call in a mappings record
 /// write or removal or a single-reach hold probe, removal, or exclusive
@@ -121,9 +122,24 @@ pub(crate) enum Scripted {
     /// the file and returns the file's result. Scripting it at another step
     /// panics.
     Short(usize),
+    /// A [`RecordStep::DirectorySync`] makes its sync, and the next
+    /// [`sync_named`] of the thread fails at the calls that hold an errno.
+    /// Scripting it at another step panics.
+    Behind(Behind),
     /// The step makes its call, so a later outcome for the same step applies
     /// to a later occurrence.
     Pass,
+}
+
+#[cfg(test)]
+impl Scripted {
+    /// The two outcomes of a directory's sync that succeeds over a lost
+    /// entry: the next [`sync_named`] fails with `errno` at the setting of
+    /// the time, and at the file's sync.
+    pub(crate) fn behind(errno: i32) -> [Self; 2] {
+        let (none, fails) = (None, Some(errno));
+        [(fails, none), (none, fails)].map(|(time, sync)| Self::Behind(Behind { time, sync }))
+    }
 }
 
 /// The scripted outcomes, each consumed by the next occurrence of its step,
@@ -198,18 +214,85 @@ pub(crate) fn step<T>(at: RecordStep, call: impl FnOnce() -> io::Result<T>) -> i
 
 /// Syncs `directory` as step [`RecordStep::DirectorySync`]. A scripted
 /// `Errno` fails the step before the sync, a scripted `ErrnoOn` fails the
-/// step when `directory` has the scripted device and inode, and a scripted
-/// `Short` panics.
+/// step when `directory` has the scripted device and inode, a scripted
+/// `Behind` fails the [`sync_named`] that follows, and a scripted `Short`
+/// panics.
+///
+/// `Ok` is no proof that the entries of `directory` stand behind the next
+/// boot: a file system whose device failed can answer so over a lost entry.
+/// A caller that holds the file it wrote asks again with [`sync_named`], and
+/// every other caller syncs with [`sync_entries`].
 #[inline(always)]
-pub(super) fn sync_directory(directory: &File) -> io::Result<()> {
+pub(crate) fn sync_directory(directory: &File) -> io::Result<()> {
     admitted(RecordStep::DirectorySync, Some(directory))?;
     directory.sync_all()
 }
 
+/// Syncs `directory` and asks the directory itself once more
+/// ([`sync_named`]): for an entry that was removed or is absent, and for one
+/// that names a file which another descriptor wrote.
+///
+/// # Errors
+///
+/// The error of the sync, or the one of [`sync_named`].
+#[inline(always)]
+pub(crate) fn sync_entries(directory: &File) -> io::Result<()> {
+    sync_directory(directory)?;
+    sync_named(directory)
+}
+
+/// Asks the file system once more, right behind the sync of a directory,
+/// whether it still keeps what it was given: sets the modification time of
+/// `file`, which an entry of that directory names, to now, and syncs `file`.
+/// `file` is the descriptor that wrote the file, since a sync through one
+/// that was opened behind the write can answer with success over a block
+/// that the device refused. A directory has no such writer: `file` can be
+/// the synced directory itself ([`sync_entries`]), or a directory that the
+/// caller made in it.
+///
+/// A directory's sync can answer with success over an entry that the file
+/// system lost, where the device under it refused a write. On ext4 the sync
+/// of `file` tells that loss. On XFS the setting of the time tells it, and
+/// the sync behind it can answer with success again. So the answer of each
+/// call counts, and a caller takes an error of this function as it takes one
+/// of the directory's sync. `Ok` says nothing of a device that loses a block
+/// and reports no error.
+///
+/// # Errors
+///
+/// The error of the first call that failed. The sync does not run behind a
+/// time that was not set.
+#[inline(always)]
+pub fn sync_named(file: &File) -> io::Result<()> {
+    behind(|behind| &mut behind.time)?;
+    file.set_modified(SystemTime::now())?;
+    behind(|behind| &mut behind.sync)?;
+    file.sync_all()
+}
+
+/// The errno of each call of one [`sync_named`], or `None` for a call that
+/// runs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Behind {
+    pub(crate) time: Option<i32>,
+    pub(crate) sync: Option<i32>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What a scripted [`Scripted::Behind`] left for the next
+    /// [`sync_named`]. Each call takes its own errno, so one that did not
+    /// run leaves its errno here.
+    pub(crate) static BEHIND: std::cell::RefCell<Behind> =
+        const { std::cell::RefCell::new(Behind { time: None, sync: None }) };
+}
+
 /// `admitted` returns the scripted errno for `Errno`, or for `ErrnoOn` when
 /// `_directory` matches the scripted device and inode, and `Ok` for `Pass`
-/// or an unscripted occurrence of `_at`. An `ErrnoOn` with no directory
-/// panics, and so does a `Short`. Outside tests `admitted` returns `Ok`.
+/// or an unscripted occurrence of `_at`. For a `Behind` it leaves the two
+/// outcomes in `BEHIND` and returns `Ok`. An `ErrnoOn` or a `Behind` with no
+/// directory panics, and so does a `Short`. Outside tests `admitted` returns
+/// `Ok`.
 #[inline(always)]
 fn admitted(_at: RecordStep, _directory: Option<&File>) -> io::Result<()> {
     #[cfg(test)]
@@ -221,8 +304,26 @@ fn admitted(_at: RecordStep, _directory: Option<&File>) -> io::Result<()> {
             }
             return Err(io::Error::from_raw_os_error(errno));
         }
+        Some(Scripted::Behind(behind)) => {
+            assert!(
+                _directory.is_some(),
+                "a file's outcome is scripted at {_at:?}"
+            );
+            BEHIND.set(behind);
+        }
         Some(Scripted::Short(_)) => panic!("a short outcome is scripted at {_at:?}"),
         Some(Scripted::Pass) | None => {}
+    }
+    Ok(())
+}
+
+/// The errno that a test scripted for one call of [`sync_named`], taken, or
+/// `Ok`. Outside tests `behind` returns `Ok`.
+#[inline(always)]
+fn behind(_call: impl FnOnce(&mut Behind) -> &mut Option<i32>) -> io::Result<()> {
+    #[cfg(test)]
+    if let Some(errno) = BEHIND.with_borrow_mut(|behind| _call(behind).take()) {
+        return Err(io::Error::from_raw_os_error(errno));
     }
     Ok(())
 }
@@ -234,7 +335,9 @@ fn prefix(_at: RecordStep, buf: &[u8]) -> io::Result<&[u8]> {
     #[cfg(test)]
     match scripted(_at, None) {
         Some(Scripted::Errno(errno)) => return Err(io::Error::from_raw_os_error(errno)),
-        Some(Scripted::ErrnoOn { .. }) => panic!("a directory's outcome is scripted at {_at:?}"),
+        Some(Scripted::ErrnoOn { .. } | Scripted::Behind(_)) => {
+            panic!("a directory's outcome is scripted at {_at:?}")
+        }
         Some(Scripted::Short(count)) => return Ok(&buf[..count.min(buf.len())]),
         Some(Scripted::Pass) | None => {}
     }
