@@ -253,18 +253,14 @@ impl Observer {
 
     /// This observer with `invocation` as the word of its run: each event it appends from then
     /// on holds the word as its member `invocation`. The hardware lane draws one word for each
-    /// run of a role and gives it to both observers of that run, so the events of two runs of a
+    /// run of a role ahead of the role's first case and gives it to both observers of that run,
+    /// so the events of two runs of a
     /// role under one episode differ in it, and the lane's judge holds a release's events to
     /// the copy of the word that the lane writes into the run's directory.
     #[must_use]
     pub fn invoked(mut self, invocation: Text) -> Self {
         self.invocation = Some(invocation);
         self
-    }
-
-    /// The word of the run that appends through this observer, where it was given one.
-    pub fn invocation(&self) -> Option<&Text> {
-        self.invocation.as_ref()
     }
 
     pub fn path(&self) -> Option<&Path> {

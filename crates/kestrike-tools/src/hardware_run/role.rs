@@ -4,11 +4,11 @@
 //! custody line go out through [`answer`], so each is one line whatever its names, its failure's
 //! text and its custody text hold.
 //!
-//! A run of a role that opens its run directory has one word of its own. The execution draws it
-//! behind that directory's open, writes it there as the file `invocation`, ahead of the build
-//! and of every case, and gives it to the role's observer and to the lane's, so each event the
-//! run appends from then on holds it as `invocation`. An `end` event of a role that ended ahead
-//! of its run directory holds no word. The
+//! A run of a role that reaches its first case has one word of its own. The execution draws it
+//! where it makes the role's lane, ahead of that case, writes it into the run directory as the
+//! file `invocation`, and gives it to the role's observer and to the lane's, so each event the
+//! run appends from then on holds it as `invocation`. A role that ends ahead of its first case
+//! writes no word, and its `end` event holds none. The
 //! judge's reads of a run's files (`hardware_lane/judge/run_files.rs`) take the word from that
 //! file and hold the events of a release to it, so the member's name and the file's are the
 //! judge's as well.
@@ -188,8 +188,7 @@ impl<'a> Execution<'a> {
             .unwrap_or(Value::Null)
     }
 
-    /// `execute` opens the test run's directory, writes the word of the run into it, records the
-    /// host and the tree in the receipt, refuses a
+    /// `execute` opens the test run's directory, records the host and the tree in the receipt, refuses a
     /// platform defect, a modified tree and an untracked file outside the artifacts with code 1, builds the
     /// test executable and runs the role's cases in order until one fails. It returns 0 where no failure
     /// and no signal stands at the end, else 1.
@@ -229,13 +228,6 @@ impl<'a> Execution<'a> {
         }
         if let Err(error) = self.run_directory() {
             let reason = text!("the run directory cannot be held: ", error.to_string());
-            return Err(self.faulted(reason).into());
-        }
-        if let Err(error) = self.invoke() {
-            let reason = text!(
-                "the word of the role's run cannot be drawn or written: ",
-                error.to_string()
-            );
             return Err(self.faulted(reason).into());
         }
         let record = self.prepared.run.record_mut();
@@ -351,7 +343,8 @@ impl<'a> Execution<'a> {
     }
 
     /// `cases` runs each case of the role in order and saves the receipt behind each. It stops ahead of
-    /// a case once a signal stands and behind the first case that fails the role.
+    /// a case once a signal stands and behind the first case that fails the role. Ahead of the
+    /// first case it makes the role's lane and gives the run its word, by [`Execution::new_lane`].
     fn cases(&mut self, executable: &Path) -> Result<(), Ending> {
         let declared: Vec<Value> = cases(self.role()).to_vec();
         for case in &declared {
@@ -385,6 +378,11 @@ impl<'a> Execution<'a> {
         Ok(())
     }
 
+    /// `new_lane` makes the lane of the role's cases, ahead of the first of them, and gives the
+    /// run its word, by [`Execution::invoke`]: the lane's observer holds the same word as the
+    /// role's, so every event of the run from its first case on holds it. A lane that cannot be
+    /// made, and a word that cannot be drawn or written, each end the role at status 2 with no
+    /// case run.
     fn new_lane(&mut self) -> Result<Lane<'a, System>, Halt> {
         let role = Role::new(
             &self.args.episode,
@@ -401,10 +399,13 @@ impl<'a> Execution<'a> {
             Lane::new(&host, role, self.interrupt, System)
         });
         let mut lane = role.map_err(|error| self.faulted(Text::from(error.to_string())))?;
-        // The lane's observer appends for the same run as the role's, so it carries that word.
-        if let Some(invocation) = self.prepared.observer.invocation() {
-            lane.observer = lane.observer.clone().invoked(invocation.clone());
-        }
+        let invocation = self.invoke().map_err(|error| {
+            self.faulted(text!(
+                "the word of the role's run cannot be drawn or written: ",
+                error.to_string()
+            ))
+        })?;
+        lane.observer = lane.observer.clone().invoked(invocation);
         Ok(lane)
     }
 
@@ -424,32 +425,33 @@ impl<'a> Execution<'a> {
         Ok(self.directory.as_ref().map(within))
     }
 
-    /// `invoke` gives this run its word, where the run has a directory: the 32 hexadecimal
-    /// digits of the crate's draw of a run's id, from the kernel's random source. It writes the
-    /// word and a line feed into a new regular file `invocation` of the run directory this
-    /// execution holds, by [`created`], and then gives the word to the role's observer, which
-    /// writes it into each event it appends from then on; [`Execution::new_lane`] gives the
-    /// lane's observer the same word. The file is written first, so no event holds a word that
-    /// the directory lacks. The lane makes a run directory for one run alone, so an entry that
-    /// stands at the file's name fails the write and is left as it is. The judge's reads of a
-    /// run's files take the word from this file and hold each event of a release to it.
+    /// `invoke` gives this run its word and returns it: the 32 hexadecimal digits of the
+    /// crate's draw of a run's id, from the kernel's random source. It writes the word and a
+    /// line feed into a new regular file `invocation` of the run directory this execution
+    /// holds, by [`created`], and then gives the word to the role's observer, which writes it
+    /// into each event it appends from then on, the role's `end` event among them. The file is
+    /// written first, so no event holds a word that the directory lacks. The lane makes a run
+    /// directory for one run alone, so an entry that stands at the file's name fails the write
+    /// and is left as it is. The judge's reads of a run's files take the word from this file
+    /// and hold each event of a release to it.
     ///
     /// # Errors
     ///
-    /// `invoke` returns the error of the directory's open, of the draw and of [`created`]; the
-    /// role's observer then holds no word.
-    fn invoke(&mut self) -> io::Result<()> {
-        let Some(run) = self.run_directory()? else {
-            return Ok(());
-        };
+    /// `invoke` returns the error of the directory's open, of the draw and of [`created`], and
+    /// an error of the kind `NotFound` for a run with no directory; the role's observer then
+    /// holds no word.
+    fn invoke(&mut self) -> io::Result<Text> {
+        let run = self.run_directory()?;
+        let run = run.ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
         let invocation = HostClock.invocation()?;
         created(
             &run.join("invocation"),
             format!("{invocation}\n").as_bytes(),
         )?;
+        let invocation = Text::from(invocation);
         let observer = self.prepared.observer.clone();
-        self.prepared.observer = observer.invoked(Text::from(invocation));
-        Ok(())
+        self.prepared.observer = observer.invoked(invocation.clone());
+        Ok(invocation)
     }
 
     /// `save` sets the hardware section's `first_failure` and, where the run has a directory,

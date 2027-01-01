@@ -1,19 +1,19 @@
 # 2027-01-01. The hardware lane's judge credits a release only to the run whose word its directory holds
 
-A run of a role of the hardware lane that opens its run directory draws
+A run of a role of the hardware lane that reaches its first case draws
 one word of its own, 32 hexadecimal digits from the kernel's random
 source, by the crate's draw of a run's id (`Clock::invocation` of
 `crates/kestrike-tools/src/kani/run.rs`). `Execution::invoke` of
 `crates/kestrike-tools/src/hardware_run/role.rs` writes the word and a
-line feed into a new file `invocation` of the run directory, behind that
-directory's open and ahead of the build and of every case, and gives the
+line feed into a new file `invocation` of the run directory, where
+`new_lane` makes the role's lane ahead of that case, and gives the
 word to the role's observer; `new_lane` gives the lane's observer the
 same word. An observer that holds a word writes it into each event it
 appends, as the member `invocation` (`Observer::invoked` and `appended`
 of `crates/kestrike-tools/src/hardware_host/observer.rs`). A role that
-ends ahead of its run directory, a refusal among them, leaves an `end`
-event with no word, as before, and the fault controller's observer is
-given none.
+ends ahead of its first case, a refusal among them, writes no word and
+leaves an `end` event with none, as before, and the fault controller's
+observer is given none.
 
 The judge's reads of a run's files
 (`crates/kestrike-tools/src/hardware_lane/judge/run_files.rs`) hold a
@@ -70,10 +70,11 @@ What a user of the lane reads differently:
   file its directory lacks, and the release is run again. The committed
   manifest declares one release case, in a profile that reads pending on
   every platform row, so no receipt of record is credited as a release.
-- Every event of a run that opened its run directory holds one member
-  more, and that directory holds one file more. No reader of an event
-  holds a closed list of its members. The sweep hands every role one
-  artifacts directory and reads no file of a run directory by a list.
+- Every event that a run appends from its first case on holds one member
+  more, and the directory of a run that reached a case holds one file
+  more. A run that ends ahead of its first case leaves the files and the
+  events it left before. No reader of an event holds a closed list of
+  its members.
 - A refusal by an earlier read keeps its sentence: the three checks
   stand last, so they refuse only what the reads credited before.
 - A case that is no release is judged as before.

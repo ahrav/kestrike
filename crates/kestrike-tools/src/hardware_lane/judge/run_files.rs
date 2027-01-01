@@ -209,9 +209,10 @@
 //! run's start event, its two observations and its exit event, names a whole interval of the log
 //! beside transcripts that print what that interval holds. So the lane gives each run of a role
 //! one word of its own, 32 hexadecimal digits that it draws from the kernel's random source
-//! behind the open of the run's directory, and writes it in two places: as the one line of the
-//! file [`INVOCATION`] in that directory, which it creates new ahead of the role's first case,
-//! and as the member `invocation` of each event the run appends to the log from then on. The
+//! ahead of the role's first case, and writes it in two places: as the one line of the file
+//! [`INVOCATION`] in the run's directory, which it creates new there, and as the member
+//! `invocation` of each event the run appends to the log from then on. A role that ends ahead
+//! of its first case writes neither. The
 //! reads
 //! take the word from that file of the receipt's own directory, which must open as a regular
 //! file and hold, within [`WORD_BYTES`] bytes, one line of text with its line feed. The start
