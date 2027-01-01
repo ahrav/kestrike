@@ -793,3 +793,74 @@ fn each_tenure_that_stores_a_page_saturated_is_named_once_an_object() {
     }
     assert_eq!(handed(&world), [(1, C), (2, C), (1, D), (2, D)]);
 }
+
+/// A device unit that holds no row and no payload of a world by hand.
+const OWN_UNIT: u32 = 30;
+
+/// Tenure A's cut of `objects` objects, by hand, with a page row of each under the initial tenure.
+fn on_saturated_pages(objects: u8) -> World {
+    let mut world = World::new(objects, false);
+    let page = |n| Event::PageSaturated {
+        n,
+        tenure: Tenure::INITIAL,
+    };
+    world.events.extend((1..=objects).map(page));
+    world
+}
+
+/// C activates the cut of `world` and its load commits, by hand: a commit row that states `left_out`, no restore, and
+/// a note whose report counts that many entries omitted and none installed.
+fn commits_by_hand(world: &mut World, left_out: u64) {
+    let (tenure, cut) = (C, CUT);
+    let mut load = report_match::note(tenure, world.events.len());
+    load.report.warm.omitted = left_out;
+    world.loads.push(load);
+    let named = Some(cut);
+    world.events.push(Event::Activate { tenure, cut: named });
+    world.events.push(Event::Loaded {
+        tenure,
+        cut,
+        left_out,
+    });
+}
+
+/// Moves the row of `object` to [`OWN_UNIT`] in each of its capture rows.
+fn on_own_row_unit(world: &mut World, object: u8) {
+    let units = |event: &Event| match event {
+        Event::Captured { units, .. } => vec![units.0, units.1],
+        _ => Vec::new(),
+    };
+    let used = world
+        .events
+        .iter()
+        .flat_map(units)
+        .any(|unit| unit == OWN_UNIT);
+    assert!(!used, "premise: no capture names the unit");
+    for event in &mut world.events {
+        if let Event::Captured { n, units, .. } = event
+            && *n == object
+        {
+            units.0 = OWN_UNIT;
+        }
+    }
+}
+
+/// Damage of a left-out member's row unit takes that member out of no count. Both objects stand on saturated pages,
+/// the load left object 1 out and lost object 2, its row and its report state one, and the unit of object 1's row was
+/// damaged ahead of the load and landed again, of which the rows hold the damage alone. The damage excuses object 1
+/// and pays for nothing: the report's counts are one entry against the cut's two, so the load has no credit and
+/// object 2 is lost. The same two objects under a count of two, with no damage, are both omitted.
+#[test]
+fn damage_of_a_left_out_members_row_unit_ahead_of_the_load_excuses_no_other_member() {
+    let mut sound = on_saturated_pages(2);
+    commits_by_hand(&mut sound, 2);
+    assert_eq!(sound.credited().len(), 1, "premise");
+    assert_eq!(account(sound.judged_history()).omitted.len(), 2, "premise");
+
+    let mut world = on_saturated_pages(2);
+    on_own_row_unit(&mut world, 1);
+    world.events.push(Event::Damaged { unit: OWN_UNIT });
+    commits_by_hand(&mut world, 1);
+    assert_eq!(world.credited(), BTreeSet::new());
+    assert_eq!(violated(world.judged_history()), LOST);
+}
