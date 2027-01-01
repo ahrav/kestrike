@@ -15,6 +15,8 @@ use crate::{
 
 const BENCH: &str = "campaign-perf/bench";
 
+const DISK_BENCH: &str = "campaign-perf/nvme/bench";
+
 const STAND_IN: &str = r#"#!/bin/sh
 run=check-$$-1-000000001
 state=$CAMPAIGN_PERF_STATE_ROOT/$run
@@ -128,6 +130,8 @@ struct Rig {
 
 const STATED: &str = "{\"kind\": \"ebs\", \"seeds\": [1, 2, 3, 4, 5]}\n";
 
+const DISK_STATED: &str = "{\"kind\": \"nvme\", \"seeds\": [6, 7]}\n";
+
 const RUN_FILE: &str = "{\"inputs\": \"campaign-perf/bench\", \"bytes\": 4096, \"limit_s\": 60}\n";
 
 impl Rig {
@@ -150,13 +154,16 @@ impl Rig {
     }
 
     fn local(case: &str) -> Self {
+        Self::of(case, DISK_BENCH, DISK_STATED)
+    }
+
+    fn of(case: &str, inputs: &str, workload: &str) -> Self {
         let rig = Self::new(case);
-        let disk = rig.top.join("campaign-perf/nvme/bench");
-        fs::create_dir_all(&disk).expect("made");
-        let text = "{\"kind\": \"nvme\", \"seeds\": [6, 7]}\n";
-        fs::write(disk.join(WORKLOAD), text).expect("written");
-        fs::write(disk.join(SHAPE), "{\"read_ops\": 8}\n").expect("written");
-        let run_file = RUN_FILE.replace(BENCH, "campaign-perf/nvme/bench");
+        let bench = rig.top.join(inputs);
+        fs::create_dir_all(&bench).expect("made");
+        fs::write(bench.join(WORKLOAD), workload).expect("written");
+        fs::write(bench.join(SHAPE), "{\"read_ops\": 8}\n").expect("written");
+        let run_file = RUN_FILE.replace(BENCH, inputs);
         fs::write(rig.top.join("run.json"), run_file).expect("written");
         rig
     }
@@ -240,17 +247,18 @@ fn work(lines: &[String]) -> &str {
     digest
 }
 
-#[test]
-fn a_verified_run_prints_each_metric_once_and_one_work_line() {
-    let rig = Rig::new("verified");
-    let lines = rig.printed(&[("CAMPAIGN_SEED", "7"), ("CAMPAIGN_RUN", "4")]);
+fn wanted_lines(
+    kind: &str,
+    (judge_seed, seed): (u64, u64),
+    (inputs, workload): (&str, &str),
+) -> Vec<String> {
     let folded = format!(
-        "judge-seed 7\nkind ebs\nseed 3\nworkload {}\nphase load\nfill 3 8192 acked\n\
-         phase steady\nphase saturation\nget 3 8192 hit\nphase restart\nphase refill\nfill 3 8192 acked\n",
-        sha256::hex(STATED.as_bytes())
+        "judge-seed {judge_seed}\nkind {kind}\nseed {seed}\nworkload {}\nphase load\nfill {seed} 8192 acked\n\
+         phase steady\nphase saturation\nget {seed} 8192 hit\nphase restart\nphase refill\nfill {seed} 8192 acked\n",
+        sha256::hex(workload.as_bytes())
     );
-    let wanted = [
-        "driver: CAMPAIGN_SEED 7 takes seed 3 of campaign-perf/bench/workload.json".to_owned(),
+    vec![
+        format!("driver: CAMPAIGN_SEED {judge_seed} takes seed {seed} of {inputs}/workload.json"),
         "METRIC busy_ns_per_hit=6666666.666667".to_owned(),
         "METRIC busy_ns_per_fill=3500000.000000".to_owned(),
         "METRIC hit_throughput=1052000849".to_owned(),
@@ -263,8 +271,14 @@ fn a_verified_run_prints_each_metric_once_and_one_work_line() {
         "METRIC made_ns=2000000".to_owned(),
         "METRIC cpu_ns=60000000".to_owned(),
         format!("WORK {}", sha256::hex(folded.as_bytes())),
-    ];
-    assert_eq!(lines, wanted);
+    ]
+}
+
+#[test]
+fn a_verified_run_prints_each_metric_once_and_one_work_line() {
+    let rig = Rig::new("verified");
+    let lines = rig.printed(&[("CAMPAIGN_SEED", "7"), ("CAMPAIGN_RUN", "4")]);
+    assert_eq!(lines, wanted_lines("ebs", (7, 3), (BENCH, STATED)));
     assert_eq!(
         rig.kept("arguments"),
         "verify\n--inputs\ncampaign-perf/bench\n--bytes\n4096\n--seed\n3\n--limit-s\n60\n"
@@ -358,15 +372,36 @@ fn a_run_of_a_local_disk_reads_the_rows_and_the_samples_of_its_own_kind() {
     fs::remove_dir_all(&rig.root).expect("removed");
     fs::create_dir(&rig.root).expect("made");
     let lines = rig.printed(&[seed, kind]);
-    let taking = "driver: CAMPAIGN_SEED 1 takes seed 7 of campaign-perf/nvme/bench/workload.json";
-    assert_eq!(lines[0], taking);
-    assert_eq!(lines[2], "METRIC busy_ns_per_fill=3500000.000000");
+    let wanted = wanted_lines("nvme", (1, 7), (DISK_BENCH, DISK_STATED));
+    assert_eq!(lines, wanted);
     let edges = Rig::new("unmade").printed(&[seed, ("STAND_IN_MADE", "0")]);
     assert_eq!(edges[2], "METRIC busy_ns_per_fill=4500000.000000");
-    let arguments = rig.kept("arguments");
-    assert!(!arguments.contains("--compare"), "{arguments}");
-    let begins = "verify\n--inputs\ncampaign-perf/nvme/bench\n--bytes\n";
-    assert!(arguments.starts_with(begins), "{arguments}");
+    assert_eq!(
+        rig.kept("arguments"),
+        "verify\n--inputs\ncampaign-perf/nvme/bench\n--bytes\n4096\n--seed\n7\n--limit-s\n60\n"
+    );
+}
+
+#[test]
+fn a_run_of_kind_hdd_takes_the_whole_compare_and_reads_the_rows_of_its_own_kind() {
+    let stated = "{\"kind\": \"hdd\", \"seeds\": [6, 7]}\n";
+    let (seed, kind) = (("CAMPAIGN_SEED", "1"), ("STAND_IN_KIND", "hdd"));
+    let rig = Rig::of("hdd", BENCH, stated);
+    let lines = rig.printed(&[seed, kind]);
+    assert_eq!(lines, wanted_lines("hdd", (1, 7), (BENCH, stated)));
+    assert_eq!(
+        rig.kept("arguments"),
+        "verify\n--inputs\ncampaign-perf/bench\n--bytes\n4096\n--seed\n7\n--limit-s\n60\n"
+    );
+    let edges = ("STAND_IN_COMPARE", "edges");
+    unknown(
+        Rig::of("hdd-edges", BENCH, stated).driven(&[seed, kind, edges]),
+        "cell-record: the record is of another compare than whole",
+    );
+    unknown(
+        Rig::of("hdd-rows", BENCH, stated).driven(&[seed]),
+        "no MEASURE line of hdd.hit-throughput",
+    );
 }
 
 #[test]
@@ -791,10 +826,10 @@ fn a_call_with_another_argument_count_run_file_or_state_root_ends_as_unknown() {
     let rig = Rig::new("kind");
     fs::write(
         rig.top.join(BENCH).join(WORKLOAD),
-        "{\"kind\": \"hdd\", \"seeds\": [1]}",
+        "{\"kind\": \"io2\", \"seeds\": [1]}",
     )
     .expect("written");
-    unknown(rig.driven(&[seed]), "the workload's kind is \"hdd\"");
+    unknown(rig.driven(&[seed]), "the workload's kind is \"io2\"");
     let rig = Rig::new("no-check");
     fs::remove_file(rig.top.join(CHECK)).expect("removed");
     unknown(rig.driven(&[seed]), "check cannot start");

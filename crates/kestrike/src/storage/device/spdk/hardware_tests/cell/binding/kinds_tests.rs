@@ -4787,6 +4787,71 @@ fn a_release_refuses_with_its_record_where_the_recorded_device_shows_at_no_poll_
     assert_eq!((back.0, back.2.as_str()), (None, "\n"));
 }
 
+/// After its own bind, the guard of kind `ebs` retains the `nvme` override if a first read that misses returns after the window's end, a retry's confirming read returns at or after the window's end, or the driver link leaves `nvme` during a read. Each act runs at the one place where the reader of an identity stops for a case: behind the open of the first serial that the read takes and ahead of the read of its text. The reader that the cell's start form is laid over has no such place, so the case stands in this file, which that form does not compile.
+#[test]
+fn behind_its_own_bind_the_guard_refuses_a_show_at_the_window_s_end_and_a_link_lost_inside_a_read()
+{
+    use super::super::super::binding_tests::{
+        AMPLE, BRIEF, Bound, SERIAL, THIRD_SERIAL, UNREAD, bound_by, guard_refused as refused,
+        unshown_within as within,
+    };
+    use crate::bind::ahead_of;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    const OPENED: &str = "identityField";
+    let passes = |read_us: &Arc<AtomicU64>, us: u64| {
+        let read_us = Arc::clone(read_us);
+        ahead_of(OPENED, move || read_us.store(us, Ordering::SeqCst))
+    };
+
+    let missed = "the last read answered no controller of the admitted serial";
+    let first_us = Arc::new(AtomicU64::new(0));
+    let counted = Settled::new(&|_| {}, &first_us);
+    let moved = Bound::on("vfio-pci");
+    let guard = bound_by(&moved, &counted, BRIEF);
+    stated(moved.binder().host(), "nvme1", THIRD_SERIAL);
+    let first = passes(&first_us, 150_000);
+    let why = refused(&moved, &guard);
+    drop(first);
+    assert_eq!(why, format!("{}150 ms of waiting: {missed}", within(100)));
+    assert_eq!(counted.settles.get(), 0, "{why}");
+
+    let read_us = Arc::new(AtomicU64::new(0));
+    let moved = Bound::on("vfio-pci");
+    stated(moved.binder().host(), "nvme1", THIRD_SERIAL);
+    let confirming = std::cell::RefCell::new(None);
+    let settled = |settle: u32| {
+        if settle == 1 {
+            stated(moved.binder().host(), "nvme1", SERIAL);
+            confirming.replace(Some(passes(&read_us, 100_000)));
+        }
+    };
+    let counted = Settled::new(&settled, &read_us);
+    let guard = bound_by(&moved, &counted, BRIEF);
+    let why = refused(&moved, &guard);
+    drop(confirming.take());
+    let late = "the read that showed the admitted volume returned at or past the window's end";
+    assert_eq!(why, format!("{}150 ms of waiting: {late}", within(100)));
+    assert_eq!(counted.settles.get(), 1, "{why}");
+
+    let unlinked =
+        "the driver link of the recorded address shows no kernel driver behind the identity's read";
+    for serial in [SERIAL, THIRD_SERIAL] {
+        let counted = Settled::new(&|_| {}, &UNREAD);
+        let moved = Bound::on("vfio-pci");
+        let guard = bound_by(&moved, &counted, AMPLE);
+        stated(moved.binder().host(), "nvme1", serial);
+        let functions = moved.binder().host().sys().join("bus/pci/devices");
+        let link = functions.join(moved.recorded.bdf()).join("driver");
+        let lost = ahead_of(OPENED, move || std::fs::remove_file(link).unwrap());
+        let why = refused(&moved, &guard);
+        drop(lost);
+        assert_eq!(why, unlinked, "{serial}");
+        let settles = counted.settles.get();
+        assert_eq!(settles, 0, "{serial}: the read that lost the link");
+    }
+}
+
 #[test]
 fn a_release_at_a_time_the_clock_cannot_add_refuses_a_first_miss_inside_a_window_of_0_ms() {
     let _quiet = spawn_quiet();

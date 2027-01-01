@@ -27,8 +27,11 @@ builds allows both lints, including simulation doubles such as
 `storage::device::sim`. Each integration-test root checks both lists unless it
 opts out. Give each exception a reason naming the seam or explaining why the use
 lies outside simulation. For a listed use in simulated code with no confirmed
-seam, [classify the finding](#classify-every-result) and obtain owner approval
-before recording the open point in an exception. Fresh-process replay checks
+seam, [classify the finding](#classify-every-result) and obtain the approval
+of a reviewer of another model family than the author's before recording the
+open point in an exception. A new or changed exception also changes its line in
+`chaos/project.yaml`, a frozen path, by the route that [the chaos guide](chaos.md)
+names. Fresh-process replay checks
 determinism on the paths the worker runs with recovery helpers inline, and
 with a store lane inline when a path starts one under the worker's flag.
 Thread timing needs separate evidence.
@@ -102,15 +105,19 @@ merged pull request or a module's documentation that states the behavior you
 observed makes that behavior the contract unless another of the six places
 forbids it, and your finding is then an observation or a design question.
 
-A bound, deadline or expectation that you introduce is a hypothesis. A run
-that exceeds it is an observation until the lead of its ticket adopts the
-bound as a property, with the reason in `docs/DECISIONS.md`. When two
-sources disagree, such as a comment and a merged pull request's notes, or a
-merged pull request's disclosure and an obligation record, report the
-disagreement and classify the finding against the source that forbids the
+A bound, deadline or expectation you introduce is a hypothesis; exceeding it
+is, by itself, an observation. The ticket lead can adopt the bound as a
+property in one of the six places above and record the reason in a
+[decision entry](../DECISIONS.md). Apply the adopted property only to later
+findings; adoption does not change the class of earlier findings.
+
+When two sources disagree, such as a comment and a merged pull request's
+notes, or a merged pull request's disclosure and an obligation record, report
+the disagreement and classify the finding against the source that forbids the
 behavior. The lead of the ticket decides which one holds, behind one read by
-a reviewer of another model family, and records the reason. Correct the
-other text in the same change; that correction is a minor bug fix.
+a reviewer of another model family, and records the decision with its reason
+in the member `holds` of the disagreement's [intake row](ci.md#intake).
+Correct the other text in the same change; that correction is a minor bug fix.
 
 ## Write a profile or scripted history
 
@@ -639,7 +646,7 @@ bash scripts/tool.sh reproduce-test --package kestrike --target lib --test PROOF
 `failover` build in `failover_unit`, but for those of the modules that define
 their own `unit_test!`, those of `host` in `failover_unit` too, with no such
 module, those of `storage` in `storage_unit`, but for those of
-the 39 modules a lane names in the library's target, which define their own,
+the 42 modules a lane names in the library's target, which define their own,
 those of the trees `batch`, `cell` and `gated` below
 `storage/device/spdk/hardware_tests/` in `cell_unit`, but for the ignored
 commands that stand directly in the modules of those trees that define
@@ -647,8 +654,9 @@ their own (a module declared above such a module's `unit_test!`, as
 `cell::binding::kinds::tests` and `cell::measure::recovery_tests` are,
 builds in `cell_unit`),
 and those of `net` in `net_unit`, but for the modules
-`net/mod.rs` declares above its `unit_test!` and those of `client`,
-`owner` and `takeover_history_tests::preserve_replay`, which define
+`net/mod.rs` declares above its `unit_test!` and those of `body_check`,
+`client`, `owner`, `takeover_history_tests::preserve_replay` and its sibling
+`join_replay`, which define
 their own and keep their tests in the library's
 target. The library's executable does
 not list such a test, and the tool rejects an ID its target does not list
@@ -1216,9 +1224,12 @@ report it as a candidate.
 4. Two read-only reviewers on different models judge it independently and
    agree. A split verdict keeps it a candidate at its class; report both
    verdicts. A verdict that depends on what is intended makes it a design
-   question, which the lead of the ticket decides. When the question is which
-   of two disagreeing sources holds, the finding keeps the class that
-   disagreement gives it until that decision is recorded.
+   question, which the lead of the ticket decides, with the decision and its
+   reason in the finding's ticket. When the question is which of two
+   disagreeing sources holds, the decision and its reason stand in the `holds`
+   of the intake row instead, as [An agreed property](#an-agreed-property)
+   states, and the finding keeps the class that disagreement gives it until
+   that decision is recorded.
 5. When a model under `tla/` or `quint/` covers the property, its model case
    passes.
 6. The effect is stated for builds with and without debug assertions, and the
@@ -1231,8 +1242,8 @@ requires.
 ## Act on each class
 
 - **Safety, correctness and minor bugs.** Preview a ticket with the class,
-  the property, the trigger, the effect and the evidence, and open it after
-  approval of the exact preview, as [the tracker guide](issue-tracker.md)
+  the property, the trigger, the effect and the evidence, and open it from
+  the checked preview, as [the tracker guide](issue-tracker.md)
   directs. Land the fix and its regression in one pull request that names the
   invariant.
   When the ticket opens ahead of its fix and a scripted history can reach
@@ -1267,7 +1278,7 @@ requires.
   an improvement. State each model or obligation-catalog edit it makes, and
   report its cost: memory per unit, work added to a hot path, and
   model-checking time. The lead of the ticket decides on a large cost before
-  the change continues, and records the reason.
+  the change continues, and records the reason in the pull request.
 - **Harness results.** Fix the profile, generator or goal when the result
   costs coverage, and report the lost coverage until then.
 
@@ -1310,7 +1321,7 @@ the other tests of `net`, and the library's test target lists none of them.
 A frame of one in a backtrace reads `net_unit::net::world_tests::`.
 
 The unit tests of `storage` build in a fourth unit-test target,
-`storage_unit`, but for those of the 39 modules that define their own
+`storage_unit`, but for those of the 42 modules that define their own
 `unit_test!`: the SPDK hardware tests with
 `warm_cycle`, and the modules whose tests a lane, a record or the
 inventory's `loom` entries name in the library's target, which
@@ -1442,8 +1453,8 @@ date of the oldest `unmeasured` row of any family on `main`:
 for family in storage net failover; do git blame --first-parent --line-porcelain origin/main -- "verification/reach/$family.json" | awk '/^committer-time / { t = $2 } /^\t.*"state":"unmeasured"/ { print t }'; done | sort -n | head -1 | xargs -r -I{} date -u -d @{} +%F
 ```
 
-The register's maintainer, whom the owner names, measures again when a row
-stays `unmeasured` for more than seven days. The pull-request tier checks
+When a row stays `unmeasured` for more than seven days, open a ticket for the
+measurement; its lead measures again. The pull-request tier checks
 neither the number nor the age of `unmeasured` rows. To measure, run this
 on an aarch64 worker from a clean checkout, inside the delegated cgroup of
 the supervisor's [host requirements](../../crates/campaign-supervisor/README.md#host-requirements),
@@ -1562,7 +1573,8 @@ stays the sweep's gate. The 50 roots of each profile, the seven days,
 the guard's bound of 5 seconds in the pull-request tier and `measure.sh`'s
 bound of 3600 seconds for each batch of five roots (`BATCH_SECONDS`, a
 positive integer) and of 1800 seconds for each start of the tool
-`reach-measure` (`TOOL_SECONDS`) are working values for the owner's adoption.
+`reach-measure` (`TOOL_SECONDS`) are working values until the lead of a ticket
+adopts them as [a bound](#an-agreed-property).
 
 The tool's own checks run in no lane. After a change under
 `verification/reach/tool/` or to `verification/reach/measure.sh`, run:

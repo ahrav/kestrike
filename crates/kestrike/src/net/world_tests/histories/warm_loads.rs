@@ -14,6 +14,16 @@
 //! `crates/kestrike/src/net/world_tests/narrate/rules.rs`, under
 //! `Obligation::History`.
 //!
+//! Three more plans ask that read of the stranger key behind another end of
+//! the tenure, each outside `WARM_LOADS` and every catalog as well.
+//! `collision-behind-crash-cut` runs the steps of
+//! `wl7-covered-live-entry-omitted` up to its judgment: the proven stop
+//! drops the write of the removal's block, which stays unwritten.
+//! `collision-behind-power-cut` runs over the sealed layout and cuts power
+//! while a unit write of a second pass waits.
+//! `collision-behind-sealed-close` is `collision-behind-restart` over the
+//! sealed layout.
+//!
 //! - `wl1-closed-pass-lost`: key 2 is filled and published, a capture pass
 //!   is published, the tenure's suffix opens, key 3 is filled and published,
 //!   the storage closes and drains, and a second pass is attempted after the
@@ -200,7 +210,10 @@
 //! and hands the judgment a restore row of key 2. The proven stop stands
 //! for the self preempt of a same-host restart. The obligation record
 //! `a-warm-load-omits-a-covered-live-entry` of
-//! `verification/obligations.json` states the class and the limits.
+//! `verification/obligations.json` states the class and the limits. The
+//! catalog's `live` profile `warm-covered-entry` runs the script and the
+//! witnesses of `wl7-covered-live-entry-omitted`, for a sweep to take under
+//! roots of its own, and stands outside `WARM_LOADS`.
 
 use std::rc::Rc;
 
@@ -219,7 +232,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::owner_fixture::{last_sample, units_free};
 use crate::storage::page_coverage::{Coverage, Entry, Fencing, Interval, page_of};
-use crate::storage::portable::scripted::TEST_EARLIEST;
+use crate::storage::portable::scripted::{TEST_EARLIEST, TEST_WIDTH};
 use crate::storage::store::sim::{MemLog, Shared};
 use crate::storage::store::{Client, Key as StoreKey, Read};
 use crate::storage::store_tests::{client, record_under, shard};
@@ -229,15 +242,21 @@ use crate::storage::warm_sim::{
 };
 use crate::storage::{
     CacheVersion, CaptureEntry, CaptureError, Crc32c, EngineBudget, FillPublishError, IO_UNIT,
-    LoadRefusal, LookupError, MetadataOutcome, Session, Storage, UnitDone, finish_test_capture,
+    LoadRefusal, LookupError, MetadataOutcome, QuiesceProgress, Quiesced, Session, Storage,
+    UnitDone, finish_test_capture,
 };
 
 use super::super::super::observe::UNCHECKED_RECORD;
 use super::super::relaunch::{Named, loaded_over};
 use super::covered_successors::{fence_over, fenced_pages};
 use super::keyops::{close_storage, drain_closed};
-use super::power_cuts::{delta_unit, halt, seen, waiting_metadata};
+use super::power_cuts::{
+    DROPPED, HONEST, NAMED, ONLY_WAITING, OTHER_SLOT, SEALED, SECOND_STARTED, arm_sealed, cut_unit,
+    delta_unit, halt, sealed, seen, start_second, waiting_metadata,
+};
 use super::*;
+
+pub(in super::super) use super::power_cuts::cut_was_torn;
 
 /// The records layout `arm_warm` binds and requires the volume to admit.
 /// `units` is the warm fixture storage's metadata prefix, which
@@ -360,10 +379,10 @@ const BETWEEN: CacheVersion = CacheVersion(20);
 const SECOND_NS: u64 = 1_000_000_000;
 
 /// The latest bound of the physical reading a load with no scripted clock
-/// takes: `ScriptedClock::trusted` reads
-/// `[TEST_EARLIEST, TEST_EARLIEST + 2 ms]`, and recovery measures an
-/// entry's remaining life from the latest bound.
-const LOAD_LATEST_NS: u64 = TEST_EARLIEST + 2_000_000;
+/// takes: the earliest bound of `ScriptedClock::trusted` plus its width,
+/// both the clock's own constants. Recovery measures an entry's remaining
+/// life from the latest bound.
+const LOAD_LATEST_NS: u64 = TEST_EARLIEST + TEST_WIDTH;
 const SECOND_I64: i64 = 1_000_000_000;
 const ENTRIES_REFUSED: &str = "the warm load refused Entries";
 
@@ -480,10 +499,18 @@ pub(super) fn warm_state<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Warm {
     world.history.warm.as_mut().expect("the warm-load state")
 }
 
+/// The device unit of key `n`'s resident slot, or `None` where the slots `storage` holds include no such slot.
+///
+/// # Panics
+///
+/// When `storage` routes no key, as one that is not live, holds no index or has no enabled shard does, and when
+/// `storage` has no live pool to give its slot facts. Neither shows that the key has no resident slot.
 pub(super) fn resident_unit(storage: &Storage<TestPlatform>, n: u8) -> Option<u64> {
-    let fingerprint = storage.fingerprint_of(&key(n))?.2;
+    let route = storage.fingerprint_of(&key(n));
+    let fingerprint = route.expect("premise: a live index routes the key").2;
     let mut facts = Vec::new();
-    storage.slot_facts_into(&mut facts).ok()?;
+    let read = storage.slot_facts_into(&mut facts);
+    read.expect("premise: a live pool gives its slot facts");
     facts
         .iter()
         .find(|fact| fact.resident && fact.fingerprint == fingerprint)
@@ -1984,9 +2011,9 @@ fn stop_ready(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
 /// `REMOVAL_NAMED` forms ahead of the stop when the waiting block decodes
 /// to the one REMOVE record of key 2's captured identity with the cause of
 /// an invalidation. `BLOCK_UNWRITTEN` forms when that write waited alone,
-/// the stop left no command on the device and the block's unit on the
-/// media reads its bytes from before the stop, which differ from the block
-/// the write carried.
+/// the device proved its stop to the owner's close, the stop left no
+/// command on the device and the block's unit on the media reads its bytes
+/// from before the stop, which differ from the block the write carried.
 fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     world.history.wake = None;
     let Some((block, start)) = waiting_block(world) else {
@@ -2002,9 +2029,11 @@ fn stop_proven(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     let old = media.borrow().get(span.clone()).map(<[u8]>::to_vec);
     reset_stop(world, now);
     let unwritten = old.is_some_and(|old| media.borrow()[span] == old[..] && old != block);
+    let stopped = Some(QuiesceProgress::Quiesced(Quiesced::DeviceStopped));
+    let proven = world.scene.owner.quiesce() == stopped;
     premised(
         world,
-        unwritten && control.outstanding() == 0,
+        unwritten && proven && control.outstanding() == 0,
         BLOCK_UNWRITTEN,
     )
 }
@@ -2213,7 +2242,17 @@ pub(in super::super) fn stranger_behind_restart(
     root: u64,
     collide: bool,
 ) -> super::super::bundle::Scenario {
-    let (profile, plan, goal) = scenario_of(&STRANGER_BEHIND_RESTART, root);
+    stranger_behind(&STRANGER_BEHIND_RESTART, root, collide)
+}
+
+/// [`stranger_behind_restart`] over the plan of `history`, one of the four
+/// that read the stranger key.
+pub(in super::super) fn stranger_behind(
+    history: &'static History,
+    root: u64,
+    collide: bool,
+) -> super::super::bundle::Scenario {
+    let (profile, plan, goal) = scenario_of(history, root);
     let plan = Plan {
         read_resident: false,
         read_stranger: true,
@@ -2222,6 +2261,126 @@ pub(in super::super) fn stranger_behind_restart(
     };
     (profile, plan, goal)
 }
+
+/// The steps of [`STRANGER_STEPS`] behind its restore judgment: the
+/// stranger's read, its collection and the final judgment.
+const STRANGER_READ: [Step; 3] = *STRANGER_STEPS.last_chunk().unwrap();
+
+/// `marks` and then `last`.
+const fn marked<const N: usize>(marks: &[&'static str], last: &'static str) -> [&'static str; N] {
+    let mut out = [last; N];
+    out.split_last_mut().unwrap().1.copy_from_slice(marks);
+    out
+}
+
+/// [`WL7_OMITTED`] up to its judgment and then the stranger's read. The
+/// relaunch and the judgment take the names that the boundary tests find
+/// those steps by.
+const STRANGER_CRASH_STEPS: [Step; 17] = joined(
+    replaced(
+        replaced(
+            *WL7_OMITTED.first_chunk::<14>().unwrap(),
+            "relaunch-offered",
+            step("relaunch", relaunchable, relaunch_offered),
+        ),
+        "judge-covered",
+        step("judge-warm", always, judge_covered),
+    ),
+    STRANGER_READ,
+);
+
+const STRANGER_CRASH_WITNESSES: [&str; WL7_WITNESSES.len() + 1] =
+    marked(WL7_WITNESSES, STRANGER_MISSING);
+
+/// The restart run behind a crash cut on the atomic layout: the proven stop
+/// drops the one write the halted device holds, the block of key 2's
+/// removal, and the mark `BLOCK_UNWRITTEN` holds that the block keeps its
+/// earlier bytes. The successor restores key 1, on whose fingerprint the
+/// stranger key stands, and omits key 2 by its coverage.
+pub(in super::super) static STRANGER_BEHIND_CRASH_CUT: History = warm(relaunching(
+    history(
+        "collision-behind-crash-cut",
+        &STRANGER_CRASH_STEPS,
+        &STRANGER_CRASH_WITNESSES,
+        RESTART_HISTORY,
+        Expect::Pass,
+    ),
+    1,
+));
+
+const STRANGER_CUT_STEPS: [Step; 13] = joined(
+    [
+        step("arm", always, arm_sealed),
+        step("start-pass", always, start_pass),
+        step("publish-pass", pass_ready, publish_pass),
+        step("halt", always, halt),
+        step("start-pass-2", always, start_second),
+        step("cut-unit", pass_ready, cut_unit),
+        step("close-owner", always, close_first),
+        step("relaunch", relaunchable, relaunch_warm),
+        step("look-up", look_ready, look_up),
+        step("judge-warm", always, judge_warm),
+    ],
+    STRANGER_READ,
+);
+
+const STRANGER_CUT_WITNESSES: &[&str] = &[
+    SEALED,
+    ADMITTED,
+    PASS_STARTED,
+    PASS_PUBLISHED,
+    SECOND_STARTED,
+    OTHER_SLOT,
+    NAMED,
+    ONLY_WAITING,
+    DROPPED,
+    HONEST,
+    OWNER_CLOSED,
+    RELAUNCHED,
+    LOADED_OPEN,
+    LOOKED_UP,
+    ALL_SERVED,
+    KEPT,
+    STRANGER_MISSING,
+];
+
+/// The restart run behind a power cut on the sealed layout: the cut catches
+/// the first unit write of a second capture pass, and the successor loads
+/// the first pass's checkpoint, which holds key 1. The tenure takes no
+/// INVALIDATE of key 1, unlike the `pc1` histories', since a successor that
+/// omits key 1 holds no entry on the stranger key's fingerprint. A cut may
+/// leave the caught block whole, which [`cut_was_torn`] tells.
+pub(in super::super) static STRANGER_BEHIND_POWER_CUT: History = sealed(
+    "collision-behind-power-cut",
+    &STRANGER_CUT_STEPS,
+    STRANGER_CUT_WITNESSES,
+    Expect::Pass,
+);
+
+/// [`relaunchable`], once the owner's close found every command returned.
+fn close_completed(world: &Mixed<'_, '_, '_>, now: u64) -> bool {
+    let returned = Some(QuiesceProgress::Quiesced(Quiesced::AllReturned));
+    relaunchable(world, now) && world.scene.owner.quiesce() == returned
+}
+
+const STRANGER_SEALED_STEPS: [Step; 10] = replaced(
+    replaced(STRANGER_STEPS, "arm", step("arm", always, arm_sealed)),
+    "relaunch",
+    step("relaunch", close_completed, relaunch_warm),
+);
+
+const STRANGER_SEALED_WITNESSES: [&str; STRANGER_WITNESSES.len() + 1] =
+    marked(STRANGER_WITNESSES, SEALED);
+
+/// The restart run behind an orderly close on the sealed layout. Its
+/// relaunch waits until the owner's close found every command returned, so a
+/// close that never completes keeps the run from its end.
+pub(in super::super) static STRANGER_BEHIND_SEALED_CLOSE: History = sealed(
+    "collision-behind-sealed-close",
+    &STRANGER_SEALED_STEPS,
+    &STRANGER_SEALED_WITNESSES,
+    Expect::Pass,
+);
 
 const WL1_ATTEMPTED: [Step; 18] = joined(
     [
@@ -2343,7 +2502,7 @@ const WL6_HANDED: [Step; 14] = replaced(
     step("judge-handed-restore", always, judge_handed),
 );
 
-const WL7_OMITTED: [Step; 15] = [
+static WL7_OMITTED: [Step; 15] = [
     step("arm", always, arm_warm),
     step("fence-pages", always, fence_pages),
     step("fill-2", always, fill_2),
@@ -2968,18 +3127,38 @@ pub(super) const WARM_LOADS: [History; 20] = [
     ),
 ];
 
+/// The profile `warm-covered-entry`: `wl7-covered-live-entry-omitted` under
+/// a name of the catalog's class `live`, so a sweep draws its roots. It
+/// stands outside [`WARM_LOADS`] and `every`.
+static COVERED_ENTRY: History = warm(relaunching(
+    history(
+        "warm-covered-entry",
+        &WL7_OMITTED,
+        WL7_WITNESSES,
+        RESTART_HISTORY,
+        Expect::Pass,
+    ),
+    1,
+));
+
+/// The scenario of the profile `warm-covered-entry` under `root`.
+pub(in super::super) fn covered_entry(root: u64) -> super::super::bundle::Scenario {
+    scenario_of(&COVERED_ENTRY, root)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::oracle::Obligation;
     use crate::sim::trace::{Infrastructure, Loaded, Outcome, Terminal, load};
 
     use super::super::super::bundle::{admit, run_settled};
+    use super::super::super::relation::Settled;
     use super::super::super::replay::{Refused, Replayed, manifest_of, replay};
-    use super::super::super::{LIMITS, mixed_run, sites_for, ticks};
+    use super::super::super::{LIMITS, completed_step, mixed_run, sites_for, ticks};
     use super::super::tests::{ends_as_it_declares, first_failure, manifest, refuse_next};
     use super::super::{Failure, History, JUDGE, Mixed, Step, always, fill_written, named, step};
     use super::{
-        ADMITTED, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK,
+        ADMITTED, COVERED_ENTRY, Expect, FILL_SUBMITTED, KEY_2, LOST, NEVER_SERVED, SUCCESSOR_TICK,
         UNCHECKED_RECORD, UNNAMED, WARM_LOADS, arm_warm, fill_2, pairs, publish_2, warm_load,
     };
 
@@ -3185,7 +3364,7 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    fn ran(name: &str, root: u64) -> (Option<Failure>, Loaded, Vec<u8>) {
+    fn ran_settled(name: &str, root: u64) -> (Option<Settled>, Loaded, Vec<u8>) {
         let mut manifest = manifest(name);
         manifest.root = root;
         let admitted = admit(&manifest).expect("admitted");
@@ -3193,6 +3372,11 @@ pub(crate) mod tests {
         let (closed, .., settled) = run_settled(admitted, Vec::new(), chooser, ());
         let bytes = closed.sink;
         let loaded = load(&bytes, manifest.capacity().records()).expect("a loadable bundle");
+        (settled, loaded, bytes)
+    }
+
+    fn ran(name: &str, root: u64) -> (Option<Failure>, Loaded, Vec<u8>) {
+        let (settled, loaded, bytes) = ran_settled(name, root);
         (settled.and_then(|settled| settled.first), loaded, bytes)
     }
 
@@ -3365,6 +3549,22 @@ pub(crate) mod tests {
             assert_eq!(pairs(reader, written, next), paired, "{reader:#x} {next}");
         }
         assert!(!pairs(2 << 32, 1 << 32, true), "a zero epoch");
+    }
+
+    /// A failed observation of a key's slot is not read as the key's absence. A live storage that holds no slot of
+    /// the key gives `None`. Once the storage is drained, the same observation fails, and that call alone may.
+    #[test]
+    fn an_observation_of_a_drained_storage_fails_and_shows_no_key_absent() {
+        use super::resident_unit;
+        use crate::storage::{Finalization, WorkBudget};
+        let mut storage = crate::storage::owner_fixture::storage(8);
+        assert_eq!(resident_unit(&storage, 1), None, "a live storage");
+        let drained = storage.finalize(&mut WorkBudget::new(1 << 16));
+        assert_eq!(drained, Ok(Finalization::Drained), "the drain");
+        let observed = crate::sim::unwind::caught(|| resident_unit(&storage, 1));
+        let failed = observed.expect_err("the observation of a drained storage");
+        let unrouted = "premise: a live index routes the key";
+        assert!(failed.ends_with(unrouted), "{failed}");
     }
 
     #[test]
@@ -3592,6 +3792,50 @@ pub(crate) mod tests {
                     Ok(Some(fault)) => departed.push(format!("{run} {fault}")),
                     Err(panic) => departed.push(format!("{run} panicked at {panic}")),
                 }
+            }
+        }
+        assert!(departed.is_empty(), "{}", departed.join("\n"));
+    }
+
+    /// Whether a run of the profile `warm-covered-entry` under `root` took
+    /// that root, ran the script of `wl7-covered-live-entry-omitted` under
+    /// its witnesses and completed that script's last step, which holds every
+    /// witness against the run's marks. A bundle's manifest records the root
+    /// asked for and its configuration the profile's own root, and no record
+    /// of a bundle holds a mark by itself.
+    fn judged_the_covered_entry(settled: &Settled, root: u64) -> bool {
+        let family = listed("wl7-covered-live-entry-omitted");
+        let (profile, plan) = (&settled.profile, &settled.plan);
+        let last = family.script.len() as u32 - 1;
+        let mut reached = settled.reached.iter().flatten();
+        (profile.name, profile.root) == (COVERED_ENTRY.name, root)
+            && std::ptr::eq(plan.script, family.script)
+            && plan.witnesses == family.witnesses
+            && reached.any(|turn| completed_step(&turn.event, turn.outcome) == Some(last))
+    }
+
+    /// The profile `warm-covered-entry` passes with every witness marked on
+    /// the family's pinned roots and on roots 3 to 16: each run is one that
+    /// [`judged_the_covered_entry`], ends as declared, complete with its
+    /// required checks, and its bundle replays equal. The case runs every
+    /// root before it fails and names each that departed or panicked.
+    #[test]
+    fn every_root_of_the_covered_entry_profile_omits_the_entry_and_serves_the_other_key() {
+        let mut departed = Vec::new();
+        for root in ROOTS.into_iter().chain(3..=16) {
+            let judged = || {
+                let (settled, loaded, bytes) = ran_settled(COVERED_ENTRY.name, root);
+                let settled = settled.expect("a mixed run settles");
+                let first = settled.first.clone();
+                let replayed = || replay(&bytes).map(|replayed| replayed.0);
+                let departure = departure((&COVERED_ENTRY, root), first, &loaded, replayed);
+                let short = || String::from("ran short of the family's script");
+                departure.or_else(|| (!judged_the_covered_entry(&settled, root)).then(short))
+            };
+            match crate::sim::unwind::caught(judged) {
+                Ok(None) => {}
+                Ok(Some(fault)) => departed.push(format!("root {root} {fault}")),
+                Err(panic) => departed.push(format!("root {root} panicked at {panic}")),
             }
         }
         assert!(departed.is_empty(), "{}", departed.join("\n"));

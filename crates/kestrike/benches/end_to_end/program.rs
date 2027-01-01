@@ -174,8 +174,8 @@ const NAME: &str = "kestrike-end-to-end";
 /// The source revision this build recorded, in the library's form of one.
 const REVISION: Option<&str> = version::revision(option_env!("KESTRIKE_SOURCE_REVISION"));
 
-/// The formats the program reads or writes: the hosted client's mappings and its frames, and
-/// the form of the samples file.
+/// The formats the program declares for `--version`: the hosted client's mappings and its frames,
+/// and the form of the samples file.
 const FORMATS: [Format; 3] = [
     Format::Family(Family::Mappings, Access::Reads),
     Format::Family(Family::Frame, Access::Both),

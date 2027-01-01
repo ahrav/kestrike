@@ -248,7 +248,7 @@ fn made(name: &str) -> Made {
     }
     let lines = String::from_utf8(mask(&out)).unwrap();
     let lines = SECONDS.replace_all(&lines, "(<seconds>s)").into_owned();
-    let end = masked_end(end, &mask);
+    let end = masked_end(end, &mask, &output.0);
     Made {
         end,
         lines,
@@ -318,8 +318,11 @@ fn listed_tree(directory: &Path) -> Vec<String> {
     names
 }
 
-fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>) -> End {
-    let masked = |sentence: String| String::from_utf8(mask(sentence.as_bytes())).unwrap();
+/// A sentence names a path below `output` in the form of [`at`], so its mask looks for that form
+/// without the double quotes around it.
+fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>, output: &Path) -> End {
+    let form = format!("{output:?}");
+    let masked = |sentence: String| sentence.replace(form.trim_matches('"'), "<output>");
     match end {
         End::Passed(Value::Object(mut result)) => {
             let Some(Value::Float(seconds)) = result.get("seconds") else {
@@ -331,7 +334,8 @@ fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>) -> End {
                 assert!(*port > Integer::from(0u64) && *port < Integer::from(65536u64));
                 result.insert("port", Value::String("<port>".into()));
             }
-            let shown = masked(json::dump(&Value::Object(result)));
+            let shown = mask(json::dump(&Value::Object(result)).as_bytes());
+            let shown = String::from_utf8(shown).unwrap();
             End::Passed(json::parse_unique(&shown).unwrap())
         }
         End::Incomplete(sentence) => End::Incomplete(masked(sentence)),
@@ -502,12 +506,12 @@ fn a_mismatch_and_the_dispatch_s_refusals_end_with_the_script_s_sentences() {
 fn the_stated_differences_end_with_one_sentence_where_the_script_raises() {
     differs(
         "undecoded",
-        "<output>/typecheck/quint.log: invalid utf-8 sequence of 1 bytes from index 1",
+        "\"<output>/typecheck/quint.log\": invalid utf-8 sequence of 1 bytes from index 1",
         "UnicodeDecodeError",
     );
     differs(
         "exists",
-        "<output>/typecheck: File exists (os error 17)",
+        "\"<output>/typecheck\": File exists (os error 17)",
         "FileExistsError",
     );
     differs("no-path", "'PATH'", "KeyError");
@@ -941,7 +945,7 @@ fn a_typecheck_refuses_a_replaced_log_before_judgment() {
         b"Error: invalid model\n"
     );
     let path = directory.join("quint.log");
-    let sentence = format!("{}: is not the log opened for this case", path.display());
+    let sentence = format!("{path:?}: is not the log opened for this case");
     assert_eq!(ran.end, End::Failed(sentence));
     assert_eq!(ran.lines, "RUN  renamed\n");
 }
@@ -952,7 +956,7 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nln -s /nonexistent _apalache-out\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("linked/_apalache-out");
-    let sentence = format!("{}: is a symbolic link", path.display());
+    let sentence = format!("{path:?}: is a symbolic link");
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
@@ -962,7 +966,7 @@ fn an_input_that_the_command_removes_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nrm session.qnt\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("removed/session.qnt");
-    let sentence = format!("{}: No such file or directory (os error 2)", path.display());
+    let sentence = format!("{path:?}: No such file or directory (os error 2)");
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
