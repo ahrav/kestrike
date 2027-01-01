@@ -6005,10 +6005,11 @@ fn filled_with_ended(base: &VolumeRecord) -> VolumeRecord {
 /// it names one. Each case states its literal attach verdict and cause: one case or more for each of the five
 /// bounds, including bounds that depend on the host (a retained `Ended` entry, a latest detach or force-detach) or
 /// on the key the attach takes (a next entry number with no key, a next key or a live unenrolled entry's key that a
-/// recorded pair holds), and a full record that sheds a gone entry, where no bound applies. The cases that fail two
-/// checks pin the order: own-entry before live-cap, live-cap before entry-cap, entry-cap before the next key's
-/// bound, and key-taken before pair-cap for a new attach; for a live unenrolled attach, pair-cap before its key's
-/// bound, taken or absent.
+/// recorded pair holds), and a full record that sheds a gone entry, where no bound applies. A live attach awaits
+/// enrollment when its host's recorded pair pins an earlier attach of that host. The cases that fail two checks
+/// pin the order: own-entry before live-cap, live-cap before entry-cap, entry-cap before the next key's bound, and
+/// key-taken before pair-cap for a new attach; for a live unenrolled attach, pair-cap before its key's bound,
+/// taken or absent.
 #[test]
 fn the_closed_cause_follows_the_attach_rule() {
     use crate::failover::bounds::Bounds;
@@ -6038,6 +6039,14 @@ fn the_closed_cause_follows_the_attach_rule() {
         (awaiting.pairs.len(), awaiting.live_hosts().count()),
         (1, 2)
     );
+    // x detached and attached again, as a record from before the own-entry bound holds it: x's recorded pair pins
+    // its earlier attach, so its live attach awaits enrollment.
+    let mut again = one.clone();
+    let earlier = again.live(host(x)).unwrap();
+    again.push(EventKind::Detach, host(x), ERA);
+    let later = again.push(EventKind::Attach, host(x), ERA).unwrap();
+    assert_eq!((again.pairs.len(), again.live_hosts().count()), (2, 2));
+    assert!(again.pinned(host(x), earlier).is_some() && again.pinned(host(x), later).is_none());
     let ended = ended(&one, x);
     let detached = |base: &VolumeRecord, kind| {
         let mut detached = base.clone();
@@ -6184,6 +6193,14 @@ fn the_closed_cause_follows_the_attach_rule() {
             capped(3),
             open,
             None,
+        ),
+        (
+            "two recorded pairs and a later attach awaiting enrollment at a pair cap of three",
+            again,
+            z,
+            capped(3),
+            closed,
+            Some(Closed::PairCap),
         ),
         (
             "own-entry before live-cap",
