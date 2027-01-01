@@ -666,22 +666,47 @@ fn a_run_that_is_not_whole_prints_no_line_and_its_record_says_why() {
             stand.read(SAMPLES).is_some(),
             record["duties"] != Value::Null
         );
+        // The refusal's record is the one line that the run delivers, and the one that it installs.
+        let mut delivered = Vec::new();
+        let exit = finished_held(&stand.inputs, ended.clone(), true, &mut delivered, || ());
+        let delivered = String::from_utf8(delivered).unwrap();
+        let lines: Vec<&str> = delivered.lines().filter(|line| !line.is_empty()).collect();
+        let installed = stand.read(RECORD).expect("the installed record");
+        assert_eq!(lines, [format!("RECORD {}", installed.trim_end())]);
+        let installed: Value = serde_json::from_str(&installed).unwrap();
+        assert_eq!((exit, &installed), (1, record));
     }
 }
 
-/// A run that holds no lock to publish under writes nothing into the directory and has nothing judged.
+/// A run that holds no lock to publish under writes nothing into the directory and has nothing judged: the record and
+/// the samples that an earlier run left there keep their bytes, and the run delivers its `RECORD` and no other line.
 #[test]
 fn a_run_with_no_lock_to_publish_under_writes_nothing_and_prints_no_line() {
     let stand = Stand::new("baseline", &JUDGED, 0);
+    let earlier = [
+        (RECORD, "an earlier run's record\n"),
+        (SAMPLES, "an earlier run's samples\n"),
+    ];
+    for (name, bytes) in earlier {
+        std::fs::write(stand.state.path().join(name), bytes).unwrap();
+    }
     let before = names(&held_state(&stand.lock));
     let behind = Behind::of(Ok((Ok(left()), Stopped::Clean)), whole);
     let ended = stand.end(false, LATE_US).ended(behind, stated());
     let mut printed = Vec::new();
     let exit = finished_held(&stand.inputs, ended, false, &mut printed, || ());
     let printed = String::from_utf8(printed).unwrap();
-    let alone = printed.trim_start().starts_with("RECORD ");
-    assert_eq!((exit, alone), (1, true), "{printed}");
+    let lines: Vec<&str> = printed.lines().filter(|line| !line.is_empty()).collect();
+    let [record] = lines[..] else {
+        panic!("{printed}");
+    };
+    assert!(record.starts_with("RECORD {"), "{record}");
+    assert_eq!(exit, 1);
     assert_eq!(names(&held_state(&stand.lock)), before);
+    for (name, bytes) in earlier {
+        assert_eq!(stand.read(name).as_deref(), Some(bytes), "{name}");
+    }
+    assert_eq!(stand.read("words"), None);
 }
 
 /// The end of a run whose span stands, over a stand-in judge that would print the row.
