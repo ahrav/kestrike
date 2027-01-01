@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 119 |
+| Revision | 120 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1431,13 +1431,27 @@
         loop retires the record of the disk it created and takes another listed one, and no later entry brings a
         retired disk back. An empty list gives nothing up by itself: the shard waits until the list holds its disks
         again. So ahead of the removal read these, and keep what they print:
-        - the list with no key of the file,
-          `sudo -u {reconciler_user} jq -c '(.disks // [])[]' -- {directory_file}`;
+        - the entries of the list, each by its place and with no key of the file, a value only where it has its
+          field's whole form and the fixed word `withheld` in every other place, with standard error kept off the
+          terminal, since a message of `jq` can quote a value of the file:
+          `sudo -u {reconciler_user} jq -r 'def whole: if type == "number" then (tojson | if test("\\A(0|[1-9][0-9]{0,18})\\z") or (test("\\A[1-9][0-9]{19}\\z") and . <= "18446744073709551615") then . else "withheld" end) else "withheld" end; def volume: if type == "string" and test("\\Avol-[0-9a-f]{1,17}\\z") then . else "withheld" end; def reach: if . == "instance" or . == "attached" or . == "shared" then . else "withheld" end; (if type == "object" then .disks else "withheld" end) | if . == null then empty elif type != "array" then "disks: withheld" else to_entries[] | "disks[\(.key)]: " + (.value | if type != "object" then "withheld" else "host \(.host | whole) volume \(.volume | volume) reach \(.reach | reach) units \(.units | whole) other members \(keys_unsorted - ["host", "volume", "reach", "units"] | length)" end) end' -- {directory_file} 2> /dev/null; echo "exit $?"`.
+          For the entry at `.disks[N]`, counted from 0 as `jq` counts, it prints
+          `disks[N]: host <n> volume <id> reach <word> units <n> other members <count>`: a `host` and a count of
+          `units` only as a whole number from 0 to 18446744073709551615, a `volume` only as `vol-` and 1 to 17
+          lowercase hexadecimal digits, a `reach` only as `instance`, `attached` or `shared`, each matched against
+          the whole value, and of every other member the count alone. An entry that is no object prints
+          `disks[N]: withheld`, and a `disks` that is no list prints `disks: withheld`. Name an entry that leaves
+          by its place. Print the entries in no other way, in this step and in its record: a value in a wrong
+          member is a value that the loader's line does not quote. An exit other than 0 is a read that failed.
+          A `jq` older than 1.7 prints a number above 9007199254740992 rounded: there, take a host's number
+          from the loader's line;
         - `kestrike-record 'volume#<volume id>'` for each volume that leaves
           ([reading a store record](README.md#reading-a-store-record));
         - for the shard that its `shard:` line names, `kestrike-record 'shard#<shard>'` and
           `kestrike-record 'replacement#<shard>'`.
 
+        A leaving entry whose volume prints `withheld` has no record that can be read, and that is a read that
+        fails.
         A volume record short of `retired`, beside a shard record whose `active:` line names another volume, is the
         disk of a replacement under way or a displaced one, and the receipt's `phase:` line names a created disk.
         Where a volume that leaves is of that kind, or one of these reads fails, take the whole list out in place of
@@ -1491,8 +1505,8 @@
         that names a missing `format`), a parse error that names a line and column and no field (a JSON syntax
         error, a value of the wrong type, an unknown field or, of an earlier build, an unknown variant), a host's
         `state` outside its three words (`the state of host N: ...`), whose right word the file does not show,
-        a disk's `reach` outside its two words (`the reach of a disk of host N: ...`), which the listing of the
-        case of `disks` would print though the loader withheld it,
+        a disk's `reach` outside its two words (`the reach of a disk of host N: ...`), whose right word the file
+        does not show either and which the read of the case of `disks` prints as `withheld`,
         a file that lists no shard under a `{config}` with no `population_cap` (the line on the empty list
         `shards`), `refused: TooMany` and
         `refused: TooManyDisks`, which judge a whole list (more hosts, keys, shards or disks than a directory may
