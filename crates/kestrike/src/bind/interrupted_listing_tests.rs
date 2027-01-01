@@ -1922,6 +1922,13 @@ fn a_bind_whose_json_rule_listing_s_first_run_leaves_out_a_rule_reads_again_and_
                 "0:\tfrom all lookup local\n{LOST_RULE}32766:\tfrom all lookup main\n\
                  32767:\tfrom all lookup default\n"
             );
+            // The stand-in leaves the rule out by its text in the fixture's JSON listing.
+            let listed = fake_routes::rules4_json(&rules);
+            assert_ne!(
+                without(&listed, LOST_RULE4),
+                listed,
+                "premise: a torn run's rule array lacks the rule that the whole array holds"
+            );
             let mut outputs = kernel.outputs.borrow_mut();
             outputs.insert("ip -4 -o rule show".to_owned(), Some(rules));
             Some(Torn::of(fixture, Read::CaptureRules, LOST_RULE4, "first"))

@@ -1576,8 +1576,15 @@ struct Ordered<'k> {
 
 struct Noted<'k, T: ?Sized> {
     tool: Box<T>,
-    family: String,
+    /// The first two arguments of the program, which tell the four programs of a capture apart: two
+    /// of them open with `-4`.
+    arguments: String,
     events: &'k std::cell::RefCell<Vec<String>>,
+}
+
+/// The first two of `args`, with a space between them, as [`Noted`] notes a program.
+fn noted(args: &[&str]) -> String {
+    args.iter().take(2).copied().collect::<Vec<_>>().join(" ")
 }
 
 impl<'k> Started for Noted<'k, dyn Started + 'k> {
@@ -1587,13 +1594,13 @@ impl<'k> Started for Noted<'k, dyn Started + 'k> {
     {
         let Noted {
             tool,
-            family,
+            arguments,
             events,
         } = *self;
-        events.borrow_mut().push(format!("feed {family}"));
+        events.borrow_mut().push(format!("feed {arguments}"));
         Box::new(Noted {
             tool: tool.feed(input),
-            family,
+            arguments,
             events,
         })
     }
@@ -1603,7 +1610,7 @@ impl<'k> Fed for Noted<'k, dyn Fed + 'k> {
     fn finish(self: Box<Self>) -> std::io::Result<String> {
         self.events
             .borrow_mut()
-            .push(format!("finish {}", self.family));
+            .push(format!("finish {}", self.arguments));
         self.tool.finish()
     }
 }
@@ -1616,7 +1623,7 @@ impl Kernel for Ordered<'_> {
     fn start<'k>(&'k self, program: &str, args: &[&str]) -> std::io::Result<Box<dyn Started + 'k>> {
         Ok(Box::new(Noted {
             tool: self.kernel.start(program, args)?,
-            family: args[0].to_owned(),
+            arguments: noted(args),
             events: &self.events,
         }))
     }
@@ -1632,7 +1639,7 @@ impl Kernel for Ordered<'_> {
     ) -> std::io::Result<Box<dyn Started + 'k>> {
         Ok(Box::new(Noted {
             tool: (self.kernel).start_settled_listing(program, args, census)?,
-            family: args[0].to_owned(),
+            arguments: noted(args),
             events: &self.events,
         }))
     }
@@ -1678,6 +1685,13 @@ impl Kernel for Ordered<'_> {
     }
 }
 
+/// A capture feeds each of its four programs before it finishes any, and
+/// finishes them in the order in which it fed them. Each program is noted
+/// by its first two arguments: the printed IPv4 listings (`-4 -o`), the
+/// IPv6 program (`-6 -json`), the JSON listing of the links and the IPv4
+/// rules (`-4 -json`) and the address listing (`-json -details`). A trace
+/// that noted the first argument alone reads the same where the two
+/// programs that open with `-4` are finished the other way round.
 #[test]
 fn the_capture_feeds_each_program_before_it_finishes_any() {
     let fixture = Fixture::new(512);
@@ -1686,19 +1700,17 @@ fn the_capture_feeds_each_program_before_it_finishes_any() {
         events: std::cell::RefCell::default(),
     };
     assert!(fixture.host.net_state(&kernel, "ens6").is_ok());
-    // Two of the four programs start with `-4` and are noted alike: the printed IPv4 listings,
-    // fed and finished first, and the JSON listing of the links and the IPv4 rules, third.
     assert_eq!(
         *kernel.events.borrow(),
         [
-            "feed -4",
-            "feed -6",
-            "feed -4",
-            "feed -json",
-            "finish -4",
-            "finish -6",
-            "finish -4",
-            "finish -json"
+            "feed -4 -o",
+            "feed -6 -json",
+            "feed -4 -json",
+            "feed -json -details",
+            "finish -4 -o",
+            "finish -6 -json",
+            "finish -4 -json",
+            "finish -json -details"
         ]
     );
 }
