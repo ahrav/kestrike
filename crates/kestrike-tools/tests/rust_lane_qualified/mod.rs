@@ -290,17 +290,17 @@ fn a_qualified_lane_blocks_an_incomplete_search_that_prints_its_witness() {
 /// lane refuses the spelling; no row lays a Quint tree under it.
 #[test]
 fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_first_quint_run() {
-    for home in ["/ho:me", "home", ""] {
+    for home in [Some("/ho:me"), Some("home"), Some(""), None] {
         let mut fixture = Fixture::new("long-run");
-        fixture.home = home.into();
+        fixture.home = home.map(Into::into);
         let (step, _) = fixture.run(Output::Passing, 0);
-        assert_eq!(step.code, Some(1), "{home}: {step:?}");
+        assert_eq!(step.code, Some(1), "{home:?}: {step:?}");
         let failure = fixture.lane.read("evidence/failure.txt");
         let refusal = "HOME is no absolute path without a colon";
-        assert!(failure.starts_with(refusal), "{home}: {failure}");
+        assert!(failure.starts_with(refusal), "{home:?}: {failure}");
         assert!(
             !fixture.lane.path("evidence/quintversion.txt").exists(),
-            "{home}: {step:?}"
+            "{home:?}: {step:?}"
         );
     }
 }
@@ -383,7 +383,7 @@ fn a_cancelled_qualified_step_leaves_no_process_and_keeps_its_first_artifacts() 
                 job,
                 commands.get(job),
                 lane.dir(),
-                &[("HOME", fixture.home.as_os_str())]
+                &[("HOME", fixture.home.as_ref().expect("a home").as_os_str())]
             )
             .is_empty(),
             "{job}"

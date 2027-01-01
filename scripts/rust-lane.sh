@@ -1789,10 +1789,11 @@ workspace() {
 # pinned stable under the workspace profile, its rows' tests run by exact ID,
 # among the ignored cases when the lane declares them, with output uncaptured
 # so credit needs those tests passed and each row's lines in run.txt, a
-# library target's on one test thread. It
-# reuses the workspace lane's target cache when it
-# runs on the same host. A lane that starts tools of its own ahead of it gives
-# the commit it recorded before them, and another commit here ends the lane.
+# library target's on one test thread. It sets two of the five profile values
+# that `workspace` exports, so behind that lane in one target directory Cargo
+# builds again each unit whose profile differs. A lane that starts tools of its
+# own ahead of it gives the commit it recorded before them, and another commit
+# here ends the lane.
 qualified() {
   local lane=$1 spec harness crate target ignored ids selector threads
   commit_record
@@ -3221,10 +3222,18 @@ quint_apalache() {
   bash scripts/tool.sh lane-read quint-apalache verification/quint/expected.json
 }
 
+# The Quint tool cache by its real path. A lane compares, locks and runs the entry under this one path. Bash's own
+# `cd` takes a `..` behind a link off the path's text and can end in another directory than an open does.
+quint_cache() {
+  realpath -m -- "${HOME-}/.cache/kestrike-quint"
+}
+
 # The prefix names every archive digest and the declared `node_modules` digest, so a changed archive or Quint tree pin
 # installs afresh.
 quint_prefix() {
-  bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json | sed "s|^|$HOME/.cache/kestrike-quint/|"
+  local cache entry
+  cache=$(quint_cache) && entry=$(bash scripts/tool.sh lane-read quint-prefix verification/quint/expected.json) \
+    && printf '%s/%s\n' "$cache" "$entry"
 }
 
 # Lanes that share a cache entry share the lock file beside it, which no install removes. `locked`, a local of
@@ -3253,12 +3262,15 @@ quint_cached() {
 }
 
 quint_tools() {
-  local prefix=$1 apalache=$2 cache=${HOME-}/.cache/kestrike-quint differs lock=$1.lock locked=
+  local prefix=$1 apalache=$2 cache differs lock=$1.lock locked=
   local -a compared
   # A search path splits at each colon, and a relative entry names another directory in a child that runs elsewhere,
   # so under such a `HOME` the bare name could reach another `quint` or `node`.
   [[ ${HOME-} == /* && $HOME != *:* ]] \
     || fail "HOME is no absolute path without a colon, so the pinned Quint cannot be one entry of the lane's search path: ${HOME-}"
+  cache=$(quint_cache) || fail "the Quint tool cache does not resolve under HOME: $HOME"
+  [[ $cache != *:* ]] \
+    || fail "the Quint tool cache resolves to a path with a colon, so the pinned Quint cannot be one entry of the lane's search path: $cache"
   [[ $prefix == "$cache"/* && ${prefix#"$cache"/} =~ ^[0-9a-f]{12}(-[0-9a-f]{12}){4}$ ]] \
     || fail "the Quint tool cache entry is not 12 lowercase hexadecimal digits of each declared digest under $cache: $prefix; the lane removes no other path"
   [[ $apalache =~ ^apalache-dist-[0-9A-Za-z][0-9A-Za-z._+-]*$ ]] \
@@ -3304,7 +3316,7 @@ quint_judge() {
 # evidence directory under the name that shard's lane printed, and the judge rejudges both as the run the
 # environment names and writes the lane's receipt.
 quint() {
-  local prefix apalache tlc workers code=0 shard=$1 names name resolved refusal made head started read=0 capture
+  local prefix apalache tlc workers code=0 shard=$1 names name resolved refusal made head started read=0 capture cache
   local kind=run
   local -a argv identity=() artifact=() sources=() inputs=() built old=()
   local -a own=(env -u GIT_LITERAL_PATHSPECS -u GIT_GLOB_PATHSPECS -u GIT_NOGLOB_PATHSPECS -u GIT_ICASE_PATHSPECS
@@ -3354,6 +3366,11 @@ quint() {
     quint_judge
     return
   fi
+  # The removal of an earlier run's output would take the tools' cache with it where the two overlap, and with the
+  # cache the lock that another lane holds.
+  cache=$(quint_cache) || fail "the Quint tool cache does not resolve under HOME: ${HOME-}"
+  [[ $cache/ != "$resolved/quint/"* && $resolved/quint/ != "$cache/"* ]] \
+    || fail "the output $resolved/quint, which the lane removes, and the Quint tool cache $cache overlap"
   # `rm` continues with the remaining records after an unlink fails.
   for name in "${records[@]}"; do old+=("$resolved/$name"); done
   rm -f -- "${old[@]}"
@@ -3376,13 +3393,7 @@ quint() {
   prefix=$(quint_prefix)
   apalache=$(quint_apalache)
   step quinttools quint_tools "$prefix" "$apalache"
-  if [ -n "$shard" ]; then
-    prefix=$(cd "$prefix" && pwd -P && printf x)
-    prefix=${prefix%$'\nx'}
-    [[ $prefix != *:* ]] \
-      || fail "the Quint tool cache entry resolves to a path with a colon, which cannot be one entry of the lane's search path: $prefix"
-    EVIDENCE=$resolved
-  fi
+  [ -z "$shard" ] || EVIDENCE=$resolved
   workers=$(bash scripts/tool.sh json-field verification/quint/expected.json workers)
   export PATH="$prefix/jdk/bin:$prefix/node/bin:$PATH" QUINT_HOME="$prefix/home"
   # An empty revision represents an unborn HEAD to `judge-quint sources`. `LC_ALL=C` keeps Git's failure line
