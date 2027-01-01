@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 115 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -561,8 +561,9 @@
   command. The shard's row of the unit's `status.json` shows the plan the loop made, which can stand ahead of
   a loss: read it as [RB-route-device](RB-route-device.md#decision-table) reads it, beside that guide's joined
   volume listings and the shard's record.
-  Second, `InsufficientData` covers two cases, a status the provider reports so and a listed volume its status
-  listing left out, and the verdict is the same for both: `none` in every state but `Error`. The command reads no instance, no host report and no
+  Second, `InsufficientData` covers three cases, a status the provider reports so, a listed volume its status
+  listing left out and a listed volume whose status is a word the listing does not know, and the verdict is the
+  same for all three: `none` in every state but `Error`. The command reads no instance, no host report and no
   store record: it shows nothing of the instance listing and judges no shard.
 - **Expected invariant:** no shard row changes `target` on control-plane evidence; a shard whose plan needs that
   evidence reads `StandbyUnknown` or `OwnerUnknown`, or carries the blocker `ControlPlaneUnavailable`; a shard
@@ -626,7 +627,8 @@
     `pages` covers, as below.
   - `item <n> of <action> is a row the listing cannot read ...`,
     `answered HTTP 200 with a reply the listing cannot use` and every other status or code: the provider's rows
-    or reply. `<n>` counts the action's rows in the order EC2 returned them. Escalate to `{escalation_owner}`
+    or reply. `<n>` counts the action's rows in the order EC2 returned them, and a line on a row ends with the
+    volume ID or instance ID that the row holds, where it holds one. Escalate to `{escalation_owner}`
     with the line.
   - No line beside a false `complete.instances` or `complete.volumes`: take step 1's directory branch only
     where the document reads `directory_version` null or its rows read `Unobserved` with source `Directory`

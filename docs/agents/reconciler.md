@@ -3224,7 +3224,8 @@ status, where a row of its own shard would page `volume-lost`.
 `part.volumes.unknown` also counts a volume of this zone that the
 tick's complete listing leaves out, as it does a deleted volume, or shows
 in a state other than `error` with no status value: the status
-`insufficient-data`, or no row in the status listing. It counts so each
+`insufficient-data`, a status word the listing does not know, or no row in
+the status listing. It counts so each
 volume that the tick's loss judgements read, once: a read shard's active
 volume, the spare its record names, the volume that its receipt of a later
 generation records as created, and, on a tick whose judgements look it up,
@@ -5322,16 +5323,20 @@ read every shard can print a `store:` line.
   `DescribeInstanceStatus` as the action of the instance listing. An
   instance row whose zone field is present and is not the configured
   zone's name ends the instance listing as a row it cannot read: the
-  listing reads `Unlisted`, and the line names the row by its place,
-  `item <n> of DescribeInstanceStatus is a row the listing cannot read, or one that differs from an earlier row of its volume or instance`.
-  A row with no zone field passes this check. A
+  listing reads `Unlisted`, and the line names the row by its place and
+  ends with the instance ID the row holds,
+  `item <n> of DescribeInstanceStatus is a row the listing cannot read, or one that differs from an earlier row of its volume or instance; the row holds the ID <id>`.
+  A row with no zone field passes this check. A status check whose word the
+  listing does not know ends no listing: it reads as `insufficient-data`,
+  which makes no host live and none lost, and the row lists. A
   source that returned `Unlisted` and kept no failure reads
   `the listing failed and names no cause`. A listing that returned its
   rows and that the loop's read then refused prints no line.
 
-A line holds a key, an action, a fault and, for the store, the first lost
+A line holds a key, an action, a fault, the volume ID or instance ID of a
+refused row and, for the store, the first lost
 call's action, stage, step, I/O kind and time, and no record value and no
-reply body. The loop's decisions read a failed store read as `Unavailable`
+other part of a reply's body. The loop's decisions read a failed store read as `Unavailable`
 and a failed listing as `Unlisted`, with or without the line. `status.json`
 carries the store's fault in the `error` of each row that reads
 `Unavailable`, where the tick's failed store reads returned one fault
@@ -5539,7 +5544,7 @@ further page:
 | `<action> answered HTTP <status> with no error code` | A reply of another status whose body holds no EC2 error code of at most 64 letters, digits and periods. |
 | `<action> answered HTTP 200 with a reply the listing cannot use` | The body is no one document of the action, holds no set of items, or carries a continuation token that is malformed or already followed. |
 | `<action> holds a further page behind the page bound of <pages>` | The `pages` stop: the action needs more pages than the `pages` the command loaded. |
-| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a status, a size or a tag set outside the forms the listing reads, in a volume row or a volume status row a zone field that is present and is not the configured zone's name, or a second row that names the volume in another form. |
+| `item <n> of <action> is a row the listing cannot read, or one that differs from an earlier row of its volume or instance` | The `<n>`th row of the action's replies, counted from 1 across its pages: a volume ID, a state, a size or a tag set outside the forms the listing reads, a volume status row with no status, in a volume row or a volume status row a zone field that is present and is not the configured zone's name, or a second row that names the volume in another form. The line ends `; the row holds the ID <id>` where the row holds a volume ID of at most 64 letters, digits and hyphens. A status word the listing does not know ends no listing ([the command's limits](#verdict-output) say how it reads). |
 
 `<action>` is `DescribeVolumes` or `DescribeVolumeStatus`, `<time>` is the
 time from the start of that page's request, and `<kind>` is the operating
@@ -5567,11 +5572,13 @@ The command has two limits:
   [RB-route-device](../runbooks/failover/RB-route-device.md#decision-table)
   reads it, beside that guide's joined volume listings and the shard's
   record.
-- `InsufficientData` covers two cases. The volume listing returns one result
-  for both describe actions, and a listed volume that the status listing
-  leaves out reads `InsufficientData` as a volume the provider reports so
-  does. The read stays complete and the verdict is the same for both: `none`
-  in every state but `Error`.
+- `InsufficientData` covers three cases. The volume listing returns one result
+  for both describe actions. A listed volume that the status listing
+  leaves out, and one whose status is a word the listing does not know, as
+  a word that EC2 adds would be, each read `InsufficientData` as a volume the
+  provider reports so does, and the line shows neither which case holds nor
+  the word. The read stays complete and the verdict is the same for all
+  three: `none` in every state but `Error`.
 
 The command reads the volume listing and nothing else: no instance, no host
 report and no store record. It judges no shard, since a shard's judgement

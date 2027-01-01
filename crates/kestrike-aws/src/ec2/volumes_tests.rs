@@ -637,6 +637,33 @@ fn a_zone_listing_joins_every_volume_page_with_its_status_as_reported() {
     assert!(start + DEADLINE <= deadline && deadline <= end + DEADLINE);
 }
 
+/// A status text outside the words the adapter knows reads as no value and
+/// takes no row away: the authored pages with one volume's status turned to
+/// such a text list every other row as reported and that volume with
+/// `insufficient-data`. The volume is in turn the one that reads `ok`,
+/// `warning` and `impaired`. The texts are a word of no meaning to the
+/// adapter and the known word in upper case, with a space ahead of it and
+/// with a line end behind it.
+#[test]
+fn a_status_outside_the_known_words_reads_insufficient_data_beside_every_other_row() {
+    for (volume, word) in ["ok", "warning", "impaired"].into_iter().enumerate() {
+        let mut expected = authored();
+        expected[volume].condition.status = VolumeStatus::InsufficientData;
+        let from = format!("<status>{word}<");
+        for text in [
+            "throttled".to_owned(),
+            word.to_uppercase(),
+            format!(" {word}"),
+            format!("{word}\n"),
+        ] {
+            let to = format!("<status>{text}<");
+            let (view, replay) = zone(zone_page(3, &from, &to), 3);
+            assert_eq!(view.as_ref(), Ok(&expected), "{text:?}");
+            assert_eq!(replay.sent().len(), 5, "{text:?}");
+        }
+    }
+}
+
 /// A fault on any of the five pages leaves the whole zone unlisted, with no
 /// partial view, and the read sends no page after the faulted one.
 #[test]
@@ -803,6 +830,7 @@ fn a_reply_whose_rows_name_another_zone_is_unlisted() {
     let first = Refusal::Row {
         action: "DescribeVolumes",
         item: 1,
+        id: Some("vol-00000000000000a01".to_owned()),
     };
     assert_eq!(refused(answers(&bodies), 3), Some(first));
 }
@@ -841,8 +869,8 @@ fn another_zone_s_rows_without_a_recorded_volume_are_no_listing() {
 /// unlisted, and the read sends no page after the one that holds the row.
 /// The adapter holds the row by its place in reply order: it opens the
 /// second volume page, behind the two rows of the first. The held refusal
-/// prints as the line of a refused row, which names the action and the
-/// place.
+/// prints as the line of a refused row, which names the action, the place
+/// and the ID the row holds.
 #[test]
 fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted() {
     let bodies = one_row_of_another_zone(1);
@@ -852,11 +880,12 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted() {
     let third = Refusal::Row {
         action: "DescribeVolumes",
         item: 3,
+        id: Some("vol-00000000000000a03".to_owned()),
     };
     assert_eq!(
         third.to_string(),
         "item 3 of DescribeVolumes is a row the listing cannot read, or one that differs from an \
-         earlier row of its volume or instance"
+         earlier row of its volume or instance; the row holds the ID vol-00000000000000a03"
     );
     assert_eq!(refused(answers(&bodies), 3), Some(third));
 }
@@ -869,22 +898,25 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_zone_unlisted() {
 /// the status rows.
 #[test]
 fn a_status_row_of_another_zone_leaves_the_zone_unlisted() {
-    let status = |item| Refusal::Row {
+    let status = |item, id: &str| Refusal::Row {
         action: "DescribeVolumeStatus",
         item,
+        id: Some(id.to_owned()),
     };
     let bodies = one_row_of_another_zone(3);
     let (view, replay) = zone(answers(&bodies), 3);
     assert_eq!(view, Err(Unlisted), "a listed volume's status");
     assert_eq!(replay.sent().len(), 4);
-    assert_eq!(refused(answers(&bodies), 3), Some(status(1)));
+    let first = status(1, "vol-00000000000000a01");
+    assert_eq!(refused(answers(&bodies), 3), Some(first));
     let dropped = "<volumeId>vol-00000000000000a99</volumeId>\n            ";
     let from = format!("{dropped}{NAMED}");
     let to = format!("{dropped}{OTHER}");
     let (view, replay) = zone(zone_page(4, &from, &to), 3);
     assert_eq!(view, Err(Unlisted), "an unlisted volume's status");
     assert_eq!(replay.sent().len(), 5);
-    assert_eq!(refused(zone_page(4, &from, &to), 3), Some(status(6)));
+    let sixth = status(6, "vol-00000000000000a99");
+    assert_eq!(refused(zone_page(4, &from, &to), 3), Some(sixth));
 }
 
 /// A zone field lists only where its text is exactly the listing's name.
@@ -1197,13 +1229,13 @@ fn each_zone_read_lists_its_own_replies_and_a_failed_read_is_unlisted() {
     }
 }
 
-/// A volume ID `VolumeId` refuses, an undocumented state or status, a
-/// volume without its state or attachment set, a status item without its
-/// status, two differing statuses or two differing rows for one volume, a
-/// page without its set, a set holding text and a token holding an element
-/// each leave the zone unlisted, and the read sends no page after the
-/// refused one. A zone other than the configured one is unlisted before any
-/// request.
+/// A volume ID `VolumeId` refuses, an undocumented state, a volume without
+/// its state or attachment set, a status item without its status or with a
+/// blank one, two differing statuses or two differing rows for one volume,
+/// a page without its set, a set holding text and a token holding an
+/// element each leave the zone unlisted, and the read sends no page after
+/// the refused one. A zone other than the configured one is unlisted before
+/// any request.
 #[test]
 fn an_unreadable_value_leaves_the_zone_unlisted() {
     let cases = [
@@ -1221,7 +1253,7 @@ fn an_unreadable_value_leaves_the_zone_unlisted() {
             "<state>in-use</state>",
         ),
         ("no attachment set", 0, "<attachmentSet/>", "<attachments/>"),
-        ("status", 3, "<status>warning", "<status>degraded"),
+        ("blank status", 3, "<status>warning<", "<status> \n<"),
         ("no volume status", 3, "volumeStatus>", "volumeHealth>"),
         ("status volume ID", 4, "vol-00000000000000a99", "volume-a99"),
         (
@@ -1250,13 +1282,6 @@ fn an_unreadable_value_leaves_the_zone_unlisted() {
             2,
             "<status>creating",
             "<status>CREATING",
-        ),
-        ("padded status", 3, "<status>warning<", "<status>warning <"),
-        (
-            "status in upper case",
-            3,
-            "<status>warning",
-            "<status>Warning",
         ),
         (
             "padded volume ID",
@@ -1520,11 +1545,26 @@ fn an_empty_page_with_a_token_continues_the_listing() {
     );
 }
 
-/// A status repeated with the same value for one volume lists once.
+/// A status repeated with the same value for one volume lists once. A
+/// status text outside the known words has the value of
+/// `insufficient-data`, so a row of each, or two rows of two such texts,
+/// repeat one value. Ahead of a row that reads `ok` such a text is another
+/// value, and the zone is unlisted.
 #[test]
 fn a_repeated_identical_status_lists_the_volume_once() {
     let script = zone_page(4, "vol-00000000000000a99", "vol-00000000000000a06");
     assert_eq!(zone(script, 3).0, Ok(authored()));
+    let ahead = |id: &str, texts: &[&str]| {
+        let rows: String = texts.iter().map(|text| status_row(id, text)).collect();
+        let mut bodies = zone_bodies();
+        bodies[4] = prepended(&bodies[4], "volumeStatusSet", &rows);
+        zone(answers(&bodies), 3).0
+    };
+    let (unvalued, sound) = ("vol-00000000000000a04", "vol-00000000000000a06");
+    assert_eq!(ahead(unvalued, &["throttled"]), Ok(authored()));
+    assert_eq!(ahead(unvalued, &["throttled", "paused"]), Ok(authored()));
+    assert_eq!(ahead(sound, &["ok"]), Ok(authored()));
+    assert_eq!(ahead(sound, &["throttled"]), Err(Unlisted));
 }
 
 /// A client of a region whose name the zone's name does not extend in the
@@ -2519,19 +2559,69 @@ fn a_page_behind_the_bound_is_held_with_its_action_and_the_bound() {
     );
 }
 
-/// A row the adapter refuses is held with its action and its place in reply order, counted from 1 across the
-/// pages: a row of an undocumented state, and a second row of a listed volume in another state, each placed
-/// first on the third volume page behind the four rows of the first two.
+/// A row the adapter refuses is held with its action, its place in reply order, counted from 1 across the
+/// pages, and its volume ID: a row of an undocumented state, and a second row of a listed volume in another
+/// state, each placed first on the third volume page behind the four rows of the first two.
 #[test]
 fn a_refused_row_is_held_with_its_action_and_its_place_in_reply_order() {
-    let fifth = Some(Refusal::Row {
+    let fifth = |id: &str| Refusal::Row {
         action: "DescribeVolumes",
         item: 5,
-    });
-    let undocumented = volume_row("vol-00000000000000b01", "migrating", &[]);
-    assert_eq!(refused(with_third_page_row(&undocumented), 3), fifth);
-    let differing = volume_row("vol-00000000000000a02", "error", &[]);
-    assert_eq!(refused(with_third_page_row(&differing), 3), fifth);
+        id: Some(id.to_owned()),
+    };
+    for (id, state) in [
+        ("vol-00000000000000b01", "migrating"),
+        ("vol-00000000000000a02", "error"),
+    ] {
+        let row = volume_row(id, state, &[]);
+        assert_eq!(refused(with_third_page_row(&row), 3), Some(fifth(id)));
+    }
+}
+
+/// A refused row's line ends with the ID the row holds, behind the action and the place: of a volume row in an
+/// undocumented state, of a volume row whose ID `VolumeId` refuses, and of a status row with no status. The ID is
+/// outside text, so a line holds one of at most 64 ASCII letters, digits and hyphens. A longer one, one with a
+/// space, a line end, an escape character or a letter outside ASCII, an empty one, and a row with no ID element or
+/// with two each leave the line with the action and the place alone.
+#[test]
+fn a_refused_row_s_line_names_its_id_only_as_64_letters_digits_and_hyphens() {
+    let line = |answers: Vec<Answer>| refused(answers, 3).unwrap().to_string();
+    let fifth = "item 5 of DescribeVolumes is a row the listing cannot read, or one that differs from an \
+                 earlier row of its volume or instance";
+    let named = |id: &str| format!("{fifth}; the row holds the ID {id}");
+    let of = |id: &str| line(with_third_page_row(&volume_row(id, "migrating", &[])));
+    let longest = "vol-".to_owned() + &"b".repeat(60);
+    assert_eq!(longest.len(), 64);
+    for id in ["vol-00000000000000b01", "VOL-b01", longest.as_str()] {
+        assert_eq!(of(id), named(id));
+    }
+    let statusless = zone_page(
+        4,
+        "<status>insufficient-data</status>\n                <details>",
+        "<details>",
+    );
+    assert_eq!(
+        line(statusless),
+        "item 4 of DescribeVolumeStatus is a row the listing cannot read, or one that differs from an \
+         earlier row of its volume or instance; the row holds the ID vol-00000000000000a04"
+    );
+    let longer = format!("{longest}b");
+    for id in [
+        longer.as_str(),
+        "vol-b01 ",
+        "vol-b01&#10;item",
+        "vol-b01\u{9b}31m",
+        "vol-b\u{f6}1",
+        "",
+    ] {
+        assert_eq!(of(id), fifth, "{id:?}");
+    }
+    let row = volume_row("vol-00000000000000b01", "migrating", &[]);
+    let element = "<volumeId>vol-00000000000000b01</volumeId>";
+    for elements in [String::new(), element.repeat(2)] {
+        let row = row.replacen(element, &elements, 1);
+        assert_eq!(line(with_third_page_row(&row)), fifth, "{elements:?}");
+    }
 }
 
 /// The adapter holds a refusal from an `Unlisted` zone listing until its next zone listing starts: none before

@@ -6,10 +6,14 @@
 //!
 //! The view holds each instance in reply order with its state and its
 //! system and instance status checks as the reply gives them;
-//! `zone_loop::evidence::host_evidence` turns them into verdicts. An
+//! `zone_loop::evidence::host_evidence` turns them into verdicts. A check
+//! whose text is outside the documented values, one in another letter case
+//! or with a space at its edge included, reads `insufficient-data`, the
+//! value of a check with no result yet: the listing keeps the row and every
+//! other row, since that value makes no host live and none lost. An
 //! instance row repeated with the same state and checks lists again in
-//! reply order. An instance ID that `InstanceId` refuses, a state or check
-//! outside the documented values, two differing rows for one instance of
+//! reply order. An instance ID that `InstanceId` refuses, a state outside
+//! the documented values, a check that is absent or blank, two differing rows for one instance of
 //! any workload in the zone, and any page failure make the view `Unlisted`, never a view with instances
 //! missing, so under LOST-NEEDS-TWO-CLASSES every host the directory has
 //! not retired reads `Unknown`. A zone other than the listing's is
@@ -19,8 +23,9 @@
 //! A row that names another availability zone makes the view `Unlisted`:
 //! a row that holds an `availabilityZone` field whose text is not exactly
 //! the listing's name (`ZoneListing::check_row`). The adapter holds the
-//! row as `Refusal::Row`, with the action and the row's place in reply
-//! order, as it holds any row it refuses. Each request is filtered by the
+//! row as `Refusal::Row`, with the action, the row's place in reply order
+//! and the instance ID the row holds, as it holds any row it refuses. Each
+//! request is filtered by the
 //! zone's name, so such a row is the one sign a reply gives that it is not
 //! the zone's listing. The zone loop counts a host's instance absent from
 //! a whole listing that omits it, once a numbered tick
@@ -51,6 +56,7 @@ use crate::wire::Wire;
 const ZONE_INSTANCES: Describe = Describe {
     action: "DescribeInstanceStatus",
     set: "instanceStatusSet",
+    id: "instanceId",
     params: &[("IncludeAllInstances", "true")],
     per_page: "1000",
 };
@@ -141,14 +147,16 @@ fn instance_state(text: &str) -> Option<InstanceState> {
     })
 }
 
+/// The check `text` states, `None` for a blank text. `insufficient-data`
+/// and every text outside the other documented words read as no value.
 fn status_check(text: &str) -> Option<StatusCheck> {
     Some(match text {
         "ok" => StatusCheck::Ok,
         "impaired" => StatusCheck::Impaired,
-        "insufficient-data" => StatusCheck::InsufficientData,
         "initializing" => StatusCheck::Initializing,
         "not-applicable" => StatusCheck::NotApplicable,
-        _ => return None,
+        blank if blank.trim().is_empty() => return None,
+        _ => StatusCheck::InsufficientData,
     })
 }
 

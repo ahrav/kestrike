@@ -94,11 +94,12 @@ fn read_held(bodies: &[String]) -> (Result<Vec<Instance>, Unlisted>, usize, Opti
 }
 
 /// The refusal of the `item`th row of a listing's replies, counted from 1
-/// across its pages.
-fn row_refused(item: usize) -> Refusal {
+/// across its pages, which holds the instance ID `id`.
+fn row_refused(item: usize, id: &str) -> Refusal {
     Refusal::Row {
         action: "DescribeInstanceStatus",
         item,
+        id: Some(id.to_owned()),
     }
 }
 
@@ -157,6 +158,31 @@ fn a_zone_listing_holds_every_instance_page_as_reported() {
     assert!(start + DEADLINE <= deadline && deadline <= end + DEADLINE);
 }
 
+/// A check text outside the words the adapter knows reads as no value and
+/// takes no row away: the authored pages with one check of one instance
+/// turned to such a text list every other row as reported and that check
+/// with `insufficient-data`, the instance's other check as the reply gives
+/// it. The check is in turn the system check of one instance and the
+/// instance check of another. The texts are a word of no meaning to the
+/// adapter and the known word in upper case, with a space ahead of it and
+/// with a line end behind it.
+#[test]
+fn a_check_outside_the_known_words_reads_insufficient_data_beside_every_other_row() {
+    use StatusCheck::{InsufficientData, Ok as Passed};
+    let (mut system, mut own) = (authored(), authored());
+    (system[1].system_check, system[1].instance_check) = (InsufficientData, Passed);
+    (own[5].system_check, own[5].instance_check) = (InsufficientData, InsufficientData);
+    let bodies = bodies();
+    for (page, expected) in [(0, system), (1, own)] {
+        for text in ["degraded", "IMPAIRED", " impaired", "impaired\n"] {
+            let to = format!("<status>{text}<");
+            let (view, replay) = read(edited(&bodies, page, "<status>impaired<", &to), 3);
+            assert_eq!(view.as_ref(), Ok(&expected), "{text:?} on page {page}");
+            assert_eq!(replay.sent().len(), 3, "{text:?} on page {page}");
+        }
+    }
+}
+
 /// A fault on any page leaves the whole listing unlisted, never a listing
 /// with instances missing, and the read sends no page after the faulted
 /// one.
@@ -203,17 +229,18 @@ fn a_page_set_past_the_bound_is_unlisted_without_its_last_page() {
     assert_eq!(replay.sent().len(), 2);
 }
 
-/// An instance ID `InstanceId` refuses, an undocumented state or check, an
-/// instance without its state or a check, a page without its set, a set or
-/// a state holding text, and a token holding an element each leave the
-/// listing unlisted, and the read sends no page after the refused one. A
-/// zone other than the configured one is unlisted before any request.
+/// An instance ID `InstanceId` refuses, an undocumented state, an instance
+/// without its state or a check or with a blank check, a page without its
+/// set, a set or a state holding text, and a token holding an element each
+/// leave the listing unlisted, and the read sends no page after the refused
+/// one. A zone other than the configured one is unlisted before any
+/// request.
 #[test]
 fn an_unreadable_value_leaves_the_instances_unlisted() {
     let cases = [
         ("instance ID", "i-1a2b3c4d", "i-1A2B3C4D"),
         ("state name", "<name>stopped", "<name>hibernated"),
-        ("check", "<status>impaired", "<status>degraded"),
+        ("blank check", "<status>impaired<", "<status> \n<"),
         ("system check", "systemStatus>", "systemHealth>"),
         ("instance check", "instanceStatus>", "instanceHealth>"),
         ("state", "instanceState>", "instanceStage>"),
@@ -227,12 +254,6 @@ fn an_unreadable_value_leaves_the_instances_unlisted() {
         ("padded instance ID", "i-1a2b3c4d<", "i-1a2b3c4d <"),
         ("padded state name", "<name>stopped", "<name> stopped"),
         ("state name in upper case", "<name>stopped", "<name>Stopped"),
-        ("padded check", "<status>impaired<", "<status>impaired\n<"),
-        (
-            "check in upper case",
-            "<status>impaired",
-            "<status>IMPAIRED",
-        ),
         (
             "instance ID element in another letter case",
             "instanceId>",
@@ -312,8 +333,11 @@ fn a_client_of_another_service_or_region_builds_no_instance_adapter() {
 }
 
 /// An instance row repeated unchanged on a later page lists again in reply
-/// order. A repeat on a page that carries a token, which differs in its
-/// state, in either check, or in one check while both fold to the same
+/// order. A check text outside the known words has the value of
+/// `insufficient-data`, so two rows that differ in those two texts alone
+/// are one row repeated. A repeat on a page that carries a token, which
+/// differs in its state, in either check, a text outside the known words
+/// beside `ok` included, or in one check while both fold to the same
 /// `Instance::checks`, leaves the listing unlisted with no later page sent.
 /// Each differing row lists on its own.
 #[test]
@@ -332,6 +356,16 @@ fn a_repeated_instance_row_lists_again_and_a_differing_one_is_unlisted() {
     let (view, replay) = repeated(&same);
     assert_eq!(view, Ok(expected));
     assert_eq!(replay.sent().len(), 3);
+    let unvalued = row(
+        "i-1a2b3c4d",
+        (16, "running"),
+        ("degraded", "failed"),
+        ("impaired", "failed"),
+    );
+    let mut expected = authored();
+    let copy = expected[5];
+    expected.insert(3, copy);
+    assert_eq!(repeated(&unvalued).0, Ok(expected));
     let second = "i-0000000000000a002";
     let cases = [
         (
@@ -352,6 +386,10 @@ fn a_repeated_instance_row_lists_again_and_a_differing_one_is_unlisted() {
             row(first.0, first.1, ("ok", "passed"), ("impaired", "failed")),
         ),
         (
+            "system check outside the known words",
+            row(first.0, first.1, ("degraded", "failed"), ("ok", "passed")),
+        ),
+        (
             "instance check under an impaired system check",
             row(
                 second,
@@ -368,7 +406,7 @@ fn a_repeated_instance_row_lists_again_and_a_differing_one_is_unlisted() {
         assert_eq!(view, Err(Unlisted), "{name}");
         assert_eq!(replay.sent().len(), 2, "{name}");
     }
-    let folded = read(vec![ok(&single(&cases[3].1))], 1).0.unwrap()[0];
+    let folded = read(vec![ok(&single(&cases[4].1))], 1).0.unwrap()[0];
     assert_eq!(folded.checks(), authored()[1].checks());
 }
 
@@ -535,7 +573,7 @@ fn another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing() {
     let (view, sent, refusal) = read_held(&naming(&bodies, OTHER));
     assert_eq!(view, Err(Unlisted), "a whole view without {configured}");
     assert_eq!(sent, 1);
-    assert_eq!(refusal, Some(row_refused(1)));
+    assert_eq!(refusal, Some(row_refused(1, "i-0000000000000a001")));
 }
 
 /// One row of another zone among the zone's own rows leaves the listing
@@ -543,8 +581,8 @@ fn another_zone_s_rows_without_a_configured_host_s_instance_are_no_listing() {
 /// The adapter holds the row by its place in reply order across the pages:
 /// the first row of the second page is the fourth row, behind the three of
 /// the first page, and the last row of the third page is the ninth. The
-/// held refusal prints as the line of a refused row, which names the action
-/// and the place. A repeat of the first page's first instance that opens
+/// held refusal prints as the line of a refused row, which names the
+/// action, the place and the ID the row holds. A repeat of the first page's first instance that opens
 /// the second page, equal to it in ID, state and both checks and of another
 /// zone, is refused as the fourth row too: the zone alone refuses it, since
 /// the same row of the zone's own lists again. With a row of the zone that
@@ -560,16 +598,15 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
     let (view, sent, refusal) = read_held(&one_renamed(bodies(), 1, false));
     assert_eq!(view, Err(Unlisted), "the first row of the second page");
     assert_eq!(sent, 2);
-    assert_eq!(refusal, Some(row_refused(4)));
     assert_eq!(
-        row_refused(4).to_string(),
+        refusal.unwrap().to_string(),
         "item 4 of DescribeInstanceStatus is a row the listing cannot read, or one that differs from \
-         an earlier row of its volume or instance"
+         an earlier row of its volume or instance; the row holds the ID i-0000000000000a004"
     );
     let (view, sent, refusal) = read_held(&one_renamed(bodies(), 2, true));
     assert_eq!(view, Err(Unlisted), "the last row of the third page");
     assert_eq!(sent, 3);
-    assert_eq!(refusal, Some(row_refused(9)));
+    assert_eq!(refusal, Some(row_refused(9, "i-0000000000000a008")));
     let again = row(
         "i-0000000000000a001",
         (16, "running"),
@@ -582,7 +619,7 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
     let (view, sent, refusal) = read_held(&bodies);
     assert_eq!(view, Err(Unlisted), "a repeat of a listed instance");
     assert_eq!(sent, 2);
-    assert_eq!(refusal, Some(row_refused(4)));
+    assert_eq!(refusal, Some(row_refused(4, "i-0000000000000a001")));
     let unread = row(
         "i-0000000000000a002",
         (16, "hibernated"),
@@ -594,7 +631,7 @@ fn a_row_of_another_zone_among_the_zone_s_own_leaves_the_instances_unlisted() {
     let (view, sent, refusal) = read_held(&bodies);
     assert_eq!(view, Err(Unlisted), "an unreadable row ahead of the repeat");
     assert_eq!(sent, 2);
-    assert_eq!(refusal, Some(row_refused(4)));
+    assert_eq!(refusal, Some(row_refused(4, "i-0000000000000a002")));
 }
 
 /// A zone field lists only where its text is exactly the listing's name.
@@ -616,7 +653,11 @@ fn a_zone_field_that_reads_other_than_the_listing_s_name_leaves_the_instances_un
         let (view, sent, refusal) = read_held(&bodies);
         assert_eq!(view, Err(Unlisted), "{form}");
         assert_eq!(sent, 2, "{form}");
-        assert_eq!(refusal, Some(row_refused(4)), "{form}");
+        assert_eq!(
+            refusal,
+            Some(row_refused(4, "i-0000000000000a004")),
+            "{form}"
+        );
     }
 }
 

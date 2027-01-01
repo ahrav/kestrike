@@ -12,9 +12,11 @@
 //! - A read returns every row its replies hold for the volumes or
 //!   instances it lists, or `Unlisted`; a failed, throttled, timed-out or
 //!   incomplete read is never a listing. States, statuses and checks are
-//!   the replies' values, except that the zone volume read gives a volume
-//!   the status listing leaves out `insufficient-data` and drops the status
-//!   of a volume the volume listing leaves out. The loop decides loss from
+//!   the replies' values, with two exceptions, each read as
+//!   `insufficient-data`: the status of a volume the status listing leaves
+//!   out, and a status or check text outside the documented values. The
+//!   zone volume read drops the status of a volume the volume listing
+//!   leaves out. The loop decides loss from
 //!   these observations, under LOSS-NEEDS-EVIDENCE for volumes and
 //!   LOST-NEEDS-TWO-CLASSES for hosts.
 //! - SURVEY-WRITES-NOTHING: `Volumes` and `Instances` send only

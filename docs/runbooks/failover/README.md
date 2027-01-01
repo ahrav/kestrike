@@ -1611,9 +1611,11 @@ that the shell's environment and the profile's configuration set and run the AWS
 alias or function the shell defines under `aws`, as the store read does; that selects the endpoint of
 `{region}` and authenticates no account. Each listing is sorted with equal rows read once, and a row passes
 only as one volume id with one state (`creating`, `available`, `in-use`, `deleting`, `deleted`, `error`) or
-one status (`ok`, `warning`, `impaired`, `insufficient-data`), the words the reconciler's listing takes: a
+one status (`ok`, `warning`, `impaired`, `insufficient-data`), the words the reconciler's listing knows: a
 row of another shape, and an id that stands twice with two words, is printed on standard error as
-`refused row:` and fails the form. The check reads the id, the state and the status alone. A
+`refused row:` and fails the form. The check reads the id, the state and the status alone. The reconciler's
+listing keeps a volume whose status is another word and reads it as `insufficient-data`, so a status row that
+the form refuses for its word alone ends no listing of the reconciler. A
 volume that the status listing leaves out prints `none` in the place of its status, and a step reads `none`
 as it reads `insufficient-data`: the volume has no health value in every state but `error`. A status row for a volume that the first
 listing lacks prints no line. `listing failed`, with exit status 2, means that the unset of the form's names,
