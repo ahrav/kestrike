@@ -39,8 +39,9 @@
 //!   a load only once no unit or suffix block is unread ([`SlotLoad::installable`]).
 //! - The suffix opening ([`open_suffix`]) certifies, reserves and opens only under a layout the storage's attached
 //!   volume admits and that passes its floor, over a checkpoint whose slot and unit count fit that layout, the rule
-//!   [`SlotReader`] applies to the checkpoint it reads, and over an own recorded suffix no longer than the layout's
-//!   delta region. A log that never opened opens only at a suffix that starts at or above the record's floor, so a
+//!   [`SlotReader`] applies to the checkpoint it reads, and over a chain in which no suffix, the tenure's own or a
+//!   predecessor's, is longer than the layout's delta region (`within_region`). A log that never opened opens
+//!   only at a suffix that starts at or above the record's floor, so a
 //!   replay reads every record the log takes.
 //! - `PlacedBeforeReserved`: [`open_suffix`] requests a reservation only at the tenure's log placement, and
 //!   `SuffixLog::place` places only a log that never opened. A log the tenure opened keeps its place: after the

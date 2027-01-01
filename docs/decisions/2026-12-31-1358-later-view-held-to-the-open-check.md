@@ -61,5 +61,6 @@ refuses as over a record that names a checkpoint (`Check::Named` in
 `crates/kestrike/src/failover/fresh.rs`), with the flip of its own
 tenure and with no page fenced. Reason: the Confirm wrote that record
 back unchanged, which passes the successor rule, and returned a
-tenure over a record that every restart and every takeover refuses.
+tenure over a record that a restart and a takeover refuse at the
+record checks of their first step, where they get that far.
 Provisioning starts a record with an empty ancestry, a suffix reservation and a planned transfer ask a checkpoint, and a clearing drops the ancestry, so none of these writers brings such a record in.

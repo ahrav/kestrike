@@ -56,12 +56,16 @@
 //!   mismatch, `persist` returns an error before `Fresh::run` writes to the local record, the volume record or the
 //!   device.
 //! - RetainedRefusal: a refusal from the activation write onward that requests a flip calls
-//!   [`LocalRecords::retain_refusal`], so the next restart refuses at its local-record step with `Local::Retained` and
-//!   requests the flip. A refusal on an unknown bump outcome calls `retain_refusal` before `Fresh::run` returns.
+//!   [`LocalRecords::retain_refusal`], so the next restart that reaches its local-record step refuses there with
+//!   `Local::Retained` and requests the flip. A refusal on an unknown bump outcome calls `retain_refusal` before
+//!   `Fresh::run` returns.
 //!   Every other end of a run, the end of its process included, writes no retention. A failed retention refuses with
-//!   [`Check::Retention`] and removes the local record, so that restart refuses with `Local::Absent`; when the removal
+//!   [`Check::Retention`] and removes the local record, so a restart that reaches that step refuses with
+//!   `Local::Absent`; when the removal
 //!   also fails, restart runs on the volume behind the refusal, a failed medium command where the activation write
-//!   refused. Later fresh and restart starts of a retained attachment refuse at or before their local-record step,
+//!   refused. A restart whose record checks refuse first answers them, ahead of the local record and whatever the
+//!   marker holds: over a suffix under no checkpoint, which the Confirm's read refused, it answers `SuffixOnly`
+//!   with no flip. Later fresh and restart starts of a retained attachment refuse at or before their local-record step,
 //!   preserving the request's target. A rerun at `E = 0` stopped by a retained refusal requests the recovery target of
 //!   the unknown bump that caused the retention.
 //! - ACTIVATION-INERT: the activation unit carries no authority. The acknowledged bump and the fresh Report are the
@@ -202,7 +206,8 @@ pub enum Check {
     /// The shard record names another `(g, owner, E)` or another active volume.
     Superseded,
     /// The Confirm's reread found the shard record naming a checkpoint, which this tenure's empty volume does not
-    /// hold, or a suffix under no checkpoint, which no restart or takeover accepts.
+    /// hold, or a suffix under no checkpoint, which a restart and a takeover refuse at the record checks of their
+    /// first step, where they get that far (`SuffixOnly`).
     Named,
     Fencing(FencingRefusal),
     Fence(Withdraw),
