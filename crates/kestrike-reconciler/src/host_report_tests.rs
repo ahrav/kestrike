@@ -139,6 +139,36 @@ fn a_report_of_schema_17_prints_the_declared_gauge_and_one_of_schema_16_no_membe
     assert_eq!(declared(&accepted(&contract, "owner-serving")), None);
 }
 
+/// An entry prints each of its four counts of failed commands from the count's own field. The first entry states
+/// more failed commands than a byte holds, 301 reads and 300 writes, beside the two bytes at 254, so a print that
+/// gives a byte for a count in 32 bits, or one count for the other, fails. The second states the two bytes alone,
+/// as an entry of an owner process at link version 13 does, and prints each count in 32 bits as `null`, so a print
+/// that gives the byte where the count is absent fails.
+#[test]
+fn an_entry_prints_each_count_of_failed_commands_from_its_own_field() {
+    let contract: Value = serde_json::from_str(CONTRACT).unwrap();
+    let mut report = accepted(&contract, "owner-serving");
+    let entry = first(&mut report);
+    (entry.read_errors, entry.write_errors) = (Some(254), Some(254));
+    (entry.read_failed, entry.write_failed) = (Some(301), Some(300));
+    let counts = |report: &HostReport| {
+        let entry = &view(report)["entries"][0];
+        ["read_errors", "write_errors", "read_failed", "write_failed"]
+            .map(|name| entry[name].clone())
+    };
+    assert_eq!(
+        counts(&report),
+        [json!(254), json!(254), json!(301), json!(300)]
+    );
+    let entry = first(&mut report);
+    (entry.read_errors, entry.write_errors) = (Some(1), Some(2));
+    (entry.read_failed, entry.write_failed) = (None, None);
+    assert_eq!(
+        counts(&report),
+        [json!(1), json!(2), Value::Null, Value::Null]
+    );
+}
+
 /// Each label field, set to each variant its table holds, prints the label the contract's table lists at that
 /// variant's place, and the tables are the contract's 25. A row lists its variants in the order of their
 /// codes, so a label that names another variant, and a variant with no label of its own, fails its row.
