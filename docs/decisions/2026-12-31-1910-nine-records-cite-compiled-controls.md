@@ -17,5 +17,6 @@ A record that names a control takes no `no_control` member. Where the reason
 named another fault than the controls plant, its reading stands on in the
 record's `reference`: `attach-refusal-and-persisted-key`,
 `census-and-free-stack-match-an-independent-per-buffer-oracle`,
-`fills-write-every-extent-and-publish-only-complete-objects` and
+`fills-write-every-extent-and-publish-only-complete-objects`,
+`restart-fb-value-passes-the-gate` and
 `staging-record-refused-after-inline-callback-is-never-reused-before-stop`.

@@ -2187,8 +2187,9 @@ fn passes_the_attach_gate(authority: fn(Restarted) -> crate::storage::ServingAut
     assert_eq!((token.exhid, token.key), (own().exhid, own().key));
     assert_eq!((token.generation, token.epoch), expected);
     let log = registry.borrow().log.clone();
+    assert!(!log.is_empty(), "the periodic Reports reach the device");
     assert!(
-        !log.is_empty() && log.iter().all(|command| command.is_report()),
+        log.iter().all(|command| command.is_report()),
         "no Register, Acquire or Preempt-and-Abort at the gate; only the periodic Reports after the crossing: {log:?}"
     );
 }
@@ -2201,11 +2202,11 @@ fn fb_value_passes_the_attach_gate_without_a_gate_command() {
     });
 }
 
-/// The planted authority takes the restart's session and pair and drops its FB value, so the gate registers and acquires
-/// again.
+/// The planted authority holds no FB value, and its machine was issued the token of the restart's session and pair ahead of
+/// the gate. The gate registers and acquires under that token; without one it sends no command.
 #[test]
 #[should_panic(expected = "no Register, Acquire or Preempt-and-Abort at the gate")]
-fn negative_control_a_restart_whose_fb_value_is_dropped_sends_the_gate_its_commands() {
+fn negative_control_a_restart_whose_token_is_issued_ahead_sends_the_gate_its_commands() {
     passes_the_attach_gate(|restarted| {
         crate::storage::ServingAuthority::fixture_pair_under(
             limits(),

@@ -1783,7 +1783,7 @@
             "failover::restart::tests::negative_control_a_restart_that_commands_the_device_after_its_refusal",
             "failover::restart::tests::negative_control_a_restart_that_skips_its_preflights_bumps_before_it_refuses_the_page_cap",
             "failover::restart::tests::negative_control_a_restart_that_skips_its_preflights_takes_a_checkpoint_outside_the_layout",
-            "failover::restart::tests::negative_control_a_restart_whose_fb_value_is_dropped_sends_the_gate_its_commands",
+            "failover::restart::tests::negative_control_a_restart_whose_token_is_issued_ahead_sends_the_gate_its_commands",
             "failover::restart::tests::negative_control_an_unrecorded_holder_fails_the_recorded_holder_refusal",
             "failover::restart::tests::refuse_at_each_check",
             "failover::restart::tests::the_attach_s_size_error_is_a_driver_condition_of_its_own",

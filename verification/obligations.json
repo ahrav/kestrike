@@ -14238,7 +14238,7 @@
           "violation": "a duplicate stands in for no missing write"
         }
       ],
-      "reference": "each extent record's units from the record format; the fixture's payload against the bytes the volume reads back; the device's accepted write tokens; the domain's free units before the replacement; the volume's stale count and the table's pending count; one disposable source patch, which no commit keeps: successful writes return without crediting their completed units. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, storage::sequence_write_tests::a_multi_extent_put_publishes_once_and_reads_back_exactly passed unpatched and failed with the patch at crates/kestrike/src/storage/sequence_write_tests.rs:185: `fill.is_ready(&dev.volume)` read false after the two-extent stream"
+      "reference": "each extent record's units from the record format; the fixture's payload against the bytes the volume reads back; the device's accepted write tokens; the domain's free units before the replacement; the volume's stale count, the table's pending count and the fill's completed units ahead of the repeats; one disposable source patch, which no commit keeps: successful writes return without crediting their completed units. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, storage::sequence_write_tests::a_multi_extent_put_publishes_once_and_reads_back_exactly passed unpatched and failed with the patch at crates/kestrike/src/storage/sequence_write_tests.rs:185: `fill.is_ready(&dev.volume)` read false after the two-extent stream"
     },
     {
       "id": "final-nonunknown-upload-outcomes-ignore-late-terminals",
@@ -17698,7 +17698,7 @@
           "violation": "threshold 3: a detector publishes both targets, and none while it suspects itself"
         }
       ],
-      "reference": "the standby census fixtures and the detector's scripted heartbeats and probe replies; the headroom control runs inside its witness as an in-test computation: a source that reads a missing recovery input as a known zero admits the candidate; the self-suspicion control is a test of its own, whose detector stands at a threshold of three; no production caller samples the headroom or reads the census on this revision"
+      "reference": "the standby census fixtures and the detector's scripted heartbeats and probe replies; the headroom control runs inside its witness as an in-test computation: a source that reads a missing recovery input as a known zero admits the candidate; the self-suspicion control is a test of its own, whose detector stands at a threshold of three; the cases build each headroom from plain inputs and read the census of a detector they drive themselves, with no host agent"
     },
     {
       "id": "host-report-authenticated-bounded-and-authority-free",
@@ -28961,7 +28961,7 @@
       ],
       "controls": [
         {
-          "test": "failover::restart::tests::negative_control_a_restart_whose_fb_value_is_dropped_sends_the_gate_its_commands",
+          "test": "failover::restart::tests::negative_control_a_restart_whose_token_is_issued_ahead_sends_the_gate_its_commands",
           "violation": "no Register, Acquire or Preempt-and-Abort at the gate"
         },
         {
@@ -28969,7 +28969,7 @@
           "violation": "a driver that states neither statement refuses Unsupported"
         }
       ],
-      "reference": "ServingAuthority::restarted and fence.rs gate_step and single_reach_arm"
+      "reference": "ServingAuthority::restarted and fence.rs gate_step and single_reach_arm; the restart's control holds no FB value and a token issued ahead of the gate, under which the gate registers and acquires; one disposable source patch, which no commit keeps: a restart drops its pending fencing-boundary value alone, holds no token and sends the gate no command. On Linux aarch64 at 40c3207ddc536ee917a5680a4e455c82221250ec, failover::restart::tests::fb_value_passes_the_attach_gate_without_a_gate_command passed unpatched and failed with the patch at crates/kestrike/src/failover/restart_tests.rs:2146: `(volume.authority_state(), volume.authority_withdrawal())` read `(PreBoundary, None)` for `(Recovering, None)`"
     },
     {
       "id": "restart-lineage-arm-preempts-after-its-own-bump",

@@ -1077,8 +1077,9 @@ fn a_fill_write_in_a_lent_read_slot_lands_new_old_or_its_damage_row() {
     }
 }
 
-/// Completes the first write of a fill four times and its final write, which is as long, never. Where `counted`, the
-/// volume counts one of the three repeats as a write of the fill.
+/// Completes the first write of a fill four times and its final write, which is as long, never. The three repeats leave the
+/// completed units as they were. Where `counted`, the volume counts one of them as a write of the fill, which makes the
+/// fill ready.
 fn a_fill_whose_final_write_never_completes(counted: bool) {
     let storage = storage();
     let buffers = arena_with(4, 4);
@@ -1120,6 +1121,7 @@ fn a_fill_whose_final_write_never_completes(counted: bool) {
         out.clear();
     }
     let stale = dev.volume.report().stale;
+    let completed = fill.progress(&dev.volume).completed_units;
     for _ in 0..3 {
         dev.control.inject(
             Completion {
@@ -1138,6 +1140,11 @@ fn a_fill_whose_final_write_never_completes(counted: bool) {
     if counted {
         dev.volume
             .count_again(first.unwrap(), BUFFER / IO_UNIT as u32);
+        assert!(
+            fill.is_ready(&dev.volume),
+            "premise: the second count makes the fill ready: {:?}",
+            fill.progress(&dev.volume)
+        );
     }
     assert!(
         dev.volume.report().stale >= stale + 3,
@@ -1145,8 +1152,8 @@ fn a_fill_whose_final_write_never_completes(counted: bool) {
         dev.volume.report()
     );
     let progress = fill.progress(&dev.volume);
-    assert!(
-        progress.completed_units < progress.len_units,
+    assert_eq!(
+        progress.completed_units, completed,
         "a duplicate stands in for no missing write: {progress:?}"
     );
     assert_eq!(

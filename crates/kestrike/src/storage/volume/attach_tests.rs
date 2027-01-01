@@ -1845,7 +1845,8 @@ fn an_attach_at_a_join_size_of_zero_charges_the_bytes_main_charges() {
 
 impl<D: Disk> super::super::Volume<'_, '_, TestPlatform, D> {
     /// Applies a written terminal of `units` units to the write set of `token`'s command once more, as a volume that
-    /// compares no token with the commands it has ended does.
+    /// compares no token with the commands it has ended does. The set that the token was bound to still holds its slot, with
+    /// a command and at least `units` units outstanding: the slot is used without a look at its generation.
     pub(crate) fn count_again(&mut self, token: CommandToken, units: u32) {
         use super::super::super::extent::ExtentLocator;
         use super::super::write::Ending;

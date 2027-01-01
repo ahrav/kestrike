@@ -3183,7 +3183,8 @@ fn report_holder_classification_distinguishes_zero_foreign_and_malformed() {
 /// Submits what `commands` builds for three issuers to a disk that holds `authority`: the persisted pair's host under
 /// another key, another host under the persisted key, and the persisted pair. Each command of the first two refuses
 /// `NotVerified` with no reservation call, but for the other host's `Acquire`: it carries the key alone, and the key is the
-/// persisted one. That command and each of the persisted pair reach the device once and complete.
+/// persisted one. That command and each of the persisted pair reach the device once and complete. The terminal of each
+/// command that the disk accepts is picked ahead of the judgment, so a judgment that fails leaves none on the buffer.
 fn only_the_persisted_pair_is_admitted(
     address: &str,
     authority: Option<crate::bind::AttachAuthority>,
@@ -3225,11 +3226,13 @@ fn only_the_persisted_pair_is_admitted(
             let result =
                 unsafe { disk.submit_reservation(CommandToken::from_raw(1), command, memory) };
             let sent = SCRIPT.with_borrow(|s| s.reservation_calls.len()) - before;
-            if admitted {
-                result.unwrap();
+            if result.is_ok() {
                 let mut out = Vec::with_capacity(1);
                 disk.pick_completions(&mut CompletionSink::new(&mut out, 1));
                 assert_eq!(out.len(), 1);
+            }
+            if admitted {
+                result.unwrap();
                 assert_eq!(sent, 1);
             } else {
                 assert!(bound || (result.is_ok() && sent == 1));

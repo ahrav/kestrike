@@ -3514,10 +3514,16 @@ fn the_staged_terminal_is_held_until_the_proven_stop(prefix: &str, later: Submit
             let accepted = disk.witness().accepted;
 
             for token in 1..3 {
+                let answer = later(&mut disk, kind, token, &mut page);
                 assert_eq!(
-                    (later(&mut disk, kind, token, &mut page), count(submit_call)),
-                    (Err((RefusalReason::DeviceGone, None)), 1),
+                    count(submit_call),
+                    1,
                     "{case:?}: submit {token} after the refused one reaches no native call"
+                );
+                assert_eq!(
+                    answer,
+                    Err((RefusalReason::DeviceGone, None)),
+                    "{case:?}: submit {token} after the refused one"
                 );
             }
             assert_eq!(
