@@ -295,24 +295,25 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
 }
 
 /// A write of the metadata area that ends otherwise than written ends a tenure's second use of its slots, and the case
-/// plants that end at the first turn. A layout of `slots` checkpoint slots then takes as many passes, since each pass
-/// writes a slot of its own and none is freed. The start behind them finds no slot and is the tenure's one refused
-/// start. The tenure ends there as a fault, behind its driver's stop, where nobody asked it to stop. The store then
-/// names the last pass's checkpoint: the captures count from one, and none was abandoned. Three slots are the least
-/// that a layout holds, and four are not.
+/// plants that end at the first turn. It does so in two ways: in each call of the watch, so ahead of the first duties' turn
+/// already, and once behind that turn, so over duties that started clean. A layout of `slots` checkpoint slots then takes
+/// as many passes, since each pass writes a slot of its own and none is freed. The start behind them finds no slot and is
+/// the tenure's one refused start. The tenure ends there as a fault, behind its driver's stop, where nobody asked it to
+/// stop. The store then names the last pass's checkpoint: the captures count from one, and none was abandoned. Three slots
+/// are the least that a layout holds, and four are not.
 /// The pool stays empty, so the passes behind the first come due by the time ceiling in the start commit's tree and by an
 /// owed publication in this one, where the duties start a pass at the ceiling only over a change.
 #[test]
 fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
     let shape = shape();
     let arena = shape.arena(TestPlatform::heap(4096));
-    for slots in [3, 4] {
+    for (slots, ahead) in [(3, true), (4, true), (3, false), (4, false)] {
         let setup = owner_setup();
         let plan = Plan::new(&shape, &[24], 24, slots).unwrap();
         assert_eq!(plan.layout.slots, slots);
         let mut rig = Sim::shaped(&arena, &shape);
         let stop = AtomicBool::new(false);
-        let (mut captures, mut serving) = (None, None);
+        let (mut captures, mut serving, mut planted) = (None, None, false);
         let ended = tenure(
             &mut rig,
             &doubled(),
@@ -320,7 +321,10 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
             &stop,
             &mut |turn| {
                 captures = Some((turn.captures.refused, turn.captures.abandoned));
-                turn.stray();
+                if ahead || (turn.behind && !planted) {
+                    turn.stray();
+                    planted = true;
+                }
                 turn.owed.set(true);
                 if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
                     stop.store(true, Ordering::Release);
@@ -328,7 +332,9 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
             },
         );
         let spent = Exit::Fault("the duties stand at a bound of the plan".to_owned());
-        assert_eq!((ended, captures), (Ok(spent), Some((Some(1), Some(0)))));
+        let refused = Some((Some(1), Some(0)));
+        let arm = format!("{slots} slots, planted ahead of the duties' turn: {ahead}");
+        assert_eq!((ended, captures), (Ok(spent), refused), "{arm}");
         assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
         let (mut client, (shard, ..)) = crate::soak::gated_client(&setup.lock).unwrap();
         let record = client.read::<ShardRecord>(Key::Shard(shard)).unwrap();
@@ -390,31 +396,36 @@ fn a_tenure_whose_owner_withdrew_ends_as_a_fault() {
 /// A thread that comes to run a lane or a helper's job itself behind the tenure's first check ends the tenure as a fault
 /// behind its driver's stop. The rig's start of the driver sets the flag ahead of the lane's start, and then no turn is
 /// watched. The first call of the watch sets it ahead of the capture pool's start, and then neither the duties' turn
-/// behind that call nor a second call runs. `stop` stands unset, so a tenure that took no notice would serve on with the
-/// encode on the owner's thread.
+/// behind that call nor a second call runs. The second call sets it behind the first duties' turn, and then no later turn
+/// is watched. `stop` stands unset, so a tenure that took no notice would serve on with the encode on the owner's thread,
+/// until the case asks it to stop behind a thousand calls.
+///
+/// `calls` states the calls of the watch ahead of the duties' turn and those behind it.
 #[test]
 fn a_thread_that_comes_to_run_a_helper_s_job_itself_ends_the_tenure() {
     let shape = shape();
     let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
     let arena = shape.arena(TestPlatform::heap(4096));
     for flag in [&INLINE_RECOVERY, &PARK_RECOVERY] {
-        for at_start in [true, false] {
+        for (planted, calls) in [(None, [0, 0]), (Some(false), [1, 0]), (Some(true), [1, 1])] {
             let setup = owner_setup();
             let mut rig = Sim::shaped(&arena, &shape);
             let _cleared = Cleared(flag);
-            if at_start {
+            if planted.is_none() {
                 rig.watch = Some(Box::new(|started| flag.set(started.is_some())));
             }
-            let (stop, mut watched) = (AtomicBool::new(false), 0);
+            let (stop, mut watched) = (AtomicBool::new(false), [0, 0]);
             let records = owner_records(&setup);
-            let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
-                watched += 1;
-                flag.set(true);
-                stop.store(watched > 1_000, Ordering::Release);
+            let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+                watched[usize::from(turn.behind)] += 1;
+                if planted == Some(turn.behind) {
+                    flag.set(true);
+                }
+                stop.store(watched[0] > 500, Ordering::Release);
             });
             let itself = "the thread runs a lane or a helper's job itself".to_owned();
-            assert_eq!(ended, Ok(Exit::Fault(itself)));
-            assert_eq!(watched, u32::from(!at_start));
+            assert_eq!(ended, Ok(Exit::Fault(itself)), "planted at {planted:?}");
+            assert_eq!(watched, calls, "planted at {planted:?}");
             assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
         }
     }
