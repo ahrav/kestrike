@@ -5297,7 +5297,7 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         },
         ..SIZES
     };
-    // The wait of each put. Each wait runs rounds past its put's deadline, which `reaching_past` requires of the bound, so a put that no reply ends comes to the comparison of its outcome with the terminal the driver wrote at the deadline.
+    // The wait of each put. The bound of each wait allows rounds past its put's deadline, which `reaching_past` requires, so a put still pending at its deadline comes to the comparison of its outcome with the terminal the driver writes there.
     let wait_us = 80_000;
     scene_sized(0x34B, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
