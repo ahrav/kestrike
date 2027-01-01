@@ -832,9 +832,10 @@ impl<'r, 'l> Orders<'r, 'l> {
 }
 
 /// The orders of `key` over `rows`, whose live rows are `live`, with the `claims`
-/// of every key and the `drops` of the history.
+/// of every key, the `drops` of the history and its activations at their answers,
+/// `restarts`.
 pub(super) fn orders<'r, 'l>(
-    (rows, live, derived): (&'l [&'r Row], &[&'r Row], &'r Derived),
+    (rows, live, derived, restarts): (&'l [&'r Row], &[&'r Row], &'r Derived, &'r [Row]),
     log: &'l ActivationLog,
     key: KeyId,
     claims: &[Claim<'r>],
@@ -885,9 +886,9 @@ pub(super) fn orders<'r, 'l>(
             );
             moves && log.tag(row) == below.tenure && from < activation.at.0 && activation.at.0 < to
         });
-        let restart = rows
+        let restart = restarts
             .iter()
-            .find(|row| row.kind == ActionKind::Restart && Some(row.op) == activation.op);
+            .find(|row| row.responded == Some(activation.at));
         let (true, Some(restart)) = (open, restart) else {
             continue;
         };

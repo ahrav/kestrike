@@ -7,7 +7,7 @@
 use super::action::ActionKind;
 use super::checker::check;
 use super::golden::{A, BODY, HIT, J, K, RECOVERED};
-use super::ids::{CutId, OpId, Tenure};
+use super::ids::{CutId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
 use super::preservation::{NEVER_SERVED, preserved};
 use super::retention_definition::{LIVE_ONLY, LOST, STALE, definition};
@@ -234,6 +234,35 @@ fn captures_that_share_an_operation_are_each_held() {
     let account = preserved(&restored).expect_err("an unserved member");
     let unserved = Some((Obligation::Restart, NEVER_SERVED));
     assert_eq!(account.violated(), unserved);
+}
+
+/// An activation takes effect at its answer. Its request can go out ahead of rows that
+/// the tenure below it still records: the restore stands ahead of the second activation
+/// all the same, and undoes the eviction for it.
+#[test]
+fn an_activation_whose_request_spans_a_restore_stands_behind_it() {
+    let history = "A1 0<A eA T<0 rA (1hA T<0 )1";
+    let recorded = rows(&steps(history)).expect(history);
+    let mut spanned = recorded.clone();
+    for row in &mut spanned {
+        for at in [&mut row.invoked, &mut row.responded, &mut row.custody_end] {
+            *at = at.map(|at| Ordinal(2 * at.0 + 1));
+        }
+    }
+    let restore = spanned.iter().find(|row| row.kind == ActionKind::Restore);
+    let began = restore.expect("the restore").interval().0;
+    let last = spanned
+        .iter_mut()
+        .rfind(|row| row.kind == ActionKind::Restart);
+    last.expect("the second activation").invoked = Some(Ordinal(began - 1));
+    for rows in [recorded, spanned] {
+        let defined = definition(&rows, K).map(|fault| fault.text);
+        assert_eq!(defined, Some(LOST));
+        let Verdict::Violation(failed) = check(&stored(&rows)) else {
+            panic!("the second tenure owes the restored entry");
+        };
+        assert_eq!(failed.rule.text(), LOST);
+    }
 }
 
 /// `history` with `misses` lookups that miss, each open from ahead of step `from` to

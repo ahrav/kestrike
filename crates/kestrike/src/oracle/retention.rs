@@ -715,6 +715,14 @@ fn each_key(
         .filter(|row| !row.evidence.is_recovery())
         .collect();
     let derived = Derived::of(&live, log);
+    // An activation takes effect at its answer, whenever its request went out.
+    let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
+    let restarts = restarts.map(|&row| {
+        let mut answered = row.clone();
+        answered.invoked = None;
+        answered
+    });
+    let restarts: Vec<Row> = restarts.collect();
     let claims = claims(rows, log, drops);
     let drops = drops.iter().filter_map(|&(activation, at)| {
         Some(Dropped {
@@ -735,7 +743,13 @@ fn each_key(
         if recovered || captured {
             visit(
                 key,
-                &mut orders((rows, &live, &derived), log, key, &claims, &drops),
+                &mut orders(
+                    (rows, &live, &derived, &restarts),
+                    log,
+                    key,
+                    &claims,
+                    &drops,
+                ),
             );
         }
     }
