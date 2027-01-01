@@ -8,16 +8,19 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use super::{
-    Answer, Built, DOWN, Due, FILL_AFTER_RESUME, HELD_TURNS, LARGE_FILL, LARGE_FILLED,
-    LARGE_REFUSED, OUTAGE, OUTAGE_CAP_US, Outage, Plant, TestDuties, holding, pass_idle, probed,
-    record_of, requested_with, transfer_request, warm, with_cell, with_plant,
+    Answer, Built, DOWN, Due, FILL_AFTER_RESUME, HELD_TURNS, LARGE, LARGE_FILL, LARGE_FILLED,
+    LARGE_REFUSED, OUTAGE, OUTAGE_CAP_US, Outage, PASS_WALKS, Plant, TestDuties, holding,
+    pass_idle, probed, record_of, requested_with, transfer_request, walk_a_pass, warm, with_cell,
+    with_plant,
 };
 use crate::bind::fixture::ReplayScratch;
 use crate::failover::planned::{Deadline, State as Stage};
 use crate::failover::records::{Host, ShardRecord};
 use crate::failover::report::{ExitStatus, Restart, Resume};
 use crate::failover::serving::{Cause, State};
+use crate::host::recover_tests::Identity;
 use crate::host::serve::loop_tests::ROUND_US;
+use crate::host::serve::tests::content;
 use crate::host::{Exit, Rerun};
 use crate::net::{DrainStage, Handoff};
 use crate::replay_trace::{edited, fixtures, opened};
@@ -37,8 +40,22 @@ const ANSWERS: [Answer; 3] = [
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Road {
+    /// The drain asks for a pass of its own, which publishes the cut.
     OwnPass,
+    /// The drain finds a publication of the tenure that serves its cut, and asks for no pass.
     Standing,
+    /// The drain finds a pass of the tenure under way and adopts it. No trace is replayed on this road.
+    Running,
+}
+
+/// The warm volume with no spare in its record, as the model's root has none.
+fn unspared() -> super::Volume {
+    let volume = warm();
+    crate::failover::takeover::tests::rewrite(&volume.0, |record| ShardRecord {
+        spare: None,
+        ..record
+    });
+    volume
 }
 
 fn at_open(duties: &TestDuties<'_>) -> bool {
@@ -74,6 +91,9 @@ impl Lens {
         if record.generation != self.initial.generation || record.active != self.initial.active {
             return Err("transfer changed the active volume or generation".into());
         }
+        if let Some(spare) = record.spare {
+            return Err(format!("the record names a spare: {spare:?}"));
+        }
         let attempts = record
             .attempts
             .checked_sub(self.initial.attempts)
@@ -94,12 +114,23 @@ impl Lens {
 struct Samples {
     active: Option<ShardRecord>,
     fills: Option<ShardRecord>,
+    /// The drain asked the capture for a pass of its own.
+    asked: bool,
     mutations: Option<ShardRecord>,
     certified: Option<(ShardRecord, bool)>,
     submitted: Option<(Host, bool, ShardRecord)>,
 }
 
 fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
+    replay_over(unspared(), json, answer, road)
+}
+
+fn replay_over(
+    volume: super::Volume,
+    json: &str,
+    answer: Answer,
+    road: Road,
+) -> Result<usize, String> {
     let (reply, commits) = match answer {
         Answer::Commit => ("transferReply", true),
         Answer::Unknown { commit } => ("transferTimeout", commit),
@@ -124,6 +155,7 @@ fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
                 let mut saw = observe.borrow_mut();
                 let record = record_of(turn.store);
                 let authority = turn.owner.authority_report();
+                saw.asked |= turn.duties.roll_asks_start();
                 match turn.owner.draining() {
                     None if authority.state == State::Serving
                         && turn.duties.open() == super::super::Open::Opened =>
@@ -158,14 +190,16 @@ fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
             },
             || {
                 let due: Due = match road {
-                    Road::OwnPass => at_open,
+                    Road::OwnPass | Road::Running => at_open,
                     Road::Standing => published,
+                };
+                let deliver: super::Deliver = match road {
+                    Road::Running => |_| LARGE_FILLED.get() == Some(true) && PASS_WALKS.get(),
+                    _ => |_| LARGE_FILLED.get() == Some(true),
                 };
                 with_cell(&LARGE_FILL, Some((due, 40)), || {
                     requested_with(
-                        (warm(), transfer_request, |_| {
-                            LARGE_FILLED.get() == Some(true)
-                        }),
+                        (volume, transfer_request, deliver),
                         answer,
                         Built::BOTH,
                         super::super::roll_tests::deadline(),
@@ -175,6 +209,9 @@ fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
                             let owes = road == Road::Standing && !published(duties);
                             if owes && at_open(duties) && pass_idle(duties) {
                                 duties.owe_publication();
+                            }
+                            if road == Road::Running && LARGE_FILLED.get() == Some(true) {
+                                walk_a_pass(duties);
                             }
                         },
                     )
@@ -207,7 +244,7 @@ fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
     let own = certified.ancestry.as_slice().last();
     let own = own.ok_or("state 2: no suffix of the tenure")?;
     let taken = match road {
-        Road::OwnPass => named(&fills) == named(&initial),
+        Road::OwnPass | Road::Running => named(&fills) == named(&initial),
         Road::Standing => named(&fills) == named(&certified) && own.certified > certified.cut,
     };
     if !settled
@@ -217,6 +254,12 @@ fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
         || named(&certified) != named(&mutations)
     {
         return Err("state 2: certify did not settle the exit's cut".into());
+    }
+    if saw.asked == (road == Road::Standing) {
+        return Err(format!(
+            "state 2: the drain asked for a pass: {}",
+            saw.asked
+        ));
     }
     let (target, closed, outstanding) = saw
         .submitted
@@ -246,10 +289,12 @@ fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
     if left.record != outstanding {
         return Err(format!("state {last}: the record moved with the reply"));
     }
-    let store = left.volume.0.0.borrow();
-    let key = Key::Shard(left.record.shard);
-    let ack = store.acknowledged(&key).contains(&store.commit_count(&key));
-    let ended = (ack, left.exit, left.status);
+    let ack = {
+        let store = left.volume.0.0.borrow();
+        let key = Key::Shard(left.record.shard);
+        store.acknowledged(&key).contains(&store.commit_count(&key))
+    };
+    let ended = (ack, left.exit.clone(), left.status);
     let unknown = Restart::TransferUnknown;
     let (expected, phase) = match answer {
         Answer::Commit => (
@@ -278,6 +323,16 @@ fn replay(json: &str, answer: Answer, road: Road) -> Result<usize, String> {
             "state {last}: the withdrawn owner emitted after transfer"
         ));
     }
+    // The fill of `LARGE` ends at the owner's publish, so the certified range on the media names it only where the next owner loads it.
+    let mut held = super::super::step_tests::warm_objects();
+    held.insert(LARGE, content(LARGE, 0x5a));
+    let next = match commits {
+        true => Identity::standby(),
+        false => Identity::owner(),
+    };
+    super::target_tests::next_holds(next, &left, &held).map_err(|next| {
+        format!("state {last}: the next owner lost an object of the cut: {next}")
+    })?;
     Ok(last)
 }
 
@@ -288,6 +343,21 @@ fn planned_handoff_replays_through_the_transfer_reply() {
             replay(json, answer, road).unwrap_or_else(|error| panic!("{name}, {road:?}: {error}"));
         }
     }
+}
+
+#[test]
+fn a_handoff_over_a_record_with_a_spare_or_over_a_pass_under_way_is_no_replay_of_the_trace() {
+    let (_, json) = TRACES[0];
+    let spared = replay_over(warm(), json, ANSWERS[0], Road::OwnPass).unwrap_err();
+    assert!(spared.starts_with("the record names a spare"), "{spared}");
+    let running = with_cell(&PASS_WALKS, false, || {
+        replay(json, ANSWERS[0], Road::Running)
+    });
+    assert_eq!(
+        running.unwrap_err(),
+        "state 2: the drain asked for a pass: false",
+        "the pass that the stop found under way names the checkpoint and the cut that the drain certifies"
+    );
 }
 
 #[test]
