@@ -862,15 +862,15 @@ fn start_hands_its_probe_to_the_act_under_its_locks_and_check_reads_the_record_a
         "super::replace::slotted(probed,(base,exercise.event),parks,&held,&replaced)};",
         "#[cfg(test)]letprobed=super::returned::readmitted(probed,(base,exercise.event),&replaced);",
         "probed});",
-        "#[cfg(test)]ifletSome((exit,reason))=replaced.take(){returnexited(exit,&reason);}",
+        "#[cfg(test)]ifletSome((exit,reason))=replaced.take(){returnOk(exited(exit,&reason));}",
     );
     assert_eq!(launched.matches(probe).count(), 1, "{launched}");
     let locked = launched.find("letcycle=matchidle_with_room(cycle,units,base){");
     assert!(locked.is_some_and(|locked| Some(locked) < launched.find(probe)));
     let recorded = launched.find("letrecord=start_record(base,ordinal,");
     assert!(launched.find(probe) < recorded, "{launched}");
-    let told = "drop(cycle);exit_told(unopened)";
-    assert!(launched.ends_with(told), "{launched}");
+    let freed = "drop(cycle);ended.map(|()|0)";
+    assert!(launched.ends_with(freed), "{launched}");
 
     let checked = body_of(source, "\npub(crate) fn checked<");
     let places = [

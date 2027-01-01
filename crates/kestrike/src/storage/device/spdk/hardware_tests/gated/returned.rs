@@ -2003,6 +2003,14 @@ pub(crate) fn start_under<U: Units>(
 pub(super) fn start_command(var: Var<'_>) -> i32 {
     hosted(var, |var, caller, launch| {
         let units = |base: &Base| Systemd::new(base.limit_s);
+        let launch = |exercise: &_,
+                      held: &_,
+                      manifest: &_,
+                      units: &mut _,
+                      binder: &dyn Owner,
+                      digest: &_| {
+            commands::exit_told(launch(exercise, held, manifest, units, binder, digest))
+        };
         start_under(var, caller, units, launch, &mut Printed)
     })
 }

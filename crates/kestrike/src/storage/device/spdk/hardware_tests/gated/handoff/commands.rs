@@ -351,7 +351,7 @@ fn start_of(var: Var<'_>, case: &'static str) -> i32 {
                     passed: Vec::new(),
                 };
                 let found = files(&base.state);
-                let exit = launch(exercise, held, manifest, units, &binder, workload_sha256);
+                let ended = launch(exercise, held, manifest, units, &binder, workload_sha256);
                 let returned = || {
                     let boot = resolve::booted();
                     resolve::returned(&locked(&base.state)?.0, boot.as_deref())
@@ -362,7 +362,7 @@ fn start_of(var: Var<'_>, case: &'static str) -> i32 {
                     found,
                     returned: &returned,
                 };
-                resolve::judged(exit, &base, &start)
+                resolve::judged(ended, &base, &start)
             },
         )
     };

@@ -922,7 +922,7 @@ impl<K: Kernel> Kernel for Restoring<'_, K> {
     /// `write` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded function's `driver_override`, `write` accepts `KERNEL_DRIVER` when the driver link shows an unbound function and `self` has yet to bind it. When the link shows the kernel driver, `write` accepts the saved override (`"\n"` if absent) once `shown` returns `Ok`. Every other override request returns an error behind the restore of `unfit`.
     fn write(&self, path: &Path, value: &str) -> io::Result<()> {
         let (host, bdf) = (self.local.host(), self.record.bdf());
-        let overrides = path == host.0.pci(bdf).join("driver_override");
+        let overrides = host.names_override(bdf, path);
         let controls = [
             host.0.unbind_file(bind::VFIO),
             host.0.bind_file(KERNEL_DRIVER),

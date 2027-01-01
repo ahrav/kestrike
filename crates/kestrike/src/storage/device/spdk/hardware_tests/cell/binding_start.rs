@@ -205,6 +205,30 @@ impl Host {
         self.0.driver(bdf).as_deref() == Some(bind::VFIO)
     }
 
+    /// `names_override` returns `true`, while a function stands at `bdf`, for the two path forms by which a release writes the `driver_override` there, compared as path components: the address's own path, and `/proc/thread-self/fd/<number>` where that descriptor of the calling thread holds the directory that stands at `bdf`, by its device and inode. The caller keeps the descriptor open through its write, so the second form leads to the directory that was compared. Any other form is refused, a link to the function among them: its name can lead to another function behind this look.
+    ///
+    /// Limit: the writer looks the address's own path up once more, so over a product that writes by it a function that comes to the address behind this look gets the write. The comparison tells no mount over the attribute itself.
+    fn names_override(&self, bdf: &str, path: &Path) -> bool {
+        if !path.ends_with("driver_override") {
+            return false;
+        }
+        let function = self.0.pci(bdf);
+        let directory = |at: &Path| fs::metadata(at).ok().map(|at| (at.dev(), at.ino()));
+        let Some(stands) = directory(&function) else {
+            return false;
+        };
+        let held = |at: &Path| {
+            let number = at.strip_prefix("/proc/thread-self/fd").ok();
+            let number = number.and_then(Path::to_str);
+            number.is_some_and(|number| {
+                number
+                    .parse::<u32>()
+                    .is_ok_and(|fd| fd.to_string() == number)
+            }) && directory(at) == Some(stands)
+        };
+        path == function.join("driver_override") || path.parent().is_some_and(held)
+    }
+
     /// `holds` returns `true` when the serial of `record` resolves to the address in `record` with the recorded namespace number, sector size and capacity.
     fn holds(&self, record: &Recorded) -> bool {
         (self.resolved(record.serial())).is_ok_and(|live| live.sits_at(record))
@@ -1566,7 +1590,7 @@ impl<'r, K: Kernel> Restoring<'r, K> {
     /// `written` accepts the recorded address for the `vfio-pci` unbind file or the kernel driver's bind file. For the recorded controller's `driver_override`, `written` accepts `KERNEL_DRIVER` when the driver link shows an unbound controller and `self` has yet to bind it. When the link shows the kernel driver, `written` accepts the saved override (`"\n"` if absent) once `shown` returns `Ok` if `self` previously bound the controller, and if `self.host.holds(self.record)` returns `true` otherwise. All other override requests return an error. When `self` previously bound the controller and the link shows the kernel driver, `written` writes the saved override once `shown` returns `Ok`, before it returns that error. When `self` forwarded the `vfio-pci` unbind, has yet to bind the controller and the link shows an unbound controller, `written` writes `KERNEL_DRIVER` as the override and the recorded address to the kernel driver's bind file before it returns that error. If a fresh read of the link then shows the kernel driver and `shown` returns `Ok`, `written` also writes the saved override. When `shown` returns `Err`, the saved override stays unwritten and the error carries the words of `shown`.
     pub(crate) fn written(&self, path: &Path, value: &str) -> io::Result<()> {
         let bdf = self.record.bdf();
-        let overrides = path == self.host.0.pci(bdf).join("driver_override");
+        let overrides = self.host.names_override(bdf, path);
         let controls = [
             self.host.0.unbind_file(bind::VFIO),
             self.host.0.bind_file(KERNEL_DRIVER),
