@@ -2344,11 +2344,13 @@ const HANDSHAKE: &str = "the former host answered a handshake and served no requ
 
 /// The object of the `FORMER` line, for the one request to the former owner alone: the GET's `end`
 /// (`hit`, `miss`, `mismatch`, `part`, `refused`, `silent` or `unsent`), the owner's `status` for a
-/// refusal, the session's state (`opened`, or `opening` or `failed` at the limit), and [`HANDSHAKE`]
-/// where a session opened and the GET had a refusal or no answer. No listener and the limit are one
+/// refusal, the session's state (`opened`; `challenged` where the client took a CHALLENGE and no READY
+/// followed; or `opening` or `failed` at the limit), and [`HANDSHAKE`] where the owner answered a
+/// handshake and the GET had a refusal or no answer. No listener and the limit are one
 /// observation for this client, silence: its transport has no connect that a host could refuse.
 fn former_line((end, status, session): &(&str, Option<String>, &str)) -> String {
-    let answered = *session == "opened" && matches!(*end, "refused" | "silent");
+    let answered =
+        matches!(*session, "opened" | "challenged") && matches!(*end, "refused" | "silent");
     let handshake = answered.then_some(HANDSHAKE);
     let line = json!({
         "asked": "get", "end": end, "status": status, "session": session, "handshake": handshake
@@ -2358,17 +2360,18 @@ fn former_line((end, status, session): &(&str, Option<String>, &str)) -> String 
 
 /// `found`, or the failure `check:former-served:<end>` where `found` passed and the former owner
 /// answered the one GET with a hit, a miss, a mismatch or a part of an object, the failure
-/// `check:former-unsent` where the client's own side refused the GET, which then asked that owner
-/// nothing, and the failure `check:former-session` where a session opened and the GET had a refusal or
-/// no answer. The owner takes a CONFIRM, and sends each reply of a handshake, only under a serving
-/// token that admits a reply, which it holds in `Serving` alone: a session that opened shows the
-/// former owner serving at that time. A refusal and silence with no session pass. A check that failed
-/// another rule keeps that rule's fact.
+/// `check:former-unsent` where the client's own side refused the GET or sent no HELLO, which then
+/// asked that owner nothing, and the failure `check:former-session` where the owner answered a
+/// handshake, with a session that opened or with a CHALLENGE alone, and the GET had a refusal or no
+/// answer. The owner takes a CONFIRM, and sends each reply of a handshake, only under a serving
+/// token that admits a reply, which it holds in `Serving` alone: a reply of a handshake shows the
+/// former owner serving at that time. Silence with no such reply passes; a refusal comes only behind
+/// a session that opened, and fails. A check that failed another rule keeps that rule's fact.
 fn former_judged(end: &str, session: &str, found: Checked) -> Checked {
     let fact = match (end, session) {
         ("hit" | "miss" | "mismatch" | "part", _) => format!("former-served:{end}"),
         ("unsent", _) => "former-unsent".to_owned(),
-        (_, "opened") => "former-session".to_owned(),
+        (_, "opened" | "challenged") => "former-session".to_owned(),
         _ => return found,
     };
     match found.ok {
@@ -2412,18 +2415,30 @@ fn asked<'m, D: Datagrams<'m>>(
 
 /// The one request that a check of the form with no stop sends the former owner alone, over `burst`, a
 /// burst of the case's port toward that owner: the opening of a session, whose answers are read for
-/// [`FORMER_OPEN_US`], and where one opened [`asked`]. The client sends its HELLOs at the start of that
+/// [`FORMER_OPEN_US`], and where one opened [`asked`] ([`opened_alone`]). The client sends its HELLOs
+/// at the start of that
 /// time and no further one behind them, and a CHALLENGE that comes behind the last still opens the
 /// session: the limit is of the answers read, and the host is not asked for all of it. Gives the
 /// request's end, the status and the session's state, and the transport back behind the session's
 /// close.
 fn asked_alone<'m, D: Datagrams<'m>>(
-    (principal, key): (u32, [u8; crate::net::KEY_LEN]),
-    (view, releases): (&'m PacketPool<'m>, &'m Releases),
+    who: (u32, [u8; crate::net::KEY_LEN]),
+    memory: (&'m PacketPool<'m>, &'m Releases),
     burst: D,
     pump: &mut impl Pump<'m, D>,
     load: &Load,
 ) -> ((&'static str, Option<String>, &'static str), D) {
+    let mut client = alone(who, memory, burst);
+    let ended = opened_alone(&mut client, pump, load);
+    (ended, client.close(pump.now_us()).1)
+}
+
+/// The client of [`asked_alone`] over `burst`, with no session opened.
+fn alone<'m, D: Datagrams<'m>>(
+    (principal, key): (u32, [u8; crate::net::KEY_LEN]),
+    (view, releases): (&'m PacketPool<'m>, &'m Releases),
+    burst: D,
+) -> Client<'m, D> {
     let memory = ClientMemory {
         receive: view,
         releases,
@@ -2439,21 +2454,38 @@ fn asked_alone<'m, D: Datagrams<'m>>(
     }];
     let mut budget = EngineBudget::new(1 << 24);
     let client = Client::initialize(config, memory, burst, &keys, EPOCH, &mut budget);
-    let mut client = client.expect("the client that opened the check's session initializes again");
+    client.expect("the client that opened the check's session initializes again")
+}
+
+/// The opening and the GET of [`asked_alone`] through `client`. An opening that the session table
+/// turned down sent no HELLO, and ends `unsent`. A CHALLENGE that the client took stands as its
+/// pending handshake until a READY or a failure of the opening clears it, so it is read behind each
+/// turn: with no READY behind it the session's state is `challenged`.
+fn opened_alone<'m, D: Datagrams<'m>>(
+    client: &mut Client<'m, D>,
+    pump: &mut impl Pump<'m, D>,
+    load: &Load,
+) -> (&'static str, Option<String>, &'static str) {
     let opening = pump.now_us();
     client.session(opening);
-    while client.state() != SessionState::Active && pump.now_us() - opening <= FORMER_OPEN_US {
-        pump.turn(&mut client);
+    if client.state() == SessionState::Failed {
+        return ("unsent", None, "failed");
     }
-    let ended = match client.state() {
+    let mut challenged = false;
+    while client.state() != SessionState::Active && pump.now_us() - opening <= FORMER_OPEN_US {
+        pump.turn(client);
+        let owner = super::super::datagram::PeerId(0);
+        challenged |= client.sessions_mut().pending(owner).is_some();
+    }
+    match client.state() {
         SessionState::Active => {
-            let (end, status) = asked(&mut client, pump, load);
+            let (end, status) = asked(client, pump, load);
             (end, status, "opened")
         }
+        _ if challenged => ("silent", None, "challenged"),
         SessionState::Failed => ("silent", None, "failed"),
         _ => ("silent", None, "opening"),
-    };
-    (ended, client.close(pump.now_us()).1)
+    }
 }
 
 /// The former owner's station under the form of a former owner that ran: the one of `owners`, the two
@@ -4155,11 +4187,12 @@ fn a_check_of_a_former_owner_that_ran_holds_its_record_and_the_store_s_order_of_
 /// a hit where the owner holds the load's bytes, as a mismatch where it holds other bytes and as a miss
 /// where it holds none. The verdict fails a check that passed, with the end in its fact, for a hit, a
 /// miss, a mismatch and a part. A refusal and silence fail it under `check:former-session` behind a
-/// session that opened, since the owner admits a handshake only while it serves, and pass with no
-/// session; a check that failed another rule keeps that rule's fact. A verdict that failed a hit alone
+/// session that opened, and silence behind a CHALLENGE alone, since the owner sends each reply of a
+/// handshake only while it serves; silence with no such reply passes. A check that failed another
+/// rule keeps that rule's fact. A verdict that failed a hit alone
 /// passes the rows of the miss, the mismatch and the part, and one that passed an opened session
-/// passes the rows of the refusal and of the silence behind one. The line says in words what a session
-/// that opened with no answer shows, and nothing of it otherwise. `former_peer` takes the former owner
+/// passes the rows of the refusal and of the silence behind one. The line says in words what a reply
+/// of a handshake with no answer behind it shows, and nothing of it otherwise. `former_peer` takes the former owner
 /// out of the two owners, and refuses a word that is unset, one that names neither, and a check of one
 /// owner.
 #[test]
@@ -4223,14 +4256,15 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
     let ends = [
         ("refused", refused, "opened"),
         ("silent", None, "opened"),
+        ("silent", None, "challenged"),
         ("silent", None, "failed"),
     ];
     for (at, ended) in ends.into_iter().enumerate() {
         let opened = Checked::failed(passed.open, "former-session", None);
-        let judged = [opened, passed.clone()][usize::from(at == 2)].clone();
+        let judged = [opened, passed.clone()][usize::from(at == 3)].clone();
         assert_eq!(former_judged(ended.0, ended.2, passed.clone()), judged);
         let line: Value = serde_json::from_str(&former_line(&ended)).expect("an object");
-        let handshake = (at < 2).then_some(HANDSHAKE);
+        let handshake = (at < 3).then_some(HANDSHAKE);
         let (end, status, session) = ended;
         let members = json!({
             "asked": "get", "end": end, "status": status, "session": session, "handshake": handshake
@@ -4266,7 +4300,11 @@ fn the_one_request_to_the_former_owner_fails_a_check_that_this_owner_answered_an
 /// behind one, fails the first row, and one that took a link with no answer for an opened session
 /// the second. A CHALLENGE that comes behind the client's last HELLO still opens the session inside
 /// the limit, and the GET behind it is a hit: a probe that left its opening at the first `Failed`,
-/// which the client reads once its HELLOs are spent, takes that owner for a silent one.
+/// which the client reads once its HELLOs are spent, takes that owner for a silent one. Over a link
+/// that loses each READY the client takes a CHALLENGE and no session opens: the state reads
+/// `challenged`, where a probe that read the client's state alone says `failed`, as for silence. And
+/// a client whose session table turns the opening down sends no HELLO: it ends `unsent`, where a
+/// probe that turned its pump first reads silence.
 #[test]
 fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_opening() {
     use super::super::frame::Kind;
@@ -4289,6 +4327,16 @@ fn the_one_request_opens_its_own_session_and_reads_answers_to_the_limit_of_its_o
     assert_eq!(ended(vec![lost]), ("silent", None, "failed"));
     let late = Rule::new(Selector::Kind(Kind::Challenge), Effect::Delay(300));
     assert_eq!(ended(vec![late]), ("hit", None, "opened"));
+    let unready = Rule::new(Selector::Kind(Kind::Ready), Effect::Drop);
+    assert_eq!(ended(vec![unready]), ("silent", None, "challenged"));
+    simulated_link(1, &[], |end, memory, _, pump| {
+        let mut client = alone(who, memory, end);
+        let owner = super::super::datagram::PeerId(0);
+        client.sessions_mut().set_counters(owner, 0, u64::MAX);
+        let unsent = ("unsent", None, "failed");
+        assert_eq!(opened_alone(&mut client, pump, &load), unsent);
+        drop(client.close(pump.now_us()));
+    });
 }
 
 /// The former owner's files reach a takeover's `check` through one lookup of an input's name, and the
