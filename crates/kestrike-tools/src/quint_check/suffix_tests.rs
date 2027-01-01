@@ -318,6 +318,12 @@ const ATTEMPT_CASES: &[Further] = &[
         &["val handed = bytes.get(read.unit)"],
     ),
     (
+        "mutant-abort-loses-the-unit",
+        "OneHolder",
+        3,
+        &["waiting' = waiting, right' = right, free' = free, poisoned' = poisoned,"],
+    ),
+    (
         "mutant-terminal-ends-the-first-member-alone",
         "RunEndsWhole",
         7,

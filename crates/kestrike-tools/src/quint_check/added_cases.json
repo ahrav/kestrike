@@ -343,7 +343,7 @@
 {"family": "suffix", "name": "suffix-attempt-mutant-read-asks-no-checksum", "after": "suffix-attempt-mutant-right-ends-at-the-first-terminal-and-loses-the-entry"},
 {"family": "suffix", "name": "suffix-attempt-mutant-read-asks-the-key-alone", "after": "suffix-attempt-mutant-read-asks-no-checksum"},
 {"family": "suffix", "name": "suffix-attempt-mutant-hand-off-reads-the-unit-again", "after": "suffix-attempt-mutant-read-asks-the-key-alone"},
-{"family": "suffix", "name": "suffix-attempt-mutant-terminal-ends-the-first-member-alone", "after": "suffix-attempt-mutant-hand-off-reads-the-unit-again"},
+{"family": "suffix", "name": "suffix-attempt-mutant-terminal-ends-the-first-member-alone", "after": "suffix-attempt-mutant-abort-loses-the-unit"},
 {"family": "suffix", "name": "suffix-attempt-mutant-short-terminal-counts-the-members-ahead-of-the-cut", "after": "suffix-attempt-mutant-terminal-ends-the-first-member-alone"},
 {"family": "suffix", "name": "suffix-attempt-mutant-publish-asks-the-other-member", "after": "suffix-attempt-mutant-short-terminal-counts-the-members-ahead-of-the-cut"},
 {"family": "suffix", "name": "suffix-ring-reach-witnessTurned", "after": "suffix-ring-safety"},
@@ -536,7 +536,7 @@
 {"family": "join", "name": "join-replay-capture-suffix", "after": "join-pass-publication-mutant-replay-from-earlier-cut"},
 {"family": "join", "name": "join-replay-coverage-preserve", "after": "join-replay-capture-suffix"},
 {"family": "join", "name": "join-replay-pass-publication", "after": "join-replay-coverage-preserve"},
-{"family": "suffix", "name": "suffix-mutant-reuse-ahead-of-the-publication", "after": "suffix-mutant-stray-keeps-the-ring"},
+{"family": "suffix", "name": "suffix-mutant-reuse-ahead-of-the-publication", "after": "suffix-mutant-stray-keeps-the-ring-over-a-pending-write"},
 {"family": "suffix", "name": "suffix-mutant-completed-lands-later", "after": "suffix-mutant-reuse-ahead-of-the-publication"},
 {"family": "suffix", "name": "suffix-mutant-ended-ring-raises-at-a-publication", "after": "suffix-mutant-completed-lands-later"},
 {"family": "suffix", "name": "suffix-mutant-room-over-a-pending-block", "after": "suffix-mutant-ended-ring-raises-at-a-publication"},
@@ -632,6 +632,8 @@
 {"family": "saturation", "name": "saturation-mutant-refused-step-drops-the-reservation", "after": "saturation-mutant-stray-leaves-the-flag"},
 {"family": "saturation", "name": "saturation-mutant-second-reserve-ignores-the-flag", "after": "saturation-mutant-refused-step-drops-the-reservation"},
 {"family": "saturation", "name": "saturation-mutant-write-takes-the-named-slot", "after": "saturation-mutant-second-reserve-ignores-the-flag"},
-{"family": "saturation", "name": "saturation-mutant-refusal-moves-the-head", "after": "saturation-mutant-write-takes-the-named-slot"}
+{"family": "saturation", "name": "saturation-mutant-refusal-moves-the-head", "after": "saturation-mutant-write-takes-the-named-slot"},
+{"family": "suffix", "name": "suffix-attempt-mutant-abort-loses-the-unit", "after": "suffix-attempt-mutant-hand-off-reads-the-unit-again"},
+{"family": "suffix", "name": "suffix-mutant-stray-keeps-the-ring-over-a-pending-write", "after": "suffix-mutant-stray-keeps-the-ring"}
 ]
 }

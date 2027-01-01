@@ -35014,6 +35014,10 @@
         {
           "test": "suffix-mutant-room-over-a-pending-block",
           "violation": "violation HistoryNotReused"
+        },
+        {
+          "test": "suffix-mutant-stray-keeps-the-ring-over-a-pending-write",
+          "violation": "violation AttemptsApart"
         }
       ],
       "reference": "quint/suffix.qnt at the BOUND crates/kestrike-tools/src/quint_check/suffix.rs states, 21 for the search and each run's recipe length for a run. The free scheduler step holds no turnOn, so every other case of the family states a tenure that writes each unit once, which is the rule of a volume that a second host can reach. No case searches the ring from the initial state, and the search behind the root is seven steps deep: an earlier text of the model raised an ended ring's capacity at an answered publication, the search reached that rise and no violation, and the run endedRingRaisesNothing with its mutant holds the rule now. The rule on the room is the one of SuffixLog::covered and SuffixLog::exhausted in storage/recovery/suffix.rs; the model gives the room at a completion and the code at its next call of covered. The model has no checkpoint slots, so the second stage of a slot stands in single-reach-tenure-takes-its-journal-and-slots-again alone. Each mutant removes one gate of a second use, or the premise under it, and a late landing then replaces a block at or above the cut. The run lateWriteOverATurnedRegion states a return that NoLateReturn allows, since the successor between the two takeovers recorded no suffix and appended no record. In two runs by hand the successor publishes behind the landing, once with a suffix of its own recorded behind that publish, and the next takeover does not load the entry."
@@ -35082,6 +35086,10 @@
         {
           "test": "suffix-attempt-mutant-publish-asks-the-other-member",
           "violation": "violation PublishedBehindItsRun"
+        },
+        {
+          "test": "suffix-attempt-mutant-abort-loses-the-unit",
+          "violation": "violation OneHolder"
         }
       ],
       "reference": "quint/attempt.qnt module attempt over the first module of quint/suffix.qnt, with the cases that crates/kestrike-tools/src/quint_check/suffix_attempt.rs declares; the rules are read from the code: storage/volume/write.rs installs the right ahead of the driver's call and end_member releases it at the last terminal, join_at counts a member and its right at the join, flush_open_runs submits a run once, apply_run and end_run give one ending to every member through end_member, and Ending::of reads a short write as a device failure, which fails each member, storage/publication.rs publish refuses a fill with a write outstanding, storage/writable.rs ends a fill by a rollback or by an abandonment that service returns, storage/release.rs Walk::visit returns a slot at zero rights alone, and at a record's position once the durable prefix covers it, storage/reserve.rs return_extent and return_last assert zero rights once more in every build, storage/volume/tick.rs checks the header and each chunk of the arrived buffer and hands off the verified chunks of that buffer, and storage/volume/warm.rs installs entries from the records without a read of their payload; the code's own histories are the records held-write-extent-refuses-reservation, for the write right, and stale-attempt-on-a-reused-extent-serves-no-byte, for a landed header, and the tests storage::volume::write_tests::a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on and storage::sequence_write_tests::a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it"
