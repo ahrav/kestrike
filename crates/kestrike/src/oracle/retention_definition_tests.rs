@@ -82,17 +82,25 @@ const OF_A_RETAINED_SET: [&str; 7] = [
 ];
 
 impl Counts {
-    /// Counts the history of `rows`, stored in each of the four orders.
+    /// Counts the history of `rows`, stored in each of the four orders, on each of which
+    /// the definition has to say one thing.
     fn take(&mut self, rows: &[Row]) {
         self.histories += 1;
-        let said: Vec<_> = four_orders(rows).iter().map(violation).collect();
+        let orders = four_orders(rows);
+        let said: Vec<_> = orders.iter().map(violation).collect();
         let failures: Vec<&Violation> = said.iter().flatten().collect();
         if ![0, said.len()].contains(&failures.len()) {
             self.orders_part += 1;
             return;
         }
         self.orders_differ += usize::from(said.iter().any(|word| *word != said[0]));
-        let Some(due) = defined(rows) else {
+        let due = defined(rows);
+        let word = |fault: Option<Fault>| fault.map(|fault| (fault.text, fault.op, fault.kind));
+        for stored in &orders {
+            let stored = word(defined(stored.rows()));
+            assert_eq!(stored, word(due), "the definition by another storage order");
+        }
+        let Some(due) = due else {
             self.wrong_failures += usize::from(!failures.is_empty());
             return;
         };
@@ -280,7 +288,7 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 1_970,
+        other_key_rule: 1_950,
         orders_part: 0,
         orders_differ: 0,
     };

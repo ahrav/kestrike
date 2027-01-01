@@ -117,6 +117,7 @@ use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::outcome::{LoadCause, NoInformation, Outcome, VisibilityCause};
 use super::row::Row;
 use super::tenure::Place;
+use std::cmp::Reverse;
 
 pub(super) const LOST: &str = "a retained entry outside every damage set was lost on host loss";
 pub(super) const STALE: &str = "a recovery-time stale refusal stood in for a recorded eviction";
@@ -1104,7 +1105,8 @@ impl<'r> Judge<'r> {
 #[derive(Default)]
 struct Tally {
     /// The first fault of the order that gets furthest: among the orders that
-    /// keep each rule of the key model, and among all.
+    /// keep each rule of the key model, and among all. Of two orders that fail at one
+    /// operation by two rules the rules' texts decide, and no storage order does.
     legal: Option<Fault>,
     any: Option<Fault>,
     passes: bool,
@@ -1137,7 +1139,7 @@ impl Tally {
     }
 
     fn count(&mut self, order: State) {
-        let at = |fault: &Fault| fault.at;
+        let at = |fault: &Fault| (fault.at, Reverse(fault.text));
         let first = order.faults.iter().copied().min_by_key(at);
         self.any = self.any.into_iter().chain(first).max_by_key(at);
         if order.faults.iter().any(|fault| fault.own) {
@@ -1265,6 +1267,7 @@ pub(super) fn definition(rows: &[Row], key: KeyId) -> Option<Fault> {
     let mut tally = Tally::default();
     let mut placed = vec![None; judge.units.len()];
     judge.place(&mut placed, &State::default(), &mut tally);
-    let first = rows.first().map(|row| (row.op, row.kind));
+    let first = rows.iter().min_by_key(|row| row.interval());
+    let first = first.map(|row| (row.op, row.kind));
     tally.answer(first.unwrap_or((OpId(0), ActionKind::Restart)))
 }
