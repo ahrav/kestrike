@@ -180,7 +180,7 @@
 //!   and the status period. The sample is the contract of each: where the owner's thread pauses between
 //!   the sample and the decision, the decision can come one turn late, and the next due time it stamps from the
 //!   sample lands early by that pause, for one period. None of them judges a bound, and no deadline counts from
-//!   their stamps. Three further stamps are the sample by the same contract. The open's start (`open_from`) is the
+//!   their stamps. Four further stamps are the sample by the same contract. The open's start (`open_from`) is the
 //!   sample of the turn that set the open under way, and the least age of a roll over a record with no standby
 //!   counts from it, so that roll can start short of its least age behind that step by that one turn's pause.
 //!   The time the report's checkpoint age counts from ([`Owner::observe_shard_view`],
@@ -192,6 +192,11 @@
 //!   turn whose step resumed the restart at its deadline, and the receipt it is judged against is a reading of
 //!   the clock (STEP-READING): behind a pause between that sample and the step the window ends early by the
 //!   pause, and a restart received in that stretch gets a first request's reach.
+//!   The date of a command that the device holds with no answer (`Sighting::Since` in `duties_unanswered.rs`) is
+//!   the sample of a status turn later than the one that knew the command sent, and the command's age is judged
+//!   against `HELD_US` on the sample of a later turn whose pick proved the device's completion queue empty: the
+//!   date stands behind the send and the judged sample ahead of the proof, so behind a pause of the owner's
+//!   thread the command is counted late and never early (AGE-INSIDE in that file).
 //! - STEP-READING: a decision of the kind "still inside a bound", and a stamp that a deadline counts from, reads
 //!   the turn clock at its own step, through the clock [`Duties::turn_reading`] takes, so no pause between the
 //!   turn's sample and the step passes the bound or dates the stamp early: the listing's age at the view's
@@ -801,7 +806,10 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     /// `clock` reads that clock again: nondecreasing and on the timeline of `now`, as [`super::serve::serve`]
     /// requires of its `now`. A decision that is due at or behind a time reads `now` (TURN-SAMPLE). A bound, and a
     /// stamp a deadline counts from, reads `clock` at its own step (STEP-READING), so a turn with no such step
-    /// reads `clock` not at all; the end of the REQUEST-AGAIN window alone is stamped from `now` (TURN-SAMPLE).
+    /// reads `clock` not at all. The further stamps that TURN-SAMPLE lists stand outside that rule and read no
+    /// clock. One is the date that a status's sighting gives a command held with no answer: the sighting takes
+    /// the date and judges the command's age on the turn's sample, so that the count comes late and never early
+    /// (AGE-INSIDE in `duties_unanswered.rs`).
     ///
     /// # Panics
     ///
