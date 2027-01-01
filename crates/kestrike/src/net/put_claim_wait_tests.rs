@@ -1469,10 +1469,10 @@ fn puts_that_wait_for_a_slot_are_granted_in_the_order_they_came_and_a_poll_visit
                     answers(&mut scene, 0),
                     report.room_waiters
                 ),
-                (2, vec![(Kind::PutReady, None)], vec![], 2),
+                (3, vec![(Kind::PutReady, None)], vec![], 2),
                 "one slot came back: the first to come claims it, the second's claim is refused, and the third, \
-             which that refusal proves refused, is not visited; the wrong form grants a later one first or \
-             claims for all three: {report:?}"
+             which that refusal proves refused, is read for the time of its wait alone; the wrong form grants a \
+             later one first or claims for all three: {report:?}"
             );
             scene.turns(6);
             assert_eq!(answers(&mut scene, 1), [(Kind::PutResult, None)]);
@@ -2065,6 +2065,85 @@ fn an_upload_that_began_ahead_of_the_one_that_holds_the_room_is_asked_in_its_fir
             (ready.clone(), ready, 0),
             "{report:?}"
         );
+        drop(pins);
+    });
+}
+
+/// Two large uploads wait for units past half of their spans, and the one that began later sent its PREPARE first. Units
+/// that come back are too few for either. The pass that asks the first refuses it past its half, and still takes the
+/// time of the other, which has waited longest: the owner tells that time, and an upload that began between the two is
+/// asked in its first turn. Room for one goes to the one that began first. The wrong form reads no later waiter behind
+/// that refusal, tells the younger wait, and holds the upload between them.
+#[test]
+fn a_return_of_room_for_neither_leaves_the_longest_wait_told_and_an_upload_that_began_ahead_of_it_asked()
+ {
+    const BETWEEN: u32 = 4;
+    const FEW: u32 = 2;
+    let shape = crate::storage::owner_fixture::Shape {
+        units: 512,
+        slots: 32,
+    };
+    let cap = UNITS as usize * IO_UNIT;
+    let storage = crate::storage::owner_fixture::sequence_storage_for_puts(cap, shape, (8, 4, 4));
+    run_wait_scene(storage, four_puts(SHORT_SPAN_US), |mut scene| {
+        let direct = |units: u32| {
+            let body = Some(units as usize * IO_UNIT - 2048);
+            let mut budget = WorkBudget::new(1 << 20);
+            (scene.storage.reserve(Some(0), body, &mut budget)).expect("free units")
+        };
+        let free = || {
+            let domain = scene.storage.domain_report().expect("a live storage");
+            (domain.claimable_units, domain.longest_run)
+        };
+        let (one, few) = (direct(UNITS), direct(FEW));
+        let mut pins = Vec::new();
+        while free().0 >= u64::from(UNITS - FEW) {
+            pins.push(direct(free().1.min(40) as u32));
+        }
+        assert!(
+            free().0.min(free().1) >= u64::from(BETWEEN),
+            "premise: the free units hold the upload between the two: {:?}",
+            free()
+        );
+        settle(&mut scene);
+        let puts = [(0, 1, 11), (0, 2, 12), (1, 1, 10)];
+        let serials = puts.map(|(peer, slot, name)| scene.begin(peer, request(slot, 1), name));
+        let frame = |scene: &mut Scene<'_, '_>, put: usize, units: u32| {
+            let (peer, slot, name) = puts[put];
+            let shape = prepare(serials[put], units * IO_UNIT as u32 - 2048, 60_000);
+            let header = scene.frame(peer, Kind::PutPrepare, request(slot, 1), name, shape);
+            let at = scene.turn * 100;
+            scene.inject(peer, &header);
+            scene.polls(2);
+            at
+        };
+        let longest = frame(&mut scene, 2, UNITS);
+        scene.polls(4);
+        let younger = frame(&mut scene, 0, UNITS);
+        while scene.turn * 100 < younger + SHORT_SPAN_US / 2 + 200 {
+            scene.polls(1);
+        }
+        let seen = |scene: &mut Scene<'_, '_>| {
+            let read = [0, 1].map(|peer| answers(scene, peer));
+            (read, scene.owner.fills_waiting())
+        };
+        assert_eq!(
+            seen(&mut scene),
+            ([vec![], vec![]], Some((2, longest))),
+            "premise: both wait for units"
+        );
+        few.cancel().unwrap();
+        scene.polls(2);
+        assert_eq!(seen(&mut scene), ([vec![], vec![]], Some((2, longest))));
+        let ready = vec![(Kind::PutReady, None)];
+        frame(&mut scene, 1, BETWEEN);
+        assert_eq!(
+            seen(&mut scene),
+            ([ready.clone(), vec![]], Some((2, longest)))
+        );
+        one.cancel().unwrap();
+        scene.polls(1);
+        assert_eq!(seen(&mut scene), ([ready, vec![]], Some((1, longest))));
         drop(pins);
     });
 }

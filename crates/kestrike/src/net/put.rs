@@ -4147,9 +4147,6 @@ impl<'m> PutCore<'m> {
                 self.leave_journal(rank);
                 self.wait(slot as u16);
             } else if woken && !self.waiting(slot as u16) {
-                if self.room_least == 0 {
-                    continue;
-                }
                 #[cfg(test)]
                 PROGRESS_VISITS.with(|total| total.set(total.get() + 1));
                 let claim = requests
@@ -4163,7 +4160,8 @@ impl<'m> PutCore<'m> {
                 let Some((units, began)) = claim else {
                     continue;
                 };
-                if first_holds == Some(true) {
+                // At a bound of zero a PUT that waits for room holds this one. The pass asks it nothing and still takes the time of its wait.
+                if first_holds == Some(true) && self.room_least != 0 {
                     self.held_by = first.0;
                 }
                 if first_holds == Some(true) || units >= self.room_least {
