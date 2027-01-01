@@ -252,8 +252,8 @@ pub fn declared_versions(top: &Path) -> Result<[Text; 2], Error> {
     ])
 }
 
-/// The version of the one tool `tool` as [`REGISTRY`] declares it. A caller makes a path of it, so a string with a
-/// lone surrogate, which no path holds, is refused.
+/// The version of the one tool `tool` as [`REGISTRY`] declares it, in whole characters: a caller formats a path from it,
+/// and a string with a lone surrogate has no such form and is refused.
 pub fn declared_version(top: &Path, tool: &str) -> Result<String, Error> {
     let version = version_of(&read_json(top, Path::new(REGISTRY))?.0, tool)?;
     version

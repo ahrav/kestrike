@@ -74,9 +74,11 @@ same statements of that page.
   verdict on either. Its four causes are the reasons for which the checks of that
   day gave none. The targets start TLC now, on a text that stands in the tree, in
   the place of Quint and the checker that it starts by itself; `check_timeout_s` is
-  16200 and no longer 900; and the pinned commit holds both modules. Its last
-  sentence, that every attempt of an earlier tenure has ended, is overtaken by
-  `d-premise-end`, which speaks of the open writes of the tenure ahead.
+  16200 and no longer 900; and the pinned commit holds both modules. The last
+  clause of its last sentence, that every attempt of an earlier tenure has
+  ended, is overtaken by `d-premise-end`, which speaks of the open writes of the
+  tenure ahead. What stands ahead of that clause holds: that a completed write
+  never lands again is the premise COMPLETED-LANDS-NO-LATER.
 - The entry of 2026-12-31 there on the two properties that return as work that
   is owed: that no verdict stands on either, and that the formal contract stays
   open with that.
