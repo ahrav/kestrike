@@ -3909,7 +3909,8 @@ starts it judges:
   took: which one was the refused start's is then not told;
 - a judged start's gated record does not read or does not go with its open record. An accepted open needs one, and a
   refused start can end ahead of it. A first Publish that the record states has the cause that its own note on the
-  checkpoint gives, and a refused start states none;
+  checkpoint gives, and a refused load states none. Another refused start can state one: the owner publishes ahead of
+  its open record, and a record that then fails leaves the open refused;
 - the ledger's rows ahead of the step, which the record counts, are gone or lack an act of the pattern, or the count
   is not where the rows' sessions part the starts ahead of the step from the last one: a row that the count leaves
   out would pass for a fill of the last start's own;

@@ -1842,7 +1842,8 @@ fn load_refused(open: &Opening) -> bool {
 
 /// Holds the first Publish that the gated record of start `ordinal` states to the start's `open`, whose record
 /// [`composed`] found whole. The owner takes the cause from its own note on the checkpoint, `cold-open` where the shard
-/// record named none, and a load that was refused ahead of its open commits no Publish.
+/// record named none, and a load that was refused ahead of its open commits no Publish. Another refusal can follow one:
+/// the owner publishes ahead of its open record, and a record that then fails leaves the open refused.
 ///
 /// # Errors
 ///
@@ -1856,13 +1857,13 @@ fn published(dir: &Path, ordinal: u64, open: &Opening) -> Result<(), String> {
     let stated: Value = serde_json::from_str(&text).map_err(|error| format!("{name}: {error}"))?;
     let first = &stated["first_publish"];
     let named = first["cause"] != "cold-open";
-    let why = match (first.is_null(), open.open) {
-        (true, _) => return Ok(()),
-        (_, Opened::Refused) => "of a load that was refused ahead of its open",
-        _ if stated["checkpoint_named"] != named => {
+    let why = match first.is_null() {
+        true => return Ok(()),
+        false if load_refused(open) => "of a load that was refused ahead of its open",
+        false if stated["checkpoint_named"] != named => {
             "of another cause than its note on the checkpoint"
         }
-        _ => return Ok(()),
+        false => return Ok(()),
     };
     Err(format!("{name} states a first Publish {why}: {first}"))
 }

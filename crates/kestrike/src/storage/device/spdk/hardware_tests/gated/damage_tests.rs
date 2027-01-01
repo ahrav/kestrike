@@ -1601,6 +1601,22 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             failed("open"),
             "{word:?}: control: a second start that was refused ahead of the store's survey"
         );
+        let unrecorded = refused(|open| {
+            (open["open"], open["reason_code"]) = ("refused".into(), "Exit::Fault".into());
+            open["session"] = ((1_u64 << 32) | 4).into();
+        });
+        let gated = behind.cycle.dir().join(record_name("gated", 3));
+        let gated: Value =
+            serde_json::from_str(std::fs::read_to_string(gated).unwrap().trim_end()).unwrap();
+        assert!(
+            gated["first_publish"]["turn_us"].is_u64(),
+            "premise: {gated}"
+        );
+        assert_eq!(
+            judged(&[("open", 3, &unrecorded)]),
+            failed("open"),
+            "{word:?}: a second start that published and then failed to record its open"
+        );
         assert_eq!(
             under(8, &behind.served),
             (2, None),
