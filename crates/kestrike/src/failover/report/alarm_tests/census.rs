@@ -66,6 +66,10 @@ enum Over {
     Returning,
     /// The returning series whose second hold stands in a later tenure, which only a [`Per::Tenure`] row has.
     Across,
+    /// [`Over::Across`] up to the later tenure's clear record, whose one firing is the first tenure's. A row that
+    /// reads the later tenure by what the first one showed fires on that record and not on the hold behind it, so
+    /// the whole series gives the count that its shape gives.
+    Cut,
     Flipping,
     /// The flips of a row whose window counts microseconds, one exactly the window behind the last. Both comparisons
     /// with the window are strict, so the last rise still counts there and a status still comes in time.
@@ -183,10 +187,8 @@ impl<'r> Shape<'r> {
                 [vec![Clear], phase(Hold), phase(Clear), phase(Hold)].concat()
             }
             Over::Returning => [phase(Hold), phase(Clear), phase(Hold)].concat(),
-            Over::Across => {
-                let first = [vec![Clear], phase(Hold), phase(Clear)].concat();
-                [first, vec![LaterClear], phase(Later)].concat()
-            }
+            Over::Across => [self.shows(Over::Cut), phase(Later)].concat(),
+            Over::Cut => [vec![Clear], phase(Hold), phase(Clear), vec![LaterClear]].concat(),
             Over::Flipping | Over::Edge => {
                 let (holds, clears) = self.flip(over);
                 [vec![Hold; holds], vec![Clear; clears]]
@@ -282,7 +284,7 @@ impl<'r> Shape<'r> {
     /// stays in a `delta` row's longer window until the next, so that row fires once.
     fn expected(&self, over: Over) -> usize {
         match (self.per, over) {
-            (Per::Start, Over::Standing) => 1,
+            (Per::Start, Over::Standing | Over::Cut) => 1,
             (Per::Start, Over::Returning | Over::Across) => 2,
             (Per::Start, Over::Edge) => usize::from(self.op != "absent"),
             (Per::Start, Over::Flipping) => match self.reports {
@@ -316,6 +318,7 @@ impl<'r> Shape<'r> {
             Over::Standing => "one standing hold",
             Over::Returning => "a hold that returns",
             Over::Across => "a hold that returns in a later tenure",
+            Over::Cut => "a hold whose later tenure shows a clear record alone",
             Over::Flipping => "its flips",
             Over::Edge => "flips one window apart",
         };
@@ -353,7 +356,8 @@ fn next_tenure(entry: &mut VolumeEntry) {
     }
 }
 
-/// The line of `row`, its firings over each of its series, and the refusal of each series that its shape refuses.
+/// The line of `row`, its firings over each of its series, and the refusal of each series that its shape refuses,
+/// [`Over::Cut`] among them, which the line leaves out.
 fn walk(row: &Value) -> (String, Vec<String>) {
     let shape = Shape::of(row);
     let counts: Vec<(Over, Vec<Fired>)> = (shape.series().iter())
@@ -368,7 +372,11 @@ fn walk(row: &Value) -> (String, Vec<String>) {
         "{id}: {op} over {window}: {} of {flips}",
         printed.join(", ")
     );
-    let refusals = (counts.iter())
+    let cut = matches!(shape.per, Per::Tenure).then(|| {
+        let fired = shape.fired(&shape.shows(Over::Cut));
+        (Over::Cut, fired)
+    });
+    let refusals = (counts.iter().chain(&cut))
         .filter_map(|(over, fired)| shape.judge(*over, fired))
         .map(|refusal| format!("{line}: {refusal}"))
         .collect();
