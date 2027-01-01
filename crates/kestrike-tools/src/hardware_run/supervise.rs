@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use super::held::{Held, held};
-use super::lane::{Case, Error, Lane, failure, past, transcript};
+use super::lane::{Case, Error, Lane, failure, past, recorded, transcript};
 use crate::environ::Environ;
 use crate::hardware_host::{
     Clocks, Leader, Marked, POLL, TRANSCRIPT_BYTES, dumping, group_alive, send, unmark_sentinel,
@@ -192,7 +192,9 @@ impl<C: Clocks> Lane<'_, C> {
     /// holds no `custody`, the failure's sentence becomes the role's first failure, and the case
     /// continues. An observer error of the directory, the open, the lock, a held lock, the clock, the
     /// read, the node name or the write sets the entry's `stop` to `observer failure: <error>` and
-    /// records a sentence that names the error as the role's first failure.
+    /// records a sentence that names the error as the role's first failure. An append whose
+    /// unlock or close failed behind its event's whole line is no such error: the entry stores
+    /// the event, as [`recorded`] reads it.
     ///
     /// # Errors
     ///
@@ -482,8 +484,12 @@ impl<C: Clocks> Lane<'_, C> {
     /// is not found, and a stream that holds more than the lane's budget of a transcript gives
     /// the search nothing. The entry stores the returned event or `null` under `ready`. After the
     /// append succeeds, `note_ready` reads the monotonic clock and stores the reading in `ready_at`.
-    /// It returns `Ok(Some(stop))` when `failure(&error)` is true and propagates other append errors
-    /// as `Error::Observer`.
+    /// A `ready` event whose whole line stands in the log is the role's readiness, which a role
+    /// that waits for this one acknowledges, also where the append's unlock or close failed
+    /// behind the line: [`recorded`] reads that append as its event, the entry stores the
+    /// event, and the clock is read as behind an append that returned.
+    /// It returns `Ok(Some(stop))` when `failure(&error)` is true, for an append that leaves no
+    /// whole line of the event, and propagates other append errors as `Error::Observer`.
     fn note_ready(
         &mut self,
         case: &Case,
@@ -504,10 +510,10 @@ impl<C: Clocks> Lane<'_, C> {
         let mut record = Record::new(&delivered);
         let mut fields = Object::new();
         fields.insert("case", Value::String(case.id.clone()));
-        match self
+        let appended = self
             .observer
-            .append(&mut self.clocks, &mut record, "ready", fields)
-        {
+            .append(&mut self.clocks, &mut record, "ready", fields);
+        match recorded(appended) {
             Ok(event) => entry.insert("ready", event.map_or(Value::Null, Value::Object)),
             Err(error) if failure(&error) => {
                 return Ok(Some(self.observer_failure(

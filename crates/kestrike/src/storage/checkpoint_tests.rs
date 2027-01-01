@@ -7352,6 +7352,9 @@ fn slot_found_counts_the_slots_entries_beside_a_live_suffix_insert() {
 #[path = "saturation_tests.rs"]
 mod saturation;
 
+#[path = "saturation_replay_tests.rs"]
+mod saturation_replay;
+
 #[path = "replay_bound_tests.rs"]
 mod replay_bound;
 
