@@ -554,7 +554,7 @@ mod grace_kani;
 #[cfg(all(test, loom))]
 mod grace_model;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
-mod grace_replay_tests;
+pub(crate) mod grace_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod gray_read_tests; }
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
@@ -804,6 +804,8 @@ test_module! { mod invalidate_sparing_tests; }
 mod join;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 test_module! { mod join_refusal_tests; }
+#[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
+mod join_replay_tests;
 #[cfg(all(test, target_os = "linux", target_pointer_width = "64"))]
 mod join_tests;
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]

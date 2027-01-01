@@ -3,7 +3,7 @@
     "command": "--test sim_worker -- --ignored --nocapture --exact",
     "title": "Long-run gate",
     "header": "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)",
-    "obligations": ["long-run-gate-passes-every-check-within-its-bounds", "long-run-scaled-seeds-and-geometries-pass-on-one-engine-each", "long-run-churn-holds-an-aborted-fill-s-extent-across-a-failed-write-terminal", "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery", "warm-cycles-expose-no-entry-of-a-torn-row-unit", "a-next-generation-load-restores-nothing-of-a-superseded-record", "held-write-takeover-histories-pass-on-the-pinned-roots-and-roots-1-to-16", "publishing-restart-cycles-load-the-published-cut-plus-the-suffix", "roll-cycles-restart-at-e-plus-one-with-every-acknowledged-mutation", "fleet-runs-pass-on-roots-1-to-16", "fleet-scenarios-end-in-their-required-outcomes", "fleet-cycles-keep-fleet-oracles-under-legal-faults", "fleet-cycles-under-link-delays-keep-fleet-oracles", "fleet-cycles-under-device-errors-keep-fleet-oracles", "fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles", "slot-reuse-cycles-pass-on-seeds-1-to-16-as-unpowered-discovery", "handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts", "single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger", "single-reach-replacements-depose-the-old-owner-and-refuse-the-old-device", "a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16"],
+    "obligations": ["long-run-gate-passes-every-check-within-its-bounds", "long-run-scaled-seeds-and-geometries-pass-on-one-engine-each", "long-run-churn-holds-an-aborted-fill-s-extent-across-a-failed-write-terminal", "warm-cycle-histories-pass-on-seeds-1-to-16-as-unpowered-discovery", "warm-cycles-expose-no-entry-of-a-torn-row-unit", "a-next-generation-load-restores-nothing-of-a-superseded-record", "held-write-takeover-histories-pass-on-the-pinned-roots-and-roots-1-to-16", "publishing-restart-cycles-load-the-published-cut-plus-the-suffix", "roll-cycles-restart-at-e-plus-one-with-every-acknowledged-mutation", "fleet-runs-pass-on-roots-1-to-16", "fleet-scenarios-end-in-their-required-outcomes", "fleet-cycles-keep-fleet-oracles-under-legal-faults", "fleet-cycles-under-link-delays-keep-fleet-oracles", "fleet-cycles-under-device-errors-keep-fleet-oracles", "fleet-cycles-on-two-reconcilers-a-zone-keep-fleet-oracles", "slot-reuse-cycles-pass-on-seeds-1-to-16-as-unpowered-discovery", "handoff-cycles-hold-every-acknowledged-mutation-across-both-hosts", "single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger", "single-reach-replacements-depose-the-old-owner-and-refuse-the-old-device", "a-key-on-a-resident-fingerprint-reads-missing-on-roots-1-to-16", "grace-other-seed-traces-replay"],
     "witnesses": {
       "long_run::the_long_run_gate_passes": [[412, 416]],
       "scaled::every_seed_passes_on_one_engine_each": [[420, 433]],
@@ -604,7 +604,12 @@
         "single-reach replacements: Attached 16 seeds; old owners answered 9 GETs ahead of the read that showed the successor and 4 where no read showed it, acknowledged 9 late fills and sent 6 record writes; successors refused 47 fills behind covers of the old generation, in 7 seeds one acknowledged behind the successor write; old owners ended behind a renewal read 5, a view 4 and a refused page write 7; the old device was refused ahead of the successor's enrollment 6 and behind its tenure 10"
       ],
       "boundary::a_key_on_a_resident_fingerprint_reads_missing_on_roots_1_to_16": [[2621, 2638]],
-      "suffix::deeper_composed_bounded_trees_account_every_leaf_and_frontier": [[2640, 2643]]
+      "suffix::deeper_composed_bounded_trees_account_every_leaf_and_frontier": [[2640, 2643]],
+      "grace::traces_of_sixteen_other_seeds_replay_against_the_grace_words": [
+        "grace-seeds: 0x16a00,0x26a00,0x36a00,0x46a00,0x56a00,0x66a00,0x76a00,0x86a00,0x96a00,0xa6a00,0xb6a00,0xc6a00,0xd6a00,0xe6a00,0xf6a00,0x106a00: 16 traces replayed, 256 steps",
+        "grace-seeds: 17 pairs of action and outcome reached: begin Ok, complete Start, elsewhere closes, elsewhere open, init, observe Gone, observe Visible, pin Active, pin Ok, pin Terminal, release Held, remove Ok, retire closes, retire open, unpin Ok, visit inactive, visit pin",
+        "grace-seeds: control: seed 0x36a00 under UnpinDropped: words at 5: (9223372036854775807, 0, [0, 9223372036854775806], None)"
+      ]
     }
   },
   "campaigns": {

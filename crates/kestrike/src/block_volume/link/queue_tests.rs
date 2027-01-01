@@ -30,6 +30,8 @@ impl Read for Script {
         if sent.is_empty() {
             return Err(ErrorKind::WouldBlock.into());
         }
+        // One read takes all that has room, as a socket gives it.
+        sent.make_contiguous();
         sent.read(out)
     }
 }
@@ -57,6 +59,7 @@ fn pass(cutoff: Instant) -> Pass {
         cutoff,
         owed: Duration::from_millis(1),
         open: true,
+        asked: None,
         read: None,
         brought: false,
     }
@@ -75,6 +78,7 @@ fn a_read_lets_no_more_frames_come_whole_than_have_a_place() {
         let mut pass = pass(at + Duration::from_millis(1));
         let left = bank.fill(&mut stream, room, &mut pass, &mut || at);
         assert!(matches!(left, Ok(Left::More)) && pass.brought);
+        assert_eq!(bank.dry, None, "bytes came: {room} places");
         assert_eq!(bank.all().len(), bytes, "{room} places");
         assert_eq!(stream.0.borrow().sent.len(), 235 - bytes);
         let mut frames = 0;
@@ -138,6 +142,54 @@ fn a_read_observed_at_the_cutoff_waits_for_a_later_one_and_closes_the_stream_to_
     assert_eq!(stream.0.borrow().sent.len(), HEAD + 1);
 }
 
+/// Each read is full, a third of the bound behind the last one, and the fourth ends a bound of them. A
+/// read that finds nothing begins the count anew, and so does one that waited for the bound.
+#[test]
+fn full_reads_leave_something_there_until_they_last_for_the_bound() {
+    let (at, us) = (Instant::now(), Duration::from_micros(1));
+    let mut bank = Receive::open(2 * (HEADER + 8)).unwrap();
+    let mut dry = Vec::new();
+    let first = [0, 334, 668, 1002, 1336, 1670, 2004];
+    for micros in first.into_iter().chain([3004, 3338, 3672, 4006]) {
+        let mut stream = Script::default();
+        if micros != 1336 {
+            stream.0.borrow_mut().sent.extend(frame(ONE, 1, b""));
+        }
+        let when = at + us * micros;
+        let left = bank.fill(&mut stream, 0, &mut pass(when + us), &mut || when);
+        assert!(left.is_ok());
+        if bank.dry == Some(when) {
+            dry.push(micros);
+        }
+        bank.reset(&[]);
+    }
+    assert_eq!(dry, [1002, 1336, 4006]);
+}
+
+/// Each read finds one byte of more. It says neither that nothing is there nor that more is, and the
+/// turn goes on to the next one. Behind an ask that has stood for the bound of 1 ms such reads count as
+/// full ones do: a row that began with it ends at the first read a bound later.
+#[test]
+fn a_read_of_one_byte_is_no_empty_one_and_a_row_behind_a_late_answer_ends() {
+    let (at, us) = (Instant::now(), Duration::from_micros(1));
+    let mut bank = Receive::open(3 * (HEADER + 8)).unwrap();
+    let mut dry = Vec::new();
+    for micros in (0..=3000).step_by(300).chain([4000]) {
+        let stream = &mut Script::default();
+        stream.0.borrow_mut().sent.extend([0]);
+        let when = at + us * micros;
+        let mut pass = pass(when + us);
+        pass.asked = Some(at + us * 200);
+        let left = bank.fill(stream, 1, &mut pass, &mut || when);
+        assert!(matches!(left, Ok(Left::More)));
+        assert_eq!(bank.coming, Some(if micros == 4000 { when } else { at }));
+        if bank.dry == Some(when) {
+            dry.push(micros);
+        }
+    }
+    assert_eq!(dry, [2400, 2700, 3000], "late from 1200 on");
+}
+
 #[test]
 fn two_banks_trade_their_bytes_and_the_held_part_goes_with_them() {
     let (at, ms) = (Instant::now(), Duration::from_millis(1));
@@ -173,6 +225,32 @@ fn two_banks_trade_their_bytes_and_the_held_part_goes_with_them() {
     assert!(other.due().is_empty(), "the old route's byte was late");
     other.release(cutoff + ms);
     assert_eq!(other.due(), &whole[..1]);
+}
+
+/// Each bank has three full reads of its stream, a third of the bound of 1 ms apart, and from the
+/// exchange on those of the other's. Reads of two streams are no row, so the bound of each new one
+/// ends at the first full read that is a bound behind its own first, at 2004 us and not at 1002.
+#[test]
+fn a_row_of_full_reads_begins_anew_on_both_banks_of_an_exchange() {
+    let (at, us) = (Instant::now(), Duration::from_micros(1));
+    let [mut own, mut other] = [3, 2].map(|n| Receive::open(n * (HEADER + 8)).unwrap());
+    let mut dry = [Vec::new(), Vec::new()];
+    for micros in (0..=2004).step_by(334) {
+        let when = at + us * micros;
+        if micros == 1002 {
+            own.exchange(&mut other);
+        }
+        for (bank, dry) in [&mut own, &mut other].into_iter().zip(&mut dry) {
+            let mut stream = &[0; HEADER][..];
+            let left = bank.fill(&mut stream, 0, &mut pass(when + us), &mut || when);
+            assert!(matches!(left, Ok(Left::More)) && stream.len() == 1);
+            bank.start += bank.all().len();
+            if bank.dry == Some(when) {
+                dry.push(micros);
+            }
+        }
+    }
+    assert_eq!(dry, [[2004], [2004]], "the route's bank, and the other");
 }
 
 #[test]
@@ -220,25 +298,30 @@ fn a_control_that_is_half_written_ends_ahead_of_any_other_and_no_ask_is_answered
     };
     control.reply(Ask(9));
     let flush = |control: &mut Control, stream: &mut Script| {
-        let whole: Result<bool, Fault> = control.flush(stream, format(LOCAL));
+        let whole: Result<Option<bool>, Fault> = control.flush(stream, format(LOCAL));
         whole.unwrap()
     };
-    let asked: [bool; 4] = std::array::from_fn(|_| flush(&mut control, &mut stream));
-    assert_eq!(asked, [false, false, true, false], "the ask, once whole");
+    let asked: [Option<bool>; 4] = std::array::from_fn(|_| flush(&mut control, &mut stream));
+    assert_eq!(
+        asked,
+        [None, None, Some(true), Some(false)],
+        "the ask, and the answer"
+    );
     for old in [9, 8] {
         control.reply(Ask(old));
         assert!(!control.pending(), "ask {old} has its answer");
     }
     control.reply(Ask(10));
-    assert!(control.pending() && !flush(&mut control, &mut stream));
+    assert!(control.pending() && flush(&mut control, &mut stream).is_none());
     control.reply(Ask(11));
-    assert!(!flush(&mut control, &mut stream) && !control.pending());
+    let whole = flush(&mut control, &mut stream);
+    assert_eq!((whole, control.pending()), (Some(false), false));
     // An ask that is booked behind five bytes of an answer waits for the rest of them.
     stream.0.borrow_mut().takes = [Some(5)].into();
     control.reply(Ask(12));
-    assert!(!flush(&mut control, &mut stream));
+    assert!(flush(&mut control, &mut stream).is_none());
     control.ask = Some(Ask(4));
-    let asked: [bool; 2] = std::array::from_fn(|_| flush(&mut control, &mut stream));
+    let asked: [bool; 2] = std::array::from_fn(|_| flush(&mut control, &mut stream) == Some(true));
     assert_eq!(asked, [false, true], "the answer ends ahead of the ask");
     let sent = [
         question(LOCAL, 3),

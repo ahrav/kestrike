@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsFd, AsRawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -613,13 +613,18 @@ impl Ids {
 
     /// The process id that was written to the pipe with a line feed behind it. The line feed ends
     /// the line, so an id that is read with it is whole, and a read that meets a part of the line
-    /// keeps that part for the next.
+    /// keeps that part for the next. An empty pipe whose write end is open ends a read with
+    /// `WouldBlock`, which fails nothing by itself.
     ///
     /// # Errors
     ///
-    /// The bytes that this read and the ones ahead of it took are no such line.
+    /// The read fails otherwise, or the bytes that this read and the ones ahead of it took are no such
+    /// line.
     fn read(&mut self) -> io::Result<libc::pid_t> {
-        let read = self.pipe.read_to_end(&mut self.taken);
+        let read = match self.pipe.read_to_end(&mut self.taken) {
+            Err(error) if error.kind() != io::ErrorKind::WouldBlock => return Err(error),
+            read => read,
+        };
         std::str::from_utf8(&self.taken)
             .ok()
             .and_then(|id| id.strip_suffix('\n'))
@@ -667,6 +672,17 @@ fn an_id_that_comes_in_parts_is_read_whole() {
     }
     sink.write_all(b"\n").expect("the pipe takes the line feed");
     assert_eq!(ids.read().ok(), Some(1234));
+}
+
+/// A read that fails gives its own error and no id, also where the bytes that were taken ahead of it are
+/// a whole line. The pipe's write end stands in the place of its read end here, so the read fails with
+/// `EBADF`. In the case above the last read meets an empty pipe, and it gives the id.
+#[test]
+fn a_read_of_the_pipe_that_fails_gives_its_error_and_no_id() {
+    let (mut ids, sink) = Ids::new();
+    (ids.pipe, ids.taken) = (OwnedFd::from(sink).into(), b"1234\n".to_vec());
+    let read = ids.read().map_err(|error| error.raw_os_error());
+    assert_eq!(read, Err(Some(libc::EBADF)));
 }
 
 /// The signals that were sent to the process `pid` as a whole and that it has not acted on, a bit
@@ -1063,22 +1079,45 @@ fn waits_through_the_handle() {
     );
 }
 
+/// Marks the open file of the descriptor `number`, and returns whether an earlier call had marked it
+/// or `None` where the file takes no mark. The mark is the process that the file would send its signals
+/// for input and output to, here the test process. A duplicate of the descriptor shows the mark, and
+/// another open of the same process does not, also where it got the number of a descriptor that was
+/// closed. The file is not set to send such signals, so the mark changes nothing for the helper.
+fn marked(number: u64) -> Option<bool> {
+    let number = libc::c_int::try_from(number).ok()?;
+    let own = libc::c_int::try_from(std::process::id()).ok()?;
+    // SAFETY: both calls take their arguments by value.
+    let (found, set) = unsafe {
+        (
+            libc::fcntl(number, libc::F_GETOWN, 0),
+            libc::fcntl(number, libc::F_SETOWN, own),
+        )
+    };
+    (set == 0).then_some(found == own)
+}
+
 /// The row of the waits' names. Each `waitid` call of the helper names its process by a pidfd,
 /// the helper's handle, and none names the leader by its number: the look and the poll of a call
 /// that returns, and the two looks and the wait of a call whose leader still runs at a limit of
 /// zero. A wait by the number has the same answer as one through the handle while the number is
-/// the leader's, so the row reads how each call names its process. The filter reports each
-/// `waitid` call of the helper's thread and of each thread and process that the thread starts, and
-/// the listener takes the call's first argument, the kind of the id, and the thread that made it
-/// from the kernel's notice of that call, and lets the call run. Behind both calls the row reads
-/// the second leader by its number, with [`leader`], and the listener must read that one call as
-/// a call of the row's thread by a process's number.
+/// the leader's, and so has a wait through a pidfd that is opened by the number right ahead of it,
+/// so the row reads how each call names its process and, by [`marked`], through which open file:
+/// every wait of one call of the helper goes through the file of its first look. The filter reports
+/// each `waitid` call of the helper's thread and of each thread and process that the thread starts,
+/// and the listener takes the call's first two arguments, the kind of the id and the id, and the
+/// thread that made it from the kernel's notice of that call, and lets the call run. Behind both
+/// calls the row reads the second leader by its number, with [`leader`], and the listener must read
+/// that one call as a call of the row's thread by a process's number.
 fn waits_name_the_handle() {
+    let handle = u64::from(libc::P_PIDFD);
     let (tell, told) = std::sync::mpsc::channel();
-    drop(hearing(libc::SYS_waitid, move |_, kind, thread| {
-        let _ = tell.send((kind, thread));
+    drop(hearing(libc::SYS_waitid, move |_, [kind, id], thread| {
+        let met = (kind == handle).then(|| marked(id)).flatten();
+        let _ = tell.send((kind, met, thread));
         continued()
     }));
+    let heard = || told.try_iter().collect::<Vec<_>>();
     let mut command = Command::new(bash());
     command
         .args(["-c", "echo early; exit 7"])
@@ -1087,6 +1126,7 @@ fn waits_name_the_handle() {
     let output = finish_within(command, b"", LIMIT, |group| {
         panic!("the limit of {LIMIT:?} signals the group {group}")
     });
+    let returned = heard();
     let mut hang = Command::new(bash());
     hang.args(["-c", "exec sleep 5"])
         .env_clear()
@@ -1095,10 +1135,12 @@ fn waits_name_the_handle() {
     let hung = catch_unwind(AssertUnwindSafe(|| {
         finish_within(hang, b"", Duration::ZERO, |group| reached = Some(group))
     }));
-    let mut calls: Vec<_> = told.try_iter().collect();
-    calls.dedup();
+    let calls = [
+        ("returns", returned),
+        ("has its leader running at the limit", heard()),
+    ];
     let behind = reached.map(leader);
-    let own: Vec<_> = told.try_iter().collect();
+    let own = heard();
     // SAFETY: `gettid` has no precondition.
     let thread = u32::try_from(unsafe { libc::gettid() }).expect("a thread's id is positive");
     let hung = hung
@@ -1113,14 +1155,16 @@ fn waits_name_the_handle() {
         ),
         "premise: the first call's exit code, the panic of the call whose leader runs at the limit, and that leader behind the panic"
     );
-    let handle = u64::from(libc::P_PIDFD);
-    assert!(
-        !calls.is_empty() && calls.iter().all(|(kind, _)| *kind == handle),
-        "each `waitid` call of the helper's two calls names its process by the kind {handle}, a pidfd; the kinds met, each with its thread: {calls:?}"
-    );
+    for (call, waits) in calls {
+        let mut each = waits.iter().enumerate();
+        assert!(
+            waits.len() > 1 && each.all(|(at, wait)| *wait == (handle, Some(at > 0), thread)),
+            "in the helper's call that {call}, the thread {thread} makes each `waitid` call by the kind {handle}, a pidfd, and all through the open file of the first; each call's kind, whether an earlier one named its open file, and its thread: {waits:?}"
+        );
+    }
     assert_eq!(
         own,
-        [(u64::from(libc::P_PID), thread)],
+        [(u64::from(libc::P_PID), None, thread)],
         "the kind of the row's own read of a leader by its number, with the row's thread"
     );
 }
