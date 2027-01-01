@@ -463,7 +463,8 @@ modified tracked file, and with no untracked or ignored file under the sources
 the lane builds (the workspace's `Cargo.toml`, `crates/kestrike`,
 `crates/spdk-sys`, `crates/kestrike-tools`, `crates/kept-threads`,
 `crates/unit-test-attribute`, `scripts/tool.sh`, `.cargo/config.toml`,
-`.github/workflows/agent-checks.yml` and the models' directory `quint`): the
+`.github/workflows/agent-checks.yml`, the models' directory `quint` and the two
+directories of texts made from it, `tla/suffixAttempt` and `tla/suffixClosed`): the
 lane ends at any such
 entry, ahead of its tools' build and again behind its runner, and it ends
 where the checkout's commit behind the runner is another than the one it read
@@ -6208,8 +6209,9 @@ as Quint wrote them, and nobody edits them. A change of `suffix.qnt` or
 bash scripts/tool.sh quint-check compiled --quint "$(command -v quint)" --output DIR
 ```
 
-The command needs the programs that [the cases](#cases) need, and `QUINT_HOME` as an
-absolute path.
+The command needs the programs that [the cases](#cases) need, a JDK whose `jar` is
+on `PATH`, since a Java runtime alone has none, and `QUINT_HOME` as an absolute path.
+`--quint` takes an absolute path or a bare name, which is searched for on `PATH`.
 It compiles each text into the new directory `DIR` from the input texts of the
 case `suffix-closed-typecheck` and of `suffix-attempt-safety`, whose module
 `suffixCase` binds `BOUND` to 18, takes the two modules that the texts extend out

@@ -5,6 +5,7 @@
 //! the lane's run does.
 
 use std::fs;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -50,6 +51,15 @@ fn swap(file: &Path, old: &str, new: &str) {
 /// Runs the tool with the stand-ins behind `change`, which gets the directory of the copies, and returns the
 /// exit status, both streams and the command lines that `quint` was started with.
 fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
+    started(|tool, bin| tool.arg(bin.join("quint")), change)
+}
+
+/// [`compared`] with the value of `--quint`, and what else a case sets, given by `named`, which gets the
+/// directory of the stand-ins.
+fn started(
+    named: impl for<'a> FnOnce(&'a mut Command, &Path) -> &'a mut Command,
+    change: impl FnOnce(&Path),
+) -> (Option<i32>, String, String) {
     let scratch = Scratch::new("quint-compiled");
     let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
     let [texts, bin, starts] = ["texts", "bin", "starts"].map(|name| root.join(name));
@@ -68,10 +78,9 @@ fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
     let mut path = bin.clone().into_os_string();
     path.push(":");
     path.push(std::env::var_os("PATH").expect("PATH is set"));
-    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
-        .arg(top())
-        .args(["quint-check", "compiled", "--quint"])
-        .arg(bin.join("quint"))
+    let mut tool = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"));
+    tool.arg(top()).args(["quint-check", "compiled", "--quint"]);
+    let output = named(&mut tool, &bin)
         .arg("--output")
         .arg(root.join("made"))
         .env("PATH", path)
@@ -98,6 +107,8 @@ fn the_committed_texts_pass_where_quint_and_the_jar_hand_out_the_same_bytes() {
                   case.qnt\n";
     let expected = (Some(0), String::new(), starts.to_owned());
     assert_eq!(compared(|_| ()), expected);
+    let bare = started(|tool, _| tool.arg("quint"), |_| ());
+    assert_eq!(bare, expected, "a bare name is searched for");
 }
 
 #[test]
@@ -211,20 +222,78 @@ fn each_configuration_searches_the_whole_machine_for_its_one_invariant() {
     }
 }
 
-/// Quint and `jar` start in a directory of the tool's, where a relative `QUINT_HOME` names another place.
+/// Quint and `jar` start in a directory that the tool has just made, where a relative `QUINT_HOME` or
+/// `--quint` names another place.
 #[test]
-fn a_relative_quint_home_is_refused_ahead_of_each_start() {
-    let scratch = Scratch::new("quint-compiled-home");
-    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
-        .arg(top())
-        .args(["quint-check", "compiled", "--quint", "/absent", "--output"])
-        .arg(scratch.0.join("made"))
-        .env("QUINT_HOME", "home")
-        .output()
-        .expect("the tool starts");
-    let said = String::from_utf8_lossy(&output.stderr);
-    let refusal = format!("{TOOL}: QUINT_HOME is no absolute path\n");
-    assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
+fn a_relative_quint_home_or_quint_path_is_refused_ahead_of_each_start() {
+    for (quint, home, reason) in [
+        ("/absent", "home", "QUINT_HOME is no absolute path"),
+        (
+            "bin/quint",
+            "/home",
+            "--quint is no absolute path and no bare name",
+        ),
+        (
+            "./quint",
+            "/home",
+            "--quint is no absolute path and no bare name",
+        ),
+    ] {
+        let scratch = Scratch::new("quint-compiled-home");
+        let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+            .arg(top())
+            .args(["quint-check", "compiled", "--quint", quint, "--output"])
+            .arg(scratch.0.join("made"))
+            .env("QUINT_HOME", home)
+            .output()
+            .expect("the tool starts");
+        let said = String::from_utf8_lossy(&output.stderr);
+        let refusal = format!("{TOOL}: {reason}\n");
+        assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
+    }
+}
+
+/// A child that cannot be given the file for its output does not start, and the line names that file. Under
+/// one of these limits on descriptors the tool opens the file and has none left for the child's copy; under
+/// each other one it ends ahead of that, behind it or as without a limit, and never by a text that no child
+/// wrote.
+#[test]
+fn a_child_with_no_copy_of_its_output_file_is_no_start_and_the_line_names_the_file() {
+    let mut lines = Vec::new();
+    for limit in 4..12 {
+        let limited = |tool: &mut Command| {
+            // SAFETY: the hook calls `setrlimit` alone, which a forked child can call before `execve`.
+            unsafe {
+                tool.pre_exec(move || {
+                    let most = libc::rlimit {
+                        rlim_cur: limit,
+                        rlim_max: limit,
+                    };
+                    match libc::setrlimit(libc::RLIMIT_NOFILE, &raw const most) {
+                        0 => Ok(()),
+                        _ => Err(std::io::Error::last_os_error()),
+                    }
+                });
+            }
+        };
+        let (code, err, _) = started(
+            |tool, bin| {
+                limited(tool);
+                tool.arg(bin.join("quint"))
+            },
+            |_| (),
+        );
+        assert!(
+            code == Some(0) || err.contains("Too many open files"),
+            "{limit}: {code:?} {err}"
+        );
+        lines.push(err);
+    }
+    let uncopied = "/bin/quint did not start: MADE/suffixClosed/quint.txt: Too many open files (os error 24)\n";
+    assert!(
+        lines.iter().any(|line| line.ends_with(uncopied)),
+        "{lines:#?}"
+    );
 }
 
 /// The committed copy differs from the jar's module in one line that the tool expects. A module with no such
