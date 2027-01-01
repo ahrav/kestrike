@@ -7019,7 +7019,11 @@ inspector's list of them. The tool drives Cargo through `unshaped` and `ran` of
 `compiled_executables` of `crates/kestrike-tools/src/tools/lane_read/built.rs`. The cases of
 `crates/kestrike-tools/tests/build_record/mod.rs` start the built binary for a scratch repository of one
 commit, under a cleared environment whose `PATH` opens with a stand-in `cargo` that lays the fixture's
-scripts, as the case wrote them into its state directory, and prints Cargo's messages; they start Git,
+scripts, as the case wrote them into its state directory, and prints Cargo's messages. The stand-in
+takes its case's directory from its own path and ends 101, ahead of any write, for a start whose
+working directory is not the case's checkout or whose target directory or build directory is not the
+case's own, each path held to the case's and not to the other; one case starts it so and finds
+nothing laid. The cases start Git,
 `/usr/bin/sha256sum` and, for the names of the
 three packages' binary targets, the `cargo` that runs the test with `metadata --no-deps --offline` on
 the checkout. The cases of the word `built` stand in `mod formats` of

@@ -1,16 +1,17 @@
 #![cfg(target_os = "linux")]
 //! The cases of the tool `build-record` over a scratch repository and a stand-in `cargo`. Each
-//! case but the last starts the built binary for a repository of one commit, which fixed names,
-//! dates and content determine, with an environment of its own: a `PATH` whose first directory
-//! holds the stand-in, and a home that holds no file. The last case starts no writer: it holds
-//! the names of the fixture's outputs to the binary targets that Cargo lists. The stand-in lays
-//! the programs of the fixture `crates/kestrike/tests/support/build_record/`, small scripts: six
-//! answer the two words the writer starts an output with, and the owner's refuses every command
-//! line, so no case builds a program or starts a real owner. The fixture's directory holds the
-//! record, the rows and `programs.rs`, the scripts' text in Rust source: each case writes the
-//! seven scripts from that text into its own state directory and copies the rows beside them.
-//! The fixture's `record` is written by hand: its digests are what `sha256sum` prints for the
-//! written scripts, and the whole run is held to it byte for byte.
+//! case but the last two starts the built binary for a repository of one commit, which fixed
+//! names, dates and content determine, with an environment of its own: a `PATH` whose first
+//! directory holds the stand-in, and a home that holds no file. The last two cases start no
+//! writer: one starts the stand-in alone and holds it to its case's directories, and the other
+//! holds the names of the fixture's outputs to the binary targets that Cargo lists. The stand-in
+//! lays the programs of the fixture `crates/kestrike/tests/support/build_record/`, small
+//! scripts: six answer the two words the writer starts an output with, and the owner's refuses
+//! every command line, so no case builds a program or starts a real owner. The fixture's
+//! directory holds the record, the rows and `programs.rs`, the scripts' text in Rust source:
+//! each case writes the seven scripts from that text into its own state directory and copies
+//! the rows beside them. The fixture's `record` is written by hand: its digests are what
+//! `sha256sum` prints for the written scripts, and the whole run is held to it byte for byte.
 
 use std::ffi::OsString;
 use std::fs;
@@ -55,18 +56,25 @@ const NAMES: [&str; 7] = [
 /// program refuses every command line and states no revision.
 const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
 
-/// The stand-in for Cargo. It notes the words of each start and answers the configuration read
-/// with an empty table. For a build it ends 101 where the revision or the build directory it
-/// is given is another than the case's; else it lays the programs that `--bin` names as the
-/// case's state directory holds them, with the rows beside them, runs the case's one step
-/// `during`, and prints a library's artifact message and one for each named program.
+/// The stand-in for Cargo. It takes its case's directory from its own path and ends 101, ahead
+/// of any write, for a start whose working directory is not the case's checkout `top`. It
+/// answers the configuration read with an empty table. For a build it ends 101, ahead of any
+/// write, where the target directory or the build directory it is given is not the case's
+/// `built`, each held to that path and not to the other, or where the revision is another than
+/// the case's. It notes the words of each start that it takes. For a build it then lays the
+/// programs that `--bin` names as the case's state directory holds them, with the rows beside
+/// them, runs the case's one step `during`, and prints a library's artifact message and one for
+/// each named program.
 const CARGO: &str = r#"#!/bin/bash
-state=${0%/*}/../state
-printf '%s\n' "$*" >> "$state/words"
+root=${0%/bin/cargo}
+state=$root/state
+[ . -ef "$root/top" ] || exit 101
 if [ "$1" = -Zunstable-options ]; then
+    printf '%s\n' "$*" >> "$state/words"
     printf '{}\n'
     exit 0
 fi
+words=$*
 names=() directory=
 while [ "$#" -gt 0 ]; do
     case $1 in
@@ -75,8 +83,9 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
+[ "$directory" = "$root/built" ] && [ "${CARGO_BUILD_BUILD_DIR-}" = "$root/built" ] || exit 101
 [ "${KESTRIKE_SOURCE_REVISION-}" = "$(< "$state/revision")" ] || exit 101
-[ -n "$directory" ] && [ "${CARGO_BUILD_BUILD_DIR-}" = "$directory" ] || exit 101
+printf '%s\n' "$words" >> "$state/words"
 mkdir -p "$directory/release"
 cp "$state"/programs/rows* "$directory/release/"
 if [ -e "$state/during" ]; then
@@ -687,6 +696,72 @@ fn a_refused_command_line_directory_or_environment_ends_2_and_cargo_does_not_sta
     );
     assert_eq!(case.words(), None, "Cargo did not start");
     assert!(!case.path("built").exists(), "no directory is made");
+}
+
+/// The stand-in lays files for the start that the writer makes of it in its own case, and for no
+/// other: a start from a second scratch directory, and one that is given a target directory or a
+/// build directory in that second directory, each ends 101 with nothing on standard output and
+/// lays nothing, in the second directory, in the case's build directory or by the case's step.
+/// Each start names the case's commit as its revision, so the revision alone does not end it. In
+/// the first start the two build paths are the case's and the working directory is not; in the
+/// second the two agree with each other and neither is the case's; in the third and the fourth
+/// one of the two is the case's. A stand-in that held the two paths to each other alone would
+/// lay its `release` in the second directory at the second start, and one that never asked for
+/// its working directory would run the case's step there at the first, which writes a file by a
+/// relative name. No such start is noted among the stand-in's words. The premise is the start
+/// the writer makes, from the case's checkout with both paths the case's own: it ends 0, lays
+/// the owner's program in the case's build directory and runs the step in the checkout.
+#[test]
+fn the_stand_in_cargo_ends_101_and_lays_nothing_for_a_start_outside_its_case_s_directories() {
+    let case = Case::new("confined");
+    let other = Scratch::within(scratch_root(), "build-record-elsewhere");
+    let (top, built, apart) = (case.path("top"), case.path("built"), other.0.join("built"));
+    case.write("state/during", "printf 'laid by the step\\n' > laid\n");
+    let started = |from: &Path, target: &Path, build: &Path| {
+        let mut cargo = Command::new(case.path("bin/cargo"));
+        cargo.args(["build", "--locked", "--release", "--message-format=json"]);
+        cargo.args(["-p", "kestrike-aws", "--bin", "kestrike-owner"]);
+        cargo.arg("--target-dir").arg(target).current_dir(from);
+        cargo.env_clear().envs(case.environment());
+        cargo.env("KESTRIKE_SOURCE_REVISION", COMMIT);
+        cargo.env("CARGO_BUILD_BUILD_DIR", build);
+        let done = cargo.stdin(Stdio::null()).output();
+        let done = done.expect("the stand-in starts");
+        let printed = String::from_utf8_lossy(&done.stdout).into_owned();
+        (done.status.code(), printed)
+    };
+    let starts: [(&str, &Path, &Path, &Path); 4] = [
+        ("a second working directory", &other.0, &built, &built),
+        (
+            "a second directory for both build paths",
+            &top,
+            &apart,
+            &apart,
+        ),
+        ("a second target directory", &top, &apart, &built),
+        ("a second build directory", &top, &built, &apart),
+    ];
+    for (start, from, target, build) in starts {
+        let (status, printed) = started(from, target, build);
+        let laid = (
+            listed(&other.0),
+            built.exists(),
+            case.path("state/ran").exists(),
+        );
+        assert_eq!(
+            (laid, status, printed.as_str()),
+            ((Vec::new(), false, false), Some(101), ""),
+            "{start}"
+        );
+    }
+    assert_eq!(case.words(), None, "no start is noted");
+    let (status, printed) = started(&top, &built, &built);
+    assert_eq!(status, Some(0), "premise: the writer's start: {printed}");
+    assert!(
+        built.join("release/kestrike-owner").is_file() && top.join("laid").is_file(),
+        "premise: the writer's start lays the program and runs the step in the checkout"
+    );
+    assert_eq!(listed(&other.0), Vec::<OsString>::new());
 }
 
 /// The names of the fixture's outputs are the binary targets that Cargo lists for the three
