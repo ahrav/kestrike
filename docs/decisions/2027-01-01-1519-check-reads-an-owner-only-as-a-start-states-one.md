@@ -11,18 +11,28 @@ an owner that no start can state:
   `crates/kestrike/src/net/ownership.rs` refuses: a generation of zero
   or of 2^32 and above, an odd epoch, and an epoch above
   `ActivatedEpoch::MAX`;
-- an epoch of zero, the tenure whose attempt has not activated
-  (`ActivatedEpoch::is_activated`);
+- a tenure that is no activated session's, by `Session::is_activated`
+  of `crates/kestrike/src/storage/recovery/session.rs`: a generation of
+  2^32 - 1, which `Session::activate` refuses, and an epoch of zero,
+  the tenure whose attempt has not activated;
 - an owner boot nonce of zero;
 - a session with no endpoint.
 
-`check requests` then answers `check:session`, the code it gives every
-`session` that holds an entry the reader does not read, under
-`control`, `restart` and `takeover` alike. This adds to the entry of
-2026-12-30 in [Decisions](../DECISIONS.md) that opens "The program's
-word `put` submits the same object again by its caller's decision": its
-part (3) says what an arm asks of two owners, and this decision says
-which owners the check reads.
+The endpoint's bound is a bound of the form and no more. The reader
+does not know which endpoints the start was given, and the check reads
+no `peers` fact of a `status`: an endpoint below `MAX_PEERS` that the
+start never had reads as an owner's.
+
+Once the status, the fill and the put facts hold, `check requests`
+then answers `check:session`, the code it gives every `session` that
+holds an entry the reader does not read, under `control`, `restart`
+and `takeover`. A check ahead of it answers first where it fails: a
+status that is not read, the fill fact, and the put fact, which under
+an event arm asks two puts or more and answers `check:put`. This adds
+to the entry of 2026-12-30 in [Decisions](../DECISIONS.md) that opens
+"The program's word `put` submits the same object again by its
+caller's decision": its part (3) says what an arm asks of two owners,
+and this decision says which owners the check reads.
 
 The invariant: the check credits a change of owner only between two
 sessions that an owner can have announced.
@@ -44,27 +54,38 @@ of an endpoint that was read and has a row, and it is that row's active
 session, which a READY activated: `ReadyBody` refuses a tenure outside
 the two types and one that is not activated, and a frame bears an owner
 nonce of zero only as a HELLO, which a client sends ahead of the
-owner's CHALLENGE and which names no owner. So the check of an honest
-run reads as it did.
+owner's CHALLENGE and which names no owner. `ReadyBody` admits a
+generation of 2^32 - 1, and no owner's READY names it: the READY of an
+owner names the tenure of its session, and `Session::activate`, the
+one constructor of a tenure's session, refuses that generation as
+`GenerationExhausted`. So the check of an honest run reads as it did.
 
 Why no reason code of its own: a refused owner makes its `session` one
 of another form, and the check has a code for that. This decision adds
 and changes no reason code and no word or fact of a `status`.
 
 Each bound keeps its one owner. The reader calls the two constructors,
-`is_activated` and the constant, and holds no number of its own. It
-holds the endpoint to what a driver can hold and not to the two
-endpoints that the words of `kestrike-client serve` and of the C program
-take: a `status` does not state its driver's count, and that narrower
-bound stands with the readers of those words.
+packs what they gave with `session_of` of
+`crates/kestrike/src/net/ownership.rs`, asks `Session::is_activated` of
+that value and holds the endpoint to the constant; it holds no number
+of its own. It holds the endpoint to what a driver can hold and not to
+the two endpoints that the words of `kestrike-client serve` and of the
+C program take: a `status` does not state its driver's count, and that
+narrower bound stands with the readers of those words.
 
 What it costs: a status that a stand-in or a hand wrote with such an
-owner fails the check where it passed before. Under an event arm that
-is a pair whose tenures stood in order as numbers. Under `control` it
-is a pair of two such owners that showed no change, one put with such
-an owner, and a pair in which one owner stated a session and no
-endpoint. One stand-in of the tree wrote such owners: the scripted
-owner of the C program's cases,
+owner fails the check, once its status, fill and put facts hold. What
+passed before and fails now: under an event arm, a pair that the arm
+held and whose tenures stood in order as numbers; under `control`, a
+`session` that showed no change, which is one put with such an owner,
+a pair of two such owners, or a pair of one such owner and one that the
+reader reads. What failed before and fails now under another code: a
+status that held its `session` and failed at a fact behind it answers
+`check:session` in the place of that fact's code, which is
+`check:tenure` under an event arm where the two tenures stood out of
+order as numbers, and under every arm `check:get`, `check:miss` or
+`check:concurrent`. One stand-in of the tree wrote such owners: the
+scripted owner of the C program's cases,
 `crates/kestrike-c/tests/c_client/scripted.c`, raised a tenure's epoch
 by one at each act and opened a takeover's generation at epoch 1, and
 the case that asks the hosted check a verdict over its statuses failed
@@ -77,8 +98,10 @@ Not shown: no owner and no client ran on a device for this decision.
 The cases hold the reader over written texts and the program over
 scripted statuses. That no start states a refused owner rests on the
 reading of the two writers and of the types above, and on one case that
-reads back each owner at the ends of the ranges; no case drives a
-driver to its last endpoint or a shard to its last generation.
+reads back a text at each end of the ranges the reader takes. That case
+writes its owners out and runs no `Publisher::of`; no case drives a
+driver to its last endpoint or a shard to its last generation, and that
+an owner's READY names the tenure of its session was read and not run.
 
 Rejected:
 
