@@ -5107,9 +5107,6 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .chain(swept)
         .chain(stale)
         .collect();
-    // The named rows, then each label beside no cause and beside each cause of the table, then the stale reports.
-    let causes = crate::failover::report::WITHDRAWALS.len();
-    assert_eq!(rows.len(), 15 + 3 * (1 + causes) + 3);
     let mut read = Vec::new();
     let mut expected = Vec::new();
     for first in [Received, Draining] {
@@ -5127,6 +5124,10 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
             expected.push((name, status, cause, first, ends));
         }
     }
+    // Each row is played behind each of the two first reports: the named rows, then each label beside no cause and
+    // beside each cause of the table, then the stale reports.
+    let causes = crate::failover::report::WITHDRAWALS.len();
+    assert_eq!(read.len(), 2 * (15 + 3 * (1 + causes) + 3));
     // Each play that reads another end than its row gives, as the pair of what it read and what the row gives.
     let differing: Vec<_> = (read.iter().zip(&expected))
         .filter(|(read, expected)| read != expected)
