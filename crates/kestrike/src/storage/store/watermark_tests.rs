@@ -1538,13 +1538,15 @@ fn changed_slots(before: &[u8], after: &[u8]) -> Vec<usize> {
     changed.map(|(at, _)| 128 * at).collect()
 }
 
-/// The write calls this thread has made and the bytes it passed to them, by the kernel's count.
+/// The write calls this thread has made and the bytes it passed to them, by the kernel's count. A kernel that gives
+/// no such count fails the case with a message that says so.
 fn thread_writes() -> (usize, usize) {
-    let io = std::fs::read_to_string("/proc/thread-self/io")
-        .expect("premise: the kernel's per-thread I/O accounting");
+    const COUNTED: &str = "premise: /proc/thread-self/io counts this thread's write calls as `syscw` and their \
+                           bytes as `wchar`; without that count the case cannot count the calls of a raise";
+    let io = std::fs::read_to_string("/proc/thread-self/io").expect(COUNTED);
     let count = |name: &str| -> usize {
         let count = io.lines().find_map(|line| line.strip_prefix(name));
-        count.expect(name).parse().expect(name)
+        count.expect(COUNTED).parse().expect(COUNTED)
     };
     (count("syscw: "), count("wchar: "))
 }
@@ -1553,9 +1555,9 @@ fn thread_writes() -> (usize, usize) {
 /// changed slot to its last, and leaves every slot between them as it stood. The header takes the first 128 bytes,
 /// so page 31 ends the first block and page 32 begins the second.
 ///
-/// An image of the file ahead of each call and ahead of the sync gives the slots each call changed. The kernel
-/// counts the calls and their bytes: where the bytes equal the distance from the first changed slot to the last,
-/// summed over the calls, each call covers that range and no more.
+/// An image of the file ahead of each call and ahead of the sync gives the span of the slots that each call
+/// changed, and the kernel counts the calls and their bytes. The case shows those spans, that count and that sum. A
+/// call whose ends lie on bytes that it leaves unchanged can differ from its span and pass.
 #[test]
 fn a_raise_writes_each_block_of_the_file_by_one_call_and_keeps_the_slots_between_the_changed_ones()
 {
@@ -1588,16 +1590,18 @@ fn a_raise_writes_each_block_of_the_file_by_one_call_and_keeps_the_slots_between
         let started = thread_writes();
         let (raise, reached) = scripted_run(&[], image, || log.raise(&raised, &keys));
         let ended = thread_writes();
-        let ranges: Vec<(usize, usize)> = (images.borrow().windows(2))
+        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
+        let mut expected = vec![RecordStep::Write; calls.len()];
+        expected.push(RecordStep::FileSync);
+        assert_eq!(raise.map_err(|error| error.kind()), Ok(()), "{pages:?}");
+        assert_eq!(steps, expected, "{pages:?}: each call, then the one sync");
+        let spans: Vec<(usize, usize)> = (images.borrow().windows(2))
             .map(|pair| {
                 let changed = changed_slots(&pair[0], &pair[1]);
                 let (first, last) = (changed[0], changed[changed.len() - 1]);
                 (first, last + 128 - first)
             })
             .collect();
-        let steps: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
-        let mut expected = vec![RecordStep::Write; calls.len()];
-        expected.push(RecordStep::FileSync);
         let bytes: usize = calls.iter().map(|(_, length)| length).sum();
         let slots: Vec<usize> = (pages.iter())
             .map(|&page| match page {
@@ -1605,14 +1609,15 @@ fn a_raise_writes_each_block_of_the_file_by_one_call_and_keeps_the_slots_between
                 page => 128 * usize::from(page),
             })
             .collect();
-        assert_eq!(raise.map_err(|error| error.kind()), Ok(()), "{pages:?}");
         assert_eq!(
             (ended.0 - started.0, ended.1 - started.1),
             (calls.len(), bytes),
             "{pages:?}: the write calls and their bytes, by the kernel's count"
         );
-        assert_eq!(steps, expected, "{pages:?}: each call, then the one sync");
-        assert_eq!(ranges, calls, "{pages:?}: each call's offset and length");
+        assert_eq!(
+            spans, calls,
+            "{pages:?}: the offset and length of the span of the slots that each call changed"
+        );
         let after = std::fs::read(&path).unwrap();
         assert_eq!(
             changed_slots(&before, &after),
@@ -1671,15 +1676,15 @@ fn a_raise_whose_write_of_a_later_block_fails_leaves_each_mark_before_or_after_i
         let mut log = FileLog::new(path.clone()).unwrap();
         log.record(&paged(&[])).unwrap();
         let (raise, reached) = scripted_run(outcomes, |_| (), || log.raise(&raised, &keys));
-        let taken: Vec<_> = (reached.into_iter())
-            .map(|(step, outcome)| (step, outcome.unwrap()))
+        let expected: Vec<_> = (outcomes.iter())
+            .map(|&(step, outcome)| (step, Some(outcome)))
             .collect();
         let loaded = FileLog::new(path.clone()).unwrap().load();
         assert_eq!(
             raise.map_err(|error| error.raw_os_error()),
             Err(Some(libc::EIO))
         );
-        assert_eq!(taken, outcomes, "the raise ends at the failed write");
+        assert_eq!(reached, expected, "the raise ends at the failed write");
         assert_eq!(loaded.map_err(|error| error.kind()), Ok(paged(landed)));
     }
     std::fs::remove_dir_all(&directory).unwrap();

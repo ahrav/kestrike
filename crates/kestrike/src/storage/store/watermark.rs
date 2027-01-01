@@ -39,11 +39,15 @@
 //! one call's change of a cached block under the lock that the start of the block's writeback takes, so no writeback
 //! reads a block while a raise changes it. Where a file system writes back in units larger than 4,096 bytes, as one
 //! with a larger block does, two calls of one raise can change one unit: a crash can then leave a slot of the later
-//! call half changed, and the load refuses the file on that slot's digest. Under both premises a crash during a raise
-//! leaves each written slot's previous or new bytes, and the one new mark a raise writes in place takes the next free
-//! slot, so the marks still fill a prefix and the file loads each raised mark before or after the raise. A load
-//! refuses a header or slot that fails its digest, a torn or zeroed slot included, and a mark after a free slot. The
-//! file format carries its own format version, so the store records' format and the watermark's change independently.
+//! call half changed, and the load refuses the file on that slot's digest. The log takes one write call inside a
+//! cached block as one change that lands whole. That fails where the process's limit on a file's size was lowered
+//! into the file behind its open, which cuts the call short at the limit, and where the kernel takes the copy into
+//! the cached block in two halves. Either can leave a slot half written, and the next load then refuses the file on
+//! that slot's digest. Under these premises a crash during a raise leaves each written slot's previous or new bytes,
+//! and the one new mark a raise writes in place takes the next free slot, so the marks still fill a prefix and the
+//! file loads each raised mark before or after the raise. A load refuses a header or slot that fails its digest, a
+//! torn or zeroed slot included, and a mark after a free slot. The file format carries its own format version, so the
+//! store records' format and the watermark's change independently.
 //!
 //! This build also reads format 2: a 64-byte header and 64-byte slots, each an entry and the digest of the index
 //! and those 52 bytes, with no place for a presence. One decoder reads both, dispatched on the header's version,
