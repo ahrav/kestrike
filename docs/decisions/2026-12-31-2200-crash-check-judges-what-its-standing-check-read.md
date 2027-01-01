@@ -75,10 +75,13 @@ earlier read met. Behind no interrupted start, where the check hands the
 standing verdict on, it reads the record ahead of that and charges the tenure
 for the fills of its own session alone: a key counts where the ledger, cut at
 the count of rows that the record holds for the key, ends for that key with a
-fill of the judged start's session. A refill behind the miss lies past that
-count and makes no debt, and what a clean stop and the open behind it owe of
-earlier sessions stays with the standing check's own rules, which know what
-the open was to drop. Behind `late`, a recorded key that the start's `reuse`
+fill of the judged start's session, and one accepted open of the cycle alone
+names that session. The rows of two opens under one session cannot be told
+apart, so where two name it the record is unread evidence, as the reuse record
+of such a tenure is. A key that both records name is one miss. A refill behind
+the miss lies past that count and makes no debt, and what a clean stop and the
+open behind it owe of earlier sessions stays with the standing check's own
+rules, which know what the open was to drop. Behind `late`, a recorded key that the start's `reuse`
 credits is charged as a refill that was lost only where its miss was read
 behind the pass, which the count of rows tells: a miss that a check read ahead
 of the pass is the one that the pass refilled. A count that the ledger cannot
