@@ -1092,6 +1092,35 @@ fn a_turn_whose_duties_withdrew_the_tenure_notes_the_withdrawal_before_the_teard
     );
 }
 
+/// The drain of a teardown lands the removal record of an INVALIDATE that the tenure still held at its close, and the
+/// shard's next load reads it. So `Fleet::tear_down` settles the INVALIDATE by the media behind the drain: a read at
+/// the close finds no record and leaves the object retained.
+#[test]
+fn a_teardown_settles_a_held_invalidate_by_the_removal_record_that_its_drain_lands() {
+    const AT: usize = 2;
+    driven(
+        &six(),
+        (&ALL, &[]),
+        |_| {},
+        |mut fleet| {
+            let Driven { fleet, live, .. } = &mut fleet;
+            let fill = fleet.config.shape.objects + 1;
+            let acknowledged = fleet.acknowledge(live, AT, (fill, BOOT_INVALIDATE));
+            assert!(acknowledged, "premise: the tenure opened its suffix");
+            let mut serving = live[AT].take().expect("a live tenure");
+            let (n, tenure) = (BOOT_INVALIDATE + 1, serving.tenure);
+            assert_eq!(super::super::hold(&mut serving, n), Ok(true));
+            let page = fleet.cells[AT].page_key(n);
+            fleet.cells[AT].unsettled.push((n, page, tenure));
+            let landed = |fleet: &Fleet<'_>| removal(&fleet.cells[AT].world, tenure, n).is_some();
+            assert!(!landed(fleet), "premise: no record at the close");
+            assert!(fleet.tear_down(AT, serving), "the owner shut down");
+            assert!(landed(fleet), "premise: the drain landed the record");
+            assert!(fleet.cells[AT].invalidated.contains(&n));
+        },
+    );
+}
+
 /// A deposition's exit is judged by the records the duties met when they named it. A tenure whose exit names
 /// `Rerun(RecordedHolder)` while its own pair holds the shard's reservation, and whose record a later write moves
 /// past it before its close, ends at an exit the scenario does not script: a write after the exit excuses nothing,

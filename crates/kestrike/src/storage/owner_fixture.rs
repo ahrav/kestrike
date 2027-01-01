@@ -729,6 +729,20 @@ pub(crate) fn whole_suffix_records(
     closed.then_some(records)
 }
 
+/// The blocks of `session` in `shard`'s suffix that hold `records` in order from delta block `lsn` on, one unit each. A
+/// record that the rest of a block cannot hold goes on in the next block, which so opens inside it.
+pub(crate) fn suffix_blocks(
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    records: &[super::warm_sim::SuffixRecord],
+) -> Vec<Box<[u8; IO_UNIT]>> {
+    let first = super::recovery::delta::Block {
+        shard,
+        session,
+        lsn,
+    };
+    super::recovery::delta_tests::packed_as(first, records)
+}
+
 pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {
     storage.live_pool().unwrap().ask_sweep();
 }

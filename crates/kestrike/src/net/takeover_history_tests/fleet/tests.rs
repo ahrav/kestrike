@@ -4815,6 +4815,106 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
     );
 }
 
+/// The directed rows of the settlement by a removal record, on a seeded cell whose shard record names one suffix of
+/// three blocks: whether `Cell::settle_removed` takes the held INVALIDATE of an object under tenure `T` as settled. A
+/// record settles the INVALIDATE exactly where it stands in the run that [`removal`] reads: the suffix's blocks from
+/// the record's cut, up to the first that does not read whole. So none counts behind an unwritten block, and none in a
+/// block that opens or ends inside a record. None counts where the suffix is another tenure's, and none of an object
+/// that the checkpoint did not capture. A settled one leaves one unanswered INVALIDATE in the history, with the
+/// allocation that its record names.
+#[test]
+fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_whole_up_to_it() {
+    use super::super::{Event, Left};
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::storage::owner_fixture::suffix_blocks;
+    use crate::storage::warm_sim::{block_unit, invalidation_of, region};
+    const T: Tenure = Tenure { g: 3, a: 12 };
+    const EARLIER: Tenure = Tenure { g: 3, a: 10 };
+    // Each run is the removals of its objects, packed in order from the block it names on. A long one takes two blocks.
+    let settled = |(cut, of): (u64, Tenure), runs: &[(u64, &[u8])], n: u8| {
+        let config = Config::host_loss(1);
+        let mut draws = Draws::record(config.root);
+        let seeded = Fleet::seeded(&config, &mut draws, WAIT_ROUNDS);
+        let mut fleet = seeded.expect("a seeded fleet");
+        let (start, session) = (region(), super::degraded::fence_of(of));
+        let suffix = Suffix {
+            session,
+            start,
+            certified: start,
+            end: start + 3,
+        };
+        let record = ShardRecord {
+            attempts: 6,
+            cut: start + cut,
+            ancestry: Ancestry::new(&[suffix]).expect("one suffix"),
+            ..fleet.cells[0].record_read()
+        };
+        commit_shard(&fleet, &record);
+        let cell = &mut fleet.cells[0];
+        let captured = |cell: &Cell, n: u8| {
+            let mut entries = cell.world.a.entries.iter();
+            entries.find(|entry| entry.key == object_key(n)).cloned()
+        };
+        for &(at, removed) in runs {
+            let records: Vec<_> = (removed.iter())
+                .map(|&n| invalidation_of(&captured(cell, n).expect("a captured object")))
+                .collect();
+            let (shard, lsn) = (cell.placement.shard, start + at);
+            let blocks = suffix_blocks((shard, session, lsn), &records);
+            let long = removed.len() > 1;
+            assert_eq!(
+                blocks.len(),
+                1 + usize::from(long),
+                "premise: the run's blocks"
+            );
+            for (lsn, block) in (lsn..).zip(&blocks) {
+                cell.world.land(block_unit(lsn), &block[..]);
+            }
+        }
+        let from = cell.world.events.len();
+        cell.settle_removed(T, vec![n]);
+        let settled = match &cell.world.events[from..] {
+            [] => false,
+            [
+                Event::Unanswered {
+                    n: named,
+                    tenure: T,
+                    left: Some(Left::Removed { frozen }),
+                    ..
+                },
+            ] => {
+                let entry = captured(cell, n).expect("a captured object");
+                assert_eq!((*named, *frozen), (n, entry.allocation));
+                true
+            }
+            events => panic!("{} events for one INVALIDATE", events.len()),
+        };
+        assert_eq!(cell.invalidated.contains(&n), settled);
+        settled
+    };
+    let (own, above) = ((0, T), (1, T));
+    assert!(settled(own, &[(0, &[2])], 2), "in the first block");
+    let behind = [(0, &[3][..]), (1, &[2])];
+    assert!(settled(own, &behind, 2), "behind a whole block");
+    assert!(!settled(own, &[(1, &[2])], 2), "behind an unwritten block");
+    // The removal of 2 stands whole behind a hundred others, and then ahead of them.
+    let last = [&[3; 100][..], &[2]].concat();
+    let opens = settled(above, &[(0, &last)], 2);
+    assert!(!opens, "in a block that opens inside a record");
+    let first = [&[2][..], &[3; 100]].concat();
+    let ends = settled(own, &[(0, &first)], 2);
+    assert!(!ends, "in a block that ends inside a record");
+    let below = [(0, &[2][..]), (1, &[3])];
+    assert!(!settled(above, &below, 2), "below the cut");
+    assert!(settled(above, &[(1, &[2])], 2), "at the cut");
+    let past = [(0, &[3][..]), (1, &[3]), (2, &[3]), (3, &[2])];
+    assert!(!settled(own, &past, 2), "past the suffix's end");
+    assert!(!settled(own, &[(0, &[3])], 2), "of another object");
+    let earlier = settled((0, EARLIER), &[(0, &[2])], 2);
+    assert!(!earlier, "of another tenure");
+    assert!(!settled(own, &[(0, &[2])], 9), "for no captured object");
+}
+
 #[test]
 fn a_saturated_page_excludes_a_captured_object_at_every_version() {
     use crate::failover::records::CoveragePage;
