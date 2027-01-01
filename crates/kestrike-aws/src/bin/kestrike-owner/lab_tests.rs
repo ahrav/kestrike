@@ -2802,15 +2802,17 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     assert_eq!((snapshot([&files, &state]), table.calls()), before);
     drop(held);
     // On a host that reads as another instance the state directory's mappings are not this host's, as in a
-    // directory copied from another host: each word ends with status 1 and a line that names the instance,
-    // ahead of the table's open. A word that held the mappings to no host would open a session on the
-    // table both hosts read.
+    // directory copied from another host, which carries another boot as well: each word ends with status 1
+    // and a line that says another instance wrote the mappings, ahead of the table's open. A word that held
+    // the mappings to no host would open a session on the table both hosts read, and so would one that
+    // compared the instance only under the mappings' own boot.
+    let later = "6f2a9a1c-0000-4000-8000-000000000002";
     let opens = table.opens();
     for (word, count) in [("retire", &[][..]), ("abandon", &["--others", "0"])] {
         let line = [word, "--config", config, "--shard", "1", "--volume", STRAY];
         let unheld =
             format!("{word}: the mappings were written on another instance than this host's");
-        let copied = Some(("i-0fedcba9876543210", BOOT));
+        let copied = Some(("i-0fedcba9876543210", later));
         let ended = invoked_in(&[&line, count].concat(), copied);
         assert_eq!(ended, failed(&unheld), "{word}");
     }
@@ -2828,7 +2830,7 @@ fn the_act_words_run_over_the_configuration_s_store_and_report_its_versions() {
     // On this instance in a later boot each word runs to its own end over the records: the words open no
     // device, so a host that started again retires and abandons by the receipt it holds. A word that held
     // the mappings to the boot would end here with the mappings' line and open no session.
-    let later = Some((INSTANCE, "6f2a9a1c-0000-4000-8000-000000000002"));
+    let later = Some((INSTANCE, later));
     let named = [
         "retire", "--config", config, "--shard", "1", "--volume", SERVED,
     ];

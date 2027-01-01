@@ -274,7 +274,7 @@
       short of retired; and `ForeignVolume` for a volume whose record names another shard or none. Ahead of the
       table's open it ends with status 1 and `the mappings were written on another instance than this host's` over
       a state directory whose mappings another instance wrote, and with
-      `the host's instance or its boot cannot be read` on a host whose instance does not read, each with the act that
+      `the host's instance or its boot cannot be read` on a host whose instance or boot does not read, each with the act that
       [RB-volume-unnamed step 3](RB-volume-unnamed.md#step-3-retire-the-stranded-volume) gives. A command that
       ended with status 8 or 12, or by a signal, can be given again word for word: behind a move that landed the
       receipt no longer records ID, and the word refuses. Its line gives each record as the line of `retire` does

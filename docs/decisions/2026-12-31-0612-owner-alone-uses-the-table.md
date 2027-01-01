@@ -90,8 +90,8 @@ none.
   `run` reads it, and hold the locked mappings to it ahead of the
   table's open, so a state directory copied from another host opens no
   session on the table; they hold the mappings to no boot, since they
-  open no device; and a host whose instance does not read ends the word
-  with status 1.
+  open no device; and a host whose instance or boot does not read ends
+  the word with status 1.
 - The entry of 2026-12-29 that opens "The key `clock` of an owner's
   configuration names the clock that a lab owner reads, `segment` or
   `fixture`" says of a change of that word over a kept volume "the wipe
