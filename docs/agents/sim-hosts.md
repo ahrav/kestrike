@@ -2386,10 +2386,12 @@ Prepare the host once, as root unless a step says otherwise:
    built in, so the `TMPDIR` of `install.sh build` is held to the same
    form, and `build` itself ends ahead of its clone where the build
    tree's path, as spelled or as resolved, holds a byte outside
-   `A-Za-z0-9/._+-`, bytes that lie inside that form. An
-   install whose headers differ in a byte outside the quoted lead of a
-   path at its prefix has another digest, and
-   step 3's archive build then fails and names that digest and the
+   `A-Za-z0-9/._+-`, bytes that lie inside that form. The header
+   digest is the SHA-256 of one stream: each header's path below the
+   include root, a NUL byte and the header's bytes, in the byte order
+   of the paths. Where an install's digest is another than the
+   record's,
+   step 3's archive build fails and names that digest and the
    record. `native/install.sh build` takes only a prefix that is absent
    or empty, which `/usr/local` is not, so build from the SPDK tree as
    "Prerequisite install" in `crates/spdk-sys/src/lib.rs` states for a

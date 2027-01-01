@@ -133,8 +133,12 @@
 //! names fails the build. The header digest is taken with the install's
 //! prefix replaced by the record's in each quoted path that opens with it,
 //! so an install that holds the record's headers under another prefix passes
-//! this check, and one whose headers differ in a byte outside the quoted
-//! lead of such a path fails the build. A path that a header holds as a
+//! this check. The header digest is the SHA-256 of one stream: each header's
+//! path below the include root, a NUL byte and the header's bytes, in the
+//! byte order of the paths. The build fails where that digest is another than
+//! the record's. The stream frames each name by its NUL byte and no header by
+//! a length, so header sets of one stream have one digest, and the check
+//! states no more than the digest. A path that a header holds as a
 //! fixed literal under one of the two prefixes is read the same way, and
 //! "Prerequisite install" of `src/lib.rs` states which installs that refuses
 //! and which it accepts.

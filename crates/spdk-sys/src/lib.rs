@@ -129,10 +129,15 @@
 //! `rte_build_config.h` names the prefix on one line, `RTE_EAL_PMD_PATH`, so
 //! the build takes the header digest with each quoted path at the install's
 //! prefix, the `prefix` variable of its libdpdk metadata, read at the prefix
-//! of the record the install selects. An install whose headers differ from
+//! of the record the install selects. The header digest is the SHA-256 of
+//! one stream: each header's path below the include root, a NUL byte and the
+//! header's bytes, in the byte order of the paths, for the install's headers
+//! that `native/bindings.h` includes. An install whose headers differ from
 //! that record's in their prefix alone has the record's digest and passes the
-//! header check, and one whose headers differ in a byte outside the quoted
-//! lead of a path at its prefix is refused.
+//! header check, and the build refuses an install whose digest is another
+//! than its record's. The stream frames each name by its NUL byte and no
+//! header by a length, so the check states that one digest and no more:
+//! header sets of one stream have one digest.
 //! The record's prefix is its include root without the final `/include`;
 //! where the install's include root is another path than its prefix and
 //! `/include`, or the record's does not end in `/include`, the build compares

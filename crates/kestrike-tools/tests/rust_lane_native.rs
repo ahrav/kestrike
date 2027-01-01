@@ -5314,3 +5314,65 @@ fn a_line_behind_the_end_of_the_listing_s_rule_is_refused() {
     let listed = stream_of(&root, &["spdk/version.h"]);
     assert_eq!(step.stdout, format!("{listed}\n"));
 }
+
+/// The sentence by which each text on the header digest states what the digest is.
+const STATED: &str = "digest is the SHA-256 of one stream: each header's path below the include root, a NUL byte and the header's bytes";
+
+/// `prose` is the checkout's `file` as one line of text: each line without the lead of a Rust
+/// doc comment and without the white space around it, the lines joined by single spaces.
+fn prose(file: &str) -> String {
+    let text = read(&top().join(file));
+    let lines = text.lines().map(|line| {
+        let line = line.trim();
+        let line = line.strip_prefix("//!").unwrap_or(line);
+        line.strip_prefix("///").unwrap_or(line).trim()
+    });
+    lines.collect::<Vec<_>>().join(" ")
+}
+
+/// The header digest is the SHA-256 of one stream, each header's path below the include root, a
+/// NUL byte and the header's bytes, and states no more than that stream. The stream frames a
+/// name by its NUL byte and no header by a length: one header whose bytes end in a second
+/// header's name record and bytes gives the stream of the two headers, and the script prints for
+/// both sets the digest computed here. The crate's documentation, the build script's and the
+/// host guide therefore state the digest as that stream, and none of them says that an install
+/// whose headers differ in a byte is refused.
+#[test]
+fn two_header_sets_of_one_stream_have_one_digest_and_the_texts_claim_no_more() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let (two, one) = (lane.path("two/include"), lane.path("one/include"));
+    made(&two);
+    made(&one);
+    let (first, second) = ("#define FIRST 1\n", "#define SECOND 1\n");
+    written(&two.join("first.h"), first);
+    written(&two.join("second.h"), second);
+    written(&one.join("first.h"), format!("{first}second.h\0{second}"));
+    let stream = format!("first.h\0{first}second.h\0{second}");
+    let expected = format!("{}\n", hexdigest(stream.as_bytes()));
+    let sets = [
+        (&two, "#include <first.h>\n#include <second.h>\n"),
+        (&one, "#include <first.h>\n"),
+    ];
+    for (root, bindings) in sets {
+        written(&krate.join("native/bindings.h"), bindings);
+        let step = listed_through(&lane, &krate, root, root);
+        assert_eq!(step.code, Some(0), "{}", step.stderr);
+        assert_eq!(step.stdout, expected, "{}", root.display());
+    }
+    for file in [
+        "crates/spdk-sys/src/lib.rs",
+        "crates/spdk-sys/build.rs",
+        "docs/agents/sim-hosts.md",
+    ] {
+        let prose = prose(file);
+        assert!(
+            prose.contains(STATED),
+            "{file} does not state the header digest as the hash of its stream"
+        );
+        assert!(
+            !prose.contains("differ in a byte"),
+            "{file} says that an install whose headers differ in a byte is refused"
+        );
+    }
+}
