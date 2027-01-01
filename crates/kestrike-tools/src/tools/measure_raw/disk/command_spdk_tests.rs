@@ -1146,11 +1146,18 @@ fn a_file_size_limit_under_the_room_of_a_standard_error_is_refused_ahead_of_any_
     assert_eq!(refusal, expected);
     assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
     assert!(!cell.at("record").exists());
+    cell.host.file_size = || Ok(1_048_577);
+    // The point runs in the cell of the refusal, on the drive that the refusal left, so a
+    // refusal that kept the drive fails here. Only behind a run that was cut inside fio's start
+    // does `taken` ask for a cell that no refusal has touched.
+    let mut refused = Some((cell, line));
     taken("the limit holds the room", || {
-        let mut cell = seated("measure-raw-file-limit");
-        cell.host.file_size = || Ok(1_048_577);
-        let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
-        (cell, line)
+        refused.take().unwrap_or_else(|| {
+            let mut cell = seated("measure-raw-file-limit");
+            cell.host.file_size = || Ok(1_048_577);
+            let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+            (cell, line)
+        })
     });
 }
 
