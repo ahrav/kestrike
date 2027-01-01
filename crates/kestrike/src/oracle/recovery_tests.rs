@@ -10,6 +10,7 @@ use super::history::History;
 use super::ids::{ClientId, ClockSample, CutId, KeyId, Label, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{Failure, NoInformation, Outcome, VisibilityCause};
+use super::row::Row;
 use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
 
@@ -1955,7 +1956,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
 const JUDGED: CutId = CutId(1);
 
 /// The evidence of a row that was recorded of the attached device `identity`.
-const fn attached(identity: u64) -> Qualified {
+pub(super) const fn attached(identity: u64) -> Qualified {
     Qualified {
         identity,
         ..qualified(1, None, 0)
@@ -1964,11 +1965,13 @@ const fn attached(identity: u64) -> Qualified {
 
 /// Judges the history of `(K, A)` and `(J, C)`, which `rows` captures in [`JUDGED`] and loses or keeps, with a miss of
 /// each key behind it, by the check, by the second judge and by the account of preservation. The three agree that the
-/// entries of the keys `lost` are lost, or that none is and the last activation's account excuses `excused`.
+/// entries of the keys `lost` are lost, in the order of their captures, or that none is and the last activation's
+/// account excuses `excused`. The second judge names each lost key, and the check and the account name the first one's
+/// capture.
 fn judge_two(what: &str, rows: fn(&mut Script), lost: &[KeyId], excused: &[(KeyId, Label)]) {
     use super::preservation::preserved;
     use super::retention_definition::definition;
-    const LOST: &str = "a retained entry outside every damage set was lost on host loss";
+    use super::verdict::Violation;
     let mut s = Script::new();
     s.publish(K, A, BODY);
     s.publish(J, C, BODY);
@@ -1976,17 +1979,35 @@ fn judge_two(what: &str, rows: fn(&mut Script), lost: &[KeyId], excused: &[(KeyI
     s.lookup(K, MISSING, None);
     s.lookup(J, MISSING, None);
     let history = s.finish();
-    let defined = [K, J].map(|key| definition(history.rows(), key).map(|fault| fault.text));
-    let due = [K, J].map(|key| lost.contains(&key).then_some(LOST));
-    assert_eq!(defined, due, "{what}");
-    let failed = (!lost.is_empty()).then_some((Obligation::Restart, LOST));
-    assert_eq!(check(&history).violated(), failed, "{what}");
-    let last = preserved(&history).map(|accounts| accounts.last().unwrap().excused.clone());
-    let owed = match failed {
-        Some(_) => Err(failed),
-        None => Ok(excused.to_vec()),
+    let captured = |key: KeyId| {
+        let of_key = |row: &&Row| row.kind == ActionKind::Captured && row.key() == Some(key);
+        history.rows().iter().find(of_key).map(|row| row.op)
     };
-    assert_eq!(last.map_err(|verdict| verdict.violated()), owed, "{what}");
+    let rule = rule!("a retained entry outside every damage set was lost on host loss");
+    let named = |key| definition(history.rows(), key).map(|fault| (fault.text, fault.op));
+    let due = |key| {
+        let lost = lost.contains(&key).then(|| captured(key)).flatten();
+        lost.map(|op| (rule.text(), op))
+    };
+    assert_eq!([K, J].map(named), [K, J].map(due), "{what}");
+    let failed = lost.first().map(|&key| {
+        let op = captured(key).expect("a lost key's capture");
+        let obligation = Obligation::Restart;
+        Verdict::Violation(Violation {
+            obligation,
+            op,
+            rule,
+        })
+    });
+    let verdict = check(&history);
+    assert_eq!(
+        failed.is_none(),
+        matches!(verdict, Verdict::Pass(_)),
+        "{what}"
+    );
+    assert_eq!(failed.unwrap_or(verdict), verdict, "{what}");
+    let last = preserved(&history).map(|accounts| accounts.last().unwrap().excused.clone());
+    assert_eq!(last, failed.map_or(Ok(excused.to_vec()), Err), "{what}");
 }
 
 /// `JUDGED` captures both entries on row unit 10, each on a payload unit of its own, as read from device 7.
@@ -2026,6 +2047,47 @@ fn a_fault_behind_the_load_excuses_no_entry_that_the_load_left_out() {
         hit(s, J, C);
     };
     judge_two("behind the restores", restored, &[], &[(K, A)]);
+    // The first live reply bounds the end of the row: one that is open at the reply excuses nothing.
+    let open = |s: &mut Script| {
+        on_one_row_unit(s);
+        let fault = s.begin_damaged(attached(7), Some(10));
+        load(s, 1);
+        s.lookup(K, MISSING, None);
+        s.close(fault, None);
+    };
+    judge_two("open at the first reply", open, &[K, J], &[]);
+    let closed = |s: &mut Script| {
+        on_one_row_unit(s);
+        let fault = s.begin_damaged(attached(7), Some(10));
+        load(s, 1);
+        s.close(fault, None);
+    };
+    judge_two("open across the activation", closed, &[], &[(K, A), (J, C)]);
+}
+
+/// A fault behind a load that restored the entry explains that no lookup served it where it fell on the unit that a
+/// delivery reads, the payload unit. The row unit served the load alone, so a later fault of it explains nothing. A
+/// unit that is both counts.
+#[test]
+fn a_fault_behind_a_restore_excuses_a_miss_on_the_payload_unit_alone() {
+    use super::preservation::{NEVER_SERVED, preserved};
+    for (row, fault, excused) in [(10, 40, true), (10, 10, false), (40, 40, true)] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(attached(7), (K, A), JUDGED, (row, 40));
+        load(&mut s, 1);
+        s.restore(K, A, JUDGED);
+        s.damaged(attached(7), Some(fault));
+        s.lookup(K, MISSING, None);
+        let history = s.finish();
+        let what = format!("row unit {row}, the fault on {fault}");
+        assert!(check(&history).satisfies(&[Obligation::Restart]), "{what}");
+        let judged = preserved(&history).map(|accounts| accounts[0].excused.clone());
+        let judged = judged.map_err(|verdict| verdict.violated());
+        let unserved = Err(Some((Obligation::Restart, NEVER_SERVED)));
+        let due = if excused { Ok(vec![(K, A)]) } else { unserved };
+        assert_eq!(judged, due, "{what}");
+    }
 }
 
 /// A unit has its number on one device alone: a fault of block 10 of device 8 excuses no entry with its row on block 10
@@ -2053,6 +2115,45 @@ fn a_fault_of_another_device_excuses_no_entry_of_the_load() {
         load(s, 1);
     };
     judge_two("one payload beside it", payload, &[J], &[]);
+    // The cut's units have the same numbers on both devices. A load of device 8 read its own block 10, so it shows
+    // nothing of device 7's.
+    let restored = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.damaged(attached(7), Some(10));
+        s.activate(attached(8), Some(Tenure { g: 1, a: 0 }), Some(JUDGED));
+        s.restore(K, A, JUDGED);
+        s.restore(J, C, JUDGED);
+        hit(s, K, A);
+        hit(s, J, C);
+        load(s, 2);
+    };
+    judge_two(
+        "a restore of another device",
+        restored,
+        &[],
+        &[(K, A), (J, C)],
+    );
+    let volume = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.damaged(attached(8), None);
+        load(s, 1);
+    };
+    judge_two("the whole of another device", volume, &[K, J], &[]);
+}
+
+/// The loss of the whole volume excuses a cold start on the device that it names and on no other.
+#[test]
+fn the_loss_of_another_volume_excuses_no_cold_start() {
+    for device in [7, 8] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(attached(7), (K, A), JUDGED, (10, 40));
+        s.damaged(attached(device), None);
+        s.activate(attached(7), Some(Tenure { g: 1, a: 0 }), None);
+        let replaced = "host loss replaced a retained cut with a cold start";
+        let due = (device == 8).then_some((Obligation::Restart, replaced));
+        assert_eq!(check(&s.finish()).violated(), due, "device {device}");
+    }
 }
 
 /// A load reads a unit whole or fails it whole. So a restore that began behind a fault of the row unit, of one entry
@@ -2098,32 +2199,35 @@ fn a_restore_reads_its_row_unit_for_each_entry_on_it() {
         hit(s, K, A);
     };
     judge_two("a second row unit", doubtful, &[], &[(J, C)]);
-}
-
-/// A lookup of the recovery ledger is evidence about the recovery and no reply to a client. So it leaves the time for
-/// the loss of the whole volume open, which the first live reply closes, for the check and for the second judge.
-#[test]
-fn a_ledger_lookup_leaves_the_time_for_the_loss_of_the_whole_volume_open() {
-    use super::retention_definition::definition;
-    for live in [false, true] {
-        let mut s = Script::new();
-        s.publish(K, A, BODY);
-        s.captured(RECOVERED, (K, A), CutId(1), (0, 1));
-        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), Some(CutId(1)));
-        if live {
-            s.lookup(K, MISSING, None);
-        } else {
-            s.recovered_lookup(RECOVERED, K, MISSING, None);
-        }
-        s.damaged(RECOVERED, None);
-        let history = s.finish();
-        let lost = "a retained entry outside every damage set was lost on host loss";
-        let due = live.then_some(lost);
-        let defined = definition(history.rows(), K).map(|fault| fault.text);
-        assert_eq!(defined, due, "a live reply: {live}");
-        let failed = due.map(|lost| (Obligation::Restart, lost));
-        assert_eq!(check(&history).violated(), failed, "a live reply: {live}");
-    }
+    // A load's reads end ahead of its activation. So the restore of another entry that is recorded behind a later fault
+    // read the unit ahead of it, and shows nothing of it to the next load.
+    let late = |s: &mut Script| {
+        on_one_row_unit(s);
+        load(s, 1);
+        s.restore(K, A, JUDGED);
+        s.damaged(attached(7), Some(10));
+        s.restore(J, C, JUDGED);
+        hit(s, K, A);
+        hit(s, J, C);
+        s.evict(J, C);
+        load(s, 2);
+    };
+    judge_two(
+        "another entry's restore recorded late",
+        late,
+        &[],
+        &[(K, A)],
+    );
+    // One unit can hold an entry's row and its payload. A read of the row unit reads it whole for both.
+    let one_number = |s: &mut Script| {
+        s.captured(attached(7), (K, A), JUDGED, (10, 10));
+        s.captured(attached(7), (J, C), JUDGED, (10, 41));
+        s.damaged(attached(7), Some(10));
+        load(s, 1);
+        s.restore(J, C, JUDGED);
+        hit(s, J, C);
+    };
+    judge_two("a row and a payload on one unit", one_number, &[K], &[]);
 }
 
 /// A hit or a complete delivery the client rejected serves no member, though

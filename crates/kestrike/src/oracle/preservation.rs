@@ -97,7 +97,8 @@
 //! recorded after the capture, is tagged at or below the activated tenure,
 //! and begins ahead of the activation, whose row is recorded behind the end of
 //! the load. Behind the activation it excuses no member that the load left out.
-//! It excuses one that the tenure restored where it precedes the first lookup
+//! It excuses one that the tenure restored where it names the payload unit, which
+//! a delivery reads, and ends ahead of the first lookup
 //! of the member's key answered at or above that tenure after the activation,
 //! or the tenure's first such lookup when
 //! the key was never looked up. The bound is the member's own key's first

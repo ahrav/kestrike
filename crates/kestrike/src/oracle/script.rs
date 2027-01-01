@@ -679,8 +679,8 @@ impl Script {
         self.instant(row);
     }
 
-    /// `tenure`'s load of `cut` refused whole on a damaged journal history
-    /// and read the journal block on `unit`.
+    /// `tenure`'s load of `cut` refused whole on damage and read `unit`, which holds a journal block or is a data unit of
+    /// the cut's checkpoint.
     pub(crate) fn load_refused(
         &mut self,
         evidence: impl Into<Evidence>,

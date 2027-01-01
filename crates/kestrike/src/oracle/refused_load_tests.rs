@@ -10,7 +10,8 @@ use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
 use super::outcome::{NoInformation, Outcome};
 use super::preservation::{NEVER_SERVED, preserved};
-use super::script::Script;
+use super::recovery_tests::attached;
+use super::script::{Open, Script};
 use super::tenure_golden::{CUT, T1};
 use super::verdict::{RuleText, Verdict, Violation};
 
@@ -46,6 +47,14 @@ fn damaged(s: &mut Script) {
     s.damaged(RECOVERED, Some(BLOCK));
 }
 
+/// A fault of `BLOCK` that `T1`'s load of `CUT` met, as the recorder writes one that it learns of behind the load: its
+/// row begins ahead of the activation and is open until the caller closes it.
+fn met(s: &mut Script) -> Open {
+    let fault = s.begin_damaged(RECOVERED, Some(BLOCK));
+    activated(s, T1);
+    fault
+}
+
 /// A refusal row of `T1` and `CUT` that names `BLOCK`.
 fn refused(s: &mut Script) {
     s.load_refused(RECOVERED, (T1, CUT), BLOCK);
@@ -75,12 +84,15 @@ fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excuse
     type Rows = fn(&mut Script);
     let cases: [(&str, Rows); 10] = [
         ("damage at rest", |s| _ = excused(s)),
-        ("damage behind the activation, as of a lying read", |s| {
-            captured(s);
-            activated(s, T1);
-            damaged(s);
-            refused(s);
-        }),
+        (
+            "damage that ends behind the activation, as of a lying read",
+            |s| {
+                captured(s);
+                let fault = met(s);
+                s.close(fault, None);
+                refused(s);
+            },
+        ),
         ("a first refusal row whose block no fault names", |s| {
             captured(s);
             damaged(s);
@@ -92,11 +104,11 @@ fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excuse
             excused(s);
             s.load_refused(RECOVERED, (T1, CUT), OTHER_BLOCK);
         }),
-        ("a GET with no reply ahead of the damage", |s| {
+        ("a GET with no reply ahead of the end of the damage", |s| {
             captured(s);
-            activated(s, T1);
+            let fault = met(s);
             s.lookup(K, Outcome::NoInformation(NoInformation::TimedOut), None);
-            damaged(s);
+            s.close(fault, None);
             refused(s);
         }),
         ("a GET whose reply carries no information", |s| {
@@ -107,14 +119,16 @@ fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excuse
             excused(s);
             s.recovered_lookup(RECOVERED, K, MISSING, None);
         }),
-        // The ledger's row is no reply to a client, so it closes the window of no damage.
-        ("a ledger lookup ahead of the damage", |s| {
-            captured(s);
-            activated(s, T1);
-            s.recovered_lookup(RECOVERED, K, MISSING, None);
-            damaged(s);
-            refused(s);
-        }),
+        (
+            "a ledger lookup behind the end of a lying read's damage",
+            |s| {
+                captured(s);
+                let fault = met(s);
+                s.close(fault, None);
+                s.recovered_lookup(RECOVERED, K, MISSING, None);
+                refused(s);
+            },
+        ),
         // The block that the journal took behind the damage repaired nothing, and the one refusal leaves its entry
         // out as well.
         ("an entry that the cut captured behind the damage", |s| {
@@ -202,7 +216,7 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
     // Each case returns the capture its history loses first: that of `(K, A)`, or that of `(J, C)` where the damage
     // names the row unit of `(K, A)` alone, and where `(K, A)` is restored.
     type Rows = fn(&mut Script) -> OpId;
-    let cases: [(&str, Rows); 16] = [
+    let cases: [(&str, Rows); 18] = [
         ("no damage row", |s| {
             let [first, _] = captured(s);
             activated(s, T1);
@@ -237,26 +251,42 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
             refused(s);
             first
         }),
-        ("damage behind a reply that carries no information", |s| {
+        ("damage behind the activation", |s| {
             let [first, _] = captured(s);
             activated(s, T1);
+            damaged(s);
+            refused(s);
+            first
+        }),
+        ("damage behind the first answered lookup", |s| {
+            let [first, _] = captured(s);
+            activated(s, T1);
+            s.recovered_lookup(RECOVERED, K, MISSING, None);
+            damaged(s);
+            refused(s);
+            first
+        }),
+        // In the next three the load met the damage, and the row's end alone stands behind the bound.
+        ("damage open at a reply that carries no information", |s| {
+            let [first, _] = captured(s);
+            let fault = met(s);
             s.lookup(K, Outcome::NoInformation(NoInformation::Refused), None);
-            damaged(s);
+            s.close(fault, None);
             refused(s);
             first
         }),
-        ("damage behind the refusal row", |s| {
+        ("damage open at the refusal row", |s| {
             let [first, _] = captured(s);
-            activated(s, T1);
+            let fault = met(s);
             refused(s);
-            damaged(s);
+            s.close(fault, None);
             first
         }),
-        ("damage between two refusal rows", |s| {
+        ("damage open at the first of two refusal rows", |s| {
             let [first, _] = captured(s);
-            activated(s, T1);
+            let fault = met(s);
             s.load_refused(RECOVERED, (T1, CUT), OTHER_BLOCK);
-            damaged(s);
+            s.close(fault, None);
             refused(s);
             first
         }),
@@ -325,8 +355,32 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
     }
 }
 
+/// A block has its number on one device alone. Device 7 captured the cut and loads it: the fault and the refusal row
+/// excuse the cut's members where both stand on device 7, and lose them where either stands on device 8.
+#[test]
+fn a_refusal_is_excused_by_a_fault_and_a_refusal_row_of_the_loads_own_device_alone() {
+    for (fault, refusal) in [(7, 7), (8, 7), (7, 8), (8, 8)] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        let capture = s.captured(attached(7), (K, A), CUT, (ROW, 10));
+        s.damaged(attached(fault), Some(BLOCK));
+        s.activate(attached(7), Some(T1), Some(CUT));
+        s.load_refused(attached(refusal), (T1, CUT), BLOCK);
+        let what = format!("the fault on {fault}, the refusal on {refusal}");
+        if (fault, refusal) == (7, 7) {
+            let accounts = preserved(&s.finish());
+            let accounts = accounts.unwrap_or_else(|verdict| panic!("{what}: {verdict:?}"));
+            assert_eq!(accounts[0].excused, [(K, A)], "{what}");
+        } else {
+            let lost = rule!("a retained entry outside every damage set was lost on host loss");
+            assert_lost(s, lost, capture, &what);
+        }
+    }
+}
+
 /// The preservation judgment bounds a member's own damage by the first reply to its own key, and the damage that a
-/// refusal row names by the tenure's first reply to any key. Earlier damage of the whole volume, which preservation
+/// refusal row names by the tenure's first reply to any key, each at the end of the damage row. The load met the fault
+/// in both histories. Earlier damage of the whole volume, which preservation
 /// does not read, carries each history past retention.
 #[test]
 fn journal_damage_behind_the_tenures_first_reply_leaves_a_refused_member_unserved() {
@@ -335,13 +389,13 @@ fn journal_damage_behind_the_tenures_first_reply_leaves_a_refused_member_unserve
         s.publish(K, A, BODY);
         s.captured(RECOVERED, (K, A), CUT, (ROW, 10));
         s.damaged(RECOVERED, None);
-        activated(&mut s, T1);
+        let mut fault = Some(met(&mut s));
         if !late {
-            damaged(&mut s);
+            s.close(fault.take().unwrap(), None);
         }
         s.lookup(J, Outcome::NoInformation(NoInformation::Refused), None);
-        if late {
-            damaged(&mut s);
+        if let Some(fault) = fault {
+            s.close(fault, None);
         }
         refused(&mut s);
         s.lookup(K, Outcome::NoInformation(NoInformation::Refused), None);
