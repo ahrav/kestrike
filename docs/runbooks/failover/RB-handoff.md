@@ -253,10 +253,12 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   compare the `volume_bytes`, `keys_max`,
   `object_bytes`, `owners` and `clock` of its owner file with the owner's: the three keys that size a plan's storage
   (`SIZING` of the owner's plan), the count of the owners that share the volume and the clock that dates a fill's life.
-  Where a key differs, send nothing, release `{directory_lock}` with no edit made under it, and escalate to
-  `{escalation_owner}` with the key and both values. Where all five read the same, start the target once more on an
+  The comparison passes no check of the owner. Where `object_bytes` alone differs and the target's is the lower one,
+  set it to the owner's value. Where any other key differs, or the target's `object_bytes` is the higher one, send
+  nothing, release `{directory_lock}` with no edit made under it, and escalate to `{escalation_owner}` with the key and
+  both values. Where all five read the same then, start the target once more on an
   `ebs` plan and read the pair's line again, in the store that the owner
-  reads, since a target over a store of its own changes nothing there. The comparison passes no check of the owner.
+  reads, since a target over a store of its own changes nothing there.
   Go on only where the new last line says that
   the pair states the limits of this process and the pair's line shows them with `admitted` `true`. Behind every
   other result send nothing, release `{directory_lock}` with no edit made under it, and escalate to

@@ -32,9 +32,10 @@ The standby has to state its limits first. The owner program's `run`
 does that on an `ebs` plan, as
 [the decision ahead of this one](2027-01-01-0545-standby-states-its-limits.md)
 has it. A target planned for `nvme` or `hdd` states none, so no transfer
-toward it lands. Where a standby cannot state its limits, its
-shard can leave the owner's host by a stop and a takeover, which
-compares no limits.
+toward it lands, unless its pair still holds passing limits that an
+earlier process of that host stated. Where a standby cannot state its
+limits, its shard can leave the owner's host by a stop and a takeover,
+which compares no limits.
 
 Still open: a statement can be older than the process that runs. From a
 standby's restart until its next write the pair states the limits of the

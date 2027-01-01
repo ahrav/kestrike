@@ -606,7 +606,7 @@ impl StatedLimits {
     /// Whether a standby that states these limits may take a planned transfer from an owner whose storage has the
     /// limits `owner`. Of the two admission bytes the comparison reads `self.admitted` alone.
     /// The comparison reads the storage's totals. How the owner's set falls over the target's index shards is no part
-    /// of it: that room is the assumption SHARD-ROOM of `docs/storage-assumptions.md`.
+    /// of it: the row SHARD-ROOM of `docs/storage-assumptions.md` says what is assumed of that room, and for which limits.
     pub fn holds(&self, owner: &Self) -> bool {
         self.slots == owner.slots
             && self.payload_units >= owner.payload_units
