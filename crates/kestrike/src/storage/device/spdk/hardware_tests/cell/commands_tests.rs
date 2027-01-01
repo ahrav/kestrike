@@ -11870,17 +11870,20 @@ fn a_ready_publication_that_installed_nothing_leaves_the_line_that_an_earlier_ca
 /// record's. A process that runs start behind start would else hold one more file with each.
 #[test]
 fn a_published_record_leaves_no_file_of_its_own_open_in_the_process() {
+    use std::os::unix::fs::MetadataExt;
     let cell = Cell::new(Opened::Warm).unannounced();
     let (base, dir) = (&cell.exercise.base, cell.dir());
     assert!(announced(base, 1, &opened(Opened::Warm), &loaded_digest()).is_ok());
     assert_eq!(end_published(base, 1, Ended::Clean), 0);
     let names = ["open", "ready", "end"].map(|kind| dir.join(record_name(kind, 1)));
+    let records = names.map(|name| super::measure_steps_tests::identity_of(&name));
+    // A record's file is opened with no name, so its descriptor is known by device and inode alone.
     let held: Vec<_> = (std::fs::read_dir("/proc/self/fd").unwrap())
-        .filter_map(|entry| std::fs::read_link(entry.unwrap().path()).ok())
-        .filter(|open| names.contains(open))
+        .filter_map(|entry| std::fs::metadata(entry.unwrap().path()).ok())
+        .map(|open| (open.dev(), open.ino()))
+        .filter(|open| records.contains(open))
         .collect();
-    assert!(names.iter().all(|name| name.exists()), "premise: {names:?}");
-    assert!(held.is_empty(), "{held:?}");
+    assert!(held.is_empty(), "{held:?} of {records:?}");
 }
 
 /// While the unit is live, `start` waits until its deadline at the pending record's directory sync and at the
