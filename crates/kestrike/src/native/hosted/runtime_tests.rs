@@ -62,6 +62,7 @@ use crate::net::{
     Outgoing, PacketLease, PacketPool, PacketPoolError, Payload, PeerId, Received, Releases,
     SessionObserved, SessionState, Sessions, ShardRoutes, SourceSlot, SourcesError, Status,
 };
+use crate::storage::page_coverage::{key_on, keys_on};
 use crate::storage::{
     ArenaFailure, Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, InitError, OsCode,
     PoolKind, PoolSpec,
@@ -4824,6 +4825,63 @@ fn an_acknowledged_invalidate_fences_version_zero_and_its_interval_and_two_early
     assert_eq!(
         (read.outcome(), read.bytes()),
         (Outcome::Complete, &b"new"[..])
+    );
+    drop(read);
+    assert_eq!(handle.counters().late_results, 0);
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// A coverage page that the handle's own invalidates spent, through the hosted handle. The link's owner serves a shard of two pages of 20,467 bytes, which hold 426 entries each: 19 bytes of a page's fixed part and 48 an entry. Invalidates of 426 keys of page 1, one interval each, fill that page and leave it open, so a put of a further key of the page is published. The invalidate of one key more overflows the page, and its owner writes it saturated. A put of another key of that page, which no invalidate named, then ends `Failed` with status 27, `AttemptExhausted`, by endpoint 0, at version 0 and at version 9; a put of a key of page 0 is published and a get reads its bytes.
+///
+/// The case rejects an owner that answers the put of a spent page's key as a covered version, status 30, and a coverage that writes a page saturated at the entry that fills it, under which the put behind 426 entries fails.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_put_to_a_coverage_page_that_invalidates_spent_fails_at_status_27_and_the_other_page_publishes()
+{
+    let shard = crate::storage::store_tests::record();
+    assert_eq!(
+        (shard.pages.get(), shard.page_cap.get()),
+        (2, 19 + 426 * 48),
+        "the premise: the shard of the link's owner has two pages of 426 entries"
+    );
+    let gate = Arc::default();
+    let runtime = link_up(None, &gate, Custody::Lent);
+    let handle = runtime.handle();
+    let mut of_the_page = keys_on(1, shard.pages);
+    let invalidated = |key| {
+        let submitted = handle.invalidate(key, 5, 5, 0, handle.now_us() + FAR_US);
+        let ticket = submitted.expect("the table takes the invalidate").ticket;
+        assert_eq!(done(handle.wait(ticket)).outcome(), Outcome::Acknowledged);
+    };
+    of_the_page.by_ref().take(426).for_each(invalidated);
+    let (open, spent) = (of_the_page.next(), of_the_page.next());
+    let (open, spent) = (open.expect("a key"), spent.expect("a key"));
+    assert_eq!(
+        put(&handle, open, 1, b"room", 0).outcome(),
+        Outcome::Published,
+        "a page that its 426th entry fills takes the put of a further key"
+    );
+    invalidated(of_the_page.next().expect("a key"));
+    for version in [0, 9] {
+        let refused = put(&handle, spent, version, b"late", 0);
+        assert_eq!(
+            (refused.outcome(), refused.status(), refused.endpoint()),
+            (Outcome::Failed, Some(27), Some(0)),
+            "version {version}"
+        );
+    }
+    let other = key_on(0, shard.pages, 0);
+    assert_eq!(
+        put(&handle, other, 1, b"kept", 0).outcome(),
+        Outcome::Published
+    );
+    let read = fetched(&handle, other);
+    assert_eq!(
+        (read.outcome(), read.bytes()),
+        (Outcome::Complete, &b"kept"[..])
     );
     drop(read);
     assert_eq!(handle.counters().late_results, 0);
