@@ -2353,6 +2353,38 @@ pub(crate) fn composed(
     Ok(None)
 }
 
+/// Refuses a set `KESTRIKE_CELL_OWNER` at the input check, in the usage's place of the variable: the start commit's crate holds no owner of the product's for a run to turn. A word other than `product` is refused by the rule of the one word, and `product` because the start form starts no such owner. Unset, the run turns the cell's own owner.
+///
+/// # Errors
+///
+/// Each names the variable and its word: a value that is not UTF-8, a word other than `product`, and `product`.
+pub(crate) fn owner_worded(var: &dyn Fn(&str) -> Option<std::ffi::OsString>) -> Result<(), String> {
+    use super::inputs::Reader;
+    let Some(word) = Reader(var).set("OWNER")? else {
+        return Ok(());
+    };
+    Reader::held("OWNER", &word, "the one word is product", word == "product")?;
+    let unserved = "the start form of the cell starts no owner of the product's";
+    Err(Reader::refused("OWNER", &word, unserved))
+}
+
+/// A start form that reads no word of the owner admits `product` and turns the cell's own owner with no word of it.
+#[test]
+fn a_set_owner_is_refused_at_the_input_check_and_an_unset_one_turns_the_cell_s_own_owner() {
+    use super::inputs_tests::{admitted, refusal};
+    let scratch = super::owner_tests::Scratch::new();
+    let whole = admitted(&scratch);
+    assert_eq!(refusal(&whole, &[]), None);
+    let refused = |word: &str, rule: &str| Some(format!("KESTRIKE_CELL_OWNER: {word}: {rule}"));
+    for word in ["", "cell", "Product"] {
+        let one = refused(word, "the one word is product");
+        assert_eq!(refusal(&whole, &[("OWNER", word)]), one);
+    }
+    let unserved = "the start form of the cell starts no owner of the product's";
+    let product = refusal(&whole, &[("OWNER", "product")]);
+    assert_eq!(product, refused("product", unserved));
+}
+
 pub(crate) fn selected(
     _kind: &str,
     _rated: Option<&Rated>,
