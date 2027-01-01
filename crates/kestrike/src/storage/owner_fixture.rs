@@ -706,19 +706,26 @@ pub(crate) fn set_clock(storage: &Storage<TestPlatform>, samples: &[Option<u64>]
 }
 
 /// The records that `block`, the bytes of one unit, holds whole as delta block `lsn` of `session` in `shard`'s suffix:
-/// `None` when the bytes do not decode as that block, when the block opens or ends inside a record, and when it is a
-/// pad, which holds no record.
+/// `None` when the unit does not verify as that block, its payload's checksum included, when the bytes do not decode as
+/// it, when the block opens or ends inside a record, and when it is a pad, which holds no record.
+///
+/// The check by [`verifies`](super::recovery::delta::verifies) stands apart from the decoder's own, so a unit that only
+/// a wrong decoder admits gives no record.
 pub(crate) fn whole_suffix_records(
     block: &[u8],
     (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
 ) -> Option<Vec<super::warm_sim::SuffixRecord>> {
-    use super::recovery::delta::{Assembler, Block, decode};
+    use super::recovery::delta::{Assembler, Block, decode, verifies};
+    let (crc, write) = (Crc32c::detect(), super::device::BlockWrite::Atomic);
     let expected = Block {
         shard,
         session,
         lsn,
     };
-    let parts = decode(Crc32c::detect(), expected, session, block, Vec::new()).ok()?;
+    if !verifies(crc, write, expected, session, block) {
+        return None;
+    }
+    let parts = decode(crc, expected, session, block, Vec::new()).ok()?;
     let closed = (parts.last()).is_some_and(|(head, _)| head.index + 1 == head.count);
     let mut assembler = Assembler::default();
     assembler.admit(&parts).ok()?;
@@ -741,6 +748,39 @@ pub(crate) fn suffix_blocks(
         lsn,
     };
     super::recovery::delta_tests::packed_as(first, records)
+}
+
+/// `unit` with another payload's checksum in its header, where it holds delta block `lsn` of `session` in `shard`'s
+/// suffix, and `None` where it does not verify as that block. The decoder refuses the result by the checksum alone: the
+/// header passes each of its checks, which come first, and the payload's bytes are the unit's own.
+pub(crate) fn missummed(
+    (shard, session, lsn): (crate::net::ownership::Shard, u64, u64),
+    unit: &[u8],
+) -> Option<Box<[u8; IO_UNIT]>> {
+    use super::recovery::delta::{Block, BlockHole, decode, room, seal, verifies};
+    let (crc, write) = (Crc32c::detect(), super::device::BlockWrite::Atomic);
+    let block = Block {
+        shard,
+        session,
+        lsn,
+    };
+    if !verifies(crc, write, block, session, unit) {
+        return None;
+    }
+    let payload = &unit[IO_UNIT - room()..];
+    let mut other = payload.to_vec();
+    other[0] ^= 1;
+    let mut missummed = seal(crc, block, &other);
+    missummed[IO_UNIT - room()..].copy_from_slice(payload);
+    let refused = decode(crc, block, session, &missummed[..], Vec::new()).err();
+    assert_eq!(refused, Some(BlockHole::Chunk), "the checksum alone fails");
+    Some(missummed)
+}
+
+/// Until the returned guard drops, the decoder of suffix blocks on the calling thread admits a block by its magic
+/// alone, whatever its checksums hold.
+pub(crate) fn admit_by_magic() -> impl Drop {
+    super::recovery::sealed_tests::magic_alone()
 }
 
 pub(crate) fn ask_sweep(storage: &Storage<TestPlatform>) {

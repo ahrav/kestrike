@@ -6,7 +6,8 @@
 //! the store double, of the acknowledgment inside an unknown-reply window and of the release. Two further runs lose the
 //! host of one shard inside the outage, with its INVALIDATEs held and their removal records on the media: a successor
 //! that left their objects out passes, and one that serves them fails. The same loss with one held object filled again
-//! behind its removal passes a successor that serves the later entry and fails one that drops it.
+//! behind its removal passes a successor that serves the later entry and fails one that drops it, and with the removal
+//! records damaged it fails a successor that applies them.
 
 use super::degraded::{FAULT_ROUNDS, GET_ROUNDS, LATENCY_ROUNDS, Mark, SETTLE_ROUNDS};
 use super::degraded_tests::{failed_at, judged, unrun};
@@ -19,10 +20,10 @@ use super::volume_tests::passing;
 use super::*;
 use crate::net::takeover_history_tests::{Answer, Event, readmitted, violated};
 use crate::oracle::MAX_KEYS;
-use crate::storage::owner_fixture::set_clock;
+use crate::storage::owner_fixture::{admit_by_magic, missummed, set_clock};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Sent;
-use crate::storage::warm_sim::checkpoint_entries;
+use crate::storage::warm_sim::{block_unit, checkpoint_entries};
 use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
 
 /// Each serving scenario scripts one store window, over the serving duties of every cell.
@@ -427,6 +428,49 @@ fn control_a_successor_that_drops_a_held_object_filled_again_behind_its_removal_
     assert!(!lost.hits.contains(&n), "{n}: {:?}", lost.hits);
     let short = Verdict::Fail(oracles::UNSERVED, "shard 6 served 5 of 6".into());
     assert_eq!(lost.report.verdicts.retained, short);
+}
+
+/// [`lost_behind`] over a damaged tail: ahead of the loss, each block of the lost tenure's suffix above its certified end
+/// gets another payload's checksum, the two removal records' blocks among them. With `by_magic`, each decoder of a
+/// suffix's block admits it by its magic alone from then on, the successor's among them.
+fn lost_over_a_damaged_tail(by_magic: bool) -> Lost {
+    let mut wrong = None;
+    let lost = lost_behind(None, |fleet, live, held| {
+        let tenure = live[LOST].as_ref().expect("the lost shard's tenure").tenure;
+        let cell = &fleet.cells[LOST];
+        let (world, record) = (&cell.world, cell.record_read());
+        let whole = |n: &u8| removal(world, tenure, *n).is_some();
+        assert!(held.iter().all(whole), "premise: both removals land whole");
+        let suffix = record.ancestry.as_slice().last();
+        let suffix = suffix.expect("the lost tenure's suffix");
+        for lsn in suffix.certified..suffix.end {
+            let (unit, block) = (block_unit(lsn), (world.shard, suffix.session, lsn));
+            if let Some(damaged) = missummed(block, &world.unit(unit)) {
+                world.land(unit, &damaged[..]);
+            }
+        }
+        wrong = by_magic.then(admit_by_magic);
+    });
+    drop(wrong);
+    lost
+}
+
+/// A successor whose decoder passes over a block's checksum applies the removal records of a damaged tail and drops two
+/// objects that the checkpoint holds: the sweep asks for both and is served five of seven. A successor that reads the
+/// checksum ends its replay at the damage, restores both objects and passes.
+#[test]
+fn control_a_successor_that_applies_the_removal_records_of_a_damaged_tail_fails() {
+    let lost = lost_over_a_damaged_tail(true);
+    let short = Verdict::Fail(oracles::UNSERVED, "shard 6 served 5 of 7".into());
+    assert_eq!(lost.report.verdicts.retained, short);
+    let dropped = |n: &u8| !lost.hits.contains(n);
+    assert!(lost.held.iter().all(dropped), "{:?}", lost.hits);
+    let right = lost_over_a_damaged_tail(false);
+    assert_eq!(right.report.verdicts.retained, Verdict::Pass);
+    let recoveries = &right.report.shards[LOST].recoveries;
+    assert_eq!(recoveries.last().expect("a takeover").sweep, Some((7, 7)));
+    let served = |n: &u8| right.hits.contains(n);
+    assert!(right.held.iter().all(served), "{:?}", right.hits);
 }
 
 /// Root 1 of [`serving_latency_on`].

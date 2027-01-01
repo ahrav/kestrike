@@ -377,8 +377,8 @@ enum Ahead {
 /// - The blocks run in order from the record's cut, or from the suffix's start where that is later, to the suffix's
 ///   recorded end. The certified end bounds nothing.
 /// - The first block that does not read whole ([`whole_suffix_records`]) ends the read: neither its records nor those
-///   of a block behind it count. Such a block does not decode as the suffix's block of its LSN, as one never written
-///   does not, it opens or ends inside a record, or it is a pad.
+///   of a block behind it count. Such a block does not verify as the suffix's block of its LSN, its payload's checksum
+///   included, as one never written does not, it opens or ends inside a record, or it is a pad.
 /// - The record is the INVALIDATE's removal of the entry of `n` that A's checkpoint captured. The read meets none where
 ///   that checkpoint captured no entry of the object, and it knows neither a later entry of the object nor a removal by
 ///   an eviction or a replacement.

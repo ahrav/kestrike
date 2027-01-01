@@ -4818,15 +4818,16 @@ fn a_held_invalidate_settles_by_the_warm_loaders_exclusion_rule_on_each_directed
 /// The directed rows of the settlement by a removal record, on a seeded cell whose shard record names one suffix of
 /// three blocks: whether `Cell::settle_removed` takes the held INVALIDATE of an object under tenure `T` as settled. A
 /// record settles the INVALIDATE exactly where it stands in the run that [`removal`] reads: the suffix's blocks from
-/// the record's cut, up to the first that does not read whole. So none counts behind an unwritten block, and none in a
-/// block that opens or ends inside a record. None counts where the suffix is another tenure's, none of another entry of
-/// the object's key, and none of an object that the checkpoint did not capture. A settled one leaves one unanswered
+/// the record's cut, up to the first that does not read whole. So none counts behind an unwritten block, none in a
+/// block that opens or ends inside a record, and none in one whose payload fails its checksum, also under a decoder that
+/// admits a block by its magic alone. None counts where the suffix is another tenure's, none of another entry of the
+/// object's key, and none of an object that the checkpoint did not capture. A settled one leaves one unanswered
 /// INVALIDATE in the history, with the allocation that its record names.
 #[test]
 fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_whole_up_to_it() {
     use super::super::{Event, Left};
     use crate::failover::records::{Ancestry, Suffix};
-    use crate::storage::owner_fixture::suffix_blocks;
+    use crate::storage::owner_fixture::{admit_by_magic, missummed, suffix_blocks};
     use crate::storage::warm_sim::{block_unit, invalidation_of, region};
     const T: Tenure = Tenure { g: 3, a: 12 };
     const EARLIER: Tenure = Tenure { g: 3, a: 10 };
@@ -4835,6 +4836,9 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
     enum Landed {
         // Its blocks as the suffix's writer packs them.
         Whole,
+        // Its blocks with their payloads' checksums failed. `by_magic` arms the decoder that admits them all the same
+        // over the settlement.
+        Missummed { by_magic: bool },
         // Records of the allocation behind the captured entry's.
         OfLaterEntry,
     }
@@ -4880,11 +4884,16 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
                 "premise: the run's blocks"
             );
             for (lsn, block) in (lsn..).zip(&blocks) {
+                let missummed = matches!(landed, Landed::Missummed { .. })
+                    .then(|| missummed((shard, session, lsn), &block[..]).expect("a whole block"));
+                let block = missummed.as_ref().unwrap_or(block);
                 cell.world.land(block_unit(lsn), &block[..]);
             }
         }
         let from = cell.world.events.len();
+        let wrong = (landed == Landed::Missummed { by_magic: true }).then(admit_by_magic);
         cell.settle_removed(T, vec![n]);
+        drop(wrong);
         let settled = match &cell.world.events[from..] {
             [] => false,
             [
@@ -4925,6 +4934,11 @@ fn a_held_invalidate_settles_by_a_removal_record_exactly_where_its_suffix_reads_
     assert!(!settled(own, &[(0, &[3])], 2), "of another object");
     let later = settled_as(Landed::OfLaterEntry, own, &[(0, &[2])], 2);
     assert!(!later, "of another entry of the object's key");
+    for by_magic in [false, true] {
+        let missummed = Landed::Missummed { by_magic };
+        let damaged = settled_as(missummed, own, &[(0, &[2])], 2);
+        assert!(!damaged, "in a damaged block, by its magic: {by_magic}");
+    }
     let earlier = settled((0, EARLIER), &[(0, &[2])], 2);
     assert!(!earlier, "of another tenure");
     assert!(!settled(own, &[(0, &[2])], 9), "for no captured object");
