@@ -13,6 +13,7 @@ pub(crate) const SHAPE: &str = "shape.json";
 pub(crate) enum Kind {
     Ebs,
     Nvme,
+    Hdd,
 }
 
 impl Kind {
@@ -20,22 +21,25 @@ impl Kind {
         match self {
             Self::Ebs => "ebs",
             Self::Nvme => "nvme",
+            Self::Hdd => "hdd",
         }
     }
 
     pub(crate) const fn compare(self, whole: bool) -> &'static str {
         match (self, whole) {
             (Self::Nvme, false) => "edges",
-            (Self::Nvme, true) | (Self::Ebs, _) => "whole",
+            (Self::Nvme, true) | (Self::Ebs | Self::Hdd, _) => "whole",
         }
     }
 
     pub(crate) fn of(workload: &Value) -> Result<Self, String> {
         let word = workload.member("kind").and_then(Value::text);
         let word = word.ok_or("the workload states no kind as a string")?;
-        let known = [Self::Ebs, Self::Nvme];
+        let known = [Self::Ebs, Self::Nvme, Self::Hdd];
         let kind = known.into_iter().find(|kind| kind.word() == word);
-        kind.ok_or_else(|| format!("the workload's kind is {word:?}, and a unit runs ebs or nvme"))
+        kind.ok_or_else(|| {
+            format!("the workload's kind is {word:?}, and a unit runs ebs, nvme or hdd")
+        })
     }
 }
 

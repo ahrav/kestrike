@@ -4,12 +4,13 @@
 
 use std::fs::{self, File};
 use std::io;
+use std::panic::catch_unwind;
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
 use super::{
-    CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, document, file, filled, placed_again, plain,
-    plain_scratch, sparse,
+    CAMPAIGN, CANDIDATE, DIGEST, MAIN, SEED, UNFIT_ZEROS, document, file, filled, padded,
+    placed_again, plain, plain_scratch, sparse,
 };
 use crate::json::{self, Value};
 use crate::measurement_frame::frame_support::written;
@@ -95,6 +96,34 @@ fn a_path_is_plain_without_a_quote_a_backslash_or_a_byte_outside_printable_ascii
 #[should_panic(expected = "is printable ASCII with no single quote, double quote or backslash")]
 fn plain_scratch_panics_for_a_path_that_is_not_plain() {
     let _ = plain_scratch("it's");
+}
+
+/// The padded key is the one member of the text of an empty object.
+#[test]
+fn padded_gives_json_for_an_object_with_no_member() {
+    for empty in ["{}", "{ }\n"] {
+        let read = json::parse(&padded(empty, "pad"));
+        let Ok(Value::Object(members)) = read else {
+            panic!("{empty:?}: the text is an object's: {:?}", read.err());
+        };
+        assert_eq!(members.len(), 1, "{empty:?}");
+        let Some(Value::Array(zeros)) = members.get("pad") else {
+            panic!("{empty:?}: the padded key holds an array");
+        };
+        assert_eq!(zeros.len(), UNFIT_ZEROS, "{empty:?}");
+    }
+}
+
+/// The keys hold a quote, a backslash and a control character, one each.
+#[test]
+fn padded_panics_for_a_key_that_json_escapes() {
+    for key in ["a\"b", "a\\nb", "a\nb"] {
+        let Err(payload) = catch_unwind(|| padded(r#"{"a": 1}"#, key)) else {
+            panic!("{key:?} is taken");
+        };
+        let expected = format!("the key {key:?} holds a character that JSON escapes");
+        assert_eq!(payload.downcast_ref::<String>(), Some(&expected));
+    }
 }
 
 const SPARSE_CHILD: &str = "KESTRIKE_TOOLS_HIT_GATE_SPARSE_CHILD";

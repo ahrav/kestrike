@@ -36,12 +36,11 @@
 //! ([`Scenario::episodes`](super::Scenario)). The store requests of the zone's reconciler fail for
 //! [`UNREAD_ROUNDS`] rounds from the round after its loop read a report that shows the outgoing owner's exit
 //! withdrawn ([`withdrawal_read`]), so the loop reads no shard record while the outgoing owner restarts in place.
-//! The outgoing host then crashes for the rest of the run once the tenure of that restart serves
-//! ([`restarted_serves`]), and the target, which the restart's bump kept as the record's standby, takes the shard
-//! over inside the outage. The record the loop reads next names the target owner two attempts above the admitted
-//! tenure, as a completed transfer's record does. The target's report states a takeover as its recovery kind at
-//! that tenure, and the deploy gate, which reads a takeover above the tenure the transfer wrote from that kind
-//! alone, keeps the transfer unreleased.
+//! The outgoing host crashes for the rest of the run once its restart serves ([`restarted_serves`]). Once the outage
+//! heals, the loop reads the outgoing owner at the restart's attempt and fences it. Behind the mark the target takes
+//! over; the loop then reads the target two attempts above the admitted tenure. The target's report states a takeover
+//! as its recovery kind at that tenure, and the deploy gate, which reads a takeover above the tenure the transfer
+//! wrote from that kind alone, keeps the transfer unreleased.
 //!
 //! The hook's marks: `crashed` is set by the write that crashes the outgoing process and cleared when
 //! [`Fleet::crash_handed`] drops that tenure, which sets `dropped`; `down` is set by the store-down cell's write and
