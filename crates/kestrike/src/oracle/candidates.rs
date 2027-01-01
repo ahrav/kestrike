@@ -172,7 +172,7 @@ pub(crate) struct Derived {
 
 impl Derived {
     pub(crate) fn of(rows: &[&Row], log: &ActivationLog) -> Self {
-        Self::reading(rows, log, |earlier, end| {
+        Self::reading(rows, |earlier, end| {
             let may = log.may_sample_before(earlier, end, end.responded);
             (may, log.branch_samples_before(earlier, end, end.responded))
         })
@@ -181,11 +181,7 @@ impl Derived {
     /// As [`of`](Self::of), where `reads` says of a sample and an end whether the end can
     /// have read it, and whether it need not have. A sample that the end must have read is
     /// known to precede it.
-    pub(super) fn reading(
-        rows: &[&Row],
-        log: &ActivationLog,
-        reads: impl Fn(&Row, &Row) -> (bool, bool),
-    ) -> Self {
+    pub(super) fn reading(rows: &[&Row], reads: impl Fn(&Row, &Row) -> (bool, bool)) -> Self {
         // The latest sample known to precede `row`, and the latest one a
         // branch may place before it, from one scan.
         let preceding = |row: &Row| {

@@ -793,8 +793,8 @@ fn each_key(
         };
         (here, elsewhere || open)
     };
-    let derived = Derived::reading(&live, log, |effect, end| reads(effect, end, false));
-    let wide = Derived::reading(&live, log, |effect, end| reads(effect, end, true));
+    let derived = Derived::reading(&live, |effect, end| reads(effect, end, false));
+    let wide = Derived::reading(&live, |effect, end| reads(effect, end, true));
     // An activation takes effect at its answer, whenever its request went out.
     let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
     let restarts = restarts.map(|&row| {

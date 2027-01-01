@@ -388,6 +388,9 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
             matches!(said, Err(Inconclusive::UnplacedSample { .. })),
             "{history}: {said:?}"
         );
+        let rows = rows(&steps(history)).expect(history);
+        let defined = definition(&rows, K).map(|fault| fault.text);
+        assert_eq!(defined, Some(LOST), "{history}");
     }
     let account = preserved(&stored(&rows(&steps(unplaced)).expect(unplaced)));
     assert!(
@@ -401,6 +404,30 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
     assert_eq!(word(&placed), Ok(Some(LOST)));
     let refused = steps("T<0 A1w?<5 A2?<9 m@5 C3?~@10 m@6 nxA 1<A T<1");
     assert_eq!(failure(&refused), Ok(None));
+    // At second 7 the plain attempt is ahead of its deadline, so the pass stands, with the
+    // sample ahead of the end and open across it.
+    for history in [
+        "A1w?<5 A2?<9 m@5 C3@7 nxA 0<A T<0",
+        "A1w?<5 A2?<9 m@5 (1C3@7 nxA )1 0<A T<0",
+    ] {
+        assert_eq!(failure(&steps(history)), Ok(None), "{history}");
+    }
+}
+
+/// A sample of the other key that is open across an expiry end excuses no failure, by the
+/// key search's rule. So the check fails a restore that the definition passes: behind that
+/// sample the plain attempt can have landed and expired. The register holds the word that
+/// the check gives, and a cure of the rule turns it.
+#[test]
+fn a_sample_open_across_an_end_excuses_no_restore_that_it_would_explain() {
+    for history in [
+        "A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1 rA",
+        "T<0 A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1 rA",
+    ] {
+        let rows = rows(&steps(history)).expect(history);
+        assert!(definition(&rows, K).is_none(), "{history}");
+        assert_eq!(word(&steps(history)), Ok(Some(LIVE_ONLY)), "{history}");
+    }
 }
 
 /// The captures take the joined search past a bound that the key search of the live rows
