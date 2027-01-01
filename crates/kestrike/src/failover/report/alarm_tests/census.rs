@@ -65,6 +65,9 @@ enum Over {
     /// The returning series whose second hold stands in a later tenure, which only a [`Per::Tenure`] row has.
     Across,
     Flipping,
+    /// The flips of a row whose window counts microseconds, one exactly the window behind the last. Both comparisons
+    /// with the window are strict, so the last rise still counts there and a status still comes in time.
+    Edge,
 }
 
 /// The entry parts whose fields a row reads once a tenure or once an ended exit, whatever its operator.
@@ -79,9 +82,11 @@ struct Shape<'r> {
     reports: Option<u64>,
     us: Option<u64>,
     per: Per,
+    again: u64,
     /// The consecutive records that fill the row's window. For a window in microseconds they span it and one step
     /// more, because both of the evaluator's comparisons with it are strict: `Rule::expire` keeps a rise that is
-    /// exactly the window old, and `evaluate` reads an absence only past the window.
+    /// exactly the window old, and `evaluate` reads an absence only past the window. Such a window is a whole number
+    /// of steps, so that [`Over::Edge`] stands on it.
     window: usize,
     /// The records of a phase: the larger of the window and the `again` count, so a clear phase ends a firing.
     phase: usize,
@@ -103,6 +108,8 @@ impl<'r> Shape<'r> {
             _ => Per::Start,
         };
         let window = us.map(|us| us / STEP + 1).or(reports).unwrap();
+        let whole = us.is_none_or(|us| us % STEP == 0);
+        assert!(whole, "{}: a window of no whole number of steps", row["id"]);
         Self {
             row,
             op,
@@ -110,19 +117,21 @@ impl<'r> Shape<'r> {
             reports,
             us,
             per,
+            again,
             window: window as usize,
             phase: window.max(again) as usize,
         }
     }
 
     fn series(&self) -> &'static [Over] {
-        match self.per {
-            Per::Tenure => &[
+        match (self.per, self.us) {
+            (Per::Tenure, _) => &[
                 Over::Standing,
                 Over::Returning,
                 Over::Across,
                 Over::Flipping,
             ],
+            (_, Some(_)) => &[Over::Standing, Over::Returning, Over::Edge, Over::Flipping],
             _ => &[Over::Standing, Over::Returning, Over::Flipping],
         }
     }
@@ -134,17 +143,20 @@ impl<'r> Shape<'r> {
 
     /// The records that hold and the records that clear in one flip: one of each under a window of reports. Under a
     /// window in microseconds the flips are the gaps of an `absent` row, each past the window behind the status
-    /// ahead of it, and the bursts of a `delta` row, each one record and more than the window behind the last.
-    fn flip(&self) -> (usize, usize) {
-        match (self.us, self.op) {
-            (None, _) => (1, 1),
-            (Some(_), "absent") => (self.window, 1),
-            (Some(_), _) => (1, self.window - 1),
+    /// ahead of it, and the bursts of a `delta` row, each one record and more than the window behind the last. Over
+    /// the edge each gap and each burst stands exactly the window behind the last.
+    fn flip(&self, over: Over) -> (usize, usize) {
+        match (self.us, self.op, over) {
+            (None, ..) => (1, 1),
+            (_, "absent", Over::Edge) => (self.window - 2, 1),
+            (_, _, Over::Edge) => (1, self.window - 2),
+            (_, "absent", _) => (self.window, 1),
+            _ => (1, self.window - 1),
         }
     }
 
-    fn flips(&self) -> usize {
-        let (holds, clears) = self.flip();
+    fn flips(&self, over: Over) -> usize {
+        let (holds, clears) = self.flip(over);
         self.length() / (holds + clears)
     }
 
@@ -161,11 +173,11 @@ impl<'r> Shape<'r> {
                 let first = [vec![Clear], phase(Hold), phase(Clear)].concat();
                 [first, vec![LaterClear], phase(Later)].concat()
             }
-            Over::Flipping => {
-                let (holds, clears) = self.flip();
+            Over::Flipping | Over::Edge => {
+                let (holds, clears) = self.flip(over);
                 [vec![Hold; holds], vec![Clear; clears]]
                     .concat()
-                    .repeat(self.flips())
+                    .repeat(self.flips(over))
             }
         }
     }
@@ -240,16 +252,21 @@ impl<'r> Shape<'r> {
         evaluate(self.row, &self.compose(shows), Deltas::ResetAware)
     }
 
-    /// The firings the row's shape gives over a series. A flip lasts one record under a window of reports, so a
-    /// [`Per::Start`] row fires at each return under a window of one report and at none under a longer one. Under a
-    /// window in microseconds it fires on each burst or gap.
+    /// The firings the row's shape gives over a series. Under a window in microseconds a [`Per::Start`] row fires on
+    /// each burst or gap of its flips. At the edge the rises stay one burst, which fires once, and no gap passes the
+    /// window. Under a window of reports a flip is one record that holds and one that clears. One clear record under a
+    /// larger `again` count leaves the first firing standing, a run of more records than one never fills, and a rise
+    /// stays in a `delta` row's longer window until the next, so that row fires once.
     fn expected(&self, over: Over) -> usize {
-        let brief = self.reports.is_some_and(|reports| reports > 1);
         match (self.per, over) {
             (Per::Start, Over::Standing) => 1,
             (Per::Start, Over::Returning | Over::Across) => 2,
-            (Per::Start, Over::Flipping) if brief => 0,
-            (Per::Start, Over::Flipping) => self.flips(),
+            (Per::Start, Over::Edge) => usize::from(self.op != "absent"),
+            (Per::Start, Over::Flipping) => match self.reports {
+                Some(1) if self.again > 1 => 1,
+                Some(2..) => usize::from(self.op == "delta"),
+                _ => self.flips(over),
+            },
             (Per::Rise, _) => self
                 .shows(over)
                 .iter()
@@ -280,6 +297,7 @@ impl<'r> Shape<'r> {
             Over::Returning => "a hold that returns",
             Over::Across => "a hold that returns in a later tenure",
             Over::Flipping => "its flips",
+            Over::Edge => "flips one window apart",
         };
         (fired != expected)
             .then(|| format!("fires {fired} times over {what}; its shape gives {expected}"))
@@ -296,6 +314,28 @@ fn next_tenure(entry: &mut VolumeEntry) {
     }
 }
 
+/// The line of `row`, its firings over each of its series, and the refusal of each series that its shape refuses.
+fn walk(row: &Value) -> (String, Vec<String>) {
+    let shape = Shape::of(row);
+    let counts: Vec<(Over, Vec<Fired>)> = (shape.series().iter())
+        .map(|&over| (over, shape.fired(&shape.shows(over))))
+        .collect();
+    let (id, op) = (row["id"].as_str().unwrap(), shape.op);
+    let printed: Vec<String> = (counts.iter())
+        .map(|(over, fired)| format!("{over:?} {}", fired.len()))
+        .collect();
+    let (window, flips) = (&row["window"], shape.flips(Over::Flipping));
+    let line = format!(
+        "{id}: {op} over {window}: {} of {flips}",
+        printed.join(", ")
+    );
+    let refusals = (counts.iter())
+        .filter_map(|(over, fired)| shape.judge(*over, fired))
+        .map(|refusal| format!("{line}: {refusal}"))
+        .collect();
+    (line, refusals)
+}
+
 /// Each row of the shipped catalog fires once over a standing hold and again when its condition returns, and over
 /// flips as often as its window lets it. A `delta` row that states `again` 0 fires on each rise, and a row that fires
 /// once a tenure fires a second time in a later tenure alone. The case prints one line a row, and a row that breaks a
@@ -304,24 +344,25 @@ fn next_tenure(entry: &mut VolumeEntry) {
 fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_gives() {
     let mut refusals = Vec::new();
     for row in catalog()["rows"].as_array().unwrap() {
-        let shape = Shape::of(row);
-        let counts: Vec<(Over, Vec<Fired>)> = (shape.series().iter())
-            .map(|&over| (over, shape.fired(&shape.shows(over))))
-            .collect();
-        let (id, op) = (row["id"].as_str().unwrap(), shape.op);
-        let printed: Vec<String> = (counts.iter())
-            .map(|(over, fired)| format!("{over:?} {}", fired.len()))
-            .collect();
-        let (window, flips) = (&row["window"], shape.flips());
-        let line = format!(
-            "{id}: {op} over {window}: {} of {flips}",
-            printed.join(", ")
-        );
+        let (line, refused) = walk(row);
         println!("{line}");
-        let judged = (counts.iter()).filter_map(|(over, fired)| shape.judge(*over, fired));
-        refusals.extend(judged.map(|refusal| format!("{line}: {refusal}")));
+        refusals.extend(refused);
     }
     assert!(refusals.is_empty(), "{}", refusals.join("\n"));
+}
+
+/// A row fires once over flips where one clear record ends no firing, and no shipped row has either form:
+/// `shard-blocked` over one report, whose `again` of 30 outlasts each clear record, and `read-defect` over two
+/// reports, whose window holds a rise on every record behind the first.
+#[test]
+fn a_firing_that_one_clear_record_does_not_end_stands_over_every_flip() {
+    for (id, reports) in [("shard-blocked", 1), ("read-defect", 2)] {
+        let mut row = row(&catalog(), id);
+        row["window"]["reports"] = reports.into();
+        let (line, refusals) = walk(&row);
+        assert_eq!(refusals, [""; 0]);
+        assert!(line.contains("Flipping 1 of "), "{line}");
+    }
 }
 
 /// The judge refuses a standing series that fires twice: `load-refused` over a hold that one clean record cuts.
