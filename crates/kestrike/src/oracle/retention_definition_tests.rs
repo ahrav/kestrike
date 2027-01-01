@@ -101,7 +101,9 @@ fn four_orders(rows: &[Row]) -> Vec<History> {
         .collect()
 }
 
-/// The number of the step, from one, that records the row of `fault`.
+/// The number of the step, from one, at which `fault`'s operation opened, also
+/// where it stayed open across later steps. A publication apart from its fill has a
+/// step of its own.
 fn step_of(steps: &[Step], fault: Fault) -> usize {
     let breaks = |row: &Row| (row.op, row.kind) == (fault.op, fault.kind);
     let records = |at: &usize| rows(&steps[..*at]).is_some_and(|rows| rows.iter().any(breaks));
@@ -121,7 +123,11 @@ fn hold(named: &[Named]) -> usize {
         assert_eq!(said, (due, at), "{history}");
         let mut counts = Counts::default();
         counts.take(&rows);
-        let parts = counts.wrong_passes + counts.wrong_failures + counts.orders_part;
+        assert_eq!(
+            counts.orders_part, 0,
+            "the storage orders part on {history}"
+        );
+        let parts = counts.wrong_passes + counts.wrong_failures;
         let others = counts.other_rule + counts.other_row + counts.other_key_rule;
         let found = match (parts, others) {
             (0, 0) => SAME,
@@ -169,6 +175,15 @@ fn a_mark_of_another_operation_makes_no_history() {
         }
     }
     assert!(rows(&steps("A1 0<A 0'T<0")).is_none());
+}
+
+#[test]
+fn an_edit_that_takes_out_an_operation_never_closed_leaves_the_last_step() {
+    let mut edits = Vec::new();
+    each_edit(&steps("A1 0<A (1x1? T<0"), &mut |edited| {
+        edits.push(line(edited));
+    });
+    assert!(edits.iter().any(|edit| edit == "A1 0<A T<0"), "{edits:?}");
 }
 
 #[test]
@@ -233,8 +248,9 @@ enum Stands {
     Parts,
 }
 
-/// A history with the rule that it breaks, the step that breaks it, from one, and
-/// how the check's word stands against the definition's.
+/// A history with the rule that it breaks, the step at which the operation that
+/// breaks it opened, from one, and how the check's word stands against the
+/// definition's.
 type Named = (&'static str, &'static str, usize, Stands);
 
 /// Each breaks the recorder's rule: a label is acknowledged behind its own
