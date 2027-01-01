@@ -12,6 +12,7 @@ use std::thread;
 use std::time::Instant;
 
 use super::super::handle::{Counters, Handle, Recoveries, Shell};
+use super::super::lock::SIMULATED_US;
 use super::super::runtime::{PLANT, Plant, spawn};
 use super::port_counts::{
     Recovery, SIX, clock, over_endpoints, over_mock_port, over_watched_mock_port, seven, six,
@@ -189,9 +190,10 @@ fn a_port_that_recovered_reads_otherwise_than_one_that_stood() {
     recovered_beside_stood(None);
 }
 
-/// The four behind the second turn of a runtime over the mock port whose slot lists one endpoint or, with `paired`, an owner and its standby, with the datagrams the port accepted over the run. The driver's first turn opens a session at each endpoint, the port announces a reset between the first turn and the second, and each endpoint's poll of the second turn sends its HELLO. The run ends behind that turn, and its close offers no HELLO.
-fn reset_in_the_turn_of_the_hellos(paired: bool) -> (Four, u64) {
+/// The four behind the last turn of a runtime over the mock port whose slot lists one endpoint or, with `paired`, an owner and its standby, with the datagrams the port accepted over the run, which ends behind its turn `turns`, the second or a later one. The driver's first turn opens a session at each endpoint, the port announces a reset between the first turn and the second, and each endpoint's poll of the second turn sends its HELLO. The timer reads one scripted instant throughout, so every turn behind the second polls ahead of the bootstrap retry of a HELLO that left in the second: such a turn sends a HELLO only where one is still pending. The run's close offers no HELLO.
+fn reset_in_the_turn_of_the_hellos(paired: bool, turns: u32) -> (Four, u64) {
     let mut seen = None;
+    SIMULATED_US.set(Some(1_000_000));
     let (link, report) = over_endpoints(
         paired,
         SIX,
@@ -209,20 +211,21 @@ fn reset_in_the_turn_of_the_hellos(paired: bool) -> (Four, u64) {
                 "the premise: the second turn's poll read the reset"
             );
             seen = Some(four(&handle.counters()));
-            false
+            turn < turns
         },
     );
+    SIMULATED_US.set(None);
     assert_eq!(
         (link, report.resets),
         (Link::Up, 1),
         "the premise: one recovery, which left the link up"
     );
-    (seen.expect("two turns finished"), report.sent)
+    (seen.expect("the turns finished"), report.sent)
 }
 
-/// In a slot of an owner and its standby, the turn whose first poll reads a reset fails no poll, and the port takes no frame behind that reading. The owner's client polls first: its HELLO leaves, and its poll's ask for the reclaim makes the port's service, which reads the reset. The standby's client polls behind it in the same turn, and the port refuses its HELLO behind that reading, since a recovery is due. The engine reads the refusal as a send of which the transport took nothing: that turn's report counts no failed poll and holds no number, as over one endpoint, where the poll's own send stands ahead of its reading. The look behind the turn's recovery counts one recovery begun and one that left the link up, and in each run the port accepted one HELLO.
+/// In a slot of an owner and its standby, the turn whose first poll reads a reset fails no poll, the port takes no frame behind that reading, and the frame it refused there leaves behind the recovery. The owner's client polls first: its HELLO leaves, and its poll's ask for the reclaim makes the port's service, which reads the reset. The standby's client polls behind it in the same turn, and the port refuses its HELLO behind that reading, since a recovery is due. The engine reads the refusal as a send of which the transport took nothing: that turn's report counts no failed poll and holds no number, as over one endpoint, where the poll's own send stands ahead of its reading, and the standby's HELLO stays pending. The look behind the turn's recovery counts one recovery begun and one that left the link up, and in each run that ends behind that turn the port accepted one HELLO. A third turn, ahead of every bootstrap retry, shows what became of the refused HELLO: the standby's client offers it again and the recovered port takes it, so the port accepted two over the pair, and over one endpoint, whose HELLO left in the second turn, it accepted the one. The four read behind the third turn as behind the second.
 ///
-/// The case rejects a port that takes a send behind the reading of a reset, and a cleanup half that leaves the port's service to the recovery half: behind either the standby's HELLO reaches the port, which then accepted two. It rejects an engine that records the refusal as a failed send: that turn then counts one failed poll with the input-output number.
+/// The case rejects a port that takes a send behind the reading of a reset, and a cleanup half that leaves the port's service to the recovery half: behind either the standby's HELLO reaches the port in the second turn, which then accepted two. It rejects an engine that records the refusal as a failed send: that turn then counts one failed poll with the input-output number. It rejects a hub that answers a later endpoint's refused send as one datagram taken: the standby's client then counts its HELLO as sent and waits for the bootstrap retry, so the third turn sends nothing and the port accepted one over the pair.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -231,14 +234,24 @@ fn reset_in_the_turn_of_the_hellos(paired: bool) -> (Four, u64) {
 fn a_later_endpoint_s_send_in_the_turn_whose_poll_read_a_reset_is_refused_and_fails_no_poll() {
     let stood = (Some(0), None, Some(1), Some(1));
     assert_eq!(
-        reset_in_the_turn_of_the_hellos(false),
+        reset_in_the_turn_of_the_hellos(false, 2),
         (stood, 1),
         "one endpoint: no poll fails, one recovery leaves the link up, and the port accepted the HELLO"
     );
     assert_eq!(
-        reset_in_the_turn_of_the_hellos(true),
+        reset_in_the_turn_of_the_hellos(true, 2),
         (stood, 1),
         "an owner and its standby: the failed polls, the last failure, the recoveries begun and the ones that left the link up, and the one HELLO the port accepted"
+    );
+    assert_eq!(
+        reset_in_the_turn_of_the_hellos(false, 3),
+        (stood, 1),
+        "one endpoint: the third turn, ahead of the bootstrap retry, sends no HELLO"
+    );
+    assert_eq!(
+        reset_in_the_turn_of_the_hellos(true, 3),
+        (stood, 2),
+        "an owner and its standby: the third turn sends the standby's HELLO, which stayed pending behind the refusal"
     );
 }
 
