@@ -1689,8 +1689,8 @@ fn a_carriage_return_ahead_of_the_line_feed_ends_a_digest_row_and_stands_in_no_l
     );
 }
 
-/// What `check` reports of the row `fleet-replay` of the checkout's inventory once `change` has
-/// edited the row's members.
+/// What [`printer_problems`](super::printer_problems) reports of the row `fleet-replay` of the
+/// checkout's inventory once `change` has edited the row's members.
 fn replay_problems(change: impl FnOnce(&mut crate::json::Object)) -> Vec<String> {
     let inventory = declared();
     let lanes = test_lanes(&inventory).into_iter();
@@ -1707,12 +1707,14 @@ fn replay_problems(change: impl FnOnce(&mut crate::json::Object)) -> Vec<String>
     problems.iter().map(ToString::to_string).collect()
 }
 
-/// `check` holds a row of more than one test to its `printed` member. The row `fleet-replay` passes
-/// as the checkout declares it. Without the member it is refused, since a line of either test would
-/// count from the other; so is a test in the member that is none of the row's, and a sample line
-/// that the patterns of both tests match, or of neither.
+/// [`printer_problems`](super::printer_problems), the rule by which `check` holds a row of more than
+/// one test to its `printed` member, reports nothing of the row `fleet-replay` as the checkout
+/// declares it. Without the member it reports the row, since a line of either test would
+/// count from the other; so it does a test in the member that is none of the row's, and a sample line
+/// that the patterns of both tests match, or of neither. The case of `check` itself holds the rule
+/// in `check`'s list, by its exit status and its words.
 #[test]
-fn check_refuses_a_row_of_several_tests_whose_lines_lack_one_printer() {
+fn the_rule_of_a_row_s_printers_reports_each_line_that_lacks_its_one_printer() {
     const REPORT: &str = "fleet::pinned_runs_report_their_digests";
     const ACROSS: &str = "fleet::two_fresh_processes_report_one_digest_for_every_pinned_run";
     const SENTENCE: &str = "fleet: 11 pinned digests reported alike by two fresh processes";

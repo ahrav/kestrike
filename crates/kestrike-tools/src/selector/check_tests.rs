@@ -400,6 +400,13 @@ fn quarantined(scratch: &Top, added: Vec<Value>) {
     fs::create_dir(crates.join("staged")).expect("the directory is made");
     fs::write(crates.join("staged/flaky.rs"), source).expect("the source is written");
     appended(scratch, added);
+    tracked_holders(scratch);
+}
+
+/// `tracked_holders` makes the scratch top a Git checkout of its own that tracks the three files the
+/// measure tick's rule requires. The top holds a private copy of `crates`, since Git adds no file
+/// behind a link.
+fn tracked_holders(scratch: &Top) {
     git_in(&scratch.scratch.0, &["init", "-q"]);
     let recipe = format!("{}start-commit-recipe.md", super::CELL_DIRECTORY);
     let setter = format!("{}environment.rs", super::BASELINE_TOOL);
@@ -470,6 +477,73 @@ fn check_writes_a_gap_behind_a_problem_and_exits_2() {
             "ordinary kestrike",
             "staged::a_staged_case_that_flakes expired on 2026-09-01"
         )]
+    );
+}
+
+/// `check` holds a row of more than one test to its `printed` member. A top that is a checkout of
+/// its own and holds the checkout's inventory passes: exit 0 and no problem. With the member taken
+/// from the row `fleet-replay`, `check` exits 2 and writes the one problem that the row names two
+/// tests and no `printed`. With a pattern added that gives the sentence of the row's second test to
+/// its first test as well, `check` exits 2 and writes the one problem that two tests print that
+/// sample line.
+#[test]
+fn check_refuses_a_row_of_several_tests_whose_lines_lack_one_printer() {
+    const INVENTORY: &str = "scripts/test-inventory.json";
+    const REPORT: &str = "fleet::pinned_runs_report_their_digests";
+    let scratch = Top::new();
+    own_copy(&scratch, "crates");
+    tracked_holders(&scratch);
+    let checked_with = |change: Option<&dyn Fn(&mut json::Object)>| -> (u8, Vec<String>) {
+        let inventory = scratch.scratch.0.join(INVENTORY);
+        fs::copy(top().join(INVENTORY), inventory).expect("the file is copied");
+        if let Some(change) = change {
+            scratch.edit(INVENTORY, |inventory| {
+                let rows = at_mut(inventory, &["qualified", "campaigns", "rows"]);
+                let Value::Array(rows) = rows else {
+                    panic!("the lane holds its rows");
+                };
+                let row = rows
+                    .iter_mut()
+                    .find(|row| field(row, "id") == "fleet-replay");
+                let Some(Value::Object(members)) = row else {
+                    panic!("the lane holds the row");
+                };
+                change(members);
+            });
+        }
+        let mut err = Vec::new();
+        let (code, out) = checked(&scratch.scratch.0, &mut err);
+        assert!(out.is_empty());
+        let err = String::from_utf8(err).expect("UTF-8");
+        let problems = written(&err).0;
+        (code, problems.into_iter().map(str::to_owned).collect())
+    };
+    assert_eq!(checked_with(None), (0, Vec::new()));
+    let missing = checked_with(Some(&|members| drop(members.remove("printed"))));
+    assert_eq!(
+        missing,
+        (
+            2,
+            vec![
+                "select-tests: the qualified row fleet-replay names 2 tests and no `printed`: each line it judges needs the one test that prints it".to_owned()
+            ]
+        )
+    );
+    let ambiguous = checked_with(Some(&|members| {
+        let Some(Value::Object(printed)) = members.get_mut("printed") else {
+            panic!("the row names its printers");
+        };
+        let pattern = Value::String(Text::from("^fleet: "));
+        printed.insert(REPORT, Value::Array(vec![pattern]));
+    }));
+    assert_eq!(
+        ambiguous,
+        (
+            2,
+            vec![
+                "select-tests: the sample line 'fleet: 11 pinned digests reported alike by two fresh processes' of the qualified row fleet-replay is printed by 2 of the tests in its `printed`, and one test prints a line".to_owned()
+            ]
+        )
     );
 }
 
