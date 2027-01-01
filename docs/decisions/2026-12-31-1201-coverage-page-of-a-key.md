@@ -28,7 +28,10 @@ What follows from it:
 - The store client's creation of a shard goes on over pages that an earlier
   build left empty in format 1, and the shard opens. The reconciler's
   `create_first` does not reach that point behind a cut that left the
-  volume's record and no shard's: it ends `VolumeRecorded`, as before.
+  volume's record and no shard's. It first asks whether the retried shape
+  passes the checks of a creation. A shape that does ends `VolumeRecorded`.
+  One that an earlier build admitted and this build does not, as two pages
+  of 4,096 bytes, ends `SmallPages` with no store request.
 
 Serving a standing shard by the function that its own pages state was
 considered. It would refuse no shard, at the price of two functions in the
