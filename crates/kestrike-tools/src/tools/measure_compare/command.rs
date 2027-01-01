@@ -47,7 +47,8 @@ other row, equality among them. The comparison is exact, in decimals: a whole nu
 by its digits, and a number with a fraction or an exponent is refused where its token holds
 more digits than a double carries or states a value beyond a double's range, so a record whose
 row's five values lie so far apart that no such token states their spread is refused by the
-spread's path. A line whose target the record lacks passes with a note on standard error.
+spread's path. A line whose target the record lacks passes with a note on standard error, and
+so does a line that carries the mark owner_unstated, whose run states no patches of its owner.
 Exit 0: every row of the record is clear. Exit 1: a row is not clear, with every line printed;
 or an input that cannot be judged, with standard output empty and one diagnostic on standard
 error that names the file and the reason: a file that is absent or not read, a record that

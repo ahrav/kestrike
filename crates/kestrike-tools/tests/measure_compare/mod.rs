@@ -26,6 +26,11 @@ const PASSING: [&str; 3] = [
     include_str!("targets.json"),
 ];
 
+/// What standard error holds of each run over the passing run's lines, whose second carries the
+/// mark.
+const NOTED: &str = "measure-compare: note: the line of io2-served.hit-throughput carries the mark \
+                     owner_unstated: its run states no patches of the owner\n";
+
 /// A run's exit status, its standard output and its standard error.
 type Ran = (Option<i32>, String, String);
 
@@ -66,7 +71,8 @@ fn started(mut command: Command, out: Option<fs::File>) -> Ran {
 /// Each recorded run prints its whole report and ends at its status: the passing run at 0,
 /// whose two rows stand at their floors exactly; the worse run at 1; the passing run against
 /// the tightened record at 1; and the passing run's first line alone at 1, with `null` for the
-/// value of the row that it left out.
+/// value of the row that it left out. The second of the passing run's lines carries the mark
+/// `owner_unstated`, which standard error notes and the report leaves out.
 #[test]
 fn each_recorded_run_prints_its_whole_report_and_ends_at_its_status() {
     let [lines, baseline, targets] = PASSING;
@@ -94,9 +100,13 @@ fn each_recorded_run_prints_its_whole_report_and_ends_at_its_status() {
     ];
     for (label, lines, baseline, report, status) in runs {
         let (ran, _) = compared(label, [lines, baseline, targets].map(Some), None);
+        let errors = match label {
+            "passing" | "tightened" => NOTED,
+            _ => "",
+        };
         assert_eq!(
             ran,
-            (Some(status), report.to_owned(), String::new()),
+            (Some(status), report.to_owned(), errors.to_owned()),
             "{label}"
         );
     }
@@ -187,7 +197,7 @@ fn each_usage_fault_prints_its_cause_and_the_usage_and_ends_at_status_2() {
 }
 
 /// A report that standard output refuses ends the tool at status 1, with one line that names
-/// the stream: the passing run, which ends at 0 on a pipe, over `/dev/full`, which takes no
+/// the stream behind the run's note: the passing run, which ends at 0 on a pipe, over `/dev/full`, which takes no
 /// byte.
 #[test]
 fn a_report_that_standard_output_refuses_ends_at_status_1_and_names_the_stream() {
@@ -195,5 +205,5 @@ fn a_report_that_standard_output_refuses_ends_at_status_1_and_names_the_stream()
     let full = full.expect("premise: /dev/full opens for writing");
     let (ran, _) = compared("full", PASSING.map(Some), Some(full));
     let line = "measure-compare: standard output: No space left on device (os error 28)\n";
-    assert_eq!(ran, (Some(1), String::new(), line.to_owned()));
+    assert_eq!(ran, (Some(1), String::new(), format!("{NOTED}{line}")));
 }

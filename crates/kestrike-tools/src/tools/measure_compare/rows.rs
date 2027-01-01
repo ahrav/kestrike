@@ -17,6 +17,9 @@ use crate::measure::tape::quoted;
 /// that linked no native install, and its mark of a samples file whose form states no digests.
 pub(super) const REFUSED_MARKS: [&str; 2] = ["no_install", "no_digests"];
 
+/// The pair program's mark of a line whose run states no patches of its owner, which is noted.
+pub(super) const NOTED_MARK: &str = "owner_unstated";
+
 /// The words of a row, in the order of the closing line's counts.
 const WORDS: [&str; 5] = ["clear", "worse", "no-line", "no-target", "head-lead"];
 
@@ -25,7 +28,8 @@ const WORDS: [&str; 5] = ["clear", "worse", "no-line", "no-target", "head-lead"]
 pub(super) struct Compared {
     /// The `COMPARE` lines in the record's order, and the closing line.
     pub(super) out: String,
-    /// One note for each line whose target the record lacks.
+    /// One note for each line whose target the record lacks, then one for each line that carries
+    /// [`NOTED_MARK`].
     pub(super) notes: Vec<String>,
     pub(super) failed: bool,
 }
@@ -92,14 +96,16 @@ fn sealed(bytes: &[u8], kind: &str) -> Result<Vec<Sealed>, String> {
     Ok(read)
 }
 
-/// The `MEASURE` lines of `bytes`, each as its target and its value, under the kind `kind`. A
-/// line is the word `MEASURE` and one JSON object that holds a text `target`, a `value` and,
-/// where it holds `members`, an object: a line whose marks cannot be read is no `MEASURE` line,
-/// and a line with no `members` carries no mark. A `value` that [`number`] refuses is refused by
-/// its own path and reason.
-fn lines(bytes: &[u8], kind: &str) -> Result<Vec<(String, Number)>, String> {
+/// A line's target, its value and whether it carries [`NOTED_MARK`].
+type Line = (String, Number, bool);
+
+/// The `MEASURE` lines of `bytes` under the kind `kind`. A line is the word `MEASURE` and one
+/// JSON object that holds a text `target`, a `value` and, where it holds `members`, an object: a
+/// line whose marks cannot be read is no `MEASURE` line, and a line with no `members` carries no
+/// mark. A `value` that [`number`] refuses is refused by its own path and reason.
+fn lines(bytes: &[u8], kind: &str) -> Result<Vec<Line>, String> {
     let all = std::str::from_utf8(bytes).map_err(|_| "the file is no UTF-8 text")?;
-    let mut read: Vec<(String, Number)> = Vec::new();
+    let mut read: Vec<Line> = Vec::new();
     for (at, line) in all.lines().enumerate() {
         let path = format!("line {}", at + 1);
         let object = line.strip_prefix("MEASURE ");
@@ -118,14 +124,14 @@ fn lines(bytes: &[u8], kind: &str) -> Result<Vec<(String, Number)>, String> {
             measured.ok_or_else(|| refused(&path, "is no MEASURE line"))?;
         let value = number(value, &format!("{path}.value"))?;
         of_kind(target, kind).map_err(|why| refused(&path, why))?;
-        if read.iter().any(|(earlier, _)| earlier == target) {
+        if read.iter().any(|(earlier, ..)| earlier == target) {
             return Err(refused(&path, "repeats the target of an earlier line"));
         }
         let carried = |mark: &str| member(marks, mark).is_some();
         if let Some(mark) = REFUSED_MARKS.into_iter().find(|mark| carried(mark)) {
             return Err(refused(&path, &format!("carries the mark {mark}")));
         }
-        read.push((target.to_owned(), value));
+        read.push((target.to_owned(), value, carried(NOTED_MARK)));
     }
     Ok(read)
 }
@@ -152,8 +158,8 @@ pub(super) fn compared(
     let (mut out, mut counts) = (String::new(), [0_usize; 5]);
     for row in &record.rows {
         let sealed = sealed.iter().find(|sealed| sealed.id == row.target);
-        let line = lines.iter().find(|(target, _)| *target == row.target);
-        let value = line.map(|(_, value)| value);
+        let line = lines.iter().find(|(target, ..)| *target == row.target);
+        let value = line.map(|(_, value, _)| value);
         let word = match (sealed, value) {
             (None, _) => 3,
             (Some(_), None) => 2,
@@ -189,12 +195,18 @@ pub(super) fn compared(
          \"no_target\": {no_target}, \"head_lead\": {head_lead}}}\n",
         record.rows.len(),
     );
-    let extra =
-        |(target, _): &&(String, Number)| !record.rows.iter().any(|row| row.target == *target);
-    let note = |(target, _): &(String, Number)| format!("the record holds no row for {target}");
+    let extra = |(target, ..): &&Line| !record.rows.iter().any(|row| row.target == *target);
+    let lacking = |(target, ..): &Line| format!("the record holds no row for {target}");
+    let unstated = |(target, ..): &Line| {
+        format!(
+            "the line of {target} carries the mark {NOTED_MARK}: its run states no patches of the owner"
+        )
+    };
+    let mut notes: Vec<String> = lines.iter().filter(extra).map(lacking).collect();
+    notes.extend(lines.iter().filter(|(.., noted)| *noted).map(unstated));
     Ok(Compared {
         out,
-        notes: lines.iter().filter(extra).map(note).collect(),
+        notes,
         failed: clear != record.rows.len(),
     })
 }

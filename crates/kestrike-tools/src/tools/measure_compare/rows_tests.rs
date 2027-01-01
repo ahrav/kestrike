@@ -1,10 +1,11 @@
 //! The cases of the comparison: a boundary table for both directions, worked by hand, whose
 //! rows are judged together and each alone; a property over drawn rows against a predicate
 //! over whole thousandths; two controls, each a planted comparison that a row of the table
-//! rejects; the case that a refused number of a line is named as the record's is; and the case
-//! that holds the two marks that refuse a line to the pair program's texts.
+//! rejects; the case that a refused number of a line is named as the record's is; the case that a
+//! line of an unstated owner is noted; and the case that holds the marks to the pair program's
+//! texts.
 
-use super::{Compared, REFUSED_MARKS, compared};
+use super::{Compared, NOTED_MARK, REFUSED_MARKS, compared};
 use crate::measure::tape::draw;
 
 /// The boundary table, one row a line: the row's name, its direction, its five runs' values,
@@ -245,12 +246,49 @@ fn a_refused_number_of_a_line_is_named_by_its_path_and_its_reason() {
     }
 }
 
+/// A line whose run states no patches of its owner is compared as any other and has a note. It
+/// rejects a comparison that drops the mark, whose two reports are then one and the same.
+#[test]
+fn a_clear_row_of_a_run_that_states_no_patches_of_its_owner_has_a_note() {
+    let [lines, record, targets] = files("latency below 0.3,0.3,0.3,0.3,0.3 0.3 0 0.1 0.4 clear");
+    let marked = lines.replace(
+        "\"value\": 0.4}",
+        "\"value\": 0.4, \"members\": {\"owner_unstated\": 1}}",
+    );
+    let [plain, marked] = [lines, marked].map(|lines| {
+        let report = compared(lines.as_bytes(), record.as_bytes(), targets.as_bytes());
+        report.expect("premise: the three files are judged")
+    });
+    assert_eq!(word(&plain.out, "latency"), Some("clear"));
+    assert_eq!(
+        (&marked.out, marked.failed),
+        (&plain.out, false),
+        "the mark changes no row and no status"
+    );
+    assert_eq!(plain.notes, ["the record holds no row for k.extra"]);
+    let noted = |note: &&String| note.contains("k.latency") && note.contains("owner_unstated");
+    assert_eq!(
+        (
+            marked.notes.iter().filter(noted).count(),
+            marked.notes.len()
+        ),
+        (1, 2),
+        "{:?}",
+        marked.notes
+    );
+}
+
 /// The two marks that refuse a line are the pair program's marks of a writer that linked no
-/// native install and of a form that states no digests, by the texts of its declarations.
+/// native install and of a form that states no digests, and the mark that is noted is its mark of
+/// a header that states no pair for the owner, by the texts of its declarations.
 #[test]
 fn the_marks_that_refuse_a_line_are_the_pair_program_s_texts() {
     let source = include_str!("../measure_pair/run.rs");
-    for (name, mark) in ["NO_INSTALL", "NO_DIGESTS"].into_iter().zip(REFUSED_MARKS) {
+    let names = ["NO_INSTALL", "NO_DIGESTS", "OWNER_UNSTATED"];
+    for (name, mark) in names
+        .into_iter()
+        .zip(REFUSED_MARKS.into_iter().chain([NOTED_MARK]))
+    {
         let declared = format!("pub(super) const {name}: &str = \"{mark}\";");
         let stands = source.lines().filter(|line| *line == declared).count();
         assert_eq!(stands, 1, "{declared}");
