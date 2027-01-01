@@ -71,32 +71,31 @@ fn digest(data: &[u8]) -> Value {
 const UNITS: &str = "CARGO_PROFILE_RELEASE_CODEGEN_UNITS";
 const LTO: &str = "CARGO_PROFILE_RELEASE_LTO";
 
-/// The value that `artifact`, the bytes of a leg's `artifact.json`, records for the leg's build under
-/// `name`: the text of that member in the document's `environment` object. It is `None` where the bytes
-/// are no UTF-8 JSON document, the document or its `environment` is no object, or the member is absent
-/// or no text.
-fn recorded_setting(artifact: &[u8], name: &str) -> Option<Text> {
+/// The `environment` object of `artifact`, the bytes of a leg's `artifact.json`: the variables that the
+/// runner recorded of the leg's own. It is `None` where the bytes are no UTF-8 JSON document, or the
+/// document or its `environment` is no object.
+fn recorded_environment(artifact: &[u8]) -> Option<Object> {
     let document = json::parse(std::str::from_utf8(artifact).ok()?).ok()?;
     let Value::Object(document) = document else {
         return None;
     };
-    let Some(Value::Object(environment)) = document.get("environment") else {
-        return None;
-    };
-    match environment.get(name) {
-        Some(Value::String(value)) => Some(value.clone()),
+    match document.get("environment") {
+        Some(Value::Object(environment)) => Some(environment.clone()),
         _ => None,
     }
 }
 
 fn leg(name: &str, leg: &Leg) -> Value {
     let seconds = python::round(&Value::Float(leg.seconds), 3).expect("a float rounds");
-    let setting = |name| match &leg.evidence {
-        Evidence::Read(readings) => {
-            recorded_setting(&readings.data, name).map_or(Value::Null, Value::String)
-        }
-        Evidence::Absent | Evidence::Unreadable(_) => Value::Null,
+    let environment = leg
+        .evidence
+        .readings()
+        .and_then(|readings| recorded_environment(&readings.data));
+    let setting = |name| match environment.as_ref().and_then(|found| found.get(name)) {
+        Some(Value::String(value)) => Value::String(value.clone()),
+        _ => Value::Null,
     };
+    let (units, lto) = (setting(UNITS), setting(LTO));
     let (artifact, sha256, outputs, error) = match &leg.evidence {
         Evidence::Absent => (Value::Null, Value::Null, object([]), None),
         Evidence::Unreadable(text) => (Value::Null, Value::Null, object([]), Some(string(text))),
@@ -113,8 +112,12 @@ fn leg(name: &str, leg: &Leg) -> Value {
         ("seconds", seconds),
         ("artifact", artifact),
         ("sha256", sha256),
-        ("codegen_units", setting(UNITS)),
-        ("lto", setting(LTO)),
+        ("codegen_units", units),
+        ("lto", lto),
+        (
+            "environment",
+            environment.map_or(Value::Null, Value::Object),
+        ),
         ("attempt_sha256", outputs),
     ];
     entry.extend(error.map(|error| ("evidence_error", error)));

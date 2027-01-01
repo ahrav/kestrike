@@ -34,6 +34,7 @@ const PROVEN: &str = r#"{
         "stdout": "860ebd846fe743c125dc562151f7e0ec10392d082826092fd05bd8724a358a3b"
       },
       "codegen_units": null,
+      "environment": null,
       "exit": 1,
       "expect_streams": [
         "stdout"
@@ -50,6 +51,7 @@ const PROVEN: &str = r#"{
         "stdout": "dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22"
       },
       "codegen_units": null,
+      "environment": null,
       "exit": 0,
       "lto": null,
       "seconds": 0.001,
@@ -93,6 +95,7 @@ const WITHOUT_THE_TEXT: &str = r#"{
         "stdout": "73cb3858a687a8494ca3323053016282f3dad39d42cf62ca4e79dda2aac7d9ac"
       },
       "codegen_units": null,
+      "environment": null,
       "exit": 1,
       "expect_streams": [],
       "lto": null,
@@ -134,6 +137,7 @@ const REFUSED_AT_THE_BASE: &str = r#"{
       "artifact": null,
       "attempt_sha256": {},
       "codegen_units": null,
+      "environment": null,
       "evidence_error": "an error",
       "exit": 1,
       "lto": null,
@@ -175,6 +179,7 @@ const SIGNAL_DEATH: &str = r#"{
       "artifact": null,
       "attempt_sha256": {},
       "codegen_units": null,
+      "environment": null,
       "exit": -9,
       "lto": null,
       "seconds": 1.5,
@@ -246,6 +251,7 @@ const PARTIAL: &str = r#"{
         "stdout": "95aebb28195b8d737effe0df18d71d39c8d8ba6569286fd3930fbc9f9767181e"
       },
       "codegen_units": null,
+      "environment": null,
       "exit": 1,
       "lto": null,
       "seconds": 4.0,
@@ -431,42 +437,57 @@ fn record_writes_each_state_of_the_receipt() {
 /// `CARGO_PROFILE_RELEASE_CODEGEN_UNITS` in its `environment`, and null for every other document: no
 /// such member, a member that is no text, an `environment` or a document that is no object, and bytes
 /// that are no JSON or no UTF-8. Its `lto` is the text recorded for `CARGO_PROFILE_RELEASE_LTO`, which
-/// the first document alone names, and null for the rest.
+/// the first document alone names, and null for the rest. Its `environment` is the whole object as the
+/// document holds it, a member that is no text included, and null where there is none.
 #[test]
-fn a_leg_holds_the_codegen_units_and_the_lto_setting_its_artifact_records() {
+fn a_leg_holds_the_environment_its_artifact_records_and_two_settings_of_it() {
     let named = br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16", "CARGO_PROFILE_RELEASE_LTO": "false", "RUSTFLAGS": ""}}"#;
-    let rows: [(&[u8], Option<&str>); 11] = [
-        (named, Some("16")),
+    let rows: [(&[u8], Option<&str>, &str); 11] = [
+        (
+            named,
+            Some("16"),
+            r#"{"CARGO_PROFILE_RELEASE_CODEGEN_UNITS":"16","CARGO_PROFILE_RELEASE_LTO":"false","RUSTFLAGS":""}"#,
+        ),
         (
             br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": "16"}}"#,
             Some("16"),
+            r#"{"CARGO_PROFILE_RELEASE_CODEGEN_UNITS":"16"}"#,
         ),
         (
             b"\xef\xbb\xbf{\"environment\": {\"CARGO_PROFILE_RELEASE_CODEGEN_UNITS\": \"16\", \"RUSTFLAGS\": \"\"}}",
             None,
+            "null",
         ),
         (
             br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": ""}}"#,
             Some(""),
+            r#"{"CARGO_PROFILE_RELEASE_CODEGEN_UNITS":""}"#,
         ),
-        (br#"{"environment": {"RUSTFLAGS": ""}}"#, None),
+        (
+            br#"{"environment": {"RUSTFLAGS": ""}}"#,
+            None,
+            r#"{"RUSTFLAGS":""}"#,
+        ),
         (
             br#"{"environment": {"CARGO_PROFILE_RELEASE_CODEGEN_UNITS": 16}}"#,
             None,
+            r#"{"CARGO_PROFILE_RELEASE_CODEGEN_UNITS":16}"#,
         ),
         (
             br#"{"environment": ["CARGO_PROFILE_RELEASE_CODEGEN_UNITS"]}"#,
             None,
+            "null",
         ),
-        (br#"{"release": true}"#, None),
-        (br#"["environment"]"#, None),
-        (b"{\"environment\": {", None),
+        (br#"{"release": true}"#, None, "null"),
+        (br#"["environment"]"#, None, "null"),
+        (b"{\"environment\": {", None, "null"),
         (
             b"{\"environment\": {\"CARGO_PROFILE_RELEASE_CODEGEN_UNITS\": \"\xff\"}}",
             None,
+            "null",
         ),
     ];
-    for (data, units) in rows {
+    for (data, units, environment) in rows {
         let read = Evidence::Read(Readings {
             artifact: PathBuf::from("/r/artifact.json"),
             data: data.to_vec(),
@@ -489,6 +510,12 @@ fn a_leg_holds_the_codegen_units_and_the_lto_setting_its_artifact_records() {
             "{}",
             String::from_utf8_lossy(data)
         );
+        assert_eq!(
+            entry.get("environment").map(crate::json::text),
+            Some(environment.to_owned()),
+            "{}",
+            String::from_utf8_lossy(data)
+        );
     }
     for evidence in [
         Evidence::Absent,
@@ -499,6 +526,7 @@ fn a_leg_holds_the_codegen_units_and_the_lto_setting_its_artifact_records() {
         };
         assert_eq!(entry.get("codegen_units"), Some(&Value::Null));
         assert_eq!(entry.get("lto"), Some(&Value::Null));
+        assert_eq!(entry.get("environment"), Some(&Value::Null));
     }
 }
 

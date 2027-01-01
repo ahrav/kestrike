@@ -18,7 +18,10 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
     let fx = Fixture::new();
     let done = fx.run(|call| {
         call.cargo = Some(String::new());
-        call.env = Some(fx.path_env(&fx.state));
+        let mut env = fx.path_env(&fx.state);
+        env.push(("RUSTFLAGS".into(), "--cfg loom".into()));
+        env.push(("RUSTUP_TOOLCHAIN".into(), "a-named-toolchain".into()));
+        call.env = Some(env);
         call.input = b"the command's standard input\n".to_vec();
     });
     assert_eq!(done.code, 0, "{}", done.shown());
@@ -115,6 +118,14 @@ fn a_red_base_and_a_green_head_are_proven_and_the_receipt_binds_both_legs() {
             );
         }
         let record = kestrike_tools::json::parse(&read(&artifact)).expect("JSON");
+        // The command of the receipt names no variable, so the variables that a repeat needs stand here.
+        let environment = at(entry, "environment");
+        assert_eq!(json_of(environment), json_of(at(&record, "environment")));
+        assert_eq!(text(at(environment, "RUSTFLAGS")), "--cfg loom");
+        assert_eq!(
+            text(at(environment, "RUSTUP_TOOLCHAIN")),
+            "a-named-toolchain"
+        );
         let fields: Vec<String> = [
             "revision",
             "test_id",

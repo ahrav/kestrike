@@ -171,9 +171,13 @@ runner exited and both its streams ended, the codegen-unit count and the LTO
 setting as the texts that the leg's `artifact.json` records for its build
 (`codegen_units` and `lto`: `"16"` and `"false"` for a `--release` leg, which
 the runner builds at the loom lane's values; each of the two is null by itself
-where that file holds no readable text for it), the base streams that held the
+where that file holds no readable text for it), the variables that the same
+file records of the leg's own environment (`environment`, or null where it
+holds no readable object), the base streams that held the
 text, the result, and the command that repeats the run from the repository
-root with both revisions as full commit IDs. The base verdict reads the same attempt bytes that the
+root with both revisions as full commit IDs. The command repeats the run under
+that environment and names none of it: a case that is proven under `RUSTFLAGS`
+or another toolchain needs them set again ahead of the command. The base verdict reads the same attempt bytes that the
 receipt hashes. A leg with a file that cannot be read holds none of the three
 files: no path and no SHA-256 of its `artifact.json`, no SHA-256 of an attempt
 output, and under `evidence_error` the one error, which names that file. So
