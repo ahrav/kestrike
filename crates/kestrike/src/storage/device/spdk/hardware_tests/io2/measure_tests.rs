@@ -6938,10 +6938,11 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
     }
 }
 
-/// A release that finds the state directory's owner lock held is asked again inside its bound. The binder asks for that lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
+/// A release that finds the state directory's owner lock held is asked again inside its bound. The binder asks for that lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. Both holders stand in two forms, one for each refusal of the lock: beside the first an acquisition meets the lock of the file `bind.lock`, and beside the second, whose lock file another file replaced behind its acquisition, the holder's byte of the directory. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
 #[test]
 fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
     use super::measure::{RELEASE_ASKS, RELEASE_BUSY, released_in_by};
+    use crate::bind::DirectoryLockRefusal;
     let id = concat!(
         module_path!(),
         "::a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound",
@@ -6968,11 +6969,37 @@ fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
             (released, waits.get())
         };
         let holder = || Some(OwnerLock::acquire(state.path()).expect("the holder's lock"));
+        let replaced = || {
+            let held = holder();
+            let aside = state.path().join("aside");
+            std::fs::write(&aside, "").unwrap();
+            std::fs::rename(&aside, state.path().join("bind.lock")).unwrap();
+            held
+        };
         assert_eq!(asked(None, 0), (unrecorded.clone(), 0), "no holder");
-        assert_eq!(asked(holder(), 3), (unrecorded, 3), "a holder that frees");
-        let kept = asked(holder(), u32::MAX);
-        let busy = Err(RELEASE_BUSY.to_owned());
-        assert_eq!(kept, (busy, RELEASE_ASKS - 1), "a holder that keeps");
+        let forms: [(&dyn Fn() -> Option<OwnerLock>, _); 2] =
+            [(&holder, None), (&replaced, Some(DirectoryLockRefusal))];
+        for (holder, refusal) in forms {
+            let held = holder();
+            let beside = OwnerLock::acquire(state.path()).map(drop).unwrap_err();
+            drop(held);
+            let met = (beside.kind(), DirectoryLockRefusal::of(&beside));
+            let owed = (std::io::ErrorKind::WouldBlock, refusal);
+            assert_eq!(met, owed, "premise: the refusal beside this holder");
+            let freed = asked(holder(), 3);
+            assert_eq!(
+                freed,
+                (unrecorded.clone(), 3),
+                "a holder that frees: {refusal:?}"
+            );
+            let kept = asked(holder(), u32::MAX);
+            let busy = Err(RELEASE_BUSY.to_owned());
+            assert_eq!(
+                kept,
+                (busy, RELEASE_ASKS - 1),
+                "a holder that keeps: {refusal:?}"
+            );
+        }
         let left = entries(state.path());
         let left: Vec<_> = left.iter().map(|(name, ..)| name.as_path()).collect();
         assert_eq!(left, [Path::new("bind.lock")], "the lock file alone");
