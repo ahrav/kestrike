@@ -18,6 +18,7 @@ use super::held_directory::CALLS as OPENS;
 use super::host::Host;
 use super::identity::IdentityError;
 use super::kind::DeviceRequest;
+use super::replay_control::ahead_of;
 use crate::exact_child;
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
@@ -168,23 +169,16 @@ fn missed_with_second_records(records: Option<&str>) -> Result<(), IdentityError
     fs::rename(listing.join("nvme0"), &device).unwrap();
     symlink(Path::new("../..").join(DEVICE), listing.join("nvme0")).unwrap();
     let table = fixture.host.proc.join("thread-self/mountinfo");
-    let serial = listing.join("nvme0/serial");
-    let text = fs::read(&serial).unwrap();
-    make_fifo(&serial);
-    thread::scope(|scope| {
-        let writer = scope.spawn(|| {
-            let mut sink = fs::OpenOptions::new().write(true).open(&serial).unwrap();
-            match records {
-                Some(records) => fs::write(&table, records).unwrap(),
-                None => fs::remove_file(&table).unwrap(),
-            }
-            let _sent = sink.write_all(&text);
-        });
-        let answered = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
-        let _reader = release(&serial);
-        writer.join().unwrap();
-        answered.map(drop)
-    })
+    let (second, at) = (records.map(str::to_owned), table.clone());
+    let changed = ahead_of("identityField", move || match second {
+        Some(records) => fs::write(&at, records).unwrap(),
+        None => fs::remove_file(&at).unwrap(),
+    });
+    let answered = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+    drop(changed);
+    let stands = fs::read_to_string(&table).ok();
+    assert_eq!(stands.as_deref(), records, "premise: the table changed");
+    answered.map(drop)
 }
 
 #[test]

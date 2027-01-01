@@ -3249,7 +3249,7 @@ fn late_behind_each_hello(gate: &Gate, handle: &Handle, heard: usize, late_us: u
 
 /// The declared shard behind two shards its slot does not declare, at the hosted client, whose route table holds two routes: a place for the declared shard, which the driver's build holds, and one spare place. The slot declares the number above the shard that the link's first owner announces, so that owner's READY names an undeclared shard, and the number two above it is declared by no slot either.
 ///
-/// With `holder`, the first owner takes no turn at first, so no session is bound: the client takes a HOLDER of the second undeclared shard, sealed under the owner's key, and then the first owner's READY. Without it, the first owner's READY comes in, that owner ends, and an owner of the second undeclared shard starts, whose READY answers the session the client opens behind a get that passed the faulted owner over. In both the table has then heard two undeclared shards. The owner ends and an owner of the declared shard starts; a get that passes the faulted owner over ends `OwnerUnavailable` with no endpoint, and the session behind it brings the READY of the declared shard. A put is then published and a get reads its bytes, each by endpoint 0. A build that holds no place for the declared shard leaves the two undeclared shards the table's two places, and the put ends `OwnerUnavailable`.
+/// With `holder`, the first owner takes no turn at first, so no session is bound: the client takes a HOLDER of the second undeclared shard, sealed under the owner's key, and then the first owner's READY. Without it, the first owner's READY comes in, that owner ends, and an owner of the second undeclared shard starts, whose READY answers the session the client opens behind a get that passed the faulted owner over. In both the client has then been sent two undeclared shards. The case reads each READY's shard in the endpoint's row and, with `holder`, that no READY came in ahead of the HOLDER; it reads nothing of the route table. That the client hands the table neither shard and drops the HOLDER is held by the driver's cases in `net/driver_tests/owners.rs`. The owner ends and an owner of the declared shard starts; a get that passes the faulted owner over ends `OwnerUnavailable` with no endpoint, and the session behind it brings the READY of the declared shard. A put is then published and a get reads its bytes, each by endpoint 0. A client that turns down the READY of another shard itself, or keeps its shard from the observer, gives the endpoint's row no session of that shard, and the wait for the READY the client took does not end.
 ///
 /// With `late`, the opening behind that last get meets a late turn. The link's client resends an unanswered bootstrap frame up to 4 times, 5,000 microseconds apart, so its opening time is (4 + 1) × 5,000 = 25,000 microseconds, and the session policy abandons an opening that is still in flight twice that, 50,000 microseconds, or more behind the turn that opened. The case holds the polling thread at the gate so that the turn behind the HELLO's comes at least 50,000 microseconds later: that turn reads the owner's CHALLENGE, answers it with a CONFIRM and abandons the opening, and the READY the owner of the declared shard sends for that CONFIRM comes in and activates no session. The client opens again by itself one backoff later, with no request between, and the case, which still holds the polling thread and lets it turn step by step, waits until the client took the READY of an opening of its own: the next one, where no further turn comes late.
 ///
@@ -6048,24 +6048,94 @@ fn the_already_started_line_names_the_starts_that_read_it_and_a_refused_configur
     );
 }
 
-/// A runtime on the public start's own path whose polling thread unwinds between two turns: the body's hook panics once the start has returned, and this returns once it has.
-fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
-    let hit = Arc::new(AtomicBool::new(false));
-    let noted = Arc::clone(&hit);
-    let between = move || -> Box<dyn FnMut(u64)> {
-        Box::new(move |_| {
-            noted.store(true, Ordering::SeqCst);
-            panic!("the case's body unwinds between two turns");
-        })
-    };
-    let runtime = scene.public_with(bound.config(), between).0;
-    let runtime = runtime.expect("the start comes up ahead of its first turn");
-    let began = Instant::now();
-    while !hit.load(Ordering::SeqCst) {
-        assert!(began.elapsed() < PROMPT, "the polling thread turns once");
-        thread::yield_now();
+/// What the hook of [`Unwinds`] panics with.
+const UNWINDS: &str = "the case's body unwinds between two turns";
+
+/// The hook of a body that unwinds between two turns behind its start's return, which [`unwinding`] and the rows of the serving thread's case share. Until it is armed a call of the hook does nothing; behind the arming a call notes itself and panics with [`UNWINDS`]. A starter arms it where its start has returned: a containment that the unwind tells ahead of the starter's read of its word takes that word's place, and the start then returns contained.
+#[derive(Default)]
+struct Unwinds {
+    armed: Arc<AtomicBool>,
+    noted: Arc<AtomicBool>,
+}
+
+impl Unwinds {
+    /// What the polling thread runs between two turns.
+    fn hook(&self) -> impl FnMut(u64) + Send + 'static {
+        let (armed, noted) = (Arc::clone(&self.armed), Arc::clone(&self.noted));
+        move |_| {
+            if armed.load(Ordering::SeqCst) {
+                noted.store(true, Ordering::SeqCst);
+                panic!("{UNWINDS}");
+            }
+        }
     }
+
+    /// Arms the hook: its next call notes itself and panics.
+    fn arm(&self) {
+        self.armed.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether an armed call of the hook noted itself.
+    fn noted(&self) -> bool {
+        self.noted.load(Ordering::SeqCst)
+    }
+
+    /// Returns once the polling thread has reached the armed hook, which notes that ahead of its panic, so the thread's unwind can still be under way.
+    ///
+    /// # Panics
+    ///
+    /// Where the hook is not reached inside [`PROMPT`] of this call.
+    fn reached(&self) {
+        let began = Instant::now();
+        while !self.noted() {
+            assert!(
+                began.elapsed() < PROMPT,
+                "the polling thread turns behind the start's return"
+            );
+            thread::yield_now();
+        }
+    }
+}
+
+/// A runtime on the public start's own path whose polling thread unwinds between two turns: the hook of [`Unwinds`] panics once the start has returned, and this returns once the polling thread has reached the armed hook.
+///
+/// Nothing here bounds the start. A wait for the hook that fails drops the runtime on this thread, and that drop waits with no bound for a containment's notice or the polling thread's end. So a caller runs its body in a child under [`run_in_scratch`], whose deadline ends a case that stalls at either.
+fn unwinding(scene: &Scripted, bound: &Bound) -> Runtime {
+    let unwinds = Unwinds::default();
+    let hook = unwinds.hook();
+    let between = move || -> Box<dyn FnMut(u64)> { Box::new(hook) };
+    let runtime = scene.public_with(bound.config(), between).0;
+    // The arm stands behind the start's return: a containment that the unwind tells ahead of the starter's read of its word takes that word's place, and the start then returns contained.
+    unwinds.arm();
+    let runtime = runtime.expect("the start comes up ahead of its first turn");
+    unwinds.reached();
     runtime
+}
+
+/// The hook that [`unwinding`] and the rows of the serving thread's case share holds its panic until it is armed: a call ahead of the arming returns and notes nothing, and a call behind it notes itself and panics with [`UNWINDS`].
+///
+/// The case rejects a hook that panics at its first call, whether its start has returned or not. Under such a hook a containment that the unwind tells ahead of the starter's read of its word takes that word's place. No caller of [`unwinding`] plants such a containment, so none of them fails on that hook.
+#[test]
+fn the_hook_of_an_unwinding_body_neither_notes_nor_panics_until_it_is_armed() {
+    let unwinds = Unwinds::default();
+    let mut hook = unwinds.hook();
+    let early = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(0)));
+    assert_eq!(
+        (early.is_ok(), unwinds.noted()),
+        (true, false),
+        "a call ahead of the arming: whether it returned, whether it noted itself"
+    );
+    unwinds.arm();
+    let late = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hook(0)));
+    let panic = late.expect_err("the armed hook panics");
+    assert_eq!(
+        (
+            panic.downcast_ref::<String>().map(String::as_str),
+            unwinds.noted()
+        ),
+        (Some(UNWINDS), true),
+        "a call behind the arming: its panic, whether it noted itself"
+    );
 }
 
 /// Stops `runtime`, whose polling thread unwound: the stop resumes that panic on its caller behind the thread's join.
@@ -6086,23 +6156,25 @@ fn resumed(runtime: Runtime) {
 )]
 #[test]
 fn a_polling_thread_that_unwinds_closes_admission() {
-    // A child another case forks while a lock's file is open here would hold the lock until it executes.
-    let _live = Live::enter();
-    let bound = Bound::new("closed");
-    let runtime = unwinding(&Scripted::new(), &bound);
-    let handle = runtime.handle();
-    let began = Instant::now();
-    while handle.lend().is_ok() {
-        assert!(
-            began.elapsed() < PROMPT,
-            "admission closes once the polling thread has unwound"
-        );
-        thread::yield_now();
-    }
-    assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
-    let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
-    assert_eq!(refused.unwrap_err().cause, Refusal::Stopped);
-    resumed(runtime);
+    const ID: &str =
+        "native::hosted::runtime_tests::a_polling_thread_that_unwinds_closes_admission";
+    run_in_scratch(ID, Duration::from_secs(120), || {
+        let bound = Bound::new("closed");
+        let runtime = unwinding(&Scripted::new(), &bound);
+        let handle = runtime.handle();
+        let began = Instant::now();
+        while handle.lend().is_ok() {
+            assert!(
+                began.elapsed() < PROMPT,
+                "admission closes once the polling thread has unwound"
+            );
+            thread::yield_now();
+        }
+        assert_eq!(handle.lend().unwrap_err().cause, Refusal::Stopped);
+        let refused = handle.get(KEY, 0, handle.now_us() + FAR_US);
+        assert_eq!(refused.unwrap_err().cause, Refusal::Stopped);
+        resumed(runtime);
+    });
 }
 
 /// The limits of the one-entry table under the cases that spawn a polling thread whose body turns no driver, which submit no request.
@@ -6286,21 +6358,22 @@ fn a_dropped_runtime_forgets_the_payload_of_a_panic_that_ended_its_polling_threa
 )]
 #[test]
 fn a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process() {
-    // A child another case forks while a lock's file is open here would hold the lock until it executes.
-    let _live = Live::enter();
-    let bound = Bound::new("unwound");
-    let scene = Scripted::new();
-    resumed(unwinding(&scene, &bound));
-    assert!(
-        bound.held(),
-        "the lock stays with the process behind the thread's unwind"
-    );
-    let steps = scene.steps();
-    assert_eq!(
-        (steps.clears(), steps.function()),
-        (1, Some(QUIET)),
-        "the function behind the resumed panic: asked once, and bus mastering reads off"
-    );
+    const ID: &str = "native::hosted::runtime_tests::a_polling_thread_that_unwinds_keeps_its_mappings_lock_with_the_process";
+    run_in_scratch(ID, Duration::from_secs(120), || {
+        let bound = Bound::new("unwound");
+        let scene = Scripted::new();
+        resumed(unwinding(&scene, &bound));
+        assert!(
+            bound.held(),
+            "the lock stays with the process behind the thread's unwind"
+        );
+        let steps = scene.steps();
+        assert_eq!(
+            (steps.clears(), steps.function()),
+            (1, Some(QUIET)),
+            "the function behind the resumed panic: asked once, and bus mastering reads off"
+        );
+    });
 }
 
 /// A bring-up that unwinds reaches its starter only with its network function shown stopped: the polling thread takes, behind the unwind, the asking it takes behind a refusal, and resumes the panic on its starter only where that asking shows the function stopped, its bus mastering off and no request of its own pending, or the start probed nothing. Each row plants one unwind in a scripted stage, on the public start's own path, over a real lock.
@@ -6472,37 +6545,22 @@ fn a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stop
 #[test]
 fn a_serving_thread_that_unwinds_is_held_by_its_supervisor_where_its_port_s_clear_is_not_shown() {
     run_in_scratch(UNWOUND_SERVING, Duration::from_secs(120), || {
-        const UNWINDS: &str = "the case's body unwinds between two turns";
-        // A runtime of `scene` whose polling thread has unwound between two turns, with what a park of that thread tells. The hook holds its panic until the start has returned to this thread: a containment that the unwind tells ahead of the starter's read of its word takes that word's place, and the start then returns contained.
+        // A runtime of `scene` whose polling thread has reached the armed hook between two turns, with what a park of that thread tells: the hook notes itself ahead of its panic, so the thread's unwind can still be under way. The hook is the one [`unwinding`] uses, armed where the start has returned to this thread.
         let unwound = |scene: &Scripted, bound: &Bound| {
             let (told, tells) = mpsc::channel();
-            let hit = Arc::new(AtomicBool::new(false));
-            let noted = Arc::clone(&hit);
-            let returned = Arc::new(AtomicBool::new(false));
-            let started = Arc::clone(&returned);
+            let unwinds = Unwinds::default();
+            let hook = unwinds.hook();
             // The maker runs on the polling thread, where a park writes its notice.
             let between = move || -> Box<dyn FnMut(u64)> {
                 crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
                     let _ = told.send(why.to_owned());
                 })));
-                Box::new(move |_| {
-                    if started.load(Ordering::SeqCst) {
-                        noted.store(true, Ordering::SeqCst);
-                        panic!("{UNWINDS}");
-                    }
-                })
+                Box::new(hook)
             };
             let runtime = scene.public_with(bound.config(), between).0;
-            returned.store(true, Ordering::SeqCst);
+            unwinds.arm();
             let runtime = runtime.expect("the start comes up ahead of its first turn");
-            let began = Instant::now();
-            while !hit.load(Ordering::SeqCst) {
-                assert!(
-                    began.elapsed() < PROMPT,
-                    "the polling thread turns behind the start's return"
-                );
-                thread::yield_now();
-            }
+            unwinds.reached();
             (runtime, tells)
         };
         let parking = || Scripted {

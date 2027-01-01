@@ -1,5 +1,5 @@
 use super::held::{Held, held};
-use super::lane::{Case, Error};
+use super::lane::{Case, Error, recorded};
 use super::role::{Execution, Halt};
 use super::supervise::{Ended, Start};
 use crate::environ::Environ;
@@ -13,7 +13,10 @@ use std::path::Path;
 
 impl Execution<'_> {
     /// `supervised_case` returns `Ok(None)` if it reads a recorded signal after appending `start`
-    /// and before calling `lane.supervise`. An append failure or a supervision refusal returns `Err`.
+    /// and before calling `lane.supervise`. The entry's `start` is the start event that the log
+    /// holds: the event of an append that returned, and the event of one whose unlock or close
+    /// failed behind its whole line, as [`recorded`] reads it, and the case starts behind
+    /// either. An append error other than `Written`, or a supervision refusal, returns `Err`.
     /// For a started case, `Ok(Some(status))` carries the exit code or negated signal of an exit,
     /// `None` for a close, and the leader's status behind a kill. Where the entry holds `stop`,
     /// `reaped` records the wait status of an ended leader, including one that a held group keeps
@@ -40,7 +43,7 @@ impl Execution<'_> {
             "start",
             fields,
         );
-        match appended {
+        match recorded(appended) {
             Ok(event) => entry.insert("start", event.map_or(Value::Null, Value::Object)),
             Err(error) => return Err(self.faulted(Text::from(error.to_string()))),
         }

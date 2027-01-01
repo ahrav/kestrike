@@ -404,10 +404,16 @@ line:
 A parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and
 quit end no park, and neither does SIGTERM, which its guard holds.
 
-A start that its registration or its port's attach refuses has its network
-function shown stopped ahead of everything its release gives back. Where
-that stop is not shown, the start parks with its arena mapped and its
-registration standing where one was made. It publishes no `end` record, and
+A start that its registration or its port's attach refuses, or whose
+environment a refused page hold left live and not ready, has its network
+function shown stopped, and then reset through its port with the reset read
+back, ahead of everything its release gives back. A clear of bus mastering
+alone returns no such start. Where
+that stop or that reset is not shown, and so where the function has no port
+in the start's environment, also where it reads quiet, the start parks with its arena mapped and its
+registration standing where one was made. That start ends held, and the host
+then wants a reboot by a platform reset: the process stays until the host or
+the device is confirmed contained from outside. It publishes no `end` record, and
 neither does any other start that did not come up and whose network function
 is not shown stopped, a failed initialization among them: the record's
 attempt asks the process for memory, and a refused request would end the

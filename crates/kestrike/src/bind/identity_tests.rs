@@ -27,6 +27,7 @@ use super::identity::{Controller, ControllerIdentity, IdentityError, TABLE_READ,
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::reading_label_tests::printed;
+use super::replay_control::ahead_of;
 use super::rings::Kernel;
 use super::walk::{Directory, Node, Unanswered};
 use crate::exact_child;
@@ -7497,6 +7498,42 @@ fn within_five_seconds<T: Send + 'static>(
     answer.expect("the read returned within five seconds")
 }
 
+/// The look for a controller reads each attribute of its namespace and of its PCI function as a regular file, up to
+/// the bound of an attribute. A file one byte over the bound is unreadable, though it states the value ahead of
+/// blanks, and one at the bound reads. A plain read to the end of the file takes both.
+#[test]
+fn an_attribute_over_its_bound_is_unreadable_to_the_look_and_one_at_it_reads() {
+    let namespace = |attribute| ("class/nvme/nvme1/nvme1n1", attribute);
+    let function = |attribute| ("bus/pci/devices/0000:00:1f.0", attribute);
+    let unread = IdentityError::KindPci {
+        kind: DeviceKind::Ebs,
+        read: None,
+    };
+    for ((directory, attribute), refusal) in [
+        (namespace("nsid"), IdentityError::Attribute("nsid")),
+        (namespace("size"), IdentityError::Attribute("size")),
+        (
+            namespace("queue/logical_block_size"),
+            IdentityError::Attribute("queue/logical_block_size"),
+        ),
+        (function("vendor"), unread.clone()),
+        (function("device"), unread),
+    ] {
+        let fixture = Fixture::new(4096);
+        let file = fixture.host.sys.join(directory).join(attribute);
+        let stated = fs::read_to_string(&file).unwrap();
+        let stated = stated.trim();
+        let resolved = |bytes: usize| {
+            let blanks = " ".repeat(bytes - stated.len());
+            fs::write(&file, format!("{stated}{blanks}")).unwrap();
+            let found = fixture.host.resolve(&DeviceRequest::ebs(VOLUME));
+            found.map(drop)
+        };
+        assert_eq!(resolved(65_537), Err(refusal), "{attribute} over the bound");
+        assert_eq!(resolved(65_536), Ok(()), "{attribute} at the bound");
+    }
+}
+
 #[test]
 fn a_fifo_in_a_bounded_read_s_place_reads_as_unreadable_without_blocking() {
     let fixture = Fixture::new(512);
@@ -11339,37 +11376,28 @@ fn a_listing_s_path_names_the_opened_directory_until_it_moves() {
     assert!(!Host::names_opened(&listing, &at_open), "another directory");
 }
 
-/// The FIFO lets the writer rename the listing after the scan opens the final serial but before it reads the
-/// mismatching value.
+/// The listing is renamed after the scan opens the final serial but before it reads the mismatching value.
 #[test]
 fn a_listing_moved_away_during_its_scan_is_unverifiable() {
     for moved in [false, true] {
         let fixture = Fixture::new(4096);
         let listing = fixture.host.sys.join("class/nvme");
         fs::remove_dir_all(listing.join("nvme0")).unwrap();
-        let serial = listing.join("nvme1/serial");
-        make_fifo(&serial);
-        let away = fixture.host.sys.join("class/nvme-away");
-        let unblock = serial.clone();
-        let writer = thread::spawn(move || {
-            for _ in 0..500 {
-                let mut open = OpenOptions::new();
-                open.write(true).custom_flags(libc::O_NONBLOCK);
-                if let Ok(mut sink) = open.open(&serial) {
-                    if moved {
-                        fs::rename(&listing, &away).unwrap();
-                    }
-                    return io::Write::write_all(&mut sink, b"vol0cccccccccccccccc\n").is_ok();
-                }
-                thread::sleep(Duration::from_millis(10));
+        fs::write(listing.join("nvme1/serial"), "vol0cccccccccccccccc\n").unwrap();
+        let (from, away) = (listing.clone(), fixture.host.sys.join("class/nvme-away"));
+        let opened = ahead_of("identityField", move || {
+            if moved {
+                fs::rename(&from, &away).unwrap();
             }
-            false
         });
-        let host = fixture.host.clone();
-        let found = within_five_seconds(&unblock, move || {
-            host.resolve(&DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb"))
-        });
-        assert!(writer.join().unwrap(), "the scan opened the serial");
+        let request = DeviceRequest::ebs("vol-0bbbbbbbbbbbbbbbb");
+        let found = fixture.host.resolve(&request);
+        drop(opened);
+        assert_eq!(
+            listing.exists(),
+            !moved,
+            "premise: the scan opened the serial"
+        );
         let expected = match moved {
             true => IdentityError::Unverifiable("controllers"),
             false => IdentityError::NotFound,

@@ -983,7 +983,7 @@ What the read does not see:
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
   The first line of a `Lock(..)` and of a `Mappings(Io(..))` refusal carries a colon and the error's own text behind the code that its item quotes.
   The tool's exit status names the kind of its end, as its help states. Status `0`: the bind or the release
-  completed, or a release with no `--volume` found no mappings record, at its read under the state directory's lock or, in a
+  completed, or a release with neither `--volume` nor `--record` found no mappings record, at its read under the state directory's lock or, in a
   directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock and makes no
   file, and printed
   `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. That line
@@ -2207,7 +2207,7 @@ What the read does not see:
     record stays, and the next bind in
     the directory without `--earlier-boot` refuses with `AlreadyBound`; where the removal
     failed behind the unlink the record is gone. Entry 1 of the item on `AlreadyBound` holds behind that
-    line, with no bind ahead of it: its read tells the two, and its one release ends a record that stays. Where the record is gone, start no bind of a device that the removed record named, from any state directory of `{bind_host}`, until a release of `{bind_state_dir}` with no `--volume` has exited 0: that release finds no record and syncs the directory, as this step's Rollback states behind `mappings failed` of a release. This item does not hold for a
+    line, with no bind ahead of it: its read tells the two, and its one release ends a record that stays. Where the record is gone, start no bind of a device that the removed record named, from any state directory of `{bind_host}`, until a release of `{bind_state_dir}` with neither `--volume` nor `--record` has exited 0: that release finds no record and syncs the directory, as this step's Rollback states behind `mappings failed` of a release. This item does not hold for a
     bind with `--earlier-boot`, which the unit of The bind at boot runs: What each end means there rules that
     run, by the `; device now` that its line holds. Where `<error>` reads
     `its holder kept it past the wait's bound of 180s`, the lock was held through the tool's one wait of 180
@@ -2363,8 +2363,9 @@ What the read does not see:
       `a kestrike-bind that writes format <n> and answers --version prints family=Mappings with writes=<n>-<n>`,
       and ends
       `a build from before that answer refuses --version with a usage line and exit status 2, and the binding's owner names the build that wrote a record`.
-      A release that names a volume with `--volume` is sent to the escalation: this build could not compare a
-      volume from the record whose format it refused, and its remedy names no build and no check of one.
+      A release that names a volume with `--volume`, or a record's identity with `--record`, is sent to the
+      escalation: this build could not compare what the command names with the record whose format it refused,
+      and its remedy names no build and no check of one.
       `kestrike-bind: Mappings(Version)` at the same requests: a record holds no `format=` line of a
       format this build reads and names no one other format, as a record with no such line, with several, or with
       another value. A record that holds a line of a format this build reads and a second `format=` line prints
@@ -2372,7 +2373,7 @@ What the read does not see:
       of another format as well. The tool moved no device, and the record stands. Where it took the owner
       lock of the record's directory, as a release of that directory does, it can have removed a staging
       entry there, with one line printed for each removal (Entry conditions): keep a listing of the directory with the output.
-      Make no release and no bind with this build over that record, and remove and edit no record. At a release without `--volume` and at a bind with `--earlier-boot` the remedy says so of step 9 of RB-wave: `this build did not write the record, and that step withholds a host whose installed build is not the writer: release nothing, install nothing and escalate with this output and a listing of the state directory to the owner of the host's bindings`. Behind
+      Make no release and no bind with this build over that record, and remove and edit no record. At a release with neither `--volume` nor `--record` and at a bind with `--earlier-boot` the remedy says so of step 9 of RB-wave: `this build did not write the record, and that step withholds a host whose installed build is not the writer: release nothing, install nothing and escalate with this output and a listing of the state directory to the owner of the host's bindings`. Behind
       `OtherVersion` the binding is another build's, and its release is the act of a build that reads the
       record's format: a host's build change across that step goes by [RB-wave](RB-wave.md) step 9, which states
       that release, the install, this step's bind and the hosts it withholds. Behind `Version`, and where
@@ -2536,18 +2537,19 @@ What the read does not see:
   it prints `mappings failed`, the unlink can have removed the record ahead of a directory open or sync that
   failed, and that item's escalation holds with no further release. Behind `mappings failed` of any release,
   start no bind of a device that the record named, from any state directory of `{bind_host}`, until a later
-  release of `{bind_state_dir}` with no `--volume`, run on the escalation's word, has exited 0: a release that
+  release of `{bind_state_dir}` with neither `--volume` nor `--record`, run on the escalation's word, has exited 0: a release that
   finds no record syncs the directory ahead of its answer and refuses with `Mappings(Io(...))` of kind `Other`
   where that sync fails, and until a sync has answered, a power cut can bring the removed record back beside
   another owner's record of the same device. Where `{bind_state_dir}` holds no mappings
-  record at the release's read, the command with no `--volume` prints
+  record at the release's read, the command with neither `--volume` nor `--record` prints
   `nothing to release: the state directory "<directory>" holds no mappings record` and exits 0: it restored no
   device and removed no record, the controller is where the last bind or release left it, and the directory named
   between the quotes is the one the command read, so compare it with `{bind_state_dir}` byte for byte and
   escalate to `{escalation_owner}` with the output where a release was owed. With `--volume` the command prints
   no such line there: it compared no volume, refuses with `kestrike-bind: Mappings(Io(...))` of kind `NotFound`
-  and exits 1, and its cause line names the directory it read, which the same compare and escalation take. A
-  release with `--volume` that is typed a second time behind one that removed the record ends at that
+  and exits 1, and its cause line names the directory it read, which the same compare and escalation take. No
+  command of this runbook gives `--record`; such a release refuses a directory that holds no record, as one with
+  `--volume` does. A release with `--volume` that is typed a second time behind one that removed the record ends at that
   refusal as well, so where the first run's line was lost it shows a directory that holds no record, and by
   itself no wrong directory. In a command that names an `--other-state-dir` the cause line names a second
   case, an `--other-state-dir` that names no directory, and the refusal then shows no removed record: behind

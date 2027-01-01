@@ -348,9 +348,14 @@
 //!   cleared and read back where the start is shown to control the
 //!   function, and read, with nothing written, where it is not, and
 //!   behind either no request of the function's own pending. A start
-//!   that its registration or its port's attach refuses is asked for
+//!   that its registration or its port's attach refuses, or whose
+//!   environment a refused page hold left live and not ready, is asked for
 //!   that inside its release, ahead of everything the release gives
-//!   back, and where it is not shown its release is held at the port's
+//!   back, and behind it for the function's reset through the port that
+//!   holds it, read back: where either is not shown, and so where no port
+//!   of its environment holds the function, whatever its register reads,
+//!   its release is held
+//!   at the port's
 //!   stop; every other end is
 //!   asked where the bring-up's call returns or unwinds. Where
 //!   that is not shown, a start that came up makes its attempt at its

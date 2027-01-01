@@ -4529,7 +4529,7 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_re
             .filter(|(_, _, marked)| *marked == Ok(false))
             .cloned()
             .collect();
-        unmarked.last_chunk::<3>().cloned()
+        unmarked.last_chunk::<4>().cloned()
     };
     let after = (entries(&store).into_keys().collect::<Vec<_>>(), marked());
     drop(lock);
@@ -4549,9 +4549,10 @@ fn a_run_behind_a_shard_publication_whose_directory_sync_failed_publishes_the_re
             (RecordStep::Rename, false, Ok(false)),
             (RecordStep::DirectoryOpen, true, Ok(false)),
             (RecordStep::DirectorySync, true, Ok(false)),
+            (RecordStep::Write, true, Ok(false)),
         ]),
         "the next run's last record steps ahead of the mark, each with whether the shard record stands and \
-         whether the watermark marks it: the publication's rename and directory sync precede the mark"
+         whether the watermark marks it: the publication's rename and directory sync precede the mark's write"
     );
     assert!(next.is_ok(), "the next run opens: {next:?}");
     assert_eq!(
