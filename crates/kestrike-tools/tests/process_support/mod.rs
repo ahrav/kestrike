@@ -2092,10 +2092,8 @@ fn leaves(row: &str, pipe: &str) {
         "an orphan that holds the leg's streams" => {
             let mut parent = Command::new("/bin/sh");
             let ended = parent.args(["-c", behind]).stderr(held()).status();
-            assert!(
-                ended.is_ok_and(|ended| ended.success()),
-                "premise: its parent ends"
-            );
+            let ended = ended.is_ok_and(|ended| ended.success());
+            assert!(ended, "premise: its parent ends");
             0
         }
         "a child that reaches no program" => {
@@ -2121,11 +2119,7 @@ fn leaves(row: &str, pipe: &str) {
             drop(answering(libc::SYS_recvmsg, |_| failure(libc::EMFILE)));
             let refused = started(sleeper("")).map(|(_, pin)| pin.pid);
             let refused = refused.map_err(|error| error.raw_os_error());
-            assert_eq!(
-                refused,
-                Err(Some(libc::EMFILE)),
-                "premise: no receive passes"
-            );
+            assert_eq!(refused, Err(Some(libc::EMFILE)), "premise: it fails");
             1
         }
         "two processes of another session" => {
@@ -2148,7 +2142,7 @@ fn leaves(row: &str, pipe: &str) {
         let behavior = rustix::process::DumpableBehavior::NotDumpable;
         rustix::process::set_dumpable_behavior(behavior).expect("premise: no core");
         std::process::abort();
-    } else if row == "a leg that runs to its bound" {
+    } else if row.contains("poll") || row.contains("bound") {
         std::thread::sleep(Duration::from_secs(60));
     }
 }
@@ -2160,8 +2154,9 @@ fn leaves(row: &str, pipe: &str) {
 /// one of them lives, whatever session it is in. The lines ahead of that end count the processes.
 ///
 /// The leg of the last row sleeps on. It ends no sooner than its bound, and where the host is slow, it
-/// has come to no line by then. A leg that aborts and one that runs to its bound do not pass. Nor does a
-/// leg whose line of a pass stands on standard error, nor one that left a process.
+/// has come to no line by then. So does the leg whose keeper's first poll is refused, and its keeper ends
+/// it at once. Neither leg passes, nor does one that aborts, one whose line of a pass stands on standard
+/// error, or one that left a process.
 #[test]
 fn a_leg_s_end_leaves_no_process_that_its_case_started() {
     let row = own_leg!(
@@ -2171,6 +2166,7 @@ fn a_leg_s_end_leaves_no_process_that_its_case_started() {
         "a start whose handle does not come",
         "two processes of another session",
         "a leg that aborts",
+        "a leg whose keeper's poll is refused",
         "a leg that runs to its bound",
     );
     if let Some(("inner", inner)) = row.split_once(' ') {
@@ -2182,6 +2178,7 @@ fn a_leg_s_end_leaves_no_process_that_its_case_started() {
         "sleepers in groups of their own" => (3, 60, true),
         "two processes of another session" => (2, 60, true),
         "a leg that aborts" => (1, 60, false),
+        "a leg whose keeper's poll is refused" => (0, 60, false),
         "a leg that runs to its bound" => (0, 2, false),
         _ => (1, 60, true),
     };
@@ -2195,6 +2192,19 @@ fn a_leg_s_end_leaves_no_process_that_its_case_started() {
     let (mut pipe, sink) = io::pipe().expect("premise: a pipe");
     rustix::fs::fcntl_setfl(&pipe, rustix::fs::OFlags::NONBLOCK).expect("premise: its flag");
     let held = format!("/proc/{}/fd/{}", std::process::id(), sink.as_raw_fd());
+    if row.contains("poll") {
+        let (mut met, polls) = (false, libc::WEXITED | libc::WNOHANG);
+        let poll = [libc::P_PID.into(), polls.cast_unsigned().into()];
+        drop(hearing(&[libc::SYS_waitid], move |_, notice| {
+            let first = !met && [notice.data.args[0], notice.data.args[3]] == poll;
+            met |= first;
+            if first {
+                failure(libc::EPERM)
+            } else {
+                continued()
+            }
+        }));
+    }
     let (begun, within) = (Instant::now(), Duration::from_secs(within));
     let (ended, [out, err], left) = kept(&format!("inner {held} {row}"), within);
     let took = begun.elapsed();
@@ -2206,20 +2216,18 @@ fn a_leg_s_end_leaves_no_process_that_its_case_started() {
     let asleep = took < Duration::from_secs(50);
     assert!(asleep, "premise: {row}: they would sleep on: {took:?}");
     if count > 0 {
-        assert_eq!(
-            lines,
-            "started\n".repeat(count),
-            "premise: {row}: {out}\n{err}"
-        );
+        let all = lines == "started\n".repeat(count);
+        assert!(all, "premise: {row}: {lines:?}\n{out}\n{err}");
         assert!(err.contains("said on standard error"), "{row}: {err}");
-    } else {
-        assert!(took >= within, "{row}: it ends {took:?} behind its start");
     }
+    let early = row.contains("bound") && took < within;
+    assert!(!early, "{row}: it ends {took:?} behind its start");
+    let verdict = |out: &str, left: &[libc::pid_t]| passed(&ended, out, left);
     assert_eq!(
         [
-            passed(&ended, &out, &left),
-            passed(&ended, &err, &left),
-            passed(&ended, &out, &[own])
+            verdict(&out, &left),
+            verdict(&err, &left),
+            verdict(&out, &[own])
         ],
         [passes, false, false],
         "{row}: the leg, one whose line stands on the other stream, and one that left a process: {ended:?}\n{out}\n{err}"
@@ -2457,7 +2465,11 @@ fn refused_and_closed(id: u32, held: OwnedFd) {
 }
 
 /// The other child ends with status 0 at the end of its standard input, which its wait closes. A
-/// refusal that drops an armed pin sends it `SIGKILL` ahead of that, and its status names the signal.
+/// refusal that drops an armed pin sends it `SIGKILL` ahead of that, and its status names the signal. So
+/// does a start that signals through the handle that it refuses: a filter answers the open of that
+/// start's child with the number of a handle on the other child, which the child then sends. A hook of
+/// the case tells the filter by a call of `setsid` that the next open is that one: in the library's test
+/// executable a forked child opens itself once ahead of its hooks.
 #[test]
 fn a_handle_on_another_child_than_the_id_names_is_refused_and_closed() {
     own_leg!();
@@ -2470,7 +2482,26 @@ fn a_handle_on_another_child_than_the_id_names_is_refused_and_closed() {
     });
     let id = libc::pid_t::try_from(other.id()).expect("a process id fits pid_t");
     let held = opened(id).expect("premise: a child's pidfd is owned");
+    let sent = held.try_clone().expect("premise: a second handle");
     refused_and_closed(named.id(), held);
+    let (number, mut hooked) = (sent.as_raw_fd(), false);
+    let calls = [libc::SYS_setsid, libc::SYS_pidfd_open];
+    drop(hearing(&calls, move |_, notice| {
+        let open = libc::c_long::from(notice.data.nr) == libc::SYS_pidfd_open;
+        hooked |= !open;
+        if open && hooked {
+            value(number.into())
+        } else {
+            continued()
+        }
+    }));
+    let mut command = Command::new("sleep");
+    command.arg("60");
+    // SAFETY: between fork and exec the child makes the one `setsid` call, which is async-signal-safe.
+    unsafe { command.pre_exec(|| Ok(rustix::process::setsid().map(drop)?)) };
+    let refused = started(command).map(|(_, pin)| pin.pid);
+    let refused = refused.map_err(|error| error.kind());
+    assert_eq!(refused, Err(io::ErrorKind::InvalidData), "a start with it");
     let status = other.wait().expect("the other child is reaped");
     assert!(status.success(), "the other child ended with {status}");
 }
