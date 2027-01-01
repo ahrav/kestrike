@@ -9,6 +9,25 @@ use crate::storage::owner_fixture::{
 };
 use crate::storage::{BufferArena, CommandToken, ControlRefusal};
 
+#[test]
+fn a_read_matches_the_reference_bytes_across_chunk_boundaries() {
+    let bytes = [102, 184, 69, 107, 209, 188, 167, 50, 154, 55, 207, 230];
+    assert_eq!(content(7, 11, bytes.len()), bytes);
+    for split in 0..=bytes.len() {
+        let mut body = ExpectedBody::new(7, 11, bytes.len());
+        body.observe(&bytes[..split]);
+        assert_eq!(body.remaining, Some(bytes.len() - split));
+        body.observe(&bytes[split..]);
+        assert_eq!(body.remaining, Some(0));
+        body.observe(&[0]);
+        assert_eq!(body.remaining, None);
+    }
+    let mut body = ExpectedBody::new(7, 11, bytes.len());
+    body.observe(&[bytes[0] ^ 1]);
+    body.observe(&bytes[1..]);
+    assert_eq!(body.remaining, None);
+}
+
 const B_READ: Duration = Duration::from_micros(100);
 const CONFIG: SoakConfig = SoakConfig {
     seed: 0x5eed,
@@ -639,7 +658,7 @@ fn cancellation_intent_precedes_control_and_refused_control_keeps_terminal_pendi
     assert_eq!(soak.settled, 2);
     for event in events {
         match event {
-            ReadEvent::Chunk { chunk, .. } => soak.reads[0].bytes.extend_from_slice(chunk.bytes()),
+            ReadEvent::Chunk { chunk, .. } => soak.reads[0].body.observe(chunk.bytes()),
             ReadEvent::Done { op, status, .. } => soak.done(op, status),
         }
     }
@@ -1254,6 +1273,7 @@ fn a_take_submits_no_command_of_a_read_whose_first_buffer_it_verifies() {
     publish_sized(&mut soak, 0, 60_000..=64_000);
     let token = held(&mut soak, &control, 0);
     let op = soak.reads[0].op;
+    let len = soak.reads[0].body.remaining.expect("new read");
     assert_eq!(
         soak.volume.grant_read(op),
         Ok(Grant::Added),
@@ -1273,11 +1293,11 @@ fn a_take_submits_no_command_of_a_read_whose_first_buffer_it_verifies() {
             control.accepted(Operation::Read) - accepted,
             soak.volume.table_report().pending,
             ungranted.as_slice(),
-            soak.reads[0].bytes.is_empty(),
+            soak.reads[0].body.remaining.is_some_and(|left| left < len),
         ),
-        (0, pending - 1, &[op][..], false),
+        (0, pending - 1, &[op][..], true),
         "(the commands the device accepted across the take, the commands the table holds, the grants held back, \
-         whether the read has no bytes)"
+         whether the read matched bytes)"
     );
     assert_eq!(soak.volume.grant_read(op), Ok(Grant::Merged));
     assert_eq!(

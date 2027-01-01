@@ -2485,16 +2485,15 @@ fn two_completions_of_no_command_spend_both_takes_of_the_close_and_the_read_behi
         soak.witnesses.served,
         "premise: the volume served, so the close reads its key back"
     );
-    let tokens = held_reads(&mut soak, &control, 0, 2);
+    let mut tokens = held_reads(&mut soak, &control, 0, 1);
+    tokens.extend(soak.with_wrong_generation(0, |soak| held_reads(soak, &control, 0, 1)));
     soak.poll();
     assert_eq!(
         (soak.reads.len(), soak.failure()),
         (2, None),
         "premise: the device holds both reads"
     );
-    let last = soak.reads.last_mut().expect("two reads");
-    last.generation += 1;
-    let kept = last.id;
+    let kept = soak.reads.last().expect("two reads").id;
     let (stale, ended_cancelled) = {
         let report = soak.volume.report();
         (report.stale, report.cancelled)
@@ -2806,15 +2805,15 @@ fn the_close_compares_the_seventh_posted_workload_read_under_picks_of_one_comple
         soak.witnesses.served,
         "premise: the volume served, so the close reads its key back"
     );
-    let tokens = held_reads(&mut soak, &control, 0, 7);
+    let mut tokens = held_reads(&mut soak, &control, 0, 6);
+    tokens.extend(soak.with_wrong_generation(0, |soak| held_reads(soak, &control, 0, 1)));
     soak.poll();
     assert_eq!(
         (soak.reads.len(), soak.failure()),
         (7, None),
         "premise: the device holds every read"
     );
-    let last = soak.reads.last_mut().expect("seven reads");
-    last.generation += 1;
+    let last = soak.reads.last().expect("seven reads");
     let misread = SoakFailure::Bytes {
         key: 0,
         generation: last.generation,

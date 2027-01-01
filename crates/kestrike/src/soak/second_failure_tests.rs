@@ -97,10 +97,9 @@ const OTHER_BYTES: SoakFailure = SoakFailure::Bytes {
 fn a_read_that_completes_with_other_bytes_in_the_close_behind_a_sigterm_ends_the_run_bytes() {
     let (storage, arena) = fixture();
     let (mut soak, control) = published(&storage, &arena, CONFIG.patience, Vec::new());
-    let token = held(&mut soak, &control);
+    let token = soak.with_wrong_generation(0, |soak| held(soak, &control));
     soak.interrupt();
     assert_eq!(soak.failure(), Some(SoakFailure::Interrupted), "premise");
-    soak.reads[0].generation = 1;
     control.release(token);
     let ended = soak.close();
     assert_eq!(
@@ -124,7 +123,7 @@ fn a_read_that_completes_with_other_bytes_in_the_close_behind_a_receipt_line_tha
     let (storage, arena) = fixture();
     let patience = Duration::from_millis(100);
     let (mut soak, control) = published(&storage, &arena, patience, Vec::new());
-    let token = held(&mut soak, &control);
+    let token = soak.with_wrong_generation(0, |soak| held(soak, &control));
     AT_FLUSH.set(Some(Box::new(|| true)));
     soak.checkpoint();
     AT_FLUSH.take();
@@ -138,7 +137,6 @@ fn a_read_that_completes_with_other_bytes_in_the_close_behind_a_receipt_line_tha
         (Some(unwritten), 1),
         "premise: the cut's line timed out with the read still out"
     );
-    soak.reads[0].generation = 1;
     control.release(token);
     let ended = soak.close();
     assert_eq!(

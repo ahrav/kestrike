@@ -44,7 +44,8 @@ mod output_tests;
 mod partial;
 mod policy;
 
-use monitor::{Publication, Read};
+pub use monitor::content;
+use monitor::{ExpectedBody, Publication, Read};
 #[cfg(test)]
 mod bound_tests;
 #[cfg(test)]
@@ -237,19 +238,6 @@ pub fn key(n: u8) -> [u8; 32] {
     key[..8].copy_from_slice(b"soak-key");
     key[31] = n;
     key
-}
-
-/// Generation `generation` of key `n`, `len` bytes: a function of the three only.
-pub fn content(n: u8, generation: u32, len: usize) -> Vec<u8> {
-    let mut state = (u64::from(n) << 32 | u64::from(generation)) ^ 0x9E37_79B9_7F4A_7C15;
-    (0..len)
-        .map(|_| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            state as u8
-        })
-        .collect()
 }
 
 /// Why a soak failed; the first failure ends it.
@@ -714,6 +702,18 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         }
     }
 
+    /// Only the reads admitted by `admit` expect the wrong generation. A later read-back still
+    /// checks the publication actually on the volume.
+    #[cfg(test)]
+    fn with_wrong_generation<T>(&mut self, n: u8, admit: impl FnOnce(&mut Self) -> T) -> T {
+        let at = usize::from(n);
+        let published = self.published[at].expect("a published body");
+        self.misremember(n, 1, 0);
+        let result = admit(self);
+        self.published[at] = Some(published);
+        result
+    }
+
     /// During close, `fail` gives an incoming non-rerun failure precedence over a recorded rerun failure.
     fn fail(&mut self, failure: SoakFailure) {
         let withdrawal = self
@@ -1131,8 +1131,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
                     stalled: false,
                     key: n,
                     generation,
-                    len,
-                    bytes: Vec::with_capacity(len),
+                    body: ExpectedBody::new(n, generation, len),
                     closures: self.closures,
                 });
             }
@@ -1449,7 +1448,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             match event {
                 ReadEvent::Chunk { op, chunk, .. } => {
                     if let Some(read) = self.reads.iter_mut().find(|read| read.op == op) {
-                        read.bytes.extend_from_slice(chunk.bytes());
+                        read.body.observe(chunk.bytes());
                     }
                     drop(chunk);
                     let _ = self.volume.grant_read(op);
@@ -1564,9 +1563,9 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
     }
 
     /// One take of what the device hands over, with no waiting submission released: the volume applies the
-    /// terminals one reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a chunk's bytes
-    /// join their read, and an outcome settles its read as at a poll. The take gives no read its next command,
-    /// advances no fill and runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place
+    /// terminals one reaping pick gives and verifies what arrived ([`Volume::take_arrived`]), a read checks
+    /// each chunk against its expected bytes, and an outcome settles its read as at a poll. The take gives no
+    /// read its next command, advances no fill and runs no maintenance, and the grant a chunk's read is due joins `ungranted` in place
     /// of being given. It can write one kind of command: the second read of a read that failed its check or, on
     /// the kinds `nvme` and `hdd`, that the device failed or cut short. On a driver that defers what it accepts,
     /// no take releases that read. The shipped SPDK driver is one: on the kinds `ebs` and `hdd` its submit
@@ -1587,7 +1586,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
             match event {
                 ReadEvent::Chunk { op, chunk, .. } => {
                     if let Some(read) = self.reads.iter_mut().find(|read| read.op == op) {
-                        read.bytes.extend_from_slice(chunk.bytes());
+                        read.body.observe(chunk.bytes());
                     }
                     drop(chunk);
                     ungranted.push(op);
@@ -1672,7 +1671,7 @@ impl<'s, 'a, P: Platform, D: Disk, W: Write> Soak<'s, 'a, P, D, W> {
         let read = self.reads.swap_remove(at);
         let (key, generation) = (read.key, read.generation);
         match status {
-            ReadStatus::Complete if read.bytes == content(key, generation, read.len) => {
+            ReadStatus::Complete if read.body.remaining == Some(0) => {
                 let held = self.published[usize::from(key)].as_ref();
                 if held.is_some_and(|held| held.generation == generation) {
                     self.whole[usize::from(key)] = true;

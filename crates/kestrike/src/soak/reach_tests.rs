@@ -2756,6 +2756,7 @@ fn a_later_command_refused_at_a_closure_the_next_read_renews_ends_its_read_as_th
             let read = scene.soak.reads.last();
             let read = read.expect("premise: the read is admitted");
             let (op, closures) = (read.op, read.closures);
+            let len = read.body.remaining.expect("new read");
             let sent = control.accepted(Operation::Read);
             STEP_AT.set(Some((n, WINDOW)));
             scene.soak.poll();
@@ -2767,7 +2768,8 @@ fn a_later_command_refused_at_a_closure_the_next_read_renews_ends_its_read_as_th
                 .reads
                 .iter()
                 .find(|read| read.op == op)
-                .is_some_and(|read| !read.bytes.is_empty() && read.bytes.len() < read.len)
+                .and_then(|read| read.body.remaining)
+                .is_some_and(|left| (1..len).contains(&left))
                 && control.accepted(Operation::Read) == sent;
             scene.step();
             assert!(
