@@ -445,11 +445,11 @@ pub(crate) struct Registry {
     pub(crate) exclusion: bool,
     /// The medium commands that `exclusion` ended, a split one counted by its parts.
     pub(crate) excluded: usize,
-    /// While set, a lineage preempt that completes with success ends each medium command that a host double of a
-    /// registration it removes submitted ahead of it and that its device has not executed: the command completes
-    /// with the status of a preempt's abort and moves no byte (END-foreign), at its execution or at a power cut
-    /// ahead of it. A command that executed ahead of the preempt keeps its completion, and one that already carries
-    /// a scripted fault keeps that.
+    /// While set, a lineage preempt of another key than its issuer's that completes with success ends each medium
+    /// command that a host double of a registration it removes submitted ahead of it and that its device has not
+    /// executed: the command completes with the status of a preempt's abort and moves no byte (END-foreign), at its
+    /// execution or at a power cut ahead of it. A command that executed ahead of the preempt keeps its completion, and
+    /// one that already carries a scripted fault keeps that.
     pub(crate) abort: bool,
     /// The medium commands that `abort` ended, a split one counted by its parts.
     pub(crate) aborted: usize,
@@ -895,12 +895,14 @@ impl Registry {
             }
             ReservationCommand::PreemptLineage(preempt) => {
                 let preempted = preempt.preempted();
+                // A preempt of the issuer's own key ends no command, of another host under that key either.
+                let aborts = self.abort && preempt.pair().key != preempted;
                 let named = self.entries.iter().map(|entry| entry.pair);
                 let removed: Vec<Pair> = named
-                    .filter(|pair| self.abort && pair.key == preempted)
+                    .filter(|pair| aborts && pair.key == preempted)
                     .collect();
                 let status = self.preempt(own, preempt.pair(), preempted);
-                if self.abort && status == DeviceStatus::Nvme(0) {
+                if aborts && status == DeviceStatus::Nvme(0) {
                     self.abort_commands(&removed);
                 }
                 return status;
@@ -2284,7 +2286,7 @@ impl<'b> Ruling<'b> {
     /// acts at the submit.
     fn acts(&self) {
         if !self.registry.borrow().exclusion {
-            foreign_preempts(&self.registry, self.memory);
+            preempts(&self.registry, foreign(), self.memory);
         }
     }
 
@@ -2426,10 +2428,10 @@ fn a_split_write_whose_submit_unwinds_leaves_no_part_that_runs_past_a_rule() {
     }
 }
 
-/// [`foreign`]'s lineage preempt of [`own`], the holder of the table of `registry`, which completes with success. It
-/// leaves `memory` untouched.
+/// The lineage preempt of `issuer` over [`own`], the holder of the table of `registry`, which completes with success.
+/// It leaves `memory` untouched.
 #[cfg(test)]
-fn foreign_preempts(registry: &Control, memory: DmaRange) {
+fn preempts(registry: &Control, issuer: Pair, memory: DmaRange) {
     use crate::failover::evidence::{Report, ReservationType};
     let mut table = registry.borrow_mut();
     let entries = table.entries.clone();
@@ -2442,10 +2444,10 @@ fn foreign_preempts(registry: &Control, memory: DmaRange) {
     let recorded = entries.iter().map(|entry| &entry.pair);
     let bounds = bounds_of(limits());
     let preempt =
-        crate::storage::LineagePreempt::resolve(&report, recorded, &[own()], foreign(), &bounds)
+        crate::storage::LineagePreempt::resolve(&report, recorded, &[own()], issuer, &bounds)
             .expect("premise: the Report shows the recorded holder");
     let preempt = ReservationCommand::PreemptLineage(preempt);
-    let status = table.execute(preempt, memory, foreign(), 1);
+    let status = table.execute(preempt, memory, issuer, 1);
     assert_eq!(status, DeviceStatus::Nvme(0), "premise: the preempt");
 }
 
@@ -2493,7 +2495,7 @@ fn a_preempt_of_the_pair_that_gave_a_device_up_ends_no_command_of_the_pair_that_
         // next pick delivers the read's completion.
         unsafe { later.submit_read(CommandToken::from_raw(2), device, memory[1]) }
             .expect("premise: the device accepts the later pair's read");
-        foreign_preempts(&registry, memory[1]);
+        preempts(&registry, foreign(), memory[1]);
         control.tick(1);
         let mut out = Vec::with_capacity(4);
         later.pick_completions(&mut CompletionSink::new(&mut out, 4));
@@ -2503,6 +2505,63 @@ fn a_preempt_of_the_pair_that_gave_a_device_up_ends_no_command_of_the_pair_that_
         };
         let left = (out, registry.borrow().aborted);
         assert_eq!(left, (vec![read], 0), "over the earlier table: {shared}");
+    }
+}
+
+/// A lineage preempt ends no command where its PRKEY is its issuer's own key: a table laid by hand in which the
+/// preempted holder shares that key under another host ID. The issuer stays registered and takes the reservation, and
+/// the write that it has at its device completes and lands, as the displaced host's does. A table that takes every pair
+/// under the key ahead of the preempt for a removed one ends the issuer's own write.
+#[test]
+fn a_lineage_preempt_of_a_key_that_its_issuer_shares_ends_no_command() {
+    use super::super::volume_fixture::{BUFFER, device_with};
+    let sharer = Pair {
+        key: own().key,
+        ..foreign()
+    };
+    for writer in [sharer, own()] {
+        let registry = registry();
+        let mut table = registry.borrow_mut();
+        (table.abort, table.rtype) = (true, 2);
+        table.entries = [(own(), true), (sharer, false)]
+            .map(|(pair, holder)| Registrant {
+                cntlid: 1,
+                holder,
+                pair,
+            })
+            .to_vec();
+        drop(table);
+        let mut page = [0x22; 4096];
+        let memory = page_range(&mut page, 4096);
+        let (disk, control) = device_with(7, BUFFER);
+        let mut double = reserving_as(disk, &registry, writer, 1).with_medium_open();
+        let (token, device) = (
+            CommandToken::from_raw(1),
+            DeviceRange::new(0, 4096).unwrap(),
+        );
+        // SAFETY: the page backs this write alone, no reference to it is live, and it outlives the device.
+        unsafe { double.submit_write(token, device, memory) }
+            .expect("premise: the device accepts the write");
+        preempts(&registry, sharer, memory);
+        control.tick(1);
+        let mut out = Vec::with_capacity(4);
+        double.pick_completions(&mut CompletionSink::new(&mut out, 4));
+        let status = DeviceStatus::Kernel(4096);
+        let landed = uniform(&control.device(0, 4096));
+        let table = registry.borrow();
+        let left: Vec<_> = (table.entries.iter())
+            .map(|entry| (entry.pair, entry.holder))
+            .collect();
+        assert_eq!(
+            (out, landed, table.aborted, left),
+            (
+                vec![Completion { token, status }],
+                Some(0x22),
+                0,
+                vec![(sharer, true)]
+            ),
+            "the write of {writer:?}"
+        );
     }
 }
 
