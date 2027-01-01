@@ -4823,6 +4823,221 @@ fn control_the_same_takeover_over_a_record_the_layout_holds_completes() {
     }
 }
 
+/// The takeover holds the record of its last tenure read to the successor rule against the record its own
+/// compare-and-swap committed. A writer outside the product replaces the record at Report #2, at the takeover's
+/// own tenure, with one that counts one page where the compare-and-swap's record counts two and keeps every other
+/// member. The second page stands as the predecessor's tenure left it, fenced and holding an acknowledged
+/// invalidation. The takeover refuses `Records` of `Successor(Pages)` with its own tenure as the recovery hint,
+/// so the next step is C's same-host restart, follows Report #2 with no further command and leaves both pages
+/// with the bytes they were seeded with.
+///
+/// A last read that judges the layout and the cap alone completes over one page and fails the `expect_err`. One
+/// that compares against the record step 1 read refuses the tenure rule, since that record names the predecessor
+/// at the earlier `E`, and fails the check's assertion.
+#[test]
+fn a_takeover_refuses_a_record_with_a_page_fewer_put_behind_its_compare_and_swap() {
+    use crate::failover::records::SuccessorRule;
+    use crate::storage::store_tests::page;
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let earlier = restart_tests::session_at_attempt(&shard_record(), shard_record().attempts);
+    restart_tests::invalidated_on_the_last_page(&store, earlier);
+    let seeded = [page(&store, 0), page(&store, 1)];
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &a_holds_c_registered());
+    let stored = store.clone();
+    card.on_second = Some(Box::new(move || {
+        rewrite(&stored, restart_tests::a_page_fewer);
+    }));
+    let path = takeover_of(&store, c_host());
+    let refused = path
+        .run(&mut client(&store), &stored_c(), &mut card)
+        .expect_err(
+            "the last read's record counts a page fewer than the compare-and-swap committed",
+        );
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (
+            Check::Records(StoreError::Successor(SuccessorRule::Pages)),
+            Some(own_target())
+        )
+    );
+    assert!(
+        matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
+        "the next step is C's same-host restart"
+    );
+    assert_eq!(card.log, FULL, "no command after Report #2");
+    assert_eq!(
+        [page(&store, 0), page(&store, 1)],
+        seeded,
+        "no coverage page is fenced"
+    );
+}
+
+/// The page count across a rerun. C's takeover runs over a record that a writer outside the product lowers from
+/// two pages to one at Report #2, as in the case above, and whatever that takeover returned, the record then
+/// stands at C's tenure with one page, C's pair holds, and the second page stands as the predecessor's tenure left
+/// it, fenced and holding an acknowledged invalidation. C's same-host restart has that count alone. It finds its
+/// own pair holding, bumps, preempts itself and fences the one page the record counts, and its fence then reads
+/// the key one past the count and refuses: `Coverage` of `Malformed` at page 1, held at the bumped tenure with no
+/// flip. The second page keeps its bytes, and the first carries the refused tenure's fence.
+///
+/// A fence that sizes its coverage from whatever count it is handed, or that refuses no page one past the count,
+/// completes the restart over one page and fails the `expect_err`: the invalidation on the second page is then in
+/// no coverage the tenure asks.
+#[test]
+fn the_restart_behind_a_takeover_over_a_lowered_page_count_refuses_at_its_fence() {
+    use crate::failover::restart::{Check as Restarting, Refused as Held};
+    use crate::storage::page_coverage::Withdraw;
+    use crate::storage::store_tests::page;
+    let store = restart_tests::store(shard_record(), with_c());
+    fence_owner(&store);
+    let earlier = restart_tests::session_at_attempt(&shard_record(), shard_record().attempts);
+    restart_tests::invalidated_on_the_last_page(&store, earlier);
+    let left = page(&store, 1);
+    let reservation = a_holds_c_registered();
+    let mut card = card_after_cas(&store, c_pair(), c_host(), &reservation);
+    let stored = store.clone();
+    card.on_second = Some(Box::new(move || {
+        rewrite(&stored, restart_tests::a_page_fewer);
+    }));
+    let path = takeover_of(&store, c_host());
+    drop(path.run(&mut client(&store), &stored_c(), &mut card));
+    assert_eq!(card.log, FULL, "the takeover ran to its last read");
+    assert_eq!(
+        shard_now(&store),
+        restart_tests::a_page_fewer(taken(&shard_record(), c_host())),
+        "the lowered record stands at C's tenure"
+    );
+
+    let mut restarting = Card::new(c_pair(), &reservation);
+    let refused = restart_tests::restart_of(shard(), holder_of(c_host()))
+        .run(&mut client(&store), &stored_c(), &mut restarting)
+        .expect_err("the restart does not complete over the lowered count");
+    let bumped = Target {
+        attempts: own_target().attempts + 1,
+        ..own_target()
+    };
+    let held = Held {
+        check: Restarting::Coverage(FenceRefused::Fence(Withdraw::Malformed { page: 1 })),
+        flip: None,
+        recovery: Some(bumped),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(
+        restarting.log, FULL,
+        "the restart preempted itself ahead of its fence"
+    );
+    assert_eq!(
+        page(&store, 1),
+        left,
+        "the page above the count keeps its bytes"
+    );
+    assert_eq!(
+        page(&store, 0).fence,
+        restart_tests::session_at_attempt(&shard_record(), bumped.attempts),
+        "the page below the count carries the refused tenure's fence"
+    );
+}
+
+/// The takeover's last tenure read judges the record's reach by the successor rule. A record put in place at
+/// Report #2, at the takeover's own tenure, in single-reach form, with every member the form admits as the
+/// compare-and-swap wrote it, refuses `Superseded` with the own tenure as the recovery hint, behind Report #2
+/// with no further command and no page fenced.
+///
+/// A last read that compares the page count alone completes on the single-reach record and fails the
+/// `expect_err`.
+#[test]
+fn a_takeover_refuses_a_record_of_single_reach_form_put_behind_its_compare_and_swap() {
+    let unfenced = restart_tests::fences(&restart_tests::store(shard_record(), with_c()));
+    let path = takeover(Target::of(&shard_record()), c_host());
+    let (result, card, store) = taken_over_with(Some(restart_tests::of_single_reach));
+    let refused =
+        result.expect_err("the last read's record is of another reach than the committed one");
+    assert_eq!(
+        (refused.check.clone(), refused.recovery),
+        (Check::Superseded, Some(own_target()))
+    );
+    assert!(
+        matches!(path.next(&refused), Next::Restart(next) if next.holder == holder_of(c_host())),
+        "the next step is C's same-host restart"
+    );
+    assert_eq!(card.log, FULL, "no command after Report #2");
+    assert_eq!(
+        restart_tests::fences(&store),
+        unfenced,
+        "no coverage page is fenced"
+    );
+}
+
+/// The rerun over a record of single-reach form is stable with no comparison of a last read: the shared-reach
+/// restart judges the reach at its first step. Whatever C's takeover returned over the record put in place at
+/// Report #2, C's same-host restart refuses `Reach` with no flip and no hint, ahead of any device command and any
+/// write.
+#[test]
+fn the_restart_behind_a_takeover_over_a_record_of_single_reach_form_refuses_the_reach_at_its_first_step()
+ {
+    use crate::failover::records::Reach;
+    use crate::failover::restart::{Check as Restarting, Refused as Held};
+    let (_, _, store) = taken_over_with(Some(restart_tests::of_single_reach));
+    let before = stored(&store);
+    let mut restarting = Card::new(c_pair(), &a_holds_c_registered());
+    let refused = restart_tests::restart_of(shard(), holder_of(c_host()))
+        .run(&mut client(&store), &stored_c(), &mut restarting)
+        .expect_err("the shared-reach restart refuses a record of another reach");
+    let held = Held {
+        check: Restarting::Reach(Reach::Instance),
+        flip: None,
+        recovery: None,
+    };
+    assert_eq!(refused, held);
+    assert!(restarting.log.is_empty(), "{:?}", restarting.log);
+    assert_eq!(stored(&store), before, "the restart wrote no record");
+}
+
+/// Control of the comparison against the committed record: each record that a writer of the product may put in
+/// place at the takeover's own tenure behind its compare-and-swap completes the takeover on that record. Row 0 names
+/// a standby, as the reconciler's designation writes it (`flip::designated`), which the successor rule alone would
+/// refuse as a change of the tenure. Row 1 drops the spare, as the reconciler's retirement of a spare writes it.
+/// Row 2 writes the record back at its own value, as a write-back does, so the version moves and the value
+/// stands. Row 3 names a later checkpoint in the layout's last slot. Each completes at the own tenure behind the
+/// same commands, with every page fenced under its session and the last read's record as the returned read.
+///
+/// A last read that turns every changed record down fails rows 0, 1 and 3. One that compares versions fails
+/// row 2. One that holds the read to the bare successor rule fails row 0.
+#[test]
+fn control_a_takeover_completes_on_each_rightful_successor_of_the_record_its_compare_and_swap_committed()
+ {
+    let designated: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        standby: Some(b_host()),
+        ..record
+    };
+    let unspared: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        spare: None,
+        ..record
+    };
+    let same: fn(ShardRecord) -> ShardRecord = |record| record;
+    let later: fn(ShardRecord) -> ShardRecord =
+        |record| restart_tests::named_later_at(record, with_c().layout.slots - 1);
+    let committed = taken(&shard_record(), c_host());
+    assert!(
+        committed.spare.is_some(),
+        "row 1 drops a spare the record names"
+    );
+    for (at, replace) in [designated, unspared, same, later].into_iter().enumerate() {
+        let (result, card, store) = taken_over_with(Some(replace));
+        let taken = result.unwrap_or_else(|refused| {
+            panic!(
+                "row {at}: the takeover completes on each rightful successor of its committed record: {refused:?}"
+            )
+        });
+        assert_eq!(taken.session().target(), own_target(), "row {at}");
+        assert_eq!(card.log, FULL, "row {at}");
+        let fenced = vec![taken.session().get(); usize::from(shard_record().pages.get())];
+        assert_eq!(restart_tests::fences(&store), fenced, "row {at}");
+        assert_eq!(*taken.read().value(), replace(committed), "row {at}");
+    }
+}
+
 #[test]
 fn a_takeover_judges_the_final_records_lsn_bound_before_its_warm_source() {
     use crate::storage::store_tests::{NARROW_LIMIT, narrow_writer};

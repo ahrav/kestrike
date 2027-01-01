@@ -2,10 +2,10 @@
 //! record and preempts another host's recorded holder, then reaches its fencing boundary at the bumped tenure.
 
 use super::tests::{
-    ARM, Card, Fault, Plant, below_the_empty_page, ending_later_at, fences, holder, host,
-    named_later_at, named_later_of, own, past_limit, restart, sample, shard_now, shard_record,
-    standby_host, standby_pair, store as seeded, volume_id, volume_record, with_plant,
-    with_standby,
+    ARM, Card, FULL, Fault, Plant, a_page_fewer, below_the_empty_page, ending_later_at, fences,
+    holder, host, invalidated_on_the_last_page, named_later_at, named_later_of, of_single_reach,
+    own, past_limit, restart, sample, session_at_attempt, shard_now, shard_record, standby_host,
+    standby_pair, store as seeded, volume_id, volume_record, with_plant, with_standby,
 };
 use super::*;
 use crate::failover::records::{RecordedPair, VolumeState};
@@ -659,6 +659,203 @@ fn control_the_same_lineage_restart_over_a_record_the_layout_holds_completes() {
         assert_eq!(restarted.read().value().checkpoint, checkpoint, "row {at}");
         let warm = restarted.warm().map(|source| source.named());
         assert_eq!(warm, checkpoint, "row {at}: the warm source");
+    }
+}
+
+/// The lineage arm holds the record of its last shard read to the successor rule against the record its own bump
+/// committed. A writer outside the product replaces the record once the lineage preempt completes, at the bumped
+/// tenure, with one that counts one page where the bump's record counts two and keeps every other member. The
+/// second page stands as an earlier tenure left it, fenced and holding an acknowledged invalidation. The arm
+/// refuses its reread, `Lineage::Reread` of `Successor(Pages)`, and holds with no flip and the bumped tenure as
+/// the recovery hint, behind Report #2 with no further command and with both pages at the bytes they were seeded
+/// with.
+///
+/// A last read that judges the layout and the cap alone completes over one page and fails the `expect_err`. A
+/// comparison that stands in the takeover and not in the arm does the same. One that compares against the record
+/// step 1 read refuses the tenure rule, since that record holds the earlier `E`, and fails the check's assertion.
+#[test]
+fn a_lineage_restart_refuses_a_record_with_a_page_fewer_put_behind_its_bump() {
+    use crate::failover::records::SuccessorRule;
+    use crate::storage::store_tests::page;
+    let store = seeded(named(), handed());
+    invalidated_on_the_last_page(&store, session_at_attempt(&named(), 4));
+    let left = [page(&store, 0), page(&store, 1)];
+    let mut card = predecessor_holds();
+    let stored = store.clone();
+    card.after_lineage = Some(Box::new(move |_| rewrite(&stored, a_page_fewer)));
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut card)
+        .expect_err("the last read's record counts a page fewer than the bump committed");
+    let held = Refused {
+        check: Check::Lineage(Lineage::Reread(StoreError::Successor(SuccessorRule::Pages))),
+        flip: None,
+        recovery: Some(Target::of(&shard_record(6))),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(card.log, UNLISTED, "no command after Report #2");
+    assert_eq!(
+        [page(&store, 0), page(&store, 1)],
+        left,
+        "no coverage page is fenced"
+    );
+}
+
+/// The page count across the arm's rerun. The handoff target's restart runs over a record that a writer outside
+/// the product lowers from two pages to one once the lineage preempt completes, as in the case above, and
+/// whatever that restart returned, the record then stands at the bumped tenure with one page, the own pair
+/// holds, and the second page stands as an earlier tenure left it, fenced and holding an acknowledged
+/// invalidation. The rerun has that count alone. It finds its own pair holding, bumps, preempts itself and fences
+/// the one page the record counts, and its fence then reads the key one past the count and refuses: `Coverage` of
+/// `Malformed` at page 1, held at the next tenure with no flip. The second page keeps its bytes, and the first
+/// carries the refused tenure's fence.
+///
+/// A fence that sizes its coverage from whatever count it is handed, or that refuses no page one past the count,
+/// completes the rerun over one page and fails the `expect_err`.
+#[test]
+fn the_rerun_behind_a_lineage_restart_over_a_lowered_page_count_refuses_at_its_fence() {
+    use crate::storage::page_coverage::Withdraw;
+    use crate::storage::store_tests::page;
+    let store = seeded(named(), handed());
+    invalidated_on_the_last_page(&store, session_at_attempt(&named(), 4));
+    let left = page(&store, 1);
+    let mut card = predecessor_holds();
+    let stored = store.clone();
+    card.after_lineage = Some(Box::new(move |_| rewrite(&stored, a_page_fewer)));
+    drop(restart().run(&mut client(&store), &sample(), &mut card));
+    assert_eq!(card.log, UNLISTED, "the arm ran to its last read");
+    assert_eq!(
+        shard_now(&store),
+        a_page_fewer(ShardRecord {
+            attempts: 6,
+            ..named()
+        }),
+        "the lowered record stands at the bumped tenure"
+    );
+
+    let mut again = Card::new();
+    again.entries = card.entries.clone();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut again)
+        .expect_err("the rerun does not complete over the lowered count");
+    let held = Refused {
+        check: Check::Coverage(FenceRefused::Fence(Withdraw::Malformed { page: 1 })),
+        flip: None,
+        recovery: Some(Target::of(&shard_record(7))),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(
+        again.log, FULL,
+        "the rerun preempted itself ahead of its fence"
+    );
+    assert_eq!(
+        page(&store, 1),
+        left,
+        "the page above the count keeps its bytes"
+    );
+    assert_eq!(
+        page(&store, 0).fence,
+        session_at_attempt(&named(), 7),
+        "the page below the count carries the refused tenure's fence"
+    );
+}
+
+/// The arm's last shard read judges the record's reach by the successor rule. A record put in place at the
+/// bumped tenure once the lineage preempt completes, in single-reach form, with every member the form admits as
+/// the bump wrote it, refuses `Lineage::Superseded` and holds with no flip and the bumped tenure as the recovery
+/// hint, behind Report #2 with no further command and no page fenced.
+///
+/// A last read that compares the page count alone, and a comparison that stands in the takeover and not in the
+/// arm, complete on the single-reach record and fail the `expect_err`.
+#[test]
+fn a_lineage_restart_refuses_a_record_of_single_reach_form_put_behind_its_bump() {
+    let unfenced = fences(&seeded(named(), handed()));
+    let (result, card, store) = restarted_with(Some(of_single_reach));
+    let refused =
+        result.expect_err("the last read's record is of another reach than the committed one");
+    let held = Refused {
+        check: Check::Lineage(Lineage::Superseded),
+        flip: None,
+        recovery: Some(Target::of(&shard_record(6))),
+    };
+    assert_eq!(refused, held);
+    assert_eq!(card.log, UNLISTED, "no command after Report #2");
+    assert_eq!(fences(&store), unfenced, "no coverage page is fenced");
+}
+
+/// The rerun over a record of single-reach form is stable with no comparison of a last read: the restart judges
+/// the reach at its first step. Whatever the handoff target's restart returned over the record put in place once
+/// its lineage preempt completed, its rerun refuses `Reach` with no flip and no hint, ahead of any device command
+/// and any write.
+#[test]
+fn the_rerun_behind_a_lineage_restart_over_a_record_of_single_reach_form_refuses_the_reach_at_its_first_step()
+ {
+    use crate::storage::store_tests::stored;
+    let (_, card, store) = restarted_with(Some(of_single_reach));
+    let before = stored(&store);
+    let mut again = Card::new();
+    again.entries = card.entries.clone();
+    let refused = restart()
+        .run(&mut client(&store), &sample(), &mut again)
+        .expect_err("the shared-reach restart refuses a record of another reach");
+    let held = Refused {
+        check: Check::Reach(Reach::Instance),
+        flip: None,
+        recovery: None,
+    };
+    assert_eq!(refused, held);
+    assert!(again.log.is_empty(), "{:?}", again.log);
+    assert_eq!(stored(&store), before, "the rerun wrote no record");
+}
+
+/// Control of the comparison against the committed record: each record that a writer of the product may put in
+/// place at the bumped tenure behind the arm's bump completes the arm on that record. Row 0 names a standby, as
+/// the reconciler's designation writes it (`flip::designated`), which the successor rule alone would refuse as a
+/// change of the tenure. Row 1 drops the spare, as the reconciler's retirement of a spare writes it. Row 2 writes
+/// the record back at its own value, as a write-back does, so the version moves and the value stands. Row 3 names
+/// a later checkpoint in the layout's last slot. Each completes through the arm at the bumped tenure behind the
+/// same commands, with every page fenced under its session and the last read's record as the returned read.
+///
+/// A last read that turns every changed record down fails rows 0, 1 and 3. One that compares versions fails
+/// row 2. One that holds the read to the bare successor rule fails row 0.
+#[test]
+fn control_a_lineage_restart_completes_on_each_rightful_successor_of_the_record_its_bump_committed()
+{
+    let designated: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        standby: Some(standby_host()),
+        ..record
+    };
+    let unspared: fn(ShardRecord) -> ShardRecord = |record| ShardRecord {
+        spare: None,
+        ..record
+    };
+    let same: fn(ShardRecord) -> ShardRecord = |record| record;
+    let later: fn(ShardRecord) -> ShardRecord =
+        |record| named_later_at(record, handed().layout.slots - 1);
+    let committed = ShardRecord {
+        attempts: 6,
+        ..named()
+    };
+    assert!(
+        committed.spare.is_some(),
+        "row 1 drops a spare the record names"
+    );
+    for (at, replace) in [designated, unspared, same, later].into_iter().enumerate() {
+        let (result, card, store) = restarted_with(Some(replace));
+        let restarted = result.unwrap_or_else(|refused| {
+            panic!(
+                "row {at}: the arm completes on each rightful successor of its committed record: {refused:?}"
+            )
+        });
+        assert!(restarted.lineage(), "row {at}");
+        assert_eq!(
+            restarted.session().target(),
+            Target::of(&shard_record(6)),
+            "row {at}"
+        );
+        assert_eq!(card.log, UNLISTED, "row {at}");
+        let fenced = vec![restarted.session().get(); usize::from(named().pages.get())];
+        assert_eq!(fences(&store), fenced, "row {at}");
+        assert_eq!(*restarted.read().value(), replace(committed), "row {at}");
     }
 }
 

@@ -231,6 +231,87 @@ fn a_fence_write_acknowledged_in_the_last_round_completes_the_fencing() {
     assert_eq!(outcome, Ok(all_fenced(own, 3)));
 }
 
+/// The outcome of `Fencing::fenced` over `record` at `store` under the session of the second tenure of the
+/// record's generation, with that session and the commits of the shard's first `pages` pages.
+fn fenced_over_stored(
+    store: &Shared,
+    record: ShardRecord,
+    pages: u16,
+) -> (Result<Held, FenceRefused>, u64, Vec<usize>) {
+    let session = session_at(record.generation.get(), 1);
+    let outcome = Fencing::fenced(
+        &mut client(store),
+        &record,
+        &session,
+        INTERVALS,
+        FENCE_ROUNDS,
+    )
+    .map(|fencing| held(&fencing));
+    (outcome, session.get(), commits(store, pages))
+}
+
+/// PAGE-COUNT: a tenure sizes its coverage only from a page count past which the store holds no page that a
+/// tenure fenced. A shard of two pages whose second page an earlier tenure left fenced, holding an acknowledged
+/// invalidation, is fenced under a record that counts one page, as a write from outside the product leaves it.
+/// The fence writes page 0, reads the key one past the count and withdraws `Malformed` at page 1, so no coverage
+/// of one page leaves it; page 1 keeps the one write the earlier tenure made of it.
+///
+/// A fence that sizes its coverage from whatever count it is handed, or that refuses no page one past the count,
+/// returns the coverage of one page and fails the outcome's assertion.
+#[test]
+fn a_fence_under_a_count_below_a_page_that_a_tenure_fenced_withdraws_at_that_page() {
+    use super::restart::tests::invalidated_on_the_last_page;
+    let store = seeded_with(record_of(2));
+    let earlier = session_at(record_of(2).generation.get(), 0).get();
+    invalidated_on_the_last_page(&store, earlier);
+    let (outcome, _, commits) = fenced_over_stored(&store, record_of(1), 2);
+    assert_eq!(
+        outcome,
+        Err(FenceRefused::Fence(Withdraw::Malformed { page: 1 }))
+    );
+    assert_eq!(
+        commits,
+        [2, 2],
+        "page 0 took the fence and page 1 no write of this fence"
+    );
+}
+
+/// Controls of PAGE-COUNT: three stores whose key one past the record's count holds no page that a tenure
+/// fenced, each fenced whole under the record's count with that key's page, where one stands, left at its first
+/// version. Row 0 is a shard whose creation was cut under a count of three and run whole again under a count of
+/// two (`Client::create_shard`), which leaves page 2 empty at its first version past the rightful count. Row 1 is
+/// a shard of two pages that no tenure ever fenced, under a record that counts one: no acknowledged invalidation
+/// exists to lose there. Row 2 is a shard of two pages under its own count, whose key one past the count is
+/// absent.
+///
+/// A fence that refuses every page one past the count fails rows 0 and 1.
+#[test]
+fn control_a_fence_passes_an_absent_key_and_an_empty_first_version_page_one_past_its_count() {
+    use super::records::Record;
+    let cut = Shared::new();
+    for page in 0..3 {
+        let empty = Write::Create(super::records::CoveragePage::default().encode());
+        let created = cut.clone().write(&Key::Page(shard(), page), &empty);
+        assert!(matches!(created, Outcome::Committed(_)), "{created:?}");
+    }
+    client(&cut).create_shard(record_of(2)).unwrap();
+    let rows = [
+        (cut, record_of(2), 3, vec![2, 2, 1]),
+        (seeded_with(record_of(2)), record_of(1), 2, vec![2, 1]),
+        (seeded_with(record_of(2)), record_of(2), 2, vec![2, 2]),
+    ];
+    for (at, (store, record, pages, written)) in rows.into_iter().enumerate() {
+        let (outcome, own, commits) = fenced_over_stored(&store, record, pages);
+        let counted = usize::from(record.pages.get());
+        assert_eq!(
+            outcome,
+            Ok(all_fenced(own, counted)),
+            "row {at}: the fence passes a key one past its count that no tenure fenced"
+        );
+        assert_eq!(commits, written, "row {at}");
+    }
+}
+
 /// One `fence_all` pass per cause the property names, on one fencing whose page 0 fenced in the first pass.
 /// Page 1's fence write times out after it commits (an unknown outcome), then its read returns the version
 /// before that commit so the write fails its condition, then its read returns no value, then its write is

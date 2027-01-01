@@ -207,6 +207,57 @@ pub(crate) fn at_the_empty_page() -> std::num::NonZeroU32 {
     below_the_empty_page().checked_add(1).unwrap()
 }
 
+/// `record` with one coverage page fewer than it counts. A shard record keeps its page count from creation
+/// (`SuccessorRule::Pages`), so no writer of the product writes this record over `record`.
+pub(crate) fn a_page_fewer(record: ShardRecord) -> ShardRecord {
+    let pages = std::num::NonZeroU16::new(record.pages.get() - 1)
+        .expect("the record counts two pages or more");
+    ShardRecord { pages, ..record }
+}
+
+/// `record` in single-reach form: the reach of a device that one instance reaches, and no spare, which that
+/// form's encoding holds none of. A replacement keeps a record's reach, so no writer of the product writes this
+/// record over a shared-reach `record`.
+pub(crate) fn of_single_reach(record: ShardRecord) -> ShardRecord {
+    ShardRecord {
+        reach: Reach::Instance,
+        spare: None,
+        ..record
+    }
+}
+
+/// The session of the tenure at attempt `attempts` of `record`'s generation, `g * 2^32 + 2 * attempts`.
+pub(crate) fn session_at_attempt(record: &ShardRecord, attempts: u32) -> u64 {
+    crate::net::ownership::session_of(record.generation.get() as u32, 2 * attempts)
+}
+
+/// The key and the version of one invalidation that [`invalidated_on_the_last_page`] leaves acknowledged.
+pub(crate) type Invalidated = ([u8; 32], crate::storage::CacheVersion);
+
+/// Leaves the last coverage page the stored shard record counts as an earlier tenure of session `session` left
+/// it: fenced under that session and holding one acknowledged invalidation, of a key that the record's page count
+/// places on that page. Returns the key and the version the page blocks.
+pub(crate) fn invalidated_on_the_last_page(store: &Shared, session: u64) -> Invalidated {
+    use crate::failover::records::CoveragePage;
+    use crate::storage::page_coverage::{Interval, encode_entries, key_on};
+    let pages = shard_now(store).pages;
+    let last = pages.get() - 1;
+    let key = key_on(last, pages, 0);
+    let version = crate::storage::CacheVersion(7);
+    let entry = (key, Interval::new(version, version).unwrap());
+    let mut writer = client(store);
+    let page = writer
+        .read::<CoveragePage>(Key::Page(shard(), last))
+        .unwrap();
+    let left = CoveragePage {
+        fence: session,
+        entries: encode_entries(&[entry]),
+        ..page.value().clone()
+    };
+    writer.replace(&page, left).unwrap();
+    (key, version)
+}
+
 /// `record` with its checkpoint named again under the next capture at `slot`: a later identity than the one `record`
 /// names, which a store client that last saw `record`'s checkpoint admits on its next read.
 pub(crate) fn named_later_at(record: ShardRecord, slot: u32) -> ShardRecord {
@@ -232,13 +283,16 @@ pub(crate) fn named_later_of(record: ShardRecord, slot: u32, units: u32) -> Shar
     }
 }
 
+/// [`named_later_at`] with the cut raised to `end - 16` and the ancestry replaced by one suffix of `record`'s
+/// current session, `g * 2^32 + 2E`, that starts at that cut and ends, certified, at `end`: the one suffix a
+/// successor of `record` appends (`SuccessorRule::Ancestry`), so a last read that holds its record to the
+/// successor rule against `record` passes it.
 pub(crate) fn ending_later_at(record: ShardRecord, slot: u32, end: u64) -> ShardRecord {
     use crate::failover::records::{Ancestry, Suffix};
     let later = named_later_at(record, slot);
-    let named = later.checkpoint.expect("the record names a checkpoint");
     let start = end - 16;
     let suffix = Suffix {
-        session: named.session,
+        session: session_at_attempt(&record, record.attempts),
         start,
         certified: end,
         end,
