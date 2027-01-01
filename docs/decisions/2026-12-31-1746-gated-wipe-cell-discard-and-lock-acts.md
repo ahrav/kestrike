@@ -36,14 +36,20 @@ free name outside the state directory and keeps it.
 Reason: behind a moved entry both names were free, the wipe passed, and
 nothing was shown of the device. The wipe tells the sentence only where
 no entry stands at `mappings`, since its look at `mappings` stands first.
-A `stop` of the cell beside the entry does one of three things. With no
+A `stop` of the cell beside the entry does one of four things, by what
+its read of a standing binding finds behind its own taking of the owner
+lock, which first tries to return a parked record that decodes where no
+mappings file stands. With no
 mappings file its read of a standing binding refuses at `cell-discard`;
 it still reads the volume's block node and ends with 1, or with 2 where
 it refuses ahead of its release, and never with 0. Over a mappings
 record of an earlier boot it does not look at `cell-discard`: it reads
 the volume's block node and can end with 0, 1 or 2. Over a mappings
 record of the running boot its release refuses at `cell-discard`, and it
-ends with 1 or 2. `QUIET` of
+ends with 1 or 2. Over a mappings entry that it refuses, one that does
+not read or a record of another instance, it asks no release, reads the
+volume's block node and ends with 1, or with 2 where it refuses ahead of
+that. `QUIET` of
 `crates/kestrike/src/storage/device/spdk/hardware_tests/gated/authority.rs`,
 the words that each reason naming a wipe prints for what a wipe waits
 for, and `at_rest` of `gated/replace.rs` beside it, the look of the
