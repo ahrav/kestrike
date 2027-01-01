@@ -759,7 +759,7 @@ seconds counts from the request's receipt (`Duties::roll_start` and
   whose cut lies at most half the delta region under the log's head, the
   exit runs no pass and ends behind one certify of the store. A restart
   takes such a checkpoint past the half as well, while the log leaves the
-  blocks that one pass lets in, or a quarter of the region
+  blocks that one pass lets in and the log's margin, or a quarter of the region
   (`Duties::reach_of`). The next start is planned for a replay of the whole
   region ([the start's allowance](#a-larger-owner)), and what a restart leaves
   of it is the room of that start's first pass. On the turn behind a pass's end
@@ -772,7 +772,7 @@ seconds counts from the request's receipt (`Duties::roll_start` and
   deadline, 8 of the 10 seconds (`Deadline::waits` in
   `crates/kestrike/src/failover/planned/machine.rs`). Then it drops a pass
   that is unpublished and takes the checkpoint that the record names, while
-  the log leaves the blocks that one pass lets in, or a quarter of the
+  the log leaves the blocks that one pass lets in and the log's margin, or a quarter of the
   region. That checkpoint may be the one that the tenure's start loaded,
   where the record holds fewer than four suffixes: the next tenure adds one.
   Past that reach, over four suffixes and behind a pass's Publish the
@@ -823,15 +823,20 @@ simulation. The third restart in a row that is asked inside the first pass of it
 tenure meets a record of four suffixes, and it waits for that pass at each load.
 
 A restart that starts between two passes stops fills for its certify alone where
-the log stands within the restart's reach of the checkpoint that the record names:
-the region less the blocks that one pass lets in, or less a quarter of it where a
-pass lets in more (`Duties::reach_of`, with the checkpoints that the list above
-admits). That can lie past half of the region, and being past the half shows
-nothing by itself: past the reach the restart runs a pass of its own or ends
+the log stands within the restart's reach of the checkpoint that the record names.
+The owner counts that reach in blocks when the restart is to begin (`Duties::reach_of`,
+with the checkpoints that the list above admits), and prints it only where it
+refuses the restart: in the line that names the stage `replay`, behind `at most`.
+The more blocks one pass lets in at the tenure's pace, the shorter it is. It is
+shortest where a pass lets in a quarter of the region or more, and where the tenure
+has no count of a pass yet. It can lie past half of the region, and being past the
+half shows nothing by itself: past the reach the restart runs a pass of its own or ends
 `resumed-deadline`, as the list states. The simulated case
 `host::plan::tests::first_pass::a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_on_each_kind_at_its_plan`
-asks once inside the reach past the half on each kind. A pass of the restart's
-own would hold them for the
+reads the log where the exit begins, once on each kind: it stands past the half
+there, and the exit runs no pass. On `nvme` and `ebs` a pass published between the
+request and that instant. A pass of the restart's
+own would hold the fills for the
 pass's length. The next start reads the blocks above the cut, and a start answers
 nothing meanwhile.
 
@@ -2666,9 +2671,9 @@ A start behind a crash reads at most the whole region. Of 262,147 blocks that is
 1,073,754,112 bytes in 4,097 commands of 262,144 bytes: 0.3 s where the device
 answers a command in 1 ms and 2.6 s where it takes 10 ms, sixteen at a time, and
 1.0 s at the least on a volume of 1,048,576,000 bytes a second. A planned
-restart leaves the region less the blocks that one pass lets in, or less a
-quarter where a pass lets in more: 196,610 blocks in 3,073 commands then, 0.2 s
-and 1.9 s. A region of 1,048,576 blocks stands in no rule: at 125,000,000 bytes
+restart leaves at most its reach of them ([A larger owner](#a-larger-owner)): where a
+pass lets in a quarter of the region or more that is 196,610 blocks in 3,073
+commands, 0.2 s and 1.9 s. A region of 1,048,576 blocks stands in no rule: at 125,000,000 bytes
 a second a start would read it in 34.3 s.
 
 A second restart can find more than that, and at the worst all of the

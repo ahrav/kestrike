@@ -5539,8 +5539,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
     page.states(&format!(
         "Of {} blocks that is {} bytes in {} commands of {} bytes: 0.3 s where the device answers a command in 1 \
          ms and 2.6 s where it takes 10 ms, sixteen at a time, and 1.0 s at the least on a volume of 1,048,576,000 \
-         bytes a second. A planned restart leaves the region less the blocks that one pass lets in, or less a \
-         quarter where a pass lets in more: {} blocks in {} commands then, 0.2 s and 1.9 s. A region of {} blocks \
+         bytes a second. A planned restart leaves at most its reach of them ([A larger owner](#a-larger-owner)): where \
+         a pass lets in a quarter of the region or more that is {} blocks in {} commands, 0.2 s and 1.9 s. A region of {} blocks \
          stands in no rule: at 125,000,000 bytes a second a start would read it in 34.3 s.",
         grouped(longest),
         grouped(longest * unit),
