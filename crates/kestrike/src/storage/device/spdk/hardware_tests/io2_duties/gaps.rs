@@ -8,21 +8,17 @@
 //! Invariants:
 //!
 //! - BETWEEN-VIEWS: let the report name a capture first at one view. The gap behind that capture's pass begins behind the
-//!   view before it and ends ahead of the view after it, by the order of the duties' turn alone:
-//!   - The lane runs one job at a time. The duties send a Publish over an idle lane alone, and no view while a Publish or a
-//!     step runs. So a Publish that was adopted ahead of the earlier view would have been named by that view.
-//!   - The watch owes the duties a pass at the naming. The start then waits for the set alone, which one step can hold. The
-//!     turn that adopts this step starts the pass ahead of any further step, and the next view is sent behind the step. A
-//!     step by need goes ahead of the start in every other turn, but never beside a view. So a view that was sent at the
-//!     naming and is adopted in the very next turn can still have the start behind it, and the gap goes on to the view
-//!     behind that one.
-//! - CEILING-COUNTED: at the start commit the policy's ceiling makes a start due and nothing that the watch owes. It counts
-//!   from the start of the pass that ended. So a gap goes on to the first view that stands a ceiling or more behind an
-//!   instant by which that pass had started.
-//! - NEVER-SHORT: a view that the watch does not see leaves the two stretches beside it one longer stretch, and a store call
-//!   that stalls inside a gap holds the next view back. Either adds to the time counted and takes nothing off it.
-
-use super::sizing::TIME_CEILING_NS;
+//!   view before it, by the order of the duties' turn alone. The lane runs one job at a time. The duties send a Publish over
+//!   an idle lane alone, and no view while a Publish or a step runs. So a Publish that was adopted ahead of the earlier view
+//!   would have been named by that view.
+//! - STARTED-AS-SHOWN: the gap goes on to the first view that stands at the next pass's start or behind it, and the storage
+//!   says whether that pass has started ([`Passes::awaited`](super::passes::Passes::awaited)). No view says it. A step that
+//!   the store refused drops the duties' read of the record, and no pass starts without one. The next view brings the read
+//!   back, and a step by need goes out in that view's own turn, ahead of the start. So any number of views can fall ahead
+//!   of a start.
+//! - NEVER-SHORT: a view that the watch does not see leaves the two stretches beside it one longer stretch, a store call
+//!   that stalls inside a gap holds the next view back, and a question that finds the capture mutex held leaves the gap open
+//!   up to a later view. Each adds to the time counted and takes nothing off it.
 
 /// The time that a span counts with no pass in flight.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -75,12 +71,12 @@ pub(super) struct Views {
     at_us: u64,
     /// The last view's age at the last reading.
     age_us: Option<u64>,
-    /// Whether the pass behind the one named last can be yet to start.
+    /// Whether the last reading saw a view adopted.
+    viewed: bool,
+    /// Whether a gap is open: no view stands yet at the start of the pass behind the one named last, or behind it.
     waits: bool,
-    /// An instant by which the pass that started last had started, and none ahead of the first naming.
-    started_us: Option<u64>,
-    /// The turns since the last naming.
-    turns: u64,
+    /// Whether the storage showed that start since the last view.
+    started: bool,
     span: Option<Span>,
 }
 
@@ -91,29 +87,34 @@ impl Views {
     pub(super) fn turn(&mut self, at_us: u64, age_us: Option<u64>, naming: bool) {
         let fell = (age_us.zip(self.age_us)).is_some_and(|(age_us, last_us)| age_us < last_us);
         self.age_us = age_us;
-        self.turns = if naming { 0 } else { self.turns + 1 };
-        if !fell && !naming {
+        self.viewed = fell || naming;
+        if !self.viewed {
             return;
         }
-        let waited = self.waits;
         if let Some(span) = &mut self.span {
-            if naming || waited {
+            if naming || self.waits {
                 span.count(self.at_us, at_us);
             }
             let inside = self.at_us >= span.begin_us && span.end_us.is_none();
             span.idle.adopted += u64::from(naming && inside);
             span.whole |= span.end_us.is_some();
         }
-        let ceiling_us = TIME_CEILING_NS / 1_000;
-        let started = self.turns > 1
-            && (self.started_us).is_some_and(|started_us| at_us >= started_us + ceiling_us);
-        self.waits = naming || (waited && !started);
-        // An awaited pass has started by this turn where it is awaited no more, or where it was named itself. So has the
-        // first pass that was named.
-        if waited && !self.waits || naming && (waited || self.started_us.is_none()) {
-            self.started_us = Some(at_us);
-        }
+        self.waits = naming || (self.waits && !self.started);
+        self.started = false;
         self.at_us = at_us;
+    }
+
+    /// Whether a gap is open and the storage has shown no start that ends it at the next view.
+    pub(super) fn waits(&self) -> bool {
+        self.waits && !self.started
+    }
+
+    /// Takes the storage's word, as of the last reading, on the pass behind the capture named last: whether it has started.
+    /// A view of that same reading stands at the start or behind it, and ends the gap.
+    pub(super) fn started(&mut self, started: bool) {
+        if started && self.waits {
+            (self.waits, self.started) = (!self.viewed, !self.viewed);
+        }
     }
 
     /// Opens a span at `begin_us`, the last reading, in the place of the one before.

@@ -191,6 +191,7 @@ impl<'r> FillSpan<'r> {
         }
         let at_us = clock().ok_or_else(|| Cut::new("clock"))?;
         self.passes.turn(at_us, turn);
+        self.passes.awaited(turn.storage);
         self.stage = match self.stage {
             Stage::Waits if sampled => match self.opening.sample() {
                 None => Stage::Over,

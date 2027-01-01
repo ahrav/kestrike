@@ -1,5 +1,6 @@
 //! The fill span over the simulated rig, and the lines and the member of `RECORD` that it leaves.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,7 @@ use super::super::cell::owner::{CellRig, Shape};
 use super::super::cell::sim::Sim;
 use super::super::cell::tape::Header;
 use super::super::cell::timed::Row;
+use super::super::gated::owner::boot_ticks;
 use super::super::io2::tenure::Counted;
 use super::client::Objects;
 use super::client_tests::{SEED, mixed, now_us};
@@ -20,17 +22,21 @@ use super::log::Sampling;
 use super::log_tests::{SESSION, sample};
 use super::passes::{Flight, Passes, Requests};
 use super::rows::FILL;
-use super::sizing::Plan;
+use super::sizing::{Plan, RECORD};
+use super::sizing_tests::small;
 use super::span::Spanned;
 use super::span_tests::spanned;
 use super::tenure::{Turn, tenure};
 use super::tenure_tests::doubled;
 use crate::bind::OwnerLock;
 use crate::bind::authority_tests::{owner_records, owner_setup};
+use crate::failover::records::ShardRecord;
 use crate::host::Exit;
+use crate::net::ownership::Shard;
 use crate::storage::CaptureError;
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::recovery::suffix::SuffixLog;
+use crate::storage::store::Key;
 
 /// The bound of a case's tenure, from its first turn on.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -333,6 +339,125 @@ fn a_fill_span_opens_behind_an_open_log_and_records_each_fill_of_it() {
     assert_eq!(ends, [60, 60]);
     // The passes of the plan's own pace last about a millisecond, so the span is nearly all gaps.
     assert_eq!(span.withheld(), Some("share"));
+}
+
+/// Where the case that holds a start back stands: no capture is held yet, the store holds the Publish of one that no view
+/// has named, a view has named it, a further view has shown no start at this instant, or the case closed its span there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    Waits,
+    Stored,
+    Named,
+    Viewed(u64),
+    Closed,
+}
+
+/// A record view behind a naming is no sign that the next pass started, where the store refuses a step of the log. From
+/// the Publish of a capture on a thread of the case writes the shard record over and over through a client of its own, so
+/// a step that the duties sent over an older read is refused. The case also gives the log blocks to certify, so the duties
+/// owe a step by need. A refused step drops the duties' read. The next view brings it back, and the next step goes out in
+/// that view's own turn, ahead of the start.
+///
+/// The case reads the passes itself, beside the span, in the same turns. It opens a span of its own at the naming, and
+/// closes it 10 ms behind the next view or later, at a turn in which the storage still shows no start. So no pass stood in
+/// flight for any of that time, and the count gives the whole of it. A count that the view ends is 10 ms short or more.
+#[test]
+fn a_view_ahead_of_a_start_that_refused_steps_hold_back_ends_no_gap() {
+    let sized = (small(400, &[(0, 8_076)], RECORD).unwrap(), vec![400]);
+    let mut rows = gets(0..1_500, 2_000, 1);
+    rows.iter_mut().for_each(|row| row.request.key %= 150);
+    let play = Play {
+        sized: &sized,
+        loads: 0,
+        population: 0,
+        rows: &rows,
+        slots: 64,
+        pace_ns: Some(60_000_000),
+        samples: 1 << 20,
+    };
+    // A step can reach the store ahead of the thread's write, and the pass then starts behind it.
+    let held = (0..5).find_map(|_| held_back(&play));
+    let flight = held.expect("no start was held back behind a view");
+    let idle = flight.idle.unwrap();
+    assert_eq!(idle.total_us, flight.length_us, "{flight:?}");
+}
+
+/// One run of the case above: the flight of its own span, where one was held open from a naming to a turn behind the next
+/// view with no pass started.
+fn held_back(play: &Play<'_>) -> Option<Flight> {
+    let (mut clients, mut named, mut age, mut plays) = (None, None, None, 0);
+    let (mut passes, mut stands) = (Passes::default(), Holds::Waits);
+    let writes = Arc::new((AtomicBool::new(false), AtomicBool::new(false)));
+    let mut flight = None;
+    played(play, &mut |(turn, at_us), lock, span| {
+        plays += u32::from(turn.client.borrow().in_flight() > 0);
+        let over = span();
+        if !turn.behind {
+            return over;
+        }
+        let (reader, key, _) = clients.get_or_insert_with(|| {
+            let (reader, (shard, ..)) = crate::soak::gated_client(lock).unwrap();
+            let (mut writer, _) = crate::soak::gated_client(lock).unwrap();
+            let (key, writes) = (Key::Shard(shard), Arc::clone(&writes));
+            let written = std::thread::spawn(move || {
+                while !writes.1.load(Ordering::Acquire) {
+                    match writes.0.load(Ordering::Acquire) {
+                        true => drop(writer.read::<ShardRecord>(key).map(|read| {
+                            let same = *read.value();
+                            writer.replace(&read, same)
+                        })),
+                        false => std::thread::sleep(Duration::from_micros(50)),
+                    }
+                }
+            });
+            (reader, key, written)
+        });
+        passes.turn(at_us, turn);
+        passes.awaited(turn.storage);
+        let next = turn.checkpoint().map_or(1, |named| named.capture + 1);
+        let answer = turn.storage.capture_side_len(next).map(drop);
+        let last = std::mem::replace(&mut age, turn.view_age_us);
+        let fell = (age.zip(last)).is_some_and(|(age_us, last_us)| age_us < last_us);
+        let naming = std::mem::replace(&mut named, Some(next)) != Some(next);
+        let stored = match stands {
+            Holds::Waits if plays > 50 => {
+                let read = reader.read::<ShardRecord>(*key).unwrap();
+                read.value().checkpoint.map(|named| named.capture)
+            }
+            _ => None,
+        };
+        stands = match (stands, answer) {
+            (Holds::Waits, _) if stored == Some(next) => Holds::Stored,
+            (Holds::Stored, _) if naming => {
+                passes.open(Requests::Fills).unwrap();
+                Holds::Named
+            }
+            (Holds::Named, Err(CaptureError::Superseded)) if fell => Holds::Viewed(at_us),
+            (Holds::Viewed(view_us), Err(CaptureError::Superseded))
+                if at_us >= view_us + 10_000 =>
+            {
+                passes.close();
+                Holds::Closed
+            }
+            (Holds::Named | Holds::Viewed(_), Ok(()) | Err(CaptureError::Idle)) => Holds::Waits,
+            (stands, _) => stands,
+        };
+        let holds = !matches!(stands, Holds::Waits | Holds::Closed);
+        writes.0.store(holds, Ordering::Release);
+        if holds {
+            // The log refuses a block past its queue or its bounds, and has enough of them then.
+            let _ = turn.storage.probe_append(boot_ticks().unwrap());
+            let _ = turn.storage.with_suffix(|log| log.seal_cut());
+        }
+        if stands == Holds::Closed && naming {
+            flight = passes.flight().ok();
+            return true;
+        }
+        over
+    });
+    writes.1.store(true, Ordering::Release);
+    clients.unwrap().2.join().unwrap();
+    flight
 }
 
 /// A sample that finds the capture mutex held at its turn and at 1,024 later ones is left unread, and the span is held back

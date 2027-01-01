@@ -48,6 +48,8 @@ use super::gaps::{Idle, Views};
 use super::sizing::TIME_CEILING_NS;
 use super::tenure::{STORE_DEADLINE_US, Turn, VIEW_US};
 use super::witness::{Shown, Witness};
+use crate::storage::owner_fixture::TestPlatform;
+use crate::storage::{CaptureError, Storage};
 
 /// A serving turn's allowance in [`GAP_US`]. What a turn takes past it counts as time with no pass in flight.
 pub(super) const TURN_US: u64 = 5_000;
@@ -147,7 +149,7 @@ pub(super) enum Requests {
     Hits,
     /// Fills among them. The witness asks nothing in such a span: a suffix step that lost its try to the question can leave
     /// an end of the log where a fill meets it and is refused. The watch's reading of the owner's report tries the same
-    /// mutex in each serving turn of such a span as well.
+    /// mutex in each serving turn of such a span as well, and [`Passes::awaited`] does between a naming and the next start.
     Fills,
 }
 
@@ -221,6 +223,19 @@ impl Passes {
             turn.owed.set(true);
         }
         self.views.turn(at_us, turn.view_age_us, self.naming);
+    }
+
+    /// Hands the count of the gaps the storage's word on the pass behind the capture that the report named last, where that
+    /// count waits for its start. A span of fills alone asks it, behind [`turn`](Self::turn) of the same reading: one try of
+    /// the capture mutex in each serving turn from a naming to the next start. A capture that started answers as in flight
+    /// or, behind its end, as idle. A try that finds the mutex held shows no start.
+    pub(super) fn awaited(&mut self, storage: &Storage<TestPlatform>) {
+        if self.views.waits() {
+            let next = self.named().saturating_add(1);
+            let answer = storage.capture_side_len(next).map(drop);
+            let started = matches!(answer, Ok(()) | Err(CaptureError::Idle));
+            self.views.started(started);
+        }
     }
 
     /// One reading: the capture that the report names, of the tenure's own session, and the duties' counts. Returns

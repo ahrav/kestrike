@@ -28,11 +28,13 @@ enum Pass {
 }
 
 /// How the case's duties start a pass: at the policy's ceiling alone, or where the watch owes one. The second ones also send
-/// a step by need ahead of the pass.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// a step by need ahead of the pass. The last ones do so as well, and the store refuses half of their steps, as it does
+/// where another write came first: the duties then hold no read of the record until the next view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Starts {
     AtCeiling,
     Owed,
+    Refused,
 }
 
 /// The duties of a tenure in the order of their turn, and the passes that they ran.
@@ -51,8 +53,14 @@ struct Duties<'d> {
     owed: bool,
     started_us: u64,
     pass: Pass,
-    /// Each pass's start and the adoption of its Publish.
-    ran: Vec<(u64, u64)>,
+    /// Whether the duties hold a read of the record, which a start and a step ask.
+    read: bool,
+    /// Whether a step was refused since the last one that was not. The first refusal alone makes a view due at once.
+    retried: bool,
+    /// The turn of each pass's start, and the turn of the adoption of its Publish where it ended.
+    ran: Vec<(u64, Option<u64>)>,
+    /// The turn of each view's adoption.
+    viewed: Vec<u64>,
 }
 
 impl Duties<'_> {
@@ -73,12 +81,19 @@ impl Duties<'_> {
         match done.map(|(job, _)| job) {
             Some(Job::View { sent_us, names }) => {
                 (naming, self.sent_us) = (names != self.named, sent_us);
-                self.named = names;
+                (self.named, self.read) = (names, true);
+                self.viewed.push(now_us);
             }
-            Some(Job::Step) => stepped = true,
+            Some(Job::Step) if self.starts == Starts::Refused && (self.draw)(1) == 0 => {
+                (stepped, self.read) = (true, false);
+                if !std::mem::replace(&mut self.retried, true) {
+                    self.view_at = 0;
+                }
+            }
+            Some(Job::Step) => (stepped, self.retried) = (true, false),
             Some(Job::Publish) => {
                 (self.stored, self.pass) = (self.stored + 1, Pass::Landed);
-                self.ran.push((self.started_us, now_us));
+                self.ran.last_mut().unwrap().1 = Some(now_us);
             }
             None => {}
         }
@@ -93,8 +108,12 @@ impl Duties<'_> {
                 },
             );
         }
-        let need = self.starts == Starts::Owed && !stepped && (self.draw)(3) == 0;
-        if self.lane.is_none() && need {
+        let need = match self.starts {
+            Starts::AtCeiling => false,
+            Starts::Owed => (self.draw)(3) == 0,
+            Starts::Refused => true,
+        };
+        if self.lane.is_none() && self.read && need && !stepped {
             self.step(now_us);
         }
         let set_here = !matches!(self.lane, Some((Job::Step, _)));
@@ -102,11 +121,12 @@ impl Duties<'_> {
             Pass::Idle => {
                 let due = match self.starts {
                     Starts::AtCeiling => now_us >= self.started_us + CEILING_US,
-                    Starts::Owed => self.owed,
+                    Starts::Owed | Starts::Refused => self.owed,
                 };
-                match due && set_here {
+                match due && set_here && self.read {
                     true => {
                         (self.owed, self.started_us) = (false, now_us);
+                        self.ran.push((now_us, None));
                         let (least_us, more_us) = self.pass_us;
                         let until_us = now_us + least_us + (self.draw)(more_us);
                         Pass::Flies { until_us }
@@ -122,23 +142,68 @@ impl Duties<'_> {
             Pass::Ends => Pass::Idle,
             stands => stands,
         };
-        if self.lane.is_none() && now_us >= self.step_at {
+        if self.lane.is_none() && self.read && now_us >= self.step_at {
             self.step(now_us);
         }
         // The watch behind the turn.
         self.owed |= naming;
         naming
     }
+
+    /// What a span from `begin_us` to `end_us` counts, by the turns of this lane's own jobs. The gap between two passes runs
+    /// from the view ahead of the first one's Publish to the first view that names it or a later one and that stands at the
+    /// next one's start or behind it. A pass that started and did not end has no gap behind it.
+    fn counts(&self, (begin_us, end_us): (u64, u64)) -> Idle {
+        let (mut idle, mut edge): (Idle, Option<(u64, u64)>) = (Idle::default(), None);
+        let mut named_us = 0;
+        for (nth, (_, adopted_us)) in self.ran.iter().enumerate() {
+            let Some(adopted_us) = adopted_us else { break };
+            let ahead = self.viewed.iter().rfind(|at_us| *at_us < adopted_us);
+            let from_us = ahead.map_or(0, |at_us| *at_us);
+            let naming = self.viewed.iter().find(|at_us| *at_us > adopted_us);
+            let naming_us = naming.map_or(u64::MAX, |at_us| *at_us);
+            let next_us = self
+                .ran
+                .get(nth + 1)
+                .map_or(u64::MAX, |(start_us, _)| *start_us);
+            let to = (self.viewed.iter()).find(|at_us| **at_us >= naming_us.max(next_us));
+            let to_us = to.map_or(u64::MAX, |at_us| *at_us);
+            if naming_us != named_us {
+                idle.adopted += u64::from(from_us >= begin_us && naming_us <= end_us);
+            }
+            named_us = naming_us;
+            let (from_us, to_us) = (from_us.max(begin_us), to_us.min(end_us));
+            if from_us >= to_us {
+                continue;
+            }
+            edge = Some(match edge {
+                Some((first_us, last_us)) if from_us <= last_us => {
+                    idle.total_us += to_us.saturating_sub(last_us);
+                    (first_us, last_us.max(to_us))
+                }
+                _ => {
+                    (idle.gaps, idle.total_us) = (idle.gaps + 1, idle.total_us + to_us - from_us);
+                    (from_us, to_us)
+                }
+            });
+            let (first_us, last_us) = edge.unwrap_or_default();
+            idle.longest_us = idle.longest_us.max(last_us - first_us);
+        }
+        idle
+    }
 }
 
 /// Runs the duties of `starts` until a span of `length_us` has closed and a capture was named behind it, and returns what
-/// the span counted, with its true time with no pass in flight and the Publishes adopted inside it. The span opens behind
-/// the third naming, `later` turns on.
+/// the span counted, with the truth by the duties' own turns: what [`Duties::counts`] gives, and the time of the span with
+/// no pass in flight. The span opens behind the third naming, `later` turns on. Behind each turn the count hears whether
+/// the storage shows the next pass started, as the storage would answer of the capture behind the one named. Where `held`,
+/// one answer of four finds the capture mutex held. The last value is whether the age fell with each view that named no
+/// other capture.
 fn ran(
     draw: &mut dyn FnMut(u64) -> u64,
     (starts, job_us, pass_us, turn_us): (Starts, u64, (u64, u64), u64),
-    (later, length_us): (u64, u64),
-) -> (Idle, (u64, u64)) {
+    (later, length_us, held): (u64, u64, bool),
+) -> (Idle, (Idle, u64), bool) {
     let mut duties = Duties {
         draw,
         starts,
@@ -153,16 +218,29 @@ fn ran(
         owed: true,
         started_us: 0,
         pass: Pass::Idle,
+        read: true,
+        retried: false,
         ran: Vec::new(),
+        viewed: Vec::new(),
     };
     let (mut views, mut now_us) = (Views::default(), CEILING_US);
+    let (mut last_age_us, mut sees) = (u64::MAX, true);
     let (mut opens_in, mut begin_us, mut end_us) = (None, None, None);
     loop {
+        let views_seen = duties.viewed.len();
         let naming = duties.turn(now_us);
         // The watch reads behind the turn, which takes a part of the time to the next one.
         let turn_us = 2 + (duties.draw)(turn_us);
         let at_us = now_us + turn_us / 2;
-        views.turn(at_us, Some(at_us - duties.sent_us), naming);
+        let age_us = at_us - duties.sent_us;
+        let last_us = std::mem::replace(&mut last_age_us, age_us);
+        if duties.viewed.len() > views_seen {
+            *duties.viewed.last_mut().unwrap() = at_us;
+            sees &= naming || age_us < last_us;
+        }
+        views.turn(at_us, Some(age_us), naming);
+        let answers = !held || (duties.draw)(3) > 0;
+        views.started(answers && duties.ran.len() as u32 == duties.named + 1);
         match (begin_us, end_us) {
             (None, _) => {
                 if naming && duties.named >= 3 && opens_in.is_none() {
@@ -181,15 +259,16 @@ fn ran(
                 end_us = Some(at_us);
             }
             (Some(begin_us), Some(end_us)) if naming => {
-                let inside = |&(start_us, adopted_us): &(u64, u64)| {
-                    let (from_us, to_us) = (start_us.max(begin_us), adopted_us.min(end_us));
-                    to_us.saturating_sub(from_us)
+                let inside = |&(start_us, adopted_us): &(u64, Option<u64>)| {
+                    let to_us = adopted_us.map_or(end_us, |at_us| at_us.min(end_us));
+                    to_us.saturating_sub(start_us.max(begin_us))
                 };
                 let flown_us: u64 = duties.ran.iter().map(inside).sum();
-                let adopted =
-                    (duties.ran.iter()).filter(|(_, at_us)| (begin_us..=end_us).contains(at_us));
-                let truth = (end_us - begin_us - flown_us, adopted.count() as u64);
-                return (views.idle().unwrap(), truth);
+                let truth = (
+                    duties.counts((begin_us, end_us)),
+                    end_us - begin_us - flown_us,
+                );
+                return (views.idle().unwrap(), truth, sees);
             }
             _ => {}
         }
@@ -197,19 +276,26 @@ fn ran(
     }
 }
 
-/// Over 600 drawn spans the time counted is at least the time for which no pass of the case's own duties stood in flight.
-/// The duties run in the order of the product's turn, with one job at a time on their lane:
+/// Over 900 drawn spans the time counted is at least the time for which no pass of the case's own duties stood in flight,
+/// and where the watch sees each view and hears each answer it is exactly what the views around each gap take in. The
+/// passes that started and had not ended at the last reading are among them. The duties run in the order of the product's
+/// turn, with one job at a time on their lane:
 ///
-/// - Half of them start a pass at the ceiling alone and half where the watch owes one, with steps by need ahead of it.
+/// - A third of them start a pass at the ceiling alone and a third where the watch owes one, with steps by need ahead of it.
+/// - In the last third the store refuses half of the steps. Behind a refused step no pass starts until a view has read the
+///   record again, and that view's own turn sends the next step ahead of the start. So a view is no sign of a start.
 /// - In a third of the spans a job lasts up to 400 ms, 80 times the deadline of a store call, and in another third a turn
 ///   lasts up to 60 ms.
 /// - In a third the passes are short, so that a pass can end ahead of the ceiling and two views can name two captures.
 ///
-/// Where no job is longer than 10 ms and no turn than a millisecond, the count stays under 135 ms a gap, two view periods
-/// with their jobs, so it does not count the passes themselves.
+/// A held mutex hides one answer of four in every other group of spans, and a turn that is longer than the time between two
+/// views can adopt the later one with an age that reads no lower than the last one's, which shows no view. The count then
+/// goes on to a later view: it never counts less time than the views around each gap take in, and never a Publish more.
+/// Fifty spans or more of each kind of duties hide nothing.
 #[test]
 fn a_span_counts_at_least_the_time_with_no_pass_in_flight_and_no_pass_beside_it() {
     let mut state = 11_u64;
+    let mut exact = [0; 3];
     let mut draw = |below: u64| {
         state = state.wrapping_mul(6_364_136_223_846_793_005);
         state = state.wrapping_add(1);
@@ -219,46 +305,50 @@ fn a_span_counts_at_least_the_time_with_no_pass_in_flight_and_no_pass_beside_it(
             _ => (state >> 20) % (below + 1),
         }
     };
-    for nth in 0..600 {
-        let starts = [Starts::AtCeiling, Starts::Owed][nth % 2];
-        let job_us = [10 * MS, 400 * MS, 10 * MS][nth / 2 % 3];
-        let turn_us = [MS, MS, 60 * MS][nth / 2 % 3];
-        let long = nth / 6 % 3 < 2;
-        let pass_us = if long {
-            (400 * MS, 4_000 * MS)
-        } else {
-            (0, 30 * MS)
+    for nth in 0..900 {
+        let starts = [Starts::AtCeiling, Starts::Owed, Starts::Refused][nth % 3];
+        let job_us = [10 * MS, 400 * MS, 10 * MS][nth / 3 % 3];
+        let turn_us = [MS, MS, 60 * MS][nth / 3 % 3];
+        let pass_us = match nth / 9 % 3 {
+            2 => (0, 30 * MS),
+            _ => (400 * MS, 4_000 * MS),
         };
+        let held = nth / 27 % 2 == 1;
         let length_us = 100 * MS + draw(9_000 * MS);
         let later = draw(200);
         let run = (starts, job_us, pass_us, turn_us);
-        let (idle, (truth_us, adopted)) = ran(&mut draw, run, (later, length_us));
-        assert!(idle.total_us >= truth_us, "{nth}: {idle:?}, {truth_us} us");
-        assert!(idle.longest_us <= idle.total_us, "{nth}: {idle:?}");
-        let counted = idle.adopted..=idle.adopted + 2;
-        assert!(
-            counted.contains(&adopted),
-            "{nth}: {idle:?}, {adopted} adopted"
-        );
-        if long && (job_us, turn_us) == (10 * MS, MS) {
-            let most_us = idle.gaps * 135 * MS;
-            assert!(idle.total_us <= most_us, "{nth}: {idle:?}");
+        let (idle, (most, truth_us), sees) = ran(&mut draw, run, (later, length_us, held));
+        let told = format!("{nth}, {starts:?}: {idle:?} of {most:?}, {truth_us} us");
+        assert!(idle.total_us >= truth_us, "{told}");
+        match sees && !held {
+            true => {
+                exact[nth % 3] += 1;
+                assert_eq!(idle, most, "{told}");
+            }
+            false => {
+                assert!(idle.total_us >= most.total_us, "{told}");
+                assert!(idle.adopted <= most.adopted, "{told}");
+            }
         }
     }
+    assert!(exact.iter().all(|spans| *spans >= 50), "{exact:?}");
 }
 
 /// The count over views at 50 ms, worked by hand in milliseconds. The report names a capture at 1,000, at 1,050, at 1,500
-/// and at 2,000, and the span runs from 1,070 to 1,980.
+/// and at 2,000, and the span runs from 1,070 to 1,980. The pass behind the capture named at 1,050 starts at 1,110 and the
+/// one behind the capture named at 1,500 at 1,510, and the storage shows each of them from then on.
 ///
-/// - The gap behind the capture named at 1,050 goes on to 1,150: the view at 1,100 stands under a ceiling behind 1,050, by
-///   which the named pass had started. The span holds 80 of it.
+/// - The gap behind the capture named at 1,050 goes on to 1,150: no pass had started by the view at 1,100. The span holds
+///   80 of it.
 /// - The gap at 1,500 runs from the view at 1,450 to the one at 1,550.
 /// - The gap at 2,000 begins at the view at 1,950, and the span holds 30 of it. The view behind the close tells that.
 /// - Where a store call holds the view at 1,550 back to 1,730, its gap is 180 longer.
 /// - Where the view at 1,550 fails, no reading shows it, and its gap goes on to the view at 1,600.
+/// - Where refused steps hold the start back to 1,790, five views fall ahead of it and none of them ends the gap, which
+///   goes on to the view at 1,800. A count that takes one of them for the start's own sign is up to 250 short.
 #[test]
-fn a_gap_is_counted_from_the_view_ahead_of_its_naming_to_the_view_behind_it() {
-    let counted = |next: u64| {
+fn a_gap_is_counted_from_the_view_ahead_of_its_naming_to_the_view_behind_the_next_start() {
+    let counted = |next: u64, starts: u64| {
         let mut views = Views::default();
         let mut sent = 0;
         for ms in (50..=2_000).step_by(10) {
@@ -267,6 +357,7 @@ fn a_gap_is_counted_from_the_view_ahead_of_its_naming_to_the_view_behind_it() {
             }
             let naming = [1_000, 1_050, 1_500, 2_000].contains(&ms);
             views.turn(ms * MS, Some((ms - sent) * MS), naming);
+            views.started((1_110..1_500).contains(&ms) || (starts..2_000).contains(&ms));
             match ms {
                 1_070 => views.open(ms * MS),
                 1_980 => views.close(ms * MS),
@@ -282,9 +373,10 @@ fn a_gap_is_counted_from_the_view_ahead_of_its_naming_to_the_view_behind_it() {
         longest_us: longest * MS,
         adopted: 1,
     };
-    assert_eq!(counted(1_550), idle(80 + 100 + 30, 100));
-    assert_eq!(counted(1_730), idle(80 + 280 + 30, 280));
-    assert_eq!(counted(1_600), idle(80 + 150 + 30, 150));
+    assert_eq!(counted(1_550, 1_510), idle(80 + 100 + 30, 100));
+    assert_eq!(counted(1_730, 1_510), idle(80 + 280 + 30, 280));
+    assert_eq!(counted(1_600, 1_510), idle(80 + 150 + 30, 150));
+    assert_eq!(counted(1_550, 1_790), idle(80 + 350 + 30, 350));
 }
 
 /// Over a tenure of the simulated rig the last view's age falls in each turn whose report names another capture, and it
