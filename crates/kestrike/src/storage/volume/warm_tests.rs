@@ -199,6 +199,13 @@ fn written_keyed(
 /// The media, captured entries and units of [`written`] for its two objects, with the fill of key 1 begun at
 /// `version` where every fill of [`written`] begins at version 0.
 fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
+    written_at(&[(1, version, 40), (2, 0, 40)])
+}
+
+/// Media holding one published object for each `(n, version, len)` of `keyed`, `len` body bytes under key `n` in a
+/// fill begun at `version`, written on [`narrow`], with the writer's captured entries and its free and placeable
+/// units.
+fn written_at(keyed: &[(u8, u64, usize)]) -> (Media, Vec<CaptureEntry>, (u64, u64)) {
     use super::super::super::publication_tests::DEADLINE;
     use super::super::super::publish_tests::{TRIES, budget};
     use super::super::super::writable_tests::reserve_at;
@@ -206,8 +213,8 @@ fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64
     let storage = narrow();
     let buffers = arena_with(4, 9);
     let mut dev = Device::over(&storage, &buffers, Rc::clone(&store));
-    for (n, version) in [(1, version), (2, 0)] {
-        let (key, body) = (key(n), [n; 40]);
+    for &(n, version, len) in keyed {
+        let (key, body) = (key(n), vec![n; len]);
         let version = super::super::super::CacheVersion(version);
         let mut fill = reserve_at(&storage, &key, version, 4, body.len()).unwrap();
         dev.fill(&mut fill, &payload(&key, &body));
@@ -220,7 +227,7 @@ fn written_with_key_one_at(version: u64) -> (Media, Vec<CaptureEntry>, (u64, u64
     }
     storage.start_capture(1024, true, 1024).unwrap();
     let entries = drain(&storage);
-    assert_eq!(entries.len(), 2);
+    assert_eq!(entries.len(), keyed.len());
     (store, entries, units(&storage))
 }
 
@@ -5553,26 +5560,35 @@ fn loaded_under(pages: &[CoveragePage; 4]) -> (Counts, Vec<Shown>) {
     loaded_from(narrow, written(2), 0, pages)
 }
 
-/// Runs a warm load of the two entries a writer captured, handed with its media and its units as [`written`] returns
-/// them, on a relaunch of `make` under the coverage of `pages`, the values of the pages in page order, to `Live`.
-/// Asserts as premises that keys 1 and 2 lie on pages 2 and 0 and that the captured entry of key 1 stands at version
-/// `first` and
-/// that of key 2 at version 0, then that the load ends open and that its recovery report holds the warm attempt's own
-/// installed and omitted counts. Returns what the load counted and what a read of each captured key showed, in key
-/// order.
+/// [`loaded_on`] for the two entries a writer captured, handed with its media and its units as [`written`] returns
+/// them. Asserts as premises that keys 1 and 2 lie on pages 2 and 0 and that the captured entry of key 1 stands at
+/// version `first` and that of key 2 at version 0.
 fn loaded_from(
     make: fn() -> Storage<TestPlatform>,
     (store, entries, writer): (Media, Vec<CaptureEntry>, (u64, u64)),
     first: u64,
     pages: &[CoveragePage; 4],
 ) -> (Counts, Vec<Shown>) {
-    use super::super::super::cache::coverage::{Coverage, page_of};
+    use super::super::super::cache::coverage::page_of;
     assert_eq!([1, 2].map(|n| page_of(&key(n), PAGES)), [ONE.0, TWO.0]);
     let mut captured: Vec<_> = (entries.iter())
         .map(|entry| (entry.key, entry.version))
         .collect();
     captured.sort();
     assert_eq!(captured, [(key(1), first), (key(2), 0)]);
+    loaded_on(make, (store, entries, writer), pages)
+}
+
+/// Runs a warm load of the entries a writer captured, handed with its media and its units as [`written`] returns
+/// them, on a relaunch of `make` under the coverage of `pages`, the values of the pages in page order, to `Live`.
+/// Asserts that the load ends open and that its recovery report holds the warm attempt's own installed and omitted
+/// counts. Returns what the load counted and what a read of each captured key showed, in key order.
+fn loaded_on(
+    make: fn() -> Storage<TestPlatform>,
+    (store, entries, writer): (Media, Vec<CaptureEntry>, (u64, u64)),
+    pages: &[CoveragePage; 4],
+) -> (Counts, Vec<Shown>) {
+    use super::super::super::cache::coverage::Coverage;
     relaunch_under(
         make,
         &store,
@@ -5860,6 +5876,121 @@ fn a_load_omits_the_members_of_its_saturated_pages_under_every_routing_of_its_en
             );
         }
     }
+}
+
+/// The keys a drawn load can publish: eight that [`PAGES`] places on the page of key 1, and eight that it places on
+/// the page of key 2. None of them saturates a page.
+const DRAWN: [(u16, [u8; 8]); 2] = [
+    (ONE.0, [1, 10, 11, 13, 20, 26, 31, 35]),
+    (TWO.0, [2, 19, 22, 27, 33, 37, 44, 46]),
+];
+
+/// The seeds of the drawn loads. The first saturates the page of key 1 alone, and the second saturates both pages.
+const SEEDS: [u64; 2] = [4, 0];
+
+/// What a seed draws for one load: the key, the version its fill begins at and the body length of each object the
+/// writer publishes, in key order, and whether the page of key 1 and the page of key 2 are saturated.
+#[derive(Debug)]
+struct Drawn {
+    keyed: Vec<(u8, u64, usize)>,
+    saturated: [bool; 2],
+}
+
+/// The draw of `seed`: three to eight distinct keys of [`DRAWN`], so two at least lie on one page, each at version 0
+/// or at one of 1 to [`LATER`] with equal odds and with 1 to 200 body bytes, the fixture's cap; and one page
+/// saturated, the other, or both.
+fn drawn(seed: u64) -> Drawn {
+    let mut rng = crate::storage::seeded::SplitMix64::new(seed);
+    let mut keys = DRAWN.map(|(_, keys)| keys).concat();
+    let count = 3 + rng.below(6);
+    let object = |_| {
+        let n = keys.swap_remove(rng.below(keys.len() as u64) as usize);
+        let version = rng.below(2) * (1 + rng.below(LATER));
+        (n, version, 1 + rng.below(200) as usize)
+    };
+    let mut keyed: Vec<_> = (0..count).map(object).collect();
+    keyed.sort_unstable();
+    let pages = 1 + rng.below(3);
+    Drawn {
+        keyed,
+        saturated: [pages & 1 != 0, pages & 2 != 0],
+    }
+}
+
+/// A warm load that is handed a coverage with a saturated page serves each captured entry off the saturated pages its
+/// exact published bytes, at the entry's drawn length and version, and omits and counts each one on them. For each
+/// of [`SEEDS`] the load ends open and the judge accepts what it showed for every captured key against the page
+/// values and the published bytes, which the case writes from the draw; the load installs the entries off the
+/// saturated pages, omits those on them and leaves one unit free for each omitted entry. Asserts as premises that
+/// each page holds its keys of [`DRAWN`], that the captured keys and versions are the drawn ones, and that the seeds
+/// give each of four kinds of draw: two entries on a saturated page, two on an unsaturated page beside a saturated
+/// one, a later version off the saturated pages, and both pages saturated. Held to published bytes that differ in
+/// one byte of one drawn entry off the saturated pages, the first load fails by the judge's second rule. A storage
+/// draws its hash keys from the host when it starts, so a seed fixes the draw and not the routing of its entries.
+#[test]
+fn a_load_serves_each_drawn_entry_off_its_saturated_pages_its_bytes_and_omits_the_others() {
+    use super::super::super::cache::coverage::page_of;
+    for (page, keys) in DRAWN {
+        assert_eq!(keys.map(|n| page_of(&key(n), PAGES)), [page; 8], "premise");
+    }
+    let mut kinds = [false; 4];
+    for seed in SEEDS {
+        let draw = drawn(seed);
+        let [one, two] = [ONE, TWO].map(|page| saturating(page).1);
+        let value = |at: usize, value: CoveragePage| match draw.saturated[at] {
+            true => value,
+            false => CoveragePage::default(),
+        };
+        let pages = paged(value(1, two), value(0, one));
+        let (store, entries, writer) = written_at(&draw.keyed);
+        let mut captured: Vec<_> = (entries.iter())
+            .map(|entry| (entry.key, entry.version))
+            .collect();
+        captured.sort();
+        let keyed = draw.keyed.iter();
+        let begun: Vec<_> = (keyed.clone())
+            .map(|&(n, version, _)| (key(n), version))
+            .collect();
+        assert_eq!(captured, begun, "premise, seed {seed}: {draw:?}");
+        let mut published: Vec<_> = (keyed.clone())
+            .map(|&(n, _, len)| (key(n), payload(&key(n), &vec![n; len])))
+            .collect();
+        let (counts, shown) = loaded_on(narrow, (store, entries, writer), &pages);
+        assert_eq!(
+            judged(&shown, &pages, &published),
+            Ok(()),
+            "seed {seed}: {draw:?}"
+        );
+        // The drawn entries on the page of key 1 and on the page of key 2.
+        let on = DRAWN.map(|(_, keys)| keyed.clone().filter(|(n, ..)| keys.contains(n)).count());
+        let omitted = (0..2).filter(|&at| draw.saturated[at]).map(|at| on[at]);
+        let omitted = omitted.sum::<usize>() as u64;
+        assert_eq!(
+            (counts.installed, counts.omitted, counts.freed),
+            (captured.len() as u64 - omitted, omitted, omitted),
+            "seed {seed}: {draw:?}"
+        );
+        let served = |n: &u8| (0..2).any(|at| !draw.saturated[at] && DRAWN[at].1.contains(n));
+        kinds[0] |= (0..2).any(|at| draw.saturated[at] && on[at] > 1);
+        kinds[1] |= (0..2).any(|at| !draw.saturated[at] && on[at] > 1);
+        kinds[2] |= keyed
+            .clone()
+            .any(|(n, version, _)| *version > 0 && served(n));
+        kinds[3] |= draw.saturated == [true; 2];
+        if seed == SEEDS[0] {
+            let at = (keyed.clone()).position(|(n, ..)| served(n));
+            published[at.expect("premise: an entry off the saturated page")].1[0] ^= 1;
+            assert_eq!(
+                judged(&shown, &pages, &published),
+                Err("a captured key that nothing excludes is missing or is served other bytes"),
+                "held to published bytes that differ in one byte, seed {seed}: {draw:?}"
+            );
+        }
+    }
+    assert_eq!(
+        kinds, [true; 4],
+        "premise: the seeds give each kind of draw"
+    );
 }
 
 /// A withdrawal that completes just before a stage's pool-gate try-lock is seen by the stage's read under the gate:
