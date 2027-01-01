@@ -41,7 +41,7 @@ pub(super) fn run(
     (reads, order)
 }
 
-/// The volume of a shard that [`apart`] moved off the fixture's shared volume.
+/// The volume that [`apart`] gives a shard, which no record of [`World::new`] names.
 pub(super) const APART: &str = "vol-0e";
 
 /// Puts shard `at` on [`APART`], a volume of its own, which the listing shows attached to the instances of the

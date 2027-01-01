@@ -6,12 +6,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 use crate::failover::arbiter::Partition;
 use crate::failover::records::Host;
-use crate::failover::records::{ERA, NamedCheckpoint, ShardRecord, VolumeId};
-use crate::failover::report::tests::{bare, unavailable_headroom, unobserved};
+use crate::failover::records::{ERA, NamedCheckpoint, Record, ShardRecord, VolumeId};
+use crate::failover::report::tests::{bare, unavailable_headroom, unobserved, writer_for};
 use crate::failover::report::{
-    BuildIdentity, Exit, ExitOperation, ExitStatus, Gauge, Headroom, Health, HostReport, HostState,
-    Metadata, Phase, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume, Retention,
-    VolumeEntry, Withdrawal, WriterId,
+    BuildIdentity, Ended, Exit, ExitOperation, ExitStatus, Gauge, Headroom, Health, HostReport,
+    HostState, Metadata, Phase, RecordedRole, Recovery, RecoveryKind, RecoveryOutcome, Resume,
+    Retention, SCHEMA, VolumeEntry, Withdrawal, WriterId,
 };
 use crate::failover::serving::State as Serving;
 use crate::failover::sim::{host, instance_of_host};
@@ -37,6 +37,7 @@ mod ends_beside;
 mod gate;
 mod handed;
 mod handover;
+mod held_restart;
 mod histories;
 mod hits_kept;
 mod hits_waves;
@@ -244,6 +245,7 @@ pub(crate) struct World {
     pub(crate) states: BTreeMap<Shard, (ShardState, Option<Blocker>)>,
     pub(crate) entries: BTreeMap<Shard, VolumeEntry>,
     pub(crate) inputs: Inputs,
+    /// Shards whose named standby holds no enrolled pair. A record that names no standby reads no enrolled pair either.
     pub(crate) unenrolled: Vec<Shard>,
     pub(crate) unlisted: Vec<Shard>,
     /// Shards whose named standby reports its standby entry for another volume than the record's active one.
@@ -286,7 +288,7 @@ pub(crate) fn volume(name: &str) -> VolumeId {
 /// The volume of [`sixth`].
 pub(crate) const SIXTH: &str = "vol-06";
 
-/// A record of shard 6 on a volume of its own; the fixture's other records share one volume.
+/// A record of shard 6, which [`World::new`] leaves out, on a volume of its own.
 pub(crate) fn sixth(owner: u64, standby: u64) -> ShardRecord {
     ShardRecord {
         active: volume(SIXTH),
@@ -317,8 +319,20 @@ pub(crate) fn placed(partition: u32, color: Color) -> Placement {
     }
 }
 
+/// The recovery part of an entry whose last recovery, of `kind`, completed, or of a process that ran none: a report
+/// states a kind beside each outcome.
+pub(crate) fn completed_by(kind: Option<RecoveryKind>) -> Recovery {
+    kind.map_or(Recovery::UNAVAILABLE, |kind| Recovery {
+        kind: Some(kind),
+        outcome: Some(RecoveryOutcome::Completed),
+        ..Recovery::UNAVAILABLE
+    })
+}
+
+/// The entry of `record`'s owner in service, whose first start on the volume ran no restart, takeover or lineage arm.
+/// It holds counts that a report carries from a later schema than the one [`World::new`] gives its hosts.
 pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
-    VolumeEntry {
+    let entry = VolumeEntry {
         volume: record.active,
         shard: record.shard,
         tenure: Some((
@@ -331,12 +345,12 @@ pub(crate) fn serving_entry(record: &ShardRecord) -> VolumeEntry {
         read_defects: Some(0),
         metadata: Some(Metadata::Open),
         retention: kept(),
-        recovery: Recovery {
-            outcome: Some(RecoveryOutcome::Completed),
-            ..Recovery::UNAVAILABLE
-        },
+        recovery: completed_by(Some(RecoveryKind::Fresh)),
         ..bare("vol-0a", RecordedRole::Owner)
-    }
+    };
+    let encoded = entry.encode().err();
+    assert_eq!(encoded, None, "a report of this build carries the entry");
+    entry
 }
 
 /// The entry a waiting standby publishes for `record`: phase `Standby` and the standby role on the record's active
@@ -402,9 +416,59 @@ impl World {
             listed: None,
         };
         for (number, owner, standby) in [(1, 1, 3), (2, 2, 4), (3, 3, 1), (4, 4, 2), (5, 1, 4)] {
-            world.put(shard_record(number, owner, Some(standby)));
+            world.put(ShardRecord {
+                active: volume(&format!("vol-0{number}")),
+                ..shard_record(number, owner, Some(standby))
+            });
         }
         world
+    }
+
+    /// This world with each host's report in the schema that this build writes.
+    pub(crate) fn current(mut self) -> Self {
+        for hosted in self.hosts.values_mut() {
+            hosted.schema = SCHEMA;
+        }
+        self
+    }
+
+    /// Asserts that the product reads what a tick of a [`World::current`] zone is given: a record's reader decodes each
+    /// shard record, and a report's writer seals each host's report, which refuses an entry that the schema cannot
+    /// carry and a second entry of one volume. The writer numbers the reports that it seals, so the sequence that the
+    /// fixture gives a report is held here to the rule of the report's reader, which refuses the sequence 0.
+    pub(crate) fn assert_readable(&self) {
+        for record in self.records.values() {
+            assert_eq!(ShardRecord::decode(&record.encode()), Ok(*record));
+        }
+        let period = core::num::NonZeroU64::new(1_000).unwrap();
+        for &number in self.hosts.keys() {
+            let report = self.report(number);
+            assert_eq!(report.schema, SCHEMA, "{number:?}");
+            assert_ne!(report.sequence, 0, "{number:?}");
+            let sealed = writer_for(number, &[0xA5; 32], report.writer.boot, period).seal(
+                &report.host,
+                &report.entries,
+                report.sealed_at_us,
+                0,
+            );
+            assert_eq!(sealed.err(), None, "{number:?}: {:?}", report.entries);
+        }
+    }
+
+    /// A host that can stand by for a shard that went from `from` to `to`: neither of the two, and of the color of
+    /// `from` where the zone has one.
+    pub(crate) fn bystander(&self, from: Host, to: Host) -> Host {
+        let color = |at: &Host| self.hosts[at].placement.color;
+        (self.hosts.keys().copied())
+            .filter(|&at| at != from && at != to)
+            .min_by_key(|at| (color(at) != color(&from), *at))
+            .expect("the fixture zone has a third host")
+    }
+
+    /// The end label beside the lineage recovery of a transfer's target on `at`: the target's wait ended as the record
+    /// named it owner. A report carries the label from schema 10 on.
+    pub(crate) fn role_changed(&self, at: Host) -> Option<Ended> {
+        (self.hosts[&at].schema >= 10).then_some(Ended::RoleChanged)
     }
 
     pub(crate) fn put(&mut self, record: ShardRecord) {
@@ -518,7 +582,7 @@ impl World {
                     record: (!self.unread.contains(&record.shard)).then_some(record),
                     state,
                     blocker,
-                    enrolled: !self.unenrolled.contains(&record.shard),
+                    enrolled: record.standby.is_some() && !self.unenrolled.contains(&record.shard),
                     capped: self.capped.contains(&record.shard),
                     completable: (self.completable.get(&record.shard))
                         .map_or(Some(true), |read| *read),
@@ -545,20 +609,33 @@ impl World {
 
     /// Completes `action`: a restart bumps the record once on its host; a transfer has its outgoing owner report
     /// the exit exited behind its planned withdrawal, writes the transfer's tenure, and its target's own bump one
-    /// above it, where the target's entry reports the completed lineage recovery of that bump.
+    /// above it, where the target's entry reports the completed lineage recovery of that bump and a third host stands
+    /// by for it, so the outgoing owner's report holds its departed entry alone of the shard's volume. A host reports
+    /// one entry of a volume, so the target's role and the new standby's each take the place of the entry that an
+    /// earlier handoff of the shard left on that host. Each entry states the kind of the recovery behind its bump.
     pub(crate) fn complete(&mut self, action: &Action) {
         let (at, ..) = action.shard;
-        let (serving, bumps, kind) = match action.kind {
-            ActionKind::Restart { .. } => (action.host, 1, None),
+        let (serving, bumps, kind, ended) = match action.kind {
+            ActionKind::Restart { .. } => (action.host, 1, RecoveryKind::Restart, None),
             ActionKind::Transfer { target } => {
                 let left = departed(self.entries[&at], action.id);
                 self.departed.push((action.host, left));
-                (target, 2, Some(RecoveryKind::Lineage))
+                let ended = self.role_changed(target);
+                (target, 2, RecoveryKind::Lineage, ended)
             }
         };
+        let moved = serving != action.host;
+        let bystander = moved.then(|| self.bystander(action.host, serving));
         let record = self.records.get_mut(&at).unwrap();
+        if let Some(standby) = bystander {
+            let active = record.active;
+            self.departed.retain(|(host, entry)| {
+                entry.volume != active || (*host != serving && *host != standby)
+            });
+        }
         record.attempts += bumps;
         record.owner = serving;
+        record.standby = bystander.or(record.standby);
         let session = session_of(record.generation.get() as u32, record.attempts * 2);
         record.checkpoint = Some(NamedCheckpoint {
             session,
@@ -566,7 +643,8 @@ impl World {
         });
         let record = *record;
         let mut entry = serving_entry(&record);
-        entry.recovery.kind = kind;
+        entry.recovery.kind = Some(kind);
+        entry.ended = ended;
         self.entries.insert(at, entry);
         let reported = self.hosts[&serving].digest;
         self.renew(serving);
@@ -648,19 +726,19 @@ pub(crate) fn exit(operation: ExitOperation, status: ExitStatus) -> Option<Exit>
     Some(Exit { operation, status })
 }
 
-/// The fixture's entry for the outgoing owner of a completed transfer: `owned`, the fixture's serving entry, with
-/// no role, no serving state and no recovery part, the exit of `id` exited and the planned cause. It is the
-/// fixture's shape and no entry an owner reports: an owner's entry holds its authority's state beside the cause.
-/// The gate's first kept reading takes the exit's label and the cause and reads no state.
+/// The entry that the outgoing owner of a completed transfer leaves: `owned`, its serving entry, with no role and no
+/// recovery part, its authority withdrawn for the plan and the exit of `id` exited.
 pub(crate) fn departed(owned: VolumeEntry, id: ExitOperation) -> VolumeEntry {
-    VolumeEntry {
+    let entry = VolumeEntry {
         role: None,
-        serving: None,
+        serving: Some(Serving::Withdrawn),
         exit: exit(id, ExitStatus::Exited),
         withdrawal: Some(Withdrawal::Planned),
         recovery: Recovery::UNAVAILABLE,
         ..owned
-    }
+    };
+    assert_eq!(entry.encode().err(), None, "{entry:?}");
+    entry
 }
 
 pub(crate) fn resumed_in_place(world: &mut World, action: &Action, operation: ExitOperation) {
