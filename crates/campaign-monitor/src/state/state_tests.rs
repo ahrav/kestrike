@@ -1154,6 +1154,80 @@ fn going_back_restores_a_signal_focus_whose_subjects_grew_while_it_was_on_the_st
     assert_eq!(listed, vec![id(1), id(2), id(3)]);
 }
 
+/// Selects the first row of Signals that `detector` raised and opens its
+/// jobs.
+fn open_signal(app: &mut App, detector: &str) {
+    app.tab = Tab::Signals;
+    let row = app
+        .signals()
+        .iter()
+        .position(|signal| signal.detector == detector)
+        .unwrap();
+    app.select(row);
+    press(app, KeyCode::Enter);
+}
+
+/// The signal's key changes with its jobs, and a worse signal takes its old
+/// row at the same poll. `f` drops the focus and leaves the return point, so
+/// the return point has to follow the signal without it.
+#[test]
+fn back_and_enter_reopen_a_signal_that_gained_a_job_at_a_poll() {
+    let first = settled(1, "a", "unsuccessful");
+    for clear_the_focus in [false, true] {
+        let mut app = Monitor::new();
+        app.feed(snapshot(vec![first.clone()]), Duration::ZERO);
+        open_signal(&mut app, "outcome");
+        assert_eq!(listed_ids(&app), vec![id(1)]);
+        if clear_the_focus {
+            press(&mut app, KeyCode::Char('f'));
+        }
+        let grown = vec![
+            first.clone(),
+            settled(2, "b", "unsuccessful"),
+            settled(3, "c", "engine-failure"),
+        ];
+        app.feed(snapshot(grown), Duration::ZERO);
+        control(&mut app, 'o');
+        let returned = app.signals()[app.selected()].title.clone();
+        press(&mut app, KeyCode::Enter);
+        let mut listed = listed_ids(&app);
+        listed.sort();
+        assert_eq!(
+            listed,
+            vec![id(1), id(2)],
+            "back returned to {returned:?}, focus cleared: {clear_the_focus}"
+        );
+    }
+}
+
+/// The signal names job 1, then jobs 1 and 2, then job 2 alone. Only its
+/// jobs at the poll between lead from the first set to the last.
+#[test]
+fn going_back_lists_the_held_job_after_two_polls_changed_the_signal_on_the_stack() {
+    let held = |n| json!({"id": id(n), "held": "awaiting capture"});
+    let steady = settled(3, "steady", "pass");
+    let mut app = Monitor::new();
+    app.feed(snapshot(vec![held(1), steady.clone()]), Duration::ZERO);
+    open_signal(&mut app, "held-record");
+    assert_eq!(listed_ids(&app), vec![id(1)]);
+    press(&mut app, KeyCode::Char('3'));
+    press(&mut app, KeyCode::Enter);
+    assert_eq!(listed_ids(&app), vec![id(3)]);
+    for jobs in [
+        vec![held(1), held(2), steady.clone()],
+        vec![settled(1, "first", "pass"), held(2), steady],
+    ] {
+        app.feed(snapshot(jobs), Duration::ZERO);
+    }
+    control(&mut app, 'o');
+    press(&mut app, KeyCode::Char('4'));
+    let listed: Vec<(String, &str)> = (0..app.listed.len())
+        .map(|row| app.job(row).unwrap())
+        .map(|(job, outcome)| (job.id.clone(), outcome.label.as_str()))
+        .collect();
+    assert_eq!(listed, [(id(2), "held")]);
+}
+
 #[test]
 fn f_clears_a_focus_and_the_back_stack_keeps_at_most_its_depth() {
     let mut app = profiles(3);

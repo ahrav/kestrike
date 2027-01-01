@@ -536,6 +536,37 @@ fn the_trend_plots_attempt_counts_once_two_samples_exist() {
 }
 
 #[test]
+fn the_jobs_title_counts_a_focused_signals_jobs_after_a_poll_adds_one() {
+    use crate::tui::keymap::Action;
+    let first = job(1, "a", "unsuccessful");
+    let mut app = app(vec![first.clone()], json!({}));
+    app.update(Action::Open(Tab::Signals));
+    app.selections[Tab::Signals.index()] = app
+        .signals()
+        .iter()
+        .position(|signal| signal.detector == "outcome")
+        .unwrap();
+    app.update(Action::Drill);
+    let title = |app: &App| {
+        let shown = screen(app, 120, 40);
+        let line = shown.lines().find(|line| line.contains(" jobs · focus "));
+        line.expect("Jobs names its focus").to_owned()
+    };
+    let before = title(&app);
+    assert!(
+        before.contains("1 of 1 jobs · focus unsuccessful in 1 job(s)"),
+        "{before}"
+    );
+    let grown = json!({"jobs": [first, job(2, "b", "unsuccessful")]});
+    app.feed(parsed(grown), Duration::ZERO);
+    let after = title(&app);
+    assert!(
+        after.contains("2 of 2 jobs · focus unsuccessful in 2 job(s)"),
+        "{after}"
+    );
+}
+
+#[test]
 fn jobs_columns_appear_as_the_table_widens() {
     let mut app = app(vec![job(0, "get", "violation")], json!({}));
     app.tab = Tab::Jobs;

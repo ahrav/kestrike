@@ -1,8 +1,8 @@
 //! The terminal monitor's state: the derived snapshot shown, and the
 //! navigation, search and drill-down state that keys change. A new
 //! [`Derived`] replaces the shown one whole in [`App::apply`], which then
-//! rebuilds `listed` and the focused job set, so both always describe the
-//! snapshot shown.
+//! rebuilds `listed` and the job set of every focus, those on the back
+//! stack included, so all describe the snapshot shown.
 
 pub mod derived;
 mod fetched;
