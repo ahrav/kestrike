@@ -359,7 +359,8 @@ native calls, the kernel's write of the reset and the caller's stop come on
 top, and the value is set above them: a `--teardown-ms` below such a sum
 can park a client whose stop was right and slow. Behind a refused start,
 whose release resets the claimed network function, that reset stands under
-the same deadline: each of its two waits pauses until the device's status
+the same deadline: each of its two waits pauses, while status reads
+succeed, until the device's status
 reads as the wait wants or its pauses reach or pass the reset timeout the
 device states, so the pauses of one wait can sum to a little more than that
 timeout, by less than its last pause. The value is sized for that whole

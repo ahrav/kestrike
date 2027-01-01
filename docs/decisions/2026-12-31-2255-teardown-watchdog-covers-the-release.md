@@ -40,8 +40,7 @@ range.
   shows the function's probe or is empty (`stop_allowed` of
   `native/dataplane.rs` and of `native/bringup.rs`). Where a reading
   shows either, as on a host with an IOMMU, a function with no port does
-  not count as probed: it is read and not written, and one whose bus
-  mastering reads on holds the release as `Unproven`. A
+  not count as probed. A
   stop that fails under a claim is `Unproven` on every host.
   The entry of 2026-12-27 under "The hosted client"
   in [Decisions](../DECISIONS.md), which has a claimed function asked once
