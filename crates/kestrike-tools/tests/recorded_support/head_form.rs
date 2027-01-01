@@ -223,17 +223,21 @@ fn held_names<'a>(row: &'a Object, scenario: &str, legal: bool) -> Vec<&'a str> 
     }
 }
 
-/// `named_run` writes a recorded run line with the names of the situations it reached, in brackets
-/// behind its two counts: as many names as it counts reached, from `held` of the line's scenario and
-/// of whether its profile is the legal one, in their order and from the first again where the count
-/// passes them, and `first` for each place where `held` gives none. The rule finds a run line by its
-/// delimiters and checks no other syntax of it: the line starts with `fleet: scenario `, holds
-/// `; identity `, and ahead of the last of those `; situations ` with two counts of ASCII digits joined
-/// by ` of `; the scenario is the word behind the start, and the profile is the last of the words that
-/// remain behind the scenario's, ahead of the first `: ` behind the start. Where none remains, the rule
-/// asks `held` as for a profile other than the legal one: in a line that starts with
-/// `fleet: scenario legal: ` the word `legal` is the scenario. It returns `None` for every other line,
-/// and for one that counts more than [`MOST_NAMED`] situations reached.
+/// `named_run` writes a recorded run line with names of situations in brackets behind its two
+/// counts: as many names as the line counts reached, the first of the list that `held` gives for the
+/// line's scenario and for whether its profile is the legal one, in the list's order and from the
+/// first again where the count passes the list, and `first` for each place where `held` gives none.
+/// The helper reads no run: the names are the list's first and not those a run reached. The rule
+/// finds a run line by its delimiters and checks no other syntax of it: the line starts with
+/// `fleet: scenario `, holds `: ` behind that start and `; identity `, and ahead of the last
+/// `; identity ` the last `; situations ` with two counts of ASCII digits joined by ` of `. The text
+/// between the start and the first `: ` behind it is cut at each space: the first field is the
+/// scenario, and the profile is the legal one only where the last of the fields that remain is
+/// exactly `legal`. The rule trims no field and skips no empty one, so it asks `held` as for a
+/// profile other than the legal one where a space stands between `legal` and the colon, which
+/// leaves an empty last field, and where no field remains: in a line that starts with
+/// `fleet: scenario legal: ` the word `legal` is the scenario. It returns `None` for every other
+/// line, and for one that counts more than [`MOST_NAMED`] situations reached.
 pub(crate) fn named_run<'a>(
     line: &str,
     first: &'a str,

@@ -665,6 +665,8 @@ fn situation_reasons(line: &Text, reaching: &BTreeMap<&str, u64>, reasons: &mut 
     let names: BTreeSet<&str> = counted.keys().chain(reaching.keys()).copied().collect();
     for name in names {
         let reached = reaching.get(name);
+        // The word `runs` in the two reasons below counts the places in which the run lines name the
+        // situation, as `reaching` holds them: a run line that names it twice counts twice.
         let runs = reached.copied().unwrap_or(0);
         let reason = |before: &str, after: String| {
             let mut reason = String::with_capacity(before.len() + name.len() + after.len());

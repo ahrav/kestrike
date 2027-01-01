@@ -258,10 +258,13 @@ impl<'a> Fixture<'a> {
 
 /// The lines a passing run of a case prints, in the order of its entry's items. An array `[first, end)` is that
 /// span of [`WITNESSES`], the recorded lines as the head's judge reads them; a string is a literal line, taken as
-/// written. The literal form is for
-/// a case whose lines the recording does not hold: such a line is copied, byte for byte, from a credited run of the
-/// lane, and it is one line as the judge splits a run's output, so a string that `Text::splitlines` does not give
-/// back whole as its one line is refused: an empty string, and one that holds a line terminator of that rule.
+/// written. The table names each line under the test that prints it. The literal form is for a line that the
+/// recording does not hold as a credited run of the lane prints it: each line of a case or of a scenario that the
+/// recording holds no line of, the digest rows among them, and a line in the place of a recorded one that such a
+/// run prints otherwise, as the run lines of `stall`, `impaired-brief` and `zone-paused` and the closing lines
+/// whose counts changed. Such a line is copied, byte for byte, from a credited run of the lane, and it is one line
+/// as the judge splits a run's output, so a string that `Text::splitlines` does not give back whole as its one
+/// line is refused: an empty string, and one that holds a line terminator of that rule.
 pub(super) fn witness_lines(entry: &Value) -> Vec<&str> {
     let mut lines = Vec::new();
     for item in items(entry) {
