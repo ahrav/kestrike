@@ -11,7 +11,7 @@ use super::environment::assignments;
 use super::options::{Options, read};
 use super::role::{Execution, answer};
 use crate::args::Parsed;
-use crate::environ::Environ;
+use crate::environ::{self, Environ};
 use crate::fixtures::close;
 use crate::hardware_host::{Kernel, Observer, System};
 use crate::hardware_lane as hl;
@@ -19,7 +19,7 @@ use crate::host_stop::{Delivered, Record};
 use crate::json::{Object, Value};
 use crate::process::Interrupt;
 use crate::test_run::{Request, Run};
-use crate::text::{Text, text};
+use crate::text::{Text, is_line_break, text};
 use crate::{paths, shell};
 
 /// `boot` names the file containing the boot identity. Preflight accepts these paths before host inspection.
@@ -220,6 +220,7 @@ fn prepare<'a>(
         None => Value::Null,
     };
     let request = request(args)?;
+    announceable(args, &request.artifacts, ambient)?;
     let run_artifacts = request.artifacts.clone();
     let run = Run::new(request, interrupt, ambient).locked();
     Ok(Prepared {
@@ -246,6 +247,69 @@ fn request(args: &Options) -> Result<Request, Failure> {
         run_id: args.run_id.clone(),
         lane: format!("hardware-{}-{}", args.profile, args.role),
     })
+}
+
+/// A role announces its receipt as the line `receipt: <path>`, with the path's bytes as they
+/// are, and two readers take the path back from that line: `sent_kill` of the sweep, which
+/// decides from the receipt whether the host is held, and the fault controller's scan of its
+/// case log. `announceable` refuses a role whose receipt's path one of them would not give back
+/// whole, so a reader opens the receipt the role saved or no file. The sweep's hold of the host
+/// for every receipt it cannot read stands: a role refused here writes no receipt line.
+///
+/// It refuses two kinds of text, each read from the readers as they stand:
+///
+/// - a code point for which [`is_line_break`] holds. The sweep decodes a role's output with a
+///   carriage return read as a line feed and splits it into lines by that rule, so it ends the
+///   path at each of the ten. The controller's scan ends a line at two bytes, a line feed and a
+///   carriage return, which are among the ten.
+/// - a byte sequence that is no UTF-8. Both readers decode the line as UTF-8 with U+FFFD in the
+///   place of each such sequence, and open the path under that other name.
+///
+/// It reads each input that can reach the run directory's path, whichever the run's open then
+/// takes: the resolved path `artifacts`, `--run-id` where given, `GITHUB_RUN_ID` and
+/// `GITHUB_RUN_ATTEMPT` of `environ` where set, and the names of the profile and the role as
+/// the lane's name writes them. So it also refuses a role whose path would not hold the
+/// refused text: for `GITHUB_RUN_ID` where `--run-id` names the run, and for the artifacts path
+/// where a run id that begins with `/` takes its place. The run id the open makes up where
+/// none is given, and the suffix it gives a taken name, hold ASCII letters, digits, `-` and `.`
+/// alone.
+///
+/// `announceable` reads no length. The kernel opens no path of 4,096 bytes or more, and the
+/// controller's scan takes none longer, so for such a path neither reader opens a file.
+fn announceable(args: &Options, artifacts: &Path, environ: &Environ) -> Result<(), Text> {
+    let variable = |name: &str| environ::get(environ, name).map(|value| Text::from_os(value));
+    let inputs = [
+        (
+            "the resolved artifacts path",
+            Some(Text::from_os(artifacts.as_os_str())),
+        ),
+        ("--run-id", args.run_id.clone()),
+        ("GITHUB_RUN_ID", variable("GITHUB_RUN_ID")),
+        ("GITHUB_RUN_ATTEMPT", variable("GITHUB_RUN_ATTEMPT")),
+        (
+            "the profile's name",
+            Some(Text::from(args.profile.to_string())),
+        ),
+        ("the role's name", Some(Text::from(args.role.to_string()))),
+    ];
+    for (input, text) in inputs {
+        let Some(text) = text else { continue };
+        if let Some(code) = text.code_points().find(|code| is_line_break(*code)) {
+            return Err(text!(
+                input,
+                " holds ",
+                format!("U+{code:04X}"),
+                ", at which a reader of the receipt's line ends the line"
+            ));
+        }
+        if text.to_str().is_none() {
+            return Err(text!(
+                input,
+                " holds bytes that are no UTF-8, which a reader of the receipt's line replaces"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// `behind_the_lane` makes SIGTERM and SIGINT record into `interrupt` whatever disposition the
@@ -289,6 +353,10 @@ pub(super) fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Res
 /// path in its reason holds; a refusal that [`Text::to_os`] cannot encode returns 1 on `err`.
 /// The manifest, role file and existing observer log must fit in memory. The caller trusts their
 /// directories and ignores `SIGXFSZ` for observer writes. The observer timeout bounds the lock wait.
+/// A role whose receipt's path a reader of its line `receipt: <path>` would not get back whole
+/// is refused as such a preparation error: a line end or bytes that are no UTF-8 in the resolved
+/// artifacts path, in `--run-id`, in `GITHUB_RUN_ID` or `GITHUB_RUN_ATTEMPT` of the environment,
+/// or in the name of the profile or of the role.
 /// Behind a successful preparation `run` records SIGTERM and SIGINT into its interrupt, refuses an
 /// ignored SIGCHLD, marks each inherited descriptor above 2 close-on-exec, and runs the role with the
 /// rows `registry` returns for the manifest's `profiles`; an `Err` of `registry` is the role's first
