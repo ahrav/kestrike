@@ -204,9 +204,9 @@ impl Word {
 struct Bounds<'r> {
     claims: Vec<Placed<'r>>,
     /// The operations of the activated tenure that stand behind a restore of another
-    /// key's entry from its cut, and those that can stand behind one.
+    /// key's entry from its cut, and those that stand ahead of each such restore.
     opened: u128,
-    reopened: u128,
+    unopened: u128,
 }
 
 /// One key's operations and captures with what each activation reads of them.
@@ -375,7 +375,9 @@ impl<'r, 'l> Orders<'r, 'l> {
                     *ended |= self.captures[label] & done;
                 }
                 if refusal {
-                    next.refused[label] = Some(bounds.reopened & (1 << i) == 0);
+                    // A row that the order takes behind this one and that ended ahead of
+                    // each restore puts them all behind the eviction.
+                    next.refused[label] = Some(bounds.unopened & !done != 0);
                 }
             }
             // A visibility end reports a removal that an earlier row made.
@@ -933,7 +935,7 @@ pub(super) fn orders<'r, 'l>(
         Bounds {
             claims: claims.collect(),
             opened: mask(&|row| here(row) && others.iter().any(|of| of.1 < row.interval().0)),
-            reopened: mask(&|row| here(row) && others.iter().any(|of| of.0 < row.interval().1)),
+            unopened: mask(&|row| here(row) && others.iter().all(|of| row.interval().1 < of.0)),
         }
     });
     let bounds = bounds.collect();

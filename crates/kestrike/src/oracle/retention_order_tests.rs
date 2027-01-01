@@ -9,7 +9,7 @@ use super::golden::{A, BODY, HIT, J, K, RECOVERED};
 use super::ids::{CutId, OpId, Tenure};
 use super::obligation::Obligation;
 use super::preservation::{NEVER_SERVED, preserved};
-use super::retention_definition::{LIVE_ONLY, LOST, definition};
+use super::retention_definition::{LIVE_ONLY, LOST, STALE, definition};
 use super::retention_notation::{Act, Step, rows, steps, stored};
 use super::script::Script;
 use super::verdict::{Inconclusive, Verdict};
@@ -74,6 +74,10 @@ fn each_control_and_legal_neighbour_reads_as_the_definition_has_it() {
         ("A1w? A2? 0<A (1hA@6 x2? m@7 )1 T<0", None),
         // An end by a grace or by a collision's collateral reports the refusal.
         ("A1w C2 0<A 0<C T<0 eA rC ngA", None),
+        // The fill of B stays current and ended ahead of the restore, so the eviction
+        // stands ahead of both.
+        ("A1 C2 0<A 0<C T<0 (1eA fB rC )1", Some(STALE)),
+        ("A1 C2 0<A 0<C T<0 (1eA rC )1", Some(LOST)),
         // A capture that a later row repeats is owed on its own.
         ("A1 0<A 0<A eA T<0", None),
         ("A1 0<A 1<A eA T<1 rA", None),
@@ -88,24 +92,24 @@ fn each_control_and_legal_neighbour_reads_as_the_definition_has_it() {
 }
 
 /// A tenure that no cut started recovered nothing, so its hit restores no live-only
-/// entry. The control starts it from the cut.
+/// entry. Damage of the whole volume lets it start so. The control starts it from
+/// the cut.
 #[test]
 fn a_hit_in_a_tenure_that_no_cut_started_restores_no_live_only_entry() {
-    for cut in [None, Some(CutId(0))] {
+    for activated in [None, Some(CutId(0))] {
         let mut s = Script::new();
         s.untrusted_next(K);
         s.publish(K, A, BODY);
-        if let Some(cut) = cut {
-            s.captured(RECOVERED, (K, A), cut, (0, 1));
-        }
-        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), cut);
+        s.captured(RECOVERED, (K, A), CutId(0), (0, 1));
+        s.damaged(RECOVERED, None);
+        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), activated);
         s.lookup(K, HIT, Some(A));
         let said = match check(&s.finish()) {
             Verdict::Pass(_) => None,
             Verdict::Violation(violation) => Some(violation.rule.text()),
             verdict => panic!("{verdict:?}"),
         };
-        assert_eq!(said, cut.map(|_| LIVE_ONLY));
+        assert_eq!(said, activated.map(|_| LIVE_ONLY));
     }
 }
 
