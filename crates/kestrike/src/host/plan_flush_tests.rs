@@ -1762,7 +1762,7 @@ fn an_invalidate_of_the_newest_version_alone_brings_no_durably_replaced_version_
         let volume = Volume::fresh(&plan, config.volume_bytes);
         let mut puts = std::collections::VecDeque::from([(0, 1), (1, 1), (1, 2)]);
         let (mut upload, mut asked, mut answered) = (None, false, false);
-        let mut lost = None::<(Volume, u64)>;
+        let mut lost = None::<(Volume, (usize, usize))>;
         let script = &mut |round: &mut Round<'_, '_>| {
             if lost.is_some() || !opened(&volume) {
                 return;
@@ -1785,20 +1785,21 @@ fn an_invalidate_of_the_newest_version_alone_brings_no_durably_replaced_version_
             }
             answered |= client.take_invalidated().is_some();
             if answered && (at_rest || !recorded) {
-                let backlog = round.storage.suffix_backlog().expect("the log is open");
+                let queued = round.storage.with_suffix(|log| log.queued());
                 round.control.cut(7);
-                lost = Some((volume.copied(), backlog.blocks));
+                lost = Some((volume.copied(), queued.expect("a free capture mutex")));
                 round.stop.store(true, Ordering::Relaxed);
             }
         };
         let fresh = (Role::Fresh, &volume);
         tenure(&plan, config.volume_bytes, fresh, (1, true), script);
-        let (cut, blocks) = lost.expect("the power was cut behind the INVALIDATE's answer");
+        let (cut, (blocks, open)) = lost.expect("the power was cut behind the INVALIDATE's answer");
         assert_eq!(
-            blocks,
-            u64::from(!recorded),
+            (blocks, open > 0),
+            (usize::from(!recorded), !recorded),
             "premise: the journal was at rest ahead of the INVALIDATE, so the one block that waits at the cut \
-             holds the removal, and none waits once the removal is durable. recorded: {recorded}"
+             holds the removal. It is the open block, no part of which was sent to the drive. None waits once \
+             the removal is durable. recorded: {recorded}"
         );
         let (mut fetch, mut served) = (None, Vec::new());
         let script = &mut |round: &mut Round<'_, '_>| {
