@@ -164,8 +164,9 @@ impl<'a> Checkout<'a> {
     /// declares the inventory. `committed` is the inventory as [`read_strict`] parsed it, which
     /// [`check_inventory`] passes, and [`declare`] reads that parse. `fuzz` and `qualified` are its
     /// [`qualified_lanes`], so the filter, the declaration and
-    /// each judgment take one list of lanes. [`selector::read_committed`] reads the three files again
-    /// for its own checks and gives the declaration the registry alone. `catalog` is the whole
+    /// each judgment of this checkout take one list of lanes. [`selector::read_committed`] reads the
+    /// inventory and the catalog again for its own checks, and the registry, which it gives the
+    /// declaration. `catalog` is the whole
     /// catalog as [`read_strict`]
     /// read it. The declaration takes the records of that parse that [`check_shape`] admits, so a
     /// record the rule fails stays in `catalog` for the admission to refuse and gives the
@@ -181,15 +182,19 @@ impl<'a> Checkout<'a> {
     /// two reads; the declaration's error. A selector's refusal and that problem are a `Refusal` fault
     /// and the selector's fault a `ValueError` fault.
     pub(super) fn read(top: &'a Path) -> Result<Self, Fault> {
-        Self::read_through(top, READ_BYTES, selector::read_committed)
+        Self::read_through(
+            top,
+            |file| bounded(file, READ_BYTES),
+            selector::read_committed,
+        )
     }
 
-    /// `read_through` matches [`Checkout::read`] when `bound` is [`READ_BYTES`] and `selector` is
-    /// [`selector::read_committed`].
-    /// The strict read of the inventory refuses a file of more than `bound` bytes.
+    /// `read_through` matches [`Checkout::read`] when `strictly` is [`bounded`] by [`READ_BYTES`] and
+    /// `selector` is [`selector::read_committed`]. The strict read of the inventory takes the file's text
+    /// through `strictly`.
     fn read_through(
         top: &'a Path,
-        bound: u64,
+        strictly: impl FnOnce(&Path) -> Result<String, Fault>,
         selector: impl FnOnce(&Path, &Path, &Path) -> Result<Committed, crate::selector::Error>,
     ) -> Result<Self, Fault> {
         // The faults of this read stand ahead of the catalog's crash and the selector's errors.
@@ -199,7 +204,7 @@ impl<'a> Checkout<'a> {
         for (_, declared) in members(member(&first, "qualified")?)?.iter() {
             members(declared)?;
         }
-        let strict = read_strict(top, INVENTORY, |file| bounded(file, bound))?;
+        let strict = read_strict(top, INVENTORY, strictly)?;
         let catalog = read_strict(top, CATALOG, limited)?;
         let fault = |error| match error {
             crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),

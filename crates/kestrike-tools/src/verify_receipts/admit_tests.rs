@@ -141,32 +141,43 @@ fn a_record_of_the_wrong_shape_gives_the_declaration_no_test_and_stays_for_the_a
     assert_eq!(refused(&read), [format!(r#""lacking": {NEEDS_FIELDS}"#)]);
 }
 
-/// `rewritten` reads the scratch top of `strict`, whose inventory holds the text `then` from the
-/// strict read on: the file is written again ahead of the selector's own read of it.
-fn rewritten<'a>(strict: &'a Scratch, then: &str) -> Result<Checkout<'a>, Fault> {
-    Checkout::read_through(&strict.0, READ_BYTES, |inventory, registry, catalog| {
-        fs::write(inventory, then).expect("the inventory is written again");
+/// `rewritten` reads the scratch top of `first`, whose inventory another writer changes twice: it holds
+/// the text `strict` from the first read on and the text `then` from the strict read on.
+fn rewritten<'a>(first: &'a Scratch, strict: &str, then: &str) -> Result<Checkout<'a>, Fault> {
+    let written =
+        |file: &Path, text| fs::write(file, text).expect("the inventory is written again");
+    let strictly = |file: &Path| {
+        written(file, strict);
+        bounded(file, READ_BYTES)
+    };
+    Checkout::read_through(&first.0, strictly, |inventory, registry, catalog| {
+        written(inventory, then);
         read_committed(inventory, registry, catalog)
     })
 }
 
 /// The inventory that the strict read parsed names the lanes of the filter, of the declaration and
 /// of the judgments, and it is the one that the declaration reads. Where the file holds another
-/// name of a test lane or of a fuzz lane from that read on, the checkout reads as it does where
-/// nobody writes the file, and no list holds the later name.
+/// name of a test lane or of a fuzz lane ahead of that read, and a third one behind it, the checkout
+/// reads as it does where the file holds the strict read's text alone.
 #[test]
 fn the_strict_parse_of_the_inventory_names_the_lanes_and_is_the_one_declared() {
     let (catalog, later) = (text(CATALOG), text(INVENTORY));
     for lane in ["campaigns", "fuzz"] {
-        let admitted = format!("{lane}-admitted");
+        let (earlier, admitted) = (format!("{lane}-first"), format!("{lane}-admitted"));
         let key = |name: &str| format!("\"{name}\": {{");
         assert_eq!(later.matches(&key(lane)).count(), 1, "{lane}");
-        let strict = planted(&later.replace(&key(lane), &key(&admitted)), &catalog);
-        let quiet = Checkout::read(&strict.0).unwrap_or_else(|fault| panic!("{lane}: {fault}"));
-        let read = rewritten(&strict, &later).unwrap_or_else(|fault| panic!("{lane}: {fault}"));
-        let lanes = [&read.fuzz[..], &read.qualified].concat();
-        let holds = |name: &str| lanes.contains(&name.into());
-        assert_eq!((holds(&admitted), holds(lane)), (true, false), "{lane}");
+        let strict = later.replace(&key(lane), &key(&admitted));
+        let first = planted(&later.replace(&key(lane), &key(&earlier)), &catalog);
+        let alone = planted(&strict, &catalog);
+        let quiet = Checkout::read(&alone.0).unwrap_or_else(|fault| panic!("{lane}: {fault}"));
+        let read = rewritten(&first, &strict, &later);
+        let read = read.unwrap_or_else(|fault| panic!("{lane}: {fault}"));
+        let holds =
+            |lanes: &[Text]| [&earlier, &admitted, lane].map(|name| lanes.contains(&name.into()));
+        let fuzz = lane == "fuzz";
+        assert_eq!(holds(&read.fuzz), [false, fuzz, false], "{lane}");
+        assert_eq!(holds(&read.qualified), [false, !fuzz, false], "{lane}");
         assert_eq!(read.fuzz, quiet.fuzz, "{lane}");
         assert_eq!(read.qualified, quiet.qualified, "{lane}");
         assert_eq!(read.inventory, quiet.inventory, "{lane}");
@@ -179,21 +190,24 @@ fn the_strict_parse_of_the_inventory_names_the_lanes_and_is_the_one_declared() {
 /// fuzz lane's rows, and a sound file that the selector reads behind it does not stand in for it.
 #[test]
 fn a_strict_parse_that_breaks_the_schema_is_refused_beside_a_sound_later_file() {
-    let strict = planted(&inventory_with("campaigns", None), &text(CATALOG));
+    let broken = inventory_with("campaigns", None);
+    let strict = planted(&broken, &text(CATALOG));
     let quiet = crash_of(Checkout::read(&strict.0));
     let head = format!(
         "Refusal: malformed inventory {}: fuzz row ",
         strict.0.join(INVENTORY).display()
     );
     assert!(quiet.starts_with(&head), "{quiet}");
-    assert_eq!(crash_of(rewritten(&strict, &text(INVENTORY))), quiet);
+    let read = rewritten(&strict, &broken, &text(INVENTORY));
+    assert_eq!(crash_of(read), quiet);
 }
 
 /// `apart` reads the top of `strict`, whose catalog the strict parse reads, with the selector
 /// reading the catalog of `other`.
 fn apart<'a>(strict: &'a Scratch, other: &Scratch) -> Checkout<'a> {
     let other = other.0.join(CATALOG);
-    let read = Checkout::read_through(&strict.0, READ_BYTES, |inventory, registry, _| {
+    let bound = |file: &Path| bounded(file, READ_BYTES);
+    let read = Checkout::read_through(&strict.0, bound, |inventory, registry, _| {
         read_committed(inventory, registry, &other)
     });
     read.expect("the scratch top reads")
@@ -264,10 +278,14 @@ fn an_inventory_the_selector_s_reader_refuses_ends_the_strict_read_with_the_read
     );
     let length = u64::try_from(twice.len()).expect("the text's length is a bound");
     let under = length - 1;
+    let within = |bound| {
+        let strictly = |file: &Path| bounded(file, bound);
+        crash_of(Checkout::read_through(&regular.0, strictly, read_committed))
+    };
     let crashes = [
         crash_of(Checkout::read(&regular.0)),
-        crash_of(Checkout::read_through(&regular.0, length, read_committed)),
-        crash_of(Checkout::read_through(&regular.0, under, read_committed)),
+        within(length),
+        within(under),
     ];
     let refused = format!(
         "Crash: unreadable {0}: unreadable input {0}: over {under} bytes",
