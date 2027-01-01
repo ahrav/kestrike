@@ -41,6 +41,17 @@ of `quint/suffix.qnt` does so to both. A change of a property's agreed text or o
 the name that is checked, and one of its target, the target's selector or its
 bounds, does the same.
 
+Words alone in two places set no property back: an item of `trusted_base` in
+`formal/project.yaml`, and the `why` of `d-premise-end` in `formal/ledger.json`.
+The pinned build takes neither into a check's command, into a comparison with the
+pin or into a status. No source of it reads `trusted_base`. Of `uncovered` it
+asks that each entry have an `item` and a `why` that are not empty, and it looks
+for the id of a hypothesis in an `item`; the ledger holds no hypothesis. This
+holds where every other byte of both files, both records, the files under the
+`paths` of both targets and the sum of the TLC jar stay as they were at the
+check, and `formal validate` of the pinned build ends at 0. Another build needs
+that look at its sources anew.
+
 Reason: both properties were agreed, and no judge of the contract had decided
 them. The binary's search goes over the same model and bound as the lane's.
 
@@ -59,12 +70,13 @@ them. The binary's search goes over the same model and bound as the lane's.
   tree under two home directories gave two sums. A build with another sum is
   not the pinned build, whatever its source.
 
-**What the contract still owes.** No property of it lacks a verdict. Two
-statements of its files wait for a change of their own, since both verdicts rest
-on those files as they were checked. `trusted_base` of `formal/project.yaml` does
-not name the Java runtime, the system and the host. And the entry
-`d-premise-end` of `formal/ledger.json` gives an owner that stops in order on a
-device of its own the rule of a shared range, which asks more of it than it owes.
+**What the contract still owes.** No property of it lacks a verdict, and no
+statement of its files waits for a change. `trusted_base` of
+`formal/project.yaml` names the Java runtime, the system and the host of both
+checks. The entry `d-premise-end` of `formal/ledger.json` tells the restart of an
+owner that stopped in order on the same host from the next tenure on one range of
+a shared local drive. No sum of the runtime was recorded with the checks, so their
+records cannot show that another run used the same one.
 
 **What this replaces.** Each entry keeps its words, and earlier amendments of
 them remain in force. The entry of 2027-01-01 in `docs/DECISIONS.md` names the
