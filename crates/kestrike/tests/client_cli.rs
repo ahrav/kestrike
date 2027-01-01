@@ -1184,6 +1184,8 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
     let (absent, looped) = (root.join("absent"), root.join("looped"));
     std::os::unix::fs::symlink(&looped, &looped).unwrap();
     let linked = Path::new("/proc/self/cwd");
+    // The walk refuses the first entry it opens on a file system its rule refuses: `/proc` and `/sys`.
+    let (proc, sys) = (Path::new("/proc"), Path::new("/sys"));
     let mut slips = vec![
         (absent.clone(), format!("{absent:?} names no entry")),
         (
@@ -1202,14 +1204,14 @@ fn a_refused_state_directory_names_the_check_its_path_failed() {
         (
             linked.to_owned(),
             format!(
-                "{linked:?} is an entry of a proc file system, which names another directory to another process"
+                "{proc:?} is an entry of a proc file system, which names another directory to another process"
             ),
         ),
     ];
     let sysfs = Path::new("/sys/kernel");
     if sysfs.is_dir() {
         let local = "is to stand on a local file system type: its file system's type reads";
-        slips.push((sysfs.to_owned(), format!("{sysfs:?} {local} 0x62656572")));
+        slips.push((sysfs.to_owned(), format!("{sys:?} {local} 0x62656572")));
     }
     for (state, slip) in &slips {
         let checked = client(&["check".as_ref(), "--state".as_ref(), state.as_os_str()]);
