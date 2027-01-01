@@ -1,7 +1,10 @@
 //! `judge_rows` returns the verdict of each row of a qualified lane from the lane's run output: the row's
 //! id and kind, whether the run credits it, and the reasons it does not.
 //!
-//! [`test_outputs`] gives each case of the run its output lines, each stripped. A header line, a
+//! [`test_outputs`] gives each case of the run its output lines, each stripped but a digest row of the
+//! fleet's scenarios, which it gives untrimmed for the judge of that row's form. A carriage return, a
+//! line feed and a carriage return with a line feed behind it each end a line, so no line holds
+//! either. A header line, a
 //! `test result:` line and a `running N tests` banner end the case in progress and drop the lines
 //! waiting for an outcome. A case's outcome on its start line takes the waiting lines where the lane's
 //! target runs its own harness, which prints a case's lines ahead of its outcome, and takes none where
@@ -43,7 +46,8 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use super::fleet_scenarios::{
-    Printed, closing_line, counts_of, digits, judge_fleet_scenarios, member, member_of, unreadable,
+    Printed, closing_line, counts_of, digest_row, digits, judge_fleet_scenarios, member, member_of,
+    unreadable,
 };
 use super::input::{read_verbatim, refused};
 use super::summaries::{FINISHED, OUTCOME, STARTED, Summary, target_of};
@@ -737,7 +741,12 @@ impl<'a> Outputs<'a> {
 }
 
 /// `test_outputs` returns each case of the run `text` in the order of its first record, with its
-/// output lines, each stripped. The first rule that holds decides a stripped line. A header, a
+/// output lines, each stripped. A line that starts, once stripped, as a digest row of the fleet's
+/// scenarios ([`digest_row`]) stands among a case's lines untrimmed, with the blanks the run holds
+/// ahead of it and behind it; the text behind a start line stands stripped. A line ends at a line
+/// feed, at a carriage return and at the other breaks of [`Text::splitlines`], and a carriage return
+/// with a line feed behind it ends one line, so a run with either line ending gives the same lines.
+/// The first rule that holds decides a stripped line. A header, a
 /// `test result:` line and a `running N tests` banner commit the started case and drop the waiting
 /// lines. An outcome on a case's own line commits the started case, records its case with the waiting
 /// lines when `preceding` and with none otherwise, and drops the waiting lines. A lone outcome behind
@@ -761,6 +770,7 @@ pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>
             ))));
         };
         let stripped = strip_str(line);
+        let kept = if digest_row(stripped) { line } else { stripped };
         if target_of(stripped).is_some()
             || stripped.starts_with("test result:")
             || BANNER.is_match(stripped)
@@ -794,9 +804,9 @@ pub fn test_outputs(text: &Text, preceding: bool) -> Result<Vec<(Text, Vec<Text>
                 kept: None,
             });
         } else if let Some(case) = started.as_mut() {
-            case.body.push(stripped);
+            case.body.push(kept);
         } else {
-            pending.push(stripped);
+            pending.push(kept);
         }
     }
     outputs.commit(started.take());

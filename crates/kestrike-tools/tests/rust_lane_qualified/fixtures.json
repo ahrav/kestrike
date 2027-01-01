@@ -281,6 +281,7 @@
         "fleet: process 1 scenario-digest slot-moved root 1: pass; digest 536d9c1ae1276dff2e2447b2938ef02f2c15b07372bd765d5fa63fa03adc89d9",
         "fleet: process 1 scenario-digest standby-loss root 1: pass; digest 2ed6987c60e5e61836a4238ec421f0f29aba373a9e80d30cf032c9b5a1c2efbe",
         "fleet: process 1 scenario-digest standby-silent root 1: pass; digest 9e1e677ee08682b98ac3f442e2f2b02044778fc02d46fc0ee5fb083ee3135498",
+        "fleet: process 1 scenario-digest held-ring root 1: pass; digest 91af795d95b8fec385d23b98a368387a98f673aab986405225dddefe290337f9",
         "fleet: process 1 scenario-digest double-loss root 1: pass; digest 8a985c24b66fe4cb96d9be9f65d45f546825bee43807cc53263ce256d24e235a",
         "fleet: process 1 scenario-digest partition-repair root 1: pass; digest 389abab6056129c1771c99e14b80f4e51ee393c41b686bc91447040d2cf49969",
         "fleet: process 1 scenario-digest partition-repair-at-threshold root 1: pass; digest 3ed32897e5389a7a445dcadb7fe16155a1ee636cc9cefbd1dbb9a0007d7105a1",
@@ -389,7 +390,6 @@
         "fleet: process 1 scenario-digest successor-stopped-after-preempt root 1: pass; digest 8f7e7740e88b45d5585329ae26f42ed828b98bd5818a47ac7e1d7955136a6281",
         "fleet: process 1 scenario-digest third-host-recovery root 1: pass; digest 2e700395f3ac3ba665592d62d8cae3350fdbf541a06a45ecc09a095963f71551",
         "fleet: process 1 scenario-digest cycles root 1: pass; digest 3d3fb4b842555de92bb99e8bbe6b48f3bf83c886de63d6e958e1d51827b400d7",
-        "fleet: process 1 scenario-digest held-ring root 1: pass; digest 91af795d95b8fec385d23b98a368387a98f673aab986405225dddefe290337f9",
         "fleet: process 2 scenario-digest restarts-six root 1: pass; digest a8141b7adf46e971bfe3c9138770139e15b0b2d37bc2cf6c1bb032923e88bd6b",
         "fleet: process 2 scenario-digest restarts-dense root 1: pass; digest bccfb884bbf043e343706b9cc740e043b6b32db18e2f1a032a5f98d73c8bbc37",
         "fleet: process 2 scenario-digest settle root 1: pass; digest f47e0e66c589bd03d42fb8ae7eb6bb2d0d26cc258afec23d9fa2b87d9d908326",
@@ -407,6 +407,7 @@
         "fleet: process 2 scenario-digest slot-moved root 1: pass; digest 536d9c1ae1276dff2e2447b2938ef02f2c15b07372bd765d5fa63fa03adc89d9",
         "fleet: process 2 scenario-digest standby-loss root 1: pass; digest 2ed6987c60e5e61836a4238ec421f0f29aba373a9e80d30cf032c9b5a1c2efbe",
         "fleet: process 2 scenario-digest standby-silent root 1: pass; digest 9e1e677ee08682b98ac3f442e2f2b02044778fc02d46fc0ee5fb083ee3135498",
+        "fleet: process 2 scenario-digest held-ring root 1: pass; digest 91af795d95b8fec385d23b98a368387a98f673aab986405225dddefe290337f9",
         "fleet: process 2 scenario-digest double-loss root 1: pass; digest 8a985c24b66fe4cb96d9be9f65d45f546825bee43807cc53263ce256d24e235a",
         "fleet: process 2 scenario-digest partition-repair root 1: pass; digest 389abab6056129c1771c99e14b80f4e51ee393c41b686bc91447040d2cf49969",
         "fleet: process 2 scenario-digest partition-repair-at-threshold root 1: pass; digest 3ed32897e5389a7a445dcadb7fe16155a1ee636cc9cefbd1dbb9a0007d7105a1",
@@ -515,7 +516,6 @@
         "fleet: process 2 scenario-digest successor-stopped-after-preempt root 1: pass; digest 8f7e7740e88b45d5585329ae26f42ed828b98bd5818a47ac7e1d7955136a6281",
         "fleet: process 2 scenario-digest third-host-recovery root 1: pass; digest 2e700395f3ac3ba665592d62d8cae3350fdbf541a06a45ecc09a095963f71551",
         "fleet: process 2 scenario-digest cycles root 1: pass; digest 3d3fb4b842555de92bb99e8bbe6b48f3bf83c886de63d6e958e1d51827b400d7",
-        "fleet: process 2 scenario-digest held-ring root 1: pass; digest 91af795d95b8fec385d23b98a368387a98f673aab986405225dddefe290337f9",
         "fleet: 126 scenario digests of root 1 reported alike by two fresh processes"
       ],
       "fleet::every_scenario_reports_its_root_1_digest": [
@@ -536,6 +536,7 @@
         "fleet: scenario-digest slot-moved root 1: pass; digest 536d9c1ae1276dff2e2447b2938ef02f2c15b07372bd765d5fa63fa03adc89d9",
         "fleet: scenario-digest standby-loss root 1: pass; digest 2ed6987c60e5e61836a4238ec421f0f29aba373a9e80d30cf032c9b5a1c2efbe",
         "fleet: scenario-digest standby-silent root 1: pass; digest 9e1e677ee08682b98ac3f442e2f2b02044778fc02d46fc0ee5fb083ee3135498",
+        "fleet: scenario-digest held-ring root 1: pass; digest 91af795d95b8fec385d23b98a368387a98f673aab986405225dddefe290337f9",
         "fleet: scenario-digest double-loss root 1: pass; digest 8a985c24b66fe4cb96d9be9f65d45f546825bee43807cc53263ce256d24e235a",
         "fleet: scenario-digest partition-repair root 1: pass; digest 389abab6056129c1771c99e14b80f4e51ee393c41b686bc91447040d2cf49969",
         "fleet: scenario-digest partition-repair-at-threshold root 1: pass; digest 3ed32897e5389a7a445dcadb7fe16155a1ee636cc9cefbd1dbb9a0007d7105a1",
@@ -643,8 +644,7 @@
         "fleet: scenario-digest successor-stopped-before-preempt root 1: pass; digest 5dd98a67edfd78a20e81465fd3a7c0b880f613662e03e89d22169e9bbb03bc64",
         "fleet: scenario-digest successor-stopped-after-preempt root 1: pass; digest 8f7e7740e88b45d5585329ae26f42ed828b98bd5818a47ac7e1d7955136a6281",
         "fleet: scenario-digest third-host-recovery root 1: pass; digest 2e700395f3ac3ba665592d62d8cae3350fdbf541a06a45ecc09a095963f71551",
-        "fleet: scenario-digest cycles root 1: pass; digest 3d3fb4b842555de92bb99e8bbe6b48f3bf83c886de63d6e958e1d51827b400d7",
-        "fleet: scenario-digest held-ring root 1: pass; digest 91af795d95b8fec385d23b98a368387a98f673aab986405225dddefe290337f9"
+        "fleet: scenario-digest cycles root 1: pass; digest 3d3fb4b842555de92bb99e8bbe6b48f3bf83c886de63d6e958e1d51827b400d7"
       ],
       "fleet::seeded_fleet_cycles_pass_on_roots_1_to_8": [[2511, 2522]],
       "fleet::seeded_fleet_cycles_pass_under_link_delays_on_roots_1_to_4": [[2526, 2531]],

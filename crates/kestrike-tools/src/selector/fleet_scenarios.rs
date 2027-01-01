@@ -20,7 +20,10 @@
 //! report one digest row for each scenario the row's members name and one for the drawn cycles, on the
 //! root the line names, and each fresh process's row holds the value of the lane's own, whose credit is
 //! the one its scenario requires: the `credit` of the scenario's entry in the `hostile` table, and
-//! `pass` for a scenario without an entry and for the drawn cycles. The digests line credits nothing
+//! `pass` for a scenario without an entry and for the drawn cycles. A digest row counts in the form the
+//! worker writes it in and compares it by: from the line's first code point to its last, with no blank
+//! at either end, its label and its root in decimal digits with no leading zero, and each process's
+//! rows in the order of the row's members, the drawn cycles last. The digests line credits nothing
 //! without those rows.
 //!
 //! The row names two tests, and the judge reads each line from the one that prints it: the digest rows
@@ -45,7 +48,7 @@ use super::inventory::scenario_of;
 use crate::classes::{NONSPACE, compiled};
 use crate::json::{Object, Value};
 use crate::python::{self, equal, repr};
-use crate::text::{Text, text};
+use crate::text::{Text, strip_str, text};
 
 const FLEET_SCENARIO_LINE: &str = "fleet: scenario ";
 const FLEET_SCENARIO_COUNT: &str = "fleet: scenarios: ";
@@ -86,6 +89,8 @@ static FLEET_DIGESTS: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A digest row: group 1 holds the label of the fresh process that reported it and is unset on the
 /// row the lane's own process prints, group 2 the scenario, group 3 the root and group 4 the value.
+/// The label and the root stand as the worker prints a number: in decimal digits with no leading
+/// zero, so `process 02` and `root 01` are outside the form.
 /// The value holds the form the worker writes it in to its last code point: the run's credit word,
 /// which is `pass`, `FAIL [rule] at place`, `inconclusive [why]` or `unrun [why]` and holds no
 /// semicolon, as on a run line, then `; digest ` and the 64 lower-case hexadecimal digits of the
@@ -93,7 +98,8 @@ static FLEET_DIGESTS: LazyLock<Regex> = LazyLock::new(|| {
 /// row's credit to the one its scenario requires.
 static FLEET_DIGEST: LazyLock<Regex> = LazyLock::new(|| {
     compiled(concat!(
-        r"\Afleet: (?:process ([0-9]{1,9}) )?scenario-digest ([a-z0-9-]+) root ([0-9]{1,9}): ",
+        r"\Afleet: (?:process (0|[1-9][0-9]{0,8}) )?scenario-digest ([a-z0-9-]+) ",
+        r"root (0|[1-9][0-9]{0,8}): ",
         r"((?:pass|FAIL \[[^;]*\] at [^;]*|inconclusive \[[^;]*\]|unrun \[[^;]*\])",
         r"; digest [0-9a-f]{64})\z",
     ))
@@ -101,6 +107,13 @@ static FLEET_DIGEST: LazyLock<Regex> = LazyLock::new(|| {
 
 const FLEET_DIGEST_ROW: &str = "fleet: scenario-digest ";
 const FLEET_PROCESS_ROW: &str = "fleet: process ";
+
+/// `digest_row` holds for a stripped line that starts as a digest row, with a process's label or
+/// without one. [`test_outputs`](super::test_outputs) gives such a line untrimmed, so the judge
+/// holds the row's form from the line's first code point to its last.
+pub(super) fn digest_row(stripped: &str) -> bool {
+    stripped.starts_with(FLEET_DIGEST_ROW) || stripped.starts_with(FLEET_PROCESS_ROW)
+}
 
 /// The test of the row that sweeps the catalog. It prints the run lines, the count line, the situations
 /// line, each fresh process's digest rows under the process's label and the digests line.
@@ -349,9 +362,11 @@ fn scalar(line: &Text) -> &str {
 }
 
 /// `printer` names the test of the row that prints `line`, a line the judge reads: [`DIGEST_CASE`]
-/// for a digest row with no label, and [`SWEEP`] for every other line.
+/// for a digest row with no label, and [`SWEEP`] for every other line. It reads the line stripped, as
+/// every rule but the digest row's form does.
 pub(super) fn printer(line: &Text) -> &'static str {
-    if line.as_bytes().starts_with(FLEET_DIGEST_ROW.as_bytes()) {
+    let stripped = line.to_str().map(strip_str);
+    if stripped.is_some_and(|line| line.starts_with(FLEET_DIGEST_ROW)) {
         DIGEST_CASE
     } else {
         SWEEP
@@ -390,7 +405,7 @@ fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
             let own = printed.iter().filter(|(name, _)| *name == test);
             let lines = own
                 .flat_map(|(_, lines)| lines.iter())
-                .filter(|line| read_by_the_judge(scalar(line)) && printer(line) == owner)
+                .filter(|line| read_by_the_judge(strip_str(scalar(line))) && printer(line) == owner)
                 .count();
             if lines > 0 {
                 reasons.push(text!(
@@ -411,18 +426,25 @@ fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
 /// The rows are the lines that start as a digest row in the output of the test that prints them: the
 /// lane's own process prints a row with no label, which counts among `own`, the digest case's lines,
 /// and each of the two fresh processes prints its rows under its label, which count among `swept`. A
-/// line that starts as such a digest row and does not hold the
-/// row's form to its end, its value among it, is a row outside the form: it is counted, and it is
-/// neither held as a process's row nor compared. For the root the digests line names, the lane's process
+/// line that starts as such a digest row once it is stripped and does not hold the row's form from
+/// its first code point to its last, its value among it, is a row outside the form: it is counted,
+/// and it is neither held as a process's row nor compared. The worker compares a fresh process's rows
+/// with its own untrimmed and in order, so a row with a blank at either end, a label or a root with a
+/// leading zero and a process's rows in another order are no rows the worker's comparison passed.
+/// For the root the digests line names, the lane's process
 /// and each of the two fresh processes report one row for each scenario the row's `members` name and
 /// one for the drawn cycles, and no other; each fresh process's row holds the value of the lane's own;
 /// the lane's own row carries the credit its scenario requires, which is the `credit` of the
 /// scenario's entry in the row's `hostile` table, and `pass` for a scenario without an entry and for
-/// the drawn cycles; and the digests line counts those rows of one process. The reasons stand in this
+/// the drawn cycles; and the digests line counts those rows of one process. Each process's rows stand
+/// in the order of the row's members, the drawn cycles last, which is the order of the fleet's
+/// catalog that the worker prints and compares them in; where a process repeats a scenario's row, its
+/// first row of the scenario holds the place. The reasons stand in this
 /// order: the rows outside the form, the rows under another label, the digests line's count, then for
-/// the lane's process and each fresh process its missing and repeated rows, in the members' order, and
-/// its rows outside the membership, then the lane's rows of another credit than the required one, in
-/// the members' order, then each fresh process's values that differ.
+/// the lane's process and each fresh process its missing and repeated rows, in the members' order,
+/// its rows outside the membership and its rows out of the members' order, then the lane's rows of
+/// another credit than the required one, in the members' order, then each fresh process's values
+/// that differ.
 ///
 /// # Errors
 ///
@@ -470,6 +492,9 @@ fn digest_reasons<'a>(
         wanted.push(FLEET_CYCLES.as_bytes());
     }
     let mut held: BTreeMap<(Option<u32>, &[u8]), Vec<&str>> = BTreeMap::new();
+    // The place in `wanted` of each scenario a process holds a row of, in the order of the process's
+    // first row of each.
+    let mut printed: BTreeMap<Option<u32>, Vec<usize>> = BTreeMap::new();
     let mut strays: BTreeMap<Option<u32>, usize> = BTreeMap::new();
     let mut others: BTreeMap<u32, usize> = BTreeMap::new();
     let mut outside = 0usize;
@@ -477,7 +502,7 @@ fn digest_reasons<'a>(
         .map(|line| (scalar(line), FLEET_PROCESS_ROW))
         .chain(own.map(|line| (scalar(line), FLEET_DIGEST_ROW)));
     for (line, start) in rows {
-        if !line.starts_with(start) {
+        if !strip_str(line).starts_with(start) {
             continue;
         }
         let Some(found) = FLEET_DIGEST.captures(line) else {
@@ -495,7 +520,12 @@ fn digest_reasons<'a>(
                 *others.entry(label).or_default() += 1;
             }
             _ if digits(&found[3]) == root && seen.contains(name) => {
-                held.entry((label, name)).or_default().push(value.as_str());
+                let rows = held.entry((label, name)).or_default();
+                if rows.is_empty() {
+                    let place = wanted.iter().position(|wanted| *wanted == name);
+                    printed.entry(label).or_default().extend(place);
+                }
+                rows.push(value.as_str());
             }
             _ => *strays.entry(label).or_default() += 1,
         }
@@ -540,6 +570,13 @@ fn digest_reasons<'a>(
         if let Some(rows) = strays.get(&label) {
             reasons.push(Text::from(format!(
                 "{} reports {rows} digest rows outside the row's scenarios on root {root}",
+                holder(label)
+            )));
+        }
+        let places = printed.get(&label).map_or(&[][..], Vec::as_slice);
+        if places.windows(2).any(|pair| pair[0] > pair[1]) {
+            reasons.push(Text::from(format!(
+                "{} reports its digest rows out of the order of the row's members",
                 holder(label)
             )));
         }

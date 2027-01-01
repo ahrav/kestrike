@@ -1292,3 +1292,87 @@ fn the_member_expression_takes_the_bracketed_field_in_the_judge_s_form_alone() {
         );
     }
 }
+
+/// The long-run lane of the checkout's inventory with the `fleet-scenarios` row alone, the lines of
+/// the row's sample run that the sweep prints, and those that the digest case prints.
+fn scenarios_lane() -> (Value, Vec<Text>, Vec<Text>) {
+    let inventory = declared();
+    let (row, lines) = fleet_sample();
+    let Value::Object(lane) = long_run_lane(&inventory) else {
+        panic!("the lane is an object");
+    };
+    let mut lane = lane.clone();
+    lane.insert("rows", Value::Array(vec![row]));
+    let unlabelled = Text::from(UNLABELLED);
+    let (own, swept) = lines
+        .into_iter()
+        .partition(|line| line.starts_with(&unlabelled));
+    (Value::Object(lane), swept, own)
+}
+
+/// A digest row counts in the form the worker writes it in and compares it by: from its first code
+/// point to its last, with its process label and its root as the worker prints a number, in decimal
+/// digits with no leading zero, and with each process's rows in the order of the row's members, the
+/// drawn cycles last. Each run below differs from the row's sample run by one fault in the rows of
+/// one fresh process, and the judge refuses it: a blank behind a row, a blank ahead of one, the root
+/// `01`, the label `02`, and two rows of one process in each other's places.
+#[test]
+fn a_digest_row_outside_the_worker_s_form_or_its_order_is_refused_in_the_lane_s_text() {
+    let (lane, swept, own) = scenarios_lane();
+    let sample = two_tests(&swept, &own);
+    assert_eq!(fleet_verdict(&lane, &sample), (true, Vec::new()));
+    let row_of = |process: u32| {
+        let start = Text::from(format!("fleet: process {process} scenario-digest "));
+        let found = swept.iter().position(|line| line.starts_with(&start));
+        found.expect("the process's first digest row")
+    };
+    let (first, second) = (row_of(1), row_of(2));
+    let name = digest_scenario(&swept[first]);
+    assert_eq!(digest_scenario(&swept[second]), name);
+    let changed = |at: usize, change: &dyn Fn(String) -> String| {
+        let mut lines = swept.clone();
+        lines[at] = Text::from(change(swept[at].to_string()));
+        assert_ne!(lines[at], swept[at]);
+        fleet_verdict(&lane, &two_tests(&lines, &own))
+    };
+    let mut exchanged = swept.clone();
+    exchanged.swap(first, first + 1);
+    assert_ne!(digest_scenario(&swept[first + 1]), name);
+    let found = [
+        changed(first, &|row| format!("{row} ")),
+        changed(first, &|row| format!(" {row}")),
+        changed(first, &|row| row.replacen(" root 1: ", " root 01: ", 1)),
+        changed(second, &|row| row.replacen("process 2 ", "process 02 ", 1)),
+        fleet_verdict(&lane, &two_tests(&exchanged, &own)),
+    ];
+    let outside = |process: u32| {
+        let reasons = vec![
+            "1 digest rows are outside the row's form".to_owned(),
+            format!("process {process} reports no digest row of {name} root 1"),
+        ];
+        (false, reasons)
+    };
+    let order = "process 1 reports its digest rows out of the order of the row's members";
+    let refused = [
+        outside(1),
+        outside(1),
+        outside(1),
+        outside(2),
+        (false, vec![order.to_owned()]),
+    ];
+    assert_eq!(found, refused);
+}
+
+/// A carriage return ends a line for every rule of the judge, as a line feed does, and a carriage
+/// return with a line feed behind it ends one line: no line the judge reads holds either. The row's
+/// sample run with a carriage return ahead of each line feed is read as the sample run, each digest
+/// row in the worker's form among its lines, and is credited.
+#[test]
+fn a_carriage_return_ahead_of_the_line_feed_ends_a_digest_row_and_stands_in_no_line() {
+    let (lane, swept, own) = scenarios_lane();
+    let returned = two_tests(&swept, &own).to_string().replace('\n', "\r\n");
+    assert_eq!(
+        fleet_verdict(&lane, &Text::from(returned)),
+        (true, Vec::new())
+    );
+}
