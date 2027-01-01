@@ -16,8 +16,9 @@ host itself reads unhealthy, cut at `limit`. `limit` is the detector's
 `crates/kestrike/src/host/agent.rs`). One function gives the two numbers to
 the brake and to the gauge (`Watch::standing` in
 `crates/kestrike/src/failover/detect/host.rs`), so `used` equal to `limit`
-reads that the brake held when the agent sampled it: the detector then read
-each declared suspicion gray. It does not read that a nomination was
+reads that the brake's comparison held when the agent sampled it: a judgment
+of a declared suspicion at that count reads it gray. It does not read that
+the detector judged a suspicion at the seal or that a nomination was
 declined, it names no declaring host, and a count above the limit reads as
 the limit. A report of schemas 9 to 16 holds no gauge, and a producer that
 states none seals it unavailable; neither reads as a count of 0.
@@ -31,10 +32,15 @@ is the brake's.
 
 Reason: with three declared peers a report read 0 suspected and no dwell, as
 it does with none, so no field and no row showed that a standby's detector
-withheld its nominations on declared evidence. The row pages because no
-automatic takeover starts for a declared owner's shard while the brake holds:
-the one production observer class cannot corroborate itself, so the held load
-stays unserved until a declaration ends. The gauge is a figure for an
+reached the brake threshold for nominations on declared evidence. The row
+pages because a declared suspicion at that threshold needs votes from two
+observer classes, and the production probes supply one. A full count does
+not bar an attempt at a takeover: `Takeover::nominated` in
+`crates/kestrike/src/failover/takeover.rs` admits a witness of the shard that
+was minted earlier while it is unexpired, and at a fence mark that stands
+recovery builds a witness from the record that shows the owner deposed,
+whose expiry `Takeover::at_mark` does not check. Neither reads the count. So
+the page does not say when service comes back. The gauge is a figure for an
 operator. No recovery, no nomination and no plan reads it, and no reading of
 it allows an act.
 
