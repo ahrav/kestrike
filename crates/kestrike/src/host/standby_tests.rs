@@ -5894,14 +5894,14 @@ pub(super) fn takes_over(
     }
 }
 
+/// What C's wait published, each status at the second its agent takes it, and the second of the wait's end with its
+/// exit.
+pub(super) type Waited = (Vec<(u64, super::link::Status)>, (u64, Option<Exit>));
+
 /// C's production wait over `store`, with a view period of two seconds and no nomination. It starts unsettled, as the
 /// first run of a supervisor does. The seconds count from its first role read, which falls in second 1. `acts` runs
-/// behind each role read with the second it falls in and the stop flag. Returns each status the wait published, at the
-/// second its agent takes it, and the second of the wait's end with its exit.
-pub(super) fn waits(
-    store: &Shared,
-    acts: &mut dyn FnMut(u64, &AtomicBool),
-) -> (Vec<(u64, super::link::Status)>, (u64, Option<Exit>)) {
+/// behind each role read with the second it falls in and the stop flag.
+pub(super) fn waits(store: &Shared, acts: &mut dyn FnMut(u64, &AtomicBool)) -> Waited {
     let (registry, now, link) = (own_holds(), Cell::new(0), super::Link::default());
     // The wait reads its role at the end of each view period, so its first read stands two seconds behind its start.
     let second = || (now.get() / super::duties::STATUS_US).saturating_sub(1);
