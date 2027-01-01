@@ -727,6 +727,59 @@ fn a_join_short_of_lookup_work_leaves_the_proved_miss() {
     });
 }
 
+/// A join that runs out of the lookup work over free fill records alone
+/// leaves the GET at the lookup's `Missing`, reaches no follower cap and is
+/// counted: the scan pays a visit for each record of the table, a free one
+/// too. The shard's fill table holds 256 records and no upload is open, so
+/// every record is free. The owner starts under the standard lookup work,
+/// and the test then lowers it to 260, which start refuses: behind the
+/// miss, whose cost a lookup of the absent key measures, 260 funds fewer
+/// steps than the table has records. A scan that paid no visit for a free
+/// record would end the join within its work, at no fill, which leaves
+/// `Missing` as well and counts nothing.
+#[test]
+fn a_join_short_of_lookup_work_over_free_records_is_counted() {
+    use crate::storage::{LookupError, WorkBudget};
+    const WORK: usize = 260;
+    let storage = crate::storage::owner_fixture::storage_filling(4, TABLE);
+    let miss = {
+        let mut reader = storage.register().unwrap();
+        let mut budget = WorkBudget::new(1 << 12);
+        let refused = reader
+            .lookup(&key(NAME), OWNER.lookup_retries, &mut budget)
+            .map(|lease| lease.id());
+        assert!(matches!(refused, Err(LookupError::Missing)), "{refused:?}");
+        (1 << 12) - budget.remaining()
+    };
+    assert!(
+        miss < WORK && WORK - miss < TABLE,
+        "a miss of {miss} steps leaves the scan short"
+    );
+    super::put_tests::scene_over(storage, OWNER, &PRINCIPALS, |mut scene| {
+        scene.owner.set_lookup_work(WORK);
+        let before = scene.owner.report().parked;
+        let id = get(&mut scene, 1, 30_000_000);
+        let (outcome, _) = collect(&mut scene, 1, id);
+        assert_eq!(outcome, Some(Outcome::Missing));
+        let report = scene.owner.report().parked;
+        assert_eq!(report.joined, 0);
+        assert_eq!(
+            [
+                report.total_saturated - before.total_saturated,
+                report.peer_saturated - before.peer_saturated,
+                report.fill_saturated - before.fill_saturated,
+            ],
+            [0; 3],
+            "the join met no follower cap"
+        );
+        assert_eq!(
+            report.work_exhausted - before.work_exhausted,
+            1,
+            "the join that ran out over free records is counted"
+        );
+    });
+}
+
 /// The least lookup work start admits over a fill table funds the least
 /// join over it, from the value start stored. Under 256 records at an index
 /// depth of one that work is 256 + 14 + 15 * 2 = 300: the owner starts at
