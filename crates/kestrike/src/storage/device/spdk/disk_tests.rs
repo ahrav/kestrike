@@ -175,11 +175,9 @@ pub(super) struct Script {
     /// Results for the next completion polls in place of the completed count, each with whether the poll runs its callbacks first; an empty queue runs them and answers the count.
     pub(super) poll: VecDeque<(i32, bool)>,
     pub(super) poll_limits: Vec<u32>,
-    /// `children` is a scripted count of completion entries that a poll reaps ahead of the queued callbacks. A callback-running poll reaps up to `limit.min(qpair_cap())` of them. Each contributes one to the default return count; a scripted `rc` overrides that count.
+    /// `children` is a scripted count of completion entries that a poll reaps ahead of the queued callbacks. A callback-running poll reaps up to its limit or its pair's completion cap of them, whichever is less. Each contributes one to the default return count; a scripted `rc` overrides that count.
     pub(super) children: u32,
     pub(super) poll_returns: Vec<i32>,
-    /// The I/O qpair's entry count.
-    pub(super) entries: Option<u32>,
     /// When set, completion polls that run callbacks model abort fanout beyond the native polling limit: the callback of every queued command the device has finished runs, each past the limit with an abort status.
     pub(super) fanout: bool,
     /// Commands the device has finished by each of the next completion polls that run callbacks, oldest first; an empty queue finishes every queued command.
@@ -1824,8 +1822,9 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
     for (submission, status) in replay {
         run_io(submission, status);
     }
-    let budget = limit.min(qpair_cap());
     let polled = qpair.addr();
+    let cap = qpair_cap(polled);
+    let budget = limit.min(cap);
     let (scripted, ready, children, room): (Option<i32>, Vec<usize>, u32, u32) = SCRIPT
         .with_borrow_mut(|script| {
             let (rc, runs) = script
@@ -1902,7 +1901,7 @@ fn completion_poll(call: Call, qpair: *mut sys::spdk_nvme_qpair, limit: u32) -> 
         });
     }
     let rc = scripted.unwrap_or(i32::try_from(children).unwrap() + reaped as i32);
-    within_the_cap(limit, rc);
+    within_the_cap(limit, cap, rc);
     SCRIPT.with_borrow_mut(|script| script.poll_returns.push(rc));
     if rc > 0 && !SCRIPT.with_borrow(|script| script.posts) {
         post(polled, rc.unsigned_abs());
@@ -1915,17 +1914,15 @@ pub(super) fn limits(depth: u32) -> Limits {
     facts().limits(depth).unwrap()
 }
 
-fn qpair_cap() -> u32 {
-    let entries = SCRIPT.with_borrow(|script| {
-        (script.entries)
-            .or(script.allocated.map(|allocated| allocated.0))
-            .unwrap_or(facts().max_queue_size)
+fn qpair_cap(qpair: usize) -> u32 {
+    let entries = RINGS.with_borrow(|rings| {
+        let ring = rings.iter().rfind(|ring| ring.qpair == qpair);
+        ring.map(|ring| ring.entries)
     });
-    completion_cap(entries)
+    completion_cap(entries.unwrap_or(facts().max_queue_size))
 }
 
-fn within_the_cap(limit: u32, rc: i32) {
-    let cap = qpair_cap();
+fn within_the_cap(limit: u32, cap: u32, rc: i32) {
     let most = if limit == 0 { cap } else { limit.min(cap) };
     assert!(
         i64::from(rc) <= i64::from(most),
@@ -4135,7 +4132,6 @@ fn a_poll_that_spends_its_effective_budget_reads_false() {
         (1024, 128, 200, 200, 200),
     ] {
         SCRIPT.take();
-        SCRIPT.with_borrow_mut(|script| script.entries = Some(entries));
         let limits = NamespaceFacts {
             max_queue_size: entries,
             ..facts()
@@ -4217,7 +4213,6 @@ fn a_poll_that_spends_its_effective_budget_reads_false() {
 fn a_poll_above_the_cap_of_a_pair_of_16_entries_takes_four_of_five_finished_commands_and_the_next_the_fifth()
  {
     SCRIPT.take();
-    SCRIPT.with_borrow_mut(|script| script.entries = Some(16));
     let limits = NamespaceFacts {
         max_queue_size: 16,
         ..facts()
@@ -4255,6 +4250,62 @@ fn a_poll_above_the_cap_of_a_pair_of_16_entries_takes_four_of_five_finished_comm
         pages.iter().all(|&byte| byte == 0),
         "each of the five reads filled the page it was lent"
     );
+}
+
+#[test]
+fn two_pairs_of_unlike_size_polled_in_turn_each_take_up_to_the_cap_of_their_own_ring() {
+    use super::super::identify_tests::SERIAL;
+    use super::attach_tests::{CONFIG, configure_with, script, stop};
+    let env = Environment::detached();
+    for (sizes, expected) in [
+        (
+            [64, 16],
+            [(0..5, true), (5..9, false), (0..0, false), (9..10, true)],
+        ),
+        (
+            [16, 64],
+            [(0..4, false), (5..10, true), (4..5, true), (0..0, false)],
+        ),
+    ] {
+        SCRIPT.take();
+        let arenas = [(); 2].map(|()| registration_tests::new_arena());
+        let mut pages = vec![0xFF_u8; 10 * 4096];
+        let backing = NonNull::from(&mut pages[..]).cast::<u8>();
+        let mut drivers = [0, 1].map(|at| {
+            let bdf = format!("scripted:unlike-{}-{at}", sizes[0]);
+            script(&bdf, SERIAL, 9);
+            SCRIPT.with_borrow_mut(|script| {
+                script.facts = Some(NamespaceFacts {
+                    max_queue_size: sizes[at],
+                    ..facts()
+                });
+            });
+            let mut registration = registration_tests::ready(&env, &arenas[at]);
+            let limits = ReservationLimits::new(2, 2, 10, 10).unwrap();
+            let mut disk = configure_with(&bdf, &mut registration, CONFIG, limits).unwrap();
+            for token in 5 * at..5 * at + 5 {
+                let at = token * 4096;
+                unsafe {
+                    let memory = DmaRange::new(backing.add(at), at, 4096);
+                    submit_into(&mut disk, token as u64, memory)
+                }
+                .unwrap();
+            }
+            (disk, registration)
+        });
+        assert_eq!(
+            [0, 1, 0, 1].map(|at| picked(&mut drivers[at].0, 8)),
+            expected.map(|(tokens, drained)| (tokens.map(succeeded).collect(), drained)),
+            "picks with room for eight, by turns over pairs of {sizes:?} entries with five finished commands each"
+        );
+        for (disk, registration) in drivers {
+            stop(disk, registration);
+        }
+        assert!(
+            pages.iter().all(|&byte| byte == 0),
+            "{sizes:?}: each of the ten reads filled the page it was lent"
+        );
+    }
 }
 
 #[test]
