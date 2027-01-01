@@ -1543,7 +1543,9 @@ fn the_service_opens_no_deploy_phase_and_calls_no_actuation() {
          deploy gate or calls an actuation, with the call. A service that makes one of these calls holds three \
          parts, which the entry of docs/DECISIONS.md under \"Failover rollout\" on the first shipped service \
          that opens a deploy phase states, and which docs/agents/deploy-controller.md takes up under its \
-         conditions 1 and 2. First, each admitted action stands in the store ahead of its send, where a \
+         conditions 1 and 2. It also gives each start and each rollback from a decision file that the zone's \
+         directory names, and writes that directory in no case (condition 17). First, each admitted action \
+         stands in the store ahead of its send, where a \
          successor reads it (condition 2). Second, the store holds one record for each zone with the start \
          time of its open deploy phase, each phase reads it ahead of each send, and a phase that reads a later \
          start than its own sends nothing (condition 1). Third, the fleet harness runs two reconcilers of one \

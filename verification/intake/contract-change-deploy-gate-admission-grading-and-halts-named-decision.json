@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-deploy-gate-admission-grading-and-halts-named-decision",
+  "kind": "contract-change",
+  "changed": "One clause is added at the end of the invariant of deploy-gate-admission-grading-and-halts: \"a Start or a Rollback installs a wave only under a decision file that states the wave's zone, its release's id, target and whole text and, for a start, the wave's color, and whose SHA-256 the tick's fleet directory names for that kind of command; where a start states a rollback decision, the directory has to name that one too; a command that passes every earlier check and lacks this is refused Authorization, installs nothing and gives its cause in Detail::Undecided, and a command that another check refuses leaves its decision unused; the gate installs at most one wave by one start decision: it refuses a start decision issued below the newest one it used, and one issued at that number that is not the installed wave's own, and the same holds on the gate of a reopen, with a latched halt and with none, and on a successor that takes the record; a successor that takes no record, or whose predecessor is unread, refuses each start decision issued at or below the start of its phase, used or not; a rollback decision installs its one release as often as it is given; where a tick's directory does not name an unsettled wave's decision for its kind, the wave is held with Authorization from that tick on, a tick refused at the bound of the kept baselines included, until its command is given anew, also once the name is back; a tick that reads no directory, and the loss of the other kind's name, hold no wave; and a color recorded done stays done\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "deploy-gate-admission-grading-and-halts",
+    "reason": "The clause states a new check of the gate, DECIDED in failover/rollout/gate.rs: it refuses commands that the gate took before and takes none that it refused. Thirteen cases that the record gains hold it, eight under failover::rollout::tests::rules::decided and five under failover::rollout::tests::decision_file: each part of the clause fails one of them when its line is taken out. The expected refusals are written by hand and the digests of the two committed example files are what sha256sum prints."
+  }
+}

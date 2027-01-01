@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 115 |
+| Revision | 116 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1426,9 +1426,11 @@
       - For a refusal naming `start_decision` or `rollback_decision`, use the same repair rules. Repeat if the
         candidate check names the other field. The change
         is a removal alone: take out the field that the line names, each time it stands, and leave `format` as it is.
-        A line on a file below format 4 names one field: take the other out as well where the file holds it. No rule
-        reads either digest ([the zone's two decisions](../../agents/reconciler.md#the-zones-two-decisions)), so the
-        removal changes no shard and no wave. Record decision-field names, not values, since a malformed value can
+        A line on a file below format 4 names one field: take the other out as well where the file holds it. The
+        removal changes no shard. It stops each further restart of a wave that stands under the field's decision
+        ([the zone's two decisions](../../agents/reconciler.md#the-zones-two-decisions)): the wave goes on only once a
+        later version names its decision again and the controller gives the wave's command anew. The service itself opens
+        no wave. Record decision-field names, not values, since a malformed value can
         be a key that was put into the wrong field. If format 2 contains `disks` and either field, whichever is
         reported, apply both removal branches to the same candidate. A later edit can name the
         decision again, under format 4 once every loop of the zone runs a build that reads it.

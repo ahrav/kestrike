@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-deploy-phase-requests-named-decision",
+  "kind": "contract-change",
+  "changed": "One clause is added at the end of the invariant of zone-loop-deploy-phase-requests: \"the gate's view carries the two decision digests of the fleet directory that the tick's survey read: in a zone whose directory names no decision a controller's start is refused Authorization and no request leaves, until a later version of the file names that start's decision and the start is given again under a new order, a copy under the old order reading the first refusal; under a named start decision a wave sends one restart request to each shard-owning host of its color, at the tenure that its record holds, and none to another host; once a version of the file drops the start's digest no request of the wave leaves, neither a first copy of a restart admitted ahead of it nor a second copy of one sent, also once the digest is back and the start is not given anew, and both leave behind the start given anew under the named decision; and while that digest is gone a rollback under its own named decision sends the restarts of the hosts that the start had restarted\".",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-deploy-phase-requests",
+    "reason": "The clause states what the deploy phase hands to the gate's new check and which requests then leave. Four cases that the record gains, under failover::zone_loop::tests::deploy::decided, judge it by the requests that the recording sink holds, against hosts and tenures written by hand from the fixture zone."
+  }
+}

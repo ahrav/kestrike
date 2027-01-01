@@ -4048,11 +4048,16 @@ back. Each value is the SHA-256 of the decision's bytes, as 64 lowercase
 hexadecimal digits. Each field is optional by itself, and an absent one names
 no decision.
 
-No deployment rule consumes either digest. The deploy phase and its gate take nothing from
-the two fields: a named digest starts and permits no wave, and an absent or
-dropped one refuses and stops none. No program checks that a digest belongs to
-a decision. Step 3 of RB-control-plane names the fields for removal; it does
-not ask for a decision digest. The loop admits the two with the file, and its
+The deploy gate reads both at each tick of an open deploy phase
+([the decision of a wave](deploy-controller.md#17-each-start-and-each-rollback-carries-a-named-decision)).
+It installs no wave under a decision that the file does not name, and a file
+that drops the decision of a standing wave stops the wave's further restarts
+at the tick that admits it. A named digest starts nothing by itself. The
+service opens no deploy phase, so in the shipped service no gate reads the two.
+No program checks that a digest belongs to a decision. Step 3 of
+RB-control-plane names the fields for removal; it does not ask for a decision
+digest. An edit of another field during a wave keeps both as they stand. The
+loop admits the two with the file, and its
 `admitted` line, `check` and `install` print each change of them ([Commands](#commands)). The listing of a first file and of a
 candidate under `--uncompared` prints
 `start_decision <digest>, not compared` and
@@ -4073,7 +4078,9 @@ behind `` `rollback_decision` ``, and `check` reads `Value`. `null` is no
 absent field: it reads `a value of the wrong type`.
 
 An edit that names, drops or replaces a decision takes a higher `version`, as
-every edit does. The loop holds a later version to neither digest.
+every edit does. The loop holds a later version to neither digest. A digest
+that comes back does not set a stopped wave going again: the controller gives
+the wave's command anew.
 
 A build reporting `family=directory reads=2-3` refuses a file of format 4
 whole, whether or not it names a decision. A running loop of that build prints
