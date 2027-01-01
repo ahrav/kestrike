@@ -14,6 +14,10 @@ const USAGE: &str = "usage: judge-quint [-h] [--shard {0,1,2,3,4,5,6,7}] [--jdk 
     \x20                  {trees,installed,identity,judge,pins,shard,artifact,host-run,derive,model-files,\
     blocked-cases,outcomes,properties,sources}\n";
 
+/// The argument selects the shard. The workflow's shard job sets `QUINT_SHARD` beside the argument it gives the
+/// lane, so each index is also asked for with that variable set, once to the asked index and once to another:
+/// the listing is the asked index's both times, and a tool that took the variable for the argument lists
+/// another shard's names here.
 #[test]
 fn each_shard_lists_the_registry_s_names_of_its_residue_in_name_order() {
     let Some(Value::Array(tests)) = runner().registry.get("tests") else {
@@ -35,6 +39,24 @@ fn each_shard_lists_the_registry_s_names_of_its_residue_in_name_order() {
             "shard {index}"
         );
         assert_eq!(ended.out, format!("{}\n", own.join("\n")), "shard {index}");
+        for set in [index, (index + 1) % 8] {
+            let set = set.to_string();
+            let under = started(
+                top(),
+                &["shard", "--shard", &index.to_string()],
+                &[("QUINT_SHARD", set.as_str())],
+            );
+            assert_eq!(
+                (under.code, under.err.as_str()),
+                (Some(0), ""),
+                "shard {index} under QUINT_SHARD={set}"
+            );
+            assert_eq!(
+                under.out,
+                format!("{}\n", own.join("\n")),
+                "shard {index} under QUINT_SHARD={set}"
+            );
+        }
     }
 }
 

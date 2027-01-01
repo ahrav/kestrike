@@ -73,6 +73,9 @@ const JUDGE_WRITES: [&str; 2] = ["quint-shards.json", "pins.txt"];
 const JUDGED: [&str; 4] = ["credit.json", "exit.txt", "report.json", "receipt.json"];
 
 const BASH: &str = r#"#!/bin/bash
+# Appends one call to the record $1 under STUB_SHARDS: the count of its arguments, then each argument, every
+# field ended by a NUL byte, which no argument holds.
+recorded() { local record=$STUB_SHARDS/$1; shift; printf '%s\0' "$#" "$@" >> "$record"; }
 case "$1 $2" in
   *"/scripts/tool.sh lane-supervise") shift; exec @SUPERVISOR@ . "$@" ;;
   "scripts/tool.sh lane-read" | "scripts/tool.sh json-field" | "scripts/tool.sh cargo-config")
@@ -91,15 +94,15 @@ case "$1 $2 $3" in
   "scripts/tool.sh quint-check compiled") echo "$*" >> "$STUB_CALLS.compiled"; exit "${STUB_COMPILED:-0}" ;;
   "scripts/tool.sh judge-quint artifact")
     [ -z "${STUB_ARTIFACT:-}" ] || { printf '%s\n' "$STUB_ARTIFACT" >&2; exit 2; }
-    [ -z "${STUB_SHARDS:-}" ] || { printf '%s\n' "${@:4}" >> "$STUB_SHARDS/artifact.argv"; exec cat "$STUB_SHARDS/artifact.$5"; }
+    [ -z "${STUB_SHARDS:-}" ] || { recorded artifact "${@:4}"; exec cat "$STUB_SHARDS/artifact.$5"; }
     echo quint-shard-1-42-1; exit 0 ;;
   "scripts/tool.sh judge-quint shard")
     [ -z "${STUB_SELECTS:-}" ] || exit 1
-    [ -z "${STUB_SHARDS:-}" ] || { printf '%s\n' "${@:4}" >> "$STUB_SHARDS/shard.argv"; exec cat "$STUB_SHARDS/cases.$5"; }
+    [ -z "${STUB_SHARDS:-}" ] || { recorded shard "${@:4}"; exec cat "$STUB_SHARDS/cases.$5"; }
     echo one-case; exit 0 ;;
   "scripts/tool.sh judge-quint identity")
     echo identity >> "$STUB_CALLS"
-    [ -z "${STUB_SHARDS:-}" ] || printf '%s\n' "${@:4}" >> "$STUB_SHARDS/identity.argv"
+    [ -z "${STUB_SHARDS:-}" ] || recorded identity "${@:4}"
     exit 0 ;;
   "scripts/tool.sh judge-quint sources") exec "$STUB_TOOLS" "$PWD" "${@:2}" ;;
   "scripts/tool.sh judge-quint judge")
@@ -122,7 +125,7 @@ case "$1 $2" in
     exit 0 ;;
   "scripts/tool.sh quint-check")
     echo runner >> "$STUB_CALLS"
-    [ -z "${STUB_SHARDS:-}" ] || printf '%s\n' "${@:3}" >> "$STUB_SHARDS/runner.argv"
+    [ -z "${STUB_SHARDS:-}" ] || recorded runner "${@:3}"
     printf 'replay tools: %s\n' "${KESTRIKE_REPLAY_TOOLS-unset}"
     [ ! -x "${KESTRIKE_REPLAY_TOOLS-}" ] || echo executable
     printf 'TLA+ tools: %s\n' "${TLA_TOOLS_JAR-unset}"
@@ -328,25 +331,38 @@ fn a_shard_index_in_another_spelling_ends_the_quint_lane_ahead_of_its_evidence()
     }
 }
 
-/// The lane hands its word on unchanged. Started with an index of the judge's list, it asks the judge for the
-/// artifact's name, for the shard's cases and for the identity record with that index, prints the name the judge
-/// gave for it, and starts the runner with the cases the judge listed for it, in the judge's order and with no
-/// other case. Started with `join`, it reaches the join's judge. The stand-ins answer each index from the files
-/// the case writes under `STUB_SHARDS`, a name and a list of its own for each index, and record the words of
-/// each call there. So a lane that takes one index for another fails here, and so does a check of the word that
-/// ends an index of the list at the usage.
+/// The lane hands its word on unchanged. Started with an index of the judge's list, it calls the judge once for
+/// the artifact's name, once for the shard's cases and once for the identity record, each with that index and
+/// no other argument of an index, prints the name the judge gave for it in one line, and starts the runner once,
+/// with the cases the judge listed for it, in the judge's order and with no other case. Started with `join`, it
+/// reaches the join's judge.
+///
+/// The stand-ins answer each index from the files the case writes under `STUB_SHARDS`: a name of its own, and
+/// a list of its own names and its own length, eight names or more, in an order that is not the names' order.
+/// They record each call's arguments whole, and the case holds each of the four calls to the arguments it
+/// writes out for that word: every argument, in order. So a lane that takes one index for another fails here,
+/// and so does one that gives a call an argument more or fewer, a value attached to its option as `--shard=6`,
+/// an option twice or another order, one that drops or adds a case, and a check of the word that ends an index
+/// of the list at the usage.
 ///
 /// The judge, the runner and the tools are stand-ins, so the case holds none of these. Which cases an index
-/// selects: `a_shard_selects_by_the_last_byte_of_a_name_s_digest_modulo_eight_in_name_order` of the library and
-/// `each_shard_lists_the_registry_s_names_of_its_residue_in_name_order`. That the runner, which starts the model
-/// checker, runs the cases it is given and no other: `the_selection_keeps_the_cases_order_and_runs_a_name_once`
-/// of the library. That the workflow hands each index of its matrix to the script:
-/// `the_quint_join_judges_the_evidence_of_every_shard_that_ran`.
+/// selects, under the workflow's variable too: `each_shard_lists_the_registry_s_names_of_its_residue_in_name_order`,
+/// and `a_shard_selects_by_the_last_byte_of_a_name_s_digest_modulo_eight_in_name_order` of the library. That
+/// the runner, which starts the model checker, runs the cases it is given and no other:
+/// `the_selection_keeps_the_cases_order_and_runs_a_name_once` of the library. That the workflow hands each
+/// index of its matrix to the script: `the_quint_join_judges_the_evidence_of_every_shard_that_ran`.
 #[test]
 fn each_shard_of_the_judges_list_reaches_its_runner_and_the_join_its_judge() {
     let shards = kestrike_tools::judge_quint::SHARDS;
     let artifact = |index: usize| format!("artifact-of-shard-{index}");
-    let listed = |index: usize| ["b", "c", "a"].map(|name| format!("case-{name}-of-shard-{index}"));
+    let listed = |index: usize| -> Vec<String> {
+        let count = shards.len() + index;
+        let odd = (0..count).filter(|at| at % 2 == 1);
+        let even = (0..count).filter(|at| at % 2 == 0);
+        odd.chain(even)
+            .map(|at| format!("case-{at}-of-shard-{index}"))
+            .collect()
+    };
     let mut ended = Vec::new();
     for index in shards {
         let lane = Lane::new();
@@ -362,38 +378,68 @@ fn each_shard_of_the_judges_list_reaches_its_runner_and_the_join_its_judge() {
         let mut command = quint(&lane, &root, &["quint", &word]);
         command.env("STUB_SHARDS", &answers);
         let step = lane.run(command);
-        // The values behind each `option` among the words the stand-in of `call` recorded.
-        let given = |call: &str, option: &str| -> Vec<String> {
-            let record = answers.join(format!("{call}.argv"));
-            let words = if absent(&record) {
-                String::new()
-            } else {
-                read(&record)
-            };
-            let words: Vec<&str> = words.lines().collect();
-            let behind = |pair: &[&str]| (pair[0] == option).then(|| pair[1].to_owned());
-            words.windows(2).filter_map(behind).collect()
+        let prefix = lane.path("home/.cache/kestrike-quint").join(PREFIX);
+        let prefix = fs::canonicalize(prefix).expect("the tools' cache entry resolves");
+        let prefix = prefix.display();
+        let evidence = fs::canonicalize(lane.path("evidence")).expect("the evidence resolves");
+        let evidence = evidence.display();
+        let quint = format!("{prefix}/npm/node_modules/.bin/quint");
+        let owned = |words: &[&str]| -> Vec<String> {
+            words.iter().map(|word| (*word).to_owned()).collect()
         };
-        let asked = ["artifact", "shard", "identity"].map(|call| given(call, "--shard"));
-        let ran = given("runner", "--case");
+        let asked = owned(&["--shard", &word]);
+        let identity = owned(&[
+            "--java",
+            &format!("{prefix}/jdk/bin/java"),
+            "--node",
+            &format!("{prefix}/node/bin/node"),
+            "--apalache",
+            &format!("{prefix}/home/apalache-dist-0.0.0"),
+            "--quint",
+            &quint,
+            "--evidence",
+            &evidence.to_string(),
+            "--shard",
+            &word,
+        ]);
+        let mut runner = owned(&[
+            "--quint",
+            &quint,
+            "--workers",
+            "1",
+            "--output",
+            &format!("{evidence}/quint"),
+        ]);
+        for name in listed(index) {
+            runner.extend(["--case".to_owned(), name]);
+        }
         let joins = format!(
-            "Quint shard {word}'s evidence joins as shards/{}\n",
+            "Quint shard {word}'s evidence joins as shards/{}",
             artifact(index)
         );
-        let named = step.stdout.contains(&joins);
+        let named = step.stdout.lines().filter(|line| *line == joins).count();
         let started = calls(&lane);
-        if step.code != Some(0)
-            || started != REACHED
-            || asked.iter().any(|indices| indices[..] != [word.as_str()])
-            || ran != listed(index)
-            || !named
-        {
-            ended.push(format!(
-                "quint {word}: exit {:?}, started {started:?}, asked the judge for the artifact of {:?}, the cases \
-                 of {:?} and the identity of {:?}, printed that artifact's name: {named}, gave the runner {ran:?}, \
-                 stderr {:?}",
-                step.code, asked[0], asked[1], asked[2], step.stderr
+        let mut faults = Vec::new();
+        if step.code != Some(0) || started != REACHED || named != 1 {
+            faults.push(format!(
+                "exit {:?}, started {started:?}, the line of its artifact's name stands {named} times, stderr {:?}",
+                step.code, step.stderr
             ));
+        }
+        let held = [
+            ("artifact", &asked),
+            ("shard", &asked),
+            ("identity", &identity),
+            ("runner", &runner),
+        ];
+        for (call, arguments) in held {
+            let found = recorded(&answers.join(call));
+            if found.len() != 1 || found[0] != *arguments {
+                faults.push(format!("the call `{call}` got {found:?}"));
+            }
+        }
+        if !faults.is_empty() {
+            ended.push(format!("quint {word}: {}", faults.join("; ")));
         }
     }
     let lane = Lane::new();
@@ -664,6 +710,31 @@ fn calls(lane: &Lane) -> String {
         return String::new();
     }
     lane.read("calls")
+}
+
+/// The calls the stand-ins recorded in `record`, each as its arguments in their order, and none where no call
+/// was recorded. A call's record is the count of its arguments and then each argument, every field ended by a
+/// NUL byte, so an argument's bytes name neither a boundary between two arguments nor one between two calls.
+fn recorded(record: &Path) -> Vec<Vec<String>> {
+    if absent(record) {
+        return Vec::new();
+    }
+    let bytes = fs::read(record).unwrap_or_else(|error| panic!("{}: {error}", record.display()));
+    let text = String::from_utf8(bytes).expect("the recorded arguments are UTF-8");
+    let mut fields = text.split_terminator('\0');
+    let mut calls = Vec::new();
+    while let Some(count) = fields.next() {
+        let count: usize = count.parse().expect("a call's record opens with its count");
+        let call: Vec<String> = fields.by_ref().take(count).map(str::to_owned).collect();
+        assert_eq!(
+            call.len(),
+            count,
+            "{}: a call's record is cut",
+            record.display()
+        );
+        calls.push(call);
+    }
+    calls
 }
 
 fn shown(step: &Run) -> String {
