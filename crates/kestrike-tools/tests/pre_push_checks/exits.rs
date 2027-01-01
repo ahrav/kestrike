@@ -1691,6 +1691,32 @@ fn a_worktree_directory_that_cannot_be_removed_exits_1() {
     fx.git(&["worktree", "prune"]);
 }
 
+/// A line for a full pipe waits for room on a second open of the pipe that does not block, and the
+/// caller's descriptor keeps its mode. The case fills the pipe that is the tool's standard error ahead of
+/// a start with a malformed ref line. Once the case reads the filler, the pipe takes the refusal and the
+/// tool exits 2. A tool that polls its caller's descriptor and then writes it can sleep in that write
+/// where another writer fills the pipe between the two.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_line_for_a_full_pipe_waits_on_a_second_open_of_the_pipe() {
+    use std::io::Write;
+    let fx = Fixture::new();
+    let (input, mut lines) = std::io::pipe().expect("the input's pipe is made");
+    lines
+        .write_all(b"ref-update\n")
+        .expect("the line is written");
+    drop(lines);
+    let mut command = fx.tool();
+    command.stdin(input).stdout(Stdio::null());
+    assert_eq!(
+        crate::chaos_receipt_replay::streams::line_behind_a_full_pipe(&mut command),
+        (
+            Some(2),
+            "pre-push: malformed ref line: 'ref-update'\n".to_owned()
+        )
+    );
+}
+
 /// Ref lines that hold bytes outside UTF-8 read each such byte as a surrogate: a malformed line is refused
 /// with the byte as `\udcff`, and a four-field line whose ref name holds one is planned as any other.
 /// The judges' Cargo row, one of the planned checks, runs on Linux alone, so the case does too.

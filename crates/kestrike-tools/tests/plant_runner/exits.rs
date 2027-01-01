@@ -1192,7 +1192,9 @@ fn marked(child: &mut std::process::Child, path: &std::path::Path, ready: &dyn F
 
 /// A progress line that finds standard error full waits for room and reads the signal record while
 /// it waits: SIGTERM ends the wait, the run removes its worktree and exits 143 within the bound, and
-/// the line is not written. Standard error is a FIFO the case holds open at both ends and never reads
+/// the line is not written. The wait is a poll of a second open of the FIFO that does not block, and the
+/// tool's own descriptor keeps its mode, so a writer that fills the FIFO behind the poll holds no write
+/// of the tool. Standard error is a FIFO the case holds open at both ends and never reads
 /// until the tool has exited. A `git` shim holds the apply check until the pipe is full to its last
 /// byte, and the signal goes once that check has ended and the tool has no child, when the tool's next
 /// step is the plant's progress line.
@@ -1235,6 +1237,7 @@ fn a_progress_line_that_waits_on_a_full_pipe_ends_on_a_signal_after_the_cleanup(
     std::fs::write(&gate, "").expect("the gate opens");
     let pid = child.id();
     marked(&mut child, &checked, &|| childless(pid));
+    crate::chaos_receipt_replay::streams::waits_on_a_second_open(pid, libc::STDERR_FILENO);
     let tree = fx.work.join("plants/p-stale/tree");
     assert!(
         tree.exists(),

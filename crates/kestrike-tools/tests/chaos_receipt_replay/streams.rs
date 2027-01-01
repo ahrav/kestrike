@@ -1,10 +1,13 @@
 use std::fs::{self, File};
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
-use super::{COPY, Run, Tree, defaulted, finished, started, waited};
+use super::{COPY, Run, Tool, Tree, defaulted, finished, started, waited};
+use crate::pre_push_checks::push::filled;
 
 fn refused_runs(tree: &Tree, count: usize) {
     named_runs(tree, count, 3);
@@ -164,6 +167,131 @@ pub(crate) fn watchable(pid: u32) -> Result<&'static [libc::c_long], String> {
         )),
         _ => Ok(polls),
     }
+}
+
+/// The call on one descriptor in which a process's first thread sleeps, with the descriptor's number. A
+/// tool that writes its caller's own open of a pipe behind a look for room can sleep in the write where
+/// another writer fills the pipe between the two, and reads no stop signal there; one that writes a
+/// second open of the pipe, which does not block, sleeps in a poll alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Sleep {
+    Write(libc::c_int),
+    Poll(libc::c_int),
+}
+
+/// The write, or the poll of one descriptor, in which the first thread of the process `pid` sleeps, by
+/// the kernel's record of its system call, or `None` where it runs or sleeps in another call. The
+/// descriptor of a poll stands in the process's memory and is read from there between two reads of the
+/// record that agree.
+///
+/// # Errors
+///
+/// The record cannot be read: `PermissionDenied` where the host lets a parent read no such record of
+/// its child.
+pub(crate) fn sleep_of(pid: u32) -> io::Result<Option<Sleep>> {
+    let record = || fs::read_to_string(format!("/proc/{pid}/syscall"));
+    let read = record()?;
+    let mut words = read.split_whitespace();
+    let Some(number) = words.next().and_then(|word| word.parse().ok()) else {
+        return Ok(None);
+    };
+    let mut argument = || {
+        let word = words.next()?.strip_prefix("0x")?;
+        u64::from_str_radix(word, 16).ok()
+    };
+    let (Some(first), Some(second)) = (argument(), argument()) else {
+        return Ok(None);
+    };
+    let number: libc::c_long = number;
+    if number == libc::SYS_write {
+        return Ok(libc::c_int::try_from(first).ok().map(Sleep::Write));
+    }
+    if !POLLS.is_some_and(|polls| polls.contains(&number)) || second != 1 {
+        return Ok(None);
+    }
+    let mut polled = [0; size_of::<libc::c_int>()];
+    let memory = fs::File::open(format!("/proc/{pid}/mem"))?;
+    if memory.read_exact_at(&mut polled, first).is_err() || record()? != read {
+        return Ok(None);
+    }
+    Ok(Some(Sleep::Poll(libc::c_int::from_ne_bytes(polled))))
+}
+
+/// The file that the descriptor `fd` of the process `pid` names.
+fn named(pid: u32, fd: libc::c_int) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()
+}
+
+/// Whether the descriptor `fd` of the process `pid` is a second open of the pipe that its descriptor
+/// `stream` names: it names the same pipe and holds `O_NONBLOCK`, and `stream` does not. A duplicate of
+/// `stream` shares `stream`'s flags and is none.
+pub(crate) fn is_second_open(pid: u32, fd: libc::c_int, stream: libc::c_int) -> bool {
+    let blocks = |fd: libc::c_int| {
+        let info = fs::read_to_string(format!("/proc/{pid}/fdinfo/{fd}")).ok()?;
+        let flags = info.lines().find_map(|line| line.strip_prefix("flags:"))?;
+        let flags = libc::c_int::from_str_radix(flags.trim(), 8).ok()?;
+        Some(flags & libc::O_NONBLOCK == 0)
+    };
+    named(pid, fd).is_some()
+        && named(pid, fd) == named(pid, stream)
+        && blocks(fd) == Some(false)
+        && blocks(stream) == Some(true)
+}
+
+/// Waits until the process `pid`, which has a line for its full pipe `stream`, sleeps in a poll of that
+/// pipe, and holds the poll to a second open of it, with `stream`'s own mode kept.
+///
+/// # Panics
+///
+/// The process polls `stream` or a duplicate of it, or no look finds a poll of the pipe.
+pub(crate) fn waits_on_a_second_open(pid: u32, stream: libc::c_int) {
+    let mut polled = None;
+    let found = waited(|| {
+        let sleep = sleep_of(pid).unwrap_or_else(|error| {
+            panic!("not reached: the system call record of {pid} cannot be read: {error}")
+        });
+        if let Some(Sleep::Poll(fd)) = sleep
+            && named(pid, fd).is_some()
+            && named(pid, fd) == named(pid, stream)
+        {
+            polled = Some(fd);
+        }
+        polled.is_some()
+    });
+    assert!(found, "not reached: no look found a poll of the full pipe");
+    let fd = polled.expect("a look found the poll");
+    assert!(
+        is_second_open(pid, fd, stream),
+        "the tool polls its descriptor {fd}, which is the caller's own open of the pipe at {stream}, \
+         and then writes it, where another writer can hold the write"
+    );
+}
+
+/// Starts `command` with a pipe as its standard error that the case has filled, holds its wait for room
+/// to [`waits_on_a_second_open`], reads the filler and returns the run's exit code with what the tool
+/// then wrote behind it.
+pub(crate) fn line_behind_a_full_pipe(command: &mut Command) -> (Option<i32>, String) {
+    let (mut reader, writer) = io::pipe().expect("the pipe is made");
+    let filler = fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", writer.as_raw_fd()))
+        .expect("the pipe's writing end opens again");
+    let held = filled(&filler);
+    drop(filler);
+    let started = command.stderr(writer).spawn().expect("the tool starts");
+    let tool = Tool::from(started);
+    // The command holds the case's copy of the pipe's writing end.
+    command.stderr(Stdio::null());
+    waits_on_a_second_open(tool.id(), libc::STDERR_FILENO);
+    let mut ahead = vec![0; held];
+    reader.read_exact(&mut ahead).expect("the filler reads");
+    let run = finished(tool);
+    let mut line = String::new();
+    reader
+        .read_to_string(&mut line)
+        .expect("the tool's line reads");
+    (run.code, line)
 }
 
 fn status_flags(end: &OwnedFd) -> libc::c_int {

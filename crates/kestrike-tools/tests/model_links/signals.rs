@@ -4,7 +4,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use super::{BINARY, PASS, REFUSED, refusing, text};
-use crate::chaos_receipt_replay::streams::{polling, sleeps_and_wakes, watchable};
+use crate::chaos_receipt_replay::streams::{sleeps_and_wakes, watchable};
 use crate::links::support::Tree;
 use crate::pre_push_checks::push::{Tool, finished, waited};
 
@@ -136,8 +136,9 @@ fn drained(reader: &mut io::PipeReader) -> Vec<u8> {
 }
 
 /// The tool's standard error is a pipe that the case filled, so the first refusal waits. When
-/// `watchable(id)` succeeds, the test waits for a one-descriptor poll, which is the tool's wait for
-/// room in the pipe. If `watchable(id)` returns `Err`, the test waits for `sleeps_and_wakes(id)`. A
+/// `watchable(id)` succeeds, the test waits for the tool's poll of the pipe, which is its wait for
+/// room, and holds it to a second open of the pipe that does not block, with the tool's own descriptor
+/// as it was. If `watchable(id)` returns `Err`, the test waits for `sleeps_and_wakes(id)`. A
 /// SIGTERM then ends the tool with exit 143 and the pipe holds the filler alone. In the control the
 /// case reads the filler, and the tool writes both refusals and exits 2.
 #[test]
@@ -161,9 +162,9 @@ fn a_sigterm_while_a_line_waits_for_a_full_pipe_exits_143_with_the_line_unwritte
         let pin = tool.pinned();
         let id = tool.id();
         match watchable(id) {
-            Ok(polls) => assert!(
-                waited(|| polling(id, polls).expect("the tool's system call reads")),
-                "{signalled}: the tool polls one descriptor, as its wait for room in the pipe does"
+            Ok(_) => crate::chaos_receipt_replay::streams::waits_on_a_second_open(
+                id,
+                libc::STDERR_FILENO,
             ),
             Err(reason) => {
                 eprintln!("the look at the tool's system call is passed over: {reason}");

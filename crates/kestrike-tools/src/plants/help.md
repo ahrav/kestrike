@@ -290,7 +290,9 @@ buffer slot is free, so the line can wait where a plain write of it would
 have gone through: a pipe whose slots are all in use and whose last page
 has room, with a reader that takes nothing, such as a pipe of one page
 that holds the work line. That wait ends when the reader takes a page or
-a signal comes. A pipe another writer fills after the wait holds the line
-until its reader reads. The proof's worktree and its target directory go after
+a signal comes. The run writes a pipe through a second open of it that does
+not block, so a pipe another writer fills after the wait refuses the line and
+the run waits again; a stream it cannot open so, such as one that is no pipe,
+can then hold the line until its reader reads. The proof's worktree and its target directory go after
 the last proof rerun, or with the other worktrees when the run ends before
 that; the run prints each one that remains.

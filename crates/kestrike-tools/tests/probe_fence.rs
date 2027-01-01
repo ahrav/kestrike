@@ -1017,6 +1017,24 @@ fn a_signal_ends_the_tool_whose_line_waits_on_a_pipe_that_takes_nothing() {
     }
 }
 
+/// A line for a full pipe waits for room on a second open of the pipe that does not block, and the
+/// caller's descriptor keeps its mode. The case fills the pipe that is the tool's standard error ahead
+/// of a start with no ledger and no fence. Once the case reads the filler, the pipe takes the usage
+/// line and the tool exits 2. A tool that polls its caller's descriptor and then writes it can sleep in
+/// that write where another writer fills the pipe between the two.
+#[test]
+fn a_line_for_a_full_pipe_waits_on_a_second_open_of_the_pipe() {
+    let mut command = Command::new(BINARY);
+    command
+        .args([".", "probe-fence"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null());
+    assert_eq!(
+        crate::chaos_receipt_replay::streams::line_behind_a_full_pipe(&mut command),
+        (Some(2), "usage: probe-fence LEDGER FENCE\n".to_owned())
+    );
+}
+
 /// The line of a probe that was not refused holds what the probe printed, as a receipt keeps it:
 /// its standard output with its standard error behind it, in the escaped form that keeps the line
 /// one line. The stand-in writes one line on its standard error, then one on its standard

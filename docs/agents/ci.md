@@ -2181,11 +2181,14 @@ stop signal or that SIGTERM, the
 tool makes that send no second time and waits for the command as before. It
 tries one line for the refused send, which names the signal, the command and
 the error: the line goes to standard error in pieces, each once a `poll`
-that does not wait reports that the stream takes data. The write that
-follows can wait all the same: where the stream is a pipe that another
-writer fills between the two, the write waits until the pipe's reader drains
-it, and while it waits the tool looks at no command and reads no stop
-signal. Where the stream takes no data, or a write moves no
+that does not wait reports that the stream takes data. Where the stream is a
+pipe, the write that follows does not wait either, whoever filled the pipe
+between the two: the tool writes its two streams, where they are pipes,
+through a second open of each that does not block, and the caller's
+descriptor keeps its mode. Where the tool can make no such open, as for a
+stream that is no pipe, a write that another writer's bytes hold up waits
+until the stream's reader drains it, and while it waits the tool looks at no
+command and reads no stop signal. Where the stream takes no data, or a write moves no
 byte or fails, the line or its rest is dropped; a write that `EINTR`
 interrupts is no such failure and is tried again, where the stream then
 takes data. A run's output can so lack the line of a send
@@ -8688,9 +8691,11 @@ with an add ended by SIGKILL at each of those points and with an entry of
 `locked` and an empty `gitdir`). A line to
 standard error is written in slices of at most 512 bytes, and before each
 slice the tool waits while the stream cannot take a write; a recorded signal
-ends that wait with `128 + n`. Another writer that fills the stream between
-the poll and the write can still hold a slice's write until the stream's
-reader drains it.
+ends that wait with `128 + n`. The tool writes a pipe through a second open of
+it that does not block, so a pipe that another writer fills between the poll
+and the write refuses the slice and the tool waits again. Where it can make no
+such open, as for a stream that is no pipe, such a writer can still hold a
+slice's write until the stream's reader drains it.
 A removal that Git refuses prints the same line, the worktree stays
 registered, and the checks' results decide the exit. A worktree that holds
 a directory of another file system than its own, as a

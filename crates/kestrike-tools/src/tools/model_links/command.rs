@@ -10,6 +10,7 @@ use crate::links::{Outcome, check};
 use crate::paths::{resolve, walks_whole};
 use crate::process::{INTERRUPT, Interrupted, install_handlers};
 use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
+use crate::tla_check::command::open_pipe;
 
 const USAGE: &str = "usage: model-links [-h] {check} ...";
 const CHECK_USAGE: &str = "usage: model-links check [-h] [--root ROOT]";
@@ -129,13 +130,19 @@ fn framed(line: &impl std::fmt::Display) -> String {
 
 /// `written` writes `lines` in order to `stream`, so a descriptor opened read-only fails
 /// the write, and returns `code`. Each slice of at most [`SLICE`] bytes waits in [`writable`] until the
-/// stream becomes writable, and `emit` then writes it. A signal observed during that wait, after a line
+/// stream becomes writable, and `emit` then writes it. A pipe is written through a second open of it
+/// that does not block, and `stream` keeps its mode: a pipe that another writer fills between the wait
+/// and the write refuses the slice, which then waits again. Where no second open is made, as for a
+/// stream that is no pipe, such a writer can hold the slice's write until the stream's reader drains
+/// it. A signal observed during that wait, after a line
 /// or at the final check returns its status; a write that fails returns that status or [`UNWRITTEN`].
 fn written(stream: BorrowedFd<'_>, lines: impl IntoIterator<Item = String>, code: u8) -> u8 {
+    let pipe = open_pipe(stream).ok().flatten();
+    let sink = pipe.as_ref().map_or(stream, AsFd::as_fd);
     for line in lines {
         let mut rest = line.as_str();
         while !rest.is_empty() {
-            if let Err(Interrupted(signal)) = writable(stream, || INTERRUPT.check()) {
+            if let Err(Interrupted(signal)) = writable(sink, || INTERRUPT.check()) {
                 return signalled(signal);
             }
             let mut end = rest.len().min(SLICE);
@@ -143,10 +150,12 @@ fn written(stream: BorrowedFd<'_>, lines: impl IntoIterator<Item = String>, code
                 end -= 1;
             }
             let (slice, after) = rest.split_at(end);
-            if emit(stream, slice).is_err() {
-                return INTERRUPT.recorded().map_or(UNWRITTEN, signalled);
+            match emit(sink, slice) {
+                Ok(()) => rest = after,
+                // The pipe took none of the slice, which is no longer than `PIPE_BUF`.
+                Err(error) if pipe.is_some() && error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => return INTERRUPT.recorded().map_or(UNWRITTEN, signalled),
             }
-            rest = after;
         }
         if let Some(signal) = INTERRUPT.recorded() {
             return signalled(signal);

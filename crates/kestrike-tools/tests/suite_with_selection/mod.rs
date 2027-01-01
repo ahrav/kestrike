@@ -38,6 +38,8 @@ use kestrike_tools::temp_dir::make_temp_dir;
 use kestrike_tools::text::Text;
 use kestrike_tools::tools::suite_with_selection::refused;
 
+use crate::chaos_receipt_replay::streams::{Sleep, is_second_open, sleep_of};
+
 const BINARY: &str = env!("CARGO_BIN_EXE_kestrike-tools");
 const ARCH: &str = "aarch64";
 /// The library target whose controls the cases plant a skip and a failure among.
@@ -3979,6 +3981,99 @@ fn a_stop_signal_reaches_the_suite_while_nobody_reads_what_the_tool_prints() {
             "{form}"
         );
     }
+}
+
+/// The most pages that the case of a second writer frees in the tool's pipe, one at a time, before it
+/// gives up its look for the tool asleep on that pipe.
+const PAGES: usize = 20_000;
+
+/// Gives the tool `pid` room for one page at a time in its full standard output, `output`, and takes
+/// that room back through `filler`, a second open of the pipe that does not block, until a look finds
+/// the tool asleep in a write to its own descriptor or in a poll of a second open of the pipe. The pipe
+/// is full at that look, and nobody reads it from then on. The writer takes the room a little later
+/// at each page, up to 50 microseconds behind the read, so that at some pages the tool's look for room
+/// comes ahead of it and the tool's write behind it. A poll of the tool's own descriptor is a wait for
+/// room ahead of a write, and the next page follows it.
+fn asleep_on_a_full_pipe(pid: u32, mut output: &File, mut filler: &File) -> Sleep {
+    // SAFETY: `sysconf` takes an integer and touches no memory of the caller.
+    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
+    let mut room = vec![0; page];
+    let taken = vec![b'.'; page];
+    for at in 0..PAGES {
+        output.read_exact(&mut room).expect("the pipe is read");
+        let freed = Instant::now();
+        let behind = Duration::from_nanos(250 * u64::try_from(at % 200).expect("a count"));
+        while freed.elapsed() < behind {
+            std::hint::spin_loop();
+        }
+        loop {
+            match filler.write(&taken) {
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                Err(error) => panic!("the pipe is filled: {error}"),
+            }
+        }
+        // The tool runs for a few microseconds behind the read, and then sleeps.
+        for _ in 0..200 {
+            let sleep = sleep_of(pid).unwrap_or_else(|error| {
+                panic!("not reached: the tool's system call record cannot be read: {error}")
+            });
+            match sleep {
+                Some(Sleep::Poll(libc::STDOUT_FILENO)) => break,
+                Some(Sleep::Poll(fd)) if !is_second_open(pid, fd, libc::STDOUT_FILENO) => {}
+                Some(Sleep::Write(fd)) if fd != libc::STDOUT_FILENO => {}
+                Some(sleep) => return sleep,
+                None => std::thread::yield_now(),
+            }
+        }
+    }
+    panic!("not reached: in {PAGES} pages no look found the tool asleep on its full pipe")
+}
+
+/// A stop signal ends the tool while another process keeps the tool's output pipe full. A tool that
+/// writes its caller's own descriptor behind a look for room sleeps inside that write where the other
+/// writer takes the room between the two, and reads no stop signal until a reader drains the pipe. The
+/// case holds a second writer on the tool's standard output, which takes each page that the case frees,
+/// until the tool sleeps on the full pipe, and then reads nothing and sends SIGTERM. The tool ends with
+/// 128 plus the signal's number, the signal has reached each of the three streams once, and the
+/// caller's descriptor has kept its blocking mode. A tool that slept in the write runs until the case's
+/// bound passes. A run in which no look finds the tool asleep fails as not reached.
+#[test]
+fn a_stop_signal_ends_the_tool_while_another_writer_keeps_its_output_pipe_full() {
+    let case = Case::new();
+    let (output, write) = pipe();
+    let filler = OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(format!("/proc/self/fd/{}", write.as_raw_fd()))
+        .expect("the pipe's write end opens a second time");
+    let mut planned = passing();
+    planned.held(&case.dir);
+    planned.quiet_build();
+    // The tool has text left to write at each page that the case frees.
+    let mut block = "the suite prints on\n".repeat(1 << 16);
+    block.truncate(1 << 20);
+    let size = pipe_size(&output);
+    planned.step("tools").chunks[0] = Chunk {
+        writer: Writer::Out,
+        times: (PAGES * 4096 + size) / block.len() + 1,
+        text: block,
+    };
+    let (errors, second) = pipe();
+    let mut started = case.start_on(&planned, write, second);
+    let (streams, _) = case.stream_calls();
+    until(
+        || (unread(&output) == size).then_some(()),
+        "the pipe did not fill",
+    );
+    let sleep = asleep_on_a_full_pipe(started.id(), &output, &filler);
+    assert!(signal(started.id(), libc::SIGTERM));
+    let code = ends(&mut started, &format!("SIGTERM, asleep in {sleep:?}"));
+    assert!(streams.into_iter().all(gone));
+    let err = rest(errors);
+    assert_eq!(code, 128 + libc::SIGTERM, "{err}");
+    assert_eq!(err, stopped(libc::SIGTERM));
+    assert_eq!(sorted_steps(&case.checked()), ended_in_streams("TERM"));
 }
 
 /// A write to a stream that the caller has closed fails, and the tool then ends each call it runs before

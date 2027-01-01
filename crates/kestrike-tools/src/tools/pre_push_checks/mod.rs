@@ -216,14 +216,21 @@ fn uncaught(error: &io::Error) -> u8 {
 /// `say` writes `line` and a line feed to standard error; a failed write is exit 120. It writes the line
 /// in slices of at most [`SLICE`] bytes, each cut at a character's edge, and before each slice it waits
 /// until standard error can take a write, reading the signal record while it waits, so a recorded signal
-/// ends the wait with its exit code and the rest of the line is not written. A stream that another writer
-/// fills between the poll and the write can still hold a slice's write until its reader drains it.
+/// ends the wait with its exit code and the rest of the line is not written. It writes a pipe through a
+/// second open of it that does not block, and standard error keeps its mode: a pipe that another writer
+/// fills between the poll and the write refuses the slice, and the tool waits again. Where no second
+/// open is made, as for a stream that is no pipe, such a writer can still hold a slice's write until
+/// the stream's reader drains it.
 fn say(line: &str) -> Result<(), Exit> {
     said(io::stderr().as_fd(), &format!("{line}\n"))
 }
 
 /// `said` is [`say`] on `stream`, writing `text` as it stands.
 fn said(stream: BorrowedFd<'_>, text: &str) -> Result<(), Exit> {
+    #[cfg(target_os = "linux")]
+    let pipe = crate::tla_check::command::open_pipe(stream).ok().flatten();
+    #[cfg(target_os = "linux")]
+    let stream = pipe.as_ref().map_or(stream, AsFd::as_fd);
     let mut rest = text;
     while !rest.is_empty() {
         let mut end = rest.len().min(SLICE);

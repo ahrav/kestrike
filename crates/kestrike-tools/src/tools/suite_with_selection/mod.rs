@@ -313,13 +313,17 @@
 //! the parent: an owner that a user namespace or an ID-mapped mount shows as the entry's user passes
 //! as that user, as an owner with no mapping there does where that user is the kernel's overflow id.
 //!
-//! A caller that has stopped reading does not hold a stop back where the stream is a pipe that the tool
-//! alone writes. The tool writes to its two streams in
-//! pieces of at most `PIPE_BUF` bytes, each once `poll` reports that the stream takes data, so a write to
-//! such a pipe does not wait, and it looks for a stop signal ahead of each piece and every 20 ms while the
-//! stream takes none, through the crate's [`writable`](crate::stream::writable). A pipe that another
-//! writer fills between the `poll` and the `write` can hold a piece's write until its reader drains it,
-//! and a stop signal that arrives during such a write is read when the write returns. A stop then gives up
+//! A caller that has stopped reading does not hold a stop back where the stream is a pipe. The tool
+//! writes a pipe through a second open of it that does not block, which it makes once for each of its
+//! two streams, and the caller's descriptor keeps its mode: a write to a full pipe fails at once,
+//! whoever filled it. The tool writes in
+//! pieces of at most `PIPE_BUF` bytes, each once `poll` reports that the stream takes data, and waits
+//! again where the pipe then takes none. It looks for a stop signal ahead of each piece and every 20 ms
+//! while the stream takes none, through the crate's [`writable`](crate::stream::writable). Where it can
+//! make no second open, as for a stream that is no pipe, it writes the caller's descriptor itself, and
+//! another writer that fills the stream between the `poll` and the `write` can hold the write until
+//! the stream's reader drains it; a stop signal that arrives during such a write is read when the
+//! write returns. A stop gives up
 //! what is left to write: it reaches the commands that run as above, and where it arrives behind the last
 //! command it ends the tool the same way. The tool reads the stop record at three places alone: a
 //! pass over the commands that run, a write, and the wait behind a fault. A caller that has stopped
@@ -383,12 +387,13 @@ mod linux {
     use std::fs::{self, File};
     use std::io::{self, Read, Seek, Write};
     use std::ops::Range;
-    use std::os::fd::AsFd;
+    use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
     use std::os::unix::fs::{FileExt, MetadataExt};
     use std::os::unix::process::ExitStatusExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Stdio};
     use std::slice::IterMut;
+    use std::sync::OnceLock;
     use std::thread;
     use std::time::{Duration, Instant};
 
@@ -399,6 +404,7 @@ mod linux {
     use crate::process::{INTERRUPT, Interrupted, install_handlers, refuse_ignored_sigchld};
     use crate::stream::{catch_file_size_signal, writable};
     use crate::temp_dir::make_temp_dir;
+    use crate::tla_check::command::open_pipe;
 
     /// The sticky bit of a directory's mode, under which an entry is renamed or removed by its own owner,
     /// by the directory's owner and by root alone.
@@ -747,10 +753,30 @@ mod linux {
         }
     }
 
-    /// Whether standard error takes data at once.
-    fn takes() -> bool {
+    /// Calls `work` with the caller's stream `sink`, [`OUT`] or [`ERR`], as the tool writes it. Where
+    /// the stream is a pipe, that is a second open of the pipe that does not block: a write to a pipe
+    /// that is full fails at once, whoever filled it, and the caller's descriptor keeps its mode. The
+    /// tool makes that open once for each stream and keeps it for its life. Where none is made, as for
+    /// a stream that is no pipe, a pipe with no reader and a host that refuses the open, it is the
+    /// caller's own descriptor, and a write to one that another writer fills behind the tool's `poll`
+    /// can wait until the stream's reader drains it.
+    fn on<T>(sink: libc::c_int, work: impl FnOnce(BorrowedFd<'_>) -> T) -> T {
+        static PIPES: [OnceLock<Option<File>>; 2] = [const { OnceLock::new() }; 2];
+        let [out, err] = &PIPES;
+        let (stdout, stderr) = (io::stdout(), io::stderr());
+        let (stream, pipe) = if sink == OUT {
+            (stdout.as_fd(), out)
+        } else {
+            (stderr.as_fd(), err)
+        };
+        let pipe = pipe.get_or_init(|| open_pipe(stream).ok().flatten());
+        work(pipe.as_ref().map_or(stream, AsFd::as_fd))
+    }
+
+    /// Whether `stream` takes data at once.
+    fn takes(stream: BorrowedFd<'_>) -> bool {
         let mut polled = libc::pollfd {
-            fd: ERR,
+            fd: stream.as_raw_fd(),
             events: libc::POLLOUT,
             revents: 0,
         };
@@ -759,53 +785,44 @@ mod linux {
         ready > 0
     }
 
-    /// Waits until `sink`, the descriptor of one of the caller's two streams, can take a write, as
-    /// [`writable`] waits, and returns [`End::Stop`] where a stop signal arrives first. A stream that
-    /// reports an error or a hang-up, a failed poll and a stream opened for reading alone return at once,
-    /// and the write that follows reports the failure.
-    fn ready(sink: libc::c_int) -> Result<(), End> {
-        let check = || INTERRUPT.check();
-        let waited = if sink == OUT {
-            writable(io::stdout().as_fd(), check)
-        } else {
-            writable(io::stderr().as_fd(), check)
-        };
-        waited.map_err(|Interrupted(signal)| End::Stop(signal))
-    }
-
-    /// Writes `data` to the descriptor `sink`, and returns [`End::Stop`] where a stop signal has arrived before
-    /// the sink took all of it. A piece is at most `PIPE_BUF` bytes and is written once [`ready`] returns: a
-    /// pipe that takes data takes that many bytes whole, so the write does not wait, and a stop that
-    /// arrives behind the look for one is seen ahead of the next piece. That holds for a pipe that the
-    /// tool alone writes. A pipe that another writer fills between the `poll` and the `write` can hold
-    /// the piece's write until its reader drains it, and a stop signal that arrives during such a write
-    /// is read when the write returns.
+    /// Writes `data` to the caller's stream `sink`, through the descriptor of [`on`], and returns
+    /// [`End::Stop`] where a stop signal has arrived before the sink took all of it. A piece is at most
+    /// `PIPE_BUF` bytes and is written once [`writable`] returns. A pipe takes such a piece whole or none
+    /// of it, and where it takes none the tool waits in [`writable`] again, so a stop that arrives
+    /// behind the look for one is seen ahead of the next write. A stream that reports an error or a
+    /// hang-up, a failed poll and a stream opened for reading alone do not wait, and the write that
+    /// follows reports the failure.
     fn put(sink: libc::c_int, data: &[u8]) -> Result<(), End> {
-        let mut left = data;
-        while !left.is_empty() {
-            if let Some(signal) = INTERRUPT.recorded() {
-                return Err(End::Stop(signal));
-            }
-            ready(sink)?;
-            let piece = &left[..left.len().min(libc::PIPE_BUF)];
-            // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
-            let wrote = unsafe { libc::write(sink, piece.as_ptr().cast(), piece.len()) };
-            match usize::try_from(wrote) {
-                Ok(wrote) => left = &left[wrote..],
-                Err(_) => {
-                    let error = io::Error::last_os_error();
-                    if !matches!(
-                        error.kind(),
-                        io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
-                    ) {
-                        return Err(End::Fault(format!(
-                            "cannot write to descriptor {sink}: {error}"
-                        )));
+        on(sink, |stream| {
+            let mut left = data;
+            while !left.is_empty() {
+                if let Some(signal) = INTERRUPT.recorded() {
+                    return Err(End::Stop(signal));
+                }
+                writable(stream, || INTERRUPT.check())
+                    .map_err(|Interrupted(signal)| End::Stop(signal))?;
+                let piece = &left[..left.len().min(libc::PIPE_BUF)];
+                // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from
+                // its start.
+                let wrote =
+                    unsafe { libc::write(stream.as_raw_fd(), piece.as_ptr().cast(), piece.len()) };
+                match usize::try_from(wrote) {
+                    Ok(wrote) => left = &left[wrote..],
+                    Err(_) => {
+                        let error = io::Error::last_os_error();
+                        if !matches!(
+                            error.kind(),
+                            io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock
+                        ) {
+                            return Err(End::Fault(format!(
+                                "cannot write to descriptor {sink}: {error}"
+                            )));
+                        }
                     }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })
     }
 
     /// Hands `each` what `source` holds from its position up to the file's end as it stands when the
@@ -1476,10 +1493,9 @@ mod linux {
         })
     }
 
-    /// Writes `line` to standard error in pieces of at most `PIPE_BUF` bytes, each where the stream takes
-    /// data at once, as [`put`] writes its pieces: a pipe that takes data takes such a piece whole, so no
-    /// write waits. That holds for a pipe that the tool alone writes: a pipe that another writer fills
-    /// between the `poll` and the `write` can hold a piece's write until its reader drains it. `say`
+    /// Writes `line` to standard error, through the descriptor of [`on`], in pieces of at most `PIPE_BUF`
+    /// bytes, each where the stream takes
+    /// data at once. A pipe takes such a piece whole or none of it, and no write to it waits. `say`
     /// looks for no stop signal. Where it writes the line of a refusal, of a stop, of a fault or of a
     /// failed removal, the tool has its end: a stop signal that arrives
     /// during such a write is read by no step behind it and leaves the tool's status as it is when the
@@ -1492,18 +1508,22 @@ mod linux {
     /// cause than an interruption, the rest of the line is dropped; a write that `EINTR`
     /// interrupts is tried again, behind a new look whether the stream takes data.
     fn say(line: &str) {
-        let mut left = line.as_bytes();
-        while !left.is_empty() && takes() {
-            let piece = &left[..left.len().min(libc::PIPE_BUF)];
-            // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from its start.
-            let wrote = unsafe { libc::write(ERR, piece.as_ptr().cast(), piece.len()) };
-            match usize::try_from(wrote) {
-                Ok(0) => return,
-                Ok(wrote) => left = &left[wrote..],
-                Err(_) if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
-                Err(_) => return,
+        on(ERR, |stream| {
+            let mut left = line.as_bytes();
+            while !left.is_empty() && takes(stream) {
+                let piece = &left[..left.len().min(libc::PIPE_BUF)];
+                // SAFETY: `piece` is a live slice, and the call reads at most `piece.len()` bytes from
+                // its start.
+                let wrote =
+                    unsafe { libc::write(stream.as_raw_fd(), piece.as_ptr().cast(), piece.len()) };
+                match usize::try_from(wrote) {
+                    Ok(0) => return,
+                    Ok(wrote) => left = &left[wrote..],
+                    Err(_) if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted => {}
+                    Err(_) => return,
+                }
             }
-        }
+        });
     }
 
     /// The directory the work directory is made in, as an absolute path with its links resolved:

@@ -171,6 +171,7 @@ mod recorder {
     use crate::shell;
     use crate::stream::{SLICE, catch_file_size_signal, emit, writable};
     use crate::text::escaped;
+    use crate::tla_check::command::open_pipe;
     use crate::tools::json_field::document::Stop;
 
     const USAGE: &str = "usage: probe-fence LEDGER FENCE";
@@ -482,17 +483,28 @@ mod recorder {
     /// `said` then drops what is left of the line: the handlers only record a signal, and a
     /// plain write retries an interrupted call, so a stream that takes nothing, such as a pipe
     /// another writer filled and nobody reads, would hold the tool behind its last command for
-    /// good.
+    /// good. A pipe is written through a second open of it that does not block, and `stream` keeps its
+    /// mode: a pipe that another writer fills between the wait and the write refuses the slice, which
+    /// then waits again. Where no second open is made, as for a stream that is no pipe, such a writer
+    /// can hold the slice's write until the stream's reader drains it.
     ///
     /// # Errors
     ///
     /// The write of a slice fails.
     fn said(stream: BorrowedFd<'_>, line: &str) -> io::Result<()> {
+        let pipe = open_pipe(stream).ok().flatten();
+        let sink = pipe.as_ref().map_or(stream, AsFd::as_fd);
         let mut rest = line;
-        while !rest.is_empty() && writable(stream, || INTERRUPT.check()).is_ok() {
+        while !rest.is_empty() && writable(sink, || INTERRUPT.check()).is_ok() {
             let (slice, after) = rest.split_at(rest.floor_char_boundary(SLICE));
-            emit(stream, slice)?;
-            rest = after;
+            match emit(sink, slice) {
+                // The pipe took none of the slice, which is no longer than `PIPE_BUF`.
+                Err(error) if pipe.is_some() && error.kind() == ErrorKind::WouldBlock => {}
+                wrote => {
+                    wrote?;
+                    rest = after;
+                }
+            }
         }
         Ok(())
     }

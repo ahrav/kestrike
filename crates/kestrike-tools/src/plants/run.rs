@@ -32,6 +32,7 @@ use crate::ownership::make_private;
 use crate::process::Interrupt;
 use crate::stream::{SLICE, writable};
 use crate::text::{Text, text};
+use crate::tla_check::command::open_pipe;
 
 /// The variable by which a caller gives Cargo another lock file than the one beside the workspace's
 /// manifest. A runner that builds in a tree of its own takes the caller's value out, so that Cargo
@@ -467,8 +468,10 @@ impl Progress for io::Stderr {
 /// `progress` writes `line` and a line feed to `err` in slices of at most [`SLICE`] bytes and flushes
 /// it. Before each slice it waits until `err` can take a write, reading `interrupt` every 20 ms while
 /// it waits, so a signal recorded while the stream is full ends the wait and the rest of the line is
-/// not written. A stream that another writer fills between the poll and the write can still hold a
-/// slice's write until its reader drains it.
+/// not written. It writes a pipe through a second open of it that does not block, and the stream's own
+/// descriptor keeps its mode: a pipe that another writer fills between the poll and the write refuses
+/// the slice, and `progress` waits again. Where no second open is made, as for a stream that is no
+/// pipe, such a writer can still hold a slice's write until the stream's reader drains it.
 ///
 /// # Errors
 ///
@@ -486,11 +489,25 @@ pub(crate) fn progress(
         ))
     };
     let text = format!("{line}\n");
+    let pipe = err
+        .descriptor()
+        .and_then(|descriptor| open_pipe(descriptor).ok().flatten());
     for slice in text.as_bytes().chunks(SLICE) {
-        if let Some(descriptor) = err.descriptor() {
-            writable(descriptor, || interrupt.check())?;
+        let Some(mut pipe) = pipe.as_ref() else {
+            if let Some(descriptor) = err.descriptor() {
+                writable(descriptor, || interrupt.check())?;
+            }
+            err.write_all(slice).map_err(failed)?;
+            continue;
+        };
+        // The pipe takes a slice whole or none of it: a slice is no longer than `PIPE_BUF`.
+        loop {
+            writable(pipe.as_fd(), || interrupt.check())?;
+            match pipe.write_all(slice) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                wrote => break wrote.map_err(failed)?,
+            }
         }
-        err.write_all(slice).map_err(failed)?;
     }
     err.flush().map_err(failed)
 }
