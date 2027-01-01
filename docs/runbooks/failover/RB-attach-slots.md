@@ -107,7 +107,7 @@ shard whose candidates all read closed reads `Closed` with the blocker `AttachCl
 active volume's record admits no census reservation reads `Closed` with that blocker and no bound (`reservable`
 in `failover/reconcile.rs`). `Reconciler::reserve` refuses one record more than `reservable` does, a record that
 names another shard than the shard record's, as a `Conflict`: the plan holds that step back as a refused line,
-and the shard's row keeps its state and carries the blocker `ForeignVolume` where the plan gave it no other.
+and the shard's row keeps its state and carries the blocker `ForeignVolume` where the plan gave it no blocker or a blocker of the enrollment.
 
 The figures this runbook states for `detach_settle_us` (300 s) and `attach_stuck_us` (900 s) are the defaults.
 `owner.registrant_max` has no default: the configuration file must set it, and the pair cap is
@@ -352,7 +352,7 @@ hold once the gate opens; until then each reads `TBD - BLOCKS EXECUTION`.
       record's (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and
       releases no attach entry, but for one: the attach of the shard's own census candidate takes its end, its
       detach and its gone mark where that host holds no pair in the record, its entry binds an instance, and
-      the named shard's record and census slot name it in no role (`Zone::exits`). `Zone::ends`,
+      the named shard's record, which the survey read, and census slot name it in no role (`Zone::exits`). `Zone::ends`,
       `Zone::crowded` and `Zone::unwinds` plan nothing else over a survey that shows the name, and an end of
       another entry that meets the name behind the survey raises `Step(ForeignVolume)`.
     - none of them is: each binds no instance, or its pair carries another key that is not spent. An attach
@@ -818,7 +818,7 @@ repeat: a serving owner whose `entries.registrants` reads `ended-registrant` ove
   live attach (`standing` and `stand_by` in `host/recover.rs`): the shard has no standby that can take it over.
   A standby whose pair stays enrolled reads `unrecorded` where the volume's record names another shard than the
   shard record's (the `entries.role` unit of `failover/report/contract.json`). Its shard's row carries the
-  blocker `ForeignVolume` where the plan gave it no other: open the row `foreign-volume` of the ownership guide
+  blocker `ForeignVolume` where the plan gave it no blocker or a blocker of the enrollment: open the row `foreign-volume` of the ownership guide
   ([RB-route-ownership](RB-route-ownership.md)).
   The loop counts a named standby with no live attach of the active volume lost and opens the shard's need for
   another host (`need_of` in `failover/standbys.rs`), and the owner drops the pair only after a designation names

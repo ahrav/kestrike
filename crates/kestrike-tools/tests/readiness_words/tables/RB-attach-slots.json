@@ -757,7 +757,7 @@
   {"case": "a_committed_slot_runbook_ends_detaches_and_releases_nothing_but_the_own_candidate_s_entry_on_a_volume_whose_record_names_another_shard",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"step": "2"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}, {"after": "- `LiveCap`: the record holds"}, {"before": "- none of them is:"}],
-   "in": ["On a volume whose record names another shard than the shard record's (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and releases no attach entry, but for one: the attach of the shard's own census candidate takes its end, its detach and its gone mark where that host holds no pair in the record, its entry binds an instance, and the named shard's record and census slot name it in no role (`Zone::exits`).",
+   "in": ["On a volume whose record names another shard than the shard record's (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`) the loop ends no attach, detaches nothing and releases no attach entry, but for one: the attach of the shard's own census candidate takes its end, its detach and its gone mark where that host holds no pair in the record, its entry binds an instance, and the named shard's record, which the survey read, and census slot name it in no role (`Zone::exits`).",
           "`Zone::ends`, `Zone::crowded` and `Zone::unwinds` plan nothing else over a survey that shows the name, and an end of another entry that meets the name behind the survey raises `Step(ForeignVolume)`."],
    "order": ["do not wait for the end, and escalate to `{escalation_owner}` with the record.",
              "On a volume whose record names another shard than the shard record's",
@@ -771,9 +771,9 @@
   {"case": "a_committed_slot_runbook_ends_detaches_and_releases_nothing_but_the_own_candidate_s_entry_on_a_volume_whose_record_names_another_shard",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"section": "## What the code does"}, {"flat": true}],
-   "in": ["`Reconciler::reserve` refuses one record more than `reservable` does, a record that names another shard than the shard record's, as a `Conflict`: the plan holds that step back as a refused line, and the shard's row keeps its state and carries the blocker `ForeignVolume` where the plan gave it no other."]},
+   "in": ["`Reconciler::reserve` refuses one record more than `reservable` does, a record that names another shard than the shard record's, as a `Conflict`: the plan holds that step back as a refused line, and the shard's row keeps its state and carries the blocker `ForeignVolume` where the plan gave it no blocker or a blocker of the enrollment."]},
   {"case": "a_committed_slot_runbook_says_why_a_standby_whose_pair_stays_enrolled_reads_unrecorded",
    "document": "docs/runbooks/failover/RB-attach-slots.md",
    "region": [{"step": "K2"}, {"after": "**Rollback or roll-forward:**"}, {"before": "- **Evidence:**"}],
-   "in": ["the shard has no standby that can take it over. A standby whose pair stays enrolled reads `unrecorded` where the volume's record names another shard than the shard record's (the `entries.role` unit of `failover/report/contract.json`). Its shard's row carries the blocker `ForeignVolume` where the plan gave it no other: open the row `foreign-volume` of the ownership guide ([RB-route-ownership](RB-route-ownership.md)). The loop counts a named standby with no live attach of the active volume lost"]}
+   "in": ["the shard has no standby that can take it over. A standby whose pair stays enrolled reads `unrecorded` where the volume's record names another shard than the shard record's (the `entries.role` unit of `failover/report/contract.json`). Its shard's row carries the blocker `ForeignVolume` where the plan gave it no blocker or a blocker of the enrollment: open the row `foreign-volume` of the ownership guide ([RB-route-ownership](RB-route-ownership.md)). The loop counts a named standby with no live attach of the active volume lost"]}
 ]}

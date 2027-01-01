@@ -648,7 +648,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   state only while the shard record names another volume active. Where it read that record
   naming another shard than the session's beside a shard read that returned no value, the shard record need
   hold no later tenure. The zone's row of the shard then carries the blocker `ForeignVolume` where the plan gave
-  it no other: open the row `foreign-volume` of the ownership guide
+  it no blocker or a blocker of the enrollment: open the row `foreign-volume` of the ownership guide
   ([RB-route-ownership](RB-route-ownership.md)). A retirement cause (`report`,
   `force-detach`, `attachment`, `modification`, `restart-check`, `exhausted`) requests the flip
   (`Cause::requests_flip`). Read the shard record and follow that

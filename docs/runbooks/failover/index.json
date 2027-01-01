@@ -2821,11 +2821,6 @@
      "path": "crates/kestrike/src/failover/zone_loop/plan.rs",
      "symbol": "pub(super) fn name_foreign",
      "sha256": null
-    },
-    {
-     "path": "crates/kestrike/src/failover/reconcile.rs",
-     "symbol": "pub fn create_shard",
-     "sha256": null
     }
    ],
    "alarms": [

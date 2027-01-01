@@ -235,7 +235,10 @@ The deploy gate of each zone's loop admits restarts and handoffs one tick at a t
   was engaged ahead of the grading.
   A fault of a watched action halts the gate: an unhealthy grade, or a retirement request, a held restart (the
   blocker `RestartHeld`), a recorded-holder hold, a device-failure hold or an active volume whose record names
-  another shard (the blocker `ForeignVolume`) on its shard (`restart-refused`). A
+  another shard (the blocker `ForeignVolume`) on its shard (`restart-refused`). A `Resume` ends the halt for
+  `ForeignVolume` once the action has left the watch, and also where the row has traded `ForeignVolume` for a
+  blocker that the gate does not read (`shard_halt`) while the name still stands, so the halt's end does not
+  show that the name is gone. A
   handoff is graded on its target's report, so the blocker is the gate's one reading of a held restart of the
   handoff's outgoing owner. On each shard the gate can watch an action on (`Gate::watchable`), the gate's view
   names the owner's hold from the survey's records ahead of every other label of the shard but the correlated
@@ -589,6 +592,7 @@ A wave that waits on those rolls reads `Verifying` with `busy` where the candida
   It holds on `holds.warm_up`, `holds.zone_host` and an incomplete `complete.store`, `complete.instances` or `complete.volumes` (`ZoneLoop::gate_view` in `failover/zone_loop/deploy.rs`), and it halts on a `client` other than `Admitted`, on a shard that reads `ReplacementHeld`, and on a shard that reads `Replacing` on the tick its correlated hold comes due: a confirmed loss beside another impaired or lost volume over a receipt that is neither held nor released (`plan::hold_due`, which `ZoneLoop::gate_view` reads as the blocker `CorrelatedHold`; `Gate::halt_input` in `failover/rollout/gate.rs`).
   A retirement request, a host hold or the blocker `ForeignVolume` halts it only on the shard of a watched action.
   Before that, the gate refuses the candidate of a host that owns a shard in another state than `Protected`, or a shard whose record names no standby, as a record of `Instance` or `Attached` reach does (`standby_of` in `failover/rollout/grade.rs`), can admit under a host hold the restart of a `Protected` shard whose record names a standby, where the candidate's other checks pass (`standby_ready` in `failover/rollout/gate.rs`), and then halts on the tick after, and does nothing for a shard another host owns. Under a wave that a `Rollback` installed, a row that reads `StandbyUnhealthy` counts as `Protected` for a host that leaves the build ([an owner that is out](RB-rollback.md#an-owner-that-is-out)).
+  Under the blocker `ForeignVolume` the gate can admit as well: the candidate's checks read a row's state and its two entries and no blocker, so with no action watched on such a shard the gate admits its restart or its handoff where those checks pass, and halts once the shard is watched.
   The operator's zone hold of the directory that a tick admits is an input of the gate, which holds on it (`operator-hold`, step 4), and `holds.operator` publishes the last admitted directory's; `complete.reports` is none; a host with no report at all holds it `rebuilding` through another input.
   No read of that record succeeds under a build of this revision.
 

@@ -1201,7 +1201,7 @@ successor observation or a planned exit closed the flip first. It ends at its ne
   shard record names another volume active. Where it read that record naming another shard than the session's
   beside a shard read that returned no value (HOLD-UNDER-NAMED-SHARD in `failover/flip.rs`), the shard record
   need name no later tenure, and the zone's row of the shard carries the blocker `ForeignVolume` where the plan
-  gave it no other: open the row `foreign-volume` of the ownership guide
+  gave it no blocker or a blocker of the enrollment: open the row `foreign-volume` of the ownership guide
   ([RB-route-ownership](RB-route-ownership.md)). The incarnation ends `deposed` in both: the cause `flipped`
   counts as naming a later tenure whatever the record holds (`Cause::names_successor` in
   `failover/serving.rs`).
