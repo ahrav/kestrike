@@ -754,6 +754,75 @@ fn a_root_setting_is_refused_in_the_same_words_by_each_command_that_takes_settin
     }
 }
 
+/// A held `dispatch` says to raise `backlog`, and `configure` is given that
+/// key alone, then the whole map with one key misspelt, one corpus limit
+/// alone or two unknown keys. The map that `show` prints stays as it was.
+/// Rejects a sentence that names no key, and keys filled in from the old map.
+#[test]
+fn configure_names_each_key_that_is_missing_or_not_known() {
+    let case = Case::new();
+    let state = case.root.join("configured");
+    let whole = [
+        "slots=1",
+        "reserve_slots=1",
+        "cores=4",
+        "memory=8589934592",
+        "tree_memory=2147483648",
+        "cpu=10",
+        "wall=900",
+        "processes=256",
+        "attempt_output=65536",
+        "attempt_inodes=1000",
+        "artifact_bytes=68719476736",
+        "artifact_inodes=1000000",
+        "retained_builds=1",
+    ];
+    let configure = |settings: &[&str]| {
+        let mut words: Vec<OsString> = vec!["--state".into(), state.clone().into()];
+        for setting in settings {
+            words.extend(["--set".into(), setting.into()]);
+        }
+        execute("configure", &words)
+    };
+    let shown = || match execute("show", &["--state".into(), state.clone().into()]) {
+        Ok(Output::Value(shown)) => shown["config"]["verified"]["config"].clone(),
+        _ => panic!("the configured state is shown"),
+    };
+    assert!(configure(&[&whole[..], &["backlog=100"]].concat()).is_ok());
+    let present = shown();
+    assert_eq!(present["backlog"], 100);
+    for (settings, faults) in [
+        (
+            vec!["backlog=200"],
+            "lacks slots, reserve_slots, cores, memory, cpu, tree_memory, attempt_output, \
+             attempt_inodes, wall, processes, artifact_bytes, artifact_inodes, retained_builds;",
+        ),
+        (
+            [&whole[..], &["backlogs=200"]].concat(),
+            "lacks backlog; has no key backlogs;",
+        ),
+        (
+            [&whole[..], &["backlog=200", "corpus_count=1"]].concat(),
+            "lacks corpus_bytes;",
+        ),
+        (
+            [&whole[..], &["backlog=200", "burst=1", "depth=1"]].concat(),
+            "has no key burst, depth;",
+        ),
+    ] {
+        let line = format!(
+            "configuration {faults} configure replaces the whole map, and campaign show prints \
+             the present one at config.verified.config"
+        );
+        let refused = configure(&settings).err();
+        assert!(
+            matches!(&refused, Some(Error::Rejected(found)) if *found == line),
+            "{line}: {refused:?}"
+        );
+        assert_eq!(shown(), present);
+    }
+}
+
 /// A sweep whose totals carry a verdict exits 1 where its standard output
 /// takes no bytes, and the stream is still named; totals with no verdict
 /// exit 4 there. The line holds none of the words the simulation host's

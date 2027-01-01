@@ -84,6 +84,9 @@ const KEYS: [&str; 14] = [
     "retained_builds",
 ];
 
+/// The two limits that stand together or not at all.
+const CORPUS_KEYS: [&str; 2] = ["corpus_count", "corpus_bytes"];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Stored")]
 pub struct Configuration {
@@ -102,6 +105,13 @@ struct Stored {
 
 #[derive(Debug)]
 pub enum ConfigurationError {
+    /// The keys that the map lacks, and those that no configuration has. A
+    /// corpus limit that stands alone lacks the other one.
+    Keys {
+        missing: Vec<String>,
+        unknown: Vec<String>,
+    },
+    /// A key holds zero.
     Fields,
     Capacity,
     Header,
@@ -113,6 +123,18 @@ pub enum ConfigurationError {
 impl std::fmt::Display for ConfigurationError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Keys { missing, unknown } => {
+                f.write_str("configuration")?;
+                for (fault, keys) in [("lacks", missing), ("has no key", unknown)] {
+                    if !keys.is_empty() {
+                        write!(f, " {fault} {};", keys.join(", "))?;
+                    }
+                }
+                f.write_str(
+                    " configure replaces the whole map, and campaign show prints the present \
+                     one at config.verified.config",
+                )
+            }
             Self::Fields => f.write_str(
                 "configuration requires every positive dispatch setting and paired corpus limits",
             ),
@@ -151,14 +173,20 @@ impl Configuration {
                     .unwrap_or(0),
             )
         };
-        if KEYS.iter().any(|key| get(key) == 0)
-            || config.iter().any(|(key, value)| {
-                *value == 0
-                    || !KEYS.contains(&key.as_str())
-                        && !["corpus_count", "corpus_bytes"].contains(&key.as_str())
-            })
-            || (get("corpus_count") == 0) != (get("corpus_bytes") == 0)
-        {
+        let named = |key: &&str| config.keys().any(|given| given.as_str() == *key);
+        let corpus = CORPUS_KEYS.iter().filter(|_| CORPUS_KEYS.iter().any(named));
+        let missing: Vec<String> = (KEYS.iter().chain(corpus))
+            .filter(|key| !named(key))
+            .map(|key| (*key).to_owned())
+            .collect();
+        let unknown: Vec<String> = (config.keys().map(Text::as_str))
+            .filter(|key| !KEYS.contains(key) && !CORPUS_KEYS.contains(key))
+            .map(str::to_owned)
+            .collect();
+        if !missing.is_empty() || !unknown.is_empty() {
+            return Err(ConfigurationError::Keys { missing, unknown });
+        }
+        if config.values().any(|value| *value == 0) {
             return Err(ConfigurationError::Fields);
         }
         if get("cpu") >= u128::from(crate::sys::CPU_HARD_MAX) {
