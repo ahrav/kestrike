@@ -1205,7 +1205,7 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   and the unit stays down until an operator has made the `reset` ([RB-activation](RB-activation.md) states what follows
   status 9). A `run` that keeps its custody has not ended
   ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load) states how it reads). The `reset` empties the file store of the state directory, so over that store no start behind it reads the cleared record or the named
-  checkpoint. It removes no record of the table: for an owner whose store is the table the shard's record, cleared or with its checkpoint named, stands behind the `reset`, and [RB-activation](RB-activation.md) states what follows there, a new cycle with the cell stopped where the shard has served. Where the target's next incarnation reaches its bootstrap with no `reset` ahead of it, that bootstrap is
+  checkpoint. It removes no record of the table: [RB-activation](RB-activation.md) states what follows for an owner whose store is the table. Where the target's next incarnation reaches its bootstrap with no `reset` ahead of it, that bootstrap is
   cold: at a higher `E`, on the same volume, with an empty index that refills from the origin. It can still refuse, ahead
   of its bootstrap or at it: the clear does not ensure that it opens. A cold open over the cleared record gives
   up what the refused checkpoint held and also the entries that only the suffixes of that checkpoint's replay

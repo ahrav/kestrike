@@ -49,9 +49,7 @@ and the fresh acquisition. It runs no takeover: on a host that the records name 
 ahead of the wait's first role read. A lab run that ends on a store reply of unknown outcome ends with status 9, and
 the next start waits for a person's `reset` ([RB-activation](RB-activation.md)). The `reset` empties the file store
 of the state directory, so over that store no start behind it reads the record of the unknown write. It removes no
-record of the table: for an owner whose store is the table that record stands behind the `reset`, and
-[RB-activation](RB-activation.md) states what follows there, a new cycle with the cell stopped where the shard has
-served.
+record of the table: [RB-activation](RB-activation.md) states what follows for an owner whose store is the table.
 
 A deployed owner is kept from both by the host gate. Each of the two takes a `HostGate`, and a default build
 compiles no constructor of one (HOST-GATE), so its `kestrike-owner` refuses every invocation with

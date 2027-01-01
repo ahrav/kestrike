@@ -571,7 +571,7 @@ a role read that unwinds; a read of the restart role or of a retired role keeps 
 unwound (`Rerun(Unwound)`) a lab `run` that ends does so with status 9, and no start follows until an operator has made
 the `reset`, which goes behind that observed end. A `run` that keeps its custody has not ended and takes no `reset`
 ([the cold fallback](#the-cold-fallback-behind-an-unloadable-warm-load) says how it reads).
-The `reset` empties the file store of the state directory, so over that store no start behind it reads the record that this restart read. It removes no record of the table: for an owner whose store is the table that record stands behind the `reset`, and [RB-activation](RB-activation.md) states what follows there, a new cycle with the cell stopped where the shard has served.
+The `reset` empties the file store of the state directory, so over that store no start behind it reads the record that this restart read. It removes no record of the table: [RB-activation](RB-activation.md) states what follows for an owner whose store is the table.
 The volume stays active
 and retained, and the shard stays unavailable until an operator acts or the
 volume is lost (`failover/restart.rs`, `Check::Unheld`).
@@ -1519,7 +1519,7 @@ its process: `status` prints
 `phase=KeepsCustody`, the supervisor still waits for it, and no `reset` goes ahead of its end
 ([RB-activation](RB-activation.md) states that stop). An unanswered write ends a lab
 `run` in the same two ways. The `reset` empties the file store of the state directory, so over that store no start behind it reads the cleared record or
-the named checkpoint. It removes no record of the table: for an owner whose store is the table the shard's record, cleared or with its checkpoint named, stands behind the `reset`, and [RB-activation](RB-activation.md) states what follows there, a new cycle with the cell stopped where the shard has served. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients that
+the named checkpoint. It removes no record of the table: [RB-activation](RB-activation.md) states what follows for an owner whose store is the table. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients that
 go ahead of a `reset`. After a crash with no `reset` behind it the next start reads either record, and where it
 acquires its tenure its bootstrap follows the record that it read: cold over the cleared one, and over one that still
 names the checkpoint a warm load that is judged anew. A clear that commits between that read and the start's bump
@@ -1555,7 +1555,7 @@ attempt itself unwinds, `settle` (module `host::incarnation`) ends the incarnati
 status out either, and the gated owner of the cell rig names the fallback `unknown` in its open record; the attempt
 records no drop, also where its clear committed. On a lab host a `run` that ends there ends with status 9, and no start follows it until an
 operator has made the `reset`; one that keeps its custody has not ended, as above. The `reset` empties the file store of the state directory, so over that store no start behind it reads the cleared record
-or the named checkpoint. It removes no record of the table: for an owner whose store is the table the shard's record, cleared or with its checkpoint named, stands behind the `reset`, and [RB-activation](RB-activation.md) states what follows there, a new cycle with the cell stopped where the shard has served. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients
+or the named checkpoint. It removes no record of the table: [RB-activation](RB-activation.md) states what follows for an owner whose store is the table. [RB-activation](RB-activation.md) states the wipe of the volume and the stop of the clients
 that go ahead of a `reset`. A next incarnation with no `reset` ahead of it that passes its restart's own checks takes the
 cold bootstrap where the clear committed, and the warm load again where the record still names the checkpoint. The entry
 of an incarnation that opens cold behind the drop, at a higher `E` of the dropping tenure's generation and owner,
