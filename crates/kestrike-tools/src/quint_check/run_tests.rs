@@ -793,30 +793,26 @@ fn a_replay_case_s_directory_whose_path_holds_a_colon_is_refused_ahead_of_its_bi
 }
 
 /// A sentence names its path in a form from which a reader can tell which path it was: a byte
-/// outside UTF-8 and a line feed stand as escapes between double quotes, so the sentence stays one
-/// line, and two names that differ in such a byte alone give two sentences.
+/// outside UTF-8 and a line feed stand as escapes between double quotes, so the path's field stays
+/// one line, and two names that differ in such a byte alone give two sentences. A backslash of the
+/// name stands doubled, so a name that spells an escape reads otherwise than the byte it spells.
 #[test]
 fn a_path_sentence_escapes_a_byte_outside_utf_8_and_a_line_feed_between_double_quotes() {
     let scratch = Scratch::new("quint-path-form");
     let exists = io::Error::from_raw_os_error(libc::EEXIST);
-    let mut sentences = Vec::new();
+    let parent = format!("{:?}", scratch.0);
+    let parent = parent.strip_suffix('"').unwrap();
     for (name, written) in [
         (&b"out\xffput"[..], r"out\xFFput"),
         (b"out\xfeput", r"out\xFEput"),
         (b"out\nput", r"out\nput"),
+        (br"out\xFFput", r"out\\xFFput"),
     ] {
         let standing = scratch.0.join(OsStr::from_bytes(name));
         fs::create_dir(&standing).unwrap();
-        let sentence = mkdir(&standing).unwrap_err();
-        let end = format!("/{written}\": {exists}");
-        assert!(
-            sentence.starts_with("\"/") && sentence.ends_with(&end),
-            "{sentence:?} names no {written} between double quotes"
-        );
-        assert!(!sentence.contains(['\u{fffd}', '\n']), "{sentence:?}");
-        sentences.push(sentence);
+        let sentence = format!("{parent}/{written}\": {exists}");
+        assert_eq!(mkdir(&standing), Err(sentence));
     }
-    assert_ne!(sentences[0], sentences[1]);
 }
 
 #[test]

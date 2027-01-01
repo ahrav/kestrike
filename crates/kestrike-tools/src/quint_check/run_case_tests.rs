@@ -248,7 +248,7 @@ fn made(name: &str) -> Made {
     }
     let lines = String::from_utf8(mask(&out)).unwrap();
     let lines = SECONDS.replace_all(&lines, "(<seconds>s)").into_owned();
-    let end = masked_end(end, &mask);
+    let end = masked_end(end, &mask, &output.0);
     Made {
         end,
         lines,
@@ -318,8 +318,11 @@ fn listed_tree(directory: &Path) -> Vec<String> {
     names
 }
 
-fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>) -> End {
-    let masked = |sentence: String| String::from_utf8(mask(sentence.as_bytes())).unwrap();
+/// A sentence names a path below `output` in the form of [`at`], so its mask looks for that form
+/// without the double quotes around it.
+fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>, output: &Path) -> End {
+    let form = format!("{output:?}");
+    let masked = |sentence: String| sentence.replace(form.trim_matches('"'), "<output>");
     match end {
         End::Passed(Value::Object(mut result)) => {
             let Some(Value::Float(seconds)) = result.get("seconds") else {
@@ -331,7 +334,8 @@ fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>) -> End {
                 assert!(*port > Integer::from(0u64) && *port < Integer::from(65536u64));
                 result.insert("port", Value::String("<port>".into()));
             }
-            let shown = masked(json::dump(&Value::Object(result)));
+            let shown = mask(json::dump(&Value::Object(result)).as_bytes());
+            let shown = String::from_utf8(shown).unwrap();
             End::Passed(json::parse_unique(&shown).unwrap())
         }
         End::Incomplete(sentence) => End::Incomplete(masked(sentence)),

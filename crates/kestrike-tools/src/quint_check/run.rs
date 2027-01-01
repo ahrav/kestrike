@@ -256,11 +256,11 @@ pub(super) fn plain(name: &str) -> Result<&Path, String> {
     }
 }
 
-/// The path stands in its `Debug` form, between double quotes with a byte outside UTF-8 as `\x` and
-/// two hex digits and a line feed as `\n`, so two paths that differ in such bytes give two sentences
-/// and a sentence stays one line. The form is the standard library's, as the toolchain that builds
-/// this file writes it. A search of a sentence for a path's own bytes finds them only where the path
-/// holds no character that the form escapes.
+/// The path's field is its `Debug` form between double quotes: each byte of a sequence that is no
+/// UTF-8 as `\x` and two hex digits, a line feed as `\n` and a backslash doubled. Two paths that
+/// differ give two fields, and the field holds no line feed; `error` stands behind it as it displays.
+/// The form is the standard library's, as the toolchain that builds this file writes it. A search of
+/// a sentence for a path's own bytes is unreliable where the form escapes a character of the path.
 pub(super) fn at(path: &Path, error: impl std::fmt::Display) -> String {
     format!("{path:?}: {error}")
 }

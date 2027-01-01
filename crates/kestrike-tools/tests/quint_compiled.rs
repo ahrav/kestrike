@@ -48,7 +48,9 @@ fn swap(file: &Path, old: &str, new: &str) {
 }
 
 /// Runs the tool with the stand-ins behind `change`, which gets the directory of the copies, and returns the
-/// exit status, both streams and the command lines that `quint` was started with.
+/// exit status, both streams and the command lines that `quint` was started with. `MADE` stands for the output
+/// directory in both forms that the tool writes: escaped in a failure's path, as it displays in the line of a
+/// file that differs.
 fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
     let scratch = Scratch::new("quint-compiled");
     let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
@@ -81,11 +83,13 @@ fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
         .output()
         .expect("the tool starts");
     let made = root.join("made");
+    let escaped = format!("{made:?}");
     let said = String::from_utf8(output.stderr).expect("UTF-8 text");
     assert_eq!(String::from_utf8_lossy(&output.stdout), "");
     (
         output.status.code(),
-        said.replace(made.to_str().expect("a UTF-8 path"), "MADE"),
+        said.replace(escaped.trim_matches('"'), "MADE")
+            .replace(made.to_str().expect("a UTF-8 path"), "MADE"),
         fs::read_to_string(&starts).unwrap_or_default(),
     )
 }
