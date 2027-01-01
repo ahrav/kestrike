@@ -15,6 +15,7 @@ pub mod inventory;
 pub mod judgment;
 pub mod modules;
 pub mod receipt;
+pub mod theorems;
 
 pub use check::check_identity;
 pub use command::run;

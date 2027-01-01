@@ -11,6 +11,8 @@ use kestrike_tools::tla_check::{Case, cases, completes};
 use crate::paths::tests::Scratch;
 
 pub(crate) const REGISTRY: &str = "verification/models/links.json";
+/// The digests of the actions' definitions, by model and then by action.
+pub(crate) const DEFINITIONS: &str = "verification/models/definitions.json";
 pub(super) const MODEL: &str = "tla/Lifecycle.tla";
 
 fn here() -> PathBuf {
@@ -178,6 +180,59 @@ pub(crate) fn abstraction_row(model: &str, action: &str) -> Value {
     Value::Object(row)
 }
 
+/// The digest of `definitions` by the rule of the tool's help: each is written with one blank between two tokens, and
+/// they stand in the order of their names.
+pub(crate) fn digest(definitions: &[&str]) -> String {
+    let written = definitions
+        .iter()
+        .map(|text| text.replace(' ', "\n") + "\n\n");
+    kestrike_tools::python::hexdigest(written.collect::<String>().as_bytes())
+}
+
+/// Lays the entry of the action that `row` cites in `recorded`, with the [`digest`] of `definitions` and that of the
+/// row's [`words`].
+pub(crate) fn entry(recorded: &mut Value, row: &Value, definitions: &[&str]) {
+    let (model, action) = named(row).expect("a row names its model and its action");
+    let recorded = object(recorded);
+    if recorded.get(model).is_none() {
+        recorded.insert(model, Value::Object(Object::new()));
+    }
+    let mut entry = Object::new();
+    entry.insert("digest", string(&digest(definitions)));
+    entry.insert("words", string(&words(row)));
+    let entries = recorded.get_mut(model).expect("the model's entries");
+    object(entries).insert(action, Value::Object(entry));
+}
+
+/// The model and the action of `row`, where both are texts.
+fn named(row: &Value) -> Option<(&str, &str)> {
+    let Value::Object(row) = row else {
+        return None;
+    };
+    match (row.get("model"), row.get("name")) {
+        (Some(Value::String(model)), Some(Value::String(name))) => {
+            Some((model.to_str()?, name.to_str()?))
+        }
+        _ => None,
+    }
+}
+
+/// The digest of a row's words: the SHA-256 of the row as one line of JSON with sorted members, where no anchor holds
+/// the digest of its item.
+fn words(row: &Value) -> String {
+    let mut row = row.clone();
+    if let Value::Object(row) = &mut row
+        && let Some(Value::Array(anchors)) = row.get_mut("anchors")
+    {
+        for anchor in anchors {
+            if let Value::Object(anchor) = anchor {
+                anchor.remove("digest");
+            }
+        }
+    }
+    kestrike_tools::python::hexdigest(json::line_sorted(&row).as_bytes())
+}
+
 pub(crate) fn declared_models(
     cited: &str,
     quote: &str,
@@ -209,6 +264,7 @@ pub(crate) fn declared_models(
         "the cited action is in Lifecycle's coverage"
     );
     let mut sources = BTreeMap::new();
+    let mut recorded = Value::Object(Object::new());
     let mut models = Vec::new();
     let mut rows = Vec::new();
     for (name, actions) in &coverage {
@@ -227,6 +283,7 @@ pub(crate) fn declared_models(
                 object(&mut row).remove("abstraction");
                 object(&mut row).insert("anchors", Value::Array(vec![Value::Object(anchor)]));
             }
+            entry(&mut recorded, &row, &[&format!("{action} == TRUE")]);
             rows.push(row);
         }
         writeln!(
@@ -241,6 +298,7 @@ pub(crate) fn declared_models(
         .expect("Next is written");
         sources.insert(path, module);
     }
+    sources.insert(DEFINITIONS.to_owned(), json::line(&recorded));
     let registry = fields([
         ("models", Value::Array(models)),
         ("rows", Value::Array(rows)),
@@ -327,8 +385,32 @@ impl Tree {
         json::parse_unique(&text).unwrap_or_else(|error| panic!("the registry: {error}"))
     }
 
+    /// Writes `data` as the registry and lays the digest of each row's [`words`] in the entry that its action has.
     pub(crate) fn write_registry(&self, data: &Value) {
         fs::write(self.path(REGISTRY), json::line(data)).expect("the registry is written");
+        let rows = match data {
+            Value::Object(registry) => registry.get("rows"),
+            _ => None,
+        };
+        let Some(Value::Array(rows)) = rows else {
+            return;
+        };
+        self.change_entries(|entries| {
+            for (row, (model, action)) in rows.iter().filter_map(|row| Some((row, named(row)?))) {
+                let entries = object(entries).get_mut(model).map(object);
+                if let Some(entry) = entries.and_then(|entries| entries.get_mut(action)) {
+                    object(entry).insert("words", string(&words(row)));
+                }
+            }
+        });
+    }
+
+    /// Rewrites the entries of [`DEFINITIONS`] through `change`.
+    pub(super) fn change_entries(&self, change: impl FnOnce(&mut Value)) {
+        let text = fs::read_to_string(self.path(DEFINITIONS)).expect("the entries read");
+        let mut recorded = json::parse_unique(&text).expect("the entries parse");
+        change(&mut recorded);
+        fs::write(self.path(DEFINITIONS), json::line(&recorded)).expect("the entries are written");
     }
 
     pub(super) fn index(&self, name: &str) -> usize {

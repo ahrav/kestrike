@@ -77,6 +77,8 @@ mod quint_cases;
 mod quint_declaration;
 mod ratchet;
 #[cfg(target_os = "linux")]
+mod readings;
+#[cfg(target_os = "linux")]
 mod receipt;
 mod records;
 mod register;

@@ -489,7 +489,7 @@ pub fn checker_declaration(
 /// `judge_fault` keeps the class of an error a judge's library returns: a judge's own refusal is
 /// a `Crash` fault with its reason, and every other error a fault of the Python exception class
 /// the library's variant stands for.
-fn judge_fault(error: JudgeError) -> Fault {
+pub(super) fn judge_fault(error: JudgeError) -> Fault {
     let class = match &error {
         JudgeError::Refusal(_) => "Crash",
         JudgeError::Os(_) => "OSError",

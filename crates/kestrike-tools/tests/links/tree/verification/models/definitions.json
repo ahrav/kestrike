@@ -1,0 +1,24 @@
+{
+  "tla/Identity.tla": {
+    "Admit": {"digest": "50cb1f954deff1b64cedc15bd6ffa9be6639c28f148fe33a7df3d5102f15f707", "words": "2a7a7fed66735437272d28db2a00a0ee0a923412c0cfecd4050ad5e5175ab110"},
+    "Done": {"digest": "ea9504616a75f6b3151e38c7fff76a640acc2debfeb6d03083662c376b06c59e", "words": "b07fa3af1337045a7a411b9d4ddb52fc59d213bd940941b17fbb3bce522ac5cb"},
+    "Tick": {"digest": "5b7574c7d7af75e62c5f806040a3f1ac90608be5748bea7aefd97553f45b61d6", "words": "599d04e65eb0e4a4a2118a1c6849435c856840d8df1e49fb5b6eff3ccbb729fa"}
+  },
+  "tla/Lifecycle.tla": {
+    "CAbandon": {"digest": "17802b0d0c34c521affe4dd4053bf66dd9a597d3d8069e8baed1b952d06bcef2", "words": "4f73facba702c860d841727263d1d3bde82915d4525fb0f7a8f45df50f81f6c5"},
+    "CBegin": {"digest": "e4edab187b8601bed7600183d4beb14c68757bff92ce19763ca537e8031c5239", "words": "71e22a51293a20d396a1d7afb47311f5bffb9ab372705a8877f41d27ff40a12a"},
+    "CClose": {"digest": "1a9f0806a8f234892bcbfccc47735a4261b82c4568c7e3e6f9419892290a615d", "words": "60bfce4f75867943dff9854ff24e65872e3f46271de1218d6e0b809bfae8246a"},
+    "CExpire": {"digest": "f34c97cd4fecdbaa3276430b0a8d26aadc434d75221db1a12d3791b8c1b962a3", "words": "7fb9cc277e5ab5d657f5c93cc8c08cc20096a2b1fcd76f0e158cffaee27b0a83"},
+    "CNicReturn": {"digest": "ae7aca1275b66487ba937422d58238e464ca8ad6decd0f1e455b6e5acdf58156", "words": "42ed903ca4b9fd7c8f522fa0101e050df652d9594403c7d0f14c919d7bf067c8"},
+    "CSend": {"digest": "46398ce6f97189ff9c0c944720ca815e53f030df650b22673f53db1b9a31ca44", "words": "3d0d19eece4a1d3d23f00d120443e851c35af2367c63f0347395d0dab505d87d"},
+    "DTerminal": {"digest": "d58f362291b0379ac3264b91c559afd0f912f9601b6ed632b883aaee5fa44577", "words": "9afc534d0b3526da3e8d3b0215389e783a7d09b0f09454c11b037d903eb99338"},
+    "Done": {"digest": "40ae61fefee8238322e2871dfdd3303c2970bfa649f33c5dc035e5b227db7df5", "words": "0ebbb22d0cf499977edbe91b1d721039a7222c45e20d42426d5eac3103ff1519"},
+    "RChunk": {"digest": "2d1b12a176bb28bc1e717245052660042ad00f6ec84103d9d93cb86fda69246b", "words": "fda2e80a9ac4a4586a5832da7809aff3870709d314c9efa0cddee4f672092198"},
+    "RDone": {"digest": "94a07374b25f89258705ba488b00efcfcb5a6ce1129f59b6ee638a66aa89b20d", "words": "8a84d38b085e0eb8625cb90027b89a1d4c87fa9a104ff01dd3aeeb8a0f3ece58"}
+  },
+  "tla/Recovery.tla": {
+    "Crash": {"digest": "c17796cfb8abcad81f600297b6e873ad917975cd5a3d72cab04160c5b060ef56", "words": "26ac8fa4ca164a1e0bce7996f72338463b2d99e5027ad27c190d9baee63e2cf2"},
+    "Fill": {"digest": "8363f8d4fb215a6faaf80000e0d4706cc0d1d8905c85bc48854f1c55af0dfb94", "words": "339f352e13f21eb89676f9a1635b89c78c70ad72d69608eb7fdbc89f3df956ba"},
+    "Land": {"digest": "4bfeeeeed466e2b37594d12b1905c99423e53fe06eb4c8236d5c1a25804da236", "words": "aa8303aaeb2938da28c9aa167822e5940e40f16146007912b2fb51bd9c985b9c"}
+  }
+}

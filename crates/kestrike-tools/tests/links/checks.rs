@@ -1,9 +1,9 @@
-use kestrike_tools::json::Value;
+use kestrike_tools::json::{Object, Value};
 use kestrike_tools::links::Outcome;
 
 use super::support::{
-    MODEL, MODEL_PROBES, OUTSIDE, Tree, abstraction_row, ended, lines, models_of, object, rows,
-    string,
+    DEFINITIONS, MODEL, MODEL_PROBES, OUTSIDE, REGISTRY, Tree, abstraction_row, digest, ended,
+    entry, lines, models_of, object, rows, string,
 };
 
 #[test]
@@ -12,16 +12,220 @@ fn sandbox_passes() {
     assert_eq!(tree.check(), lines(&[]));
 }
 
-/// A definition emptied under its name models nothing of the item that its row cites.
+/// A definition emptied under its name models nothing of the item that its row cites. `Done` reaches `Finished` by
+/// name, and the emptied helper moves its digest as an emptied action does.
 #[test]
 fn an_action_emptied_under_its_name_is_refused() {
-    let tree = Tree::new("emptied");
-    tree.edit(
-        MODEL,
-        "CBegin == c' = 1 /\\ UNCHANGED <<stop, o>>\n",
-        "CBegin == TRUE\n",
+    let vars = "vars == << stop , c , o >>";
+    let emptied = [
+        (
+            "CBegin == c' = 1 /\\ UNCHANGED <<stop, o>>\n",
+            "CBegin == TRUE\n",
+            "CBegin",
+            digest(&["CBegin == TRUE"]),
+        ),
+        (
+            "Finished == stop\n",
+            "Finished == TRUE\n",
+            "Done",
+            digest(&[
+                "Done == ( Finished \\/ Held ) /\\ UNCHANGED vars",
+                "Finished == TRUE",
+                "Held == c > 0",
+                vars,
+            ]),
+        ),
+    ];
+    for (old, new, action, current) in emptied {
+        let tree = Tree::new("emptied");
+        tree.edit(MODEL, old, new);
+        let refusal = format!(
+            "{DEFINITIONS}: {MODEL} {action}: its text, or one that it reaches by name, changed; read the old text \
+             and the new one, then record the current digest {current}"
+        );
+        assert_eq!(tree.check(), lines(&[&refusal]));
+    }
+}
+
+/// The outcome over the action `CExpire` written as `text`, where its entry records the digest of it as `recorded`.
+fn rewritten(recorded: &str, text: &str) -> Outcome {
+    let tree = Tree::new("rewritten");
+    let old = "CExpire == stop' = TRUE /\\ UNCHANGED <<c, o>>\n";
+    tree.edit(MODEL, old, recorded);
+    tree.change_entries(|entries| {
+        let entries = object(object(entries).get_mut(MODEL).expect("the model"));
+        object(entries.get_mut("CExpire").expect("the action")).remove("digest");
+    });
+    let Outcome::Refused(refusals) = tree.check() else {
+        panic!("an entry with no digest is refused");
+    };
+    let line = refusals[0].to_string();
+    let named = format!("{DEFINITIONS}: {MODEL} CExpire: no entry records its digest; ");
+    assert!(line.starts_with(&named), "{line}");
+    let digest = line.rsplit(' ').next().expect("the digest ends it");
+    tree.change_entries(|entries| {
+        let entries = object(object(entries).get_mut(MODEL).expect("the model"));
+        let entry = object(entries.get_mut("CExpire").expect("the action"));
+        entry.insert("digest", string(digest));
+    });
+    assert_eq!(tree.check(), lines(&[]), "{recorded}");
+    tree.edit(MODEL, recorded, text);
+    tree.check()
+}
+
+/// Comments, blanks and a list laid out in other columns leave a definition what it was. The columns that nest a
+/// list do not: with its bullet far to the right, `c' = c` joins what stands behind `ELSE` alone.
+#[test]
+fn a_digest_takes_the_nesting_of_a_list_and_none_of_its_layout() {
+    let listed = "CExpire ==\n    /\\ stop' = TRUE\n    /\\ \\/ c = 1\n       \\/ c = 2\n    /\\ IF c = 1 THEN o' = 1 ELSE o' = 2\n    /\\ c' = c\n";
+    let same = [
+        "CExpire == (* a step *)\n\n        /\\ stop'   =   TRUE \\* ends it\n        /\\ \\/ c = 1\n           \\/ c = 2\n        /\\ IF c = 1\n              THEN o' = 1\n              ELSE o' = 2\n        /\\ c' = c\n",
+        "CExpire == /\\ stop'=TRUE\n           /\\ \\/ c=1\n              \\/ c\n                 = 2\n           /\\ IF c=1 THEN o'=1 ELSE o'=2\n           /\\ c'=c\n",
+    ];
+    for text in same {
+        assert_eq!(rewritten(listed, text), lines(&[]), "{text}");
+    }
+    let others = [
+        (
+            "    /\\ c' = c\n",
+            "                                        /\\ c' = c\n",
+        ),
+        ("       \\/ c = 2\n", "    /\\ c = 2\n"),
+        ("TRUE", "FALSE"),
+        ("c = 2", "c = 12"),
+        ("THEN o' = 1 ELSE o' = 2", "THEN o' = 2 ELSE o' = 1"),
+    ];
+    for (old, new) in others {
+        let text = listed.replacen(old, new, 1);
+        assert_ne!(text, listed, "premise");
+        let Outcome::Refused(refusals) = rewritten(listed, &text) else {
+            panic!("{text}");
+        };
+        let label = format!("{DEFINITIONS}: {MODEL} CExpire: its text, or one that it reaches by");
+        let [refusal] = &refusals[..] else {
+            panic!("{text}{refusals:?}");
+        };
+        assert!(refusal.to_string().starts_with(&label), "{text}{refusal}");
+    }
+}
+
+/// An entry that was read names who read it, on which day and what he says, and behind a change of its definition the
+/// digest that was. One that holds a part of a reading, another member, a digest that was with no reading, or its own
+/// digest as the one that was is refused.
+#[test]
+fn an_entry_holds_a_whole_reading_or_none() {
+    let was = "0".repeat(64);
+    let whole = [
+        ("reader", "a model of another maker"),
+        ("read", "2027-01-01"),
+        ("says", "The promise is the same."),
+        ("was", &was),
+    ];
+    let read = |change: &dyn Fn(&mut Object)| {
+        let tree = Tree::new("reading");
+        tree.change_entries(|entries| {
+            let entries = object(object(entries).get_mut(MODEL).expect("the model"));
+            let entry = object(entries.get_mut("CBegin").expect("the action"));
+            for (key, value) in whole {
+                entry.insert(key, string(value));
+            }
+            change(entry);
+        });
+        tree.check()
+    };
+    assert_eq!(read(&|_| ()), lines(&[]));
+    let first = read(&|entry| {
+        entry.remove("was");
+    });
+    assert_eq!(first, lines(&[]), "a first reading");
+    let refused = |reason: &str| {
+        let line = format!("{DEFINITIONS}: {MODEL} CBegin: the entry{reason}");
+        lines(&[&line])
+    };
+    let parts = " holds no whole reading: a reader, the day read and what he says, each a text beside the digest";
+    for (key, _) in whole.into_iter().take(3) {
+        let missing = read(&|entry| {
+            entry.remove(key);
+        });
+        assert_eq!(missing, refused(parts), "{key}");
+        let empty = read(&|entry| entry.insert(key, string(" ")));
+        assert_eq!(empty, refused(parts), "{key}");
+    }
+    let alone = read(&|entry| {
+        entry.remove("digest");
+    });
+    assert_eq!(alone, refused(parts));
+    for day in ["1 January 2027", "2027-1-1", "2027-01-011"] {
+        let other = read(&|entry| entry.insert("read", string(day)));
+        let reason = "'s reading has no day in the form YYYY-MM-DD";
+        assert_eq!(other, refused(reason), "{day}");
+    }
+    let another = " names no other digest that was, in 64 lowercase hex digits";
+    let itself = read(&|entry| {
+        let digest = entry.get("digest").expect("the digest").clone();
+        entry.insert("was", digest);
+    });
+    assert_eq!(itself, refused(another));
+    let short = read(&|entry| entry.insert("was", string("0")));
+    assert_eq!(short, refused(another));
+    let other = read(&|entry| entry.insert("file", string("f")));
+    let reason = " holds a member beside its digests and the reading of it";
+    assert_eq!(other, refused(reason));
+    let short = read(&|entry| entry.insert("digest", string("0")));
+    let reason = " holds a digest that is not 64 lowercase hex digits";
+    assert_eq!(short, refused(reason));
+}
+
+/// A row whose words change while its entry stays would read as held, so the entry has their digest too. The digest of
+/// a cited item is no word of its row: it moves with the code, and the check holds it to the item.
+#[test]
+fn a_row_whose_words_change_behind_its_entry_is_refused() {
+    let tree = Tree::new("words");
+    tree.edit(REGISTRY, "The case tree's row for CBegin.", "Other words.");
+    let Outcome::Refused(refusals) = tree.check() else {
+        panic!("the check reads the whole tree");
+    };
+    let [refusal] = &refusals[..] else {
+        panic!("{refusals:?}");
+    };
+    let named = format!(
+        "{DEFINITIONS}: {MODEL} CBegin: the words that cite it changed; hold them to the text, then record as words \
+         the digest "
     );
-    assert_ne!(tree.check(), lines(&[]));
+    assert!(refusal.to_string().starts_with(&named), "{refusal}");
+    tree.write_registry(&tree.registry());
+    assert_eq!(tree.check(), lines(&[]), "the entry follows its row");
+}
+
+/// The entries stand in a file of their own, which has to be there, and each names an action of an enrolled model.
+#[test]
+fn entries_that_are_gone_or_name_nothing_are_refused() {
+    let tree = Tree::new("entries");
+    tree.change_entries(|entries| {
+        let mut strange = object(entries).get(MODEL).expect("the model").clone();
+        let begins = object(&mut strange)
+            .get("CBegin")
+            .expect("the action")
+            .clone();
+        object(object(entries).get_mut(MODEL).expect("the model")).insert("Absent", begins);
+        object(entries).insert("tla/Absent.tla", Value::Object(Object::new()));
+    });
+    let refusals = [
+        format!("{DEFINITIONS}: tla/Absent.tla: the model is not enrolled"),
+        format!("{DEFINITIONS}: {MODEL} Absent: the entry names nothing that is cited"),
+    ];
+    assert_eq!(tree.check(), lines(&[&refusals[0], &refusals[1]]));
+    std::fs::write(tree.path(DEFINITIONS), "[]").expect("the entries are written");
+    let unread = format!("{DEFINITIONS} cannot be read: ");
+    assert_eq!(tree.check(), ended(&(unread.clone() + "it is no object")));
+    std::fs::write(tree.path(DEFINITIONS), r#"{"a": {}, "a": {}}"#).expect("they are written");
+    let repeats = unread.clone() + "an object repeats a name";
+    assert_eq!(tree.check(), ended(&repeats));
+    std::fs::remove_file(tree.path(DEFINITIONS)).expect("the entries go");
+    assert_eq!(
+        tree.check(),
+        ended(&(unread + "No such file or directory (os error 2)"))
+    );
 }
 
 #[test]
@@ -293,14 +497,22 @@ const SIBLINGS: &str = "quint/siblings.qnt";
 fn quint_tree(label: &str, picks: &str) -> Tree {
     let tree = Tree::new(label);
     std::fs::create_dir(tree.path("quint")).expect("the directory is made");
+    let defined = PICKS
+        .split(", ")
+        .map(|pick| format!("  action {pick} = true\n"));
     let model = format!(
-        "module siblings {{\n  action step = any {{\n    nondet r = RANGES.oneOf()\n    any {{{picks}}}\n  }}\n}}\n"
+        "module siblings {{\n{}  action step = any {{\n    nondet r = RANGES.oneOf()\n    any {{{picks}}}\n  }}\n}}\n",
+        defined.collect::<String>()
     );
     std::fs::write(tree.path(SIBLINGS), model).expect("the model is written");
     tree.enroll(string(SIBLINGS), false);
     let mut data = tree.registry();
-    for action in PICKS.split(", ").filter_map(|pick| pick.split('(').next()) {
-        rows(&mut data).push(abstraction_row(SIBLINGS, action));
+    for pick in PICKS.split(", ") {
+        let action = pick.split('(').next().expect("a name");
+        let row = abstraction_row(SIBLINGS, action);
+        let written = format!("action {} = true", pick.replace("(r)", " ( r )"));
+        tree.change_entries(|entries| entry(entries, &row, &[&written]));
+        rows(&mut data).push(row);
     }
     tree.write_registry(&data);
     tree

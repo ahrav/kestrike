@@ -14,9 +14,10 @@ use super::inventory::check_inventory;
 #[cfg(target_os = "linux")]
 use super::receipt::judged;
 use super::receipt::{Derived, OUTSIDE, committed, derive};
+use super::theorems;
 use crate::args::{Kind, Opt, Parsed, Prefixes, Reader, Reads, Values, any, unrecognized};
 use crate::environ::Environ;
-use crate::genmc::refusal::Error;
+use crate::genmc::refusal::{Error, tool_failure};
 use crate::json::{self, Object, Value};
 use crate::stream::Unbuffered;
 use crate::text::Text;
@@ -184,7 +185,10 @@ pub(crate) fn command(
         };
     }
     let result = if word == "reconcile" {
-        check_inventory(top).map(|()| MATCHED.to_vec())
+        check_inventory(top).and_then(|()| match theorems::gaps(top)? {
+            gaps if gaps.is_empty() => Ok(MATCHED.to_vec()),
+            gaps => Err(tool_failure(gaps.join("\n"))),
+        })
     } else {
         declared(top)
     };

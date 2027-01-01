@@ -236,20 +236,21 @@ impl<'a> Checkout<'a> {
         )
     }
 
-    /// `admission` returns the catalog's refusals against the workflow's jobs, then the census's,
-    /// and the needs-kernel obligations the census reports. The census stages its two input
-    /// files in a directory of its own under `root`.
+    /// `admission` returns the catalog's refusals against the workflow's jobs, then the census's and
+    /// those of the theorems' digests, and the needs-kernel obligations the census reports. The
+    /// census stages its two input files in a directory of its own under `root`.
     ///
     /// # Errors
     ///
-    /// `admission` propagates the faults of the workflow's read, the catalog's judgment and the
-    /// census.
+    /// `admission` propagates the faults of the workflow's read, the catalog's judgment, the census
+    /// and the theorems' digests.
     pub(super) fn admission(&self, root: &Path) -> Result<(Vec<Refusal>, Value), Fault> {
         let jobs = self.jobs()?;
         let mut refusals = self.catalog().refusals(&self.catalog, &jobs)?;
         let (census, reported) =
             census_judgment(self.top, root, &self.catalog, &self.committed, &self.fuzz)?;
         refusals.extend(census);
+        refusals.extend(super::readings::theorems(self.top, &self.catalog)?);
         Ok((refusals, reported))
     }
 
@@ -674,6 +675,9 @@ fn judged(
     refusals.extend(ratchet);
     refusals.extend(compared.refusals);
     refusals.extend(pointed.refusals);
+    if let Some(base) = base {
+        refusals.extend(super::readings::judgment(top, environ, base)?);
+    }
     let mut extra = Object::new();
     let records = members(catalog)?
         .get("records")
@@ -698,8 +702,9 @@ fn judged(
 }
 
 /// `admit` is the command `admit [--base REF] [--ledger PATH]...`: the report of
-/// [`Checkout::admission`], the intake register, the control ratchet, the contract against `base`
-/// and the pointer rule over `ledgers` or the listed ledgers, with exit 0 where none of them
+/// [`Checkout::admission`], the intake register, the control ratchet, the contract against `base`,
+/// the pointer rule over `ledgers` or the listed ledgers and, with a base, the readings of changed
+/// digests, with exit 0 where none of them
 /// refuses and 1 where one does, or the crash report with exit 2 for a fault. The report holds
 /// the member `ledgers`, the paths read, where the pointer rule read a ledger.
 pub(super) fn admit(

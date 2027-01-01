@@ -1783,7 +1783,7 @@ the push and run the full gate on that same tip after publication.
 | `rust-gate` | the job results and the receipts of one run | the workflow's own runs alone: `gate` and `aggregate` read what only a workflow run holds |
 | `comment-policy` | the test selector's check of the inventory, the registry and the obligation catalog, which the pre-push hook runs too | every landing: `bash scripts/tool.sh select-tests check`, one of the job's script commands |
 | `comment-policy` | the receipt admission of the obligation catalog, which the pre-push hook runs too | for each merge of a landing, against that merge's first parent: `bash scripts/tool.sh verify-receipts admit --base HEAD^1`, as the paragraph above this table and the decision under [Landing](../DECISIONS.md#landing) ask. Today the gate runs the admission once at every landing, as `bash scripts/tool.sh verify-receipts admit --base` and the commit that `main` held ahead of the push, which for a landing of one pull request is the merge's first parent. Not run by the gate today: the run for each merge of a landing of several pull requests, where a `contract-change` row of one pull request can cover a later pull request's change of the same record's `invariant`. As an entry it takes the first command at each merge of the batch |
-| none: the pre-push hook alone | the links registry `verification/models/links.json`: each action of an enrolled model names its code site or a declared abstraction | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh model-links check` |
+| none: the pre-push hook alone | the links registry `verification/models/links.json`: each action of an enrolled model names its code site or a declared abstraction, and its definition has the digest that `verification/models/definitions.json` records | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh model-links check` |
 | none: the pre-push hook alone | the chaos contract: the ledger, the project, the receipts and the checked claim | the hook's run on a pushed tip that changes an input of the check, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-validate-contract chaos/ledger.json --root . --project chaos/project.yaml --receipts chaos/receipts --check-claim chaos/READINESS.md` |
 | none: the pre-push hook alone | the chaos receipts: each run receipt against the receipt that its judge writes again from the stored evidence | the hook's run, on Linux alone, on a pushed tip that changes the chaos tree, and a run on the combined tree ahead of a landing where [Source pushes](#source-pushes) asks for one. Not run by the gate today: no job of the workflow holds the command. As an entry it takes `bash scripts/tool.sh chaos-receipt-replay` |
 
@@ -5909,6 +5909,51 @@ the admission for a change of the inventory or the catalog, and the hosted
 job runs both on every pull request. The entry of 2026-12-30 under "Judges
 and receipts" in `docs/DECISIONS.md` gives the reason and the two forms that
 stay limits.
+
+## Digests of cited texts
+
+Two registries cite a text by its name: the rows of
+`verification/models/links.json` cite an action of a model, and `tests` of
+`verification/verus/expected.json` credits a theorem of Verus. A name says
+nothing of what stands under it, so an emptied action or an emptied `ensures`
+kept its citation. Each of the two texts has an entry with its digest, and with
+that of the words which cite it, the row or the sentence:
+
+| The text | Its entry | Held by |
+| --- | --- | --- |
+| the definition of an enrolled action | `verification/models/definitions.json`, under the model and the action | `bash scripts/tool.sh model-links check` |
+| the statement of a credited theorem: its attributes, signature and clauses, with the body where no `ensures` or `returns` stands ahead of it | the member `theorems` of `verification/verus/inventory.json`, under the theorem | `bash scripts/tool.sh judge-verus reconcile`, and `verify-receipts credit` and `admit` |
+
+A digest covers the text and each definition that it reaches by name, of the
+same model or of the Verus package. `bash scripts/tool.sh model-links -h`
+states the rule for a model. Comments and blanks are outside it. So are an
+extended or an instanced module, the constants that a configuration sets, a
+definition of `vstd` and one of the standard library: a pass of the links check
+names those of each model.
+
+When a change moves such a text, the check prints the new digest. Renew the
+entry in these steps:
+
+1. Show the old and the new text beside each other in the pull request.
+2. Have a reader of another maker than the author's say in one line whether the
+   text promises the same as before or less.
+3. Write `digest`, `reader`, `read` (the day as `YYYY-MM-DD`), `says` (that
+   line) and `was`, the digest that the base holds.
+
+A renewed digest without that line is no credit, and
+`verify-receipts admit --base` refuses it. An entry with no reader was recorded
+as the text stood, and names nobody who read it. No check can tell whether the
+named reader read, so review asks for the line's source.
+
+Where the row or the theorem's sentence changes, hold its words to the text and
+write their digest as `words`. Take the reading of the older words out, or write
+one of the new words: the admission refuses an entry that keeps the older one.
+
+The pre-push hook selects the links check by the registry, the models and the
+cited files, and not by `definitions.json`, and no hosted job runs the check. So
+run it yourself behind a change of that file alone. The pushing checkout's tool
+refuses a tip that was cut before the file stood; such a tip takes the check of
+its own checkout.
 
 ## Ledger admission
 

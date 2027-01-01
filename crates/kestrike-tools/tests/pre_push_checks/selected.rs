@@ -11,7 +11,7 @@ use super::push::{
 };
 use super::sent::tracks_an_unrelated_root;
 #[cfg(target_os = "linux")]
-use crate::links::support::{abstraction_row, declared_models, rows};
+use crate::links::support::{DEFINITIONS, abstraction_row, declared_models, entry, rows};
 
 fn strings(lines: &[&str]) -> Vec<String> {
     lines.iter().map(|line| (*line).to_owned()).collect()
@@ -479,9 +479,15 @@ fn a_cited_file_change_runs_the_links_check_and_a_failure_blocks() {
     );
     let mut registry = kestrike_tools::json::parse_unique(&registry).expect("the registry parses");
     rows(&mut registry).push(abstraction_row(model_path, &action));
+    let recorded = fs::read_to_string(fx.repo.join(DEFINITIONS)).expect("the entries read");
+    let mut recorded = kestrike_tools::json::parse_unique(&recorded).expect("the entries parse");
+    let defined = format!("{action} == TRUE");
+    let row = abstraction_row(model_path, &action);
+    entry(&mut recorded, &row, &[&defined]);
     let uncovered = fx.commit(&[
         (model_path, &model),
         (REGISTRY, &kestrike_tools::json::line(&registry)),
+        (DEFINITIONS, &kestrike_tools::json::line(&recorded)),
     ]);
     fx.git(&["checkout", "-q", "--detach", &head]);
     let run = fx.push(&[(&uncovered, &head)]);
@@ -534,7 +540,11 @@ fn a_backing_file_change_for_an_enrolled_alias_runs_the_links_check() {
     fx.clear();
     fx.git(&["checkout", "-q", "--detach", &control]);
     let registry = fs::read_to_string(fx.repo.join(REGISTRY)).unwrap();
-    fx.commit(&[("models/links.json", &registry)]);
+    let entries = fs::read_to_string(fx.repo.join(DEFINITIONS)).unwrap();
+    fx.commit(&[
+        ("models/links.json", &registry),
+        ("models/definitions.json", &entries),
+    ]);
     let base = fx.link("verification/models", "../models");
     let tip = fx.commit(&[(backing, &changed)]);
     fx.git(&["checkout", "-q", "--detach", &ordinary]);
@@ -556,7 +566,9 @@ fn links_checks_registry_parent_removal_and_unbased_presence() {
         let fx = Fixture::new();
         links(&fx);
         let registry = fs::read_to_string(fx.repo.join(REGISTRY)).unwrap();
-        fx.commit(&[(backup, &registry)]);
+        let entries = fs::read_to_string(fx.repo.join(DEFINITIONS)).unwrap();
+        let beside = backup.replace("links.json", "definitions.json");
+        fx.commit(&[(backup, &registry), (beside.as_str(), &entries)]);
         let linked = fx.link(parent, link);
         fx.git(&["rm", "-q", "--", parent]);
         fx.git(&["commit", "-q", "-m", "remove alias"]);

@@ -12,6 +12,22 @@ of one enrolled model per row, keyed by `model`, `kind` and `name`. A row holds 
 non-empty list of `{path, quote, digest?}`, or `abstraction`, the stated reason the action has no code
 site, and a `note` with the reviewer's reasoning.
 
+The file `verification/models/definitions.json` beside the registry holds one entry for each action, under the
+model's path and then the action's name. An entry holds `digest`, that of the action's definition in the model, and
+`words`, that of the row: the SHA-256 of the row as one line of JSON with its members sorted and no `digest` in an
+anchor. Where somebody held the row to the model it holds the reading as well: `reader`, the person or the model
+that read, `read`, the day as `YYYY-MM-DD`, and `says`, the reader's one sentence. Behind a change of the definition
+`was` is the digest that the change left, and `says` tells whether the action promises the same as before or less.
+
+The digest of a definition covers it and each definition of the same model that it reaches by name, through any
+number of steps. A name inside a string or bound in the definition counts as the definition of that name. The
+digest is the SHA-256 of their tokens, one a line, with an empty line behind each definition and the definitions
+in the order of their names. Comments and blanks are no tokens. TLA+ nests a list of conjuncts or disjuncts by
+the columns of its bullets, so `list` or `item` stands ahead of such a bullet and the line `end list` where a
+list ends ahead of a later token: a list laid out in other columns with the same nesting keeps the digest, and
+a conjunct that moves to another list changes it. In a Quint model an item runs from its first word, as
+`action` or `pure`, to the next item of the module.
+
 `check` refuses, with exit 2 and one line per breach naming the row or the action:
 - an enrolled model whose path is other than `tla/<file>`, the directory the TLC runner reads its
   models from, or `quint/<family>.qnt`, the model of a family of the Quint runner, or that resolves
@@ -35,6 +51,9 @@ site, and a `note` with the reviewer's reasoning.
 - an action without a row, a row for a name that is no action, a model that is not enrolled or a
   kind the model does not enroll, two rows for one name, and a row with both or neither of an anchor
   list and an abstraction text;
+- an action whose entry is missing or records another digest than its definition or its row has, with the current
+  digest printed; an action that its Quint model defines nowhere; an entry for no action of an enrolled model; and
+  an entry that holds a part of a reading, `was` with no reading or with its own digest, or another member;
 - an anchor whose path is other than a tree-relative path spelled without `.`, `..` or empty parts,
   or is no file of the tree, or whose quote occurs other than once in it. A path ending in `.rs` is
   a Rust file, read as rustc reads it, with each CRLF as LF, and counted with its comments blanked by
@@ -72,7 +91,9 @@ site, and a `note` with the reviewer's reasoning.
 
 These end the check with exit 2 and one line: a root that cannot be resolved or whose walk stops at
 a looping link; a registry that cannot
-be read or does not match this shape; a registry that does not enroll `tla/Lifecycle.tla` for action
+be read or does not match this shape; a file of entries that is missing, is no object of objects or repeats a name,
+as two entries for one action do; a registry that
+does not enroll `tla/Lifecycle.tla` for action
 rows; a model or an anchor's file that cannot be read, or not as UTF-8; a Rust file with a block
 comment that never closes; and a model the runner refuses to parse or a case with an unknown outcome.
 The Quint runner refuses a model with no such `step` block and one whose name is no family of its own.
@@ -101,7 +122,9 @@ models and cited files from the selected tree. The registry open and each model 
 write-lease retries a one-second budget. An anchor open retries a write lease until the lease
 breaks or the check stops.
 
-A pass prints one line on standard output and exits 0. Each refusal and each line that ends the
+A pass prints one line on standard output, and behind it one line for each model that extends, imports or
+instances a module or declares a constant: it names them, since no digest covers them. A pass exits 0. Each refusal
+and each line that ends the
 check goes to standard error as one line behind `model-links: `, with a carriage return, a line
 feed or a tab inside it written as `\r`, `\n` or `\t` and each other nonprintable character, an
 escape character among them, as its `\x`, `\u` or `\U` escape. A backslash prints as it stands, so a
@@ -113,9 +136,11 @@ file or at its next look at a leased file, prints no further line and
 exits 128 plus the signal's number.
 
 A pass shows that at the checked tree every action of every enrolled model has one row, every quote
-names one place, every digest equals the one recorded in its row and each action set equals the
+names one place, every digest equals the one recorded for it and each action set equals the
 runner's coverage, or for a Quint model the actions of its reached recipes. That is a reviewed mapping only when the person who recorded each digest read
 the item and the row. A digest can be pasted without reading the item, and no check enforces the
-reading. Whether a pairing is right and whether a model matches or refines the code stay outside the
+reading. An entry with no reader says that its digest was recorded and that nobody is named who read the row against
+it. The check reads one tree: `verify-receipts admit --base REF` refuses a digest that differs from the base's where
+its entry names no reading of that change, and an entry that keeps a reading of other words than the row's. Whether a pairing is right and whether a model matches or refines the code stay outside the
 check, which validates no trace. No performance threshold applies beyond the time limit of the job
 that runs the check.

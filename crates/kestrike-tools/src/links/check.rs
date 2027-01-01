@@ -3,13 +3,20 @@ use std::ffi::OsString;
 use std::path::{Component, Path};
 
 use super::anchor::{Across, anchor};
+
 use super::next;
 use super::registry::End;
 use super::registry::lease::{live, settled};
 use super::registry::{self, ACTION, Model, Registry};
+use crate::json::{Object, UniqueError, Value, parse_unique};
 use crate::quint_check::{Case as QuintCase, DISPATCH, Refusal, forms, model_actions};
 use crate::text::{Text, text};
-use crate::tla_check::{Case, completes, definitions, identifiers};
+use crate::tla_check::digest::{self, Texts};
+use crate::tla_check::reading::{self, Now};
+use crate::tla_check::{Case, Definitions, completes, definitions, identifiers};
+
+/// The digest of each action's definition, with the reading of it.
+const DEFINITIONS: &str = "verification/models/definitions.json";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -69,7 +76,7 @@ fn judge(
             End::Line(text!("the root cannot be resolved: ", error.to_string()))
         })? == root;
     let mut refusals = Vec::new();
-    let mut known: BTreeMap<Text, BTreeSet<Text>> = BTreeMap::new();
+    let mut known: BTreeMap<Text, (BTreeSet<Text>, Texts)> = BTreeMap::new();
     for model in &registry.models {
         let path = &model.path;
         let Some((name, file)) = root_valid.then(|| inside(path)).flatten() else {
@@ -99,10 +106,20 @@ fn judge(
                     " in the Quint runner is no action of step"
                 ));
             }
-            known.insert(path.clone(), picked);
+            let texts = Texts::quint(&model_text).map_err(|name| {
+                End::Line(text!(path, ": the model names two items ", name.as_str()))
+            })?;
+            known.insert(path.clone(), (picked, texts));
             continue;
         }
-        let Some((body, defined)) = actions(path, &model_text)? else {
+        let parsed = definitions(&model_text).map_err(|error| {
+            End::Line(text!(
+                path.repr(),
+                ": the TLC runner refuses the model: ",
+                error.to_string()
+            ))
+        })?;
+        let Some((body, defined)) = actions(&parsed) else {
             refusals.push(text!(path, ": the model defines no Next"));
             continue;
         };
@@ -141,7 +158,7 @@ fn judge(
                 " in the TLC runner is no action of Next"
             ));
         }
-        known.insert(path.clone(), defined);
+        known.insert(path.clone(), (defined, Texts::tla(&model_text, &parsed)));
     }
     let mut seen: BTreeMap<(Text, Text, Text), usize> = BTreeMap::new();
     let mut across = Across::default();
@@ -167,8 +184,9 @@ fn judge(
             ));
             continue;
         }
-        if let Some(actions) = known.get(&row.model)
-            && !actions.contains(&row.name)
+        if known
+            .get(&row.model)
+            .is_some_and(|(actions, _)| !actions.contains(&row.name))
         {
             refusals.push(text!(
                 label,
@@ -198,7 +216,7 @@ fn judge(
             refusals.extend(anchor(stop, &mut across, root, &label, held)?);
         }
     }
-    for (model, actions) in &known {
+    for (model, (actions, _)) in &known {
         for action in actions {
             let key = (model.clone(), Text::from(ACTION), action.clone());
             if !seen.contains_key(&key) {
@@ -206,7 +224,134 @@ fn judge(
             }
         }
     }
+    if !known.is_empty() {
+        let (recorded, citing, none) = (recorded(root, stop)?, citing(root)?, Object::new());
+        for (model, _) in recorded
+            .iter()
+            .filter(|(model, _)| !enrolled.contains_key(model))
+        {
+            refusals.push(text!(
+                DEFINITIONS,
+                ": ",
+                model,
+                ": the model is not enrolled"
+            ));
+        }
+        for (model, (actions, texts)) in &known {
+            let entries = match recorded.get_text(model) {
+                None => &none,
+                Some(Value::Object(entries)) => entries,
+                Some(_) => {
+                    return Err(unread_model(&DEFINITIONS.into(), "a model holds no object"));
+                }
+            };
+            // A name that the rows and the actions do not share is refused above, and its entry is no second fault.
+            let row =
+                |name: &Text| seen.contains_key(&(model.clone(), Text::from(ACTION), name.clone()));
+            let mut shared = Object::new();
+            for (name, entry) in entries.iter() {
+                if row(name) == actions.contains(name) {
+                    shared.insert(name.clone(), entry.clone());
+                }
+            }
+            let cited = actions.iter().filter(|name| row(name));
+            let now = |name: &Text| {
+                let words = citing.get(&(model.clone(), name.clone()))?;
+                Some(Now {
+                    digest: texts.digest(name.to_str()?)?,
+                    words: words.clone(),
+                })
+            };
+            for gap in reading::gaps(&shared, cited, now) {
+                refusals.push(text!(DEFINITIONS, ": ", model, " ", gap.as_str()));
+            }
+        }
+    }
     Ok(refusals)
+}
+
+/// The entries of [`DEFINITIONS`], by model and then by action.
+fn recorded(root: &Path, stop: &mut dyn FnMut() -> bool) -> Result<Object, End> {
+    let path = Text::from(DEFINITIONS);
+    let unread = |reason: &str| unread_model(&path, reason);
+    let text = model_text(root, DEFINITIONS.as_ref(), &path, stop)?;
+    let text = text.ok_or_else(|| unread("it lies outside the tree"))?;
+    match parse_unique(&text) {
+        Ok(Value::Object(recorded)) => Ok(recorded),
+        Ok(_) => Err(unread("it is no object")),
+        Err(UniqueError::Syntax(error)) => Err(unread(&error.to_string())),
+        Err(UniqueError::Repeated(..)) => Err(unread("an object repeats a name")),
+    }
+}
+
+/// The digest of the words of each row, by model and name. The digests of the cited items are no words of it: they
+/// move with the code, and the check holds each to its item.
+fn citing(root: &Path) -> Result<BTreeMap<(Text, Text), String>, End> {
+    let unread = |reason: String| unread_model(&registry::REGISTRY.into(), &reason);
+    let file = std::fs::File::open(root.join(registry::REGISTRY));
+    let bytes = file.and_then(registry::model_bytes);
+    let bytes = bytes.map_err(|error| unread(error.to_string()))?;
+    let text = registry::decoded(bytes).map_err(unread)?;
+    let rows = match parse_unique(&text) {
+        Ok(Value::Object(mut registry)) => registry.remove("rows"),
+        _ => None,
+    };
+    let Some(Value::Array(rows)) = rows else {
+        return Err(unread("it changed under the check".to_owned()));
+    };
+    let mut found = BTreeMap::new();
+    for row in rows {
+        let Value::Object(mut row) = row else {
+            continue;
+        };
+        if let Some(Value::Array(anchors)) = row.get_mut("anchors") {
+            for anchor in anchors {
+                if let Value::Object(anchor) = anchor {
+                    anchor.remove("digest");
+                }
+            }
+        }
+        if let (Some(Value::String(model)), Some(Value::String(name))) =
+            (row.get("model"), row.get("name"))
+        {
+            let key = (model.clone(), name.clone());
+            found.insert(key, reading::words(&Value::Object(row)));
+        }
+    }
+    Ok(found)
+}
+
+impl Outcome {
+    /// One line for each enrolled model that names what stands outside the digests of its actions, as
+    /// [`digest::outside`] reads it. `root` passes [`check`].
+    ///
+    /// # Errors
+    ///
+    /// `outside_digests` returns the line that ends the check where the registry or a model is not read again.
+    pub fn outside_digests(root: &Path) -> Result<Vec<Text>, Text> {
+        let read = || -> Result<Vec<Text>, End> {
+            let stop = &mut || false;
+            let registry = registry::read(root, stop)?;
+            let mut lines = Vec::new();
+            for Model { path, .. } in &registry.models {
+                let model = match inside(path) {
+                    Some((_, file)) => model_text(root, &file, path, stop)?,
+                    None => None,
+                };
+                let model = model.ok_or_else(|| End::Line(outside(path)))?;
+                let names = digest::outside(&model, family(path).is_some());
+                if !names.is_empty() {
+                    let names = names.join(", and ");
+                    lines.push(text!(path, ": no digest covers ", names.as_str()));
+                }
+            }
+            Ok(lines)
+        };
+        read().map_err(|end| match end {
+            End::Line(line) => line,
+            End::Stopped => unreachable!("the probe never asks for a stop"),
+        })
+    }
 }
 
 fn outside(path: &Text) -> Text {
@@ -288,15 +433,8 @@ fn quint_actions(
 
 type NextBody = (Vec<u32>, BTreeSet<Text>);
 
-fn actions(path: &Text, module: &str) -> Result<Option<NextBody>, End> {
-    let parsed = definitions(module).map_err(|error| {
-        End::Line(text!(
-            path.repr(),
-            ": the TLC runner refuses the model: ",
-            error.to_string()
-        ))
-    })?;
-    Ok(parsed.get("Next").map(|body| {
+fn actions(parsed: &Definitions) -> Option<NextBody> {
+    parsed.get("Next").map(|body| {
         let defined = parsed
             .ordered()
             .iter()
@@ -307,7 +445,7 @@ fn actions(path: &Text, module: &str) -> Result<Option<NextBody>, End> {
             next::unquoted(&next::points(&Text::from(body.body.as_str()))),
             defined,
         )
-    }))
+    })
 }
 
 fn named(body: &[u32], defined: &BTreeSet<Text>) -> (BTreeSet<Text>, Vec<Text>) {

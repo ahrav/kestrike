@@ -112,7 +112,8 @@ fn digest(statements: &[&str]) -> String {
     kestrike_tools::python::hexdigest(statements.iter().map(lines).collect::<String>().as_bytes())
 }
 
-/// A scratch top whose package declares `claim` in `owners`, with the digest of its statement in the inventory.
+/// A scratch top whose package declares `claim` in `owners`, with the digest of its statement in the inventory and that of
+/// the JSON text `"s"`, the sentence that the declaration gives it.
 fn credited() -> Scratch {
     let scratch = Scratch::within(scratch_root(), "judge-verus-theorem");
     let digest = digest(&[
@@ -120,7 +121,10 @@ fn credited() -> Scratch {
          start + n <= u64 :: MAX , ensures end == start + n ,",
         "pub open spec fn valid ( units : int ) -> bool { units >= 0 }",
     ]);
-    let recorded = format!(r#"{{"theorems": {{"owners::claim": {{"digest": "{digest}"}}}}, "#);
+    let words = "0f4657778ae14ff7aeeb2c2190ede79099aa9c4e8a9e54829462f0e92af659e5";
+    let recorded = format!(
+        r#"{{"theorems": {{"owners::claim": {{"words": "{words}", "digest": "{digest}"}}}}, "#
+    );
     let declaration =
         VERUS_DECLARATION.replace(r#""tests": {}"#, r#""tests": {"owners::claim": "s"}"#);
     placed(
@@ -160,4 +164,86 @@ fn a_theorem_emptied_under_its_name_is_refused() {
         stderr.starts_with("judge-verus: theorem owners::claim: "),
         "{stderr}"
     );
+}
+
+/// Each entry records the digest of the statement as it stands, for a theorem that the declaration credits, with the
+/// whole reading of a change or none of it.
+#[test]
+fn an_entry_of_a_theorem_that_records_less_or_more_is_refused() {
+    let scratch = credited();
+    let top = &scratch.0;
+    let inventory = fs::read_to_string(top.join(VERUS_INVENTORY)).expect("the inventory");
+    let (ahead, behind) = inventory.split_once(r#", "digest": ""#).expect("the entry");
+    let (digest, behind) = behind.split_once('"').expect("the digest");
+    let was = "0".repeat(64);
+    let whole = format!(
+        r#""digest": "{digest}", "reader": "r", "read": "2027-01-01", "says": "The same.", "was": "{was}""#
+    );
+    let rows = [
+        (whole.clone(), None),
+        (String::new(), Some("no entry records its digest; ")),
+        (
+            format!(r#""digest": "{was}""#),
+            Some("its text, or one that it reaches by name, changed; "),
+        ),
+        (
+            whole.replace(r#", "says": "The same.""#, ""),
+            Some("the entry holds no whole reading: "),
+        ),
+        (
+            format!(r#""digest": "{digest}", "file": "f""#),
+            Some("the entry holds a member beside "),
+        ),
+    ];
+    for (entry, refusal) in rows {
+        let laid = if entry.is_empty() { "" } else { ", " };
+        placed(
+            top,
+            &[(VERUS_INVENTORY, &[ahead, laid, &entry, behind].concat())],
+        );
+        let (code, _, stderr) = shown(&ran(top, &["reconcile"]));
+        let named = refusal.map(|refusal| format!("judge-verus: theorem owners::claim: {refusal}"));
+        assert_eq!(
+            code,
+            Some(if named.is_some() { 2 } else { 0 }),
+            "{entry}: {stderr}"
+        );
+        assert!(
+            stderr.starts_with(named.as_deref().unwrap_or_default()),
+            "{entry}: {stderr}"
+        );
+    }
+    placed(
+        top,
+        &[(
+            VERUS_INVENTORY,
+            &inventory.replace("owners::claim", "owners::other"),
+        )],
+    );
+    let (_, _, stderr) = shown(&ran(top, &["reconcile"]));
+    let (first, second) = stderr.split_once('\n').expect("two lines");
+    assert_eq!(
+        first,
+        "judge-verus: theorem owners::other: the entry names nothing that is cited"
+    );
+    assert!(
+        second.starts_with("theorem owners::claim: no entry records its digest"),
+        "{second}"
+    );
+}
+
+/// The sentence that the declaration gives a theorem is what a record credits, so a theorem whose sentence says more
+/// than it did keeps no entry of the old one.
+#[test]
+fn a_theorem_whose_sentence_changes_behind_its_entry_is_refused() {
+    let scratch = credited();
+    let top = &scratch.0;
+    let declaration = "verification/verus/expected.json";
+    let held = fs::read_to_string(top.join(declaration)).expect("the declaration");
+    let other = held.replace(r#""owners::claim": "s""#, r#""owners::claim": "more""#);
+    placed(top, &[(declaration, &other)]);
+    let (code, _, stderr) = shown(&ran(top, &["reconcile"]));
+    assert_eq!(code, Some(2), "{stderr}");
+    let named = "judge-verus: theorem owners::claim: the words that cite it changed; ";
+    assert!(stderr.starts_with(named), "{stderr}");
 }

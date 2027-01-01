@@ -121,6 +121,7 @@ fn model_aliases_open_relative_to_the_tree_even_when_the_expanded_path_is_long()
         .unwrap()
         .write_all(ABSTRACTED.as_bytes())
         .unwrap();
+    recorded(&root, ABSTRACTED_WORDS);
     let case = crate::tla_check::Case::new("deep", "M.cfg", "M", "Lifecycle.tla", &["A"]);
     assert_eq!(
         super::check(&root, &[case], &mut || false),
@@ -849,6 +850,20 @@ fn a_probe_that_says_stop_under_a_write_lease_ends_the_wait() {
 
 const ABSTRACTED: &str = r#"{"models": [{"path": "tla/Lifecycle.tla", "kinds": ["action"]}], "rows": [{"model": "tla/Lifecycle.tla", "kind": "action", "name": "A", "note": "n", "abstraction": "a"}]}"#;
 
+/// Writes the entry of the one action `A == TRUE` beside the registry under `root`, with the digest `words` of its row.
+/// `digest` is that of the lines `A`, `==` and `TRUE` with an empty one behind them.
+fn recorded(root: &std::path::Path, words: &str) {
+    let digest = "a15630bc2e0cb995c72aca9700cb443ee9c65030486b43b98dc78da5c3a5f1b4";
+    let entry = format!(r#"{{"digest": "{digest}", "words": "{words}"}}"#);
+    let entries = format!(r#"{{"tla/Lifecycle.tla": {{"A": {entry}}}}}"#);
+    fs::write(root.join("verification/models/definitions.json"), entries).expect("written");
+}
+
+/// The SHA-256 of the row of [`ABSTRACTED`] as `json.dumps(row, sort_keys=True)` writes it.
+const ABSTRACTED_WORDS: &str = "5f7f1c80c09b51a72d0a305b43dae91d71c94aabb23680beaa8be319d48736b9";
+/// The same of the row of [`CITING`].
+const CITING_WORDS: &str = "22c6e4d14d0b098d9ef72cd71f9cb4a29d66e07b83fa22e5c1eed855a6d323b9";
+
 /// The registry's open fails with `EWOULDBLOCK` under a write lease, and the check asks its probe
 /// before each retry for up to one second. If the probe releases the lease on its first call, the
 /// check returns `Outcome::Refused(Vec::new())`. If the probe returns `true`, the check returns
@@ -869,6 +884,7 @@ fn a_registry_under_a_write_lease_is_opened_again_for_one_second() {
             "---- MODULE Lifecycle ----\nA == TRUE\nNext == A\n====\n",
         )
         .expect("written");
+        recorded(&root, ABSTRACTED_WORDS);
         let registry = root.join("verification/models/links.json");
         let Some(lease) = Lease::take(&registry, ABSTRACTED) else {
             eprintln!("the filesystem refuses a write lease, so the property is not exercised");
@@ -957,6 +973,7 @@ fn a_probe_that_says_stop_under_a_write_lease_stops_the_check() {
             fs::create_dir_all(root.join(dir)).expect("a directory of the tree is made");
         }
         fs::write(root.join("verification/models/links.json"), CITING).expect("written");
+        recorded(&root, CITING_WORDS);
         fs::write(
             root.join("tla/Lifecycle.tla"),
             "---- MODULE Lifecycle ----\nA == TRUE\nNext == A\n====\n",

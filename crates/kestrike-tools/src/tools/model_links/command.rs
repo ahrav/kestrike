@@ -102,7 +102,14 @@ fn checked(root: &Path) -> u8 {
     let lines = match (INTERRUPT.recorded(), outcome) {
         (Some(signal), _) => return signalled(signal),
         (None, Outcome::Refused(lines)) if lines.is_empty() => {
-            return written(io::stdout().as_fd(), [PASS.to_owned()], 0);
+            match Outcome::outside_digests(&root) {
+                Ok(lines) => {
+                    let lines = lines.iter().map(framed);
+                    let lines = std::iter::once(PASS.to_owned()).chain(lines);
+                    return written(io::stdout().as_fd(), lines, 0);
+                }
+                Err(line) => vec![line],
+            }
         }
         (None, Outcome::Refused(lines)) => lines,
         (None, Outcome::Ended(line)) => vec![line],

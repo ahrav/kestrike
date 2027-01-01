@@ -236,8 +236,8 @@ Beside the section, three rules hold:
   pre-push hook selects, runs or refuses a chaos row, a row that it selects
   with no change of the listed paths among them, and where the
   delegated-scope case of `chaos_recorded::` fails.
-- Before pushing a change to `verification/models/links.json`, a model it
-  enrolls, a file one of its rows names or the tools crate's
+- Before pushing a change to a file of `verification/models/`, a model
+  enrolled there, a file a row of it names or the tools crate's
   library sources under `crates/kestrike-tools/src/`, run
   `bash scripts/tool.sh model-links check`. After a change to the links module
   under `crates/kestrike-tools/src/links/`, its unit cases in
