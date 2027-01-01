@@ -392,7 +392,7 @@ const REQUESTED: u64 = 20;
 ///
 /// The stand-in starts a descendant in the job's process group and waits for it. The descendant
 /// carries the case's token, ignores SIGTERM, writes its own stat record beside the stand-in's
-/// file and then reads a gate, a FIFO whose one writer the case holds: no clock ends the
+/// file and then reads a gate, a FIFO whose writer the case holds: no clock ends the
 /// descendant, and it lives until the case has looked. The case pins it through a process
 /// descriptor while the job runs. The writer then runs into its limit. It returns no sooner than
 /// the requested seconds behind a reading taken ahead of its start, with the sentence of that
@@ -414,8 +414,9 @@ fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
     // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
     assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
     // The open for reading and writing waits for no other end of the FIFO. The file is the
-    // gate's one writer, and its drop at the case's end, a panic included, ends the
-    // descendant's read.
+    // gate's writer in this process. Its drop at the case's end, a panic included, leaves the
+    // gate no writer once each child forked meanwhile has closed its copy at its `execve`, and
+    // the descendant's read ends there.
     let _held = fs::OpenOptions::new()
         .read(true)
         .write(true)

@@ -1897,7 +1897,8 @@ fn waits() -> i64 {
 /// A wait whose cutoff has passed reads the leader's state once, pauses at no point and returns
 /// what it read, whatever budget a fresh clock would grant, so a budget counted from an earlier
 /// reading adds no time back. The case holds the return to counts and to no count of seconds:
-/// beside other cases the one read has taken more than a second.
+/// how long the one read takes is the host's to decide, and beside other cases no bound of
+/// seconds holds for it.
 ///
 /// The counts are taken on `left_while`, the wait that `leader_left_by` runs, given the time
 /// left to the cutoff and the read of `/proc` as `leader_left_by` gives them, with the read

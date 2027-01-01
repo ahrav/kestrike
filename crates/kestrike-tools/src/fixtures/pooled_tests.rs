@@ -813,9 +813,9 @@ const MEMBER: &str = "KESTRIKE_POOL_MEMBER";
 /// then runs `rest`. The member carries `token` in [`MEMBER`], ignores SIGTERM, writes its own
 /// stat record to the marker `member` of the job's directory behind that, and then reads the
 /// gate [`GATE`] beside the stand-in's file until the gate's writer closes. No clock ends the
-/// member: it lives until the writer that [`gated`] holds is dropped, so a member that has ended
-/// while its case looks was ended by a signal. Its standard streams are the null device, so a
-/// member that outlives its case holds none of the case's pipes.
+/// member: it lives for as long as the writer that [`gated`] holds stays open, so a member that
+/// has ended while its case looks was ended by a signal. Its standard streams are the null
+/// device, so a member that outlives its case holds none of the case's pipes.
 #[cfg(target_os = "linux")]
 fn grouped(token: &str, rest: &str) -> String {
     format!(
@@ -831,9 +831,11 @@ const GATE: &str = "gate";
 
 /// `gated` makes the gate beside `quint`, opens it for reading and writing, which waits for no
 /// other end of a FIFO, and writes the stand-in of [`grouped`] at `quint`. The returned file is
-/// the gate's one writer. The member's read of the gate ends when that file is dropped: at the
-/// end of the case that holds it, a panic included, and at the end of the case's process. A case
-/// holds the file until it has looked at its member.
+/// the gate's writer in the test process, and a case holds it until it has looked at its
+/// member. The member's read of the gate ends once the gate has no writer left: the file is
+/// dropped at the end of the case that holds it, a panic included, or closed at the end of the
+/// case's process, and each child that the test process forked meanwhile closes its copy at its
+/// `execve`.
 #[cfg(target_os = "linux")]
 fn gated(quint: &Path, token: &str, rest: &str) -> fs::File {
     let gate = quint.with_file_name(GATE);
@@ -906,7 +908,11 @@ fn ends_within(member: &crate::process_support::Pinned, limit: Duration) -> bool
 }
 
 /// `leader` starts the stand-in `quint` in `directory` as the leader of a process group of its
-/// own, as a timed job of the pool runs.
+/// own, as a timed job of the pool runs. It reads no action of SIGCHLD itself. Each caller
+/// writes its stand-in through [`gated`] first, and the installer behind it refuses a test
+/// process that ignores SIGCHLD or carries `SA_NOCLDWAIT`, so no caller reaches this spawn in
+/// such a process. A caller that starts a stand-in it did not install that way meets no
+/// refusal here.
 #[cfg(target_os = "linux")]
 fn leader(quint: &Path, directory: &Path) -> std::process::Child {
     use std::os::unix::process::CommandExt;
