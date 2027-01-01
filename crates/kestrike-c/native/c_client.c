@@ -84,15 +84,15 @@
  * write, by this program's decision and never by the library's, while that
  * leaves time ahead of the step's deadline, and so it does behind an attempt
  * that ended published under a session it did not read, until one attempt
- * ends published with one session at both of the step's reads of it. It
- * puts again behind a failed put of each status alike, those that no new
- * put clears among them, and with no reconciliation of an attempt that
- * ended unknown, which the header has a caller make first: this program is
- * the exercise's one writer of its keys and sends the same bytes each time,
- * so where an earlier attempt had published unread, the owner publishes the
- * later one as a second write of the same object, or refuses it while the
- * earlier one stands open. That is right for the exercise and no pattern
- * for a service. Its reply states the count of its attempts as
+ * ends published with one session at both of the step's reads of it.
+ * It puts again behind a failed put of each status alike, those
+ * that no new put clears among them, and with no reconciliation of an
+ * attempt that ended unknown, which the header has a caller make first: this
+ * program is the exercise's one writer of its keys and sends the same bytes
+ * each time, so where an earlier attempt had published unread, the owner
+ * publishes the later one as a second write of the same object, or refuses
+ * it while the earlier one stands open. That is right for the exercise and
+ * no pattern for a service. Its reply states the count of its attempts as
  * `attempts` and, where no attempt ended published, as `refused` the owner's
  * status of the latest attempt that ended failed with one, also where a later
  * attempt ended otherwise at the step's limit. An attempt that ended
