@@ -790,7 +790,11 @@ fn a_shard_whose_successor_serves_moves_once_and_gets_its_standby_with_no_alarm(
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 0);
 }
 
-const HELD: u64 = 600 * S;
+/// The hour of MOVE-BOUND as its decision states it.
+const HOUR: u64 = 3_600 * S;
+
+/// The least part of the hour that is left once the new loop has named its standby: 59 minutes.
+const NAMED: u64 = 3_540 * S;
 
 /// What a report's entry of the shard's active volume says of its process: phase, role, tenure and serving state.
 type Shown = (
@@ -824,34 +828,27 @@ fn anybody_serves(survey: &Survey) -> bool {
         .any(|entry| entry.phase == Some(Phase::Serving) || entry.serving == Some(State::Serving))
 }
 
+struct TakenBack {
+    walk: Walk,
+    first: Host,
+    second: Host,
+    third: Host,
+    /// The loop's first tick behind the takeover of `first`.
+    last_us: u64,
+}
+
 /// The shard's first owner serves it, hands it to `second` by a planned transfer and takes it back at a nomination of
-/// its own. That takeover stops behind its write: each later start ends short of service.
+/// its own. That takeover stops behind its write: each later start ends short of service and writes no record, as each
+/// start of `second` does. The agent of `first` lives through all of it. It first reads its host as owner again exactly
+/// one attempt above the nomination that it sent, which is the condition of the takeover's mark (`took_over` in
+/// `host::agent`). Behind a later start's bump that first read would stand two attempts above it, with no mark.
 ///
-/// Phase one: the loop has read both changes of owner, so MOVE-BOUND (`zone_loop::slot`) withholds a new standby need.
-/// It withholds neither a standby that the record already names nor the fresh need of a lost owner. Ahead of each
-/// reading of the hold the case reads that `third` is admissible: the warm-up is over, every agent's report advanced
-/// on this tick, every host reads live, the census and the host have room, and the host is listed active and states
-/// itself healthy.
-///
-/// Phase two: a new loop holds no count of the moves and names `third`. The agent of the first owner lives on, and it
-/// first read the record of its takeover one attempt above the nomination that it sent, so it marked that takeover
-/// (`took_over` in `host::agent`). Its heartbeats therefore read healthy (HOST-HEALTH) and `third` sends no nomination,
-/// to whatever volume, shard or target, up to the hour's end. With that mark unread, `third` nominates inside one tick
-/// of the loop.
-///
-/// `second` takes no place as a standby: the fence ended its attach, and no owner serves behind the transfer, so no
-/// owner's Report shows its key absent and its pair stays recorded (ENDED-NEVER-RETIRES). At equal rank the loop takes
-/// the lower host number, so a new loop that read `second` as open would name it ahead of `third`.
-///
-/// Two readings rest on the run alone: one heartbeat a window, and one tick as enough for the last nomination.
-#[test]
-fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_names_sends_no_nomination()
- {
+/// `second` takes no place as a standby from then on: the fence ended its attach, and no owner serves behind the
+/// transfer, so no owner's Report shows its key absent and its ended pair stays recorded (ENDED-NEVER-RETIRES).
+/// Placement beside `first` admits `second` and `third` alone.
+fn taken_back() -> TakenBack {
     let mut walk = Walk::new(0).opened();
     let first = walk.owner.host;
-    let second = walk.cell.shard(1).standby.expect("the zone's standby");
-    let third = host(3);
-    assert!(second < third && third != first);
     walk.tick();
     let (survey, _) = walk.tick();
     let record = walk.cell.shard(1);
@@ -864,15 +861,18 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         Some(State::Serving),
     );
     assert_eq!(shown(&walk, &survey, first), Some(serving));
+    let second = record.standby.expect("the zone's standby");
+    let third = host(3);
+    assert!(third != first && third != second);
 
-    // Placement admits `first` and this host beside `second`, and the loop ranks a former owner last.
+    // Placement beside `second` admits `first` and this host, and the loop ranks a former owner last.
     let other = host(6);
     walk.cell.drain(other);
     walk.cell.drops = false;
     walk.hand_off();
     while walk.moves.len() < 2 {
         let handed = walk.moves[0].at;
-        assert!(walk.now < handed + MOVE_WINDOW_US, "no return in an hour");
+        assert!(walk.now < handed + HOUR, "no return in an hour");
         walk.tick();
     }
     let [handed, back] = walk.moves[..] else {
@@ -890,15 +890,118 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     let synced = walk.synced.last();
     assert_eq!((by, synced), (first, Some(&(back.at + TURN, read))));
     walk.cell.list(other, DirectoryState::Active);
-    let pinned = |walk: &Walk| -> Vec<Host> {
-        let held = walk.cell.volume(1);
-        held.ended_pairs().map(|recorded| recorded.host).collect()
-    };
-
     let last_us = walk.now;
-    let count = MOVES_MAX;
-    let moved = Some(Moved { count, last_us });
-    while walk.now < last_us + HELD {
+    TakenBack {
+        walk,
+        first,
+        second,
+        third,
+        last_us,
+    }
+}
+
+/// The hosts whose recorded pair pins an ended attach.
+fn pinned(walk: &Walk) -> Vec<Host> {
+    let held = walk.cell.volume(1);
+    held.ended_pairs().map(|recorded| recorded.host).collect()
+}
+
+/// A new loop beside the agents of [`taken_back`], read to the end of the hour behind the return.
+struct NewLoop {
+    back: TakenBack,
+    /// The tick that designates `third`.
+    named_us: u64,
+    /// Whether the last tick read the takeover's mark of `first` as absent (the plant `unmarked`).
+    fired: bool,
+}
+
+/// The loop alone starts again at the return. It holds no count of the moves, so it names `third` behind its warm-up.
+/// With `unread`, the agents of the last tick read no takeover mark.
+fn new_loop(unread: bool) -> NewLoop {
+    let mut back = taken_back();
+    let end = back.last_us + HOUR;
+    let (first, second, third) = (back.first, back.second, back.third);
+    let walk = &mut back.walk;
+    walk.cell.restart();
+    let mut acts = Vec::new();
+    while walk.cell.shard(1).standby.is_none() {
+        assert!(walk.now < end, "the new loop names nobody in the hour");
+        let (_, outcomes) = walk.tick();
+        let warming = walk.parts.last().unwrap().flags.warm_up;
+        acts.push((warming, advanced(&outcomes)));
+    }
+    let named_us = walk.now - TICK;
+    let warm = acts.iter().take_while(|(warming, _)| *warming).count();
+    let (held, enrolling) = acts.split_at(warm);
+    assert!(
+        warm > 0 && held.iter().all(|(_, acts)| acts.is_empty()),
+        "{acts:?}"
+    );
+    let enrolling: Vec<(bool, &str)> = (enrolling.iter())
+        .flat_map(|(warming, acts)| acts.iter().map(|&act| (*warming, act)))
+        .collect();
+    let enrollment = ["reserve", "record", "attach", "designate"];
+    assert_eq!(enrolling, enrollment.map(|act| (false, act)));
+    let named = (slot_host(&walk.cell, 1), walk.cell.shard(1).standby);
+    assert_eq!(named, (Some(third), Some(third)));
+    assert!(end - named_us >= NAMED, "named at {named_us}");
+
+    while walk.now < end - TICK {
+        let at = walk.now;
+        let (survey, _) = walk.tick();
+        let read = walk.reads.last().unwrap();
+        let named = (read.row, read.owner, read.standby);
+        let protected = (ShardState::Protected, None);
+        assert_eq!(named, (protected, first, Some(third)), "at {at}");
+        let shows = (shown(walk, &survey, third), anybody_serves(&survey));
+        assert_eq!(shows, (WAITS, false), "at {at}");
+        assert_eq!(pinned(walk), [second], "at {at}");
+    }
+    let last = |walk: &mut Walk| {
+        walk.tick();
+        fired()
+    };
+    let fired = match unread {
+        true => planted("unmarked", || last(walk)),
+        false => last(walk),
+    };
+    NewLoop {
+        back,
+        named_us,
+        fired,
+    }
+}
+
+/// The former owner of [`taken_back`] gets no standby for the hour behind its return, and a standby that a new loop
+/// names beside it sends no nomination in that hour. The second half rests on the takeover's mark in the agent of
+/// `first`: that agent still runs, and [`taken_back`] asserts that it first read its host as owner exactly one attempt
+/// above its nomination.
+///
+/// The loop that read both changes of owner withholds a new standby need (MOVE-BOUND in `zone_loop::slot`). It withholds
+/// neither a standby that the record already names nor the fresh need of a lost owner. Ahead of each reading of the
+/// hold the case reads that `third` is admissible: the warm-up is over, every agent's report advanced on this tick,
+/// every host reads live, the census and the host have room, and the host is listed active and states itself healthy.
+/// The same loop with no change counted starts the enrollment of `third` on the first tick of that hour.
+///
+/// A new loop holds no count and names `third`. The heartbeats of `first` read healthy under that mark (HOST-HEALTH in
+/// `host::agent`), `third` takes each of them in, and it sends no nomination, to whatever volume, shard or target. The
+/// same walk with the mark unread in its last tick differs in that tick alone, and there `third` nominates.
+///
+/// Three readings rest on the run alone: the 59 minutes, one heartbeat a window, and one tick as enough for that
+/// nomination.
+#[test]
+fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_names_sends_no_nomination()
+ {
+    let TakenBack {
+        mut walk,
+        first,
+        second,
+        third,
+        last_us,
+    } = taken_back();
+    let moves = walk.moves.clone();
+    let moved = Some(Moved { count: 2, last_us });
+    while walk.now < last_us + HOUR {
         let at = walk.now;
         let (survey, _) = walk.tick();
         let (part, candidate) = (walk.parts.last().unwrap(), view_of(&survey, third));
@@ -923,63 +1026,47 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         assert_eq!(named, (first, None, None), "at {at}");
         assert_eq!(pinned(&walk), [second], "at {at}");
     }
+    assert_eq!(walk.moves, moves);
 
-    walk.cell.restart();
-    let mut acts = Vec::new();
-    while walk.cell.shard(1).standby.is_none() {
-        let inside = walk.now < last_us + MOVE_WINDOW_US;
-        assert!(inside, "the new loop names nobody in the hour");
-        let (_, outcomes) = walk.tick();
-        let warming = walk.parts.last().unwrap().flags.warm_up;
-        acts.push((warming, advanced(&outcomes)));
-    }
-    let named_us = walk.now - TICK;
-    let warm = acts.iter().take_while(|(warming, _)| *warming).count();
-    let (held, enrolling) = acts.split_at(warm);
-    assert!(
-        warm > 0 && held.iter().all(|(_, acts)| acts.is_empty()),
-        "{acts:?}"
-    );
-    let enrolling: Vec<(bool, &str)> = (enrolling.iter())
-        .flat_map(|(warming, acts)| acts.iter().map(|&act| (*warming, act)))
-        .collect();
-    let enrollment = ["reserve", "record", "attach", "designate"];
-    assert_eq!(enrolling, enrollment.map(|act| (false, act)));
-    let named = (slot_host(&walk.cell, 1), walk.cell.shard(1).standby);
-    assert_eq!(named, (Some(third), Some(third)));
+    UNCOUNTED.set(true);
+    let mut uncounted = taken_back();
+    let (survey, _) = uncounted.walk.tick();
+    UNCOUNTED.set(false);
+    let uncounted = (uncounted.walk.moves, uncounted.last_us);
+    assert_eq!(uncounted, (moves.clone(), last_us));
+    let ((state, _), _) = row(&survey);
+    let starts = matches!(state, ShardState::Enrolling { host, .. } if host == third);
+    assert!(starts && enrolls(&survey), "{state:?}");
 
-    while walk.now < last_us + MOVE_WINDOW_US {
-        let at = walk.now;
-        let (survey, _) = walk.tick();
-        let read = walk.reads.last().unwrap();
-        let named = (read.row, read.owner, read.standby);
-        let protected = (ShardState::Protected, None);
-        assert_eq!(named, (protected, first, Some(third)), "at {at}");
-        let shows = (shown(&walk, &survey, third), anybody_serves(&survey));
-        assert_eq!(shows, (WAITS, false), "at {at}");
-        assert_eq!(pinned(&walk), [second], "at {at}");
-    }
-    let waited_us = walk.now - named_us;
-    assert!(waited_us > TICK, "waited {waited_us}");
-    let sends = |walk: &Walk| {
-        let sent = walk.sent.iter().filter(|&&(_, by, _)| by == third);
-        sent.count()
+    let [marked, unread] = [false, true].map(new_loop);
+    let end = last_us + HOUR;
+    let history = |new: &NewLoop| {
+        let walk = &new.back.walk;
+        let ahead = walk.beats.iter().filter(|&&(at, ..)| at < end - TICK);
+        let beats: Vec<(u64, u64, bool)> = ahead.copied().collect();
+        (walk.now, walk.moves.clone(), new.named_us, beats)
     };
-    assert_eq!(sends(&walk), 0);
-    let beats: Vec<(u64, bool)> = (walk.beats.iter())
-        .filter(|&&(at, ..)| at >= named_us)
+    assert_eq!(history(&marked), history(&unread));
+    assert_eq!(marked.back.walk.moves, moves);
+    let sends = |new: &NewLoop| {
+        let sent = new.back.walk.sent.iter();
+        sent.filter(|&&(_, by, _)| by == third).count()
+    };
+    assert_eq!((sends(&marked), marked.fired), (0, false));
+    let beats: Vec<(u64, bool)> = (marked.back.walk.beats.iter())
+        .filter(|&&(at, ..)| at >= marked.named_us)
         .map(|&(at, _, healthy)| (at / WINDOW, healthy))
         .collect();
-    let windows = named_us / WINDOW..walk.now / WINDOW;
+    let windows = marked.named_us / WINDOW..end / WINDOW;
     let each = windows.map(|window| (window, true));
     assert_eq!(beats, Vec::from_iter(each.clone()));
-    let acks: Vec<(u64, bool)> = (walk.acks.iter())
-        .filter(|&&(at, _)| at >= named_us + WINDOW)
+    let acks: Vec<(u64, bool)> = (marked.back.walk.acks.iter())
+        .filter(|&&(at, _)| at >= marked.named_us + WINDOW)
         .map(|&(at, taken)| (at / WINDOW, taken))
         .collect();
     assert_eq!(acks, Vec::from_iter(each.skip(1)));
 
-    planted("unmarked", || walk.tick());
-    let mut nominated = walk.nominated.iter().map(|&(_, by, _)| by);
-    assert!(nominated.any(|by| by == third), "with the mark unread");
+    let nominated = unread.back.walk.nominated.iter();
+    let by_third = nominated.filter(|&&(_, by, _)| by == third).count();
+    assert!(unread.fired && by_third > 0, "with the mark unread");
 }
