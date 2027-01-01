@@ -2168,7 +2168,7 @@ fn a_held_sample_is_judged_by_each_reading_s_own_clocks() {
     assert_eq!(reader.host_mut().segment_reads, sampled);
 }
 
-/// The last snapshot that a reading found ahead of its monotonic sample is trusted by no later reading, on a host with no recorded writer and on one that admits its writer. The coarse clock that stamps `as_of` never leads the fine one, so an `as_of` ahead of the sample dates nothing, and the body stood in the segment at construction: once the clock passes that `as_of` the same bytes read as no writer update, and as suspended behind a detected suspend, also where the reading that detected the suspend read another update. A later update is judged by its own `as_of`, also one below the refused `as_of`. The memory is the pair: the refused generation over a body that differs in its bound alone, and another generation over the refused body, are each judged by their own `as_of`, and the first reads with the interval of its own bound.
+/// The last snapshot that a reading found ahead of its monotonic sample is trusted by no later reading, on a host with no recorded writer and on one that admits its writer. Each reader's first reading reads a body dated before construction and sets the floor over it, so the pair whose judgment set the floor is that body, and the snapshot that then takes its place and is found ahead is refused by the memory of that find alone. The coarse clock that stamps `as_of` never leads the fine one, so an `as_of` ahead of the sample dates nothing: once the clock passes that `as_of` the same bytes read as no writer update, and as suspended behind a detected suspend, also where the reading that detected the suspend read another update. A later update is judged by its own `as_of`, also one below the refused `as_of`. The memory is the pair: the refused generation over a body that differs in its bound alone, and another generation over the refused body, are each judged by their own `as_of`, and the first reads with the interval of its own bound.
 #[test]
 fn the_last_snapshot_that_a_reading_found_ahead_of_the_clock_is_trusted_by_no_later_reading() {
     const SECOND: u64 = NANOS_PER_SECOND;
@@ -2176,10 +2176,16 @@ fn the_last_snapshot_that_a_reading_found_ahead_of_the_clock_is_trusted_by_no_la
         let now = Rc::new(Cell::new(CONSTRUCTED));
         let host = Fake {
             recorded,
-            ..ticking(update(4, CONSTRUCTED + SECOND), &now)
+            ..ticking(before_construction(SYNCED), &now)
         };
         let mut reader =
             Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+        assert_eq!(
+            cause(reader.read()),
+            Some(Untrusted::NoWriterUpdate),
+            "writer {recorded:?}, premise: the first reading reads a body dated before construction"
+        );
+        reader.host_mut().current = Some(image(update(4, CONSTRUCTED + SECOND)));
         assert_eq!(
             cause(reader.read()),
             Some(Untrusted::Malformed),
@@ -2354,7 +2360,7 @@ fn a_thread_that_stood_behind_its_attempt_keeps_the_snapshot_the_attempt_read_ah
     }
 }
 
-/// The refusal of the snapshot last found ahead of the clock holds where a later reading yields no body and judges the snapshot the reader holds. One reader finds generation 4, dated one second behind construction, ahead of the clock. Two seconds behind construction every header shows generation 5 under a valid magic number while the writer's order holds: each of the three attempts retries, none is unordered and none reads a wiped file, so the reader keeps its snapshot and judges it again. That snapshot is the remembered pair, and it reads as no writer update.
+/// The refusal of the snapshot last found ahead of the clock holds where a later reading yields no body and judges the snapshot the reader holds. The reader's first reading reads a body dated before construction and sets the floor over it, so the pair whose judgment set the floor is that body and not the snapshot found ahead. Generation 4, dated one second behind construction, then takes that body's place, and the next reading finds it ahead of the clock. Two seconds behind construction every header shows generation 5 under a valid magic number while the writer's order holds: each of the three attempts retries, none is unordered and none reads a wiped file, so the reader keeps its snapshot and judges it again. That snapshot is the pair found ahead, and it reads as no writer update.
 #[test]
 fn the_snapshot_found_ahead_is_refused_where_a_later_reading_judges_it_from_the_reader_s_hold() {
     const SECOND: u64 = NANOS_PER_SECOND;
@@ -2362,9 +2368,15 @@ fn the_snapshot_found_ahead_is_refused_where_a_later_reading_judges_it_from_the_
     let now = Rc::new(Cell::new(CONSTRUCTED));
     let host = Fake {
         recorded: None,
-        ..ticking(found, &now)
+        ..ticking(before_construction(SYNCED), &now)
     };
     let mut reader = Reader::new(host, ClockScale::UtcSmeared, 3, LIMIT).expect("a valid reader");
+    assert_eq!(
+        cause(reader.read()),
+        Some(Untrusted::NoWriterUpdate),
+        "premise: the first reading reads a body dated before construction"
+    );
+    reader.host_mut().current = Some(image(found));
     assert_eq!(
         cause(reader.read()),
         Some(Untrusted::Malformed),
