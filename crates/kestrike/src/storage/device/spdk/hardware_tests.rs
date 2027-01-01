@@ -111,9 +111,11 @@ enum Entered {
 }
 
 /// The line `measure` prints where the program's arguments are no one word it enters: `cell`, the cell's line
-/// of its own subcommands.
+/// of its own subcommands, and behind them the word of each reader that [`entered`] asks ahead of the cell,
+/// so the line names every word the program enters. A reader's word here is the constant its entry function
+/// compares the argument with.
 fn line(cell: &str) -> String {
-    cell.to_owned()
+    format!("{cell}, {}, {}", siblings::WORD, siblings::ACTS_WORD)
 }
 
 /// What the program's arguments enter, with `arguments` giving them anew at each call: a reader where its
@@ -132,6 +134,9 @@ fn entered<A: Iterator<Item = std::ffi::OsString>>(arguments: impl Fn() -> A) ->
     }
 }
 
+/// The program `kestrike-measure`. Run with no subcommand it names each word it enters in one line on standard
+/// error and exits 2, and of those words the two readers', `siblings` and `siblings-acts`, need no device: each
+/// reads the one saved file that its variable names.
 #[cfg(all(feature = "measure", not(test)))]
 pub fn measure() -> ! {
     match entered(std::env::args_os) {

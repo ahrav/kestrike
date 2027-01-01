@@ -34,9 +34,11 @@ mod window;
 #[cfg(test)]
 mod window_tests;
 
+pub(super) use judge::WORD;
 pub(super) use judge::entered;
 #[cfg(not(test))]
 pub(super) use judge::main;
+pub(super) use verdict::WORD as ACTS_WORD;
 pub(super) use verdict::entered as acts_entered;
 #[cfg(not(test))]
 pub(super) use verdict::main as acts_main;
