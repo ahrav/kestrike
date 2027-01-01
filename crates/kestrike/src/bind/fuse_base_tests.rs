@@ -322,13 +322,14 @@ fn judged_in_root(case: Case) -> i32 {
             }
         }
         Case::StateDir => {
+            // The walk refuses the mount point, the first entry on the way that stands on the served type.
             let state = Path::new("/fuse/state");
             let checked = private_state_dir(state, 0);
             let prepared = prepare_state_dir(&state.join("kestrike"), 0);
             match (checked, prepared) {
                 (Ok(()), _) | (_, Ok(())) => ACCEPTED,
                 (Err(at), Err(error))
-                    if at == state && error.kind() == io::ErrorKind::PermissionDenied =>
+                    if at == fuse && error.kind() == io::ErrorKind::PermissionDenied =>
                 {
                     REFUSED_AS_EXPECTED
                 }
