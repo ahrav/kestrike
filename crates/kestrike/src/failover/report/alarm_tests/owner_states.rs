@@ -26,7 +26,7 @@ use super::{
     firing_times, report, report_rows_fired, report_rows_firing, row, with_value,
 };
 use crate::failover::report::{
-    Captures, Ended, Metadata, Phase, RecoveryNext, VolumeEntry, Withdrawal,
+    Captures, Ended, Metadata, Phase, RecoveryNext, VolumeEntry, Watermark, Withdrawal,
 };
 use crate::failover::serving::State;
 use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
@@ -360,16 +360,19 @@ fn the_fault_row_fires_once_a_run_of_labelled_reports_across_tenures() {
 
 /// `withdrawn-regression` keys a series by host, shard and volume, so a second tenure withdrawn for a regression in the
 /// report behind the first continues the run and fires nothing. The entry of a serving tenure between the two ends the
-/// run. A row that keyed its series by the tenure would page twice for one fault of the store. The row ships as a
-/// protocol event: the label it reads is a cause the serving machine records, and it holds no threshold of an operator.
+/// run, and so does a withdrawn entry whose watermark the row's filter leaves out. A watermark that turns from one value
+/// of the filter to the other continues it. A row that keyed its series by the tenure would page twice for one fault of
+/// the store. The row ships as a protocol event: the label it reads is a cause the serving machine records, and it holds
+/// no threshold of an operator.
 #[test]
 fn the_regression_row_fires_once_a_run_of_withdrawn_reports_across_tenures() {
     let regression = row(&catalog(), "withdrawn-regression");
     assert_eq!(regression["class"], "protocol-event");
-    let tenure = |epoch: u32, serving, withdrawal| {
+    let tenure = |epoch: u32, serving, withdrawal, watermark| {
         report(VolumeEntry {
             serving: Some(serving),
             withdrawal,
+            watermark,
             tenure: Some((
                 ShardGeneration::new(1).unwrap(),
                 ActivatedEpoch::new(epoch).unwrap(),
@@ -378,12 +381,19 @@ fn the_regression_row_fires_once_a_run_of_withdrawn_reports_across_tenures() {
         })
     };
     let twin = controls::withdrawn_regression();
-    let withdrawn = |epoch: u32| tenure(epoch, State::Withdrawn, twin.fault);
+    let marked = |epoch: u32, watermark| tenure(epoch, State::Withdrawn, twin.fault, watermark);
+    let withdrawn = |epoch: u32| marked(epoch, Watermark::Clear);
     let (on, at) = firing_times(&regression, &[withdrawn(2), withdrawn(4)]);
     assert_eq!(on, [at[0]], "a second tenure continues the run");
-    let apart = [withdrawn(2), tenure(4, State::Serving, None), withdrawn(6)];
-    let (on, at) = firing_times(&regression, &apart);
+    let serving = tenure(4, State::Serving, None, Watermark::Clear);
+    let (on, at) = firing_times(&regression, &[withdrawn(2), serving, withdrawn(6)]);
     assert_eq!(on, [at[0], at[2]], "a serving tenure ends the run");
+    let excluded = [withdrawn(2), marked(4, Watermark::Log), withdrawn(6)];
+    let (on, at) = firing_times(&regression, &excluded);
+    assert_eq!(on, [at[0], at[2]], "a watermark outside the filter ends it");
+    let within = [withdrawn(2), marked(4, Watermark::Unavailable)];
+    let (on, at) = firing_times(&regression, &within);
+    assert_eq!(on, [at[0]], "another watermark of the filter continues it");
 }
 
 #[test]
