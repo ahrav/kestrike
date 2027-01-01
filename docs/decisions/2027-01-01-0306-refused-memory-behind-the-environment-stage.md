@@ -76,8 +76,11 @@ Place by place:
 
 Three places of the list stand off that road and stay as they are. The
 lift of a lent mark (`lifted`) needs the port's stop stage among the
-stages of a release that ran to its end, which a refused environment's
-release never holds, and a hosted start lends no mark. The stop of the
+stages of a release that ran to its end. The release of a failed
+initialization never holds that stage. The release of an environment
+that came back live and not ready does report it, where the function
+was shown stopped: the lift then stands behind the asking's answer, on
+a function that is stopped, and a hosted start lends no mark. The stop of the
 allowed functions is the asking of a start that claimed no function; a
 hosted start claims its function, and its release asks the claim's stop
 in that stop's place. The teardown watchdog of a live and not ready
@@ -115,8 +118,10 @@ the starter makes its one attempt at
 and both park. The custody is the same: the process stays, with its
 locks and its memory, and the mark of the boot stands in the bind
 directory and refuses a later start in that boot. A `check` beside the
-parked process answers `check:running`, and behind its end
-`check:record`, as behind every park that published no record.
+parked process answers `check:running`. Behind its end it answers
+`check:record`, as behind every park that published no record, and
+`check:count` where the host's count does not read, which `check`
+answers first.
 
 The record gives way because its attempt cannot be had on that road
 inside this change. The polling thread boxed its refusal and copied the
@@ -150,6 +155,44 @@ stands from the environment stage's refusal until both threads have
 parked, the polling thread's count of allocation calls is the same at
 the function's answer and at its park, and the starter made no request
 under the refusal.
+
+## The page hold behind the probe
+
+The page hold (`crates/kestrike/src/native/pin.rs`) is a callback of
+this crate that the EAL runs for each page it maps, and its release for
+each page it gives up. The EAL maps pages behind the bus probe as well.
+This is a reading of the sources at the two pins of
+`crates/spdk-sys/native/install.sh`, DPDK `cf36799c473a` and SPDK
+`44b23be7c354`; no native library was run for it.
+
+- The timers' initialization, which the environment's stage runs behind
+  the native initialization's return, reserves a memzone of 64 timer
+  records through the heap (`lib/timer/rte_timer.c` lines 135 to 150).
+- The heap maps pages where no free element holds a request
+  (`lib/eal/common/malloc_heap.c` lines 688, 534, 496, 393, 293 and
+  314, into `eal_memalloc_alloc_seg_bulk` and `alloc_seg` of
+  `lib/eal/linux/eal_memalloc.c`, lines 1053 and 531), and the page
+  hold's patch has `alloc_seg` call the hold for each page.
+- SPDK's environment passes the EAL no memory size unless its options
+  give one (`lib/env_dpdk/init.c` lines 25, 105, 298 and 299), and this
+  crate's stage gives none, so nothing is mapped ahead for that request.
+- A failed contiguity check rolls the pages back through `free_seg`
+  (`malloc_heap.c` lines 325, 280 and 288; `eal_memalloc.c` line 777),
+  and the timers' finalizer frees the memzone and, under SPDK's
+  `--match-allocations`, its pages (`rte_timer.c` line 198;
+  `malloc_heap.c` lines 858, 907, 833 and 852): the release.
+
+So a hold or a release can run with the function in reach, inside the
+environment's stage. The release asked the allocator for nothing since
+the table's unpin was cured, above. The hold inserted each piece into a
+map, whose nodes it asked for by a request that cannot fail. The table
+now keeps its pieces in a list ordered by their bases, made with its
+room where the table is made, ahead of the initialization. The room is
+the table's own count of slots, 16,384: a piece holds one slot, so the
+list never holds more pieces than that, and a hold that would pass it
+is refused as a full table is refused today, with `ENOSPC`, and grows
+nothing. The case is
+`native::env::init_tests::a_page_the_timers_initialization_maps_is_held_with_every_allocation_refused`.
 
 ## Two sites that joined: the take of the held lines, and a port's re-initialization
 
@@ -188,7 +231,14 @@ own text with the same code: the standard library forms that text as an
 owned string. The environment's record of the lost port copies the
 port's address by a growth that may fail, and names the port by a fixed
 text where it is refused; each later start of a port is blocked either
-way.
+way. That text then stands where the port's address stands, in what
+`Registrations::lost_port` returns and in `PortError::LostPort`.
+
+The line of a stop that is not shown quotes the driver's words behind
+`the probe:`. Where the initialization's log is the one line of a lost
+log, those words read that they are not known because the log's copy
+was refused its memory, where they read "it wrote no line": a lost copy
+is no silence of the driver.
 
 A port's read takes the name of the driver that serves it where the
 info call that filled the port's record has returned, and nowhere else:

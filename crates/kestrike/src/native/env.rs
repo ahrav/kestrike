@@ -991,7 +991,7 @@ impl Registrations {
         });
     }
 
-    /// An unproven stop at the returned PCI address blocks subsequent port starts throughout the environment.
+    /// An unproven stop at the returned PCI address blocks subsequent port starts throughout the environment. The returned text is the address of the first port that was lost, or, where the allocator refused the copy of that address, the fixed words "a port whose address the allocator gave no room for", which are no address: a caller that shows the text to an operator shows either, and one that looks a device up by it finds none for the words.
     pub fn lost_port(&self) -> Option<&'static str> {
         self.1.get().copied()
     }

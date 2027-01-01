@@ -1,8 +1,10 @@
 # 2027-01-01. Memory the allocator refuses between the native initialization's return and the environment stage's return ends no start that may have probed a device: it costs lines of the native log, and the initialization's result returns as it came; what stands behind that return is left to its own work
 
 A start's native initialization turns the bus mastering of its network
-function on, so from that initialization's return the start ends by a
-road that asks the function to show itself stopped, or parks. An
+function on, so from that initialization's return a hosted start ends
+by a road that asks the function to show itself stopped, or parks. The
+owner program's start keeps custody by its own rule, stated below, and
+makes no such asking behind a failed initialization. An
 allocation that fails ends the process at once, which is neither. From
 the initialization's return to the return of the environment's stage,
 every allocation of the start itself served the native log:
@@ -84,9 +86,21 @@ What a refusal can still do, beside the loss of lines:
 
 - A start whose capture was lost is handled as probed. A log that
   shows nothing cannot tell a failure ahead of the bus from one
-  behind it, so the start's end asks the function to show itself
-  stopped, and parks where that cannot be shown, also where the
-  library in fact failed ahead of the bus.
+  behind it. A hosted start's end then asks the function to show
+  itself stopped, and parks where that cannot be shown, also where the
+  library in fact failed ahead of the bus. The owner program's start
+  has no environment behind a failed initialization to stop a port of,
+  and its program reads the release and no register: where the run
+  holds its hugepage files it leaves, with the files and the mark of
+  the boot kept and no live process, and where it holds none it parks.
+  Neither weakens its custody. A report lost ahead of the bus also
+  takes the owner's line on its free pages with it, which is formed
+  for a failure the log shows as one ahead of the bus.
+- The initialization's result returns as it came where no page hold
+  was refused. Beside a refused page hold a lost copy selects nothing:
+  a failed initialization then reads as the page's refusal, with its
+  log lost or not, and one that returned 0 gives an environment that
+  is live and not ready, which the bring-up stops ahead of its finish.
 - A good start whose capture was lost holds the line of a lost log as
   its environment's log. Its port's attach reads the placement from
   that log, finds none, and is refused.
@@ -111,10 +125,14 @@ client program's hugepage count, the asking's own error text, and on
 the good road the stages' times, the registration's vectors and the
 port's claim. Those are state of the release, of the stop and of the
 stages. Losing text cannot cure them: each needs its memory set aside
-ahead of the initialization, or a form that needs none. That is the
-work `allocation-free-road-to-the-asking`, and until it lands a
-refused allocation behind the environment stage's return can still end
-a start whose function is in reach.
+ahead of the initialization, or a form that needs none. That was the
+work `allocation-free-road-to-the-asking`. The entry of the same day on
+refused memory behind the environment's stage
+(`2027-01-01-0306-refused-memory-behind-the-environment-stage.md`) is
+its first part: it closes the roads of a hosted start that fails, to
+its asking and from a refused asking to its park, and decides and
+leaves the road of a start that goes on, on which a refused allocation
+can still end a start whose function is in reach.
 
 Rejected:
 
@@ -151,21 +169,34 @@ behind its first use, and no call that reaches a device. A capture's
 first use opens its stream and allocates for it with no leave of the
 allocator; in a start that stands ahead of the native call, and so
 ahead of the probe, and a port's re-initialization stands behind its
-start's capture. No case refuses that first use. Behind its capture a
-port's re-initialization still formats an unfinished last line it
-replays to a lent writer and collects the placements it reads, as it
-did: a refusal there ends the process with the function in reach, and
-the two join the work `allocation-free-road-to-the-asking`. So does
-the take of the held lines under a standing hold, which ends at a
-short take: a writer that refills the hold's buffer between takes
-keeps it taking, and this change made that loop the road of a refused
-growth as well. A capture that shows nothing goes back with the
+start's capture. No case refuses that first use. Three places that
+this change left behind a port's re-initialization and under a hold
+are closed by the entry of the same day named above: the replay of an
+unfinished last line to a lent writer, which formed the line anew, now
+takes the line's feed in the writer's one copy; the reading of the
+placements, which listed them, is one walk of the log's lines; and the
+take of the held lines under a standing hold, which ended at a short
+take and so went on while a writer refilled the buffer, is one take
+bounded by the bytes the buffer held at its entry. A capture that
+shows nothing goes back with the
 hold's buffer not emptied, so the lines of the steps behind the
 initialization share its room with the lines held ahead of it: a line
 that finds the buffer full is counted and not kept, with every
 allocation granted, where the buffer was emptied at the
-initialization's return before. One case fills a hold to its bound
-under an empty capture and reads the late line's count. A refusal is
-told by `LOST`, and by the destination's
-count of dropped lines where it is printed: lines lost at any other
-place leave no word of their own.
+initialization's return before. The hold's rule of admission widens
+that: once one line has not fit, the buffer admits no line until it is
+emptied (`crates/spdk-sys/native/log.c`), so a later line that would
+fit the room that is left is counted and not kept as well. One case
+fills a hold to its bound
+under an empty capture and reads the late line's count. For the
+initialization's log a refusal is told in two ways only: by `LOST`,
+and by the destination's
+count of dropped lines where it is printed; lines of that log lost at
+any other place leave no word of their own. A writer that a caller
+lends tells it a third way. The owner program's handoffs for its own
+lines and for a port's reset log give a refused copy back to their
+caller as an error and count the line in their tally, and a run whose
+lines were not written whole ends with the owner's status for that
+where it would have ended stopped. A reset log's replay is an offer to
+such a writer: a line that was offered is not by that a line at the
+sink.

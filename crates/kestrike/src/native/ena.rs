@@ -207,7 +207,7 @@ pub enum PortError {
     Native(&'static str, i32),
     /// The call does not fit the port's state.
     State,
-    /// An unproven stop at this PCI address blocks subsequent port starts throughout the environment.
+    /// An unproven stop at this PCI address blocks subsequent port starts throughout the environment. Where the allocator refused the environment the copy of that address, the text is the environment's fixed words for such a port and no address ([`Registrations::lost_port`]).
     LostPort(&'static str),
 }
 
@@ -720,7 +720,9 @@ impl<'e> EnaPort<'e> {
     /// If a live port holds the claim for `bdf`, `attach` returns
     /// [`PortError::State`] before any native call. Once
     /// [`Registrations::lost_port`] names a port, `attach` returns
-    /// [`PortError::LostPort`] with that port's address.
+    /// [`PortError::LostPort`] with that port's address, or with the
+    /// environment's fixed words for a lost port whose address it could
+    /// not copy.
     ///
     /// `read` takes what the attach's own reading of the port at `bdf`
     /// shows, where the attach made it, whatever the attach then answers;
