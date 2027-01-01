@@ -165,6 +165,10 @@ impl Seam for Tapped<'_> {
         closed
     }
 
+    fn resolve(&mut self, path: &std::path::Path) -> io::Result<std::path::PathBuf> {
+        self.stage.resolve(path)
+    }
+
     fn judge(
         &mut self,
         record: &mut Record<'_>,

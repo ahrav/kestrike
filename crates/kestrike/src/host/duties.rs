@@ -43,7 +43,9 @@
 //! left unanswered returns the open to its View with the latch set, and the next Open sends the certification
 //! writes the viewed record still lacks and no other request before it refuses `Spent`.
 //!
-//! A view is submitted when it is due on the turn's sample (TURN-SAMPLE).
+//! A view is submitted when it is due on the turn's sample (TURN-SAMPLE). Its submission takes a deadline sample
+//! of the serving clock ([`Owner::serving_now`]), takes the stored Report for its snapshot at that sample and
+//! stamps its reads with it (STEP-READING).
 //! A completed [`Job::View`] feeds [`Owner::observe_shard_view`] and uses its send time on the serving clock to
 //! refresh the freshness clock or mark a failed read. The view completion
 //! runs [`Owner::owner_poll`] over the snapshot, the reads and that send time. A view whose volume read fails polls
@@ -204,7 +206,12 @@
 //!   the adoption stamp the first age counts from; the listing's request stamp, read ahead of the submit, which
 //!   the second age counts from; a planned request's receipt; the deadline of an accepted request and of a
 //!   running exit, and the bound roll's start (TURN-CLOCK in `duties_roll.rs`). Every time the duties hand the
-//!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock.
+//!   owner stays the turn's sample, and the authority judges its window and its deadlines on its own clock. A
+//!   view's submission reads that clock by the same rule: it takes the authority's deadline sample at its own
+//!   step ([`Owner::serving_now`]), ahead of its snapshot, so the age of the stored Report is judged, and the
+//!   view's reads are stamped, behind every hold of the thread that precedes that step; the sample is a lower
+//!   bound of the reads' send. The owner's poll is no such step: a turn whose poll ended behind a recovery of the
+//!   owner's port took no sample, and the sample of the turn before lies ahead of that recovery's hold.
 //! - LOAD-BEFORE-CHAIN: a suffix enters a chain behind another tenure's suffix only by an opening of a tenure
 //!   whose committed warm load read that suffix; the suffix's certified end then stands at the end that load read,
 //!   or the opening first raises it to that end. The duties build their set for a tenure with no warm layout only
@@ -1093,7 +1100,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     #[inline(never)]
     fn view<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
-        owner: &Owner<'_, 'a, '_, P, D, T>,
+        owner: &mut Owner<'_, 'a, '_, P, D, T>,
         now: u64,
         clock: &mut dyn FnMut() -> u64,
     ) {
@@ -1106,11 +1113,16 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .map(|(listed, _, stamp)| (listed.clone(), self.listed_sent_on_serving_clock, *stamp));
         let unlisted = listed.is_none() && self.listing_returned;
         let stamp = self.stamp + 1;
+        // STEP-READING: the stored Report's age is judged, and the reads are stamped, at a deadline sample of the
+        // serving clock taken here, at the view's submission, behind every hold of the thread that precedes it. A
+        // turn whose poll ended behind a recovery of the owner's port took none, and the sample of the turn before
+        // dates the send early by the recovery's hold.
+        let sent_at = owner.serving_now(now);
         let snapshot = (owner.poll_report(), listed, stamp);
         let job = Job::View {
             volume: self.records.holder.volume,
             shard: owner.tenure().shard(),
-            sent_at: owner.serving_sample(),
+            sent_at,
             paired: self.viewed_whole,
         };
         if self.lane.submit(job).is_ok() {
