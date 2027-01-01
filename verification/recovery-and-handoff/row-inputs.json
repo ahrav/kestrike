@@ -4522,6 +4522,147 @@
       "code": [
         "crates/kestrike/src/net/put.rs"
       ]
+    },
+    "d-mc-certificate-handoff-returns-once": {
+      "tests": [
+        "crates/kestrike/src/storage/grace_model.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/storage/grace.rs",
+        "crates/kestrike/src/storage/probe.rs"
+      ]
+    },
+    "c-cold-open-behind-the-clear-names-no-suffix-of-the-refused-load": {
+      "tests": [
+        "crates/kestrike/src/host/duties_capture_fallback_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/failover/assignment_tests.rs",
+        "crates/kestrike/src/failover/evidence_tests.rs",
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/poll_tests.rs",
+        "crates/kestrike/src/failover/reconcile.rs",
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/serving.rs",
+        "crates/kestrike/src/failover/sim.rs",
+        "crates/kestrike/src/failover/single_reach_tests.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/host/agent_tests.rs",
+        "crates/kestrike/src/host/duties_capture_tests.rs",
+        "crates/kestrike/src/host/duties_step_tests.rs",
+        "crates/kestrike/src/host/duties_tests.rs",
+        "crates/kestrike/src/host/fencer_tests.rs",
+        "crates/kestrike/src/host/gate.rs",
+        "crates/kestrike/src/host/inputs_tests.rs",
+        "crates/kestrike/src/host/lane.rs",
+        "crates/kestrike/src/host/lane_tests.rs",
+        "crates/kestrike/src/host/link_tests.rs",
+        "crates/kestrike/src/host/recover.rs",
+        "crates/kestrike/src/host/recover_tests.rs",
+        "crates/kestrike/src/host/serve_loop_tests.rs",
+        "crates/kestrike/src/host/serve_tests.rs",
+        "crates/kestrike/src/index/hash.rs",
+        "crates/kestrike/src/instrument.rs",
+        "crates/kestrike/src/net/audit.rs",
+        "crates/kestrike/src/net/client_tests.rs",
+        "crates/kestrike/src/net/frame_tests.rs",
+        "crates/kestrike/src/net/link.rs",
+        "crates/kestrike/src/net/oracle_endpoint_tests.rs",
+        "crates/kestrike/src/net/owner.rs",
+        "crates/kestrike/src/net/owner_tests.rs",
+        "crates/kestrike/src/net/packet.rs",
+        "crates/kestrike/src/net/rules.rs",
+        "crates/kestrike/src/net/serve_tests.rs",
+        "crates/kestrike/src/sim/",
+        "crates/kestrike/src/storage/attempt_tests.rs",
+        "crates/kestrike/src/storage/capture.rs",
+        "crates/kestrike/src/storage/checkpoint.rs",
+        "crates/kestrike/src/storage/device/identify.rs",
+        "crates/kestrike/src/storage/device/identify_fixture.rs",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/device/spdk/disk_tests.rs",
+        "crates/kestrike/src/storage/device/spdk/limits.rs",
+        "crates/kestrike/src/storage/device/spdk/statistics_tests.rs",
+        "crates/kestrike/src/storage/device/write_cache.rs",
+        "crates/kestrike/src/storage/ledger.rs",
+        "crates/kestrike/src/storage/owner.rs",
+        "crates/kestrike/src/storage/owner_fixture.rs",
+        "crates/kestrike/src/storage/portable/scripted.rs",
+        "crates/kestrike/src/storage/publication_tests.rs",
+        "crates/kestrike/src/storage/publish_tests.rs",
+        "crates/kestrike/src/storage/recovery/capture.rs",
+        "crates/kestrike/src/storage/recovery/capture_tests.rs",
+        "crates/kestrike/src/storage/recovery/checkpoint_tests.rs",
+        "crates/kestrike/src/storage/recovery/delta.rs",
+        "crates/kestrike/src/storage/recovery/delta_tests.rs",
+        "crates/kestrike/src/storage/recovery/session_tests.rs",
+        "crates/kestrike/src/storage/recovery/unwritten_tests.rs",
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store/client.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/test_platform.rs",
+        "crates/kestrike/src/storage/volume/authority.rs",
+        "crates/kestrike/src/storage/volume/checkpoint.rs",
+        "crates/kestrike/src/storage/volume/config.rs",
+        "crates/kestrike/src/storage/volume/gate_fixture.rs",
+        "crates/kestrike/src/storage/volume/helpers_tests.rs",
+        "crates/kestrike/src/storage/volume/next_start_tests.rs",
+        "crates/kestrike/src/storage/volume/readiness.rs",
+        "crates/kestrike/src/storage/volume/volume_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_sim_tests.rs",
+        "crates/kestrike/src/storage/volume/warm_tests.rs",
+        "crates/kestrike/src/storage/volume/write.rs",
+        "crates/kestrike/src/storage/volume_fixture.rs",
+        "crates/kestrike/src/storage/writable_tests.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/net/put.rs"
+      ]
+    },
+    "c-host-report-authenticated-bounded-and-authority-free-latched-entry": {
+      "tests": [
+        "crates/kestrike/src/host/agent_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/failover/assignment_tests.rs",
+        "crates/kestrike/src/failover/detect_host_tests.rs",
+        "crates/kestrike/src/failover/evidence_tests.rs",
+        "crates/kestrike/src/failover/fresh_tests.rs",
+        "crates/kestrike/src/failover/report/tests.rs",
+        "crates/kestrike/src/failover/restart_tests.rs",
+        "crates/kestrike/src/failover/sim.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/failover/zone_loop_tests/directory.rs",
+        "crates/kestrike/src/host/gate.rs",
+        "crates/kestrike/src/host/link_tests.rs",
+        "crates/kestrike/src/sim/",
+        "crates/kestrike/src/storage/device/sim.rs",
+        "crates/kestrike/src/storage/device/spdk/disk_tests.rs",
+        "crates/kestrike/src/storage/device/spdk/statistics_tests.rs",
+        "crates/kestrike/src/storage/device/write_cache.rs",
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/gate_fixture.rs"
+      ]
+    },
+    "a-restart-sequence-refuses-at-each-check-start-behind-its-record-reads": {
+      "tests": [
+        "crates/kestrike/src/failover/restart_tests.rs"
+      ],
+      "helpers": [
+        "crates/kestrike/src/failover/assignment_tests.rs",
+        "crates/kestrike/src/failover/poll_tests.rs",
+        "crates/kestrike/src/failover/restart.rs",
+        "crates/kestrike/src/failover/takeover_tests.rs",
+        "crates/kestrike/src/storage/seeded.rs",
+        "crates/kestrike/src/storage/store/client.rs",
+        "crates/kestrike/src/storage/store/sim.rs",
+        "crates/kestrike/src/storage/store/tally_tests.rs",
+        "crates/kestrike/src/storage/store_tests.rs",
+        "crates/kestrike/src/storage/volume/gate_fixture.rs"
+      ]
     }
   }
 }

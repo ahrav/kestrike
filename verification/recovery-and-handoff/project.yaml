@@ -102,6 +102,7 @@ frozen_paths:
   - crates/kestrike/src/host/agent_composed_tests.rs
   - crates/kestrike/src/host/agent_tests.rs
   - crates/kestrike/src/host/duties_capture.rs
+  - crates/kestrike/src/host/duties_capture_fallback_tests.rs
   - crates/kestrike/src/host/duties_capture_tests.rs
   - crates/kestrike/src/host/duties_cover_tests.rs
   - crates/kestrike/src/host/duties_later_walk_tests.rs
@@ -310,6 +311,7 @@ frozen_paths:
   - crates/kestrike/src/storage/shards.rs
   - crates/kestrike/src/storage/store/client.rs
   - crates/kestrike/src/storage/store/sim.rs
+  - crates/kestrike/src/storage/store/tally_tests.rs
   - crates/kestrike/src/storage/store/watermark.rs
   - crates/kestrike/src/storage/store_crash_tests.rs
   - crates/kestrike/src/storage/store_tests.rs

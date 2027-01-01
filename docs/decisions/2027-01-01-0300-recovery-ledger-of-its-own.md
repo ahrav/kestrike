@@ -21,13 +21,13 @@ before the 33 rows came, with one path more, 25 in all:
 change of it opens each credited row of the older ledger.
 
 At its first landing, with 33 rows, the new contract froze 195 paths, and with
-the rows that followed, 61 in all, it freezes 326. Fifteen of the 195 belonged
+the rows that followed, 65 in all, it freezes 328. Fifteen of the 195 belonged
 to no one row: the row judge with its launcher and its lane, the tool
 `reproduce-test` by which it runs a row's test again under the mutant, the
 readers of that test's outcome and of its text, the files of the toolchain with
 the manifest that names the test targets, and the contract's own policy and
 project file. They are 23 today, by the eight that are named below. The other
-180, which are 303 today, come from the rows: the file of each row's statement
+180, which are 305 today, come from the rows: the file of each row's statement
 and of its mutant, which the ledger names, and the files that were found under
 the row's tests, which
 `verification/recovery-and-handoff/row-inputs.json` names:
@@ -64,7 +64,7 @@ cd verification/recovery-and-handoff && jq -r -n --slurpfile l ledger.json --slu
 The list is this wide since width costs little. Of the last 470 landings on
 `main` ahead of the first landing, 135 touched one of the 53 paths that the
 statements, the mutants, the traces and the judge alone would give, and 200
-touched one of the 195. Of the same 470, 221 touched one of the 326.
+touched one of the 195. Of the same 470, 222 touched one of the 328.
 
 A row of either ledger states one of the six invariants of the entry of
 2026-12-15 in [Decisions](../DECISIONS.md) which opens "The agreed properties of

@@ -2227,6 +2227,146 @@
       },
       "oracle": "Record takeover-history-omits-a-live-only-member-on-the-scripts-witness of verification/obligations.json, whose invariant reads: \"its owner's report reads three entries installed and one omitted\". The test expects the counts from its own publications: three with a trusted reading of the clock and one without.",
       "status": "open"
+    },
+    {
+      "id": "d-mc-certificate-handoff-returns-once",
+      "property": {
+        "text": "A buffer or an extent is reused only after every operation issued against it has reached its terminal event or has passed a barrier that ends its late completion.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 5"
+        }
+      },
+      "kind": "harness",
+      "artifact": "model",
+      "statement": {
+        "path": "crates/kestrike/src/storage/grace_model.rs",
+        "text": "fn a_certificate_handed_from_certifier_to_reclaimers_releases_once() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row d-mc-certificate-handoff-returns-once --job loom --module grace_model --record mc-certificate-handoff",
+      "bounds": "class bounded check; the 1 test of the record mc-certificate-handoff, with its 5 controls in the live run and not under the mutant, over the handoff kernel of the module grace_model over every schedule of its five loom threads within preemption bound 2, on loom 0.7.2: one slot, a certifier, a retiring writer, a reader whose right outlives its interval, and two reclaimers at the production pool gate over a loom word, the first with two attempts and the second with one; a second row over the record, for the slot's one return; of the invariant the row states that no execution within that bound holds two returns of the slot by the gate-held attempts of the reclaimers, and that the slot is reused; limits: the kernel's service and reclaimers are the module's own code, so the row judges the kernel and no call of the production service; no buffer, no extent and no device command stands in the kernel; by the record, the count covers the returns of the gate-held reclaimer attempts of one execution and not the service pass behind the joins; the changed line is a fault of the kernel's own module, the plant of the record's fifth control laid on the reclaimers of the passing kernel, and no line of the product was found under which the count fails first; under the mutant a service visit that releases the anchor last reports the slot's return and skips the reuse, so a later gate-held visit reuses the slot and reports the same incarnation's return a second time; the order of the certificate's publication and acquisition and the gate's part are what the record states beside it, and the mutant leaves them unshown",
+      "assumptions": [
+        "loom's model of threads and atomics, over the substitutions the module's head states, in which loom atomics stand for the index entry, the slot's record, the claimed bound and the gate's word, and the strength Model stands in for the production Sequential"
+      ],
+      "strength": "exhaustive-within-bounds",
+      "witness": {
+        "check": "record mc-certificate-handoff, job loom, module grace_model: the record's 1 test and its 5 controls ran and passed in the lane's run",
+        "expect": "storage::grace_model::a_certificate_handed_from_certifier_to_reclaimers_releases_once ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/grace_model.rs",
+        "old": "reused = service(&handoff.slot, certified, fault).reused;",
+        "new": "reused = service(&handoff.slot, certified, Fault::ReturnWithoutReuse).reused;",
+        "expect": "protection violated: the slot returned twice"
+      },
+      "oracle": "Record mc-certificate-handoff of verification/obligations.json, whose invariant reads: \"the slot returns once and is reused\". The count is the kernel's own: each holder of the gate adds the return that its visit reported to a table cell behind the gate, and the expected count of at most one is the test's.",
+      "status": "open"
+    },
+    {
+      "id": "c-cold-open-behind-the-clear-names-no-suffix-of-the-refused-load",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/duties_capture_fallback_tests.rs",
+        "text": "fn a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held()"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row c-cold-open-behind-the-clear-names-no-suffix-of-the-refused-load --job workspace --package kestrike --target failover_unit --test host::duties::capture_tests::fallback_tests::a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held",
+      "bounds": "class simulation result; one exact test, which no record lists, and whose clause stands in the record refused-warm-load-reopens-cold; over the simulated device and the store double: one tenure over a loaded checkpoint of one data unit whose fill of one object lands in its suffix and is published in no checkpoint, a warm restart that serves that object and one of the checkpoint, one byte of the checkpoint's data unit changed on the media, the load that it refuses, the fallback's clear, the byte set back, and a cold open; of the invariant the row states what the clear stops naming, the checkpoint, its cut and each suffix of the replay ancestry, which is a premise of invariant 2: an object that only such a suffix held is given up by a cold open behind the clear, as the row The cold fallback of docs/durability-guarantees.md says; limits: the media hold every byte that the serving tenure left, so no damage takes the two objects; no client is told of either; under the mutant, whose clear keeps the ancestry of the record it read, the test fails at the cleared record, which still names two suffixes, ahead of the cold open; that the cold open installs nothing and misses both objects, and that the warm restart ahead of the clear served both, is what the test reads beside it, and the mutant leaves both unshown",
+      "assumptions": [
+        "the simulated device and the store double stand for the device and the store below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "the exact test host::duties::capture_tests::fallback_tests::a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held, job workspace, ran and passed in the lane's run",
+        "expect": "host::duties::capture_tests::fallback_tests::a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/storage/store/client.rs",
+        "old": "let next = dropped(&read.value, session.target(), refused)?;",
+        "new": "let next = ShardRecord { ancestry: read.value.ancestry, ..dropped(&read.value, session.target(), refused)? };",
+        "expect": "left: (None, 0, Ancestry { len: 2, suffixes: [Suffix { session: 12884901890, start: 22, certified: 23, end: 23 }, Suffix { session: 12884901898, start: 23, certified: 23, end: 30 }"
+      },
+      "oracle": "Record refused-warm-load-reopens-cold of verification/obligations.json, whose invariant reads: \"it clears checkpoint, cut and ancestry together\". The expected record is the test's own: no checkpoint, cut 0 and an empty ancestry.",
+      "status": "open"
+    },
+    {
+      "id": "c-host-report-authenticated-bounded-and-authority-free-latched-entry",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/host/agent_tests.rs",
+        "text": "fn a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row c-host-report-authenticated-bounded-and-authority-free-latched-entry --job workspace --package kestrike --target failover_unit --test host::agent::tests::a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row",
+      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; one exact test of the record host-report-authenticated-bounded-and-authority-free, which names no control, on the host agent alone with statuses written by hand, serial, with no warm load, no store and no device: one waiting standby's fresh row, a second volume's serving row, and the final held status of a bring-up held on a warm load, once for the ending collided and once for the ending metadata-failed; of the invariant the row states that the report sealed in the turn that takes that final status holds the final status's entry as its volume's one entry, in the place of the entry of the volume's fresh row, which is at most a premise of the second half of invariant 2, that a recovery's account reaches a report; the account in the compared entry counts 0 installed and 0 omitted, so the row shows no dropped object and no cause of one; that the second volume's entry is the later status's, that the standby's row stays as it was, and that the health bit dates from that row, are what the test states beside it, and the mutant leaves them unshown; limits: the record states none of its own for this clause; a fresh row that is itself a final held status, a full report, a stale row and the other endings of a held bring-up are not run by this test; how the load came to its ending and how its account was counted are not read; under the mutant, which seals the fresh row's own entry where the volume's latch stands, the test fails in its first arm, collided, and the arm metadata-failed is not reached",
+      "assumptions": [
+        "the statuses written by hand stand for the ones that a held bring-up and a waiting standby hand the agent"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "the exact test host::agent::tests::a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row of the record host-report-authenticated-bounded-and-authority-free, job workspace, ran and passed in the lane's run",
+        "expect": "host::agent::tests::a_collided_load_s_latched_entry_is_its_volume_s_one_entry_beside_a_fresh_row ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/host/agent.rs",
+        "old": "Some(held) => stands_at(row).then_some(held),",
+        "new": "Some(_) => Some(row),",
+        "expect": "the final entry alone"
+      },
+      "oracle": "Record host-report-authenticated-bounded-and-authority-free of verification/obligations.json, whose invariant reads: \"a final held status seals only from HELD-RESTART-LATCH and, while latched, takes precedence over its volume's ordinary row\". The expected entry is the one of the final held status that the test hands the agent, and the test requires it as the one entry of that volume in the report read back under the report key.",
+      "status": "open"
+    },
+    {
+      "id": "a-restart-sequence-refuses-at-each-check-start-behind-its-record-reads",
+      "property": {
+        "text": "Every eligible object survives recovery with its exact contents within the defined durability and failure guarantees, and each object that a recovery drops is accounted to a cause that a stated guarantee names.",
+        "agreed": "owner",
+        "source": {
+          "kind": "owner",
+          "ref": "docs/DECISIONS.md, the decision of 2026-12-15 on the agreed properties of checkpoint and recovery correctness, invariant 2"
+        }
+      },
+      "kind": "harness",
+      "artifact": "source",
+      "statement": {
+        "path": "crates/kestrike/src/failover/restart_tests.rs",
+        "text": "fn the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart() {"
+      },
+      "judge": "scripts/tool.sh verify-receipts row --ledger verification/recovery-and-handoff/ledger.json --project verification/recovery-and-handoff/project.yaml --row a-restart-sequence-refuses-at-each-check-start-behind-its-record-reads --job workspace --package kestrike --target failover_unit --test failover::restart::tests::the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart",
+      "bounds": "class simulation result; the record states no class, and the form of its check gives this one; one exact test of the record restart-sequence-refuses-at-each-check, which holds none of the record's controls, over the store double and a reservation double, serial: one same-host restart over one shard record and one volume record that pass every check, run once as it ships and once under the test's own plant of an early start; of the invariant the row states that the restart issues its read of the volume record, then its read of the shard record, and its device's start behind both, which is at most a premise of invariant 2 and no recovery: the row shows no object, no byte and no membership; what is compared is the first three entries of one log that holds the store's requests and the device's commands in their order; that the restart under the plant is one start and then every request and command of the restart as it ships, with its result, its shard record and its log writes, is what the test states beside it, and the mutant leaves it unshown; that each failed check refuses with no later device command, and which refusals request a flip, are the rest of the record and no part of the row; limits: the record states none of its own for this clause; the order is shown over passing records alone; the log holds no read of the host-local record and no judgment of a record, so that the start stands behind those is not shown; under the mutant, which starts the device once ahead of the two reads and leaves the standing start at its place, the test fails at that first comparison, and the comparison of the two restarts behind it is not reached",
+      "assumptions": [
+        "the store double and the reservation double stand for the store and for the device with its reservation below their seams"
+      ],
+      "strength": "sampled",
+      "witness": {
+        "check": "the exact test failover::restart::tests::the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart of the record restart-sequence-refuses-at-each-check, job workspace, ran and passed in the lane's run",
+        "expect": "failover::restart::tests::the_planted_early_start_precedes_the_record_reads_and_the_whole_unarmed_restart ... ok"
+      },
+      "mutant": {
+        "path": "crates/kestrike/src/failover/restart.rs",
+        "old": "let (shard, mut volume) = self.records(client).map_err(|check| Refused {",
+        "new": "let (shard, mut volume) = { let _ = device.start(); self.records(client) }.map_err(|check| Refused {",
+        "expect": "the unarmed restart starts its device behind its volume read and its shard read"
+      },
+      "oracle": "Record restart-sequence-refuses-at-each-check of verification/obligations.json, whose invariant reads: \"over records that pass, the sequence starts its device behind its read of the volume record and its read of the shard record\". The three entries expected, the volume read, the shard read and the start, are written out by hand in the test.",
+      "status": "open"
     }
   ],
   "excluded": [
