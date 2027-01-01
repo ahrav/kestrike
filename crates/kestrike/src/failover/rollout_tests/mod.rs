@@ -434,7 +434,8 @@ impl World {
 
     /// Asserts that the product reads what a tick of a [`World::current`] zone is given: a record's reader decodes each
     /// shard record, and a report's writer seals each host's report, which refuses an entry that the schema cannot
-    /// carry and a second entry of one volume.
+    /// carry and a second entry of one volume. The writer numbers the reports that it seals, so the sequence that the
+    /// fixture gives a report is held here to the rule of the report's reader, which refuses the sequence 0.
     pub(crate) fn assert_readable(&self) {
         for record in self.records.values() {
             assert_eq!(ShardRecord::decode(&record.encode()), Ok(*record));
@@ -443,6 +444,7 @@ impl World {
         for &number in self.hosts.keys() {
             let report = self.report(number);
             assert_eq!(report.schema, SCHEMA, "{number:?}");
+            assert_ne!(report.sequence, 0, "{number:?}");
             let sealed = writer_for(number, &[0xA5; 32], report.writer.boot, period).seal(
                 &report.host,
                 &report.entries,
