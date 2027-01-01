@@ -16,7 +16,8 @@
 //!   designates the standby, writes the witness and, once that
 //!   witness expired, writes the takeover fence of that owner over the configured listing
 //!   (`Config::listing`), with its two settle times of 300 s waited whole. It ends at 0
-//!   once the supervisor's record of the state directory shows a child that serves, and prints that child.
+//!   once the supervisor's record of the state directory shows a child of the assignment's volume that
+//!   serves, and prints that child and what this call did with the fence's mark.
 //!
 //! What the word keeps:
 //!
@@ -72,6 +73,12 @@
 //!   duplicates of descriptors 1 and 2 as files ([`checked`]): the process's own handles answer a write
 //!   with success where a descriptor is closed or open for reading alone, and behind them a word would
 //!   take lines that no stream took for written.
+//! - REPORT-SAYS-THE-CALL: the report's last field says what this call did with the fence's mark, as the
+//!   lab door returns it: `fence=written` where it wrote the mark, `fence=standing` where it found the
+//!   mark standing and wrote none, and `fence=none` where it found the shard's record naming this host
+//!   owner and wrote no mark. The word ends at 0 in all three. The child the report names is one whose
+//!   `start` line names the nomination's volume ([`service`]): a serving child of another volume is no
+//!   service of this nomination, and the word waits on over it.
 //!
 //! The statuses are the three of the words `supervise` and `status`: 0 for a nomination that ran to a
 //! serving child, 1 for a word that ended short behind a configuration it accepted, the nomination's
@@ -165,9 +172,13 @@ least, and no option, configuration member or environment value shortens it. One
 former owner's mark standing follows a nomination that stopped: it waits no settle time and writes no \
 mark, and its cycle does not count. It takes no owner lock and reads nothing of the \
 shard's owner. It prints \
-`nominate volume=V incarnation=N serving_us=T witness=G.H.E`, with `witness=none` where it wrote no \
-witness, once the supervisor's record shows a child that serves, as start reads one: G, H and E are the \
-generation, the owner's host number and the attempt counter of the target the last witness named. It \
+`nominate volume=V incarnation=N serving_us=T witness=G.H.E fence=F`, with `witness=none` where it wrote \
+no witness, once the supervisor's record shows a child of that volume that serves, as start reads one: \
+G, H and E are the \
+generation, the owner's host number and the attempt counter of the target the last witness named, and F \
+is `written` where this nominate wrote the mark, `standing` where it found the mark standing and wrote \
+none, and `none` where it found the shard's record naming this host owner and wrote no mark. A serving \
+child whose start names another volume is no service of this nomination, and nominate waits on. It \
 waits for the pair and for the service with no bound of its own, and its caller's \
 deadline ends it. Behind its attach record it reads the incarnation again at each look of its wait \
 for the pair, and the shard's owner and active volume at each later read of the target: a read that ends \
@@ -214,12 +225,14 @@ pub(crate) fn usage() -> String {
 }
 
 /// The word's report, one line: the volume, the incarnation of the child that serves and the tick of
-/// its service on the supervisor's record, and the `(g, owner, E)` of the target that the last witness
-/// named, `none` where the nomination wrote no witness.
+/// its service on the supervisor's record, the `(g, owner, E)` of the target that the last witness
+/// named, `none` where the nomination wrote no witness, and `fence`, the word of what this call did with
+/// the fence's mark (REPORT-SAYS-THE-CALL).
 pub(crate) fn reported(
     volume: VolumeId,
     (incarnation, serving_us): (u64, u64),
     witness: Option<&Revalidated>,
+    fence: &str,
 ) -> String {
     let witness = witness.map_or_else(
         || "none".to_owned(),
@@ -231,8 +244,23 @@ pub(crate) fn reported(
     );
     let volume = volume.as_str();
     format!(
-        "nominate volume={volume} incarnation={incarnation} serving_us={serving_us} witness={witness}\n"
+        "nominate volume={volume} incarnation={incarnation} serving_us={serving_us} witness={witness} \
+         fence={fence}\n"
     )
+}
+
+/// The child of `runs` that serves the nomination's `volume`, as the report names it: the incarnation
+/// of the record's newest child and the tick of its service, where that child serves ([`serving`]) and
+/// its `start` line names `volume`. A serving child of another volume is no service of this nomination,
+/// and neither is a child that keeps its custody.
+pub(crate) fn service(
+    runs: &[Run],
+    running: &dyn Fn(&Run) -> bool,
+    volume: VolumeId,
+) -> Option<(u64, u64)> {
+    let child = serving(runs, running).and_then(Result::ok);
+    let child = child.filter(|(run, _)| run.start.volume == volume);
+    child.map(|(run, serving_us)| (run.start.incarnation.get(), serving_us))
 }
 
 /// The wait between two looks at the store's records or at the supervisor's record.
@@ -372,9 +400,9 @@ impl<S: Store> Nominate<'_, S> {
                 Err(absent) if absent.kind() == io::ErrorKind::NotFound => Vec::new(),
                 Err(error) => return Err(error),
             };
-            // A child that keeps its custody serves nothing: the nomination waits on over it.
-            let child = serving(&runs, running).and_then(Result::ok);
-            served.set(child.map(|(run, serving_us)| (run.start.incarnation.get(), serving_us)));
+            // A child that keeps its custody serves nothing, and neither does a child of another
+            // volume: the nomination waits on over it.
+            served.set(service(&runs, running, volume));
             Ok(served.get().is_some())
         };
         let state = &config.state;
@@ -394,8 +422,8 @@ impl<S: Store> Nominate<'_, S> {
         let pair = (&listed as &dyn Fn(_) -> _, &mut plane);
         let signed = (&holder, assignment.fields().incarnation);
         let nominated = lab_nominate(&gate, state, store, signed, pair, &config.bounds, looks);
-        let witness = match nominated {
-            Ok(witness) => witness,
+        let (witness, fence) = match nominated {
+            Ok(ran) => ran,
             // The door's text names the word.
             Err(refused) => {
                 said(self.err, refused);
@@ -405,7 +433,7 @@ impl<S: Store> Nominate<'_, S> {
         let Some((incarnation, serving_us)) = served.get() else {
             return self.ended(FAILED, "the nomination ended with no child that serves");
         };
-        let report = reported(volume, (incarnation, serving_us), witness.as_ref());
+        let report = reported(volume, (incarnation, serving_us), witness.as_ref(), fence);
         let written = self.out.write_all(report.as_bytes());
         match written.and_then(|()| self.out.flush()) {
             Ok(()) => DONE,

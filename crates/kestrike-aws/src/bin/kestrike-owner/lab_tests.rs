@@ -3291,10 +3291,20 @@ fn nominate_starts_no_nomination_behind_a_standard_error_that_refused_its_three_
 }
 
 /// The word's report, written out: the volume, the incarnation of the child that serves, the tick of its
-/// service and the `(g, owner, E)` of the last witness's target, in that order, and `witness=none` for a
-/// nomination that wrote no witness. The three numbers of the target differ from one another and from
-/// the two of the child, so a report with fields in another order, or with a member of the target left
-/// out, fails. The case holds the line's text and runs no nomination: no case runs the word to status 0.
+/// service, the `(g, owner, E)` of the last witness's target and what the call did with the fence's
+/// mark, in that order, and `witness=none` for a nomination that wrote no witness. The three numbers of
+/// the target differ from one another and from the two of the child, so a report with fields in another
+/// order, or with a member of the target left out, fails. The field `fence` stands at the line's end
+/// and holds the door's word as it is handed over, in three rows: `written`, `standing` and `none`. A
+/// report that ended at the witness, as one did that read alike for every end of the fence, fails each
+/// row. The case holds the line's text and runs no nomination: no case runs the word to status 0.
+///
+/// The child the report names is the record's newest child that serves, where its `start` line names
+/// the nomination's volume. Two records hold one child each, which serves and runs: the child of the
+/// nomination's volume is named by its incarnation and by the tick of its first `Serving` status, and
+/// the child of another volume is none, so the word waits on over it. A look that took the newest
+/// serving child whatever volume its start names takes the second record's child, and the report then
+/// prints the nomination's volume beside another volume's incarnation.
 #[test]
 fn nominate_s_report_names_the_volume_the_child_and_the_last_witness_s_target_in_that_order() {
     use kestrike::failover::detect::host::Revalidated;
@@ -3310,13 +3320,30 @@ fn nominate_s_report_names_the_volume_the_child_and_the_last_witness_s_target_in
     };
     let child = (5, 4_000_123);
     assert_eq!(
-        crate::nominate::reported(volume(SERVED), child, Some(&witness)),
-        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=7.11.3\n"
+        crate::nominate::reported(volume(SERVED), child, Some(&witness), "written"),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=7.11.3 \
+         fence=written\n"
     );
     assert_eq!(
-        crate::nominate::reported(volume(SERVED), child, None),
-        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=none\n"
+        crate::nominate::reported(volume(SERVED), child, Some(&witness), "standing"),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=7.11.3 \
+         fence=standing\n"
     );
+    assert_eq!(
+        crate::nominate::reported(volume(SERVED), child, None, "none"),
+        "nominate volume=vol-0123456789abcdef0 incarnation=5 serving_us=4000123 witness=none \
+         fence=none\n"
+    );
+    let look = |named: &str| {
+        let record = format!(
+            "start volume={named} incarnation=5 at_us=100 pid=41 started=9 command=owner run\n\
+             status volume={named} incarnation=5 at_us=4000123 phase=Serving\n"
+        );
+        let runs = kestrike::bind::supervise::runs(record.as_bytes());
+        crate::nominate::service(&runs, &|_| true, volume(SERVED))
+    };
+    assert_eq!(look(SERVED), Some(child));
+    assert_eq!(look(MADE), None, "a serving child of another volume");
 }
 
 const SERVED: &str = "vol-0123456789abcdef0";

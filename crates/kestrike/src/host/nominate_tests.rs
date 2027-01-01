@@ -6,7 +6,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use super::{Beside, Standby, Unnominated, nominate};
+use super::{Beside, Fence, Standby, Unnominated, nominate};
 use crate::bind::supervise::WITNESS_US;
 use crate::failover::admission::AdmissionError;
 use crate::failover::attachments::{InstanceId, Peer};
@@ -188,8 +188,8 @@ impl<S: Store> Store for Behind<'_, S> {
 /// What a nomination did beside its store: the witnesses it wrote, the clock's reading at each listing
 /// it asked for and at that listing's return, each reading that it took of the clock, how often it
 /// waited, how often it looked for the
-/// service, the local record the fixture's standby persisted at its enrollment, and the clock's reading
-/// at the nomination's end.
+/// service, the local record the fixture's standby persisted at its enrollment, the clock's reading
+/// at the nomination's end, and what a nomination that ran returned of the fence's mark.
 #[derive(Debug, Default)]
 struct Beheld {
     witnesses: Vec<Revalidated>,
@@ -200,6 +200,7 @@ struct Beheld {
     looks: usize,
     local: Option<LocalRecord>,
     ended_us: u64,
+    fence: Option<Fence>,
 }
 
 /// One nomination of D over `over`, a store that reaches `store`, with a standby that enrolls at the
@@ -330,6 +331,10 @@ fn nominated_failing<S: Store>(
     );
     let mut beheld = beheld.into_inner();
     beheld.ended_us = now.get();
+    let ended = ended.map(|(witness, fence)| {
+        beheld.fence = Some(fence);
+        witness
+    });
     (ended, beheld)
 }
 
@@ -391,6 +396,10 @@ fn witness(attempts: u32) -> Revalidated {
 /// settle time of 201 s, one that read the clock ahead of the end's return, and one that stated a listing
 /// once and used it again each fail the four readings, and one that returned behind its mark with no
 /// look for the service fails the looks.
+///
+/// The nomination returns that it wrote the mark, under the word `written` of its report's field, beside
+/// the ten writes the store took, the mark's last among them. A nomination that named every end alike
+/// fails here or in the cases of a mark that stands and of a record that names the standby owner.
 #[test]
 fn a_nomination_makes_the_six_gated_writes_in_their_order_with_the_witness_ahead_of_the_fence() {
     let store = served();
@@ -406,6 +415,7 @@ fn a_nomination_makes_the_six_gated_writes_in_their_order_with_the_witness_ahead
     );
     assert_eq!(beheld.looks, 2, "one look with no service and one with it");
     assert_eq!(writes(&traced), ordered());
+    assert_eq!(beheld.fence.map(Fence::word), Some("written"));
     let named = Entry {
         target: target(ATTEMPTS),
         host: d_host(),
@@ -794,7 +804,8 @@ fn a_witness_whose_write_outlasts_its_four_seconds_is_followed_by_the_fence_at_o
 /// ends with the witness it wrote, writes no second one and no mark, and asks for no further listing. A
 /// nomination that went on to reserve for the record it found ends with the reconciler's refusal in
 /// the place of its witness, and one that ended on the moved target with the fence's: each fails the
-/// case at its end.
+/// case at its end. It returns `none` for the mark, which it did not write: one that named the end of
+/// the owner's entry a mark written reads `written` here.
 #[test]
 fn a_record_that_names_the_standby_owner_in_mid_run_ends_with_the_earlier_witness_and_no_mark() {
     use crate::failover::takeover::tests::{rewrite, taken};
@@ -812,6 +823,7 @@ fn a_record_that_names_the_standby_owner_in_mid_run_ends_with_the_earlier_witnes
     assert_eq!(beheld.listed_us, [5_001_000, 312_001_000, 612_001_000]);
     assert_eq!((beheld.waits, beheld.looks), (1 + 4 + 600 + 1, 2));
     assert_eq!(volume_now(&store).deposed(owner_host()), None);
+    assert_eq!(beheld.fence.map(Fence::word), Some("none"));
 }
 
 /// FENCE-ENDS-THE-WITNESSES ahead of the first witness. Behind the standby's enrollment, inside the
@@ -822,7 +834,8 @@ fn a_record_that_names_the_standby_owner_in_mid_run_ends_with_the_earlier_witnes
 /// it asks for no listing, and it waits twice, for the pair and
 /// between its two looks for the service. A nomination that held the record's owner to its own host
 /// only behind a witness goes on to reserve here and ends with the reconciler's refusal in the place
-/// of this end: it fails the case at its end.
+/// of this end: it fails the case at its end. It returns `none` for the mark, beside requests that
+/// hold no write behind the enrollment's.
 #[test]
 fn a_record_that_names_the_standby_owner_at_the_first_target_ends_with_no_witness_and_no_slot() {
     use crate::failover::takeover::tests::{rewrite, taken};
@@ -841,6 +854,7 @@ fn a_record_that_names_the_standby_owner_at_the_first_target_ends_with_no_witnes
     assert_eq!(writes(&traced), ordered()[..4]);
     assert_eq!(slot(&store), None);
     assert_eq!(volume_now(&store).deposed(owner_host()), None);
+    assert_eq!(beheld.fence.map(Fence::word), Some("none"));
 }
 
 /// FENCE-STATED over a mark that stands. A second nomination over the records a first one left finds
@@ -849,11 +863,16 @@ fn a_record_that_names_the_standby_owner_at_the_first_target_ends_with_no_witnes
 /// between its two looks for the service. It writes nothing behind its witness, and the volume's record
 /// stands as the first nomination left it. A nomination that wrote the end or the mark again, or that
 /// waited a settle time for a mark that stood, fails.
+///
+/// The two nominations return what each did with the mark: the first `written`, the second `standing`,
+/// beside requests that hold no write behind its witness. A nomination that returned `written` for a
+/// mark it found gives a cycle over a standing mark, which does not count, the report of one that does.
 #[test]
 fn a_nomination_over_a_standing_mark_writes_no_mark_and_waits_no_settle_time() {
     let store = served();
-    let (first, _) = nominated(&store, store.clone(), None, |_| {});
+    let (first, ran) = nominated(&store, store.clone(), None, |_| {});
     assert!(first.is_ok(), "{first:?}");
+    assert_eq!(ran.fence.map(Fence::word), Some("written"));
     let marked = volume_now(&store);
     assert!(
         marked.deposed(owner_host()).is_some(),
@@ -871,6 +890,7 @@ fn a_nomination_over_a_standing_mark_writes_no_mark_and_waits_no_settle_time() {
     let witnessed = wrote.iter().position(|write| *write == Wrote::Witness);
     assert_eq!(witnessed.map(|at| &wrote[at + 1..]), Some(&[][..]));
     assert_eq!(volume_now(&store), marked);
+    assert_eq!(beheld.fence.map(Fence::word), Some("standing"));
 }
 
 /// A census that refuses the candidate ends the nomination with the census's error and no further write:
@@ -1415,9 +1435,9 @@ enum Enrolling {
 ///
 /// The fifth row is a record that is not held to the bound. As the standby enrolls, the shard's record
 /// comes to name the standby's host owner at `ATTEMPTS_MAX - 1`, as a takeover's write from the last
-/// `E` that passes leaves it. The nomination ends well with no witness and no write behind that read. A
-/// nomination that held every read of the target to the bound ends by name behind a takeover that
-/// committed.
+/// `E` that passes leaves it. The nomination ends well with no witness, with `none` for the mark and
+/// with no write behind that read. A nomination that held every read of the target to the bound ends by
+/// name behind a takeover that committed.
 #[test]
 fn a_record_with_room_for_fewer_than_two_attempts_ends_the_nomination_ahead_of_its_next_write() {
     use crate::failover::records::ATTEMPTS_MAX;
@@ -1492,13 +1512,17 @@ fn a_record_with_room_for_fewer_than_two_attempts_ends_the_nomination_ahead_of_i
             _ => false,
         };
         let marked = volume_now(&store).deposed(owner_host()).is_some();
+        let fence = end
+            .ok()
+            .map(|witness| witness.map_or("none", |_| "written"));
         let held = named
             && wrote == ordered()[..stand]
             && beheld.witnesses == witnessed
+            && beheld.fence.map(Fence::word) == fence
             && marked == (stand == 10)
             && (stand == 10 || slot(&store).is_none());
         if !held {
-            let end = format!("{ended:?}");
+            let end = format!("{ended:?}, fence {:?}", beheld.fence);
             wrong.push((row, end, wrote.len(), beheld.witnesses, marked));
         }
     }
@@ -1817,7 +1841,7 @@ fn third_attaches(store: &Shared) {
 fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, Unnominated> {
     let gate = StandbyGate::qualified();
     let mut reconciler = Reconciler::new(Client::open(over, MemLog::default()).unwrap());
-    nominate(
+    let ended = nominate(
         &gate,
         &mut reconciler,
         named,
@@ -1828,7 +1852,8 @@ fn short<S: Store>(named: &Standby<'_>, over: S) -> Result<Option<Revalidated>, 
             witness: &mut |_| panic!("a nomination that ends short writes no witness"),
             serves: &mut || panic!("a nomination that ends short looks for no service"),
         },
-    )
+    );
+    ended.map(|(witness, _)| witness)
 }
 
 /// ENROLLS-AS-SIGNED. A standby whose assignment signs incarnation 1, as an owner's does and as every

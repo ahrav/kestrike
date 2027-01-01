@@ -55,7 +55,9 @@
 //!   its newest listing are the caller's statement, the standby's configured instance alone. No option
 //!   shortens a settle time, and a retry behind a moved target waits both again. A mark that stands is
 //!   written no second time: a nomination that finds it follows one that stopped behind its mark, waits
-//!   no settle time and writes none, and the mark it found starts the takeover. A nomination whose
+//!   no settle time and writes none, and the mark it found starts the takeover. A nomination that ran
+//!   returns which it did with the mark ([`Fence`]): wrote it, found it standing, or wrote none behind a
+//!   shard's record that named the standby's host owner. A nomination whose
 //!   mark's write ended unknown, or that stops behind its mark, leaves a mark that starts a takeover in
 //!   the standby's wait by itself; nothing in this module holds that start, and the word's usage says
 //!   what its operator does. A lab build so does not hold the sentence of TAKEOVER-FENCE "so no CAS or
@@ -197,6 +199,33 @@ pub(crate) struct Beside<'b> {
     pub(crate) listed: &'b mut dyn FnMut() -> Result<Vec<String>, Unlisted>,
     pub(crate) witness: &'b mut dyn FnMut(&Revalidated) -> io::Result<()>,
     pub(crate) serves: &'b mut dyn FnMut() -> io::Result<bool>,
+}
+
+/// What a nomination that ran did with the takeover fence's mark of the former owner. The word's report
+/// names it by [`Fence::word`] behind `fence=`, so a reader of the report can tell a cycle whose mark
+/// this call wrote from one over a mark that stood, which does not count.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Fence {
+    /// No mark stood at the fence's first read of the volume's record, and the mark's step returned
+    /// well. The value says no more: where another writer's mark landed between the two, that step
+    /// writes none and the value reads `Written` all the same. One nomination runs at a time over a
+    /// state directory and a lab pair has no zone loop, so no other writer of the mark stands.
+    Written,
+    /// The mark stood at the fence's first read of the volume's record, and this call wrote none.
+    Standing,
+    /// The shard's record named the standby's host owner, and this call wrote no mark behind that read.
+    None,
+}
+
+impl Fence {
+    /// The value of the report's field `fence`.
+    pub(crate) const fn word(self) -> &'static str {
+        match self {
+            Self::Written => "written",
+            Self::Standing => "standing",
+            Self::None => "none",
+        }
+    }
 }
 
 /// Why a nomination ended short (REFUSAL-ENDS).
@@ -390,7 +419,8 @@ type Stated<'f> = (
 /// Writes the takeover fence of the owner that `target` names, for the standby `host` of `shard`, over
 /// `peers`, the pair's two hosts with the owner's first (FENCE-STATED): the end of that owner's attach
 /// entry, then, behind two listings a settle time apart, its mark. It writes nothing and waits for nothing
-/// where the volume's record holds that owner's mark.
+/// where the volume's record holds that owner's mark. Returns which of the two it did: [`Fence::Written`]
+/// or [`Fence::Standing`].
 ///
 /// # Errors
 ///
@@ -406,12 +436,12 @@ fn fenced<S: Store, L: WatermarkLog>(
     (shard, volume, host): (Shard, VolumeId, Host),
     (target, peers): (Target, &[Peer; 2]),
     (now_us, pause, listed): Stated<'_>,
-) -> Result<(), Unnominated> {
+) -> Result<Fence, Unnominated> {
     let former = target.owner;
     let held = reconciler.read::<VolumeRecord>(Key::Volume(volume));
     let held = held.map_err(Unnominated::Records)?;
     if held.value().deposed(former).is_some() {
-        return Ok(());
+        return Ok(Fence::Standing);
     }
     let lookup = peers[0].instance;
     let mut now = || now_us().ok_or(Unnominated::Clock);
@@ -466,12 +496,14 @@ fn fenced<S: Store, L: WatermarkLog>(
     }
     let marked =
         reconciler.mark_deposed(gate, &marking, peers, &listings, &[], timing, &mut *listed);
-    marked.map_err(Unnominated::Fence)
+    marked.map_err(Unnominated::Fence)?;
+    Ok(Fence::Written)
 }
 
 /// Nominates `standby` through `reconciler`, under `gate` (ORDER, RECONCILER-WRITES). Returns once
 /// `beside.serves` reads the standby's record as one whose newest child serves, with the last witness the
-/// nomination wrote, `None` where the shard's record named the standby's host owner ahead of every witness.
+/// nomination wrote, `None` where the shard's record named the standby's host owner ahead of every witness,
+/// and with what this call did with the fence's mark ([`Fence`]).
 /// The waits for the pair, for the witness's expiry and for the service have no bound of their own:
 /// `beside.pause` ends one by its error, and the caller's deadline bounds the call. The fence's two settle
 /// times are waited whole.
@@ -484,7 +516,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     reconciler: &mut Reconciler<S, L>,
     standby: &Standby<'_>,
     beside: Beside<'_>,
-) -> Result<Option<Revalidated>, Unnominated> {
+) -> Result<(Option<Revalidated>, Fence), Unnominated> {
     let Standby {
         shard,
         holder,
@@ -594,7 +626,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             while !serves().map_err(Unnominated::Look)? {
                 pause().map_err(Unnominated::Look)?;
             }
-            return Ok(last);
+            return Ok((last, Fence::None));
         }
         // TWO-ATTEMPTS, behind the branch of a record that names the standby's host owner, which is
         // not held to the bound: the takeover's attempt is spent there and nothing is written.
@@ -641,14 +673,14 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
         let named = (shard, volume, host);
         let pair = (read, &peers);
         let before = shard_refusals(reconciler);
-        match fenced(
+        let fence = match fenced(
             gate,
             reconciler,
             named,
             pair,
             (&mut *now_us, &mut *pause, &mut *listed),
         ) {
-            Ok(()) => {}
+            Ok(fence) => fence,
             Err(Unnominated::Fence(refused)) if moved(&refused) => continue,
             Err(Unnominated::Fence(ReconcileError::Conflict))
                 if shard_refusals(reconciler) > before =>
@@ -656,13 +688,13 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
                 continue;
             }
             Err(refused) => return Err(refused),
-        }
+        };
         // FENCE-ENDS-THE-WITNESSES: the mark starts the takeover in the standby's wait.
         cycle_stands(reconciler, true)?;
         while !serves().map_err(Unnominated::Look)? {
             pause().map_err(Unnominated::Look)?;
         }
-        return Ok(last);
+        return Ok((last, fence));
     }
 }
 
@@ -702,7 +734,9 @@ pub(crate) fn session<S: Store>(
 /// `instance` is the configuration's lookup of an owner host's instance, `plane` the configured listing of
 /// the volume, which the fence's listings are stated from, and `looks` holds the wait between two looks and
 /// the look at the standby's record, which answers whether its newest child serves. `holder` comes with the
-/// incarnation the host's assignment signs (ENROLLS-AS-SIGNED).
+/// incarnation the host's assignment signs (ENROLLS-AS-SIGNED). Returns the last witness the nomination
+/// wrote and the word of what this call did with the fence's mark ([`Fence::word`]), as the word's report
+/// prints it behind `fence=`.
 ///
 /// # Errors
 ///
@@ -719,7 +753,7 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
         &mut dyn FnMut() -> io::Result<()>,
         &mut dyn FnMut() -> io::Result<bool>,
     ),
-) -> Result<Option<Revalidated>, String> {
+) -> Result<(Option<Revalidated>, &'static str), String> {
     use crate::storage::{BootClock, ServingClock};
     let (pause, serves) = looks;
     let mut reconciler = Reconciler::new(session(state, store, &Source::host())?);
@@ -746,6 +780,7 @@ pub fn lab_nominate<S: Store, K: crate::failover::attachments::ControlPlane>(
         serves,
     };
     nominate(gate, &mut reconciler, &standby, beside)
+        .map(|(witness, fence)| (witness, fence.word()))
         .map_err(|refused| format!("nominate: {refused}"))
 }
 
