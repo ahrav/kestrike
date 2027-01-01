@@ -1493,6 +1493,7 @@
             "failover::report::alarm_tests::an_incomplete_tick_fires_on_a_proven_count_and_holds_the_rest",
             "failover::report::alarm_tests::an_omitted_entry_or_zone_follows_the_missing_policy",
             "failover::report::alarm_tests::an_unavailable_signal_follows_the_missing_policy",
+            "failover::report::alarm_tests::census::a_clear_record_outside_the_row_s_filter_ends_a_firing_whatever_the_again_count",
             "failover::report::alarm_tests::census::a_firing_of_another_row_or_severity_is_refused_at_the_expected_count",
             "failover::report::alarm_tests::census::a_firing_that_one_clear_record_does_not_end_stands_over_every_flip",
             "failover::report::alarm_tests::census::a_standing_hold_cut_by_one_clean_record_is_refused",

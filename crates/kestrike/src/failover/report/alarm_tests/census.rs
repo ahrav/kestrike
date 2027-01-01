@@ -87,6 +87,7 @@ struct Shape<'r> {
     reports: Option<u64>,
     us: Option<u64>,
     per: Per,
+    /// The clear records that end a firing: the row's `again` count, and one where it is larger and [`leaves`] holds.
     again: u64,
     /// The consecutive records that fill the row's window. For a window in microseconds they span it and one step
     /// more, because both of the evaluator's comparisons with it are strict: `Rule::expire` keeps a rise that is
@@ -105,9 +106,9 @@ impl<'r> Shape<'r> {
             row["window"]["reports"].as_u64(),
             row["window"]["us"].as_u64(),
         );
-        let again = (row.get("again")).map_or(1, |again| again["reports"].as_u64().unwrap());
+        let stated = (row.get("again")).map_or(1, |again| again["reports"].as_u64().unwrap());
         let above = op == "above" && row["source"] == "report";
-        let per = match (op, again) {
+        let per = match (op, stated) {
             _ if above || ONCE.iter().any(|part| signal.starts_with(part)) => Per::Tenure,
             ("delta", 0) => Per::Rise,
             _ => Per::Start,
@@ -115,6 +116,7 @@ impl<'r> Shape<'r> {
         let window = us.map(|us| us / STEP + 1).or(reports).unwrap();
         let whole = us.is_none_or(|us| us % STEP == 0);
         assert!(whole, "{}: a window of no whole number of steps", row["id"]);
+        let again = if stated > 1 && leaves(row) { 1 } else { stated };
         Self {
             row,
             op,
@@ -162,7 +164,11 @@ impl<'r> Shape<'r> {
 
     fn flips(&self, over: Over) -> usize {
         let (holds, clears) = self.flip(over);
-        self.length() / (holds + clears)
+        let flips = self.length() / (holds + clears);
+        // A second flip shows whether the firing of the first one stands or has ended.
+        let id = &self.row["id"];
+        assert!(flips >= 2, "{id}: fewer than two flips over {over:?}");
+        flips
     }
 
     fn shows(&self, over: Over) -> Vec<Shows> {
@@ -315,6 +321,25 @@ impl<'r> Shape<'r> {
     }
 }
 
+/// Whether the last record of the row's clean twin, which clears a run, leaves the row's `where` filter, and so ends
+/// the run at once: a field of the filter, read in the record or in its first entry or zone part, holds no value of it.
+fn leaves(row: &Value) -> bool {
+    let twin = controls::history(row, row["clean"].as_str().unwrap());
+    let inputs = accepted(&row["id"], &twin);
+    let Some(Input::Record { view, .. }) = inputs.last() else {
+        return false;
+    };
+    (row["where"].as_array().into_iter().flatten()).any(|filter| {
+        let field = filter["field"].as_str().unwrap();
+        let (scope, path) = match field.split_once('.') {
+            Some((part @ ("entries" | "zones"), rest)) => (&view[part][0], rest),
+            _ => (view, field),
+        };
+        let held = path.split('.').try_fold(scope, |value, key| value.get(key));
+        !held.is_some_and(|held| filter["in"].as_array().unwrap().contains(held))
+    })
+}
+
 /// Moves `entry` to its shard's next tenure, and its ended exit with it.
 fn next_tenure(entry: &mut VolumeEntry) {
     let (generation, epoch) = entry.tenure.unwrap();
@@ -374,6 +399,17 @@ fn a_firing_that_one_clear_record_does_not_end_stands_over_every_flip() {
         assert_eq!(refusals, [""; 0]);
         assert!(line.contains("Flipping 1 of "), "{line}");
     }
+}
+
+/// A clear record outside the row's `where` filter ends a firing at once, whatever the `again` count, and no shipped
+/// row has both: `hold-device` with an `again` of three reports, whose clean twin holds nothing, fires at each flip.
+#[test]
+fn a_clear_record_outside_the_row_s_filter_ends_a_firing_whatever_the_again_count() {
+    let mut row = row(&catalog(), "hold-device");
+    row["again"] = serde_json::json!({"reports": 3});
+    let (line, refusals) = walk(&row);
+    assert_eq!(refusals, [""; 0]);
+    assert!(line.ends_with("Flipping 6 of 6"), "{line}");
 }
 
 /// The judge refuses a standing series that fires twice: `load-refused` over a hold that one clean record cuts.

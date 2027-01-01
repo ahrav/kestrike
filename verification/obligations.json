@@ -12107,7 +12107,8 @@
       "job": "workspace",
       "tests": [
         "failover::report::alarm_tests::census::every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_gives",
-        "failover::report::alarm_tests::census::a_firing_that_one_clear_record_does_not_end_stands_over_every_flip"
+        "failover::report::alarm_tests::census::a_firing_that_one_clear_record_does_not_end_stands_over_every_flip",
+        "failover::report::alarm_tests::census::a_clear_record_outside_the_row_s_filter_ends_a_firing_whatever_the_again_count"
       ],
       "controls": [
         {
