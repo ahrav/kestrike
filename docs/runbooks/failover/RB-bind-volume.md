@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 190 |
+| Revision | 191 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -1528,8 +1528,8 @@ What the read does not see:
     bind here either. Leave the client as it is and escalate to `{escalation_owner}` with the line, the reads
     above and the output of Read: `ls -ln {bind_state_dir}`. A client parks, in place of exiting, where its custody
     may not end: it keeps its memory and its locks, so that no other process takes memory the device may still
-    write. As it parks it makes at most one attempt at one of two lines on its error stream, which a unit's
-    journal can hold where the attempt was made and the stream took it. Each line is best effort, and even a
+    write. As it parks, each thread of it that parks makes at most one attempt at one of two lines on its
+    error stream, which a unit's journal can hold where the attempt was made and the stream took it. Each line is best effort, and even a
     write that the error stream took need not appear in the unit's journal. Behind either line the same attempt
     writes `kestrike: SIGKILL, another fatal signal or a unit's stop timeout ends this custody, and none of them proves the device contained`,
     and a parked client ignores SIGINT, SIGHUP and SIGQUIT, so the terminal's interrupt, hangup and quit end no
@@ -1541,13 +1541,20 @@ What the read does not see:
     environment's start, the drivers' probe report, on the error stream, as a best effort of at most two
     seconds: the journal can hold that log whole, in part or not at all, and the park follows in each
     case, with its one attempt at that line. The client begins no line of the log past those two seconds;
-    the one line the stream was taking then can stand behind the park's line or inside it. The second,
+    the one line the stream was taking then can stand behind the park's line or inside it. The first is
+    also the line of the starter of a client that did not come up and ended with its network function
+    still in reach: that client's polling thread tells the containment and parks with the second line,
+    its starter parks with the first, and neither writes the native log ahead of its line. The second,
     `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
     function's bus mastering off and, read behind that, no request of the function's own pending.
-    `kestrike-client` attempts its `end` record ahead of this park where its
-    starter did not unwind, and the park stands also where the record's publication failed; a starter that
-    unwinds parks with no attempt at the record. So a missing record shows either no attempt or a failed
+    A `kestrike-client` that came up attempts its `end` record ahead of this park, on its starter's thread,
+    where its starter did not unwind, and the park stands also where the record's publication failed; a
+    starter that unwinds parks with no attempt at the record. A `kestrike-client` that did not come up
+    attempts no `end` record: its polling thread attempts this line and parks, its starter attempts the
+    first line and parks, and a journal can hold both lines of that one client. The attempt at the record
+    asks the process for memory, and a refused request would end the process while the device can still
+    write its memory. So a missing record shows a start that did not come up, no attempt or a failed
     publication, and the custody is the same. In that record `failed=none` says that the start came
     up and `held=none` that the release ran to its end; neither says that the process ended. Each line is a
     reason to keep custody. The first does not show that the device
@@ -1561,8 +1568,9 @@ What the read does not see:
     stop, where a pool refuses its release or the watchdog cannot be armed, ends with status 1 and neither line
     where the client's own clear of the function reads back and the function then shows no request
     pending. Where it does not, the client parks, with the
-    second line as a best effort: behind its attempt at its `end` record where its starter did not unwind, and
-    with no attempt at the record where it did. Each line is written at most once and possibly not at
+    second line as a best effort: a client that came up parks behind its attempt at its `end` record where
+    its starter did not unwind, and with no attempt at the record where it did; a client that did not come
+    up parks with no attempt at the record, and its starter parks with the first line. Each line is written at most once and possibly not at
     all: the parking thread skips its attempt where it cannot block `SIGXFSZ`, `SIGPIPE` and `SIGTTOU`, a line the
     error stream refuses is dropped, and a `start-fail` run in the foreground has no unit journal. So a journal that holds neither
     line shows nothing: silence does not show a client that is not parked. Read the unit's journal of
@@ -1576,8 +1584,15 @@ What the read does not see:
     client's stop is unresolved.
     Leave that process as it is, and stop no unit: a stop of the unit can end the process at the unit's stop
     timeout
-    with the device uncontained. Start nothing on `{bind_host}`, run no bind, run no release, and escalate
-    to `{escalation_owner}` for the host's containment, with the journal's line and the reads above. A client
+    with the device uncontained. The service manager can end such a client with no act of anybody, at the
+    unit's own timeouts, so a process that is gone shows nothing contained. Start nothing on `{bind_host}`, over these
+    directories or any others, whatever the client's state directory holds: a start that the program
+    admits is no leave to start. Run no bind and no release, and escalate
+    to `{escalation_owner}` for the host's containment, with the journal's line and the reads above. Copy
+    the journal's lines of the park into `{evidence_store}` ahead of any reboot. A reboot is asked of
+    `{escalation_owner}` and is not made on this step: it is a platform reset, which resets the device,
+    and no kexec, which starts a kernel over the devices as they stand. `{bind_host}` takes a hosted client
+    again on `{escalation_owner}`'s word alone. A client
     whose state is not established is left the same way: this Deviation stops no client. By the Entry
     conditions' rule, the state of a client that runs is not established.
     A hosted client's start lays a mark of the boot, the entry `cell-unstopped` of `{bind_state_dir}`, ahead
@@ -1603,6 +1618,13 @@ What the read does not see:
     which names no reboot; once that record is gone the mark still refuses the start, until the reboot.
     The mark refuses the starts that name this directory alone, so a host with clients under two such
     directories stays under the operator's rule: the host is rebooted before a further start.
+    The mark has two limits, and behind the end of a client that did not come up nothing else refuses a
+    start: such a client leaves no `end` record, so once its process is gone its state directory refuses
+    none. The mark refuses a start that names this directory's mappings and no other: a start under that
+    client's state directory that names the mappings of another directory is admitted. And the mark
+    refuses in the boot that laid it and in no later one: a start in a later boot removes it as another
+    boot's, also where that boot began by a kexec, under which the device was not reset. Neither start is
+    safe for being admitted: the operator's rule above holds the host, and the program does not.
     Where the lock is held
     with no client up and no bind or release running, do not remove or replace `bind.lock`: the next command
     would then lock a new file while the holder keeps the old one. Escalate to `{escalation_owner}` with the
@@ -5210,7 +5232,9 @@ statements, and what does not:
   conditions' rule on a host that runs a client. That a start takes the lock of its mappings'
   directory ahead of its read of the mappings, that a
   start refuses mappings that record a storage controller, that a park follows at most one attempt
-  at its line, that the second line follows an attempt at the `end` record where the starter did not unwind, that a
+  at its line, that the second line follows an attempt at the `end` record where the client came up and its
+  starter did not unwind, that a client that did not come up attempts no record and parks both its threads, that
+  the mark refuses a start over the same mappings' directory in the same boot alone, that a
   `kestrike-client` start which returns with its release held ends its process with status 1, that
   the first line does not show a device that failed to prove its stop and that the second does not
   show a broken host are a reading of the program's code. 0 parks were

@@ -115,9 +115,9 @@ makes its one attempt at
 `kestrike: the client's network function may still reach memory: ...; custody stays held until the host is contained`,
 the starter makes its one attempt at
 `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
-and both park. The custody is the same: the process stays, with its
-locks and its memory, and the mark of the boot stands in the bind
-directory and refuses a later start in that boot. A `check` beside the
+and both park. The custody is the same while the process lives: it
+stays, with its locks and its memory, and the mark of the boot stands in
+the bind directory. A `check` beside the
 parked process answers `check:running`. Behind its end it answers
 `check:record`, as behind every park that published no record, and
 `check:count` where the host's count does not read, which `check`
@@ -139,14 +139,96 @@ goes on, decided below, and it is held by the cases of a served start
 and its neighbours). A start whose bring-up unwound arms that half as
 well and resumes its panic on the starter, as it did.
 
-**The way back** is a writer of the record that asks the allocator for
-nothing, in the bind module's record writer and in the client program's
-record, which returns the record to this road. It is a work of its own.
-Until it lands, the sentence of
-`docs/runbooks/failover/RB-bind-volume.md` that a client "attempts its
-`end` record ahead of this park where its starter did not unwind" holds
-for a start that came up alone; the same runbook already reads a missing
-record as no attempt or a failed publication, with the custody the same.
+**The sentence this replaces.** The entry of 2026-12-27 in
+`docs/DECISIONS.md` that opens "A start whose caller claimed its network
+function, as a hosted start does, and that its registration, its
+caller's attach or its port's attach refuses has that function shown
+stopped inside its release, at the stage `PortStop`" holds this
+sentence: "A start that parks on these arms keeps its arena mapped and
+its registration standing where one was made, and its `end` record names
+`PortStop` as held, so a later start in that state directory is refused
+until the record is removed: that is wanted, since the stop is
+unresolved." **This replaces that sentence**, and the rest of the entry
+stands:
+
+A start that parks on these arms keeps its arena mapped and its
+registration standing where one was made. It publishes no `end` record:
+the attempt at the record asks the allocator on both threads with the
+function in reach, and an allocation that fails there ends the process
+over a device that can still write the memory the process hands back.
+While the process lives, its locks hold a later start off its two
+directories. Once it is gone, by a signal or by its unit's own timeouts,
+nothing in its state directory does. The mark of the boot holds off a
+start over the same mappings' directory, in the same boot alone. A start
+over the same state directory with another mappings' directory is
+admitted, and so is a start in a later boot, a boot that a kexec began
+among them. No record names the run and the stage. The bar on the state
+directory is still wanted, since the stop is unresolved, and it is owed:
+by a writer of the `end` record that asks the allocator for nothing, in
+the bind module's record writer and in the client program's record,
+which publishes the record where the start is contained. Until that
+writer lands, the operator's rule of
+`docs/runbooks/failover/RB-bind-volume.md` stands alone in the bar's
+place: nothing is started on a host whose client parked, whatever the
+program admits.
+
+The entry of 2026-12-26 that opens "A start of `kestrike-client` refuses
+a state directory whose whole `end` record names a held release" made
+the admission's rule. Its words on the record as "the one word such a
+start leaves that names the run and the stage" hold from here for a
+start that came up.
+
+**The loss, against the tree this change started from, and no wider.**
+At that tree a failed start left a record that bars only where its
+release was held: the record then named the held stage, and the
+admission refused its state directory, whichever boot wrote the record.
+A start whose initialization failed over a live function left
+`held=none`, which bars nothing, and a start that its supervisor
+contained left no record. So this change gives up the bar of one kind of
+start: one that did not come up, whose release was held and whose
+function is not shown stopped. Where the loss falls:
+
+- In the same boot, over another mappings' directory: the harm is real.
+  A second start can take memory that the first start's function still
+  writes. The record was a partial guard of it, since it barred that
+  one state directory and no other.
+- Behind a reboot by a platform reset: no harm to memory, since the
+  reset ends the device's reach. What is lost is the one word that names
+  the run and the stage.
+- Behind a reboot by a kexec: the harm can go on. A kexec resets no
+  device, the mark reads as another boot's and is removed, and nothing
+  in the tree shows the device reset.
+
+The case
+`native::hosted_tests::boot_mark::a_start_behind_the_end_of_a_contained_start_s_process_is_held_off_by_the_mark_of_its_mappings_and_its_boot_alone`
+holds the three admissions behind the end of a contained start's
+process, each in a process of its own that a signal ends: the same
+mappings' directory in the same boot is refused by the mark; the same
+state directory over another mappings' directory is admitted; the same
+directories behind another boot's ID are admitted. Its text calls the
+two admissions a known loss, and the writer of the record turns them to
+refusals.
+
+**What the runbook says from this change on**
+(`docs/runbooks/failover/RB-bind-volume.md`, step 3's Deviation, with
+its revision raised): which thread attempts each of the two park lines;
+that a client which did not come up attempts no `end` record; the two
+limits of the mark; that the service manager can end a parked client
+with no act of anybody, so a process that is gone shows nothing
+contained; that nothing is started on the host, over these directories
+or any others, whatever the state directory holds, and that a start the
+program admits is no leave to start; that the journal's lines of the
+park go to the evidence store ahead of any reboot; and that a reboot is
+asked of the escalation's owner, by a platform reset and no kexec, and
+the host takes a hosted client again on that owner's word alone.
+`docs/client-host.md` and `docs/agents/hosted-client.md` state the same
+limits.
+
+One history stands beside this change and is no part of it: the
+exercise program of the C interface
+(`crates/kestrike-c/native/c_client.c`) removes the records of its state
+directory unread, an `end` record that names a held release among them,
+at the tree this change started from and behind it.
 
 The case is
 `native::hosted_tests::boot_mark::a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused`:

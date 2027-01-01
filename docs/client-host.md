@@ -394,7 +394,8 @@ kept can itself hold less than the native libraries wrote: where the process
 was refused memory behind that initialization, the client keeps the log
 without its unfinished last line, keeps none of it, or keeps the one line
 `kestrike: the native log's copy was refused its memory: the log is lost` in
-its place. As it parks, the client makes at most one attempt at a
+its place. As it parks, each thread of the client that parks makes at most
+one attempt at a
 line that ends `custody stays held until the host is contained`, so a
 journal without that line shows nothing, and a client that a quit did not
 end need not have parked yet. The same attempt writes a second
@@ -410,9 +411,23 @@ registration standing where one was made. It publishes no `end` record, and
 neither does any other start that did not come up and whose network function
 is not shown stopped, a failed initialization among them: the record's
 attempt asks the process for memory, and a refused request would end the
-process while the device can still write its memory. Such a start leaves the
-park's line, where the error stream took it, and the mark of the boot in its
-bind directory, which refuses a later start in that boot.
+process while the device can still write its memory. Such a client parks on
+both its threads: its polling thread attempts the line of a network function
+that may still reach memory, and its starter attempts the line of a client
+asked to contain, so a journal can hold both, and neither thread writes the
+native log ahead of its line. While the process lives, its
+locks hold every later start off its two directories. Once it is gone, by a
+signal or by its unit's own timeouts, nothing in its state directory refuses
+a start, and no record names the run and the stage. What it leaves is the
+park's lines, where the error stream took them, and the mark of the boot in
+its bind directory. The mark has two limits. It refuses a start that names
+that bind directory's mappings, under any state directory, and no other
+start: one under the same state directory that names another bind
+directory's mappings is admitted. And it refuses in the boot that laid it
+and in no later one: a start in a later boot removes it as another boot's,
+also where that boot began by a kexec, under which the device was not reset.
+So a start that the program admits is no leave to start: the rule of the
+next paragraph holds the host.
 
 A client's stop is unresolved where it parked, where its process is gone
 with neither an `END` line of its run nor a refusal ahead of its first stage
