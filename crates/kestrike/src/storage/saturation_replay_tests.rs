@@ -796,10 +796,11 @@ fn committed_saturation_traces_replay() {
     let ends = [21, 25, 29].map(|at| states[1].1[at][EV].as_str().unwrap());
     assert_eq!(ends, ["stepRefused", "stepUnknown", "stepAcknowledged"]);
     assert_eq!(replay_trace::step_line(model, STEP), Ok(()));
-    let choices = STEP.lines().filter(|line| line.ends_with(','));
-    let alternatives = choices.map(|line| {
-        let call = line.rsplit_once(".oneOf() ").map_or(line, |(_, call)| call);
-        call.trim_start().split(['(', ',']).next().unwrap()
+    let from = STEP.find("any {").unwrap() + "any {".len();
+    let alternatives = replay_trace::items(STEP, from).0.into_iter().map(|item| {
+        let item = STEP[item].trim();
+        let call = item.rsplit_once(".oneOf() ").map_or(item, |(_, call)| call);
+        call.split('(').next().unwrap()
     });
     let alternatives: Vec<&str> = alternatives.collect();
     assert_eq!(alternatives, TAKEN.map(|(action, _)| action));

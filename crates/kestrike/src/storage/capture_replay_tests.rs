@@ -977,7 +977,8 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<&'static str>, String> {
 /// Each committed trace replays with every compared observation equal after each of its recorded steps, 43
 /// together: the storage after the 37 steps it stands for, and the kept checkpoint after the three `crash` and
 /// three `load` steps, with the guard's verdict and the entries it admits at each `load`. The traces take each
-/// of the nine choices of the model's `step`.
+/// of the nine choices of the model's `step`: the comparison holds the names that `step` calls, and not the draw that
+/// it passes as each argument.
 #[test]
 fn committed_capture_traces_replay() {
     let replayed = FIXTURES.map(|(name, json)| {
