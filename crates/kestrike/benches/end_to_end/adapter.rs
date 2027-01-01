@@ -51,15 +51,19 @@
 //!   the opening line states, and the closing line states the count of one snapshot, the
 //!   bound's first, whatever a later snapshot of the bound counts, and a longest turn of
 //!   that count alone. Where the first snapshot counts a turn above the opening line's count
-//!   and states no longest turn, the last turn it counts has not published its length, and
-//!   the line states the longest turn of the first snapshot within `port_wait_us` that
-//!   counts the same turns and whose last counted turn has. A snapshot that counts a further
-//!   turn states its longest turn over a turn of the bound's wait, so behind it no snapshot
-//!   states the longest turn of the first count: the closing line then states the first
-//!   snapshot's count and no longest turn, as it does where the wait ends first. A closing
-//!   line that states a CPU time, a count above its opening line's and no longest turn is
-//!   one at which `measure-pair` refuses the driver's file, so such a run gives no record. A
-//!   reading the seam did not give is absent from the answer and never a zero.
+//!   and the runtime states no longest turn, which a seam that gives no such member does
+//!   not, the last turn it counts has not published its length, and the bound waits for it:
+//!   while less than `port_wait_us` has passed since its reading of the clock it starts a
+//!   further snapshot, and the line states the longest turn of the first one that counts
+//!   the same turns and whose last counted turn has. A snapshot that counts a further turn
+//!   ahead of that length states its longest turn over a turn of the bound's wait, so
+//!   behind it no snapshot states the longest turn of the first count: the closing line
+//!   then states the first snapshot's count and no longest turn, as it does where that time
+//!   ends first. A closing line of `load`, `steady` or `saturation` that states a CPU time,
+//!   a count above its opening line's and no longest turn is one at which `measure-pair`
+//!   refuses the driver's file, so a run in which such a bound closed one of those phases
+//!   gives no record. A reading the seam did not give is absent from the answer and never a
+//!   zero.
 //! - AN OPEN IS ANSWERED OR STOPS: in a run with children the adapter returns from the ask of
 //!   the saturation's open behind the end of that edge's command alone: with the command's
 //!   answer in the form, or with no line, which stops the run ahead of the span, since a
@@ -209,9 +213,9 @@ pub(crate) struct Tuning {
     pub(crate) put_ttl_ms: u32,
     /// The time a request known unsent waits ahead of its next submit.
     pub(crate) pause_us: u64,
-    /// The longest the adapter waits at a phase's bound for a read of the port that reaches
-    /// the bound, and at a closing bound for the return of the last turn its first snapshot
-    /// counts.
+    /// The time from a bound's reading of the clock inside which the adapter starts a further
+    /// snapshot: at a phase's bound for a read of the port that reaches the bound, and at a
+    /// closing bound for the length of the last turn its first snapshot counts.
     pub(crate) port_wait_us: u64,
 }
 
@@ -553,15 +557,18 @@ impl<H: Hosted> Client for Adapter<H> {
     /// whatever a later snapshot of the same wait counts: the turns that later snapshots
     /// count ran while the bound waited, and are in no phase. The longest turn is stated for
     /// that count alone. The first snapshot gives it. Where that one counts a turn above the
-    /// opening answer's count and states no longest turn, the last turn it counts has not
-    /// published its length, and the first later snapshot that counts the same turns and
-    /// whose last counted turn has published gives it. A later snapshot that counts a
-    /// further turn states its longest turn over that turn, so the bound waits for the turn
-    /// no longer, and the answer states the first snapshot's count and no longest turn, as
-    /// it does where the wait ends ahead of the publication. The reader of a driver's file,
-    /// `measure-pair`, refuses a file at a closing line that states a CPU time, a count
-    /// above its opening line's and no longest turn: a run that such a bound closed gives no
-    /// record.
+    /// opening answer's count and the runtime states no longest turn, which a seam that
+    /// gives no such member does not, the last turn it counts has not published its length,
+    /// and the bound waits for it: it starts a further snapshot while less than
+    /// `port_wait_us` has passed since its reading of the clock, and the first later
+    /// snapshot that counts the same turns and whose last counted turn has published gives
+    /// the longest turn. A later snapshot that counts a further turn ahead of that length
+    /// states its longest turn over that turn, so the bound waits for the turn no longer,
+    /// and the answer states the first snapshot's count and no longest turn, as it does
+    /// where that time ends first. The reader of a driver's file, `measure-pair`, refuses a
+    /// file at a closing line of `load`, `steady` or `saturation` that states a CPU time, a
+    /// count above its opening line's and no longest turn: a run in which such a bound
+    /// closed one of those phases gives no record.
     fn bound(&mut self, phase: Phase, bound: Bound) -> Counters {
         if bound == Bound::Begin && phase != Phase::ReadBack {
             self.statuses.push((phase, Statuses::new()));

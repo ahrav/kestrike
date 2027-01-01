@@ -5366,16 +5366,19 @@ pair the samples file that `measure-pair` reads is written by the cache crate's 
 of the launcher, so the table holds no row for it. The hosted client's runtime turns the client's
 poll on a thread of its own, so at each phase's bound the program's adapter reads that thread's CPU
 time through the handle, from the thread's own CPU-time clock, and it takes the count of that
-thread's turns and the longest turn of the phase from one snapshot of the handle's counters, whose
+thread's turns and the longest turn of the phase from snapshots of the handle's counters, whose
 span of turns the phase's opening snapshot began. A bound can wait for a read of the port, and what
 the thread runs in that wait is in no phase: an opening bound takes the count from its last
 snapshot and reads the clock behind it, and a closing bound reads the clock ahead of its first
 snapshot and takes the count from that one, whatever a later snapshot of the bound counts. It
-takes the longest turn for that count alone: from the first snapshot or, where the last turn that
-one counts has not published its length, from the first later snapshot that counts the same turns
-and whose last counted turn has. Where a later snapshot counts a further turn, or the wait ends
-first, the closing line states the first count and no longest turn, and `measure-pair` refuses a
-file that states the thread's times at such a line. The phase lines state them: `poll_turns`
+takes the longest turn for that count alone: from the first snapshot or, where that one counts a
+turn above the phase's opening count and the runtime states no longest turn, from the first later
+snapshot that counts the same turns and whose last counted turn has published its length. For that
+length the bound starts a further snapshot only while less than the settings file's `port_wait_us`
+has passed since its reading of the clock. Where a later snapshot counts a further turn ahead of
+that length, or that time ends first, the closing line states the first count and no longest turn,
+and `measure-pair` refuses a file that states the thread's times at such a closing line of `load`,
+`steady` or `saturation`. The phase lines state them: `poll_turns`
 and `poll_cpu_us` on each opening and closing line and `poll_longest_us` on each closing line,
 each absent where it was not read and never 0 in its place.
 [The raw measure tools](#the-raw-measure-tools) states
