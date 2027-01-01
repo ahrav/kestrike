@@ -447,7 +447,6 @@ impl Capture {
     }
 }
 
-#[cfg(any(test, feature = "measure"))]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct PassAt {
     pass: Option<(u8, u32, Option<Unit>, u32)>,
@@ -777,7 +776,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         Some(capture.policy.due(nanos(now), false, false))
     }
 
-    #[cfg(test)]
     pub(crate) fn passing(&self) -> bool {
         (self.capture.as_ref()).is_some_and(|capture| !matches!(capture.pass, Pass::Idle))
     }
@@ -793,7 +791,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
     }
 
     /// `pass_stepped` returns `true` if the pass or the suffix step differs from `stood`, and updates `stood`.
-    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn pass_stepped(&self, stood: &mut PassAt) -> bool {
         let capture = self.capture.as_ref();
         let walks = capture.is_some_and(|capture| {

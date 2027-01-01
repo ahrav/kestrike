@@ -99,10 +99,10 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let twelve = sealed_as::<ENTRY_12>(12, id, &counted, &[counting], (1, 0));
     let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let sixteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
+    let seventeen = writer.seal(&counted, &[counting], 0, 0).unwrap();
     let fourteen = sealed_as::<ENTRY_13>(14, id, &counted, &[counting], (1, 0));
     let fifteen = sealed_as::<ENTRY_15>(15, id, &counted, &[counting], (1, 0));
-    let seventeen = sealed_as::<ENTRY_17>(17, id, &counted, &[counting], (1, 0));
+    let sixteen = sealed_as::<ENTRY_16>(16, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -563,7 +563,7 @@ fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_re
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
     let report = Reader::default().accept(&sealed, key).unwrap();
-    assert_eq!((report.schema, report.entries), (16, vec![later]));
+    assert_eq!((report.schema, report.entries), (17, vec![later]));
     let one = entry(1, Some(3));
     let id = (host(1), &KEY, [9; 16]);
     for (schema, sealed) in [
@@ -1076,7 +1076,7 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[held], 0, 0).unwrap();
     let report = Reader::default().accept(&written, key).unwrap();
-    assert_eq!((report.schema, report.entries), (16, vec![held]));
+    assert_eq!((report.schema, report.entries), (17, vec![held]));
     let tag = sealed.len() - TAG_LEN;
     assert_eq!(
         written[48 + 283..tag + 9],
@@ -1129,7 +1129,7 @@ fn an_entry_carries_the_connect_time_in_the_9_bytes_behind_the_611_of_schema_14_
     assert_eq!(read(&thirteen), (13, vec![plain]));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
-    assert_eq!(read(&written), (16, vec![waited]));
+    assert_eq!(read(&written), (17, vec![waited]));
 }
 
 pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
@@ -1228,8 +1228,8 @@ fn nine_counts_of_the_uploads_and_the_store_stand_in_bytes_620_to_656_and_each_r
         |entry: VolumeEntry| (entry.encode_as::<ENTRY_13>(), entry.encode_as::<ENTRY_12>());
     assert_eq!(earlier(counted), earlier(plain));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), &[counted], (1, 0));
-    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), sixteen);
+    let seventeen = sealed_as::<ENTRY_17>(17, id, &state(), &[counted], (1, 0));
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), seventeen);
 }
 
 #[test]
@@ -1289,8 +1289,8 @@ fn an_entry_s_last_41_bytes_are_the_volume_s_four_exceeded_times_its_grown_capac
             |entry: VolumeEntry| (entry.encode_as::<ENTRY_13>(), entry.encode_as::<ENTRY_12>());
         assert_eq!(earlier(stated), earlier(plain));
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-        let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), &[stated], (1, 0));
-        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), sixteen);
+        let seventeen = sealed_as::<ENTRY_17>(17, id, &state(), &[stated], (1, 0));
+        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), seventeen);
     }
     for bit in 2..8 {
         let bytes = last(&[0; 40], 1 << bit);
@@ -1341,8 +1341,9 @@ fn a_schema_16_entry_carries_the_device_s_unanswered_commands_behind_the_697_byt
             fifteen
         );
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-        let sixteen = behind_an_entry(&fifteen, 16, &[], &[&member[..], &[255; 24]].concat());
-        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), sixteen);
+        let behind = [&member[..], &[255; 24], &[0; 18]].concat();
+        let seventeen = behind_an_entry(&fifteen, 17, &[], &behind);
+        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), seventeen);
     }
     let over = VolumeEntry {
         unanswered: Some(u32::MAX),
@@ -1401,8 +1402,9 @@ fn a_schema_16_entry_s_last_24_bytes_are_the_refused_gets_by_six_causes_and_each
     let bytes = over.encode_as::<ENTRY_16>().unwrap();
     assert_eq!(bytes[721..], [255, 255, 255, 254]);
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let sixteen = behind_an_entry(&fifteen, 16, &[], &[&[255; 4], &counts[..]].concat());
-    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), sixteen);
+    let behind = [&[255; 4], &counts[..], &[0; 18]].concat();
+    let seventeen = behind_an_entry(&fifteen, 17, &[], &behind);
+    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), seventeen);
 }
 
 #[test]
@@ -1436,6 +1438,9 @@ fn a_schema_17_entry_s_last_18_bytes_are_the_busy_and_the_whole_time_of_the_owne
             ..plain
         };
         assert_eq!(read(&last.concat()), Ok(stated), "{last:?}");
+        let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+        let written = writer.seal(&state(), &[stated], 0, 0).unwrap();
+        assert_eq!(written, behind_an_entry(&sixteen, 17, &[], &last.concat()));
         let earlier = sealed_as::<ENTRY_16>(16, id, &state(), &[stated], (1, 0));
         assert_eq!(earlier, sixteen, "schema 16 has no place for either");
         let report = Reader::default().accept(&earlier, key).unwrap();
@@ -1690,7 +1695,7 @@ const VOLUME_MEMBERS: [&str; 8] = [
     ".entries[0].retention.suffix_wide",
 ];
 
-const ENTRY_MEMBERS: [&str; 20] = [
+const ENTRY_MEMBERS: [&str; 22] = [
     ".second_owners",
     ".entries[0].connect_us",
     ".entries[0].exceeded",
@@ -1710,6 +1715,8 @@ const ENTRY_MEMBERS: [&str; 20] = [
     ".entries[0].put_refusals.runs",
     ".entries[0].put_refusals.slots",
     ".entries[0].store_silent",
+    ".entries[0].thread_busy_us",
+    ".entries[0].thread_wall_us",
     ".entries[0].unanswered",
 ];
 

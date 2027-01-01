@@ -2008,6 +2008,8 @@ fn a_copy_of_a_handled_packed_datagram_moves_only_its_accounts() {
             poll_gaps: after.poll_gaps,
             poll_gap_max_us: after.poll_gap_max_us,
             poll_gap_max_after: after.poll_gap_max_after,
+            busy_us: after.busy_us,
+            wall_us: after.wall_us,
             ..before
         };
         assert_eq!(after, expected);

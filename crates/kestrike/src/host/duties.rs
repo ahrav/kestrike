@@ -605,6 +605,8 @@ pub struct Duties<'l, S, L, P: Platform> {
     pub(crate) margin_only: bool,
     /// A suffix step holds the set on the lane.
     stepping: bool,
+    /// Where the pass and the suffix step stood at the end of the turn before, and whether either was under way.
+    pass_at: (capture::PassAt, bool),
     /// The signals of the last suffix step that returned them. `due` is `None` until a step returns them, and after a
     /// step whose sample fails its one try of the capture mutex or finds the storage in finalization, whose storage
     /// or opened log belongs to a different pair than the set, or whose read the set does not hold under `own`. A
@@ -756,6 +758,7 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             #[cfg(test)]
             margin_only: false,
             stepping: false,
+            pass_at: (capture::PassAt::default(), false),
             due: None,
             #[cfg(test)]
             step_refusal: None,
@@ -924,6 +927,14 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             self.kept_place_roll(owner, now);
         }
         let exit = self.roll(owner, now, clock);
+        let moving = self.stepping | self.passing();
+        if moving | self.pass_at.1 {
+            let mut stood = self.pass_at.0;
+            if self.pass_stepped(&mut stood) {
+                owner.count_pass_step();
+            }
+            self.pass_at = (stood, moving);
+        }
         self.publish(owner, now, exit.is_some());
         exit
     }

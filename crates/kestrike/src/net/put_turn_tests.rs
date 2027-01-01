@@ -678,6 +678,148 @@ pub(crate) fn taking_one_verdict_each(
     });
 }
 
+/// The length of a scene's turn on the turns' clock.
+const TURN_US: u64 = 100;
+
+/// What one owner's report states of its thread: the busy and the whole time.
+fn thread(owner: &TestOwner<'_, '_, '_>) -> (u64, u64) {
+    let report = owner.report();
+    (report.busy_us, report.wall_us)
+}
+
+/// Runs the turn that `act` leads and the start of the turn behind it, and returns what the turn added to the
+/// thread's busy and whole time. A turn's length is counted at the start of the next one, which has nothing to do.
+fn added(scene: &mut Scene<'_, '_>, act: impl FnOnce(&mut Scene<'_, '_>)) -> (u64, u64) {
+    act(scene);
+    scene.polls(1);
+    let (busy, wall) = thread(&scene.owner);
+    scene.polls(1);
+    let (now_busy, now_wall) = thread(&scene.owner);
+    (now_busy - busy, now_wall - wall)
+}
+
+/// A turn that receives a datagram, submits a device command or ends one adds its whole length to the busy time, and
+/// a turn with nothing to do adds none, also while a command is out at the device. The owner runs no maintenance.
+#[test]
+fn a_turn_that_moves_a_datagram_or_a_command_is_busy_and_one_that_waits_for_the_device_is_idle() {
+    let config = OwnerConfig {
+        maintain_work: 0,
+        caller_maintains: true,
+        ..OWNER
+    };
+    scene_roomy(config, &PRINCIPALS, |mut scene| {
+        scene.turns(20);
+        assert_eq!(added(&mut scene, |_| {}), (0, TURN_US), "nothing to do");
+        let get = scene.get(PEER, request(1, 1), 1);
+        let submitted = scene.owner.volume_report().reads_submitted;
+        let received = added(&mut scene, |scene| scene.inject(PEER, &get));
+        assert_eq!(received, (TURN_US, TURN_US), "a GET and its read");
+        let report = scene.owner.volume_report();
+        assert!(
+            report.reads_submitted > submitted,
+            "premise: a read went out"
+        );
+        assert_eq!(report.reads_done, 0, "premise: the read is out");
+        for turn in 0..8 {
+            let waited = added(&mut scene, |_| {});
+            assert_eq!(waited, (0, TURN_US), "turn {turn} waits for the device");
+        }
+        assert_eq!(scene.owner.volume_report().reads_done, 0);
+        let ended = added(&mut scene, |scene| {
+            scene.control.tick(64);
+        });
+        assert!(scene.owner.volume_report().reads_done > 0, "premise");
+        assert_eq!(ended, (TURN_US, TURN_US), "the read's end and its answer");
+    });
+}
+
+/// A turn that only runs a maintenance call is busy, and one that only takes a verdict is. The turns beside them that
+/// move nothing are idle.
+#[test]
+fn a_turn_that_only_maintains_or_only_takes_a_verdict_is_busy() {
+    let moved = |owner: &TestOwner<'_, '_, '_>| {
+        let (report, volume) = (owner.report(), owner.volume_report());
+        let commands = volume.reads_submitted + volume.writes_submitted + volume.metadata_submitted;
+        (report.received, report.sent, commands)
+    };
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.turns(200);
+        let still = moved(&scene.owner);
+        let mut calls = 0;
+        for turn in 0..60 {
+            let (busy, wall) = thread(&scene.owner);
+            let before = scene.owner.report().maintained;
+            scene.polls(1);
+            // The start of this turn counted the turn before it, whose call `ran` tells.
+            let counted = thread(&scene.owner);
+            assert_eq!(counted.1 - wall, TURN_US);
+            if turn > 0 {
+                assert_eq!(
+                    counted.0 - busy,
+                    TURN_US * std::mem::take(&mut calls),
+                    "turn {turn}"
+                );
+            }
+            calls = scene.owner.report().maintained - before;
+        }
+        assert_eq!(moved(&scene.owner), still, "premise: maintenance alone ran");
+        let (busy, wall) = thread(&scene.owner);
+        assert!(busy > 0 && busy < wall);
+    });
+    // The turn that the last call saw: whether it took a verdict, and the busy time at its start.
+    let mut last: Option<(bool, u64)> = None;
+    let (mut taken, mut idle) = (0, 0);
+    taking_one_verdict_each(20, |owner, took| {
+        let busy = thread(owner).0;
+        if let Some((took, before)) = last.replace((took, busy)) {
+            let added = busy - before;
+            assert!(added == 0 || added == TURN_US, "{added}");
+            assert!(!took || added == TURN_US, "the turn of a verdict");
+            taken += u64::from(took);
+            idle += u64::from(added == 0);
+        }
+    });
+    assert_eq!(taken, 20);
+    assert!(idle > 0, "a turn with nothing to do is idle");
+}
+
+/// Between any two reports of one owner the busy time rises by no more than the whole time: a report made inside a
+/// long turn holds none of that turn, and the next report holds it whole on both sides. An owner that works in every
+/// turn reads busy for the whole of the time between them.
+#[test]
+fn a_report_inside_a_long_turn_leaves_the_share_at_or_below_the_whole() {
+    scene_roomy(OWNER, &PRINCIPALS, |mut scene| {
+        scene.turns(20);
+        let get = scene.get(PEER, request(1, 1), 1);
+        let mut reports = vec![thread(&scene.owner)];
+        for long_us in [TURN_US, 1_000_000, 7, 0, 1 << 33] {
+            scene.inject(PEER, &get);
+            let at = scene.turn * TURN_US;
+            scene.turn += 1;
+            scene.nets[PEER].borrow_mut().advance(scene.turn);
+            scene.owner.poll(at);
+            let inside = thread(&scene.owner);
+            reports.push(inside);
+            // The turn that `at` began lasts `long_us`.
+            scene.owner.poll(at + long_us);
+            let behind = thread(&scene.owner);
+            assert_eq!(
+                (behind.0 - inside.0, behind.1 - inside.1),
+                (long_us, long_us),
+                "a turn of {long_us} us that took a GET"
+            );
+            reports.push(behind);
+            scene.turn = (at + long_us) / TURN_US + 1;
+        }
+        for (at, earlier) in reports.iter().enumerate() {
+            for later in &reports[at..] {
+                let (busy, wall) = (later.0 - earlier.0, later.1 - earlier.1);
+                assert!(busy <= wall, "{earlier:?} to {later:?}");
+            }
+        }
+    });
+}
+
 pub(super) fn free(scene: &Scene<'_, '_>) -> u32 {
     scene.owner.receive_pool().report().free
 }

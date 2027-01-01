@@ -17,7 +17,7 @@ use crate::failover::report::status::{
 };
 use crate::failover::report::tests::{bare, view};
 use crate::failover::report::{
-    Backlog, Captures, ClockClass, Damage, ENTRY_12, ENTRY_13, ENTRY_15, ENTRY_17, Ended,
+    Backlog, Captures, ClockClass, Damage, ENTRY_12, ENTRY_13, ENTRY_15, ENTRY_16, Ended,
     EndedExit, Enumeration, Envelope, Exit, ExitOperation, ExitStatus, Gauge, Holdings, HostState,
     LoadRefusal, Members, Metadata, Phase, Reader, RecordedRole, Recovery, RecoveryCheck,
     RecoveryKind, RecoveryNext, RecoveryOutcome, Refusal, Registrants, ReportKey, Restart,
@@ -1897,8 +1897,8 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                     Step::Wide { schema: 15, .. } => {
                         sealed_as::<ENTRY_15>(15, id, state, entries, slot)
                     }
-                    Step::Wide { schema: 17, .. } => {
-                        sealed_as::<ENTRY_17>(17, id, state, entries, slot)
+                    Step::Wide { schema: 16, .. } => {
+                        sealed_as::<ENTRY_16>(16, id, state, entries, slot)
                     }
                     Step::Wide { schema, .. } => {
                         sealed_as::<ENTRY_13>(*schema, id, state, entries, slot)

@@ -91,7 +91,7 @@ fn offer(scene: &mut Scene<'_, '_>, peer: usize, slot: u16, name: u8) -> Header 
     get
 }
 
-fn cancel(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
+pub(super) fn cancel(scene: &mut Scene<'_, '_>, peer: usize, get: &Header) {
     let next = scene.get(peer, get.request, 0);
     let cancel = Header {
         kind: Kind::Cancel,

@@ -164,7 +164,7 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 16;
+pub const SCHEMA: u16 = 17;
 pub const READS: (u16, u16) = (9, 17);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
@@ -993,9 +993,8 @@ pub struct VolumeEntry {
     pub grown_bytes: Option<u64>,
     pub unanswered: Option<u32>,
     pub get_refusals: GetRefusals,
-    /// The time that the owner's thread spent in turns that did work since the owner's first turn, on its turn clock.
-    /// It rises by no more than `thread_wall_us` between two entries of one tenure, so the rise of the one over the
-    /// rise of the other is the share of that time in which the thread worked.
+    /// The part of `thread_wall_us` that the owner's thread spent in turns that did work. Between two entries of one
+    /// tenure its rise over the rise of `thread_wall_us` is the share of that time, at most the whole.
     pub thread_busy_us: Option<u64>,
     /// The time from the owner's first turn to the turn that built the entry.
     pub thread_wall_us: Option<u64>,

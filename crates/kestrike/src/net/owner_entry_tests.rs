@@ -1103,6 +1103,71 @@ fn an_owner_closed_before_its_first_poll_reads_no_recovery_time() {
     }
 }
 
+/// The entry states the time of the owner's thread from its first turn on, ahead of its service and behind its close
+/// too: the time that a turn waits for the volume adds to the whole alone, and a turn that moves the volume's commands
+/// adds to both. The owner runs no maintenance.
+#[test]
+fn an_owner_that_waits_for_its_volume_or_closes_states_its_thread_s_time() {
+    use super::put_tests::{SOURCES, scene_built};
+    let config = super::owner::OwnerConfig {
+        maintain_work: 0,
+        caller_maintains: true,
+        ..OWNER
+    };
+    let first = super::owner_tests::client_config(0);
+    let storage = crate::storage::owner_fixture::storage(8);
+    scene_built(
+        storage,
+        (config, false),
+        first,
+        SOURCES,
+        &[],
+        None,
+        |mut scene| {
+            let moved = |scene: &Scene<'_, '_>| {
+                let volume = scene.owner.volume_report();
+                volume.metadata_submitted + volume.metadata_done + volume.metadata_failed
+            };
+            let thread = |scene: &Scene<'_, '_>| {
+                let report = scene.owner.report();
+                (report.busy_us, report.wall_us)
+            };
+            // The clock reads an hour at the first turn and each turn lasts 100 us. The device answers behind the
+            // sixth turn alone.
+            let begun = 3_600_000_000;
+            let (mut worked, mut waited, mut had) = (0, 0, 0);
+            scene.owner.poll(begun);
+            assert_eq!(thread(&scene), (0, 0), "the counts start at the first turn");
+            for turn in 1..=12 {
+                let has = moved(&scene);
+                let (busy, wall) = thread(&scene);
+                if turn == 6 {
+                    scene.control.tick(64);
+                }
+                scene.owner.poll(begun + 100 * turn);
+                let length = if has == had { 0 } else { 100 };
+                assert_eq!(thread(&scene), (busy + length, wall + 100), "turn {turn}");
+                (worked, waited) = (worked + length, waited + 100 - length);
+                had = has;
+            }
+            assert!(worked > 0 && waited > 0, "premise: {worked} and {waited}");
+            let _ = scene.owner.close(begun + 1_200);
+            scene.owner.poll(begun + 2_000);
+            let exhid = crate::failover::identity::Exhid::new([0x44; 16]).unwrap();
+            observe(
+                &mut scene,
+                Some(store_tests::record()),
+                Some(active()),
+                exhid,
+            );
+            let closing = entry(&scene, begun + 2_000, &Observed::UNAVAILABLE);
+            assert_eq!(closing.thread_wall_us, Some(2_000), "behind the close");
+            assert_eq!(closing.thread_busy_us, Some(scene.owner.report().busy_us));
+            assert!(closing.thread_busy_us >= Some(worked));
+        },
+    );
+}
+
 /// Entry counts restart with the tenure: an incarnation whose attach served one complete read and failed one checksum
 /// reads `served = 1` and `read_defects = 1`, and the next incarnation over the same media, a new attach serving a
 /// later attempt of the generation, reads zero of both under its own tenure before its first read.
@@ -1128,6 +1193,8 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
             scene.polls(2);
             let first = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
             assert_eq!((first.served, first.read_defects), (Some(1), Some(1)));
+            let (busy, wall) = (first.thread_busy_us.unwrap(), first.thread_wall_us.unwrap());
+            assert!(0 < busy && busy < wall, "{busy} of {wall}");
             let refused = |busy| GetRefusals {
                 busy: Some(busy),
                 peer: Some(0),
@@ -1149,6 +1216,10 @@ fn a_relaunched_tenure_starts_its_counts_at_zero() {
                 "the relaunch serves a new tenure"
             );
             assert_eq!((next.served, next.read_defects), (Some(0), Some(0)));
+            // Each count is 64 bits of microseconds, so one that fell tells a later tenure and never a wrap.
+            assert!(next.thread_busy_us < first.thread_busy_us);
+            assert!(next.thread_wall_us < first.thread_wall_us);
+            assert!(next.thread_busy_us <= next.thread_wall_us);
             assert_eq!(next.get_refusals, refused(0));
             assert_eq!(crate::host::serve::refusal_line(&scene.owner), None);
         },

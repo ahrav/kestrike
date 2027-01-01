@@ -1672,6 +1672,25 @@ Past the first two a request takes longer. Past the journal's room and past
 the certified end a PUT waits and then ends refused, with none of its bytes
 sent but those ahead of READY, and the caller sends it again.
 
+**Two reports tell whether the owner's thread is the limit.** The thread
+polls, so its processor reads in use at every load. Each volume's entry of a
+host report gives `thread_busy_us`, the microseconds that the thread has spent
+in turns that did work since the owner's first turn, and `thread_wall_us`, the
+microseconds that have passed since. Take two reports around the load that you
+ask about, in which the volume's entry names one `tenure`, and divide the rise
+of the first count by the rise of the second. Where that share stands near 1
+while the volume's operations and bytes a second stand below its stated rates,
+the owner is full and the volume is not: higher rates of the volume add
+nothing, and the load needs a further shard with an owner and a volume of its
+own. Where the share stands well below 1 the thread has room, and another row
+of the table binds. A turn that finds nothing to do is idle also while the
+volume holds commands. Time that the host gives another task on the thread's
+processor counts in the turn that it falls in, so a share near 1 beside few
+requests asks what else runs there. A count below the earlier report's belongs
+to a later tenure, since neither count wraps: begin again from it. Both counts
+are `null` in a report of a build that does not state them and in an entry that
+no owner built. No alarm reads them.
+
 **On a volume of 16,000 operations a second with a standby, plan at most
 [held] PUTs a second.** A standby's host is attached to the volume beside the
 owner's. One operation a body is then the most and no plan. One `io2` volume

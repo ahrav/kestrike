@@ -421,6 +421,79 @@ pub(crate) fn waiting_for_its_write(
     });
 }
 
+/// A turn in which the pass alone moved is busy, and a turn in which the pass waits for a command that is out at the
+/// device is idle. The case reads each kind of turn off the pass and off the owner's own counts.
+#[test]
+fn a_turn_that_moves_the_pass_alone_is_busy_and_one_that_waits_for_its_write_is_idle() {
+    staged_fresh(fresh_store(), |mut stage| {
+        let mut duties = capture_duties_under(&stage, policy_every(5_000_000));
+        let passing = Cell::new(false);
+        let held = Cell::new(None);
+        // Of each turn: its start, the pass behind it, the owner's counts behind it, and the busy and the whole
+        // time that stood at its start.
+        let mut turns = Vec::new();
+        let (served, _) = stage.serve_until(
+            |rounds, turn, stop| match held.get() {
+                None if passing.get() => {
+                    let mut commands = rounds.control.held().into_iter();
+                    if let Some(write) =
+                        commands.find(|held| held.operation == crate::storage::Operation::Write)
+                    {
+                        rounds.control.hold(write.token);
+                        held.set(Some((write.token, turn)));
+                    }
+                }
+                Some((token, from)) if turn == from + 40 => rounds.control.release(token),
+                Some((_, from)) if turn >= from + 200 && !passing.get() => {
+                    stop.store(true, Ordering::Release);
+                }
+                _ => {}
+            },
+            |owner, now| {
+                let exit = duties.turn(owner, now);
+                passing.set(duties.passing());
+                let (report, volume) = (owner.report(), owner.volume_report());
+                let counts = [
+                    report.received + report.sent,
+                    volume.reads_submitted + volume.reads_done + volume.reads_failed,
+                    volume.writes_submitted + volume.writes_done + volume.writes_failed,
+                    volume.metadata_submitted + volume.metadata_done + volume.metadata_failed,
+                    report.maintained + report.maintenance_refused,
+                ];
+                let pass = step_of(&duties.capture.as_ref().unwrap().pass);
+                let at = (pass, duties.stepping);
+                turns.push((now, at, counts, report.busy_us, report.wall_us));
+                exit
+            },
+        );
+        assert_eq!(served.exit, Exit::Stopped);
+        let (mut stepped, mut waited) = (0, 0);
+        for around in turns.windows(3) {
+            let [(_, before, had, ..), (from, at, has, busy, wall), next] = around else {
+                unreachable!("a window of three turns");
+            };
+            let (to, _, _, next_busy, next_wall) = next;
+            let length = to - from;
+            assert_eq!(next_wall - wall, length, "the turn at {from}");
+            let (moved, walking) = (has != had, at.0 == (1, None));
+            if !moved && before != at {
+                stepped += 1;
+                assert_eq!(next_busy - busy, length, "{before:?} to {at:?} at {from}");
+            }
+            let out = matches!(at.0, (4, Some(Unit::Written(_))));
+            if !moved && before == at && !walking {
+                waited += u64::from(out);
+                assert_eq!(next_busy - busy, 0, "{at:?} stands at {from}");
+            }
+        }
+        assert!(stepped > 0, "premise: the pass moved with no other count");
+        assert!(
+            waited > 10,
+            "premise: the pass waited for its write: {waited}"
+        );
+    });
+}
+
 pub(crate) fn walks<S, L>(duties: &Duties<'_, S, L, TestPlatform>) -> bool {
     (duties.capture.as_ref()).is_some_and(|capture| matches!(capture.pass, Pass::Walking { .. }))
 }

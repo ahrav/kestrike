@@ -542,6 +542,11 @@ pub struct OwnerReport {
     /// Gaps between successive turns' starts: entry `k` counts gaps of `2^k` to `2^(k+1)` microseconds, entry
     /// 0 also counts gaps under one microsecond, and the last entry every longer gap.
     pub poll_gaps: [u64; POLL_GAP_BUCKETS],
+    /// The time of the turns that did work (`TurnWork::worked`), in microseconds of the turns' clock. A turn lasts
+    /// until the next one starts, and counts here and in `wall_us` at that start, so this rises by no more than that.
+    pub busy_us: u64,
+    /// The time of all turns, counted in the same step.
+    pub wall_us: u64,
     /// What the owner held at the report.
     pub retained: RetainedCensus,
     /// `invalidations_full` counts calls to [`Owner::hold_invalidation`] that return `Contended` at
@@ -582,6 +587,34 @@ pub struct TurnSources {
     pub received: u64,
     pub sent: u64,
     pub published: u64,
+}
+
+/// What one turn of the owner's thread moved, each a plain count of that turn: datagrams received and sent, device
+/// commands of reads, writes and the metadata submitted and ended, verdicts taken back from the checks of fills and
+/// hits, maintenance calls that ran or were refused, and steps of the checkpoint's pass and of the suffix.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct TurnWork {
+    pub(crate) datagrams: u64,
+    pub(crate) commands: u64,
+    pub(crate) verdicts: u64,
+    pub(crate) upkeep: u64,
+    pub(crate) pass_steps: u64,
+}
+
+impl TurnWork {
+    /// Whether the turn did work: it moved one of the five. A turn that moved none is idle, one that found a command
+    /// still out at the device, read a clock, ran a timer or took a store lane's answer among them.
+    pub(crate) fn worked(&self) -> bool {
+        (self.datagrams | self.commands | self.verdicts | self.upkeep | self.pass_steps) != 0
+    }
+}
+
+/// The device commands of `volume` submitted so far and those that ended, in one sum.
+fn commands_moved(volume: &crate::storage::VolumeReport) -> u64 {
+    (volume.reads_submitted + volume.reads_done + volume.reads_failed)
+        + (volume.writes_submitted + volume.writes_done + volume.writes_failed)
+        + (volume.metadata_submitted + volume.metadata_done + volume.metadata_failed)
+        + (volume.following_sent + volume.following_ended)
 }
 
 /// What the owner holds at one report.
@@ -1020,6 +1053,10 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     last_poll_us: Option<u64>,
     turn_start: TurnSources,
     last_turn: TurnSources,
+    /// The running turn's verdicts of fills, maintenance calls and pass steps. The next turn's start adds the rest.
+    turn_work: TurnWork,
+    /// The volume's totals of commands moved and of hits' verdicts at the last turn's start.
+    volume_seen: (u64, u64),
     report: OwnerReport,
 }
 
@@ -2262,6 +2299,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             last_poll_us: None,
             turn_start: TurnSources::default(),
             last_turn: TurnSources::default(),
+            turn_work: TurnWork::default(),
+            volume_seen: (0, 0),
             report: OwnerReport::default(),
         })
     }
@@ -3471,8 +3510,8 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             grown_bytes: device.notes.grown.map(|grown| grown.now),
             unanswered: None,
             get_refusals: GetRefusals::of(&self.serve.report(), &self.parked.report()),
-            thread_busy_us: None,
-            thread_wall_us: None,
+            thread_busy_us: Some(self.report.busy_us),
+            thread_wall_us: Some(self.report.wall_us),
         })
     }
 
@@ -3527,8 +3566,24 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     /// The gap from the previous turn's start to `now_us` lands in its bucket, and the longest gap keeps that turn's sources. Gaps start at the second turn; the first gap sets the maximum even at zero, and a tie keeps the earlier maximum.
     fn observe_gap(&mut self, now_us: u64) {
+        let volume = (
+            commands_moved(self.volume.counters()),
+            self.volume.hit_verdicts(),
+        );
+        let (commands, verdicts) = std::mem::replace(&mut self.volume_seen, volume);
+        let counted = std::mem::take(&mut self.turn_work);
+        let worked = TurnWork {
+            datagrams: self.last_turn.received + self.last_turn.sent,
+            commands: volume.0.wrapping_sub(commands),
+            verdicts: counted.verdicts + volume.1.wrapping_sub(verdicts),
+            ..counted
+        }
+        .worked();
         if let Some(last) = self.last_poll_us {
             let gap = now_us.saturating_sub(last);
+            self.report.wall_us = self.report.wall_us.saturating_add(gap);
+            let busy = if worked { gap } else { 0 };
+            self.report.busy_us = self.report.busy_us.saturating_add(busy);
             let bucket = (gap.max(1).ilog2() as usize).min(POLL_GAP_BUCKETS - 1);
             self.report.poll_gaps[bucket] += 1;
             // A repeat hit rules out the first gap with a single counter check.
@@ -3756,6 +3811,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         self.volume.storage().await_runs(waiting, refused, now_us);
         self.volume.names_runs();
         let maintained = self.volume.storage().maintain(&mut work);
+        self.turn_work.upkeep += 1;
         self.put.maintained();
         #[cfg(test)]
         {
@@ -4921,6 +4977,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         #[cfg(test)]
         let mut left = VERDICTS_A_TURN.get();
         while let Some(verdict) = self.checks.take() {
+            self.turn_work.verdicts += 1;
             self.copied_out -= u32::from(verdict.place.copied());
             let table = verdict.place.table();
             if let Some(ended) = run.take_if(|open| *open != table) {
@@ -7890,6 +7947,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn verdicts_taken(&self) -> u64 {
         u64::from(self.checks.taken()) + self.volume.hit_verdicts()
+    }
+
+    /// Counts a step that the serving duties took of the checkpoint's pass or of the suffix in the running turn.
+    pub(crate) fn count_pass_step(&mut self) {
+        self.turn_work.pass_steps += 1;
     }
 
     /// The maintenance calls that the storage ran or refused.

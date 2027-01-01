@@ -348,7 +348,6 @@ impl HitChecks {
         }
     }
 
-    #[cfg(any(test, feature = "measure"))]
     fn given_back(&self) -> u64 {
         let told: u64 = self.lanes.iter().map(|lane| lane.told).sum();
         told - u64::from(self.out)
@@ -875,7 +874,6 @@ impl<P: super::super::os::Platform, D: super::super::device::Disk> super::Volume
     }
 
     /// The jobs of hits whose verdict the volume took back from the checking thread.
-    #[cfg(any(test, feature = "measure"))]
     pub(crate) fn hit_verdicts(&self) -> u64 {
         self.hits.as_ref().map_or(0, HitChecks::given_back)
     }

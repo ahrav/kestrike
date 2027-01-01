@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-writes-report-schema-17-with-the-time-of-the-owner-s-thread",
+  "kind": "contract-change",
+  "changed": "One record of verification/obligations.json. The invariant of host-report-schema-3-bounds-labels-and-readers spoke of a build that reads report schemas 9 to 17 and link versions 10 to 18 and writes 16 and 17, with no producer of thread_busy_us and thread_wall_us. The build writes schema 17 and version 18, and an owner states both counts from its first turn on. thread_wall_us is the time that passed on the owner's turn clock, and thread_busy_us the time of the turns that moved a datagram, a device command, a verdict, a maintenance call or the checkpoint's pass. A turn's whole length enters both counts at the start of the next turn, so between two reports of one tenure the busy count rises by no more than the whole one. Both start at 0 with the tenure.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "The change moves the two versions that a build writes to ones that the readers of its zone take since the build before it. a_turn_that_moves_a_datagram_or_a_command_is_busy_and_one_that_waits_for_the_device_is_idle, a_turn_that_only_maintains_or_only_takes_a_verdict_is_busy and a_turn_that_moves_the_pass_alone_is_busy_and_one_that_waits_for_its_write_is_idle hold each kind of turn to its length worked by hand, a_report_inside_a_long_turn_leaves_the_share_at_or_below_the_whole holds the share, a_relaunched_tenure_starts_its_counts_at_zero the restart, and an_owner_that_waits_for_its_volume_or_closes_states_its_thread_s_time an owner ahead of its service and behind its close."
+  }
+}

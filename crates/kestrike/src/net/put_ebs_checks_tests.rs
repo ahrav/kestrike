@@ -450,6 +450,68 @@ fn a_record_whose_command_ended_waits_for_its_last_verdict_on_the_waiting_upload
     }
 }
 
+/// A turn that only takes back the verdict of a hit's check is busy. The GET is cancelled while its sums wait, so the
+/// verdict that comes later moves no datagram and no command.
+#[test]
+fn a_turn_that_only_takes_back_a_hit_s_verdict_is_busy() {
+    let config = OwnerConfig {
+        maintain_work: 0,
+        caller_maintains: true,
+        ..OWNER
+    };
+    scene_roomy_on(JOINING, config, &PRINCIPALS, |mut scene| {
+        let mut takers = scene.owner.withhold_hits(1);
+        check_on(&mut scene, 1);
+        scene.owner.track_put_validation();
+        let object = payload(8_000, 4410);
+        let (upload, count) = started(&mut scene, 1, &object);
+        send_checked(&mut scene, upload, &object, 0..count);
+        until(&mut scene, "the object publishes", |scene| {
+            scene.owner.put_report().published == 1
+        });
+        scene.replies(PEER);
+        scene.turns(20);
+        let taken = scene.owner.verdicts_taken();
+        let get = scene.get(PEER, request(1, 2), NAME);
+        scene.inject(PEER, &get);
+        let handed = (0..1_000).any(|_| {
+            scene.turns(1);
+            scene.owner.uploads_and_hits_owed()[1] == [8_000]
+        });
+        assert!(handed, "premise: the hit's sums wait with the thread");
+        super::get_bytes_tests::cancel(&mut scene, PEER, &get);
+        scene.turns(20);
+        let counts = |scene: &Scene<'_, '_>| {
+            let (report, volume) = (scene.owner.report(), scene.owner.volume_report());
+            let reads = volume.reads_submitted + volume.reads_done + volume.reads_failed;
+            (
+                report.received,
+                report.sent,
+                reads,
+                volume.metadata_submitted + volume.metadata_done,
+            )
+        };
+        let busy = |scene: &Scene<'_, '_>| scene.owner.report().busy_us;
+        let (before, idle) = (counts(&scene), busy(&scene));
+        scene.turns(5);
+        assert_eq!(
+            (counts(&scene), busy(&scene)),
+            (before, idle),
+            "a wait for the sums"
+        );
+        assert!(
+            takers[0].take_one(),
+            "premise: the hit's sums stood to be made"
+        );
+        scene.turns(1);
+        let now = scene.owner.verdicts_taken();
+        assert_eq!(now, taken + 1, "premise: the turn took it");
+        scene.turns(1);
+        assert_eq!(counts(&scene), before, "premise: the verdict alone moved");
+        assert_eq!(busy(&scene), idle + 100, "the turn of the verdict");
+    });
+}
+
 #[test]
 fn an_upload_s_fragment_beside_a_hit_whose_sums_wait_goes_to_the_thread_that_owes_no_byte() {
     scene_roomy_on(JOINING, OWNER, &PRINCIPALS, |mut scene| {

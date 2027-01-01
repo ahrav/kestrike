@@ -354,6 +354,8 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             deadline: Some(40),
             followers: Some(41),
         },
+        thread_busy_us: Some(4_200_000),
+        thread_wall_us: Some(10_500_000),
         ..bare("vol-0a", RecordedRole::Owner)
     };
     (host, vec![entry])
@@ -785,6 +787,8 @@ fn entry_view(e: &VolumeEntry) -> Value {
             "busy": g.busy, "peer": g.peer, "table": g.table, "reads": g.reads, "deadline": g.deadline,
             "followers": g.followers,
         },
+        "thread_busy_us": e.thread_busy_us,
+        "thread_wall_us": e.thread_wall_us,
     });
     let mut view = authority;
     for part in [recovery, counts, latest] {
@@ -1064,7 +1068,7 @@ fn assert_labels_match(
 
 /// The count fields of the contract and the reset identity their field documentation gives each: the writer boot for
 /// the sequence, the detector's nominations and the recovery attempts, and the tenure for the other entry counts.
-const COUNTS: [(&str, &str); 39] = [
+const COUNTS: [(&str, &str); 41] = [
     ("sequence", "writer.boot"),
     ("detector.nominations", "writer.boot"),
     ("other_version_frames", "writer.boot"),
@@ -1104,6 +1108,8 @@ const COUNTS: [(&str, &str); 39] = [
     ("entries.get_refusals.reads", "tenure"),
     ("entries.get_refusals.deadline", "tenure"),
     ("entries.get_refusals.followers", "tenure"),
+    ("entries.thread_busy_us", "tenure"),
+    ("entries.thread_wall_us", "tenure"),
 ];
 
 /// `base` with each value of each recovery-part table in turn.
@@ -1637,6 +1643,7 @@ fn fields_and_fixtures() {
         ("entry_device", DEVICE_COUNTS),
         ("entry_unanswered", UNANSWERED),
         ("entry_gets", GET_COUNTS),
+        ("entry_thread", THREAD_TIMES),
         ("second_owner", second_len(SCHEMA)),
         ("tag", TAG_LEN),
         ("max_entries", MAX_ENTRIES),
@@ -2155,6 +2162,10 @@ fn fields_and_fixtures() {
                 deadline: Some(0),
                 followers: Some(0),
             },
+            // The first turn ran at 0 and the last one 100 us ahead of the view. The cases of the owner's turns
+            // hold the busy part.
+            thread_busy_us: Some(owner.report().busy_us),
+            thread_wall_us: Some(observed - 100),
             ..bare("vol-0a", RecordedRole::Owner)
         };
         assert_eq!(
@@ -2902,6 +2913,7 @@ mod field_by_field {
         let (peer, table) = (wide(r.u32()?), wide(r.u32()?));
         let (reads, deadline) = (wide(r.u32()?), wide(r.u32()?));
         let followers = wide(r.u32()?);
+        let (thread_busy_us, thread_wall_us) = (take_u64(r)?, take_u64(r)?);
         Ok(VolumeEntry {
             volume,
             shard,
@@ -2988,8 +3000,8 @@ mod field_by_field {
                 deadline,
                 followers,
             },
-            thread_busy_us: None,
-            thread_wall_us: None,
+            thread_busy_us,
+            thread_wall_us,
         })
     }
     fn take_exit(r: &mut Bytes<'_>) -> Result<Option<Exit>, ReportError> {
@@ -3091,8 +3103,8 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x0110 },
-            // Schema 17 is one that the reader takes, over a longer entry.
+            4 => ReportError::Schema { found: 0x0111 },
+            // Schema 16 is one that the reader takes, over a shorter entry.
             5 => ReportError::Length,
             _ if at == HEADER_LEN - 2 || at == HEADER_LEN - 1 => ReportError::Length,
             _ => ReportError::Tag,
@@ -7469,10 +7481,10 @@ fn answers() -> (String, [usize; 3]) {
 /// The digest moves alone where [`answer_bases`] changes and the decoder does not. The case below states when a
 /// changed answer moves it.
 const ANSWERS: (u16, u16, u16, &str) = (
-    16,
     17,
     17,
-    "8c1e8ed1c678476ecd5d7eb49e0e98382a4eab25da2c75b9b95e7a9a99253df1",
+    18,
+    "0c1a3b62f2e2fe2855aba0dd64655339c77e878257924b591529dc1ac381285a",
 );
 
 #[test]
@@ -7546,8 +7558,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    16,
-    "ef14208d0d00290c4f8c72d1856dc8ff6d35946c65bdb626d47be650afad9f1f",
+    17,
+    "22ed2cf402188903ba3acba8558092957c7f60a8ce5bbd36591dda3c28ba58ce",
 );
 
 #[test]
@@ -7669,7 +7681,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 17), 16, (10, 18), 17),
+        ((9, 17), 17, (10, 18), 18),
         "HELD states schemas 9 to 17, which statuses of link versions 10 to 18 carry"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
@@ -7797,9 +7809,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let mut planted = contract.clone();
         let labels = planted["labels"][table].as_array_mut().unwrap();
         labels.push("a-later-label".into());
-        let (held, found) = (pins[7].0, pins[7].0 + 1);
+        let (held, found) = (pins[8].0, pins[8].0 + 1);
         let refusal = format!(
-            "`{table}` lists {found} labels where schema 16 holds {held}; a label joins a table under a new number \
+            "`{table}` lists {found} labels where schema 17 holds {held}; a label joins a table under a new number \
              alone: the report takes schema 18 and the link version 19, and `Tables::at` and `HELD` state each \
              table at that schema"
         );
