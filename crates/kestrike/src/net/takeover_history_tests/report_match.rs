@@ -123,7 +123,7 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use super::*;
-use crate::failover::records::Layout;
+use crate::failover::records::{Layout, Suffix as Recorded};
 use crate::oracle::{OpId, RuleText, Violation};
 use crate::storage::checkpoint::Plant;
 use crate::storage::device::sim::{Attempt, Captured};
@@ -179,11 +179,11 @@ pub(super) struct Load {
     slot: Result<Range<u32>, &'static str>,
     unread: Vec<u32>,
     failed: (Vec<u32>, Vec<u64>),
-    /// The device units of the journal blocks that the load read below their suffix's certified end: each at or above
-    /// the record's cut and within one region of the suffix's start, outside which no replay reads and an LSN shares
-    /// its unit with one a region away, whose unit the tenure's device delivered in a read with success
-    /// ([`Serving::journal`]). None where `slot` names no unit: the units are those of the fixture's layout, which
-    /// places no block of a load that read under another one.
+    /// The device units of the journal blocks that the load read twice below their suffix's certified end: each at or
+    /// above the record's cut and within one region of the suffix's start, outside which no replay reads and an LSN
+    /// shares its unit with one a region away, whose unit the tenure's device delivered in two reads with success
+    /// ([`Serving::journal`], [`confirmed_blocks`]). None where `slot` names no unit: the units are those of the
+    /// fixture's layout, which places no block of a load that read under another one.
     journal: Vec<u32>,
     /// Whether the device's capture held every event when `activate` noted the load: it passed no bound, it
     /// holds as many submitted commands as the device accepted, by its count now and since it was built, and the
@@ -287,6 +287,23 @@ fn failed_ranges(capture: &[BoundaryEvent], events: &[Captured]) -> Vec<Range<u6
     delivered(&once, false)
 }
 
+/// The device units of the journal blocks of `suffixes` below each one's certified end, at or above `from`, that two
+/// ranges of `read` cover whole. The loader reads a block that failed its checks a second time, so one delivered read
+/// is no confirmed damage.
+fn confirmed_blocks(read: &[Range<u64>], from: u64, suffixes: &[Recorded]) -> Vec<u32> {
+    let certified = suffixes.iter().flat_map(|suffix| {
+        let end = suffix.certified.min(suffix.start.saturating_add(region()));
+        suffix.start.max(from)..end
+    });
+    let units = certified.map(block_unit);
+    units.filter(|&unit| read_twice(read, unit)).collect()
+}
+
+/// Whether two ranges of `read` cover device unit `unit` whole.
+fn read_twice(read: &[Range<u64>], unit: u32) -> bool {
+    undelivered(read, &(unit..unit + 1), 2).is_empty()
+}
+
 /// Whether one range of `read` covers device unit `unit` whole.
 fn read_whole(read: &[Range<u64>], unit: u32) -> bool {
     undelivered(read, &(unit..unit + 1), 1).is_empty()
@@ -351,13 +368,7 @@ impl Load {
             true => suffixes.as_slice(),
             false => &[],
         };
-        let certified = (suffixes.iter())
-            .flat_map(|suffix| {
-                let end = suffix.certified.min(suffix.start.saturating_add(region()));
-                suffix.start.max(*from)..end
-            })
-            .map(block_unit);
-        let journal = certified.filter(|&unit| read_whole(&read, unit)).collect();
+        let journal = confirmed_blocks(&read, *from, suffixes);
         let failures = failed_ranges(&boundary, &device.events);
         let lost = |unit: &u32| touches(&failures, *unit);
         let replayed = suffixes.iter().enumerate().flat_map(|(level, suffix)| {
@@ -899,7 +910,7 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
 /// [`Load::refused_on`] names the journal block of a refused load only where the load's report counts a damaged
 /// suffix, its device delivered a read of the block and a recorded fault names it, on the history of a [`suffixed`]
 /// shard whose certified removal block is flipped
-/// with its damage row. The load read both certified blocks, and the flipped one is named. No block is named once one
+/// with its damage row. The load read both certified blocks, the flipped one twice, and that one is named. No block is named once one
 /// of these departs: the load's outcome, each figure of the report the condition reads, the capture, the cut or the
 /// layout of the note. Ahead of the load the rows name the block where its damage row stands behind the cut's record
 /// and behind each restore from the cut, an earlier activation of the cut between them or not. A lie to the load
@@ -914,7 +925,7 @@ fn a_wrong_figure_of_a_loads_report_over_a_right_set_fails_by_the_leg_that_names
 /// rewritten to the first cut, which the load did not activate, the history fails "a retained entry outside every
 /// damage set was lost on host loss".
 ///
-/// The note holds the blocks the load read below their suffix's certified end. Over an uncertified suffix, whose
+/// The note holds the blocks the load read twice below their suffix's certified end. Over an uncertified suffix, whose
 /// block the load read, it holds the earlier suffix's certified block alone. A certified block that the device
 /// delivered to no read is none of them, and neither is one below the record's cut, though the device delivered a
 /// read of its unit.
@@ -923,8 +934,13 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     let region = region();
     let (removal, replacement) = (block_unit(2 * region - 1), block_unit(region));
     let (mut landed, _) = suffixed(1, Suffix::Landed, Chain::Short);
+    landed.corrupt(replacement);
+    landed.corrupt(removal);
     let noted = serve_taken(&mut landed, c_host(), |_, serving, outcome| {
-        assert_eq!(outcome, MetadataOutcome::Open);
+        assert_eq!(
+            outcome,
+            MetadataOutcome::Unloadable(LoadRefusal::StaleWrite)
+        );
         let (from, suffixes) = serving.journal;
         let mut earlier = suffixes.as_slice()[0];
         (earlier.certified, earlier.end) = (region + 2, region + 2);
@@ -995,7 +1011,7 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     let outcome = serve_taken(&mut world, c_host(), |_, _, outcome| outcome);
     assert_eq!(outcome, stale);
     let load = world.loads[0].clone();
-    assert_eq!(load.journal, [replacement, removal]);
+    assert_eq!(load.journal, [removal]);
     assert_eq!(load.refused_on(&world.events, stale), [removal]);
     let others = [
         MetadataOutcome::Open,
@@ -1048,6 +1064,8 @@ fn a_refused_load_names_a_block_only_where_its_report_its_reads_and_a_recorded_f
     };
     let restored = || restored_from(cut);
     let slot = row_unit(world.a.named, 0);
+    let load = both.loads[0].clone();
+    assert_eq!(load.journal, [replacement, removal]);
     // The rows ahead of the load's activation, the units of the load's lies and the units named.
     type Placed<'a> = (&'a str, Vec<Event>, &'a [u32], &'a [u32]);
     let placed: [Placed<'_>; 13] = [
@@ -1272,6 +1290,93 @@ fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_
     assert!(!world.events.iter().any(entered));
 }
 
+const LOST: (Obligation, &str) = (
+    Obligation::Restart,
+    "a retained entry outside every damage set was lost on host loss",
+);
+
+/// The units of the removal's and the replacement's certified blocks of a [`suffixed`] shard.
+fn certified_units() -> (u32, u32) {
+    (block_unit(2 * region() - 1), block_unit(region()))
+}
+
+/// A [`suffixed`] shard whose two suffixes are certified, behind `harm` and behind C's load of it, which refuses
+/// `Unloadable(StaleWrite)`, with the ranges that C's device delivered whole reads of.
+fn refused_load(harm: impl FnOnce(&mut World)) -> (World, Vec<Range<u64>>) {
+    let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
+    harm(&mut world);
+    let read = serve_taken(&mut world, c_host(), |_, serving, outcome| {
+        let stale = MetadataOutcome::Unloadable(LoadRefusal::StaleWrite);
+        assert_eq!(outcome, stale);
+        read_ranges(&crate::net::adapters::boundary(&serving.control.capture()))
+    });
+    (world, read)
+}
+
+fn row_units(world: &World) -> Vec<u32> {
+    let rows = refusal_rows(world).into_iter();
+    rows.map(|(.., unit)| unit).collect()
+}
+
+fn assert_each_member_excused(world: &World) {
+    let whole = account(world.judged());
+    let counts = (whole.members, whole.served, whole.excused.len());
+    assert_eq!(counts, (3, 0, 3));
+}
+
+/// A load that read its damaged block once has confirmed no damage, so it gets no refusal row. The flipped removal
+/// block of the history was read twice, and the history passes with each member excused. The note of a loader that reads
+/// a block once holds the same report over the same capture short of the second read: no row names the block, and the
+/// history fails "a retained entry outside every damage set was lost on host loss".
+#[test]
+fn a_load_that_read_its_damaged_block_once_gets_no_refusal_row() {
+    let (removal, _) = certified_units();
+    let (mut world, mut read) = refused_load(|world| world.corrupt(removal));
+    assert_eq!(row_units(&world), [removal]);
+    assert_each_member_excused(&world);
+    let certified = restart_tests::shard_now(&world.records).ancestry;
+    let confirmed = |read: &[Range<u64>]| confirmed_blocks(read, 0, certified.as_slice());
+    assert_eq!(confirmed(&read), [removal]);
+    let second = (read.iter()).rposition(|of| read_whole(std::slice::from_ref(of), removal));
+    read.remove(second.expect("the confirming read"));
+    assert!(read_whole(&read, removal), "the first read");
+
+    let load = &mut world.loads[0];
+    load.journal = confirmed(&read);
+    let (tenure, stale) = (load.tenure, LoadRefusal::StaleWrite);
+    let named = load.refused_on(&world.events, MetadataOutcome::Unloadable(stale));
+    (world.events).retain(|event| !matches!(event, Event::LoadRefused { .. }));
+    let rows = named.into_iter().map(|unit| Event::LoadRefused {
+        tenure,
+        cut: CUT,
+        unit,
+    });
+    world.events.extend(rows);
+    assert_eq!(violated(world.judged()), LOST);
+}
+
+/// A fault that the injector undid explains no refusal. Two flips of the removal's block put its bytes back, so the
+/// load reads the block once, and the replacement's block, flipped with no damage row, fails the load: no row names the
+/// removal's block, and the history fails "a retained entry outside every damage set was lost on host loss". A third
+/// flip damages the block again, its row names it, and the history passes with each member excused.
+#[test]
+fn a_block_that_the_injector_repaired_gets_no_refusal_row() {
+    let (removal, replacement) = certified_units();
+    let flipped = |flips: usize| {
+        let harmed = refused_load(|world| {
+            (0..flips).for_each(|_| world.corrupt(removal));
+            world.flip(replacement);
+        });
+        harmed.0
+    };
+    let repaired = flipped(2);
+    assert_eq!(row_units(&repaired), [0; 0]);
+    assert_eq!(violated(repaired.judged()), LOST);
+    let damaged = flipped(3);
+    assert_eq!(row_units(&damaged), [removal]);
+    assert_each_member_excused(&damaged);
+}
+
 /// A load that read under another layout than the note's, or whose suffix runs past the region, gets no refusal row:
 /// the history of each fails the retention rule by its rows alone, though the load read the damaged replacement block
 /// of a [`suffixed`] shard and a damage row names it.
@@ -1279,8 +1384,8 @@ fn a_refused_load_is_unread_only_on_the_failed_units_it_needs_and_as_its_report_
 /// In the first and the third the fixture's layout becomes another one behind the attach, under which the removal's
 /// LSN has the unit of the replacement's block, so a note that placed blocks by it would hold that unit under a wrong
 /// LSN: the note holds none. In the second and the third A's certified suffix ends one block past the region from its
-/// start, and the load ends `Unloadable(Unreadable)`: the second's note holds each LSN of the region once and not the
-/// one behind it, which has the unit of the suffix's first block.
+/// start, and the load ends `Unloadable(Unreadable)`: the second's note holds each LSN of the region whose block the
+/// load read twice, and not the one behind it, which has the unit of the suffix's first block.
 #[test]
 fn a_load_of_another_layout_or_of_an_overlong_suffix_gets_no_refusal_row() {
     use crate::storage::warm_sim::{regioned, shard_store_with};
@@ -1289,11 +1394,12 @@ fn a_load_of_another_layout_or_of_an_overlong_suffix_gets_no_refusal_row() {
         "a retained entry outside every damage set was lost on host loss",
     );
     let region = region();
-    let replacement = block_unit(region);
+    let (removal, replacement) = certified_units();
     for (other, overlong) in [(true, false), (false, true), (true, true)] {
         let name = format!("another layout {other}, an overlong suffix {overlong}");
         let (mut world, _) = suffixed(1, Suffix::Certified, Chain::Short);
         world.corrupt(replacement);
+        world.corrupt(removal);
         let record = restart_tests::shard_now(&world.records);
         let mut suffixes = record.ancestry.as_slice().to_vec();
         let own = suffixes.last_mut().expect("A's suffix");
@@ -1304,7 +1410,11 @@ fn a_load_of_another_layout_or_of_an_overlong_suffix_gets_no_refusal_row() {
             world.records = shard_store_with(world.a.named, false, record.attempts, journal);
             fence_page_zero(&world.records);
         }
-        let read: Vec<u32> = [region].into_iter().chain(within).map(block_unit).collect();
+        // The load reads the two flipped blocks twice and each other one once.
+        let read = [region].into_iter().chain(within).map(block_unit);
+        let read = read.filter(|unit| [removal, replacement].contains(unit));
+        let read: Vec<u32> = read.collect();
+        assert_eq!(read, [replacement, removal, replacement]);
         let (taken, _) = world.takeover(c_host());
         let taken = taken.expect("the takeover");
         let mut changed = None;
