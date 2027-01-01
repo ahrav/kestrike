@@ -112,7 +112,7 @@ number, and the exits of `stop` and `status` show nothing of it. Status 0: the d
 start tries a warm open where a checkpoint stands. Statuses 2 and 9 wait for an operator, as the unit's rules below
 state. An end that is missing, that a signal made or that names another start proves nothing: neither start nor reset on
 it, and escalate. An owner that cannot prove its devices stopped ends by itself where its configuration lists its host
-as one that may run with no IOMMU and its start read no IOMMU that contains its devices: with status 13, or, for an owner of a single volume whose bring-up returned its report, with status 1 where its start was refused, with status 6 where its incarnation ended on a fault and with status 9 where its store cycle ended; where a line of that run was not written whole, status 8 stands ahead of 13. The
+as one that may run with no IOMMU and its start read no IOMMU that contains its devices: with status 13, or, for an owner of a single volume whose bring-up returned its report, with status 1 where its start was refused, with status 3 where its incarnation ended as a rerun with no plan, with status 4 where it ended held, with status 6 where it ended on a fault and with status 9 where its store cycle ended; where a line of that run was not written whole, status 8 stands ahead of 13. The
 end removes neither its files nor the mark of the boot, and a next start that finds the mark takes the proofs below; [RB-hold-device](RB-hold-device.md#an-owner-that-prints-no-stop-is-shown-of)
 gives the act for its line. On every other host it keeps its process, `status` prints that start with
 `phase=KeepsCustody`, and the unit ends it by force at its stop timeout of 150 s.

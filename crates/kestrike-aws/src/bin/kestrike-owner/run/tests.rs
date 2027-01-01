@@ -127,7 +127,7 @@ const USAGE: &str = concat!(
     "left the records naming the tenure; the next incarnation resolves its role from the records\n",
     "  13  a stop of a device was not proven on a host that may run without an IOMMU, inside the ",
     "incarnation's stop, at a deadline, behind an unwind or in the release behind the run's end, which ",
-    "the line names and whose status this one replaces, but for statuses 1, 6 and 9; where that ",
+    "the line names and whose status this one replaces, but for statuses 1, 3, 4, 6 and 9; where that ",
     "release or an unwind ends the run of one volume and a line was not written whole, status 8 stands ",
     "ahead of this one: a next start that finds the mark of the boot proves the devices quiet or asks ",
     "for a reboot of the host, and one that finds none goes on\n",
@@ -3965,21 +3965,22 @@ const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner
                           on where it finds none";
 
 /// Each end with no proven stop of a device, on a listed host, by its end and the words its line opens with.
-/// Three ends keep their own: a start that was refused; a cycle's end, since the operator's reset is owed
-/// first; and a fault, which is no orderly end and whose status names the label its starter's record keeps.
-/// Every other body that returned ends as a left device whatever its own end was: an incarnation that a
-/// stop ended, one whose tenure ended as planned, a rerun, a hold, a deposal, and a standby's run, which
-/// returns its transport with no stop, each behind a release held at the registration's undo. A stopped
-/// body ends so as well where the undo itself refused, behind the stages a release runs ahead of it. The
-/// line keeps the body's own words and the held stage ahead of the words of reach. The stopped body behind
-/// a release that is held past both proven stops and the undo leaves no device in reach: it is released
-/// with the incarnation's end, and the reading says that the owner lock stays with the process.
+/// An end that reads as orderly does not stand over a left device: a stopped body, a tenure that ended as
+/// planned, a deposal and a standby's run, which returns its transport with no stop, each behind a release
+/// held at the registration's undo, end as a left device. An end whose label a reader acts on keeps its
+/// own: a rerun that is not planned, a hold and a fault, behind the same release. So do a start that was
+/// refused and a cycle's end, since the operator's reset is owed first. A stopped body ends as a left
+/// device as well where the undo itself refused, behind the stages a release runs ahead of it. The line
+/// keeps the body's own words and the held stage ahead of the words of reach. The stopped body behind a
+/// release that is held past both proven stops and the undo leaves no device in reach: it is released with
+/// the incarnation's end, and the reading says that the owner lock stays with the process.
 ///
 /// A reading that ends a stopped body alone as a left device fails the rows of the planned end, of the
-/// rerun, of the hold, of the deposal and of the standby's run. One that ends every left device so fails
-/// the rows of a refused start, of the lost cycle and of the fault. One that ends a left device so for the
-/// port's cause alone fails the row of the undo that refused. One that reads each held release of a listed
-/// host as a left device fails the released end.
+/// deposal and of the standby's run. One that ends every left device so fails the rows of a refused start,
+/// of the lost cycle, of the fault, of the rerun and of the hold. One that keeps the end of every body that
+/// an exit ended fails the rows of the stopped body, of the planned end and of the deposal. One that ends a
+/// left device so for the port's cause alone fails the row of the undo that refused. One that reads each
+/// held release of a listed host as a left device fails the released end.
 #[test]
 fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host() {
     use ReleaseStage::{
@@ -4102,13 +4103,13 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
                 state(),
                 &[CallerStop, PortStop],
             ),
-            End::Left,
+            End::Rerun,
             "ended rerun: Rerun(ControllerEvent); its release is held at Undo".to_owned(),
         ),
         (
             "the undo behind a hold",
             ended(whole(held.clone()), Undo, state(), &[CallerStop, PortStop]),
-            End::Left,
+            End::Held,
             format!("ended held: {held:?}; its release is held at Undo"),
         ),
         (

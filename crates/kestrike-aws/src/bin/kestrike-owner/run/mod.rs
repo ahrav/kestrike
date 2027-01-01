@@ -50,7 +50,8 @@
 //!    last line names the lift's refusal, both handoffs are drained, and the status names the end. Behind an
 //!    end that left a device in reach of memory on a listed host (`DmaObserved::listed`) the mark and the
 //!    start's files stay, and the process ends with status 13, whatever end the run's line names; a start
-//!    that was refused keeps status 1, a fault status 6 and the end of a store cycle status 9.
+//!    that was refused keeps status 1, a rerun that is not planned status 3, a hold status 4, a fault status
+//!    6 and the end of a store cycle status 9.
 //!
 //! What a run keeps:
 //!
