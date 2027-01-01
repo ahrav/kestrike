@@ -346,15 +346,18 @@ them at one moment, can each end at 1 by the third.
 `TimeoutStopSec` is how long the service manager waits, from the stop's
 signal, before it kills the process. It bounds no stop of the program.
 `--teardown-ms` covers the release from its first stage through the
-environment's finish, the port's stop and the pools' release among them,
-where the release's watchdog thread starts: behind it the client is asked
-to contain and parks, and it ends no stage that is under way. By the sums
-of the source's constants, which are no readings of a run, the port's stop
-waits at most 8.19 s where the function's own reset is shown and 29.18 s
-where the kernel's reset follows it. Its driver's native calls and the
-caller's stop come on top,
-and the value is set above them: a `--teardown-ms` below those figures can
-park a client whose stop was right and slow. A stop that reaches
+checkpoint of the environment's finish, the port's stop and the pools'
+release among them, where the release's watchdog thread starts: behind it
+the client is asked to contain and parks, and it ends no stage that is
+under way. By the sums of the source's constants, which are no readings of
+a run, the pauses the port's stop asks for sum to 8.19 s on the road where
+the function's own reset is shown behind every pause of its waits, and to
+30.17 s on the longest road counted, where that reset is not shown once its
+read-back's wait has run out and the kernel's reset follows with every
+pause of its clear, of its 21 read-backs and between them. Its driver's
+native calls, the kernel's write of the reset and the caller's stop come on
+top, and the value is set above them: a `--teardown-ms` below such a sum
+can park a client whose stop was right and slow. A stop that reaches
 a start behind its signal guard and ahead of ready first waits out the rest
 of the bring-up. `--teardown-ms` and `--recovery-ms` each take 1000 to
 86400000,
@@ -398,8 +401,10 @@ contains the device. A client asked to contain first writes the native log
 of its environment's initialization, the drivers' probe report, on the error
 stream, as a best effort of at most two seconds: the journal can hold that
 log whole, in part or not at all, one line of it can stand behind the park's
-lines or inside them, and the park follows in each case. As it parks, the client makes at most one attempt at a
-line that ends `custody stays held until the host is contained`, so a
+lines or inside them, and the park follows in each case. Each call that parks makes at most one attempt at a
+line that ends `custody stays held until the host is contained`: the port,
+the starter and the watchdog's worker can each park, so a journal can hold
+the line more than once, and custody is kept whatever the count. A
 journal without that line shows nothing, and a client that a quit did not
 end need not have parked yet. The same attempt writes a second
 line:

@@ -550,9 +550,9 @@ impl CallerStage<TestPlatform> for Controller<'_> {
     /// A refused attach whose rollback ended its lease leaves the
     /// registration as it found it. One whose rollback detach the device
     /// refused leaves the controller's lease counted with no driver to stop
-    /// it: the release counts that lease behind the stop of the functions and
-    /// holds at the undo's stage with the arena mapped, the undo itself not
-    /// attempted.
+    /// it: the release counts that lease behind its port's stop stage, where
+    /// that stage is proven, and holds at the undo's stage with the arena
+    /// mapped, the undo itself not attempted.
     fn attach(&mut self, registration: &mut ArenaRegistration<'_>) -> Result<(), String> {
         // The pair the case's authority carries.
         let own = crate::storage::gate_fixture::own();

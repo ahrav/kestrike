@@ -4299,11 +4299,11 @@ fn the_native_close_stage_returns_what_the_port_s_close_returns() {
 /// call, behind its refusal, with the watchdog's worker left in its wait:
 /// only a read of the clock at the stage's return finds the deadline, and
 /// the watchdog asks the supervisor to contain once before the release
-/// returns. The port's stop that stays unproven has asked it once by then,
-/// on the calling thread, so that release asks twice.
+/// returns. The port's stop, which fails in that release, has asked it
+/// once by then, on the calling thread, so that release asks twice.
 /// The control, the same refusal with the deadline's time left, holds at
-/// the same stage with the same cause, and nothing but the unproven stop
-/// asks for containment.
+/// the same stage with the same cause, and nothing but the port whose stop
+/// failed asks for containment.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -4361,7 +4361,7 @@ fn a_watched_release_stage_that_refuses_behind_its_deadline_is_contained_with_it
             };
             assert_eq!(ended.release, Err(held), "{plant:?}: its own cause");
             assert_eq!(process.stages.armed, 1, "{plant:?}: one watchdog");
-            // The port's stop that stays unproven asks on the calling thread, whatever the deadline.
+            // The port's stop that fails in the release asks on the calling thread, whatever the deadline.
             let unproven = u32::from(stage == ReleaseStage::PortStop);
             assert_eq!(
                 process.supervisor.requests(),
@@ -4858,8 +4858,10 @@ fn a_port_the_body_stopped_releases_from_its_own_proof() {
 /// The stop proof of a port the body hands back stays the port's: a body
 /// that takes it leaves the release's stop without one, so the release
 /// holds at the port's stop with every pool, the registration and the arena
-/// held, and nothing asks for containment, since the stop was proven. The
-/// release calls no stop of the stopped port.
+/// held. With the teardown's deadline not passed, nothing asks for
+/// containment: the port's stop was proven ahead of the release, so the
+/// port asks nothing, and no stop of it fails in the release. The release
+/// calls no stop of the stopped port.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"

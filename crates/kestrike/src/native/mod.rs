@@ -53,9 +53,12 @@
 //!   returns, so under a supervisor that parks it does not return. One held
 //!   where a start that claimed no function and attached no port could not
 //!   prove the stop of a
-//!   function its environment was allowed asks nothing and returns, and
+//!   function its environment was allowed asks nothing and returns with
+//!   the teardown's deadline not passed, and
 //!   so does one held where a start whose caller claimed its network
-//!   function attached no port and that claim's stop was not shown. A
+//!   function attached no port and that claim's stop was not shown. Behind
+//!   the deadline the teardown watchdog asks for each of the two as well,
+//!   and under a supervisor that parks that release does not return. A
 //!   process starts once.
 //! - [`run_client`] is the program `kestrike-client`: a start of a hosted
 //!   client through [`hosted::start`]'s own path over that composition,
@@ -129,9 +132,9 @@
 //!   stop of the port that does not return is contained as a stalled undo
 //!   is, and a hold whose stage asked nothing has the supervisor asked all
 //!   the same where the release passed its deadline by then. Where it
-//!   cannot start, the release makes its stops with no watch and is held at
-//!   the undo, or at the environment's finish where it made no
-//!   registration.
+//!   cannot start, the release makes its stops with no watch and, where no
+//!   earlier stage refused, is held at the undo, or at the environment's
+//!   finish where it made no registration.
 //! - The environment's probe of a network function turns its bus mastering
 //!   on and programs three pieces of the environment's own hugepage memory
 //!   into it that the device writes: the admin completion queue, the event

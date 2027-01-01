@@ -638,10 +638,14 @@ typedef struct kestrike_slot {
  * `teardown_us` is the deadline of the release's watched steps, which
  * stands from the release's first stage where its watchdog's thread
  * starts. By the sums of the source's constants, which are no readings
- * of a run, the stop of the port waits at most 8.19 s where the
- * function's own reset is shown and 29.18 s where the kernel's reset
- * follows it. The driver's native calls and the caller's stop come on
- * top, and the value is set above them.
+ * of a run, the pauses the stop of the port asks for sum to 8.19 s on
+ * the road where the function's own reset is shown behind every pause
+ * of its waits, and to 30.17 s on the longest road counted, where that
+ * reset is not shown once its read-back's wait has run out and the
+ * kernel's reset follows with every pause of its clear, of its 21
+ * read-backs and between them. The driver's native calls, the kernel's
+ * write of the reset and the caller's stop come on top, and the value
+ * is set above them.
  */
 typedef struct kestrike_config {
 	uint32_t size;

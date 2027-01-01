@@ -712,10 +712,10 @@ fn the_page_edge_wrapper_answers_for_its_role_as_the_stage_it_wraps_does() {
 /// proof, the receive, header and payload pools, the registration's undo,
 /// the port's close, the role's detach, the environment's finish, the
 /// view's drop and the arena's release, in that order. One teardown
-/// watchdog of 60 seconds covers the undo, the port's close, the role's
-/// detach and the environment's finish together: a stage of those four
-/// does not run once it expired, the release then holds, and the case
-/// fails.
+/// watchdog of 60 seconds covers the release from its first stage, the
+/// role's stop proof, through the checkpoint of the environment's finish,
+/// where its thread starts: a stage of those does not begin once it
+/// expired, the release then holds, and the case fails.
 ///
 /// # Panics
 ///

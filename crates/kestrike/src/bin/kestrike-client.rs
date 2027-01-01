@@ -857,7 +857,7 @@
 //! pending requests, then waits out the device's own admin timeout and, where
 //! a reset of the port is pending, the reset's register-read timeouts,
 //! the pools' release, and the stages behind them through the
-//! environment's finish; up to two
+//! checkpoint of the environment's finish; up to two
 //! seconds, behind that deadline's disarm, for the native libraries'
 //! queued log lines; the count
 //! ahead of the arena's release, under no deadline of the program; the
@@ -870,7 +870,7 @@
 //! host to schedule the process and on its I/O to make progress, the four
 //! seconds bound the start's two waits on its readers and no other step,
 //! and the
-//! stop timeout is no fence for a stop the device does not prove. By the sums of the source's constants, which are no readings of a run, the port's stop waits at most 8.19 s where the function's own reset is shown and 29.18 s where the kernel's reset follows it; its driver's native calls and the caller's stop come on top, and a `--teardown-ms` is set above them. The counts are the host's free hugepages,
+//! stop timeout is no fence for a stop the device does not prove. By the sums of the source's constants, which are no readings of a run, the pauses the port's stop asks for sum to 8.19 s on the road where the function's own reset is shown behind every pause of its waits, and to 30.17 s on the longest road counted, where that reset is not shown once its read-back's wait has run out and the kernel's reset follows with every pause of its clear, of its 21 read-backs and between them; its driver's native calls, the kernel's write of the reset and the caller's stop come on top, and a `--teardown-ms` is set above them. The counts are the host's free hugepages,
 //! not pages this process owns: they show this start's release only while
 //! no other user of hugepages takes, returns or reserves a page between the
 //! first read and the `check`, and on a host whose pools hold and allow no

@@ -2,39 +2,68 @@
 
 One watchdog covers a release of the dataplane's bring-up
 (`crates/kestrike/src/native/bringup.rs`) from its first stage through the
-environment's finish. The release asks for it once, where it begins: ahead
-of the burst's hand-back where the body handed its transport back, ahead of
-the caller's stop where the body handed the port back itself or a stage
-behind the caller's attach refused, and ahead of the port's stop stage
-where no caller's stage attached. Before, the release armed it ahead of the
-registration's undo, behind the burst's hand-back, the caller's stop, the
-port's stop and the pools' release. The deadline is `teardown` of the
-configuration, as given. This file stands beside the entry of 2026-12-26
-under "The hosted client" in [Decisions](../DECISIONS.md) that opens
-"`kestrike-client` refuses a `--teardown-ms` or `--recovery-ms` outside
-its range", and changes no range.
+checkpoint of the environment's finish. The release asks for it once, where
+it begins: ahead of the burst's hand-back where the body handed its
+transport back, ahead of the caller's stop where the body handed the port
+back itself or a stage behind the caller's attach refused, and ahead of the
+port's stop stage where no caller's stage attached. Before, the release
+armed it ahead of the registration's undo, behind the burst's hand-back, the
+caller's stop, the port's stop and the pools' release. The deadline is
+`teardown` of the configuration, as given. This file stands beside the
+entry of 2026-12-26 under "The hosted client" in
+[Decisions](../DECISIONS.md) that opens "`kestrike-client` refuses a
+`--teardown-ms` or `--recovery-ms` outside its range", and changes no
+range.
 
 **What follows from the arming.**
 
 - A stage behind the arming begins only inside the deadline: `in_time`
   stands ahead of the caller's stop, the port's stop stage and each pool's
-  release, as it stood ahead of the port's close and the caller's detach. A
-  stop of the port that returns proven behind the deadline releases no pool:
-  the release is held at the first pool as `Expired`.
-- Every exit behind the arming reads the deadline, at one place: `descend`
-  asks for the watchdog, runs the stages and passes a refusal through
-  `behind`. A started port that a refusal leaves running drops, and stops,
-  ahead of that reading, so its drop's stop stands under the watchdog too.
+  release, as it stood ahead of the port's close and the caller's detach.
+  The port's stop stage of a start that made no registration is gated in
+  the same way (`halted`): where the deadline has passed by the arm's
+  return, that release is held at the stage as `Expired` and its stop is
+  not called. The burst's hand-back alone is made whatever the clock reads,
+  since it is the act that gives the release its port; every stage behind
+  it begins only inside the deadline, so a settling stop inside the
+  hand-back that outlasts the deadline meets the caller's stop as expired.
+  A hold behind an expired deadline starts no stage, and a port the release
+  still holds is dropped there. Where that port still runs, as ahead of the
+  caller's stop and of the port's stop stage, its drop asks the driver's
+  stop and the function's reset with no watch, since the expired watchdog
+  has asked and asks no second time; behind its stop the port drops with no
+  act.
+  A stop of the port that returns proven behind the deadline releases no
+  pool: the release is held as `Expired` at the first pool that exists, and
+  where the start made none, as behind a refused map, the undo is called
+  and refuses with the watchdog's step as the registration's cause.
+- Every exit behind the arming that returns reads the deadline, at one
+  place: `descend` asks for the watchdog, runs the stages and passes a
+  refusal through `behind`, and `halted` does the same for its one stage. A
+  started port that a refusal leaves running drops, and stops, ahead of
+  that reading, so its drop's stop stands under the watchdog too. An unwind
+  out of a watched stage is no such exit: it drops the watchdog with no
+  read of the deadline, so where the clock has crossed and the worker has
+  not yet published the expiry, nothing is asked. That held for the
+  caller's detach before this change and holds for the stops now as well.
 - A watchdog whose thread cannot start leaves the release its road as it
-  was: the release makes its stops with no watch and is held at the
-  registration's undo, or at the environment's finish where the start made
-  no registration, with the arm's refusal as its cause and the stages that
-  ran. The arm is tried once in a release, and the undo does not try again.
-- The port's own asking stays as it is. A port whose stop stays unproven
-  asks the supervisor on the calling thread, and the watchdog asks on its
-  own thread only at or behind its deadline, which runs from the release's
-  arm. A release that meets both asks twice, as a recovery of the port in
-  place can, whose watch stands over the port's stop in the same way.
+  was: the release makes its stops with no watch and, where no earlier
+  stage refused, is held at the registration's undo, or at the
+  environment's finish where the start made no registration, with the
+  arm's refusal as its cause and the stages that ran. A stage that refuses
+  first, as a refused receive pool, holds the release there with its own
+  cause. The arm is tried once in a release, and the undo does not try
+  again.
+- The port's own asking stays as it is. A port whose stop fails in the
+  release asks the supervisor on the calling thread, and the watchdog asks
+  on its own thread only at or behind its deadline, which runs from the
+  release's arm. A release in which the port's stop fails and the deadline
+  passes asks twice, as a recovery of the port in place can, whose watch
+  stands over the port's stop in the same way. A port that reaches the
+  release already lost asked at its loss and asks no second time there, so
+  the one asking of that release is the watchdog's. The recovery's watch
+  that a hand-back arms, over a read of the port's count that is still
+  out, can ask at its own deadline beside them.
 
 Reason: the port's stop calls the native driver's stop and the function's
 reset, which no clock of this code bounds. With the watchdog armed behind
@@ -50,32 +79,48 @@ between the two, the pools' release and the proof's hand to the
 registration, would stand under neither or under both. Each exit between
 them would read two deadlines, a refused arm would have two places, and one
 configuration value would size two deadlines. It would not spare the second
-asking either: the port asks inside its stop under whichever watch stands
-over it.
+asking either: a port whose stop fails asks inside that stop under
+whichever watch stands over it.
 
 **The deadline.** The value now has to stand above what a right release
-takes from its first stage on. By the sums of the source's constants,
-which are no readings of a run, a stop of the port that ends proven has
-waited at most 8.19 s where the function's own reset is shown: 99 pauses of
-10 ms for the function's pending requests (`PENDING_READS` and
-`PENDING_PAUSE` of `native/pci.rs`), two waits of at most 3.105 s on the
-reset (`reset_awaited` of `native/ena_reset.rs`, for the largest timeout
-the device can state), and 99 pauses more at the reset's read-back. It has
-waited at most 29.18 s where the kernel's reset follows a reset of the
-function's own that left a queue address standing: 21 read-backs stand
-behind that reset (`kernel_reset_behind`). The driver's native calls come
-on top and have no clock of this code; a caller's stop comes on top as
-well, under whatever bound its own stage holds. A value below
-those figures can have containment asked for a host whose stop was right
-and slow. The values the tree holds stand above them: 60 s in the client's
-unit of `docs/client-host.md`, and 60 s in the owner's plan, where a stop
-of the volume's controller of at most 30 s can stand ahead of the port's,
-so that the owner's longest road has waited 59.18 s by its counted waits
-and leaves under a second for every call without a clock. The least value
-the client's words take, one second, stands below both figures. A deadline
-added to the stop's figures would hold both for every value; it would also
-move the bound of the dataplane's release that the runbooks state above the
-unit's stop time, so the value stays as given.
+takes from its first stage on. The figures here are sums of the pauses that
+the source's constants ask for on a named road. They are no readings of a
+run and no bounds of a stop, since each road also makes calls that no clock
+of this code bounds. A stop of the port asks for 8.19 s of pauses on the
+road where the function's own reset is shown behind every pause of its
+waits: 99 pauses of 10 ms for the function's pending requests behind the
+clear of its bus mastering (`PENDING_READS` and `PENDING_PAUSE` of
+`native/pci.rs`), two waits on the reset of 3.105 s each (`reset_awaited`
+of `native/ena_reset.rs`, for the largest timeout the device can state),
+and 99 pauses more at the reset's read-back. The longest road counted sums
+to 30.17 s. It takes the same clear and the same two waits. The
+read-back's wait for pending requests then runs out behind its 99 pauses,
+so the function's own reset is not shown. A queue address then reads
+nonzero behind the write of zero to the device's control register, so the
+kernel's reset follows (`kernel_reset_behind`): behind it the clear waits
+its 99 pauses once more, and 21 read-backs follow, each with a wait of 99
+pauses, with 20 pauses of 10 ms between them. That is 24 waits of 0.99 s,
+two of 3.105 s and 0.2 s. On that road the first read-back read every
+queue address as zero and a later read found one standing; the road whose
+reads agree, where the first read-back finds a queue address standing and
+makes no wait, sums to 29.18 s. The driver's native calls and the kernel's
+write of the reset come on top and have no clock of this code; a caller's
+stop comes on top as well, under whatever bound its own stage holds. A
+value below such a sum can have containment asked for a host whose stop was
+right and slow. The tree holds two values. The client's unit of
+`docs/client-host.md` gives 60 s. The owner's plan gives 60 s
+(`host/plan.rs`), and on the owner's road a stop of the volume's controller
+stands ahead of the port's under the same deadline: the owner's stage polls
+for that stop's proof for 30 s (`PATIENCE` of
+`kestrike-owner/run/stage.rs`), which bounds its polling and not the call
+it stands in when that time is up. Those 30 s and the longest road of the
+port's stop sum to 60.17 s, which is more than the plan's value: on that
+road the watchdog asks for containment of an owner whose stops were each
+right and slow. The plan's value is not changed here. The least value the
+client's words take, one second, stands below both figures of the port's
+stop. A deadline added to the stop's figures would hold them for every
+value; it would also move the bound of the dataplane's release that the
+runbooks state above the unit's stop time, so the value stays as given.
 
 **What this does not give.**
 
@@ -83,6 +128,13 @@ unit's stop time, so the value stays as given.
   stages, a scripted clock and a file-backed function.
 - A deadline that passes asks for containment and ends no call: a stop that
   stands in its driver stands there on.
+- The watchdog's reach ends at the checkpoint of the environment's finish.
+  What follows it stands under no watchdog: the drain of the environment's
+  log inside the finish, the view's drop and the arena's release. Neither
+  does a start that made no environment, where no release runs, or a port
+  that drops in a body's unwind. What a runtime does behind the bring-up's
+  return stands outside the release.
+- An unwind out of a watched stage reads no deadline, as stated above.
 - A stop that a body makes of a port it took back itself stands ahead of
   the release, under no watchdog: the stop by which the hosted client's
   body settles a quarantined chain, and the stop of an owner's tenure that
@@ -93,3 +145,28 @@ unit's stop time, so the value stays as given.
   stop of each owner's port (`bringup/owner_ports.rs`) are not changed: a
   refused start of several owners stops its functions ahead of its
   watchdog, and an owner's port stops under none.
+
+**Revised on 2027-01-01, behind a second read of the change.** The decision
+stands; its statement changed in these places, each because the first form
+said more than the code does.
+
+- The port's stop stage of a start that made no registration now begins
+  only inside the deadline. The first form armed the watchdog there and
+  called the stop with no gate, so a watchdog already due at the arm still
+  began that stage.
+- The reach is stated through the checkpoint of the environment's finish,
+  where the first form said through the finish, and what stands outside it
+  is listed.
+- "Every exit" reads "every exit that returns", and the unwind is named.
+- The stage a release is held at is stated by the next stage that exists,
+  and the hold of a refused arm by whether an earlier stage refused.
+- Two askings in one release are tied to a stop of the port that fails in
+  that release.
+- A hold behind an expired deadline is stated by what it does with the
+  port: it starts no stage, and the port that still runs stops in its drop
+  with no watch.
+- The figures are stated as sums of pauses on named roads. The first form
+  called them what a stop waits at most, counted a road of 29.18 s as the
+  longest and set the owner's road against its 60 s as room left; the
+  longest road counted sums to 30.17 s, and with it the owner's road sums
+  to more than its value.

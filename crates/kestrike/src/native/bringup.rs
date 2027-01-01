@@ -41,27 +41,46 @@
 //!   ahead of the caller's stop, where the body handed the port back
 //!   itself or a stage behind the caller's attach refused; and ahead of
 //!   the port's stop stage, where no caller's stage attached. Where the
-//!   watchdog starts, every stage from there through the environment's
-//!   finish stands under it, the port's stop among them: where one does
-//!   not return, the watchdog asks the supervisor to contain at its
-//!   deadline, and the release, which stands in that call, gives nothing
-//!   back. Where the watchdog cannot start, the release makes its stops
-//!   with no watch and is held at the undo, or at the environment's finish
-//!   where the start made no registration, with that refusal as its cause,
-//!   and asks no second time. A stop that a body makes of a port it took
-//!   back itself stands ahead of the release, under no watchdog.
-//! - Every exit behind the teardown watchdog's arming reads the deadline.
-//!   A release that runs to its end reads it at the environment's finish,
-//!   and a stage the deadline passed ahead of does not begin, so a stop of
-//!   the port that returns proven behind the deadline releases no pool. A
-//!   stage that refuses reads it at its return, behind the drop of a port
-//!   the refusal left running: where the
-//!   deadline has passed by then, the watchdog asks the supervisor to
-//!   contain before the release returns, and the held outcome keeps the
-//!   stage and its own cause. A port whose stop stays unproven asks the
-//!   supervisor itself, on the calling thread, as it does under a recovery's
-//!   watch; the watchdog asks beside it only at or behind its own deadline,
-//!   which runs from the release's arm, and on its own thread.
+//!   watchdog starts, every stage from there through the checkpoint of
+//!   the environment's finish stands under it, the port's stop among
+//!   them: where one does not return, the watchdog asks the supervisor to
+//!   contain at its deadline, and the release, which stands in that call,
+//!   gives nothing back. The burst's hand-back is made whatever the clock
+//!   reads, since it is the act that gives the release its port, and
+//!   every stage behind it begins only inside the deadline. Where the
+//!   watchdog cannot start, the release makes its stops with no watch.
+//!   Where no earlier stage refused, it is then held at the undo, or at
+//!   the environment's finish where the start made no registration, with
+//!   the arm's refusal as its cause, and it asks no second time; a stage
+//!   that refuses first holds it there with that stage's own cause. A
+//!   stop that a body makes of a port it took back itself stands ahead of
+//!   the release, under no watchdog.
+//! - Every exit behind the teardown watchdog's arming that returns reads
+//!   the deadline. A release that runs to its end reads it at the
+//!   environment's finish, and a stage the deadline passed ahead of does
+//!   not begin. Such a hold starts no stage, and a port the release still
+//!   holds is dropped there. Where that port still runs, as ahead of the
+//!   caller's stop and of the port's stop stage, its drop asks the
+//!   driver's stop and the function's reset with no watch, since the
+//!   expired watchdog has asked and asks no second time. Behind its stop
+//!   the port drops with no act. So a stop of the port that returns proven
+//!   behind the deadline releases no pool: the release is held at the next
+//!   stage that
+//!   exists, as expired at the first pool the start made, and where it
+//!   made none at the undo, which is called and refuses with the
+//!   watchdog's step as the registration's cause. A stage that refuses
+//!   reads the deadline at its return, behind the drop of a port the
+//!   refusal left running: where the deadline has passed by then, the
+//!   watchdog asks the supervisor to contain before the release returns,
+//!   and the held outcome keeps the stage and its own cause. An unwind out
+//!   of a watched stage is no such exit: it drops the watchdog with no
+//!   read of the deadline, so where the clock has crossed and the worker
+//!   has not yet published the expiry, nothing is asked. A port whose stop
+//!   fails in the release asks the supervisor itself, on the calling
+//!   thread, as it does under a recovery's watch; the watchdog asks beside
+//!   it only at or behind its own deadline, which runs from the release's
+//!   arm, and on its own thread. A port that reaches the release already
+//!   lost asked at its loss and asks no second time there.
 //! - A release makes no stop of a port that reaches it stopped, so it
 //!   writes no register of a stopped port's function. It takes the proof
 //!   such a port holds. A stopped port that holds no proof, as where the
@@ -93,7 +112,8 @@
 //!   is opened at all. A stop that gives no proof holds the release there
 //!   as unproven, so nothing is undone,
 //!   finished or unmapped behind a function that may still reach memory,
-//!   and asks nothing of the supervisor: the caller reads the hold. An
+//!   and, with the teardown's deadline not passed, nothing asks the
+//!   supervisor to contain: the caller reads the hold. An
 //!   exit is no such proof, so a refused start does not leave the stop to
 //!   its process's end. On a refused port's attach the stop stands behind
 //!   the caller's stop: a release held at [`ReleaseStage::CallerStop`]
@@ -305,10 +325,11 @@ pub struct DataplaneConfig<'a> {
     pub recovery: Duration,
     /// The teardown watchdog's deadline. A release of [`bring_up`] asks for
     /// the watchdog once, ahead of its first stage, and where its thread
-    /// starts it covers every stage from there through the environment's
-    /// finish: the burst's hand-back, the caller's stop, the port's stop
-    /// with the pools' release, the undo, the port's close, the caller's
-    /// detach and the finish. A start of several
+    /// starts it covers every stage from there through the checkpoint of
+    /// the environment's finish: the burst's hand-back, the caller's stop,
+    /// the port's stop with the pools' release, the undo, the port's close,
+    /// the caller's detach and the finish up to that checkpoint. A start of
+    /// several
     /// owners arms it later: ahead of the undo, behind the stops of its
     /// owners' ports and behind a refused start's stop of its functions, or
     /// ahead of the environment's finish where it made no registration. Its
@@ -319,12 +340,16 @@ pub struct DataplaneConfig<'a> {
     /// is asked, not how long a release takes or when the call returns, and
     /// a value below what a right release takes has containment asked for
     /// one. By the sums of the source's constants, which are no readings of
-    /// a run, a stop of the port that ends proven waits at most 8.19 s
-    /// where the function's own reset is shown and 29.18 s where the
-    /// kernel's reset follows it (`PENDING_READS` and `PENDING_PAUSE` of
+    /// a run, the pauses a stop of the port asks for sum to 8.19 s on the
+    /// road where the function's own reset is shown behind every pause of
+    /// its waits, and to 30.17 s on the longest road counted, where that
+    /// reset is not shown once its read-back's wait has run out and the
+    /// kernel's reset follows with every pause of its clear, of its 21
+    /// read-backs and between them (`PENDING_READS` and `PENDING_PAUSE` of
     /// `native/pci.rs`, `reset_awaited` and `kernel_reset_behind` of
-    /// `native/ena_reset.rs`). The driver's native calls and a caller's stop
-    /// come on top: set the value above them.
+    /// `native/ena_reset.rs`). The driver's native calls, the kernel's
+    /// write of the reset and a caller's stop come on top: set the value
+    /// above them.
     pub teardown: Duration,
     /// Each peer's address and base UDP port, in [`PeerId`](crate::net::PeerId) order.
     pub peers: &'a [(Ipv4Addr, u16)],
@@ -635,9 +660,10 @@ pub enum Cause<E> {
     Registration(RegistrationError),
     /// The teardown watchdog could not start. A release of [`bring_up`]
     /// asks for it once, ahead of its first stage: where that arm is
-    /// refused the release makes its stops with no watch and is held at the
-    /// first stage that takes the watchdog, the undo, or the environment's
-    /// finish where the start made no registration, which is not called.
+    /// refused the release makes its stops with no watch and, where no
+    /// earlier stage refused, is held at the first stage that takes the
+    /// watchdog, the undo, or the environment's finish where the start made
+    /// no registration, which is not called.
     Watchdog(std::io::ErrorKind),
     /// The port refused to close.
     Port(PortError),
@@ -2341,12 +2367,14 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
     /// caller's stop where the caller's stage attached and ahead of the
     /// port's stop stage where it did not. The arm is tried once. Where it
     /// is refused, the stops run with no watch and the release is held at
-    /// the undo, with the arm's refusal as its cause, unless a stop held it
-    /// first. Returns the watchdog, which the environment's finish reads.
-    /// EVERY EXIT UNDER THE WATCHDOG READS THE DEADLINE: a stage that
-    /// refuses, the lease a failed attach of the caller's kept among them,
-    /// leaves through [`behind`], behind the drop of a port the refusal left
-    /// running, whose stop so stands under the watchdog too.
+    /// the undo, with the arm's refusal as its cause, unless an earlier
+    /// stage held it first. Returns the watchdog, which the environment's
+    /// finish reads. EVERY EXIT UNDER THE WATCHDOG THAT RETURNS READS THE
+    /// DEADLINE: a stage that refuses, the lease a failed attach of the
+    /// caller's kept among them, leaves through [`behind`], behind the drop
+    /// of a port the refusal left running, whose stop so stands under the
+    /// watchdog too. An unwind out of a stage is no such exit: it drops the
+    /// watchdog with no read of the deadline.
     #[expect(
         clippy::too_many_arguments,
         reason = "what the release takes down, and the watchdog where the release began ahead of this call"
