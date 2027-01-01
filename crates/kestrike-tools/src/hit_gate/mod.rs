@@ -243,4 +243,5 @@ pub use statistics::{
     quantile, routed, wait_us,
 };
 pub use tree::{TREE_DEPTH, TREE_ENTRIES, plain_tree};
+pub(crate) use write::write_at_mode;
 pub use write::write_receipt;

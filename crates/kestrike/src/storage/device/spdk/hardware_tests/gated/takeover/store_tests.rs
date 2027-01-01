@@ -30,7 +30,8 @@ fn files(rows: &[(&str, char)]) -> Value {
 /// The three listings agree only name by name and digest by digest. A changed digest, a file more and a file less are
 /// each told, with the first name in the order of the names and the span in which it changed. A listing that was not read
 /// whole, one that is absent and one of another form are none, and so is one whose names do not rise or whose digest is
-/// cut short.
+/// cut short. A pending record's listing past its writer's bounds is none either: one byte more than half a record in its
+/// rows, or 4,097 files. The successor's record has no such bound, so its listing is read and told as another store.
 #[test]
 fn three_listings_are_one_store_only_where_each_name_and_digest_agrees() {
     let whole = files(&[("page-1-0", 'a'), ("shard-1", 'b'), ("watermark", 'c')]);
@@ -85,6 +86,36 @@ fn three_listings_are_one_store_only_where_each_name_and_digest_agrees() {
         );
         let closing = "the record of the stream's end";
         assert_eq!(unchanged(&whole, &whole, unread), why(closing));
+    }
+
+    // A row of a name of 168 bytes takes 256 with its digest and its comma, and 2,048 of them are half a record.
+    let wide = |count: usize, first: &str| {
+        let mut names: Vec<_> = (1..count).map(|at| format!("{at:0>168}")).collect();
+        names.insert(0, first.to_owned());
+        let named: Vec<_> = names.iter().map(|name| (name.as_str(), 'a')).collect();
+        files(&named)
+    };
+    let (half, past) = (wide(2048, &"0".repeat(168)), wide(2048, &"0".repeat(169)));
+    let short = |count: usize| {
+        let names: Vec<_> = (0..count).map(|at| format!("{at:0>4}")).collect();
+        files(
+            &names
+                .iter()
+                .map(|name| (name.as_str(), 'a'))
+                .collect::<Vec<_>>(),
+        )
+    };
+    for (inside, past) in [(half, past), (short(4096), short(4097))] {
+        assert_eq!(unchanged(&inside, &inside, &inside), Ok(()));
+        for (all, at) in [
+            ([&past, &inside, &inside], "the pending record"),
+            ([&inside, &inside, &past], "the record of the stream's end"),
+        ] {
+            let why = format!("{at} holds no whole listing of the store");
+            assert_eq!(unchanged(all[0], all[1], all[2]), Err(why));
+        }
+        let told = unchanged(&inside, &past, &inside).unwrap_err();
+        assert!(told.starts_with("the former's store changed"), "{told}");
     }
 }
 
@@ -186,6 +217,17 @@ fn a_listing_past_half_a_record_is_none_and_leaves_a_record_that_a_further_ask_r
         std::fs::rename(dir.join(&name), &whole).unwrap();
     }
     assert_eq!(listed(ask + 1), Some(2048));
+    // The reader of the record holds a listing to the same bound. This state directory has no ledger to state.
+    let (_, mut record) = stream(&setup);
+    let states = |record: &Value| {
+        let record: Pending = serde_json::from_value(record.clone()).unwrap();
+        record.listed(Form::Foreign)
+    };
+    let what = |what: &str| Err(format!("cell-pending.1 states {what}"));
+    assert_eq!(states(&record), what("no one reading of the ledger"));
+    let more = json!({"name": "1".repeat(168), "sha256": "a".repeat(64)});
+    record["store_files"].as_array_mut().unwrap().push(more);
+    assert_eq!(states(&record), what("no whole listing of the store"));
 }
 
 /// On a made mark the stream's record states the store as it stands ahead of each publication: at the answer to an ask,
@@ -196,6 +238,7 @@ fn a_listing_past_half_a_record_is_none_and_leaves_a_record_that_a_further_ask_r
 fn the_stream_s_records_list_the_store_at_each_answer_and_once_at_the_stream_s_end() {
     for form in [Form::Foreign, Form::Refused, Form::Own] {
         let setup = owner_setup();
+        std::fs::write(setup.state.join("ledger"), "header\n").unwrap();
         let arena = shape().arena(TestPlatform::heap(4096));
         let inner = Handle::default();
         let desk = served(Armed {

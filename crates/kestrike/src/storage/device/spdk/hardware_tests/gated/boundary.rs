@@ -5,6 +5,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::super::cell::binding::{Host, OwnerLock};
+use super::super::cell::boundary::preempt::opened;
 use super::super::cell::boundary::{
     self, BOUNDARY, Excluded, Last, PROVIDER_CODE, Probe, Record, Silent, celled, instant,
 };
@@ -15,7 +16,7 @@ use super::super::cell::commands::{
 use super::super::cell::exercise::{Exercise, ended, record_name};
 use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ledger::{Book, LEDGER, Ledger};
-use super::super::cell::measure::tagged;
+use super::super::cell::measure::{clock_us, persisted_by, tagged};
 use super::super::cell::ops::{Op, Outcome, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::pattern::Pattern;
@@ -23,10 +24,14 @@ use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::said::Deferred;
 use super::super::cell::state;
 use super::super::cell::tools::Printed;
-use super::commands::usage;
-use super::crash::{filled, sessioned};
+use super::authority::holder_synced;
+use super::commands::{demanded, usage};
+use super::crash::{Timing, filled, sessioned};
+use super::reading::launched;
+use super::takeover::{self, Form};
 use crate::failover::attachments::InstanceId;
 use crate::failover::bounds::Bounds;
+use crate::failover::evidence::Pair;
 use crate::failover::reconcile::{Binding, ReconcileError, Reconciler, StandbyGate};
 use crate::failover::records::{
     ERA, Layout, MIN_SLOTS, ShardRecord, VolumeId, VolumeRecord, prefix_floor, slot_units,
@@ -51,7 +56,7 @@ const COPY_BYTES: u64 = 1 << 24;
 const RESERVE: usize = 8;
 const PROBE_ROOM: usize = 1 << 12;
 
-fn failed(why: &str) -> i32 {
+pub(super) fn failed(why: &str) -> i32 {
     told(format_args!("{why}"));
     1
 }
@@ -89,23 +94,38 @@ fn named(short: &str, holds: bool) -> Result<(), String> {
     holds.then_some(()).ok_or_else(|| Reader::name(short))
 }
 
+/// `cells` are the instance IDs of the former, which is this host, and of the successor.
+///
+/// # Errors
+///
+/// The name of the first of the two words that is outside its form, that names one cell twice, or that is not this host.
+pub(super) fn cells(var: Var<'_>) -> Result<(String, String), String> {
+    let reader = Reader(var);
+    let formed = |short: &str| {
+        let word = reader.text(short)?;
+        named(short, celled(&word)).map(|()| word)
+    };
+    let (former, successor) = (formed(FORMER)?, formed(SUCCESSOR)?);
+    named(SUCCESSOR, former != successor)?;
+    if boundary::instance().as_deref() != Some(former.as_str()) {
+        let name = Reader::name(FORMER);
+        return Err(format!("{name}: it is this host's own instance ID"));
+    }
+    Ok((former, successor))
+}
+
 pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     let reader = Reader(var);
     let formed = |short: &str, form: fn(&str) -> bool| {
         let word = reader.text(short)?;
         named(short, form(&word)).map(|()| word)
     };
-    let (former, successor) = (formed(FORMER, celled)?, formed(SUCCESSOR, celled)?);
-    named(SUCCESSOR, former != successor)?;
+    let (former, successor) = cells(var)?;
     let (asked, detached) = (formed(ASKED, instant)?, formed(DETACHED, instant)?);
     named(DETACHED, asked <= detached)?;
     let at = [formed(LISTED[0], instant)?, formed(LISTED[1], instant)?];
     named(LISTED[0], detached < at[0])?;
     named(LISTED[1], at[0] < at[1])?;
-    if boundary::instance().as_deref() != Some(former.as_str()) {
-        let name = Reader::name(FORMER);
-        return Err(format!("{name}: it is this host's own instance ID"));
-    }
     Ok(Words {
         former,
         successor,
@@ -115,24 +135,26 @@ pub(super) fn words(var: Var<'_>) -> Result<Words, String> {
     })
 }
 
-fn held(exercise: &Exercise, owner: u32) -> Result<(Exercise, std::fs::File), String> {
+pub(super) fn held(exercise: &Exercise, owner: u32) -> Result<(Exercise, std::fs::File), String> {
     let input = [("WORKLOAD", exercise.workload.as_path())];
     outside_state(&exercise.base.state, &input)?;
-    let hold = commands::state_held(&exercise.base.state, owner)?;
+    let hold = commands::state_opened(&exercise.base.state, owner)?;
+    let synced = persisted_by(&exercise.base.state, &mut holder_synced);
+    synced.map_err(|error| format!("{}: {:?}", Reader::name("STATE"), error.kind()))?;
     let mut pinned = exercise.clone();
     pinned.base.state = commands::pinned(&hold);
     outside_state(&pinned.base.state, &input)?;
     Ok((pinned, hold))
 }
 
-fn accepted(last: u64, opening: &Opening) -> Result<u64, String> {
+pub(super) fn accepted(last: u64, opening: &Opening) -> Result<u64, String> {
     match (opening.open, opening.session) {
         (Opened::Warm | Opened::Cold, Some(session)) => Ok(session),
         _ => Err(format!("the open of start {last} was refused")),
     }
 }
 
-fn locked(base: &Base, command: &str) -> Result<std::fs::File, i32> {
+pub(super) fn locked(base: &Base, command: &str) -> Result<std::fs::File, i32> {
     roomed(base, command, RESERVE).map_err(|(exit, why)| match exit {
         2 => usage(&why),
         _ => failed(&why),
@@ -146,13 +168,33 @@ fn printed(out: &mut impl Write, line: &str) -> i32 {
     }
 }
 
+/// `mark_command` marks the boundary of a takeover behind a detach, or where the takeover's word arms the cycle that of a
+/// preempt on a made mark ([`takeover::mark`]).
 pub(crate) fn mark_command(var: Var<'_>) -> i32 {
     let caller = (0, (own_euid(), &Host::system()));
     match stated_as(var, caller) {
         Ok(exercise) => {
-            let seen = (SystemTime::now(), &answering as Listening<'_>);
-            marking(var, &exercise, 0, seen, &mut Printed)
+            let of = (0, (demanded(), exercise.base.bytes));
+            let timing: Timing<'_> = (&mut clock_us, &mut |pause| std::thread::sleep(pause));
+            mark(var, &exercise, of, (&answering, timing), &mut Printed)
         }
+        Err(why) => usage(&why),
+    }
+}
+
+/// `mark` is [`mark_command`] behind its exercise. The takeover's word alone selects the boundary's form.
+pub(super) fn mark(
+    var: Var<'_>,
+    exercise: &Exercise,
+    (owner, of): (u32, (Pair, u64)),
+    (listening, timing): (Listening<'_>, Timing<'_>),
+    out: &mut impl Write,
+) -> i32 {
+    match Form::read(var) {
+        Ok(Some(form)) => {
+            takeover::mark(var, exercise, ((owner, form), of), (listening, timing), out)
+        }
+        Ok(None) => marking(var, exercise, owner, (SystemTime::now(), listening), out),
         Err(why) => usage(&why),
     }
 }
@@ -176,6 +218,7 @@ pub(super) fn marking(
     };
     let taken = words(var).and_then(|words| {
         let (last, opening) = last_open(&exercise, &exercise.snapshot()?)?;
+        takeover::matched(base, last, None)?;
         Ok((words, last, opening))
     });
     let (words, last, opening) = match taken {
@@ -215,6 +258,19 @@ pub(super) fn marking(
         silent: None,
         former_end: None,
     };
+    lodged(dir, last, &record, (book, admitted, hold), out)
+}
+
+/// `lodged` publishes `record` as the new entry `cell-boundary.<last>` of `dir`, drops the locks that `held` holds and
+/// prints the record's line. It exits 1 for a record that leaves a probe no room and for a publication that fails, and 2
+/// where the entry stands.
+pub(super) fn lodged<H>(
+    dir: &Path,
+    last: u64,
+    record: &Record,
+    held: H,
+    out: &mut impl Write,
+) -> i32 {
     let (name, line) = (record_name(KIND, last), record.line());
     let most = state::TEXT_LIMIT - PROBE_ROOM;
     if line.len() > most {
@@ -224,7 +280,7 @@ pub(super) fn marking(
         ));
     }
     let published = state::lodged_first(dir, &name, line.as_bytes());
-    drop((book, admitted, hold));
+    drop(held);
     match published {
         Ok(()) => printed(out, &line),
         Err(error) if state::replaced(&error) => usage(&format!("{name} already stands")),
@@ -232,9 +288,9 @@ pub(super) fn marking(
     }
 }
 
-type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);
+pub(super) type Acknowledged = (Option<Last>, Vec<(u64, u64)>, Option<(Ledger, Book)>);
 
-fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String> {
+pub(super) fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String> {
     let found = |what: &str| match std::fs::symlink_metadata(dir.join(LEDGER)) {
         Ok(entry) => Ok(Some(entry)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -264,7 +320,7 @@ fn acknowledged(dir: &Path, exercise: &Exercise) -> Result<Acknowledged, String>
     Ok((last, invalidated, Some((ledger, book))))
 }
 
-fn invalidations(ledger: &Ledger) -> Vec<(u64, u64)> {
+pub(super) fn invalidations(ledger: &Ledger) -> Vec<(u64, u64)> {
     let invalidated = ledger.lines.iter().filter(|line| line.op == Op::Invalidate);
     invalidated.map(|line| (line.key, line.version)).collect()
 }
@@ -708,6 +764,21 @@ pub(crate) fn probe_command(var: Var<'_>) -> i32 {
 
 pub(super) type Listening<'l> = &'l dyn Fn(&Path) -> Result<bool, String>;
 
+/// `of_start` holds the boundary record to the cycle of `base` and to its last start `last`, which was given `form`: a
+/// record that an earlier launch left under one ordinal and one session with it is of another start.
+fn of_start(record: &Record, base: &Base, last: u64, form: Option<Form>) -> bool {
+    let cycle = (record.run.as_str(), record.cycle) == (base.run.as_str(), base.cycle);
+    let start = match &record.excluded {
+        Excluded::Preempt(preempt) => {
+            let started = launched(&base.state, last);
+            form.is_some_and(|form| form.word() == preempt.form)
+                && (preempt.ordinal, Some(&preempt.started)) == (last, started.as_ref())
+        }
+        Excluded::Listing { .. } | Excluded::Refused { .. } => form.is_none(),
+    };
+    cycle && start
+}
+
 fn unprobed(record: Record, session: u64, opened: u64) -> Result<Record, String> {
     let own = boundary::instance().is_some_and(|cell| cell == record.former.0);
     let why = if !record.taken_over() {
@@ -750,13 +821,20 @@ pub(super) fn probing<C: Call>(
         Err(exit) => return exit,
     };
     let taken = Reader(var).number(SESSION).and_then(|session| {
+        let form = Form::read(var)?;
         let workload = exercise.snapshot()?;
         let (pattern, _) = exercise.shaped(&workload, None)?;
         let (last, opening) = last_open(&exercise, &workload)?;
+        takeover::matched(base, last, form)?;
         let name = record_name(KIND, last);
         let read = state::read(dir, &name).map_err(|error| format!("{name}: {:?}", error.kind()));
         let text = read?.ok_or_else(|| format!("{name} does not stand: mark has not run"))?;
         let record = Record::parse(&text).map_err(|why| format!("{name}: {why}"))?;
+        if !of_start(&record, base, last, form) {
+            return Err(format!(
+                "{name} is of another cycle or start than start {last}"
+            ));
+        }
         let record = unprobed(record, session, accepted(last, &opening)?)?;
         Ok((pattern, last, opening, record, session))
     });
@@ -781,12 +859,28 @@ pub(super) fn probing<C: Call>(
             "the ledger holds no fill at or below the boundary to ask the former owner for",
         );
     };
-    // `ledger` holds the ledger lock until the final publication, so the length and digest read here match the
-    // ledger file at every publication.
-    let closed = match boundary::closed(&dir.join(LEDGER)) {
-        Ok(closed) => closed,
+    // `ledger` holds the ledger lock until the final publication. Each writer of a cycle appends under that lock and no
+    // command puts another file at the name, so the length and digest read here match the ledger file at every publication.
+    // In the record of a preempt the same read holds the bytes of `pending`.
+    let path = dir.join(LEDGER);
+    let read = match &record.excluded {
+        Excluded::Preempt(preempt) => opened(&path, &preempt.pending),
+        _ => boundary::closed(&path).map(|closed| (None, closed)),
+    };
+    let (rows, closed) = match read {
+        Ok(read) => read,
         Err(error) => return failed(&format!("the ledger: {:?}", error.kind())),
     };
+    if let (Excluded::Preempt(_), Some((ledger, _))) = (&record.excluded, &ledger) {
+        if rows != marked.map_or(Some(0), |last| last.checked_add(1)) {
+            return usage(
+                "the ledger does not open with the reading that the boundary record states",
+            );
+        }
+        if let Err(why) = record.stated(ledger) {
+            return usage(&why);
+        }
+    }
     let name = record_name(KIND, last);
     let publish = |replies, silent, former_end| {
         let mut probed = Record {
@@ -796,12 +890,17 @@ pub(super) fn probing<C: Call>(
             former_end,
             ..record.clone()
         };
-        if let Excluded::Listing { ledger, .. } = &mut probed.excluded {
+        if let Some(ledger) = probed.excluded.closed_mut() {
             *ledger = Some(closed.clone());
         }
         let line = probed.line();
         let publish = || state::publish(dir, &name, line.as_bytes());
-        let published = publish().or_else(|_| publish());
+        // The lifecycle lock keeps each command that writes this name out until the last publication, so the second one
+        // replaces no record of theirs. An entry that another writer put there stays, where the first one saw it.
+        let published = publish().or_else(|error| match state::replaced(&error) {
+            true => Err(error),
+            false => publish(),
+        });
         published
             .map(|()| line)
             .map_err(|error| format!("{name}: {:?}", error.kind()))
@@ -819,8 +918,12 @@ pub(super) fn probing<C: Call>(
     let pending = matches!(call, Ok(Some(_)));
     let mut read = |op: Op, reply: &Reply| Ok(recorded(op, &reply.replied));
     let asked = call.and_then(|call| match call {
-        Some(call) => publish(Vec::new(), Some(Silent::Unanswered), None)
-            .and_then(|_| asked(call, &pattern, key, &mut read)),
+        Some(call) => publish(
+            Vec::new(),
+            Some(Silent::Unanswered),
+            record.former_end.clone(),
+        )
+        .and_then(|_| asked(call, &pattern, key, &mut read)),
         None => Ok((Vec::new(), true)),
     });
     let (replies, silent) = match asked {
@@ -828,29 +931,38 @@ pub(super) fn probing<C: Call>(
         Err(why) => return failed(&why),
     };
     let looked = silent.then(|| listening(dir));
+    // An owner that listened and gave no reply did not end ahead of `probe`: whether an ask took effect is open, so a
+    // preempt's record does not state that silence as an end.
+    let left = heard == Ok(true) && matches!(record.excluded, Excluded::Preempt(_));
     // When the second look fails after the pending publication, the final record keeps `Silent::Unanswered` and
     // includes the received replies. `probing` reports the look's failure if `publish` succeeds and the
     // publication failure otherwise.
     let (silent, unseen) = match looked {
         None => (None, None),
         Some(Ok(true)) => (Some(Silent::Unanswered), None),
+        Some(Ok(false)) if left => (Some(Silent::Unanswered), None),
         Some(Ok(false)) => (Some(Silent::Ended), None),
         Some(Err(why)) if pending => (Some(Silent::Unanswered), Some(why)),
         Some(Err(why)) => return failed(&why),
     };
     // The former's end is read only where nobody listened at either look, so it is the end of an owner
-    // that this probe asked nothing.
-    let former_end = match (&heard, silent) {
-        (Ok(false), Some(Silent::Ended)) => former_end(dir, last, base),
+    // that this probe asked nothing. A preempt's record states the end once it is known, whoever answered.
+    let former_end = match (&record.excluded, &heard, silent) {
+        (Excluded::Preempt(_), ..) if record.former_end.is_some() => Ok(record.former_end.clone()),
+        (Excluded::Preempt(_), ..) => former_ended(base, last),
+        (_, Ok(false), Some(Silent::Ended)) => former_end(dir, last, base),
         _ => Ok(None),
     };
-    let former_end = match former_end {
-        Ok(former_end) => former_end,
+    // A read of the end that fails behind the pending publication keeps the replies that came: they are published with no
+    // end, and the failure is told behind them.
+    let (former_end, unread) = match former_end {
+        Ok(former_end) => (former_end, None),
+        Err(why) if pending => (None, Some(why)),
         Err(why) => return failed(&why),
     };
     let published = publish(replies, silent, former_end);
     drop((ledger, admitted, hold));
-    match (published, unseen) {
+    match (published, unseen.or(unread)) {
         (Ok(line), None) => printed(out, &line),
         (Ok(_), Some(why)) | (Err(why), _) => failed(&why),
     }
@@ -867,6 +979,36 @@ fn former_end(
     };
     let at = dated(written).ok_or("the end record's modification time is unread")?;
     Ok(Some((cause, at)))
+}
+
+/// `former_ended` is [`former_end`] of the start `last`, with an error for an entry at the end record's name that is none of
+/// that start: read as no end it would leave a boundary that no second `mark` mends.
+pub(super) fn former_ended(
+    base: &Base,
+    last: u64,
+) -> Result<Option<(Option<String>, String)>, String> {
+    let end = || former_end(&base.state, last, base);
+    let name = record_name("end", last);
+    if let Some(end) = end()? {
+        return Ok(Some(end));
+    }
+    match stands(std::fs::symlink_metadata(base.state.join(&name))) {
+        // The record can have come behind the first read.
+        Ok(true) => end()?
+            .map(Some)
+            .ok_or_else(|| format!("{name} is no end record of start {last}")),
+        Ok(false) => Ok(None),
+        Err(error) => Err(format!("{name}: {:?}", error.kind())),
+    }
+}
+
+/// `stands` is whether the look at a name found an entry. Every failure of it but an absent name is handed on.
+pub(super) fn stands<T>(look: std::io::Result<T>) -> std::io::Result<bool> {
+    match look {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn unanswered(error: &str) -> bool {

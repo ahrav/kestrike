@@ -337,8 +337,9 @@ fn start_session(
 }
 
 /// `truncated` makes the file at `path`, or truncates the regular file that stands there, and
-/// opens it for writing, through [`output`]: the open waits for no reader of a FIFO, follows no
-/// link at the name and gives a regular file alone.
+/// opens it for writing, through [`output`]: the open waits for no reader of a FIFO and gives a
+/// regular file alone. It follows no link at the name, but for the one path that [`output`]
+/// follows: `/proc/self/fd/<number>`, the path of a descriptor that this process holds.
 ///
 /// # Errors
 ///
@@ -372,15 +373,17 @@ pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
 /// link at a name was put there behind the directory's making. The public `supervise` and a
 /// `Start` of the lane's supervision pass on the paths they were given.
 ///
-/// One path is opened with no `O_NOFOLLOW`: `/proc/self/fd/<number>`, the path of one of this
-/// process's own descriptors, by [`own_descriptor`]. It is the kernel's link to the file that
-/// descriptor names, and a caller that made a file itself hands it in so that no name can be
+/// One path is opened with no `O_NOFOLLOW`: `/proc/self/fd/<number>`, the path of one of the
+/// descriptors this process holds, by [`own_descriptor`]. It is the kernel's link to the file
+/// that descriptor names, and a caller that made a file itself hands it in so that no name can be
 /// put in the file's place. The open follows that one link and holds what it opens to a regular
 /// file, as for every path. The rule gives up the refusal of a link for that spelling alone: it
-/// takes `/proc` for the kernel's own, whose listing of this process's descriptors holds what
-/// this process opened and nothing a case can put there, and the caller answers for what its
-/// descriptor names. Every other spelling of a descriptor's path, `/dev/fd/<number>` among
-/// them, is a link at a name and refused as one.
+/// takes `/proc` for the kernel's own, whose listing of this process's descriptors holds the
+/// descriptors this process holds, whether it opened, inherited or received them, and no entry
+/// that a write into a run's directory puts there. [`own_descriptor`] reads the spelling and no
+/// descriptor, so the caller answers for what its descriptor names. Every other spelling of a
+/// descriptor's path, `/dev/fd/<number>` and `/proc/<pid>/fd/<number>` among them, keeps
+/// `O_NOFOLLOW` on its last component: it is a link at a name and refused as one.
 ///
 /// `O_NOCTTY`: a terminal at the name does not become the controlling terminal. The opened
 /// descriptor decides what stands at the name: a FIFO with a reader and a device are refused.
@@ -390,6 +393,10 @@ pub(crate) fn truncated(path: &Path) -> Result<File, Stop> {
 /// writes the same with the flag. An open with `O_NONBLOCK` fails at once with `EWOULDBLOCK`
 /// where another process holds a lease on the file, where a plain open waits for the lease's
 /// holder.
+///
+/// The flags end those two waits, for a FIFO's other end and for a lease's holder. They set no
+/// deadline on a filesystem's or a device driver's own open, which this open waits out as any
+/// open does, and what stands at the name is read from the descriptor, behind the open.
 ///
 /// # Errors
 ///
@@ -415,7 +422,8 @@ pub(super) fn output(path: &Path) -> io::Result<File> {
 }
 
 /// Whether `path` is `/proc/self/fd/<number>` with a number of decimal digits alone: the path
-/// of one of this process's own descriptors, as the kernel's listing of them spells it.
+/// of one of the descriptors this process holds, as the kernel's listing of them spells it. The
+/// function reads the spelling and no descriptor: it does not ask whether the number is open.
 fn own_descriptor(path: &Path) -> bool {
     let number = path.as_os_str().as_bytes().strip_prefix(b"/proc/self/fd/");
     number.is_some_and(|number| !number.is_empty() && number.iter().all(u8::is_ascii_digit))

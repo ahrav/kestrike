@@ -296,13 +296,28 @@ impl Plan {
         Self::of_owner(sizes, mapped, placed, seats, store_ms, whole)
     }
 
+    /// [`Self::of_owner_on`] by the host's own reading of its processors' nodes.
     pub(super) fn of_owner(
+        sizes: &Sizes,
+        drive: &NvmeBinding,
+        placed: (&std::path::Path, InstanceId),
+        seats: Seats,
+        store_ms: u64,
+        of: (u8, u8),
+    ) -> Result<Self, String> {
+        let node_of = &super::binding::node_of;
+        Self::of_owner_on(sizes, drive, placed, seats, store_ms, of, node_of)
+    }
+
+    /// The plan of the owner `of` of `drive`, whose seats `node_of` lays on the memory nodes of the processors.
+    pub(super) fn of_owner_on(
         sizes: &Sizes,
         drive: &NvmeBinding,
         (state, instance): (&std::path::Path, InstanceId),
         seats: Seats,
         store_ms: u64,
         (owners, index): (u8, u8),
+        node_of: &dyn Fn(u32) -> Option<u32>,
     ) -> Result<Self, String> {
         use crate::failover::bounds::Bounds;
         use crate::host::config::RESERVATION_COMMANDS;
@@ -376,7 +391,7 @@ impl Plan {
             Some(_) => {
                 let node_of = |cpu: usize| {
                     let cpu = u32::try_from(cpu).ok();
-                    cpu.and_then(super::binding::node_of)
+                    cpu.and_then(node_of)
                 };
                 let picked = product.body_check_cpus();
                 let checks = near(picked, seats.recovery, seats.node, node_of);
