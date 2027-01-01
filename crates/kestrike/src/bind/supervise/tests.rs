@@ -999,6 +999,40 @@ fn the_kill_history_s_open_turns_down_a_row_that_names_no_child_of_the_case() {
     );
 }
 
+/// The keeper's hold takes a process that shows the keeper's command line alone. The first child writes its
+/// row and idles, and the case writes the file `keeper` itself, with that child's process ID. The child's
+/// command line is the stub's, so [`held_keeper`] ends at its wait, a tenth of a second here, with no
+/// descriptor, and the child still runs a tenth of a second later, read through a descriptor of the case's
+/// own. A hold that took whatever process the file names would hand out a descriptor of that child, which
+/// its caller signals through.
+#[test]
+fn the_keeper_s_hold_turns_down_a_process_of_another_command_line() {
+    exact_child::run(
+        "bind::supervise::tests::the_keeper_s_hold_turns_down_a_process_of_another_command_line",
+        CHILD_DEADLINE,
+        || {
+            let stage = Stage::new("supervise-keeper-hold");
+            let tenth = Duration::from_millis(100);
+            let read = Mutex::new(None);
+            let (ended, said) = supervised(&stage, &["t,b,i"], |stage| {
+                let began = until("the first start", || stage.starts().first().cloned());
+                let first = kept_threads::descriptor::of_child(began.pid).unwrap();
+                fs::write(stage.dir.join("keeper"), format!("{}\n", began.pid)).unwrap();
+                let held = held_keeper(stage, tenth).map(|(keeper, _)| keeper);
+                let ready = [(Some(first.as_raw_fd()), libc::POLLIN)];
+                let [gone] = descriptor::poll(ready, tenth).unwrap();
+                *read.lock().unwrap() = Some((held, gone));
+            });
+            let (held, gone) = read.into_inner().unwrap().expect("the script's readings");
+            let unheld = format!("no process held as the keeper in {tenth:?}");
+            assert_eq!(held, Err(unheld));
+            assert!(!gone, "the first child ended behind the hold");
+            assert!(matches!(ended, Ok(Stopped::Requested)), "{ended:?}");
+            assert_eq!(said, "");
+        },
+    );
+}
+
 /// A stop reaches a child whatever state of `SIGTERM` the supervisor's process handed down: with the signal
 /// ignored in the case's process, and then blocked on its thread as well, the stub takes the forwarded stop
 /// by its trap and exits 0. A launch that left the child the inherited action would give `sh` a signal it
@@ -7063,7 +7097,9 @@ fn the_exercise_s_kill_ends_the_recorded_child_alone_and_its_note_names_that_chi
                     assert_eq!(named, cause, "{refused}");
                     assert!(!other.join(KILL_NAME).exists(), "{cause}");
                 }
-                let process = kept_threads::descriptor::of_process(began.pid).unwrap();
+                // The open takes a child of this process alone: where a refused kill ended the first child
+                // and the shell reaped it, the open fails, and no other process is read as that child.
+                let process = kept_threads::descriptor::of_child(began.pid).unwrap();
                 let ready = [(Some(process.as_raw_fd()), libc::POLLIN)];
                 let [gone] = descriptor::poll(ready, Duration::ZERO).unwrap();
                 assert!(!gone, "the refused kills left the first child running");
