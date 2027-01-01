@@ -172,17 +172,19 @@ pub(crate) struct Derived {
 
 impl Derived {
     pub(crate) fn of(rows: &[&Row], log: &ActivationLog) -> Self {
-        Self::branching(rows, log, |_, _| (true, true))
+        Self::reading(rows, log, |earlier, end| {
+            let may = log.may_sample_before(earlier, end, end.responded);
+            (may, log.branch_samples_before(earlier, end, end.responded))
+        })
     }
 
-    /// As [`of`](Self::of), where `placed` says whether the clocks leave an effect that
-    /// may land in several segments a place in the tenure of an end, and whether they
-    /// leave it one elsewhere. A sample with no place elsewhere is known to precede the
-    /// end, and one with no place in its tenure does not.
-    pub(super) fn branching(
+    /// As [`of`](Self::of), where `reads` says of a sample and an end whether the end can
+    /// have read it, and whether it need not have. A sample that the end must have read is
+    /// known to precede it.
+    pub(super) fn reading(
         rows: &[&Row],
         log: &ActivationLog,
-        placed: impl Fn(&Row, &Row) -> (bool, bool),
+        reads: impl Fn(&Row, &Row) -> (bool, bool),
     ) -> Self {
         // The latest sample known to precede `row`, and the latest one a
         // branch may place before it, from one scan.
@@ -192,15 +194,7 @@ impl Derived {
                 let Some(sample) = earlier.sample() else {
                     continue;
                 };
-                if !log.may_sample_before(earlier, row, row.responded) {
-                    continue;
-                }
-                let unplaced = log.branch_samples_before(earlier, row, row.responded);
-                let (here, elsewhere) = if unplaced {
-                    placed(earlier, row)
-                } else {
-                    (true, false)
-                };
+                let (here, elsewhere) = reads(earlier, row);
                 if here && !elsewhere {
                     known = known.max(Some(sample));
                 }

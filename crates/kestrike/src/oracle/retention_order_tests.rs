@@ -370,13 +370,19 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
 /// With the sample in the later tenure only the plain attempt can have landed. It expired
 /// ahead of its capture, and the next tenure lost it. Without the sample the live-only one
 /// landed, and nothing is owed. So the key does not pass. The controls record the sample's
-/// tenure, and let a later second of that tenure refuse it. In the last history only the
+/// tenure, and let a later second of that tenure refuse it. In the second history only the
 /// earlier tenure can have read the sample, from behind the activation, so the end that it
-/// makes legal stands behind the activation too and takes nothing out of the cut.
+/// makes legal stands behind the activation too and takes nothing out of the cut. In the
+/// last two the sample is open across the end.
 #[test]
 fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
     let unplaced = "T<0 A1w?<5 A2?<9 m@5 C3?~@10 nxA 1<A T<1";
-    for history in [unplaced, "A1<5 0<A (1nxA T<0 C2?~@10 )1 m@1"] {
+    for history in [
+        unplaced,
+        "A1<5 0<A (1nxA T<0 C2?~@10 )1 m@1",
+        "A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 0<A T<0",
+        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 0<A T<0",
+    ] {
         let said = failure(&steps(history));
         assert!(
             matches!(said, Err(Inconclusive::UnplacedSample { .. })),

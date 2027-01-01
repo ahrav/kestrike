@@ -163,8 +163,9 @@ pub(crate) enum Inconclusive {
     /// key's search fails with each expiry end judged against the samples
     /// known to precede it, and passes once an effect with an unrecorded
     /// target may land in that end's clock domain and bound its sample; or a
-    /// retained set stands without that sample and a landing that it admits
-    /// loses an entry. `op` names the row that fails in the one reading.
+    /// retained set stands without a sample that an end can have read, and a
+    /// landing that the sample admits loses an entry. `op` names the row that
+    /// fails in the one reading.
     UnplacedSample {
         op: OpId,
     },

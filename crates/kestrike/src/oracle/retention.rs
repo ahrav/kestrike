@@ -75,7 +75,8 @@
 //! is open across a capture of its entry and only a sample of the other key orders the
 //! two, the check can pass wrongly, so a pass says nothing for such a history. An end
 //! by expiry reads the samples that were answered ahead of its request alone, so one
-//! that is open while the other key takes a later sample can fail or pass wrongly. And an
+//! that is open while the other key takes a later sample can fail wrongly. It passes no
+//! key whose loss that sample would show: there too the sample is the reason. And an
 //! acknowledged publication is held to its deadline by the samples whose tenure their own
 //! rows record.
 //!
@@ -774,7 +775,26 @@ fn each_key(
                 here && (taken || !elsewhere)
             }
     };
-    let derived = Derived::branching(&live, log, placed);
+    // Whether an end can have read an effect's sample, and whether it need not have. A
+    // sample of another key that is open across the end excuses no end, so it counts where
+    // `open` asks for what it would admit, and there it stays open.
+    let reads = |effect: &Row, end: &Row, open: bool| {
+        let may = log.may_sample_before(effect, end, end.responded);
+        let open =
+            open && !may && effect.key() != end.key() && effect.interval().0 < end.interval().1;
+        if !may && !open {
+            return (false, false);
+        }
+        let (here, elsewhere) = match log.clock_domain(effect) {
+            None if open || log.branch_samples_before(effect, end, end.responded) => {
+                placed(effect, end)
+            }
+            tenure => (may || tenure == log.clock_domain(end), false),
+        };
+        (here, elsewhere || open)
+    };
+    let derived = Derived::reading(&live, log, |effect, end| reads(effect, end, false));
+    let wide = Derived::reading(&live, log, |effect, end| reads(effect, end, true));
     // An activation takes effect at its answer, whenever its request went out.
     let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
     let restarts = restarts.map(|&row| {
@@ -804,7 +824,8 @@ fn each_key(
         if recovered || captured {
             // An end can rest on a sample that two tenures could hold. The key is then judged
             // without that sample and with it, since each reading can admit a landing that
-            // the other refuses. Where the two part, the sample is the reason.
+            // the other refuses. Where the two part, the sample is the reason. A pass is held
+            // against the samples that are open across an end as well.
             let ops = key_ops(&live, &derived, key);
             let mut judge = |ops: &[&Row], taken: bool| {
                 let read = (&*live, rows, &*restarts);
@@ -813,7 +834,9 @@ fn each_key(
                 judge(&mut orders)
             };
             let judged = judge(&ops, false).and_then(|without| {
-                let Some(branched) = derived.branched(&ops) else {
+                let reading = if without.is_ok() { &wide } else { &derived };
+                let ops = key_ops(&live, reading, key);
+                let Some(branched) = reading.branched(&ops) else {
                     return Ok(without);
                 };
                 match (without, judge(&branched, true)?) {
