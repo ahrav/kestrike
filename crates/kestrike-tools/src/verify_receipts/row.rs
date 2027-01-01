@@ -58,7 +58,7 @@ use super::pointer_links::{
     JUDGE_FORM, Judge, Selection, VALUED, assumed, judge, record, rooted, sampled, text, texts,
     valued,
 };
-use super::pointer_sides::{Side, Tree, plain};
+use super::pointer_sides::{Side, Stands, Tree, plain};
 use super::receipt::{COMMIT_RECORD, recorded_commit};
 use super::report::{Output, TOOL};
 use super::row_copy::{Scratch, git, git_path, mutated, temporary, tethered};
@@ -451,7 +451,7 @@ fn commit(top: &Path, environ: &Environ) -> Result<String, Fault> {
             "the index marks an entry as other than a plain tracked file, so a change of it does not show: {entry}"
         ))),
         (None, None) => {
-            let departs = Tree::new(top, environ).at(&head).departs()?;
+            let departs = Tree::new(top, environ).at(&head).departs(Stands::Stored)?;
             match departs {
                 Some((file, Some(unread))) => Err(refusal(format!(
                     "the commit lists {file}, which {unread}: the command has not compared the entry with the checkout, so the checkout's files are not known to be the commit's"
@@ -1085,7 +1085,8 @@ fn stated<'a>(
 
 /// `report` is the run's report: one JSON object on standard output with the exit code, the
 /// row `id`, the `mode`, as `evidence` whether the lane run was a stored one or the command's
-/// own from a clean tree, the outcome, the detail line, the receipt's place and, as `said`,
+/// own from a clean tree, or that the run judged `none`, the outcome, the detail line, the
+/// receipt's place and, as `said`,
 /// what an incomplete run, a tool failure or a mutant's rejection says beside its detail, and for every
 /// outcome but credited the outcome, the detail and that text on standard error.
 fn report(id: &str, mode: &str, evidence: &str, verdict: &Verdict, place: Option<&Path>) -> Output {
@@ -1448,6 +1449,9 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     {
         reported(&checkout.inventory, package, target, own)?;
     }
+    // A signal in the arm's plan ends the run ahead of the lane run's judgment, so its report and its
+    // receipt name no lane run.
+    let planned = stopped.is_none();
     let (mut judged, lane_receipt) = match stopped {
         Some(reason) => {
             let stopped = Verdict::ended(&asked, Outcome::Incomplete, "interrupted", &reason);
@@ -1518,9 +1522,10 @@ fn ran(top: &Path, values: &Values, environ: &Environ) -> Result<Output, Fault> 
     }
     let (outcome, detail) = (judged.outcome, one_line(&judged.detail));
     let mode = if mutated { "mutant" } else { "live" };
-    let evidence = match stored {
-        Some(_) => "stored",
-        None => "clean-tree",
+    let evidence = match (planned, stored) {
+        (false, _) => "none",
+        (true, Some(_)) => "stored",
+        (true, None) => "clean-tree",
     };
     let place = place.filter(|_| compared && applied == mutated);
     if let Some(place) = &place {

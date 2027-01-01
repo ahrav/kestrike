@@ -74,7 +74,7 @@ impl Writer {
 
 /// Each `case.qnt` text is the case module of one directed and, where the writer writes one, one seeded trace
 /// of the model.
-const WRITERS: [Writer; 32] = [
+const WRITERS: [Writer; 33] = [
     Writer {
         tool: "escrow_fixtures",
         style: Style::Format,
@@ -808,6 +808,28 @@ const WRITERS: [Writer; 32] = [
                 "    all { Set(1).contains(turn), applyId(1) },\n",
                 "    all { Set(2).contains(turn), succeedId(1) },\n",
                 "    all { Set(3).contains(turn), recover },\n  }\n}\n",
+            ),
+        ),
+        seeded: None,
+        seed: None,
+        extra: None,
+    },
+    Writer {
+        tool: "saturation_fixtures",
+        style: Style::Record,
+        count: 4,
+        recipes: &["log", "slots", "settledByWrite", "stopped"],
+        model: "saturation",
+        fixtures: "crates/kestrike/src/storage/saturation_replay_fixtures",
+        directed: (
+            "settledByWrite",
+            concat!(
+                "module saturationCase {\n  import saturation(BOUND = 5).* from \"./saturation\"\n",
+                "  action recipe = any {\n    all { Set(0).contains(turn), reserve(0) },\n",
+                "    all { Set(1).contains(turn), writeUnit(0) },\n",
+                "    all { Set(2).contains(turn), submit(0) },\n",
+                "    all { Set(3).contains(turn), send(0) },\n",
+                "    all { Set(4).contains(turn), settleByWrite },\n  }\n}\n",
             ),
         ),
         seeded: None,

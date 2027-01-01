@@ -2549,8 +2549,8 @@ fn the_kept_worktree_s_line_quotes_its_path_for_a_shell() {
             format!(
                 "pre-push: 0123456789ab: the worktree {path} stays, since a process of the check may \
                  still run in it; once no process of a check runs in it, nothing is mounted in it or \
-                 in the directory that Git keeps for it, and both are the directories that \
-                 were made, "
+                 in the directory that Git keeps for it, both are the directories that were made, \
+                 and the worktree's .git and that directory's gitdir lead to each other, "
             )
         );
         let words = crate::shell::split(&Text::from(argument)).expect("the argument splits");
