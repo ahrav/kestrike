@@ -23,10 +23,18 @@ lane's reason named the scan and left its own refusal out.
 
 No verdict, no credit and no pending entry changes: a lane with no receipt
 is incomplete under either reason. One reading follows. A selected lane
-whose only artifact by name is the barrier lane's reads "no receipt: the
-lane did not run", the text for a lane with no artifact, and the barrier
-lane's entry names the artifact.
+whose only refused artifact by name is given to the barrier lane reads "no
+receipt attributable to this lane": the mark says whose the refusal is and
+not whether the selected lane ran, since a job can upload under its own name
+a receipt that names `barriers` and is refused. A lane with no artifact by
+its name reads "no receipt: the lane did not run", as before.
+
+The barrier lane's entry names the first refused artifact given to it, in
+the order of the names, and names none where the aggregate retained a
+receipt of the barrier lane, which decides that entry first.
 
 The case `a_scan_under_an_unselected_barrier_lane_is_no_selected_lane_s_artifact_whatever_its_name`
-of `aggregate_tests.rs` in that directory holds the rule. It runs in the
-process of the test over planted files and starts no built tool.
+of `aggregate_tests.rs` in that directory holds the rule, and
+`a_lane_whose_one_artifact_is_the_barrier_lane_s_does_not_read_as_one_that_did_not_run`
+holds the reading. They run in the
+process of the test over planted files and start no built tool.

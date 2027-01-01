@@ -1211,6 +1211,39 @@ fn a_scan_under_an_unselected_barrier_lane_is_no_selected_lane_s_artifact_whatev
     );
 }
 
+/// A selected lane whose one refused artifact by name is the barrier lane's may have run: the
+/// artifact holds a scan, or a malformed receipt that names `barriers`. Its reason says that no
+/// receipt is attributable to it, and the barrier lane's entry keeps the refusal. The lane that
+/// has no artifact at all still reads as one that did not run.
+#[test]
+fn a_lane_whose_one_artifact_is_the_barrier_lane_s_does_not_read_as_one_that_did_not_run() {
+    let malformed = r#"{"refused": "the receipt names no revision", "barrier": true}"#;
+    let unanswered = "reading evidence-campaigns-77-2 returned no artifact document";
+    for (file, refusal) in [
+        (("scan", ""), unanswered),
+        (("document", malformed), "the receipt names no revision"),
+    ] {
+        let scratch = Scratch::new("aggregate");
+        let lanes = &scratch.0;
+        let unselected = domains(&[("campaigns", None, None, None)]);
+        fs::create_dir_all(lanes).unwrap();
+        let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+        let absent = reason(&verdict, "campaigns");
+        assert!(absent.starts_with("no receipt: the lane did not run ("));
+        plant(lanes, "evidence-campaigns-77-2", &[file]);
+        let verdict = judged(lanes, &unselected, &mut Planted::new()).unwrap();
+        assert_eq!(
+            reason(&verdict, "campaigns"),
+            "no receipt attributable to this lane: a refused artifact under its name is given to barriers"
+        );
+        let barred = format!(
+            "an artifact for barriers, which the schedule event does not select, is left unread: evidence-campaigns-77-2: {refusal}"
+        );
+        assert_eq!(reason(&verdict, "barriers"), barred);
+        assert!(!verdict.complete, "{refusal}");
+    }
+}
+
 #[test]
 fn an_unselected_barrier_artifact_reached_with_no_time_left_is_the_lane_barriers() {
     let scratch = Scratch::new("aggregate");
