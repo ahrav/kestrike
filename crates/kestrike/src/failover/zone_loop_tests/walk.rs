@@ -975,8 +975,10 @@ fn new_loop(unread: bool) -> NewLoop {
     let mut acts = Vec::new();
     while walk.cell.shard(1).standby.is_none() {
         assert!(walk.now < end, "the new loop names nobody in the hour");
-        let (_, outcomes) = walk.tick();
+        let (survey, outcomes) = walk.tick();
         let warming = walk.parts.last().unwrap().flags.warm_up;
+        let early = warming && enrolls(&survey);
+        assert!(!early, "an enrollment planned under the warm-up");
         acts.push((warming, advanced(&outcomes)));
     }
     let named_us = walk.now - TICK;
