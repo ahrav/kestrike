@@ -1293,23 +1293,36 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         let end = begun + Duration::from_secs(limit);
         // The event is the process id that fio's stand-in wrote, found whole ahead of the
         // limit's end on the clock of `begun`. The times of the file stand on another clock
-        // and are not read. The command's time and the wait for its thread's children are
-        // taken on the command's thread as it returns, ahead of the join with the thread that
-        // looks: the wait asks the kernel whether this thread has a child left, running or
-        // ended and not reaped. The command starts each child on the thread that called it,
-        // so a child that it left behind fails the attempt that left it, whether or not it
-        // had come as far as the line that writes `fio.pid`.
-        let ((ran, took, childless), running) = seen(
-            || started(&cell).is_some(),
-            end,
-            || {
-                let ran = cell.run_from(Word::Point, &line, begun);
-                let took = begun.elapsed();
-                (ran, took, crate::chaos_harness::tests::childless())
-            },
-        );
+        // and are not read. The look that finds the id opens a process descriptor on it, which
+        // names that fio whichever thread started it and whatever the id names later. The
+        // command's time and what it left are taken on the command's thread as it returns,
+        // ahead of the join with the thread that looks. The wait on the descriptor asks
+        // whether the fio that was seen is a child that any thread of this process has yet to
+        // reap, running or ended. The wait for the thread's children asks the same of each
+        // child of this thread, so a child that the command left behind fails the attempt
+        // that left it, whether or not it had come as far as the line that writes `fio.pid`.
+        let pinned = std::sync::OnceLock::new();
+        let seen_running = || {
+            let pin = |id| crate::process::pidfd(id).is_ok_and(|fio| pinned.set(fio).is_ok());
+            pinned.get().is_some() || started(&cell).is_some_and(pin)
+        };
+        let ((ran, took, childless, fio), running) = seen(seen_running, end, || {
+            use std::os::fd::AsRawFd;
+            let ran = cell.run_from(Word::Point, &line, begun);
+            let took = begun.elapsed();
+            let fio = pinned.get().map(|fio| {
+                let fio = fio.as_raw_fd().cast_unsigned();
+                crate::process::answered(libc::P_PIDFD, fio, libc::WNOHANG)
+            });
+            (ran, took, crate::chaos_harness::tests::childless(), fio)
+        });
         let refusal = ran.expect_err("a run past the limit");
         assert!(childless, "the command reaps each child it started");
+        let gone = matches!(fio, None | Some(Ok(crate::process::Held::Gone)));
+        assert!(
+            gone,
+            "the fio that was seen running is ended and reaped: {fio:?}"
+        );
         if !running {
             // A point whose fio was not seen running ahead of the limit left no rung.
             let record = missed(&cell, limit, took, &refusal);
