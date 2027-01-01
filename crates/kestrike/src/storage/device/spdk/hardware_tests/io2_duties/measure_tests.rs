@@ -346,7 +346,8 @@ fn stated() -> Stated {
 const LATE_US: u64 = u64::MAX;
 
 /// A run whose span the module played over the simulated rig ends with exit 0, its two lines and its `RECORD`. Ahead of the
-/// two stand the load's length, which is the samples file's, and the longest time that the storage's answers showed one
+/// two stand the time between the marks of the load's phase, which is the samples file's, with the end of the load's
+/// last fill inside it, and the longest time that the storage's answers showed one
 /// capture, which its paced writes take. The judge
 /// runs once, over the workload file and the bytes that the run published as its samples, and is handed no targets file
 /// in a candidate's run. The row's line holds the judge's figures under the row's own id, and no other line of the judge
@@ -399,7 +400,8 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
             .as_u64()
             .unwrap()
     };
-    let load_us = length(load, "LOAD ", "load_us");
+    let load_us = length(load, "LOAD ", "load_phase_us");
+    let fills_us = length(load, "LOAD ", "fills_ended_us");
     let edges = ["begin_us", "end_us"].map(|edge| {
         let lines = samples.lines().map(serde_json::from_str::<Value>);
         let mut held = lines
@@ -408,6 +410,11 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
         held.find_map(|line| line[edge].as_u64()).unwrap()
     });
     assert_eq!(load_us, edges[1] - edges[0]);
+    // The last fill ended inside the load's phase, and the phase closed at a reading behind that end.
+    assert!(
+        0 < fills_us && fills_us <= load_us,
+        "{fills_us} of {load_us}"
+    );
     // The checkpoint of 130 objects takes one unit and four of 41 entries, and a pace stands ahead of each but the first.
     // What the answers showed of one capture is one pass and not two.
     let paced_us = 4 * PACE_NS / 1_000;
@@ -420,7 +427,8 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     assert_eq!(published, record);
     let spanned = &record["duties"]["spans"][0];
     assert_eq!(spanned["selected"], true);
-    assert_eq!(spanned["load"]["load_us"], load_us);
+    assert_eq!(spanned["load"]["phase_us"], load_us);
+    assert_eq!(spanned["load"]["fills_ended_us"], fills_us);
     assert_eq!(spanned["flight"]["capture_shown_us"], pass_us);
     assert_eq!(spanned["samples_sha256"], sha256_of(samples.as_bytes()));
     let working = &record["duties"]["working"];

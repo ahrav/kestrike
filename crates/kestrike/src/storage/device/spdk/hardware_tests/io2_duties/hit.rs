@@ -74,8 +74,12 @@ pub(super) struct HitSpan<'r> {
     policed: Option<u64>,
     /// The instant of the load's begin.
     load_from: u64,
-    /// The passes that started ahead of the load's end, the load's refused fills and its length.
-    loaded: Option<(u32, u64, u64)>,
+    /// The first reading behind the step in which the front's load ended, by which the client had taken the last fill's
+    /// acknowledgement.
+    fills_at: Option<u64>,
+    /// The passes that started ahead of the load's end, the load's refused fills, the length of its phase and the end of
+    /// its last fill from its begin.
+    loaded: Option<(u32, u64, [u64; 2])>,
     /// The owner's report as [`Spanned::reported`] holds it.
     reported: [Value; 2],
     cut: Option<Cut>,
@@ -115,6 +119,7 @@ impl<'r> HitSpan<'r> {
             turns: 0,
             policed: None,
             load_from: 0,
+            fills_at: None,
             loaded: None,
             cut: None,
             reported: [Value::Null, Value::Null],
@@ -172,6 +177,11 @@ impl<'r> HitSpan<'r> {
             self.counts = self.front.counts();
         }
         let ended = ended?;
+        // The load's last fill has ended once the front says so. The load's phase closes at a later reading: behind the
+        // duties' turn, and once the storage counts its passes. So the first reading behind this step is kept apart.
+        if self.stage == Stage::Loads && ended && self.fills_at.is_none() {
+            self.fills_at = Some(clock().ok_or_else(|| Cut::new("clock"))?);
+        }
         // The call ahead of the duties' turn reads what the owner just sent and no more: see ONE-READING.
         if !turn.behind {
             return Ok(());
@@ -188,8 +198,12 @@ impl<'r> HitSpan<'r> {
             Stage::Loads if ended => match started(turn.storage) {
                 None => Stage::Loads,
                 Some(passes) => {
-                    let load_us = at_us.saturating_sub(self.load_from);
-                    self.loaded = Some((passes, self.front.counts().fills_refused, load_us));
+                    let phase_us = at_us.saturating_sub(self.load_from);
+                    let from_us = self.load_from;
+                    let fills_us =
+                        (self.fills_at).map_or(phase_us, |at_us| at_us.saturating_sub(from_us));
+                    let refused = self.front.counts().fills_refused;
+                    self.loaded = Some((passes, refused, [phase_us, fills_us]));
                     turn.passes.set(true);
                     self.samples.end(at_us)?;
                     Stage::Loaded
@@ -255,14 +269,15 @@ impl<'r> HitSpan<'r> {
                 cut,
                 reported: self.reported,
                 part: self.passes.part(),
-                load: self
-                    .loaded
-                    .map(|(passes_ahead, fills_refused, load_us)| Load {
+                load: self.loaded.map(
+                    |(passes_ahead, fills_refused, [phase_us, fills_ended_us])| Load {
                         policy_turn: self.policed,
                         passes_ahead,
                         fills_refused,
-                        load_us,
-                    }),
+                        phase_us,
+                        fills_ended_us,
+                    },
+                ),
             },
             samples: self.samples,
             used: self.passes.named(),

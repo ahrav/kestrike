@@ -98,7 +98,8 @@ It takes that text's variables with these differences:
 A run zeroes the volume's metadata, loads the workload's population through the owner's own datagram path, and times
 the tape's steady gets of loaded keys against an owner whose duties run capture passes back to back. It prints one
 line of a measure, io2.hit-latency-p99-duties-capture, with the lines LOAD and SHOWN ahead of it and one line SPAN
-behind it, or none of the four. LOAD states the length of the load. SHOWN states the longest time between the first
+behind it, or none of the four. LOAD states the time between the two marks of the load's phase in the samples file,
+and beside it the end of the load's last fill from the first of them. SHOWN states the longest time between the first
 and the last answer of the storage that showed one capture: a distance between two answers, and no pass's length. The
 rule file
 value-rules-io2-duties.md states what the row holds. The samples file is cell-samples, with the span as its phase

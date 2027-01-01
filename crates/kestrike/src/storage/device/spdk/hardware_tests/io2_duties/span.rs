@@ -57,8 +57,14 @@ pub(super) struct Load {
     pub(super) passes_ahead: u32,
     /// The fills of the load that the owner refused, each time that it was sent.
     pub(super) fills_refused: u64,
-    /// The time from the load's begin to the end of its last fill, through the serving owner.
-    pub(super) load_us: u64,
+    /// The time between the two marks of the load's phase in the samples file, through the serving owner: from the first
+    /// turn's reading, ahead of the client's session, to the reading at which the watch closed the load, behind the
+    /// duties' turn and once the storage counted its passes. It holds the whole load, and ends behind the end of the last
+    /// fill by a turn or more.
+    pub(super) phase_us: u64,
+    /// The time from the load's begin mark to the first reading behind the step in which the client took the last fill's
+    /// acknowledgement: the end of the last fill, as read once it was known.
+    pub(super) fills_ended_us: u64,
 }
 
 /// One span as it ended.
@@ -183,23 +189,26 @@ impl Spanned {
         Ok([line, beside])
     }
 
-    /// The two lines that stand ahead of the judge's where the row is printed. `LOAD` states the length of the load through
-    /// the serving owner. `SHOWN` states the longest time between the first and the last answer of the storage that showed
+    /// The two lines that stand ahead of the judge's where the row is printed. `LOAD` states the time between the two marks
+    /// of the load's phase, and beside it the end of the load's last fill from the first of them, a reading of its own.
+    /// `SHOWN` states the longest time between the first and the last answer of the storage that showed
     /// one capture: the distance between two answers of the witness, and the length of no pass, whose start and whose
     /// end no answer is. Each is null where it was not read.
     pub(super) fn lengths(&self, kind: &str) -> [String; 2] {
         let id = id(kind, self.row);
-        let load_us = self.load.map(|load| load.load_us);
+        let number = |length: Option<u64>| {
+            length.map_or_else(|| "null".to_owned(), |length| length.to_string())
+        };
+        let phase_us = number(self.load.map(|load| load.phase_us));
+        let fills_us = number(self.load.map(|load| load.fills_ended_us));
         let shown = self.flight.as_ref().ok().and_then(|flight| flight.shown);
-        let shown_us = shown.and_then(|shown| shown.shown_us);
-        let lines = [
-            ("LOAD", "load_us", load_us),
-            ("SHOWN", "capture_shown_us", shown_us),
-        ];
-        lines.map(|(tag, name, length)| {
-            let length = length.map_or_else(|| "null".to_owned(), |length| length.to_string());
-            format!("{tag} {{\"target\": \"{id}\", \"{name}\": {length}}}")
-        })
+        let shown_us = number(shown.and_then(|shown| shown.shown_us));
+        [
+            format!(
+                "LOAD {{\"target\": \"{id}\", \"load_phase_us\": {phase_us}, \"fills_ended_us\": {fills_us}}}"
+            ),
+            format!("SHOWN {{\"target\": \"{id}\", \"capture_shown_us\": {shown_us}}}"),
+        ]
     }
 
     /// The span's member of `RECORD`: its row's id with whether the row was selected for print and the word of why not,
@@ -299,7 +308,8 @@ impl Spanned {
                 "policy_turn": load.policy_turn,
                 "passes_ahead": load.passes_ahead,
                 "fills_refused": load.fills_refused,
-                "load_us": load.load_us,
+                "phase_us": load.phase_us,
+                "fills_ended_us": load.fills_ended_us,
             })),
             "reported": {"opening": self.reported[0], "end": self.reported[1]},
         })

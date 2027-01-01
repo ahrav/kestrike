@@ -196,3 +196,38 @@ fn a_run_whose_time_reads_none_once_stops_whatever_the_next_reading_gives() {
         assert_eq!(span.counts.hits, 0, "reading {lost}: {span:?}");
     }
 }
+
+/// The load states two figures, and each holds its own two readings. The case's clock counts its readings, so no two
+/// of them give one instant, and the run ends behind its load. The time between the marks of the load's phase is the
+/// samples file's. The last fill's end is the first reading behind the step that took its acknowledgement: it stands
+/// inside the phase, ahead of the reading that closed it, since the phase closes in the watch's call behind the duties'
+/// turn. A load that states the close of its phase as the end of its last fill gives one figure for both, and fails
+/// here.
+#[test]
+fn the_load_states_the_end_of_its_last_fill_apart_from_the_close_of_its_phase() {
+    let (cell, tape) = small();
+    let mut asked = Asked::of(&cell, &tape).unwrap();
+    asked.plan.paced_unit_ns = PACE_NS;
+    asked.limit_us = 2_000_000;
+    let mut reads = 0;
+    let mut clock = || {
+        reads += 1;
+        Some(reads)
+    };
+    let left = over_the_rig_by(&asked, &mut clock);
+    let load = left
+        .span
+        .load
+        .expect("the load ended inside the run's readings");
+    let text = left.samples.text();
+    let marks = ["begin_us", "end_us"].map(|edge| {
+        let lines = text.lines().map(serde_json::from_str::<Value>);
+        let mut held = lines
+            .map_while(Result::ok)
+            .filter(|line| line["phase"] == "load");
+        held.find_map(|line| line[edge].as_u64()).expect(text)
+    });
+    assert_eq!(load.phase_us, marks[1] - marks[0], "{text}");
+    let fills_us = load.fills_ended_us;
+    assert!(0 < fills_us && fills_us < load.phase_us, "{load:?}");
+}
