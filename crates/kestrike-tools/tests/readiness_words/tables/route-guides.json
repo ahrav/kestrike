@@ -4492,7 +4492,7 @@
   {"case": "the_committed_device_guide_pages_a_serving_owner_whose_report_has_aged_past_the_bound",
    "document": "crates/kestrike/src/net/owner.rs",
    "region": [],
-   "in": ["_ => Status::OwnerUnavailable,"]},
+   "in": ["_ => Status::OwnerUnavailable.into(),"]},
   {"case": "the_committed_device_guide_pages_a_serving_owner_whose_report_has_aged_past_the_bound",
    "document": "crates/kestrike/src/storage/volume/checkpoint.rs",
    "region": [],
