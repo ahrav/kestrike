@@ -805,24 +805,40 @@ fn alone(name: &str) -> bool {
     false
 }
 
-/// The binder's hold for a point whose limit is `limit` s: fio's own bound on this road is 42 s
-/// from ahead of its start, and the command's limit is the cause of a cut only where less than
-/// that is left as fio is granted its time. So above 40 s the binder holds each bind until
-/// 40 s or less are left of the limit, counted from the binder's own entry.
-fn held(cell: &Cell, limit: u64) {
-    if let Some(hold) = limit.checked_sub(40).filter(|hold| *hold > 0) {
-        let hold = format!("[ \"$1\" = --release ] || sleep {hold}\n");
-        cell.write("binder-behavior", &hold);
-    }
+/// The behavior of a binder that holds each bind, and no release, until the kernel's uptime is
+/// `until`, whenever it was started: it reads the uptime as it enters and sleeps what is left.
+fn bind_until(until: Duration) -> String {
+    format!(
+        "[ \"$1\" = --release ] || {{ read -r up _ < /proc/uptime; \
+         left=$(({} - 10#${{up/./}})); [ \"$left\" -le 0 ] || \
+         sleep \"$((left / 100)).$(printf %02d $((left % 100)))\"; }}\n",
+        until.as_millis() / 10
+    )
 }
 
-/// `limited` runs the point of `line`, whose limit is `limit` s, and returns its refusal and
-/// the time the command took, read as it returned. It reads the attempt's record ahead of any
-/// discard: the record ends 1 with the refusal.
-fn limited(cell: &Cell, line: &str, grace: Duration) -> (String, Duration) {
+/// The binder's hold for a point whose limit is `limit` s, in seconds from the instant the
+/// command counts from: fio's own bound on this road is 42 s from ahead of its start, and the
+/// command's limit is the cause of a cut only where less than that is left as fio is granted
+/// its time. So above 40 s the binder holds each bind until 40 s are left of the limit.
+fn held(limit: u64) -> u64 {
+    limit.saturating_sub(40)
+}
+
+/// `limited` runs the point of `line` and returns its refusal and the time the command took,
+/// read as it returned. Where `hold` is above 0, the binder holds each bind until `hold` s
+/// behind the instant the command counts its limit from, and no longer: it waits by the
+/// kernel's uptime, which `limited` reads behind that instant, so the hold ends no earlier than
+/// its seconds say, and a binder that enters behind its end holds nothing. `limited` reads the
+/// attempt's record ahead of any discard: the record ends 1 with the refusal.
+fn limited(cell: &Cell, line: &str, grace: Duration, hold: u64) -> (String, Duration) {
     let mut asked = asked(cell, Word::Point, "spdk", line);
     asked.spdk.as_mut().expect("the road through SPDK").grace = grace;
     let begun = Instant::now();
+    if hold > 0 {
+        // The uptime is read in hundredths of a second, which the hundredth more covers.
+        let until = crate::chaos_harness::tests::up() + Duration::from_millis(hold * 1_000 + 10);
+        cell.write("binder-behavior", &bind_until(until));
+    }
     let ran = done(&cell.host, Word::Point, &asked, begun);
     let took = begun.elapsed();
     let refusal = ran.expect_err("a run past the limit");
@@ -886,9 +902,8 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
         let _reaped = Reaped;
         let cell = seated("measure-raw-obeys");
         waiting(&cell, OBEYING);
-        held(&cell, limit);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let (refusal, took) = limited(&cell, &line, PATIENT);
+        let (refusal, took) = limited(&cell, &line, PATIENT, held(limit));
         if written(&cell.at("ready")).is_none() {
             unobserved(&cell, limit, took, &refusal);
             return false;
@@ -919,9 +934,8 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
         let _reaped = Reaped;
         let cell = seated("measure-raw-overstays");
         waiting(&cell, DEAF);
-        held(&cell, limit);
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let (refusal, took) = limited(&cell, &line, BRIEF);
+        let (refusal, took) = limited(&cell, &line, BRIEF, held(limit));
         let overstayed = format!(
             "the command reached its {limit} s, and SIGINT did not end fio in 500ms; fio may run as \
              process "
@@ -1224,15 +1238,18 @@ fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
     let left_bound = |behavior: Result<&str, Waits>, (cause, line): (&str, &str), limit: u64| {
         let _reaped = Reaped;
         let cell = seated("measure-raw-unstopped");
-        match behavior {
-            Ok(behavior) => cell.write("spdk-behavior", behavior),
+        let hold = match behavior {
+            Ok(behavior) => {
+                cell.write("spdk-behavior", behavior);
+                0
+            }
             Err(waits) => {
                 waiting(&cell, waits);
-                held(&cell, limit);
+                held(limit)
             }
-        }
+        };
         let asked = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let (refusal, took) = limited(&cell, &asked, PATIENT);
+        let (refusal, took) = limited(&cell, &asked, PATIENT, hold);
         if behavior.is_err() && written(&cell.at("ready")).is_none() {
             unobserved(&cell, limit, took, &refusal);
             return false;
@@ -1297,15 +1314,18 @@ fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
     let killed = |behavior: Result<&str, Waits>, cause: &str, limit: u64| {
         let _reaped = Reaped;
         let cell = seated("measure-raw-killed");
-        match behavior {
-            Ok(behavior) => cell.write("spdk-behavior", behavior),
+        let hold = match behavior {
+            Ok(behavior) => {
+                cell.write("spdk-behavior", behavior);
+                0
+            }
             Err(waits) => {
                 waiting(&cell, waits);
-                held(&cell, limit);
+                held(limit)
             }
-        }
+        };
         let line = format!("{} --cpus 0 --limit-s {limit} {POINT}", cell.drive(0));
-        let (refusal, took) = limited(&cell, &line, PATIENT);
+        let (refusal, took) = limited(&cell, &line, PATIENT, hold);
         if behavior.is_err() && written(&cell.at("ready")).is_none() {
             unobserved(&cell, limit, took, &refusal);
             return false;
@@ -1445,13 +1465,7 @@ fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
         // start of the binder and the limit again. The uptime is read behind `begun` and in
         // hundredths of a second, which the hundredth more covers.
         let until = crate::chaos_harness::tests::up() + Duration::from_millis(limit * 1_000 + 510);
-        let slow = format!(
-            "[ \"$1\" = --release ] || {{ read -r up _ < /proc/uptime; \
-             left=$(({} - 10#${{up/./}})); [ \"$left\" -le 0 ] || \
-             sleep \"$((left / 100)).$(printf %02d $((left % 100)))\"; }}\n",
-            until.as_millis() / 10
-        );
-        cell.write("binder-behavior", &slow);
+        cell.write("binder-behavior", &bind_until(until));
         // The event is the first bind's line in the binder's order, found ahead of the limit's
         // end on the clock of `begun`. The command's time is read on its own thread as it
         // returns, ahead of the join with the thread that looks.
