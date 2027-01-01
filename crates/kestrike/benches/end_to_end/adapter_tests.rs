@@ -694,8 +694,11 @@ fn a_bound_states_the_polling_thread_s_cpu_time_from_one_read_of_its_clock() {
 }
 
 /// THE COUNT AND THE LONGEST TURN SPEAK OF ONE RANGE: a closing bound's answer states the
-/// longest of the polling thread's turns that were counted in its own phase, from the bound's
-/// last snapshot, and an opening bound's answer states none. The double states the longest
+/// longest of the polling thread's turns that were counted in its own phase, and an opening
+/// bound's answer states none. A closing answer takes the count and the longest turn from one
+/// snapshot: the bound's first, or, where that one counts a turn of the phase that has not
+/// published its length, the first within the same wait whose last counted turn has. The double
+/// states the longest
 /// turn as the hosted handle does. A turn of 20 microseconds is counted ahead of the first
 /// phase; turns of 3, 9 and 4 in it; a turn of 7 between the two phases; and turns of 5 and 2
 /// in the second. The two closing answers state 9 and then 5. An adapter whose opening bound
@@ -706,8 +709,9 @@ fn a_bound_states_the_polling_thread_s_cpu_time_from_one_read_of_its_clock() {
 /// A phase in which no turn is counted states no longest turn, never a zero, and its closing
 /// bound takes one snapshot: the read-back's two bounds stand next to each other.
 ///
-/// A closing bound whose first snapshot counts a turn that has not returned takes a further
-/// snapshot, which states the turn's length once it has returned: 8 here, above the 6 of the
+/// In this case the first snapshot of the saturation's closing bound counts a
+/// turn that has not returned, and the bound takes one further snapshot, which
+/// states the turn's length once it has returned: 8 here, above the 6 of the
 /// turn ahead of it. An adapter that took the first snapshot's word states no longest turn,
 /// and one that opened a span at a closing bound loses the turn. Where the turn does not
 /// return within the bound's wait, the answer states no longest turn and no zero.
