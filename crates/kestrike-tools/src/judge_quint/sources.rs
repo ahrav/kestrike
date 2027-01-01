@@ -29,7 +29,7 @@ use crate::red_green::tree::{
 use crate::text::{Text, strip_str, text};
 
 /// [`sources`] checks each of these checkout-relative pathspecs against the expected commit.
-pub const BUILT: [&str; 18] = [
+pub const BUILT: [&str; 20] = [
     "Cargo.toml",
     "crates/kestrike",
     "crates/spdk-sys",
@@ -48,6 +48,8 @@ pub const BUILT: [&str; 18] = [
     "verification/pairs/model.pict",
     "verification/pairs/rows.tsv",
     MODELS,
+    "tla/suffixAttempt",
+    "tla/suffixClosed",
 ];
 
 /// The path below the checkout's top that Cargo reads in place of `.cargo/config.toml`.
