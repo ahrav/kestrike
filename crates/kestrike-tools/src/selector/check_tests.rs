@@ -11456,7 +11456,8 @@ fn a_path_inside_a_declared_element_is_no_name_that_the_lane_hands_on() {
 ///   `storage_unit` in an entry's place is refused as one the library's target does not build.
 ///   The lane hands on an entry's text ahead of its first space, as Bash's `${entry%% *}` gives it,
 ///   and reads the rest as a label. A path in a label is text that no command explains: it is
-///   refused as such and leaves its keeper's problem. So is a path behind a leading blank, where
+///   refused as such and leaves its keeper's problem. So is a path in a comment directly behind the
+///   parenthesis that opens the list, a path behind a leading blank, where
 ///   that expansion hands on no name, and one ahead of a tab, which it does not cut. The same path
 ///   as an entry's first field is the one name a lane holds of its keeper and leaves no problem.
 ///   A Cargo test
@@ -11676,6 +11677,7 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
         (format!("\" {CHURN_CASE} fill\""), label.clone()),
         (format!("\"{CHURN_CASE}\tfill\""), label.clone()),
         (format!("\n  \"x.rs - {CHURN_CASE}:1\"\n"), label.clone()),
+        (format!("# {CHURN_CASE}\n"), label.clone()),
         (
             format!("\"{CHURN_CASE} {CHURN_CASE}\""),
             label[1..].to_vec(),
@@ -11735,7 +11737,8 @@ fn a_declared_name_is_held_to_the_targets_of_the_command_that_runs_it() {
 }
 
 /// Behind a form that keeps the reader from cutting a comment, a `#` that starts a shell word can open
-/// one, also where it stands directly behind an operator or a parenthesis or in what the reader takes
+/// one, also where it stands directly behind an operator, a parenthesis or the backquote that opens a
+/// command, or in what the reader takes
 /// for an expansion or a quote. With the registry's rows of
 /// the keeper of [`CHURN_CASE`] gone, a command that stands behind such a `#`, and a name that stands
 /// behind it on a command ahead of it, answer for no keeper and are refused. A command and its name
@@ -11760,6 +11763,7 @@ fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
             refused.clone(),
         ),
         (format!("(true)# {COMMAND} {CHURN_CASE}\n"), refused.clone()),
+        (format!("x=`# {COMMAND} {CHURN_CASE}\n`\n"), refused.clone()),
         (
             format!("seen=${{1:-{{}} # {COMMAND} {CHURN_CASE}\n"),
             refused.clone(),

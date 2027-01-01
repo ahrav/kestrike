@@ -6086,7 +6086,8 @@ fn opened(loaded: &Loaded, tree: &Split, filter: &str, asked: &[&str]) -> Result
 ///   a blank ahead of a `#`.
 ///
 /// The offset beside the code is that of the first `#` that the reader keeps and that Bash can take
-/// for a comment's start: one behind a blank, an operator or a parenthesis, outside the quotes of a
+/// for a comment's start: one behind a blank, an operator, a parenthesis or a backquote, outside the
+/// quotes of a
 /// line that has shown none of those forms. It is the code's length where no such `#` stands.
 fn shell_code(line: &str) -> (&str, usize) {
     let (mut quote, mut escaped, mut word_start) = (None, false, true);
@@ -6108,7 +6109,7 @@ fn shell_code(line: &str) -> (&str, usize) {
             (None | Some('"'), '`') => true,
             _ => false,
         };
-        let opens = [' ', '\t', ';', '&', '|', '<', '>', '(', ')'];
+        let opens = [' ', '\t', ';', '&', '|', '<', '>', '(', ')', '`'];
         if character == '#' && (quote.is_none() || unfollowed) && line[..at].ends_with(opens) {
             kept = kept.min(at);
         }

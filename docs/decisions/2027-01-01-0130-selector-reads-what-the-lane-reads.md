@@ -117,3 +117,13 @@ Cargo refuses `--tests=NAME`, and the test executable refuses
 option alone and passed over the second. It now takes such a word only for
 an option that takes a value: those of `JOINED` for Cargo and those of
 `VALUED` for the test executable.
+
+**A `#` directly behind a backquote can open a comment.** The decision of
+2026-12-31 that
+[refuses what it cannot place](2026-12-31-1600-selector-refuses-what-it-cannot-place.md)
+reads a command and its names ahead of the first `#` that Bash can take for
+a comment's start. A backquote opens a command of its own, so the `#`
+directly behind it is such a one. Bash runs nothing of
+``x=`# cargo test ... NAME``, and the name answered for its keeper there. A
+comment behind the parenthesis that opens a declared list gives no credit
+either, by the judgment of a list at its close.
