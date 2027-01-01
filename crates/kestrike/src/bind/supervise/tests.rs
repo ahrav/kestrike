@@ -246,6 +246,8 @@ impl Stage {
         }
     }
 
+    /// The rows of the stub's `starts` file that stand whole. A last row with no line feed behind it is no
+    /// row yet, so a case takes no process ID that its reading cut short.
     pub(super) fn starts(&self) -> Vec<Began> {
         let began = |line: &str| {
             let mut fields = line.split(' ');
@@ -256,7 +258,11 @@ impl Stage {
                 pid: field().parse().unwrap(),
             }
         };
-        self.text("starts").lines().map(began).collect()
+        let text = self.text("starts");
+        let whole = text
+            .split_inclusive('\n')
+            .filter_map(|row| row.strip_suffix('\n'));
+        whole.map(began).collect()
     }
 
     /// The record's lines, and none for a record the shell has not made yet: a script runs on a second
@@ -743,6 +749,23 @@ fn the_shell_s_policy_states_the_two_bounds_and_sums_to_the_restart_grace() {
     assert_eq!(terms.sum_us(), Some(60_000_000));
     assert_eq!(terms.sum_us(), Some(RESTART_GRACE_US));
     assert_eq!(POLICY.wait(), None);
+}
+
+/// A last row of `starts` with no line feed behind it is no row yet. The case writes the file itself: one
+/// whole row, and behind it a row cut inside its process ID. A reading that took the cut row would hand a
+/// case a shorter number, which names another process.
+#[test]
+fn a_last_row_of_starts_with_no_line_feed_behind_it_is_no_row_yet() {
+    let stage = Stage::new("supervise-cut-row");
+    fs::write(stage.dir.join("starts"), "7 none 4321\n8 fault 43").unwrap();
+    let starts = stage.starts();
+    assert_eq!(starts.len(), 1, "{starts:?}");
+    let whole = Began {
+        incarnation: 7,
+        label: "none".to_owned(),
+        pid: 4321,
+    };
+    assert_eq!(starts, [whole]);
 }
 
 /// A child killed with `SIGKILL` is read through its descriptor as a death by signal 9 with no label, and
