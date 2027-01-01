@@ -747,8 +747,9 @@ fn first_tenure_on(
     (records, medium, kept)
 }
 
-/// Ticks the tenure's device until every block of its suffix landed.
-fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
+/// Ticks the tenure's device until every block of its suffix landed, and returns the ticks it took.
+fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) -> usize {
+    let mut ticks = 0;
     for _ in 0..256 {
         let idle = storage
             .pool()
@@ -760,6 +761,7 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
             break;
         }
         tick(&mut dev.volume, &dev.control);
+        ticks += 1;
     }
     let idle = storage
         .pool()
@@ -771,6 +773,7 @@ fn landed<'s>(storage: &'s Storage<TestPlatform>, dev: &mut Device<'s, '_>) {
         idle && dev.volume.metadata.delta.is_none(),
         "premise: every suffix block of the tenure landed"
     );
+    ticks
 }
 
 /// What a warm tenure does: the fault of its load, and its steps once the load ended `Open` and its keys were read.
@@ -2335,15 +2338,11 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     .expect("premise: the tenure's suffix is recorded");
     assert!(opened, "premise: the tenure's suffix log opens");
     let at_open = writes(&dev.control);
-    let idle = (storage.pool().capture_lock())
-        .expect("premise: the capture mutex")
-        .suffix
-        .idle();
-    assert!(
-        idle && dev.volume.metadata.delta.is_none(),
-        "premise: the opened suffix is idle, so the wait for its blocks ends on its first check"
+    assert_eq!(
+        landed(&storage, &mut dev),
+        0,
+        "premise: the opened suffix is idle, so the wait for its blocks ticks the volume no time"
     );
-    landed(&storage, &mut dev);
     let checkpoint = read.value().checkpoint;
     assert_eq!(
         (
@@ -2437,9 +2436,10 @@ fn placement_behind_a_close(plant: bool) -> Placement {
     let prefix = durable(&dev);
     let at_return = writes(&dev.control);
 
-    // Step 5. One call's budget funds both extents. The free set is read ahead of the placement and behind it,
-    // and the units that left it are the units the placement took. The object's first extent holds 62 units of
-    // payload behind a header shorter than one unit, and its second the last five bytes behind a header of its own.
+    // Step 5. One call's budget funds both extents. The free set is read ahead of the placement and behind it: the
+    // units that left it are the units the placement took, and none entered it. The object's first extent holds 62
+    // units of payload behind a header shorter than one unit, and its second the last five bytes behind a header of
+    // its own.
     let free_ahead = free_set(&storage);
     assert_eq!(
         placing.place(&mut budget()),
@@ -2447,18 +2447,20 @@ fn placement_behind_a_close(plant: bool) -> Placement {
         "premise: behind the close the builder places both extents"
     );
     let placed = listed(&storage, slot);
-    let taken: Vec<u64> = (free_ahead.difference(&free_set(&storage)).copied()).collect();
+    let free_behind = free_set(&storage);
+    let taken: Vec<u64> = (free_ahead.difference(&free_behind).copied()).collect();
+    let entered: Vec<u64> = (free_behind.difference(&free_ahead).copied()).collect();
     let mut named: Vec<u64> = (placed.iter())
         .flat_map(|&(at, len)| at..at + u64::from(len))
         .collect();
     named.sort_unstable();
     let lengths: Vec<u32> = placed.iter().map(|&(_, len)| len).collect();
     assert_eq!(
-        (lengths, named),
-        (vec![63, 1], taken),
+        (lengths, named, entered),
+        (vec![63, 1], taken, vec![]),
         "premise: behind the close the builder's sequence lists the object's two extents, of 63 units and of one, \
-         and the units they name are, each once, the units the placement took from the allocator's free set: \
-         {placed:?}"
+         the units they name are, each once, the units the placement took from the allocator's free set, and the \
+         placement freed no unit: {placed:?}"
     );
 
     // Step 6. A granted fill is aborted, and the judge reports the grant.
