@@ -2386,7 +2386,11 @@ when the step's test selection or the nightly pin changes.
   names another CBMC, so a Kani upgrade or another size repeats that
   comparison: the change records the new release or size in `COMPARED` and
   the declaration, runs both arms, and keeps the record only when `compare`
-  accepts every compared harness.
+  accepts every compared harness. `formal/project.yaml` states the release once more, in the
+  `kani` item of `tools` and in `trusted_base`:
+  `the_formal_project_file_states_the_releases_that_the_hosted_lanes_declare` of
+  `crates/kestrike-tools/src/kani/declaration_tests.rs` fails until the work that keeps the
+  formal contract has turned the item.
 - The `genmc` lane's judge is the tool `judge-genmc`, which the lane starts
   as `bash scripts/tool.sh judge-genmc <command>`. The tool takes the
   options `--profile`, `--toolchain`, `--evidence` and `--revision`, each with
