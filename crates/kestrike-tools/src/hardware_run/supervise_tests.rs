@@ -61,7 +61,10 @@ const LIMIT: Duration = Duration::from_secs(60);
 /// error ([`notice`]), `ready-held-two` prints `READY` and then writes a notice of two lines of
 /// cause, `held-ready` writes the notice of one line and then `READY`, both to standard error, and
 /// `ready-held-out` writes a line of its own to standard error and then `READY` and the notice of
-/// one line to standard output; the four then sleep for 120 seconds as `ready` does.
+/// one line to standard output. Each of the four waits for the case's cue ([`cued`]) between its
+/// last line ahead of the second thing of the two, the readiness line and the notice, and that
+/// second thing, so the case sets the two apart by a turn of the lane; the four then sleep for
+/// 120 seconds as `ready` does.
 #[test]
 fn role_of_the_supervised_cases() {
     let tester = std::os::unix::process::parent_id();
@@ -108,20 +111,24 @@ fn role_of_the_supervised_cases() {
         "ready-err" => eprintln!("READY"),
         "ready-held" => {
             println!("READY");
+            cued(&directory);
             wrote(std::io::stderr().lock(), &notice(CAUSE));
         }
         "ready-held-two" => {
             println!("READY");
+            cued(&directory);
             let cause = format!("{CAUSE}\nkestrike: the case's port may reach it too");
             wrote(std::io::stderr().lock(), &notice(&cause));
         }
         "held-ready" => {
             wrote(std::io::stderr().lock(), &notice(CAUSE));
+            cued(&directory);
             wrote(std::io::stderr().lock(), "READY\n");
         }
         "ready-held-out" => {
             wrote(std::io::stderr().lock(), "the role's own line\n");
             println!("READY");
+            cued(&directory);
             wrote(std::io::stdout().lock(), &notice(CAUSE));
         }
         "observe-out-exit" => {
@@ -178,6 +185,23 @@ fn wrote(mut stream: impl std::io::Write, text: &str) {
     written
         .and_then(|()| stream.flush())
         .expect("the role's lines are written");
+}
+
+/// The name of the cue in a role's directory: the file a case makes to let the role write the
+/// second of its readiness line and its notice.
+const CUE: &str = "cue";
+
+/// `cued` returns once the role's directory holds the cue. A role whose case gives none within
+/// [`LIMIT`] panics, so it ends with no second write and its case fails on a leader that ended.
+fn cued(directory: &Path) {
+    let begun = Instant::now();
+    while !directory.join(CUE).exists() {
+        assert!(
+            begun.elapsed() < LIMIT,
+            "role_of_the_supervised_cases: no cue within its limit"
+        );
+        thread::sleep(Duration::from_millis(2));
+    }
 }
 
 /// `pidfd_open` opens a pidfd for the process that holds `pid` through the test support's checked
@@ -2360,23 +2384,68 @@ fn a_deadline_passed_on_the_turn_the_kill_point_falls_due_stops_the_case_as_a_de
     assert_eq!(kill_edge(&place, "ready", "0.05", clocks), stop);
 }
 
+/// What a case of the kill point sets apart by a turn of the lane. `first` stands ahead of the
+/// lane's first turn: the case holds the clock's first reading until it holds. Behind that turn,
+/// ahead of the lane's first sleep, the case runs `between`, gives the role its cue ([`cued`])
+/// and waits until `second` holds, so what `second` waits for stands from the second turn on and
+/// on no turn ahead of it.
+struct Steps {
+    first: Box<dyn Fn() -> bool>,
+    between: Box<dyn Fn()>,
+    second: Box<dyn Fn() -> bool>,
+}
+
+impl Steps {
+    /// The steps of a role that writes `first` to the file at `early`, waits for its cue and
+    /// writes `second` to the file at `late`.
+    fn printed(early: &Path, first: &'static str, late: &Path, second: &'static str) -> Self {
+        Self {
+            first: Box::new(printed(early, first)),
+            between: Box::new(|| ()),
+            second: Box::new(printed(late, second)),
+        }
+    }
+}
+
 /// `withheld_at_the_kill_point` starts the role in `mode` under a kill point of 0.1 seconds behind
-/// its readiness, on the stepped clock, and holds the clock's first reading until `last` holds, so
-/// what `last` waits for stands ahead of the turn the kill point falls due, the third. It requires
-/// that the watch withholds the kill on that turn under `sentence`: the case ends as a supervision
-/// stop with it, the entry's `stop` holds it, the role's failure names it behind the case's id,
-/// the lane slept twice, the readiness was recorded once, and the ending step holds the group with
-/// the stop standing.
+/// its readiness, on the stepped clock, and takes the case through its two [`Steps`]. It requires
+/// that the watch withholds the kill under `sentence` behind `sleeps` sleeps of the lane, the
+/// turn the kill point falls due: the third turn where the first step holds the readiness line,
+/// and the fourth where the second step does. The case then ends as a supervision stop with the
+/// sentence, the entry's `stop` holds it, the role's failure names it behind the case's id, the
+/// readiness was recorded once, and the ending step holds the group with the stop standing.
+///
+/// Each wait has the bound [`LIMIT`], and a bound that runs out fails the case under `mode`: the
+/// supervision returns the hook's panic as the case's end.
 fn withheld_at_the_kill_point(
     place: &Place,
-    mode: &str,
-    last: impl Fn() -> bool + 'static,
+    mode: &'static str,
+    steps: Steps,
+    sleeps: usize,
     sentence: &str,
 ) {
     let interrupt = Interrupt::new();
     let run = Run::new(place, mode);
     let mut clocks = stepped(place, 50_000_000);
-    gated(&mut clocks, last);
+    let Steps {
+        first,
+        between,
+        second,
+    } = steps;
+    gated(&mut clocks, first);
+    let cue = run.directory.join(CUE);
+    clocks.on_sleep = Box::new(move |earlier| {
+        if earlier != 0 {
+            return;
+        }
+        between();
+        fs::write(&cue, "").expect("the cue is given");
+        let begun = Instant::now();
+        while !second() && begun.elapsed() < LIMIT {
+            thread::sleep(Duration::from_millis(2));
+        }
+        assert!(second(), "{mode}: the second step stands within its limit");
+    });
     let declared = role("owner", r#"{"ready": "READY", "kill": 0.1}"#);
     let mut lane = live(place, &place.observer, declared, &interrupt, clocks);
     let mut entry = entry();
@@ -2391,7 +2460,7 @@ fn withheld_at_the_kill_point(
     let failure = lane.first_failure().map(ToString::to_string);
     assert_eq!(failure, Some(format!("the::case: {sentence}")), "{mode}");
     assert_eq!(
-        lane.clocks.slept, 2,
+        lane.clocks.slept, sleeps,
         "{mode}: the kill is withheld on the turn the kill point falls due"
     );
     assert_eq!(observer_events(place, "ready"), 1, "{mode}");
@@ -2410,48 +2479,64 @@ fn withheld_at_the_kill_point(
 /// readiness line, both on standard error, an order that no case of the committed manifest
 /// produces and that withholds the kill as well, since a park is for good wherever its notice
 /// stands; and a notice on standard output, beside a line of the role's own on standard error.
-/// Each row waits for the role's last write ([`withheld_at_the_kill_point`]), and the watch ends
-/// it as a supervision stop with the notice's sentence.
+/// Each row sets the readiness line and the notice apart by a turn of the lane
+/// ([`withheld_at_the_kill_point`]): the role writes the second of the two on the case's cue,
+/// behind the turn that read the first, and the watch ends the row as a supervision stop with
+/// the notice's sentence.
 ///
 /// The case rejects a watch that chooses the kill from the clock alone: it ends each row as
 /// [`Ended::Kill`], and its caller then sends SIGKILL to a process that keeps custody. Its third
 /// row rejects a read that looks for a notice only behind the readiness line of a stream, and its
-/// fourth a read of standard error alone.
+/// fourth a read of standard error alone. Its first, second and fourth rows reject a watch that
+/// keeps what it read of the output on the turn it noted the readiness: the notice stands in no
+/// stream on that turn, so such a watch finds none when the kill point falls due.
 #[test]
 fn the_kill_point_withholds_the_kill_of_a_case_whose_output_holds_a_custody_notice() {
     const ENDS: &str = "none of them proves the device contained\n";
-    for (label, mode, on_error, last) in [
-        ("run-kill-held", "ready-held", true, ENDS),
-        ("run-kill-held-two", "ready-held-two", true, ENDS),
-        ("run-kill-held-first", "held-ready", true, "READY\n"),
-        ("run-kill-held-out", "ready-held-out", false, ENDS),
+    for (label, mode, on_error, notice_first) in [
+        ("run-kill-held", "ready-held", true, false),
+        ("run-kill-held-two", "ready-held-two", true, false),
+        ("run-kill-held-first", "held-ready", true, true),
+        ("run-kill-held-out", "ready-held-out", false, false),
     ] {
         let place = Place::new(label);
-        let stream = if on_error {
+        let noticed = if on_error {
             place.stderr()
         } else {
             place.stdout()
         };
+        let (steps, sleeps) = if notice_first {
+            let steps = Steps::printed(noticed, ENDS, place.stderr(), "READY\n");
+            (steps, 3)
+        } else {
+            let steps = Steps::printed(place.stdout(), "READY\n", noticed, ENDS);
+            (steps, 2)
+        };
         let sentence = "kill withheld: the case's output holds a custody notice";
-        withheld_at_the_kill_point(&place, mode, printed(stream, last), sentence);
+        withheld_at_the_kill_point(&place, mode, steps, sleeps, sentence);
     }
 }
 
 /// A case whose output the lane cannot read when its kill point falls due keeps its process as
 /// well: the lane knows nothing of what such a case wrote. The role prints the readiness line on
-/// standard output, and the gate unlinks the file of its standard error once that line stands, so
-/// the stream gives no text from the lane's first turn on. The watch ends the case as a
-/// supervision stop with a sentence of its own.
+/// standard output, and the case unlinks the file of its standard error behind the turn that
+/// noted the readiness, so the stream gives no text from the lane's second turn on. The watch
+/// ends the case as a supervision stop with a sentence of its own.
 ///
 /// The case rejects a read that takes a stream it cannot read for an empty one: it finds no notice
-/// and ends the case as [`Ended::Kill`].
+/// and ends the case as [`Ended::Kill`]. It rejects a watch that keeps what it read of the output
+/// on the turn it noted the readiness as well: both streams gave their text on that turn.
 #[test]
 fn the_kill_point_withholds_the_kill_of_a_case_whose_output_cannot_be_read() {
     let place = Place::new("run-kill-unread");
-    let (ready, error) = (printed(place.stdout(), "READY"), place.stderr().to_owned());
-    let unlinked = move || ready() && (fs::remove_file(&error).is_ok() || !error.exists());
+    let (error, gone) = (place.stderr().to_owned(), place.stderr().to_owned());
+    let steps = Steps {
+        first: Box::new(printed(place.stdout(), "READY\n")),
+        between: Box::new(move || fs::remove_file(&error).expect("the stream's file is unlinked")),
+        second: Box::new(move || !gone.exists()),
+    };
     let sentence = "kill withheld: the case's output cannot be read";
-    withheld_at_the_kill_point(&place, "ready", unlinked, sentence);
+    withheld_at_the_kill_point(&place, "ready", steps, 2, sentence);
 }
 
 /// The park of the cache crate ends the last line of its cause with the words the kill point
