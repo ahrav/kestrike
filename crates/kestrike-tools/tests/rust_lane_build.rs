@@ -545,7 +545,7 @@ fn a_selection_that_gives_a_package_other_features_fails_the_lane_with_the_packa
 /// `pinned_cargo` is the `cargo` of the test process's `PATH` and the host target that
 /// `rustc -vV` names, where the pinned `stable` answers through that `PATH`. Elsewhere it prints
 /// the skip's line with `what` and returns `None`.
-fn pinned_cargo(stable: &str, what: &str) -> Option<(PathBuf, String)> {
+pub(crate) fn pinned_cargo(stable: &str, what: &str) -> Option<(PathBuf, String)> {
     let path = std::env::var_os("PATH").expect("the test process has a PATH");
     let cargo = std::env::split_paths(&path)
         .map(|directory| directory.join("cargo"))
@@ -574,7 +574,7 @@ fn pinned_cargo(stable: &str, what: &str) -> Option<(PathBuf, String)> {
     }
 }
 
-fn pinned_stable() -> String {
+pub(crate) fn pinned_stable() -> String {
     let workflow = fs::read_to_string(top().join(".github/workflows/agent-checks.yml"))
         .expect("the workflow reads");
     first(r#"(?m)^  STABLE: "([^"\n]+)"$"#, &workflow)[1].to_owned()

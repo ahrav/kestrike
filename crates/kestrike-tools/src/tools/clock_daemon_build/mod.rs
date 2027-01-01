@@ -2,6 +2,8 @@
 
 #[cfg(target_os = "linux")]
 mod audited;
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
 
 #[cfg(target_os = "linux")]
 pub use audited::{

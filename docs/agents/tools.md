@@ -57,11 +57,15 @@ of the first command that holds `[[ -R ]]`, which bash parses from release 4.3 o
 that macOS ships, ends with the test's line and status 126. The launcher therefore builds on Linux alone. On
 a host without `/proc`, macOS among them, every call ends with status 126, no tool runs, and the hooks of
 `.githooks`, which start their tools through the launcher, refuse a commit or a push there. The crate's
-library checks there all the same, `cargo check -p kestrike-tools --lib`, and a tool whose work needs Linux
-says so and exits 2. The case `the_library_checks_for_macos_where_the_target_s_standard_library_is_installed`
-of `crates/kestrike-tools/tests/macos_library.rs` holds that on Linux where the toolchain has the target, and
-says that it did not run where it has not; no hosted job installs the target. By hand on Linux:
-`rustup target add aarch64-apple-darwin && cargo check -p kestrike-tools --lib --target aarch64-apple-darwin`.
+library checks there all the same, `cargo check -p kestrike-tools --lib`. Of the tools whose work needs
+Linux, `clock-daemon-build` and `suffix-fixtures` say so there and exit 2, and a tool with an end of its own
+for that states it where it is described. The case
+`the_library_checks_for_macos_where_the_target_s_standard_library_is_installed` of
+`crates/kestrike-tools/tests/macos_library.rs` holds on Linux that the library compiles for the target, and
+nothing of what it does there. Where the pinned stable toolchain has no standard library for the target, the
+case says on standard error that it did not run and passes; no hosted job installs one. By hand on Linux, with
+the workflow's `STABLE`: `rustup target add --toolchain "$STABLE" aarch64-apple-darwin && cargo "+$STABLE" check
+-p kestrike-tools --lib --target aarch64-apple-darwin`.
 The caller's
 shell then starts the build's shell ahead of every other step: `/usr/bin/env -i`, which `exec -c` starts with
 an empty environment, starts
@@ -4053,6 +4057,7 @@ status and leaves `EVIDENCE` as it stands.
 | 3 | `lane-read evidence run`: `PATH` holds `shards` | One sentence on standard output, which the lane writes to `failure.txt` under `PATH` |
 | 1 | `lane-read provisioned-apart`: the lookup of one of the five paths reads a name in the directory `EVIDENCE` | The sentence on standard output |
 | 1 | `lane-read exact-names`: an entry below `TOP` has a name that Cargo's dependency record cannot state | The sentence on standard output |
+| 1 | `lane-read exact-names` on a system other than Linux | `lane-read: the word exact-names needs Linux` on standard error |
 | 2 | A command line of another form | The usage on standard error |
 | 3 | `lane-read provisioned-apart`: the status of `EVIDENCE`, of the working directory or of a directory on a walk cannot be read, a name on a walk cannot be read for another cause than a missing entry, or a walk holds more than 40 links | One line on standard error behind `lane-read: `: the path, a colon and the system's text |
 | 3 | `lane-read exact-names`: a directory cannot be listed, or an entry's type cannot be read | One line on standard error behind `lane-read: `: the path, a colon and the system's text |

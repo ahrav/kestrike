@@ -854,7 +854,8 @@ pub(crate) fn namespaced(probe: &Run) -> bool {
     false
 }
 
-/// `unrun` says on standard error that a case did not run its body, for `reason`.
+/// `unrun` says on standard error that a case did not run its body, for `reason`. The line passes the
+/// capture of libtest, which takes the output of a print macro and shows none of a case that passes.
 ///
 /// # Panics
 ///
@@ -865,7 +866,7 @@ pub(crate) fn unrun(reason: &str) {
         std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
         "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
     );
-    eprintln!("not run: {reason}");
+    writeln!(io::stderr(), "not run: {reason}").expect("standard error takes the line");
 }
 
 /// `pid_record` reads the PIDs that the lane's stand-ins append to the file `name` of the scratch

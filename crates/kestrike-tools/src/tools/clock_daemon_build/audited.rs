@@ -31,10 +31,6 @@ const EXECUTABLE_BYTES: u64 = 1 << 28;
 const GIT_LIMIT: Duration = Duration::from_secs(600);
 const CARGO_LIMIT: Duration = Duration::from_secs(3600);
 
-#[cfg(test)]
-#[path = "tests.rs"]
-mod tests;
-
 fn hex(bytes: &[u8]) -> String {
     let mut text = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
