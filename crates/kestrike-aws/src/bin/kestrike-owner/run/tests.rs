@@ -3961,10 +3961,21 @@ const LEFT_WORDS: &str = "this process ends and removes nothing more: this owner
                           quiet or asks for a reboot of the host where it finds the mark of this boot, and goes \
                           on where it finds none";
 
-/// Each end with no proven stop of a device, on a listed host.
+/// Each end with no proven stop of a device, on a listed host, by its end and the words its line opens with.
+/// A start that was refused keeps its end, and a cycle's end keeps its own, since the operator's reset is
+/// owed first. Every other body that returned ends as a left device whatever its own end was: an
+/// incarnation that a stop ended, one whose tenure ended as planned, and a standby's run, which returns its
+/// transport with no stop, each behind a release held at the registration's undo. The line keeps the body's
+/// own words and the held stage ahead of the words of reach. The stopped body behind a release that is held
+/// past both proven stops and the undo leaves no device in reach: it is released with the incarnation's end,
+/// and the reading says that the owner lock stays with the process.
+///
+/// A reading that ends a stopped body alone as a left device fails the rows of the planned end and of the
+/// standby's run. One that ends every left device so fails the rows of a refused start and of the lost
+/// cycle. One that reads each held release of a listed host as a left device fails the released end.
 #[test]
 fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host() {
-    use ReleaseStage::{CallerStop, PayloadPool, PortStop, Undo};
+    use ReleaseStage::{CallerDetach, CallerStop, PayloadPool, PortBack, PortStop, Undo};
     let ended = |body, stage, cause, ran: &[ReleaseStage]| {
         let ran = ran.to_vec();
         Some(Ended {
@@ -3983,29 +3994,48 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
         })
     };
     let unread = Err(StartError::Environment(EnvError::Init(-1)));
+    let planned = Ok(Outcome::Ended {
+        exit: Exit::Rerun(Rerun::Planned),
+        left: None,
+        cycle: Cycle::Whole,
+        install: None,
+        late: None,
+    });
     let words = || Cause::Caller("its controller kept".to_owned());
     let state = || Cause::Port(PortError::State);
+    let unstarted =
+        "the dataplane did not start: CallerAttach(\"no controller\"); its release is held at";
     let rows = [
-        ("unwound", None, End::Left),
+        (
+            "unwound",
+            None,
+            End::Left,
+            "the dataplane's start, the incarnation behind it or its release unwound".to_owned(),
+        ),
         (
             "the controller's stop",
             ended(refused(), CallerStop, words(), &[]),
             End::Failed,
+            format!("{unstarted} CallerStop"),
         ),
         (
             "the card's stop",
             ended(refused(), PortStop, Cause::Unproven, &[CallerStop]),
             End::Failed,
+            format!("{unstarted} PortStop"),
         ),
         (
             "the probe",
             ended(refused(), PortStop, Cause::Unported, &[CallerStop]),
             End::Failed,
+            format!("{unstarted} PortStop"),
         ),
         (
             "the environment's initialization",
             ended(unread, PortStop, Cause::Unproven, &[]),
             End::Failed,
+            "the dataplane did not start: Environment(Init(-1)); its release is held at PortStop"
+                .to_owned(),
         ),
         (
             "the undo",
@@ -4015,7 +4045,27 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
                 state(),
                 &[CallerStop, PortStop],
             ),
-            End::Stopped,
+            End::Left,
+            "ended stopped: Stopped; its release is held at Undo".to_owned(),
+        ),
+        (
+            "the undo behind a planned end",
+            ended(planned, Undo, state(), &[CallerStop, PortStop]),
+            End::Left,
+            "ended rerun: Rerun(Planned); its release is held at Undo".to_owned(),
+        ),
+        (
+            "the undo behind a standby's run",
+            ended(
+                Ok(Outcome::Standby),
+                Undo,
+                state(),
+                &[PortBack, CallerStop, PortStop],
+            ),
+            End::Left,
+            "the records name this host standby; this build runs no standby's wait, and no recovery \
+             ran; its release is held at Undo"
+                .to_owned(),
         ),
         (
             "a pool behind a lost cycle",
@@ -4026,14 +4076,22 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
                 &[CallerStop, PortStop],
             ),
             End::Cycle,
+            "ended stopped: Stopped; cycle: the cycle's end is not proven: the next start follows a \
+             reset; its release is held at PayloadPool"
+                .to_owned(),
         ),
     ];
     let reset = "a device is left in reach of memory; no start follows until an operator has made the reset; ";
-    for (what, bring_up, end) in rows {
+    // Each row is read ahead of the comparison of the ends, so a failure names every row whose end differs.
+    let mut differing = Vec::new();
+    for (what, bring_up, end, said) in rows {
         let unwinds = || std::panic::resume_unwind(Box::new("a stage's panic"));
         match left(true, || bring_up.unwrap_or_else(unwinds)) {
             Custody::Left(((ended, line), _)) => {
-                assert_eq!(ended, end, "{what}: {line}");
+                if ended != end {
+                    differing.push(format!("{what}: {ended:?} in the place of {end:?}: {line}"));
+                }
+                assert!(line.starts_with(&said), "{what}: {line}");
                 assert!(line.ends_with(LEFT_WORDS), "{what}: {line}");
                 let resets = line.ends_with(&format!("{reset}{LEFT_WORDS}"));
                 assert_eq!(resets, end == End::Cycle, "{what}: {line}");
@@ -4041,6 +4099,18 @@ fn an_end_with_an_unproven_stop_leaves_its_files_and_the_mark_on_a_listed_host()
             _ => panic!("{what}: no end that leaves its files"),
         }
     }
+    let detach = ended(
+        stopped(Cycle::Whole),
+        CallerDetach,
+        words(),
+        &[CallerStop, PortStop, Undo],
+    );
+    let released = left(true, || detach.expect("a bring-up's end"));
+    assert!(
+        matches!(released, Custody::Released(((End::Stopped, _), true))),
+        "a release held past both proven stops and the undo keeps the incarnation's end"
+    );
+    assert!(differing.is_empty(), "each row's end: {differing:#?}");
     let lines = patient(io::sink(), io::sink()).expect("the handoffs");
     for files in [true, false] {
         let supervisor = Parked(Unproven::of(files, &lines.err));
@@ -4197,29 +4267,50 @@ fn handled() {
     assert_eq!(unsafe { libc::atexit(says) }, 0);
     let path = |name| PathBuf::from(std::env::var_os(name).expect("the case's directory"));
     let (state, pool) = (path("LEFT_STATE"), path("LEFT_POOL"));
-    let leaves = std::env::var("LEFT_ROW").expect("the case's row") == "left";
+    let row = std::env::var("LEFT_ROW").expect("the case's row");
     let mut lock = OwnerLock::acquire(&state).expect("the owner lock");
     let lines = Lines::over(io::sink(), std::fs::File::from(stderr()), 1).expect("the handoffs");
     let ended = guarded(&mut lock, Some(BOOT), true, |lock| {
         let files = lock.held_memory(&pool).expect("the start's directory");
         std::fs::write(files.path().join("arena"), [7; 16]).expect("a file of the start");
-        match leaves {
-            true => left(true, || {
+        match row.as_str() {
+            "left" => left(true, || {
                 std::panic::resume_unwind(Box::new("a stage's panic"))
             }),
-            false => Custody::Released(((End::Held, "a proven end".to_owned()), false)),
+            "undo" => left(true, || Ended {
+                body: Ok(Outcome::Ended {
+                    exit: Exit::Stopped,
+                    left: None,
+                    cycle: Cycle::Whole,
+                    install: None,
+                    late: None,
+                }),
+                release: Err(Held {
+                    stage: ReleaseStage::Undo,
+                    cause: Cause::Port(PortError::State),
+                    ran: vec![ReleaseStage::CallerStop, ReleaseStage::PortStop],
+                }),
+            }),
+            _ => Custody::Released(((End::Held, "a proven end".to_owned()), false)),
         }
     });
     std::process::exit(over(settled(ended, lock), lines).into())
 }
 
 /// An exit handler of the native library's could close the device that the end left, or give its memory back.
+/// A device is left behind a bring-up that unwound and behind an incarnation that a stop ended whose release
+/// is held at the registration's undo: each child ends at the status of a left device with the mark standing.
 #[test]
 fn no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_proven_end() {
     if child::is_child(HANDLER_CASE) {
         return handled();
     }
-    for (row, status, words) in [("left", 13, LEFT_WORDS), ("proven", 4, "run: a proven end")] {
+    let rows = [
+        ("left", 13, LEFT_WORDS),
+        ("undo", 13, LEFT_WORDS),
+        ("proven", 4, "run: a proven end"),
+    ];
+    for (row, status, words) in rows {
         let (files, state, _) = lab_host(&format!("run-handler-{row}"), None);
         let env = [
             ("LEFT_ROW", std::ffi::OsStr::new(row)),
@@ -4241,7 +4332,7 @@ fn no_exit_handler_runs_behind_a_device_that_was_left_and_each_runs_behind_a_pro
         assert!(said, "{row}: the run's line: {stderr:#?}");
         let ran = stderr.iter().any(|line| line == HANDLER_RAN);
         assert_eq!(ran, row == "proven", "{row}: {stderr:#?}");
-        assert_eq!(state.join(MARK).exists(), row == "left", "{row}");
+        assert_eq!(state.join(MARK).exists(), row != "proven", "{row}");
         removed([files, state]);
     }
 }
