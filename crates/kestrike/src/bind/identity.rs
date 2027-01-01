@@ -37,7 +37,8 @@ use super::canonical_number;
 use super::changes::{Changes, Pass};
 use super::held_directory::{HeldDirectory, Place, link_target, opened_path, reopened_regular};
 use super::host::{
-    Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of, volume_id_of,
+    ATTRIBUTE_BYTES, Host, MOUNT_TABLE_BYTES, device_number, is_cache_volume, serial_of,
+    volume_id_of,
 };
 use super::kind::{DeviceKind, DeviceRequest, is_serial};
 use super::mappings::canonical_bdf;
@@ -554,7 +555,10 @@ impl Host {
                 false => IdentityError::Unverifiable("controllers"),
             }
         };
-        let shown = |entry: &Path| self.shown(&mounts, entry).ok().and_then(Self::read);
+        let shown = |entry: &Path| {
+            let shown = self.shown(&mounts, entry).ok()?;
+            Self::read_within(shown, ATTRIBUTE_BYTES)
+        };
         let identity =
             |entry: &Path| (self.shown(&mounts, entry).ok()).and_then(Self::identity_field);
         let controllers = match self.listing(&mounts, &class) {
@@ -744,17 +748,43 @@ impl Host {
         matched.ok_or(IdentityError::NotFound)
     }
 
+    /// The serial that the controller of `namespace` states, where `function` is its PCI function, and
+    /// `None` otherwise or where one of the two cannot be read. Both are read below one open directory of the
+    /// controller, so a controller that takes the name behind the open supplies neither. The serial is the text of
+    /// a regular file on the mount of that directory: a pipe at its name blocks no read, and a file mounted there
+    /// supplies none.
+    pub(super) fn serial_on(&self, namespace: &str, function: &HeldDirectory) -> Option<String> {
+        let (name, _) = character_names(namespace)?;
+        let entry = self.sys.join("class/nvme").join(name);
+        let controller = HeldDirectory::duplicate(self.held(&entry).ok()?.as_fd()).ok()?;
+        let device = controller.target_metadata(OsStr::new("device")).ok()?;
+        let serial = controller
+            .regular_placed(OsStr::new("serial"), false)
+            .ok()?;
+        let serial = Self::unpadded(Self::attribute_in(serial)?);
+        function.is(&device).ok()?.then_some(serial)
+    }
+
     /// The value the `serial` or `model` attribute file at `path` states:
     /// the file's text less the one newline the kernel prints after the
     /// fixed-width field and the trailing spaces that pad a shorter value to
     /// the field's width. Every other character is part of the value that
     /// resolution compares with the lookup serial or a row's model,
     /// leading whitespace and a tab or no-break space before the padding
-    /// included. `None` for an unreadable file or bytes outside UTF-8.
+    /// included. `None` for an unreadable file, one that is no
+    /// [`regular`](Self::regular) file or bytes outside UTF-8. A caller reads
+    /// every controller under its locks, so the open waits for no writer of a
+    /// pipe.
     fn identity_field(path: &Path) -> Option<String> {
-        let mut field = Self::attribute(path)?;
+        let file = Self::regular(path).ok()?;
+        #[cfg(test)]
+        super::replay_control::act_ahead_of("identityField");
+        Self::attribute_in(file).map(Self::unpadded)
+    }
+
+    fn unpadded(mut field: String) -> String {
         field.truncate(field.trim_end_matches(' ').len());
-        Some(field)
+        field
     }
 
     /// Refuses a namespace that is the root or boot device or in any use:

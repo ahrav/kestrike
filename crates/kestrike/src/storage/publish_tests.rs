@@ -159,9 +159,11 @@ pub(super) fn refs(storage: &Storage<TestPlatform>, id: AllocationId) -> usize {
     pool.refs(id.slot_index())
 }
 
-/// The allocation a copied candidate names, at its slot's full incarnation.
+/// The allocation a copied candidate names, at its slot's full incarnation. Panics unless `storage` is live.
 pub(super) fn resolved(storage: &Storage<TestPlatform>, candidate: &Identity) -> AllocationId {
-    storage.pool().resolve(*candidate).unwrap().0
+    let pool = (storage.live_pool())
+        .expect("a live storage whose control mapping holds the slot a candidate resolves to");
+    pool.resolve(*candidate).unwrap().0
 }
 
 pub(super) fn candidates(storage: &Storage<TestPlatform>, key: &Key) -> Vec<AllocationId> {
@@ -1766,11 +1768,11 @@ fn the_start_hint_routes_the_same_and_changes_no_bucket() {
 const WHOLE: usize = 7;
 
 /// Three restored bindings for the keys 1 to 3: each routes by its key's
-/// word under the [`spread`] seam and names its own identity.
+/// word under the [`spread`] seam and names its own slot and an incarnation above 1.
 fn bindings() -> [Pair; 3] {
     std::array::from_fn(|n| Pair {
         fingerprint: spread(&key(n as u8 + 1)),
-        tag: (n as u64) << 32 | 1,
+        tag: (n as u64) << 32 | (n as u64 + 2),
     })
 }
 

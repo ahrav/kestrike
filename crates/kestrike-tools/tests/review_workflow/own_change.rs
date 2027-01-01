@@ -21,7 +21,7 @@ use crate::restart::{bounded, executable};
 use crate::scratch_support::scratch_root;
 
 use super::children::{LIMIT, bash, first, on_path, recorded};
-use super::workflow::{BASE_REF, REPO, STABLE, Workflow, only, regular};
+use super::workflow::{BASE_REF, REPO, STABLE, Workflow, only, regular_below};
 use super::{LAUNCH, Tree, directory, launched, panic_of, shell_text, write};
 
 /// The `gh` stand-in answers the two calls of the diff step by asking git in the repository that
@@ -218,10 +218,11 @@ impl Review {
     /// `held` reads the file `name` of the review directory as it is written, with no line ending
     /// changed: the format step's read of `merge-base` drops the line feeds at its end and passes the
     /// rest on to git, a carriage return among it. The file stands in that directory itself: a link
-    /// there is refused.
+    /// there is refused, and so is a link in the directory's own place.
     fn held(&self, name: &str) -> String {
         let path = self.path(name);
-        let bytes = regular(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+        let bytes = regular_below(self.0.path(), &path);
+        let bytes = bytes.unwrap_or_else(|error| panic!("{}: {error}", path.display()));
         String::from_utf8(bytes).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
     }
 
@@ -780,4 +781,18 @@ fn a_file_of_the_review_directory_behind_a_link_is_refused() {
     let refused = panic_of(|| review.held("pr.diff"));
     let refused = refused.expect("a file behind a link is refused");
     assert!(refused.contains("review/pr.diff: "), "{refused}");
+}
+
+/// The step makes the review directory itself, so a regular file that a case finds through a link in that
+/// directory's place is none that the step wrote. The refusal names the directory and not the file.
+#[test]
+fn a_file_of_a_review_directory_that_is_a_link_is_refused_by_the_directorys_name() {
+    let review = Review(Tree::new());
+    let elsewhere = review.0.path().join("elsewhere");
+    directory(&elsewhere);
+    write(&elsewhere.join("pr.diff"), "a patch\n");
+    std::os::unix::fs::symlink("elsewhere", review.directory()).expect("the link is made");
+    let refused = panic_of(|| review.held("pr.diff"));
+    let refused = refused.expect("a file behind a linked directory is refused");
+    assert!(refused.ends_with("/review is a link"), "{refused}");
 }

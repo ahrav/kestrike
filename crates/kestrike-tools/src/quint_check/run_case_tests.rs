@@ -248,7 +248,7 @@ fn made(name: &str) -> Made {
     }
     let lines = String::from_utf8(mask(&out)).unwrap();
     let lines = SECONDS.replace_all(&lines, "(<seconds>s)").into_owned();
-    let end = masked_end(end, &mask);
+    let end = masked_end(end, &mask, &output.0);
     Made {
         end,
         lines,
@@ -318,8 +318,11 @@ fn listed_tree(directory: &Path) -> Vec<String> {
     names
 }
 
-fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>) -> End {
-    let masked = |sentence: String| String::from_utf8(mask(sentence.as_bytes())).unwrap();
+/// A sentence names a path below `output` in the form of [`at`], so its mask looks for that form
+/// without the double quotes around it.
+fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>, output: &Path) -> End {
+    let form = format!("{output:?}");
+    let masked = |sentence: String| sentence.replace(form.trim_matches('"'), "<output>");
     match end {
         End::Passed(Value::Object(mut result)) => {
             let Some(Value::Float(seconds)) = result.get("seconds") else {
@@ -331,7 +334,8 @@ fn masked_end(end: End, mask: &dyn Fn(&[u8]) -> Vec<u8>) -> End {
                 assert!(*port > Integer::from(0u64) && *port < Integer::from(65536u64));
                 result.insert("port", Value::String("<port>".into()));
             }
-            let shown = masked(json::dump(&Value::Object(result)));
+            let shown = mask(json::dump(&Value::Object(result)).as_bytes());
+            let shown = String::from_utf8(shown).unwrap();
             End::Passed(json::parse_unique(&shown).unwrap())
         }
         End::Incomplete(sentence) => End::Incomplete(masked(sentence)),
@@ -479,6 +483,19 @@ fn the_apalache_directory_is_removed_behind_a_pass_and_behind_an_incomplete_stat
 }
 
 #[test]
+fn the_apalache_server_s_log_stays_where_the_case_does_not_pass() {
+    for (status, stays) in [(1, true), (124, true), (0, false)] {
+        let quint = format!("#!/bin/sh\nmkdir -p _apalache-out/server/run\nexit {status}\n");
+        let ran = own(&typecheck("served", None), &quint, 600, &Interrupt::new());
+        let tree = listed_tree(&ran.output.0.join("served"));
+        let kept = tree
+            .iter()
+            .any(|entry| entry == "_apalache-out/server/run/");
+        assert_eq!(kept, stays, "{status}: {:?}", ran.end);
+    }
+}
+
+#[test]
 fn each_digest_is_of_the_input_as_it_stands_behind_the_run() {
     let changed = holds("changes-input");
     let plain = holds("typecheck");
@@ -502,12 +519,12 @@ fn a_mismatch_and_the_dispatch_s_refusals_end_with_the_script_s_sentences() {
 fn the_stated_differences_end_with_one_sentence_where_the_script_raises() {
     differs(
         "undecoded",
-        "<output>/typecheck/quint.log: invalid utf-8 sequence of 1 bytes from index 1",
+        "\"<output>/typecheck/quint.log\": invalid utf-8 sequence of 1 bytes from index 1",
         "UnicodeDecodeError",
     );
     differs(
         "exists",
-        "<output>/typecheck: File exists (os error 17)",
+        "\"<output>/typecheck\": File exists (os error 17)",
         "FileExistsError",
     );
     differs("no-path", "'PATH'", "KeyError");
@@ -941,7 +958,7 @@ fn a_typecheck_refuses_a_replaced_log_before_judgment() {
         b"Error: invalid model\n"
     );
     let path = directory.join("quint.log");
-    let sentence = format!("{}: is not the log opened for this case", path.display());
+    let sentence = format!("{path:?}: is not the log opened for this case");
     assert_eq!(ran.end, End::Failed(sentence));
     assert_eq!(ran.lines, "RUN  renamed\n");
 }
@@ -952,7 +969,7 @@ fn a_link_at_the_apalache_directory_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nln -s /nonexistent _apalache-out\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("linked/_apalache-out");
-    let sentence = format!("{}: is a symbolic link", path.display());
+    let sentence = format!("{path:?}: is a symbolic link");
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
@@ -962,7 +979,7 @@ fn an_input_that_the_command_removes_is_a_failure_with_its_path() {
     let quint = "#!/bin/sh\nrm session.qnt\n";
     let ran = own(&case, quint, 600, &Interrupt::new());
     let path = ran.output.0.join("removed/session.qnt");
-    let sentence = format!("{}: No such file or directory (os error 2)", path.display());
+    let sentence = format!("{path:?}: No such file or directory (os error 2)");
     assert_eq!(ran.end, End::Failed(sentence));
 }
 
@@ -1037,6 +1054,38 @@ fn a_caller_s_force_color_reaches_no_quint_command_of_the_runner() {
         assert!(matches!(ran.end, End::Passed(_)), "{name}: {:?}", ran.end);
         let log = fs::read(ran.output.0.join(name).join("quint.log")).unwrap();
         assert!(!log.is_empty() && !log.contains(&0x1b), "{name}");
+    }
+}
+
+/// Writes the words that Apalache's start script and Quint's client read. Where the client's trace is on, it writes the
+/// answer of a server that ran out of stack as that trace does, and it ends as Quint does there.
+const OVERFLOWS: &str = r#"#!/bin/sh
+echo "words: $JVM_ARGS"
+[ "$GRPC_NODE_VERBOSITY $GRPC_NODE_TRACE" != "DEBUG subchannel_call" ] ||
+  echo 'ended with status: code=13 details=""'
+echo "error: error"
+exit 1
+"#;
+
+#[test]
+fn a_search_gives_its_server_a_stack_and_logs_the_server_s_answer() {
+    let given = |words: Option<&str>| -> Environ {
+        let inherited = std::env::vars_os().filter(|(name, _)| name != "JVM_ARGS");
+        inherited
+            .chain(words.map(|words| ("JVM_ARGS".into(), words.into())))
+            .collect()
+    };
+    let answer = "ended with status: code=13 details=\"\"\nerror: error\n";
+    for (words, stated) in [
+        (None, "-Xss8m"),
+        (Some("-Xss256k -Xmx1g"), "-Xss8m -Xss256k -Xmx1g"),
+    ] {
+        let case = listed("reach-witnessReboot");
+        let ran = own_under(&case, OVERFLOWS, 600, &Interrupt::new(), given(words));
+        assert!(matches!(ran.end, End::Failed(_)), "{:?}", ran.end);
+        let log = ran.output.0.join("reach-witnessReboot/quint.log");
+        let log = fs::read_to_string(log).unwrap();
+        assert_eq!(log, format!("words: {stated}\n{answer}"));
     }
 }
 
