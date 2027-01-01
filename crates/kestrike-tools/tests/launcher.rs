@@ -865,7 +865,8 @@ const ROW: &str = "KESTRIKE_LAUNCHER_HANDLE_ROW";
 /// Installs on the calling thread a filter that reports each call of number `call`, and returns
 /// the count of the calls it has met. `answer` gives the response for a call's index. The
 /// listener answers a call only behind its count of it, so a count that is read behind a call's
-/// return holds that call. The listener answers for 30 seconds behind the installation: a call
+/// return holds that call. The listener answers for a minute behind the installation, which comes
+/// behind the start of the run that makes the row, and that run has [`LIMIT`] as its bound. A call
 /// that it no longer answers fails and is not counted, so each row makes a call of its own behind
 /// the helper's return, whose count shows that the listener still answered. The filter covers the
 /// calling thread and each thread and process that the thread starts behind the installation.
@@ -932,6 +933,9 @@ fn the_helper_kills_and_waits_through_its_handle_and_sends_nothing_where_a_look_
 /// It holds a call of the helper's thread until the process of that id has ended, takes that
 /// process's status and then lets the call run, so an open by the leader's number comes behind the
 /// leader's reap, as it can behind a wait of another case. It lets every other call run at once.
+/// That hold ends at the budget of [`waited`] and at an error of the wait, so the leader is not
+/// known to be reaped behind it. It shows a helper that opens by the number how that open fails; the
+/// row's verdict rests on the report of the call alone.
 /// The leader writes its own id and ends by itself, with a status that the helper returns.
 ///
 /// Behind the call the row opens its own process by its number, on its own thread, and the
@@ -984,8 +988,8 @@ fn opens_no_process_by_its_number() {
 /// leader, and its thread makes no `kill` call. The panic comes no sooner than the limit, on the
 /// row's clock, which starts ahead of the call. The leader of [`LEAVER`] reads its standard input
 /// to the end, which the helper's writer gives it behind the helper's first look, writes its own
-/// id and ends, while its sleeper holds the call's standard output open, so the call runs to
-/// [`SHORT`]. Another thread reads the id and pins the leader by a handle that the leader opened on
+/// id and ends, while its sleeper holds the call's standard output open, so the call runs to its
+/// limit. Another thread reads the id and pins the leader by a handle that the leader opened on
 /// itself ahead of its program and sent to the row, beside the one that it sent to the helper: that
 /// pin is the leader's or fails, whatever process has the leader's number by then. A filter on that
 /// thread counts its `pidfd_open` calls. Up to the pin it counts none, and behind the thread's last
@@ -993,8 +997,10 @@ fn opens_no_process_by_its_number() {
 /// until the pin shows that the leader has ended. It then makes the wait of a case that
 /// saved a group's number: [`push::group_alive`] takes the ended leader's status and reads its
 /// group as gone, since the sleeper leads a group of its own. The row holds the end of that wait
-/// under [`SHORT`] on a clock that starts ahead of the call, so a host too slow for it fails the
-/// row on that premise.
+/// under the limit on a clock that starts ahead of the call. The limit is [`SHORT`]. A host too slow
+/// for it has shown nothing of the helper, so the row then makes the call once more at four times
+/// that limit, on another thread with a filter of its own. It fails on the premise where the wait
+/// comes late there as well.
 ///
 /// The filter refuses each `kill` call that it reports, so that such a call reaches no process
 /// that has since got the number. The other thread starts ahead of the installation, the signal
@@ -1011,6 +1017,23 @@ fn opens_no_process_by_its_number() {
 /// outer run's limit and fails the row by its count.
 fn kills_through_the_handle() {
     push::subreaper();
+    let mut late = Vec::new();
+    for limit in [SHORT, SHORT * 4] {
+        let made = thread::spawn(move || a_leader_taken_ahead_of_the_limit(limit)).join();
+        match made.unwrap_or_else(|payload| resume_unwind(payload)) {
+            Ok(()) => return,
+            Err(premise) => late.push(premise),
+        }
+    }
+    panic!("premise, at each limit: {late:?}");
+}
+
+/// The row above at `limit`.
+///
+/// # Errors
+///
+/// The premise did not hold: the other thread's wait did not take the leader ahead of the limit.
+fn a_leader_taken_ahead_of_the_limit(limit: Duration) -> Result<(), String> {
     let tree = Tree::new(workflow_text("\n").as_bytes());
     let leaver = LEAVER.replace("@REST@", "2>/dev/null $2>&-");
     let mut command = Command::new(bash());
@@ -1047,7 +1070,7 @@ fn kills_through_the_handle() {
         });
         let met = counting(libc::SYS_kill, |_| failure(libc::EPERM));
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(command, b"", SHORT, |group| signalled = Some(group))
+            finish_within(command, b"", limit, |group| signalled = Some(group))
         }));
         (ended, begun.elapsed(), other.join().ok().flatten(), met)
     });
@@ -1074,14 +1097,17 @@ fn kills_through_the_handle() {
         Err(payload) => payload,
         Ok(output) => panic!("the call ended with no panic: {output:?}; the sleeper: {sleeper:?}"),
     };
-    let (leader, gone, at, opens) =
-        planted.expect("premise: the other thread reads and pins the leader");
-    assert!(
-        gone && at < SHORT,
-        "premise: the wait reads the group of the ended leader {leader} as gone ({gone}), {at:?} behind the call's start and ahead of the limit of {SHORT:?}"
-    );
-    // The premises stand ahead of this pin's check: a host too slow for the stand-in to write the
-    // sleeper's id inside the limit fails by a premise's name.
+    let ahead = planted.filter(|(_, gone, at, _)| *gone && *at < limit);
+    let Some((leader, _, _, opens)) = ahead else {
+        if let Ok(sleeper) = sleeper {
+            killed(&sleeper, true);
+        }
+        return Err(format!(
+            "ahead of the limit of {limit:?} the other thread's wait takes the leader and reads its group as gone; its leader, that answer and its time behind the call's start: {planted:?}"
+        ));
+    };
+    // The premise stands ahead of this pin's check: a host too slow for the stand-in to write the
+    // sleeper's id inside the limit fails by the premise's name.
     let sleeper = sleeper.unwrap_or_else(|error| panic!("the sleeper is not pinned: {error}"));
     assert_eq!(
         opens,
@@ -1095,11 +1121,11 @@ fn kills_through_the_handle() {
     let tail = format!("the leader {leader} was reaped outside the helper, which sends no signal");
     assert_eq!(
         payload.downcast_ref::<String>().map(String::as_str),
-        Some(format!("the call ran past {SHORT:?}; {tail}").as_str())
+        Some(format!("the call ran past {limit:?}; {tail}").as_str())
     );
     assert!(
-        took >= SHORT,
-        "the helper's panic for the leader {leader} comes {took:?} behind the call's start, at its limit of {SHORT:?} and no sooner"
+        took >= limit,
+        "the helper's panic for the leader {leader} comes {took:?} behind the call's start, at its limit of {limit:?} and no sooner"
     );
     assert_eq!(
         taken,
@@ -1119,6 +1145,7 @@ fn kills_through_the_handle() {
         "the panic of a call whose leader runs at the limit, the `kill` calls of that call with one of the row's own behind them, and the leader behind the panic"
     );
     killed(&sleeper, true);
+    Ok(())
 }
 
 /// The row of the waits. Over a call that runs shell builtins alone, the helper's thread and the

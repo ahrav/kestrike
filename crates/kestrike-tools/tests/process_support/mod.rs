@@ -1715,9 +1715,10 @@ fn a_pidfd_is_owned_only_through_records_beneath_the_held_proc() {
 /// Names the leg that a filtered case runs in a process of its own.
 const ANSWERED: &str = "KESTRIKE_PROCESS_SUPPORT_ANSWERED";
 
-/// How long a listener answers reported calls. At the bound it closes, and the kernel fails
+/// How long a listener answers reported calls: as long as the bound of a run that holds one in a
+/// process of its own, so there the run ends first. At the bound it closes, and the kernel fails
 /// each later reported call with `ENOSYS`, so a filtered thread ends.
-const LISTENS: Duration = Duration::from_secs(30);
+const LISTENS: Duration = Duration::from_secs(60);
 
 /// In a process that [`ANSWERED`] marks, `leg` returns the leg to run. Otherwise it runs the
 /// case `name` once per leg in a child of the test executable, each within 60 seconds, and
