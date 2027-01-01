@@ -52,8 +52,8 @@ with its file; the tool `workload-inputs` does that. The case takes its lines fr
 ## What counts as a test file
 
 A file whose name ends in `_tests.rs`, at any depth below the directory, and a file under the
-directory's own `fixture/`. Either rule alone makes a test file. A test file needs no row, and a
-row that names one is refused. Reason: the list keeps those files out, as
+directory's own `fixture/`. Either rule alone makes a test file. A test file needs no row of the
+comparison, and a row that names one is refused. Reason: the list keeps those files out, as
 [the entry on the list's 70 files](2026-12-31-0555-io2-served-workload-list.md) has it: the
 `_tests.rs` files are modules of a test build alone, and the files under `fixture/` are read by the
 cases. A `fixture/` of a directory below, a name that opens with `fixture` and a directory whose
@@ -64,31 +64,22 @@ places is a test file where its own name ends in `_tests.rs`, by the first rule.
 ## The third rule
 
 No line of a regular file below the directory that has a row and is no test file holds the text
-`fixture`, and none holds the text `_tests` unless the line directly ahead of it is
-`#[cfg(test)]`. The rule reads those files and no other file of the list: not the file of a row
-outside the directory, not a test file with a row, and not an entry with a row that is no
-regular file. Reason: a test file needs no row, so a listed file that reads a fixture, or that
-declares a test file as a module of every build, would bring a file with no row into the
-program.
+`fixture`, and none holds the text `_tests` unless the line directly ahead of it, without the blanks
+at its ends, is `#[cfg(test)]`, a gate line. The rule reads those files and no other file of the
+list: not the file of a row outside the directory, not a test file with a row, and not an entry with
+a row that is no regular file. Reason: a test file needs no row, so a listed file that reads a
+fixture, or that declares a test file as a module of every build, would bring a file with no row
+into the program.
 
-The rule reads each line as text. It reads no token, parses no predicate and knows no comment: a
-line that holds `_tests` passes where the line directly ahead, without the blanks at its ends, is
-the text `#[cfg(test)]`. The gate is that one whole line, so a line comment that holds its text
-beside other text opens nothing, and a line of a block comment that is that text alone opens the
-gate. The gate opens the text `_tests` alone: a line that holds `fixture` is turned down directly
-behind it as well. Reason: the adapter's files name the cache library, which the list leaves out,
-so the token scan that holds the three tool directories is not turned on them. The rule turns
-down a comment that holds the text `fixture`, and one that holds the text `_tests` unless it
-stands directly behind a gate line, where it gets no line, as a module there gets none. It
-does not find a path that a file puts together from parts, or a declaration that a macro writes,
-so a pass does not show that no listed file reaches a test file.
+The rule reads each line as text. It reads no token and parses no predicate. A gate line opens the
+text `_tests` alone: a line that holds `fixture` is turned down directly behind it as well. Reason:
+the adapter's files name the cache library, which the list leaves out, so the token scan that holds
+the three tool directories is not turned on them. The rule does not find a path that a file puts
+together from parts, or a declaration that a macro writes, so a pass does not show that no listed
+file reaches a test file.
 
-A module of a test file directly behind the line `#[cfg(all(test, unix))]` is turned down, as it
-is directly behind the line `#[cfg(any(test, unix))]` and under a `#[cfg(test)]` that stands one
-line further up, behind another attribute. Reason: a rule that reads text cannot tell a predicate
-that requires `test` from one that holds without it, so it takes one form, the line
-`#[cfg(test)]`. Each line that holds `_tests` in a file that the rule reads in the checkout
-stands directly behind that line, or the checkout's case fails.
+Each line that holds `_tests` in a file that the rule reads in the checkout stands directly behind a
+gate line, or the checkout's case fails.
 
 ## Where the rule differs from the one on the three tool directories
 
@@ -97,8 +88,8 @@ case `the_three_measuring_tools_name_std_their_own_directory_and_listed_files_al
 three tool directories of the kind to the same list, by another rule. That entry stands as it is.
 The two differ in seven places:
 
-- Direction. That case holds each entry of a tool directory that is no test file to the list and
-  holds no row to a directory. This case holds the directory and the list both ways.
+- Direction. That case holds no row to a directory. This case holds the directory and the list both
+  ways.
 - Depth. That case reads a tool directory's own entries and refuses one whose name does not end in
   `.rs`, a directory among them. This case reads every depth.
 - Test files. There a test file is an entry of the directory whose name ends in `_tests.rs`. Here
@@ -109,8 +100,8 @@ The two differ in seven places:
   none of these passes it. Here the case searches each line for two texts, compares the line
   ahead with a third and reads nothing that a file names.
 - The `cfg` of a test module. There the words of the attribute are read, and `cfg(test)` and
-  `cfg(all(test, ..))` with `test` its first predicate pass. Here the line `#[cfg(test)]` directly
-  ahead passes alone.
+  `cfg(all(test, ..))` with `test` its first predicate pass. Here a gate line directly ahead passes
+  alone.
 - The kind of an entry. That case reads no kind and opens a `.rs` entry by its name, through a
   link as well. This case refuses an entry that is neither a regular file nor a directory.
 - The floor. There each directory holds a `mod.rs`. Here the root is the file that the manifest
@@ -138,11 +129,10 @@ count of 0 says nothing of another file, and nothing of the helper's call behind
 watch and the FIFO are made by the module of the measuring tools' cases, so the three blocks of
 the link's case that use that module are built where it is built, on 64-bit Linux for x86-64 and
 aarch64. The third assertion of the link's case, on the FIFO, is one of them: it is built where
-the two watch blocks are built, and on another Linux target it is not built, where the assertion
-on the socket that it replaces was built on every Linux target. Where the blocks are built, a
-host that gives no watch is named on standard error where the error is one that the module's
-`held` takes (`ENOSYS`, `EMFILE`, `ENFILE`, `ENOMEM` or `ENOSPC`), and any other error ends the
-case. On another target the three blocks are not built, and nothing says so. A run without a
+the two watch blocks are built, and on another Linux target it is not built. Where the blocks are
+built, a host that gives no watch is named on standard error where the error is one that the
+module's `held` takes (`ENOSYS`, `EMFILE`, `ENFILE`, `ENOMEM` or `ENOSPC`), and any other error ends
+the case. On another target the three blocks are not built, and nothing says so. A run without a
 watch counted nothing: it is no count of 0.
 
 The cases of that file that plant a tree hold each rule to a wrong form:

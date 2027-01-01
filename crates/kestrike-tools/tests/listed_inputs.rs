@@ -1,8 +1,7 @@
 //! The cases hold the three measuring tools of the device kind `io2-served`, and the directory of the hosted
 //! adapter, to the files that the kind's workload file lists under `inputs`. They read the list through the
-//! workload reader, from the workload file of the checkout they run in, which [`WORKLOAD`] alone names, and
-//! each file of the three tool directories whose name does not end in `_tests.rs` through the crate's token
-//! reader. They read the paths of the list and compare no row's digest with its file. The scan opens no file
+//! workload reader, from the workload file of the checkout they run in, which [`WORKLOAD`] alone names.
+//! They read the paths of the list and compare no row's digest with its file. The scan opens no file
 //! outside the three directories: of the tools crate's other sources it asks only whether a file stands at a
 //! path.
 //!
@@ -1039,7 +1038,7 @@ fn a_use_with_no_end_is_read_once() {
 }
 
 /// Whether `file`, a path below [`ADAPTER`], is a test file: one whose name ends in `_tests.rs`, at any depth,
-/// or one under the directory's own `fixture/`. A test file needs no row, and no row names one.
+/// or one under the directory's own `fixture/`.
 fn adapter_test_file(file: &str) -> bool {
     file.ends_with("_tests.rs") || file.starts_with("fixture/")
 }
@@ -1076,9 +1075,10 @@ fn standing(top: &Path) -> BTreeMap<String, bool> {
 ///    a row;
 /// 2. each row below the directory names a regular file that stands there and is no [`adapter_test_file`];
 /// 3. no line of a file with such a row holds the text `fixture`, and none holds the text `_tests` unless
-///    the line directly ahead of it is `#[cfg(test)]`: a test file that a listed file reads, or declares as
-///    a module of every build, would pass as a test file, with no row. The rule reads the regular files
-///    below the directory that have a row and are no test files, and no other file of the list.
+///    the line directly ahead of it, without the blanks at its ends, is `#[cfg(test)]`, a gate line: a test
+///    file that a listed file reads, or declares as a module of every build, would pass as a test file, with
+///    no row. The rule reads the regular files below the directory that have a row and are no test files,
+///    and no other file of the list.
 ///
 /// An entry under the directory that is neither a regular file nor a directory, a link among them, is
 /// refused by its own name, with a row or without one and under a test file's name as well, and is held to
@@ -1087,15 +1087,9 @@ fn standing(top: &Path) -> BTreeMap<String, bool> {
 /// file that a listed link names, by its inode, and counts no event of an open of it across the helper's
 /// two calls on the links. That count says nothing of another file.
 ///
-/// The third rule searches each line as text, parses no predicate and knows no comment: a line that holds
-/// `_tests` passes where the line directly ahead, without the blanks at its ends, is the text
-/// `#[cfg(test)]`. The gate is that one whole line: a line comment that holds its text beside other text
-/// opens nothing, and a line of a block comment that is that text alone opens the gate. A comment that
-/// holds the text `fixture` is turned down as well, and one that holds the text `_tests` unless it stands
-/// directly behind a gate line, where it gets no line, as a module there gets none. A module of a test file
-/// under a `cfg` of another form, `cfg(all(test, ..))` among them, is turned down, which is meant. The rule
-/// does not find a path that the file puts together from parts or a declaration that a macro writes, so a
-/// pass does not show that no listed file reaches a test file.
+/// The third rule searches each line as text and parses no predicate. The rule does not find a path that
+/// the file puts together from parts or a declaration that a macro writes, so a pass does not show that no
+/// listed file reaches a test file.
 ///
 /// A row is one below the directory where its path opens with [`ADAPTER`] and a `/`, as written. The cases
 /// read no other spelling of the directory: the tool `workload-inputs` refuses a row whose path holds an
@@ -1217,7 +1211,7 @@ fn rows(files: &[&str]) -> BTreeSet<String> {
 /// Each regular file that stands under the adapter's directory of the checkout, at any depth, and is no
 /// test file has a row in the list of the checkout's workload file; each row below the directory names a
 /// regular file that stands there and is no test file; and no line of a file with such a row holds the text
-/// `fixture`, or the text `_tests` behind no `#[cfg(test)]`. No entry under the directory is of another
+/// `fixture`, or the text `_tests` behind no gate line. No entry under the directory is of another
 /// kind than a regular file or a directory, and the root of the end-to-end program, which the cache
 /// crate's manifest names, is a regular file of the directory with a row. A case that walks the three tool
 /// directories alone passes a measuring file that is added here with no row, a case that compares the count
@@ -1237,9 +1231,9 @@ fn the_adapter_s_directory_and_the_list_name_the_same_measuring_files() {
 
 /// A measuring file with no row is refused in the directory and in a directory below it, where a walk of
 /// the directory's own entries alone passes the second. The test files beside them, by their names at both
-/// depths and under `fixture/`, need no row. A file under a `fixture/` of a directory below, one whose name
-/// opens with `fixture` and one in a directory whose name ends in `_tests` are no test files, where a rule
-/// that looks for either text anywhere in the path passes them.
+/// depths and under `fixture/`, need no row of [`adapter_held`]. `deeper/fixture/plan`, `fixtures.rs`
+/// and `deeper_tests/page.rs` are no test files, where a rule that looks for either text anywhere in the
+/// path passes them.
 #[test]
 fn a_measuring_file_that_the_list_lacks_is_refused_in_the_adapter_s_directory_and_below_it() {
     let files = [
@@ -1296,8 +1290,8 @@ fn a_row_of_a_test_file_is_refused_by_its_name_and_under_fixture() {
     );
 }
 
-/// A listed file that names a path under `fixture/` is refused at each line that holds the text `fixture`,
-/// in a literal, in a comment and in the declaration of a module, where a comparison of the paths alone
+/// The listed `mod.rs` is refused at each line that holds the text `fixture`, in a literal at line 1, in a
+/// comment at line 3 and in the declaration of a module at line 4, where a comparison of the paths alone
 /// passes the file and the fixture it reads passes as a test file.
 #[test]
 fn a_listed_file_that_names_a_path_under_fixture_is_refused() {
@@ -1310,10 +1304,10 @@ fn a_listed_file_that_names_a_path_under_fixture_is_refused() {
     );
 }
 
-/// A listed file that names a test file is refused at each line that holds the text `_tests` and stands
-/// directly behind no `#[cfg(test)]`: a module with no `cfg`, and one under a `cfg` that holds without
-/// `test`. The module directly behind `#[cfg(test)]` passes. A look at the names of the files alone passes
-/// all three, and each test file passes with no row.
+/// The listed `mod.rs` is refused at each line that holds the text `_tests` and stands directly behind no
+/// gate line: line 3, behind line 2, and line 5, behind line 4, `#[cfg(any(test, unix))]`. Line 2, directly
+/// behind the gate line at line 1, passes. A look at the names of the files alone passes all three, and
+/// each test file passes with no row.
 #[test]
 fn a_listed_file_that_names_a_test_file_behind_no_cfg_test_is_refused() {
     let text = "#[cfg(test)]\nmod page_tests;\nmod double_tests;\n\
@@ -1668,12 +1662,12 @@ fn a_manifest_with_no_bin_table_of_the_program_s_name_at_all_ends_the_floor_s_re
     adapter_present(&tree.0, &rows(&["measure.rs"]));
 }
 
-/// A line of a listed file that names a test file is refused where the line directly ahead is not the text
-/// `#[cfg(test)]`: a module under `#[cfg(all(test, unix))]`, which the rule on the three tool directories
-/// takes, and a module under a `#[cfg(test)]` that stands one line further up, behind another attribute. A
-/// comment that names a test file, behind a line that is no gate, is refused in the same words. A rule that
-/// reads `all(test, ..)` as the tool directories' rule does passes the first, a rule that looks further up
-/// than one line passes the second, and a rule that reads code alone passes the third.
+/// Lines 2, 5 and 6 of the listed `mod.rs` hold the text `_tests` directly behind no gate line and are
+/// refused: line 2 behind line 1, `#[cfg(all(test, unix))]`, which the rule on the three tool directories
+/// takes; line 5 behind line 4, `#[allow(dead_code)]`, with a gate line one line further up, at line 3; and
+/// line 6, a comment, behind line 5. A rule that reads `all(test, ..)` as the tool directories' rule does
+/// passes line 2, a rule that looks further up than one line passes line 5, and a rule that reads code
+/// alone passes line 6.
 #[test]
 fn a_module_of_a_test_file_under_cfg_all_test_is_refused_in_a_listed_file() {
     let text = "#[cfg(all(test, unix))]\nmod page_tests;\n#[cfg(test)]\n#[allow(dead_code)]\n\
@@ -1694,14 +1688,11 @@ fn a_module_of_a_test_file_under_cfg_all_test_is_refused_in_a_listed_file() {
     );
 }
 
-/// The gate of the third rule is the whole line `#[cfg(test)]`, without the blanks at its ends, and it
-/// opens the text `_tests` alone. A line that holds `fixture` directly behind the gate is refused, where a
-/// rule that lets the gate open both texts passes it. A module of a test file behind a line comment that
-/// holds the gate's text behind its two slashes is refused, where a rule that looks for that text anywhere
-/// in the line ahead passes it. A module behind a gate with blanks at both ends passes, where a rule that
-/// compares the line with its blanks refuses it. The rule knows no comment: a line of a block comment that
-/// is the gate's text alone opens the gate, and a comment that holds `_tests` directly behind a gate line
-/// gets no line, as a module there gets none. No case plants either.
+/// Line 2 of the listed `mod.rs` holds `fixture` directly behind a gate line and is refused, where a rule
+/// that lets the gate open both texts passes it. Line 4 holds `_tests` behind line 3, `// #[cfg(test)]`,
+/// and is refused, where a rule that looks for the text `#[cfg(test)]` anywhere in the line ahead passes
+/// it. Line 6 holds `_tests` behind line 5, a gate line with blanks at both ends, and passes, where a rule
+/// that compares the line with its blanks refuses it.
 #[test]
 fn the_gate_of_the_third_rule_is_the_whole_line_and_opens_the_text_tests_alone() {
     let text = "#[cfg(test)]\nconst PLAN: &str = include_str!(\"fixture/plan\");\n\
