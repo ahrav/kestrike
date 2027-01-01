@@ -11,10 +11,15 @@ fn walked(set: &Occupied) -> Vec<u32> {
     std::iter::from_fn(|| set.next(&mut walk)).collect()
 }
 
+/// The empty set over `entries` entries, whose words the allocator gives.
+fn empty(entries: u32) -> Occupied {
+    Occupied::new(Occupied::room(entries).expect("the allocator gives the set its words"))
+}
+
 /// LOW TO HIGH, BY RUNS, at the edges of a word and of the set. Over 4,096 entries the members 4,095, 64, 0, 129 and 63, set in that order, are read 0, 63, 64, 129, 4,095: the lowest and the highest entry, and two neighbours on either side of a word's edge. A word whose 64 entries are all members is read whole and in order between them. A cleared member is read no more, a clear of an entry that is no member changes nothing, and a member set again is read again.
 #[test]
 fn a_walk_reads_the_members_from_the_lowest_entry_up() {
-    let mut set = Occupied::new(4_096);
+    let mut set = empty(4_096);
     assert_eq!(walked(&set), [0u32; 0]);
     for entry in [4_095, 64, 0, 129, 63] {
         set.set(entry);
@@ -40,7 +45,7 @@ fn a_walk_reads_the_members_from_the_lowest_entry_up() {
 fn a_walk_reads_each_member_it_clears_once_and_none_cleared_ahead_of_its_run() {
     let members = [3, 4, 5, 62, 63, 64, 200, 201, 1_000];
     let filled = || {
-        let mut set = Occupied::new(1_024);
+        let mut set = empty(1_024);
         members.into_iter().for_each(|entry| set.set(entry));
         set
     };
@@ -71,7 +76,7 @@ fn a_walk_reads_each_member_it_clears_once_and_none_cleared_ahead_of_its_run() {
 fn a_seeded_run_of_sets_and_clears_reads_as_an_ordered_set_does() {
     const ENTRIES: u64 = 200;
     let mut draws = SplitMix64::new(0x5EED_4337);
-    let (mut set, mut model) = (Occupied::new(ENTRIES as u32), BTreeSet::new());
+    let (mut set, mut model) = (empty(ENTRIES as u32), BTreeSet::new());
     for _ in 0..20_000 {
         let entry = if draws.below(2) == 0 {
             56 + draws.below(16)
@@ -95,7 +100,7 @@ fn a_set_allocates_the_bytes_it_names_once() {
     for (entries, bytes) in [(0, 0), (1, 8), (64, 8), (65, 16), (4_096, 512)] {
         assert_eq!(Occupied::bytes(entries), bytes, "{entries} entries");
         let before = crate::instrument::allocated_bytes();
-        let mut set = Occupied::new(entries);
+        let mut set = empty(entries);
         assert_eq!(crate::instrument::allocated_bytes() - before, bytes);
         let calls = crate::instrument::allocations();
         let mut walk = Walk::default();

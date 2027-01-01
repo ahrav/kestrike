@@ -247,8 +247,8 @@ extern "C" {
 /* `metadata_cap` and `body_cap`, both zero */
 #define KESTRIKE_START_CONFIG_BODY_CAP 121
 /*
- * `entries`, also where the library could not reserve its places for that
- * many entries
+ * `entries`, also where the process could not reserve, for that many
+ * entries, the room the start takes or the library's places
  */
 #define KESTRIKE_START_CONFIG_ENTRIES 122
 /* `engine_bytes` */
@@ -932,13 +932,14 @@ uint32_t kestrike_version(void);
  *                               it, and a start still under way has said
  *                               nothing yet
  *     KESTRIKE_START_CONFIG_ENTRIES
- *                               the same, under both of its readings: a
- *                               count of entries the client's checks
- *                               refuse, and a count the process could not
- *                               reserve the library's places for. A caller
- *                               cannot tell the two apart, and this call
- *                               did not spend the process's start under
- *                               either
+ *                               the same, under each of its three
+ *                               readings: a count of entries the client's
+ *                               checks refuse, a count the process could
+ *                               not reserve the start's own room for, and
+ *                               a count it could not reserve the library's
+ *                               places for. A caller cannot tell the three
+ *                               apart, and this call did not spend the
+ *                               process's start under any of them
  *     KESTRIKE_START_STAGE_THREAD,
  *     KESTRIKE_START_STAGE_ARENA
  *                               may end: this call did not enter the

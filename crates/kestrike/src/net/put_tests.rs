@@ -25,7 +25,7 @@ use super::client::{Client, ClientConfig, SessionState};
 use super::datagram::{HEADER_LEN, MAX_DATAGRAM, PeerId};
 use super::driver::{
     Driver, DriverConfig, DriverMemory, KeyFunction, Limits, PeerMemory, SessionPolicy, Slot,
-    routes_needed,
+    TableMemory, routes_needed,
 };
 use super::fetch::Releases;
 use super::frame::{
@@ -805,6 +805,8 @@ pub(super) fn stands_drawn(
                 })
                 .collect(),
             routes: routes.clone(),
+            table: TableMemory::reserve(routing.entries)
+                .expect("the allocator gives the table its room"),
         };
         let clients = vec![configured; owners];
         let config = DriverConfig {

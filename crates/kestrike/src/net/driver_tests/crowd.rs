@@ -23,7 +23,10 @@ use crate::sim::round::afresh;
 use crate::storage::owner_fixture::{Shape, SimControl, arena, sequence_storage_retiring};
 use crate::storage::{EngineBudget, PoolKind};
 
-use super::{ENTRIES, LIMITS, ONE_SLOT, POLICY, Plant, ROUND_US, SHAPE, fixed, plant, slot_zero};
+use super::{
+    ENTRIES, LIMITS, ONE_SLOT, POLICY, Plant, ROUND_US, SHAPE, fixed, plant, slot_zero,
+    table_memory,
+};
 
 const SEED: u64 = 0x0C40;
 
@@ -211,6 +214,7 @@ fn a_crowd_behind_one_power_cut(clients: usize, asks: bool) -> Crowded {
                 sources: sources(&sourcing[at], 4, &mut budget).unwrap(),
             }],
             routes: crate::net::client_tests::routes(),
+            table: table_memory(ENTRIES),
         };
         let config = DriverConfig {
             clients: &configs[at],

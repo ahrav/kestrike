@@ -17,8 +17,8 @@ use spdk_sys as sys;
 
 use super::super::bringup::{self, ReleaseReport, ReleaseStage};
 use super::super::bringup_tests::{
-    self, Script, hosted_public_start, hosted_start, hosted_start_under, hosted_unwatched,
-    process_latch, run_in_scratch,
+    self, Script, hosted_public_start, hosted_start, hosted_start_observed, hosted_start_under,
+    hosted_unwatched, process_latch, run_in_scratch,
 };
 use super::super::dataplane::DataplaneError;
 use super::super::dataplane_tests::{REFUSED_VALUES, mappings, written_with};
@@ -38,9 +38,9 @@ use super::handle::{Completion, Handle, LeftBehind, PeerRow, Refusal, Shell, Tak
 use super::lock::Tell;
 use super::lock::probe::{self, Noted};
 use super::runtime::{
-    Failure, Observer, OnLoan, PLANT, Parts, Plant, Polling, Runtime, Silent, Stage, StageRefusal,
-    StartError, StopReport, Told, Wire, driver_charge, native, placed, reserved, returned,
-    route_places, serve, source_slots, spawn,
+    Failure, Observer, OnLoan, PLANT, Parts, Plant, Polling, PollingRoom, Reserved, Rig, Runtime,
+    Silent, Stage, StageRefusal, StartError, StopReport, Told, Wire, driver_charge, native, placed,
+    reserved, returned, route_places, serve, source_slots, spawn, start_over,
 };
 use super::trust::client_inventory;
 use super::worded::Worded;
@@ -63,8 +63,8 @@ use crate::net::{
     SessionObserved, SessionState, Sessions, ShardRoutes, SourceSlot, SourcesError, Status,
 };
 use crate::storage::{
-    ArenaFailure, Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, InitError, OsCode,
-    PoolKind, PoolSpec,
+    ArenaFailure, Bomb, CpuSet, Dropped, EngineBudget, EngineBudgetExceeded, InitError,
+    LinuxPlatform, OsCode, PoolKind, PoolSpec,
 };
 
 mod boot_mark;
@@ -100,6 +100,12 @@ const SWEEP: &str =
     "native::hosted::runtime_tests::a_failed_stage_returns_its_error_with_every_release_run";
 
 const UNVALUED: &str = "native::hosted::runtime_tests::a_dataplane_value_the_bring_up_refuses_ends_the_start_unspent_at_its_thread_stage";
+
+/// The libtest IDs of the three cases of a start's reserved room that arm the allocator's refusal or run a start's polling thread, under which a child process runs each body: a refusal that meets an allocation that aborts ends that child alone, and a rig that does not return ends at the child's bound.
+#[cfg(debug_assertions)]
+const REFUSED_ROOM: &str = "native::hosted::runtime_tests::a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_thread_and_every_stage";
+const THREAD_BYTES: &str = "native::hosted::runtime_tests::the_polling_thread_asks_the_allocator_for_no_more_as_the_entries_grow";
+const RIG_BYTES: &str = "native::hosted::runtime_tests::the_polling_thread_has_asked_the_allocator_for_no_more_at_its_rig_as_the_entries_grow";
 
 /// The libtest IDs of the two cases of a polling thread that unwinds and is then held, under which a child process runs each body: a polling thread parked for good ends with that process.
 const UNWOUND: &str = "native::hosted::runtime_tests::a_bring_up_that_unwinds_reaches_its_starter_only_with_its_function_shown_stopped";
@@ -927,10 +933,12 @@ pub(crate) fn link_start(
                 }
                 Custody::Lent | Custody::RefusedTwice | Custody::Unproven => arena,
             };
-            let parts = || Parts {
+            // The room each body is handed is reserved for the entries of the configuration that body builds from.
+            let parts = |config: &Config| Parts {
                 view,
                 releases: std::slice::from_ref(releases),
                 arena: sourced,
+                storage: storage(config),
             };
             assert_eq!(source_slots(arena.config(), 1), sources);
             if custody == Custody::RefusedTwice {
@@ -943,11 +951,12 @@ pub(crate) fn link_start(
                     budget: charged.budget,
                 };
                 let unlent = || panic!("a refused build lends nothing");
+                // A table of no operation over a room of no entry: the count alone refuses the build, since the room is of the build's own count.
                 let refused = serve(
                     &early,
                     shell,
                     OnLoan::new(&mut end),
-                    parts(),
+                    parts(&early.config),
                     &mut budget,
                     fixed,
                     unlent,
@@ -960,7 +969,7 @@ pub(crate) fn link_start(
                     &charged,
                     shell,
                     OnLoan::new(&mut end),
-                    parts(),
+                    parts(&charged.config),
                     &mut budget,
                     spent,
                     unlent,
@@ -983,7 +992,7 @@ pub(crate) fn link_start(
                 &charged,
                 shell,
                 OnLoan::new(&mut cutting).halved(Cutting::tx_returns, Cutting::recovery),
-                parts(),
+                parts(&charged.config),
                 &mut budget,
                 fixed,
                 lent,
@@ -1209,6 +1218,237 @@ fn a_held_start_reads_started_to_a_second_and_dropped_leaves_a_later_start_free(
         .expect("the stop joined its polling thread")
         .expect("the release ran to its end");
     assert_eq!(release.stages, RELEASE);
+}
+
+/// The blocks a start reserves on its calling thread ahead of its polling thread, counted by hand from what grows with the entries: four of the polling side, its driven records, its list of the driven entries, a turn's work and a turn's reports; and seven of the request driver's table, the operation records, the free IDs, the occupied words, the stepped words, the waiting queue, and the heads and the links of the index of sent pending invalidates.
+#[cfg(debug_assertions)]
+const RESERVATIONS: usize = 11;
+
+/// A start whose storage the allocator refuses is refused as its configuration's, naming `entries`, ahead of its polling thread and of every stage, and leaves the process's start unspent. Each of the start's eleven reservations is refused in turn by the allocator's scripted refusal, armed where the start's first half takes its reservation of the process's one environment, so the calls it lets through are the storage's own: the first half returns the refusal, which fired once, and keeps nothing, by the calling thread's live bytes. With eleven calls let through, the first half holds its start and no refusal fired, so the eleven are every allocation the first half makes behind its reservation. A refused start then goes through both halves over a rig that counts its builds, and no polling thread built one. Behind all of them a start of the same process comes up, and its stop releases every stage. The scripted refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the child process the case runs in; a block reserved behind the thread's spawn, whose refusal no first half returns; a refusal that keeps the process's reservation, behind which the next first half reads `Started`; and a refusal of another kind or field.
+#[cfg(debug_assertions)]
+#[cfg_attr(
+    miri,
+    ignore = "runs in a child process, whose start reads the test executable's path, which Miri's isolation refuses"
+)]
+#[test]
+fn a_start_whose_storage_the_allocator_refuses_is_refused_unspent_ahead_of_its_thread_and_every_stage()
+ {
+    crate::exact_child::run(REFUSED_ROOM, Duration::from_secs(120), refused_room);
+}
+
+/// The body of the case [`REFUSED_ROOM`] names, which its child process runs.
+#[cfg(debug_assertions)]
+fn refused_room() {
+    let scene = Scripted::new();
+    let latch = scene.latch;
+    // The refusal is armed behind `passed` calls as the reservation of the latch is handed over, so the next allocations of the thread are the ones the start makes behind its reservation.
+    let reserve = move |passed: usize| {
+        move || {
+            let reservation = Reservation::of(latch);
+            crate::instrument::refuse_after(passed);
+            reservation
+        }
+    };
+    let unreserved = Some(StartError::Config(ConfigError::EntryStorage));
+    assert_eq!(ConfigError::EntryStorage.field(), "entries");
+    for passed in 0..RESERVATIONS {
+        let (live, fired) = (
+            crate::instrument::live_bytes(),
+            crate::instrument::refusals(),
+        );
+        let held = reserved(config(), reserve(passed));
+        let fired = crate::instrument::refusals() - fired;
+        let refused = held.err();
+        assert_eq!(refused, unreserved, "reservation {passed}");
+        assert_eq!(
+            fired, 1,
+            "reservation {passed}: the refusal met the start's storage"
+        );
+        let kept = crate::instrument::live_bytes().wrapping_sub(live);
+        assert_eq!(kept, 0, "reservation {passed}: nothing is kept");
+    }
+    let fired = crate::instrument::refusals();
+    let held = reserved(config(), reserve(RESERVATIONS));
+    let fired = crate::instrument::refusals() - fired;
+    assert_eq!(fired, 0, "the first half makes eleven reservations");
+    assert!(
+        held.is_ok(),
+        "with every reservation granted the start is held"
+    );
+    drop(held);
+    let built = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&built);
+    let unbuilt = move |_: &Config| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err::<Rig<bringup::Native, LinuxPlatform>, _>(StartError::Started)
+    };
+    let fired = crate::instrument::refusals();
+    let refused = start_over(config(), reserve(0), unbuilt).err();
+    let fired = crate::instrument::refusals() - fired;
+    assert_eq!(fired, 1, "the refusal met the start's storage");
+    assert_eq!(refused, unreserved);
+    assert_eq!(
+        built.load(Ordering::SeqCst),
+        0,
+        "a refused start spawns no polling thread, so none builds a rig"
+    );
+    let runtime = dark_start(&scene, None);
+    let release = runtime
+        .stop()
+        .release
+        .expect("the stop joined its polling thread")
+        .expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+}
+
+/// What a start's observer notes: the polling thread's count of allocated bytes where the bring-up's first stage completed, behind that thread's claim of the network function and ahead of the stages that follow.
+struct Staged(Arc<Mutex<(Option<usize>, Option<usize>)>>);
+
+impl Observer for Staged {
+    fn completed(&mut self, _: bringup::Stage) {
+        let mut read = self.0.lock().unwrap();
+        if read.0.is_none() {
+            read.0 = Some(crate::instrument::allocated_bytes());
+        }
+    }
+}
+
+/// The bytes a start of `entries` entries has its polling thread ask the allocator for, from the completion of the bring-up's first stage, behind that thread's claim of the network function, to its first hook between two turns, behind the stages that follow, the body's whole build and its first turn. The start runs over the scripted stages with no owner reachable and is stopped behind the reading.
+fn polling_thread_bytes(entries: u32) -> usize {
+    let scene = Scripted::new();
+    let sized = Config {
+        entries,
+        ..config()
+    };
+    let read = Arc::new(Mutex::new((None, None)));
+    let (noted, staged) = (Arc::clone(&read), Arc::clone(&read));
+    let prepare = move |_: &bringup_tests::Script| -> Box<dyn FnMut(u64)> {
+        Box::new(move |_| {
+            let mut read = noted.lock().unwrap();
+            if read.1.is_none() {
+                read.1 = Some(crate::instrument::allocated_bytes());
+            }
+        })
+    };
+    let observer = move || -> Box<dyn Observer> { Box::new(Staged(staged)) };
+    let started = hosted_start_observed(sized, scene.latch, prepare, observer);
+    let runtime = started.expect("the start returned with no owner reachable");
+    let waited = Instant::now();
+    let first = loop {
+        if let Some(first) = read.lock().unwrap().1 {
+            break first;
+        }
+        assert!(waited.elapsed() < PROMPT, "the polling thread turns");
+        thread::sleep(Duration::from_millis(1));
+    };
+    let release = runtime
+        .stop()
+        .release
+        .expect("the stop joined its polling thread")
+        .expect("the release ran to its end");
+    assert_eq!(release.stages, RELEASE);
+    let staged = read.lock().unwrap().0;
+    first - staged.expect("the bring-up's first stage completed")
+}
+
+/// What a start's polling thread asks the allocator for does not grow with the entries: from the completion of the bring-up's first stage to its first hook between two turns, behind the stages that follow, the body's whole build and a first turn, the thread of a start of 260 entries asks for the bytes the thread of a start of 4 entries asks for, every other value of the two configurations being equal. Two starts of 4 entries read alike, so the count is the configuration's. The reading begins behind the thread's claim of the network function: the claim reopens the entries it pinned through paths that are as long as their descriptors' numbers, so what it asks the allocator for follows the descriptors the process holds open. The room of every block that grows with the entries is the calling thread's to reserve.
+///
+/// The case rejects a block the polling thread reserves behind the first stage's completion, a block left behind the port's start, a body that drops the room it is handed and allocates its own, and a body that grows a block it is handed: each has the polling thread ask for more at 260 entries than at 4. The polling side's own four blocks alone are 676 bytes an entry on a 64-bit build, 173,056 bytes over the 256 entries between the two. A reservation the polling thread makes ahead of the first stage's completion stands ahead of the first reading: the case of a refused reservation rejects that one, since the start's first half then makes one reservation fewer.
+#[cfg_attr(
+    miri,
+    ignore = "runs in a child process, whose start reads the test executable's path, which Miri's isolation refuses"
+)]
+#[test]
+fn the_polling_thread_asks_the_allocator_for_no_more_as_the_entries_grow() {
+    crate::exact_child::run(THREAD_BYTES, Duration::from_secs(120), || {
+        let few = polling_thread_bytes(4);
+        assert_eq!(polling_thread_bytes(4), few, "two starts of one count");
+        assert_eq!(polling_thread_bytes(260), few, "260 entries beside 4");
+    });
+}
+
+/// The bytes the polling thread of a start of `entries` entries has asked the allocator for where its rig begins. The rig reads the count on entry and refuses the start as `Started`, a fixed refusal ahead of any scratch host, so the start ends with no stage called and its reservation of `latch` given back.
+fn rig_entry_bytes(latch: &'static AtomicBool, entries: u32) -> usize {
+    let sized = Config {
+        entries,
+        ..config()
+    };
+    let read = Arc::new(AtomicUsize::new(usize::MAX));
+    let noted = Arc::clone(&read);
+    let rig = move |_: &Config| {
+        noted.store(crate::instrument::allocated_bytes(), Ordering::SeqCst);
+        Err::<Rig<bringup::Native, LinuxPlatform>, _>(StartError::Started)
+    };
+    let refused = start_over(sized, || Reservation::of(latch), rig).err();
+    assert_eq!(refused, Some(StartError::Started), "{entries} entries");
+    let read = read.load(Ordering::SeqCst);
+    assert_ne!(read, usize::MAX, "{entries} entries: the rig ran");
+    read
+}
+
+/// What a start's polling thread has asked the allocator for where its rig begins does not grow with the entries: over both halves of a start whose rig reads its thread's count of allocated bytes on entry and refuses ahead of any scratch host, the thread of a start of 260 entries reads the bytes the thread of a start of 4 entries reads, every other value of the two configurations being equal, and two starts of 4 entries read alike. The reading stands behind the thread's first acts, the block of its write signals and its named clock, and ahead of everything its rig builds.
+///
+/// The case rejects a room reserved anew on the polling thread ahead of its rig, beside the one the calling thread reserved. The calling thread still makes its eleven reservations there, so the case of a refused reservation passes that form, and both readings of the case of the thread's bytes stand behind such a room, so that case passes it as well. A room reserved anew between the rig's entry and the completion of the bring-up's first stage stands behind this reading and ahead of that case's first.
+#[cfg_attr(
+    miri,
+    ignore = "runs in a child process, whose start reads the test executable's path, which Miri's isolation refuses"
+)]
+#[test]
+fn the_polling_thread_has_asked_the_allocator_for_no_more_at_its_rig_as_the_entries_grow() {
+    crate::exact_child::run(RIG_BYTES, Duration::from_secs(120), || {
+        let latch = process_latch();
+        let few = rig_entry_bytes(latch, 4);
+        assert_eq!(rig_entry_bytes(latch, 4), few, "two starts of one count");
+        assert_eq!(rig_entry_bytes(latch, 260), few, "260 entries beside 4");
+    });
+}
+
+/// A held start gives its reservation back last: on its drop the process's latch reads set at each free the drop makes, the frees of the room's eleven blocks among them, and clear behind the drop. The watch of the frees stands in a test build with debug assertions alone.
+///
+/// The case rejects a held start that gives its reservation back ahead of its room: the eleven blocks are then freed under a clear latch, where a start beside this one takes the latch and can be refused its own room for the bytes this one still holds.
+#[cfg(debug_assertions)]
+#[test]
+fn a_held_start_frees_its_room_ahead_of_giving_its_reservation_back() {
+    // The case's own latch, which it leaks nothing for.
+    static LATCH: AtomicBool = AtomicBool::new(false);
+    let held = reserved(config(), || Reservation::of(&LATCH));
+    let held = held.expect("the first half holds its start");
+    assert!(LATCH.load(Ordering::SeqCst), "a held start holds the latch");
+    crate::instrument::watch_frees(&LATCH);
+    drop(held);
+    let (frees, clear) = crate::instrument::watched();
+    assert!(frees >= RESERVATIONS, "the drop freed {frees} blocks");
+    assert_eq!(clear, 0, "frees of the drop that read the latch clear");
+    assert!(
+        !LATCH.load(Ordering::SeqCst),
+        "the drop gives the latch back"
+    );
+}
+
+/// Each block of the room a start reserves has the room its count of entries asks, at 1, 6, 64 and 65 entries, in the order the blocks are reserved: the polling side's driven records and its list of the driven entries, `N` each; a turn's work, `2N`, and its reports, `3N`; the request driver's operation records and free IDs, `N` each; the occupied words and the stepped words, one for each 64 entries begun in each; the waiting queue, `N`; the buckets of the index of sent pending invalidates, the next power of two at or above `N`; and its links, `N`. The counts are written out by hand. No element is left in a block ahead of the hand-over: its length reads zero at each of the four counts. A length shows no first touch: the case does not hold which thread first writes a block's memory.
+///
+/// The case rejects a block reserved for another count than the one its fill needs, which the body or the driver's build would then grow behind the port's start, and a block handed over with an element left in it: a set whose words are written where they are reserved, and left there, holds two of them at 65 entries.
+#[test]
+fn each_block_of_a_start_s_room_has_the_room_its_count_of_entries_asks() {
+    let rooms = |entries: u32| {
+        let sized = Config {
+            entries,
+            ..config()
+        };
+        let room = storage(&sized);
+        assert_eq!(
+            room.lens(),
+            [0; 11],
+            "{entries} entries: what each block holds"
+        );
+        room.rooms()
+    };
+    assert_eq!(rooms(1), [1, 1, 2, 3, 1, 1, 1, 1, 1, 1, 1]);
+    assert_eq!(rooms(6), [6, 6, 12, 18, 6, 6, 1, 1, 6, 8, 6]);
+    assert_eq!(rooms(64), [64, 64, 128, 192, 64, 64, 1, 1, 64, 64, 64]);
+    assert_eq!(rooms(65), [65, 65, 130, 195, 65, 65, 2, 2, 65, 128, 65]);
 }
 
 /// Of two starts of one process that overlap, on the public start's own path with a real lock, exactly one gives the runtime and the other reads `Started`, in each of 64 rounds, each a fresh scripted process whose two starts leave a barrier together.
@@ -2210,18 +2450,28 @@ fn a_budget_one_byte_short_of_the_whole_is_refused_at_load_and_the_whole_then_st
     assert_eq!(runtime.stop().outcome, Outcome::Stopped);
 }
 
+/// The room a start from `config` reserves ahead of its bring-up, for a case that runs the runtime's body itself.
+pub(crate) fn storage(config: &Config) -> Reserved {
+    Reserved::of(config).expect("the allocator gives the start its room")
+}
+
+/// The room of a polling side of `entries` entries.
+fn side(entries: u32) -> PollingRoom {
+    Polling::room(entries).expect("the allocator gives the polling side its room")
+}
+
 /// THE POLLING SIDE'S STORAGE IS CHARGED, at tables of one, six and 64 entries: the bytes the polling side debits are the bytes its four allocations hold, a budget of exactly those bytes passes with its use at its limit, and a budget one byte short is refused as the budget's own refusal with its use unchanged.
 #[test]
 fn the_polling_side_debits_the_bytes_its_records_its_list_and_its_two_vectors_hold() {
     for entries in [1, 6, 64] {
         let bytes = Polling::bytes(entries).expect("a count that forms");
         let mut exact = EngineBudget::new(bytes);
-        let polling = Polling::new(entries, 0, &mut exact);
+        let polling = Polling::new(side(entries), 0, &mut exact);
         let polling = polling.expect("a budget of exactly the bytes passes");
         assert_eq!(polling.allocated(), bytes, "{entries} entries");
         assert_eq!((exact.used(), exact.limit()), (bytes, bytes));
         let mut short = EngineBudget::new(bytes - 1);
-        let refused = Polling::new(entries, 0, &mut short).map(drop);
+        let refused = Polling::new(side(entries), 0, &mut short).map(drop);
         let exceeded = EngineBudgetExceeded {
             limit: bytes - 1,
             used: 0,
@@ -2237,7 +2487,7 @@ fn the_polling_side_debits_the_bytes_its_records_its_list_and_its_two_vectors_ho
 fn the_polling_side_asks_the_allocator_for_the_bytes_it_debits() {
     for entries in [1, 6, 64] {
         let mut budget = EngineBudget::new(usize::MAX);
-        let build = |budget: &mut EngineBudget| Polling::new(entries, 0, budget).map(drop);
+        let build = |budget: &mut EngineBudget| Polling::new(side(entries), 0, budget).map(drop);
         let (built, charged, allocated) = crate::instrument::charged(&mut budget, build);
         assert_eq!(built, Ok(()), "{entries} entries");
         assert_eq!(charged, allocated, "{entries} entries");
@@ -2276,6 +2526,7 @@ fn a_budget_short_of_the_polling_side_s_storage_refuses_the_body_at_its_memory_s
             view,
             releases: std::slice::from_ref(releases),
             arena,
+            storage: storage(&charged.config),
         };
         let unlent = || panic!("a refused body lends nothing");
         let mut short = EngineBudget::new(bytes - 1);
@@ -2351,6 +2602,7 @@ fn the_silent_transport_holds_the_reserve_to_the_ring_of_the_port_it_stands_in_f
             view,
             releases: std::slice::from_ref(releases),
             arena,
+            storage: storage(&charged.config),
         };
         let unlent = || panic!("a refused body lends nothing");
         let mut budget = charged.budget;

@@ -46,7 +46,7 @@ use crate::storage::{CacheVersion, EngineBudget, ServingAuthority, Storage};
 use super::{
     Driver, ENTRIES, LIMITS, OPEN_US, OperationId, Outcome, POLICY, Plant, ROUND_US, Request,
     SHAPE, STAND, Stand, Submit, Taken, Terminal, config, fixed, home, plant, refusal_and_table,
-    refusal_over, rows_kept, sealed_holder,
+    refusal_over, rows_kept, sealed_holder, table_memory,
 };
 
 /// What a case launches an owner under: its shard number, its shard generation and its count of attempts, which order two tenures of one shard.
@@ -205,6 +205,7 @@ fn owners_with(
             })
             .collect(),
         routes: routes.clone(),
+        table: table_memory(table),
     };
     let mut clients = vec![client_config(0); endpoints];
     for (client, &(fetch, upload)) in clients.iter_mut().zip(retries) {

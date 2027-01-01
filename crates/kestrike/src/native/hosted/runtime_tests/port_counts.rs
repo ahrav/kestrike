@@ -11,6 +11,7 @@ use super::super::lock::SCRIPTED_US;
 use super::super::runtime::{OnLoan, Parts, serve};
 use super::{
     Custody, Gate, KEY, SEED, Scripted, config_tests, dark_start, kind_of, link_config, link_up,
+    storage,
 };
 use crate::native::burst_tests::{LOCAL, PEERS};
 use crate::native::mock::{self, Counted, Forged, MockPort, iova};
@@ -173,6 +174,7 @@ pub(super) fn over_endpoints(
         view,
         releases,
         arena,
+        storage: storage(&charged.config),
     };
     let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);
     let between = |_| {
@@ -716,6 +718,7 @@ fn a_close_behind_a_reset_whose_recovery_a_closed_admission_held_back_sends_no_c
             view,
             releases: std::slice::from_ref(releases),
             arena,
+            storage: storage(&charged.config),
         };
         let get = |key| {
             let submitted = handle.get(key, 0, handle.now_us() + super::FAR_US);

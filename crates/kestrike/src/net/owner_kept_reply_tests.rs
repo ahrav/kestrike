@@ -715,7 +715,7 @@ fn a_closed_authority_under_the_unchanged_token_retires_the_waiting_reply() {
 #[test]
 fn a_kept_challenge_that_reaches_a_client_in_its_backoff_yields_one_activation() {
     use crate::net::driver::{
-        Driver, DriverConfig, DriverMemory, Limits, PeerMemory, Slot, Standing,
+        Driver, DriverConfig, DriverMemory, Limits, PeerMemory, Slot, Standing, TableMemory,
     };
     let storage = storage(8);
     let buffers = arena(8);
@@ -746,6 +746,7 @@ fn a_kept_challenge_that_reaches_a_client_in_its_backoff_yields_one_activation()
             sources: Box::default(),
         }],
         routes: crate::net::client_tests::routes(),
+        table: TableMemory::reserve(1).expect("the allocator gives the table its room"),
     };
     let config = DriverConfig {
         clients: &[client_config(0)],

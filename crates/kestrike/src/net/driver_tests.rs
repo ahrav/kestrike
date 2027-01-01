@@ -23,7 +23,7 @@ use super::datagram::{Datagrams, PeerId};
 use super::driver::{
     Counters, Driver, DriverConfig, DriverError, DriverMemory, KeyFunction, Limits, Object,
     OperationId, Outcome, PeerMemory, PeerRow, Refusal, Request, SessionPolicy, Slot, Standing,
-    Submit, Taken, Terminal,
+    Submit, TableMemory, Taken, Terminal,
 };
 use super::fetch::{FetchCoreError, Releases};
 use super::frame::{Kind, Status};
@@ -294,6 +294,11 @@ fn fixed(byte: u8) -> impl Fn(&mut [u8; 16]) -> Result<(), super::auth::EntropyE
     }
 }
 
+/// The memory of a driver's table of `entries` operations, whose room the allocator gives.
+fn table_memory(entries: u32) -> TableMemory {
+    TableMemory::reserve(entries).expect("the allocator gives the table its room")
+}
+
 /// A scene over a link of seed `seed` whose driver routes by `key_function` and whose owner's volume holds `published`, each a key, its metadata length and its bytes, before the owner starts. The storage hashes its keys under a pair from the seed, and the scene restarts the thread's fixture sessions and round ordinals, so every scene of a seed starts from one state and places its objects alike. The owner grants the driver's principal PUT and holds a fenced coverage, so it acknowledges an INVALIDATE. `body` runs before the first turn.
 fn scene_with(
     seed: u64,
@@ -474,6 +479,7 @@ fn scene_of(
             sources: sources(&sourcing, sourced, &mut budget).unwrap(),
         }],
         routes: routes.clone(),
+        table: table_memory(sizes.entries),
     };
     let mut client = ClientConfig {
         caps: asked.caps,
@@ -4168,7 +4174,7 @@ fn config<'c>() -> DriverConfig<'c> {
     }
 }
 
-/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, and whether the fill hands every client one nonce.
+/// What a build of [`refusal_over`] stands on beside its configuration: the receive pool's buffers and its control reserve, the receive ring the link keeps posted, the routes of the shard route table, the count of shards no slot declares whose READYs took a place of that table ahead of the build, the count of boards and sources in the memory where it is not the count of clients, whether the fill hands every client one nonce, and the count of entries the table's memory is reserved for where it is not the configuration's.
 #[derive(Debug, Clone, Copy)]
 struct Stand {
     buffers: u32,
@@ -4178,9 +4184,10 @@ struct Stand {
     taken: u32,
     boards: Option<usize>,
     one_nonce: bool,
+    table: Option<u32>,
 }
 
-/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, and a nonce of its own for each.
+/// A pool of 65 reserved buffers beside 24 for data, a link with no ring, eight routes of which none is taken, a board for each client, a nonce of its own for each, and the table's memory reserved for the configuration's entries.
 const STAND: Stand = Stand {
     buffers: 65 + 24,
     reserve: 65,
@@ -4189,6 +4196,7 @@ const STAND: Stand = Stand {
     taken: 0,
     boards: None,
     one_nonce: false,
+    table: None,
 };
 
 /// Builds a driver from `config` over a link and memory of its own on `stand`, charged to `budget`, and returns what refused the build, if anything did, with the count of nonces the build drew and the places and the refused frames of the shard route table, `(held(), refused())`, ahead of the build and behind it. A refused build left the budget as it was.
@@ -4229,6 +4237,7 @@ fn refusal_and_table(
         endpoint: SHAPE.validate(packets.config(), 0).unwrap(),
         peers,
         routes,
+        table: table_memory(stand.table.unwrap_or(config.entries)),
     };
     let (mut end, _owner_end) = super::link::link(64, 8400);
     end.set_ring(stand.ring);
@@ -4264,6 +4273,71 @@ fn refusal(config: DriverConfig<'_>, budget: &mut EngineBudget) -> Option<Driver
         assert_eq!(drawn > 0, reached, "{refused:?}");
     }
     refused
+}
+
+/// THE TABLE'S MEMORY IS RESERVED AHEAD OF THE BUILD, for the build's own count: a driver of six entries built over memory reserved for five entries, and over memory reserved for seven, is refused `Entries`, with no nonce drawn, the budget's use as a charge of 4,096 bytes ahead of the build left it, and the shard route table's held places and refused frames as they stood, none of either; and the same configuration over memory reserved for its six entries builds.
+///
+/// The case rejects a build that takes whatever memory it is handed, which would fill a table of another count than the one it charges and holds its submits to; a refused build that gives back more of the budget than it charged; and one that holds its declared shards' places ahead of the refusal.
+#[test]
+fn a_build_over_table_memory_reserved_for_another_count_of_entries_is_refused() {
+    let config = config();
+    assert_eq!(config.entries, 6, "the scenes' table");
+    for reserved in [5, 7] {
+        let stand = Stand {
+            table: Some(reserved),
+            ..STAND
+        };
+        let mut budget = EngineBudget::new(1 << 24);
+        budget.charge(4096).expect("the budget holds the charge");
+        let (refused, drawn, table) = refusal_and_table(config, &mut budget, stand);
+        assert_eq!(
+            (refused, drawn),
+            (Some(DriverError::Entries), 0),
+            "memory for {reserved} entries"
+        );
+        assert_eq!(budget.used(), 4096, "memory for {reserved} entries");
+        assert_eq!(table, [(0, 0); 2], "memory for {reserved} entries");
+    }
+    let mut budget = EngineBudget::new(1 << 24);
+    assert_eq!(refusal(config, &mut budget), None, "memory for 6 entries");
+}
+
+/// Each of the seven reservations of a table's memory, refused in turn by the allocator's scripted refusal, gives no memory and keeps nothing, by the thread's live bytes, the refusal having fired once. With seven calls let through, the memory stands for its count and no refusal fired, so the seven are every allocation the reservation makes. Seven by hand: the operation records and their free IDs, the occupied words, the stepped words, the waiting queue, and the buckets and the links of the index of sent pending invalidates. The scripted refusal stands in a test build with debug assertions alone.
+///
+/// The case rejects a block left to an allocation that aborts where the allocator refuses, which ends the child process the case runs in, and a block the reservation leaves to the driver's build.
+#[cfg(debug_assertions)]
+#[test]
+fn each_reservation_of_a_table_s_memory_refused_in_turn_gives_no_memory_and_keeps_nothing() {
+    const ID: &str = "net::driver_tests::each_reservation_of_a_table_s_memory_refused_in_turn_gives_no_memory_and_keeps_nothing";
+    crate::exact_child::run(ID, std::time::Duration::from_secs(60), refused_table_memory);
+}
+
+/// The body of the case of a table's refused reservations, which its child process runs: a refusal that meets an allocation that aborts ends that child alone.
+#[cfg(debug_assertions)]
+fn refused_table_memory() {
+    const RESERVATIONS: usize = 7;
+    let reserved = |passed: usize| {
+        let (live, fired) = (
+            crate::instrument::live_bytes(),
+            crate::instrument::refusals(),
+        );
+        crate::instrument::refuse_after(passed);
+        let memory = TableMemory::reserve(ENTRIES);
+        let fired = crate::instrument::refusals() - fired;
+        (memory, fired, live)
+    };
+    for passed in 0..RESERVATIONS {
+        let (memory, fired, live) = reserved(passed);
+        assert_eq!(fired, 1, "reservation {passed}: the refusal met the memory");
+        assert!(memory.is_err(), "reservation {passed}: no memory");
+        drop(memory);
+        let kept = crate::instrument::live_bytes().wrapping_sub(live);
+        assert_eq!(kept, 0, "reservation {passed}: nothing is kept");
+    }
+    let (memory, fired, _) = reserved(RESERVATIONS);
+    assert_eq!(fired, 0, "the memory makes seven reservations");
+    let entries = memory.ok().map(|memory| memory.entries());
+    assert_eq!(entries, Some(ENTRIES));
 }
 
 /// A driver of one client takes one slot that holds endpoint 0 alone, a table of at least one entry and a client batch of at most the engine's 64 INVALIDATED frames. A refused build leaves the budget as it was: for any other slots, for no entry and for a batch of 65, which draw no nonce, for a budget that cannot hold the table, and, one byte short of the whole charge, for the client's own refusal behind its nonce. A batch of 64 builds, and the receive pool reserves 65 buffers, so the driver's refusal alone stands between a batch of 65 and a build. The build's three charges are told apart by the refusals at their boundaries: a budget of one byte is refused for the table's charge, a budget of exactly that charge is refused for the request table's, which equals the endpoint's own account of it, and a budget of exactly the two is refused by the client's first charge with both charged. A build that charged the request table to another budget, or that tested a charge against the budget and did not keep it, fails at the second or the third boundary.

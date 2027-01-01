@@ -21,7 +21,9 @@ use super::super::runtime::{
 };
 use super::super::words::{Answer, Ask, Service};
 use super::super::{Credential, Kind, Step, parse};
-use super::{FAR_US, KEY, PROMPT, RELEASE, SEED, Scripted, config_tests, done, get, link_config};
+use super::{
+    FAR_US, KEY, PROMPT, RELEASE, SEED, Scripted, config_tests, done, get, link_config, storage,
+};
 use crate::net::driver::{DriverError, Outcome};
 use crate::net::driver_tests::{LinkedOwners, OwnersSide, linked_client, linked_owners};
 use crate::net::{
@@ -77,6 +79,7 @@ fn over_links(
             view,
             releases,
             arena,
+            storage: storage(&charged.config),
         };
         let (mut budget, mut turns, mut closed) = (charged.budget, 0, false);
         let between = |_| {
@@ -358,6 +361,7 @@ fn owners_start(config: Config, asked: &Arc<Mutex<Option<Asked>>>) -> Runtime {
                 view,
                 releases,
                 arena,
+                storage: storage(&charged.config),
             };
             let mut budget = charged.budget;
             let between = |_| {
@@ -691,6 +695,7 @@ fn each_client_s_source_slots_debit_the_start_s_one_budget() {
             view,
             releases,
             arena,
+            storage: storage(&charged.config),
         };
         let unlent = || panic!("a refused body lends nothing");
         let free = || arena.pools().pool(PoolKind::ReadResponse).free_count();

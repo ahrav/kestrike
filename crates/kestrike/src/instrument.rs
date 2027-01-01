@@ -5,9 +5,12 @@
 //! frees, on the calling thread, with the bytes each call requests. The
 //! crate's tests install it as the global allocator. A test build with debug
 //! assertions on also compiles two refusals. One is one-shot: a thread arms
-//! it, and its next `alloc`, `alloc_zeroed` or `realloc` returns null. The
+//! it, and its next `alloc`, `alloc_zeroed` or `realloc` returns null, or the
+//! one behind a count of such calls that the thread lets through first. The
 //! other covers the process: while a case holds it set, each such call of
-//! every thread returns null. A test build with
+//! every thread returns null. Such a build also compiles a watch: while a
+//! thread holds one, each of its frees reads one flag ahead of the free. A
+//! test build with
 //! debug assertions off forwards every call to the system allocator.
 //!
 //! Per-thread counters prevent concurrent tests from affecting one another.
@@ -145,7 +148,9 @@ pub(crate) fn charged<R>(
 #[cfg(test)]
 #[cfg(debug_assertions)]
 thread_local! {
-    static REFUSE_NEXT: Cell<bool> = const { Cell::new(false) };
+    /// The allocation calls the armed refusal lets through ahead of the one
+    /// it refuses; `None` while no refusal is armed.
+    static REFUSE_AFTER: Cell<Option<usize>> = const { Cell::new(None) };
     static REFUSALS: Cell<usize> = const { Cell::new(0) };
 }
 
@@ -157,7 +162,23 @@ thread_local! {
 #[cfg(test)]
 #[cfg(debug_assertions)]
 pub(crate) fn refuse_next() {
-    REFUSE_NEXT.with(|armed| armed.set(true));
+    refuse_after(0);
+}
+
+/// Arms one refusal on the current thread behind `passed` allocation calls:
+/// the thread's next `passed` calls of `alloc`, `alloc_zeroed` or `realloc`
+/// through [`CountingAlloc`] reach the system allocator, and the call behind
+/// them returns null and disarms the refusal. That holds unless the refusal
+/// of the whole process is set ([`refuse_every`]): while it stands, each such
+/// call returns null, the `passed` calls among them. The refused call is to
+/// be a fallible reservation, as for [`refuse_next`], so the caller arms the
+/// refusal immediately before a run of reservations whose count it knows and
+/// calls [`refusals`] immediately after them, which disarms a refusal that
+/// the run did not reach.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn refuse_after(passed: usize) {
+    REFUSE_AFTER.with(|armed| armed.set(Some(passed)));
 }
 
 /// Disarms a pending refusal and returns the number of refusals that have
@@ -165,14 +186,24 @@ pub(crate) fn refuse_next() {
 #[cfg(test)]
 #[cfg(debug_assertions)]
 pub(crate) fn refusals() -> usize {
-    REFUSE_NEXT.with(|armed| armed.set(false));
+    REFUSE_AFTER.with(|armed| armed.set(None));
     REFUSALS.with(Cell::get)
 }
 
 #[cfg(test)]
 #[cfg(debug_assertions)]
 fn refused() -> bool {
-    let fired = REFUSE_NEXT.with(|armed| armed.replace(false));
+    let fired = REFUSE_AFTER.with(|armed| match armed.get() {
+        Some(0) => {
+            armed.set(None);
+            true
+        }
+        Some(passed) => {
+            armed.set(Some(passed - 1));
+            false
+        }
+        None => false,
+    });
     let fired = fired || REFUSE_EVERY.load(std::sync::atomic::Ordering::SeqCst);
     if fired {
         REFUSALS.with(|count| count.set(count.get() + 1));
@@ -199,18 +230,49 @@ pub(crate) fn refuse_every(refused: bool) {
 }
 
 #[cfg(test)]
+#[cfg(debug_assertions)]
+thread_local! {
+    /// The flag each free of the current thread reads while a watch stands,
+    /// with the frees the watch met so far and those of them that read the
+    /// flag clear; `None` while no watch stands.
+    static WATCH: Cell<Option<(&'static std::sync::atomic::AtomicBool, usize, usize)>> =
+        const { Cell::new(None) };
+}
+
+/// Starts a watch on the current thread: until [`watched`] ends it, each
+/// `dealloc` of the thread through [`CountingAlloc`] loads `flag` ahead of
+/// its free and counts the free, and counts it again where the flag read
+/// clear. A case holds the order of a drop by it: a flag that a drop clears
+/// reads set at each free the drop makes ahead of the clear.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn watch_frees(flag: &'static std::sync::atomic::AtomicBool) {
+    WATCH.with(|watch| watch.set(Some((flag, 0, 0))));
+}
+
+/// Ends the current thread's watch and returns the frees it met and how
+/// many of them read its flag clear; two zeros where no watch stood.
+#[cfg(test)]
+#[cfg(debug_assertions)]
+pub(crate) fn watched() -> (usize, usize) {
+    let watch = WATCH.with(Cell::take);
+    watch.map_or((0, 0), |(_, frees, clear)| (frees, clear))
+}
+
+#[cfg(test)]
 #[global_allocator]
 static GLOBAL: CountingAlloc = CountingAlloc;
 
 // SAFETY: every method forwards its exact arguments to `System` and returns
 // its result unchanged, with two exceptions in a test build with debug
-// assertions on: after `refuse_next` arms a refusal, the thread's next call
-// to `alloc`, `alloc_zeroed` or `realloc` returns null before reaching
+// assertions on: after `refuse_next` or `refuse_after` arms a refusal, one
+// call of the thread to `alloc`, `alloc_zeroed` or `realloc`, the next or the
+// one behind the count the thread lets through, returns null before reaching
 // `System`, and while `refuse_every` holds its refusal set, each such call
 // of every thread does. Null is the `GlobalAlloc` contract's report of a failed
 // allocation, and a `realloc` that returns null leaves its block valid. The
-// counter and refusal updates touch only thread-local `Cell`s and one
-// atomic flag and never
+// counter, refusal and watch updates touch only thread-local `Cell`s and
+// atomic flags, the watch's own by a load alone, and never
 // allocate.
 unsafe impl GlobalAlloc for CountingAlloc {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
@@ -260,6 +322,14 @@ unsafe impl GlobalAlloc for CountingAlloc {
         DEALLOCATIONS.with(|count| count.set(count.get() + 1));
         DEALLOCATED_BYTES.with(|total| total.set(total.get().wrapping_add(layout.size())));
         live(0, layout.size());
+        #[cfg(test)]
+        #[cfg(debug_assertions)]
+        WATCH.with(|watch| {
+            if let Some((flag, frees, clear)) = watch.get() {
+                let set = flag.load(std::sync::atomic::Ordering::SeqCst);
+                watch.set(Some((flag, frees + 1, clear + usize::from(!set))));
+            }
+        });
         unsafe { System.dealloc(ptr, layout) }
     }
 }
@@ -346,5 +416,54 @@ mod tests {
         let granted = second.try_reserve_exact(64).is_ok();
         assert_eq!(super::refusals(), fired + 3);
         assert!(refused && granted && second.capacity() == 64);
+    }
+
+    /// A refusal armed behind two calls lets two reservations through and
+    /// fails the third, once. One armed behind as many calls as the run
+    /// makes fails none of them, and the read of the count disarms it, so
+    /// the reservation behind that read is granted.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_refusal_armed_behind_two_calls_fails_the_third_and_one_the_run_does_not_reach_fails_none()
+    {
+        let fired = super::refusals();
+        let mut blocks: [Vec<u8>; 3] = Default::default();
+        super::refuse_after(2);
+        let refused = blocks
+            .each_mut()
+            .map(|block| block.try_reserve_exact(64).is_err());
+        assert_eq!(super::refusals(), fired + 1);
+        assert_eq!(refused, [false, false, true]);
+        let mut blocks: [Vec<u8>; 3] = Default::default();
+        super::refuse_after(3);
+        let refused = blocks
+            .each_mut()
+            .map(|block| block.try_reserve_exact(64).is_err());
+        assert_eq!(super::refusals(), fired + 1);
+        assert_eq!(refused, [false, false, false]);
+        let mut behind: Vec<u8> = Vec::new();
+        assert!(behind.try_reserve_exact(64).is_ok());
+        assert_eq!(super::refusals(), fired + 1);
+    }
+
+    /// A watch counts each free of its thread and, among them, those that
+    /// read its flag clear: two frees under a set flag and one behind its
+    /// clear read three and one. The read ends the watch, so a free behind
+    /// it is counted by none, and a thread with no watch reads two zeros.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn a_watch_counts_its_thread_s_frees_and_those_that_read_its_flag_clear() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static FLAG: AtomicBool = AtomicBool::new(true);
+        let boxes = [0u8; 3].map(|byte| std::hint::black_box(Box::new(byte)));
+        let [first, second, third] = boxes;
+        super::watch_frees(&FLAG);
+        drop(first);
+        drop(second);
+        FLAG.store(false, Ordering::SeqCst);
+        drop(third);
+        assert_eq!(super::watched(), (3, 1));
+        drop(std::hint::black_box(Box::new(0u8)));
+        assert_eq!(super::watched(), (0, 0));
     }
 }

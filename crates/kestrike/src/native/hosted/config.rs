@@ -359,6 +359,8 @@ pub enum ConfigError {
     Entries,
     /// The entries' bytes cannot be counted: the buffers' `entries × (metadata_cap + body_cap)` bytes, the entries' fixed bytes or the sum of the two overflow, where `requested` reads `usize::MAX`. The one refusal of a budget's charge that names `entries`.
     EntryBytes(EngineBudgetExceeded),
+    /// The process could not reserve the room a start takes for what grows with its entries, on its calling thread, ahead of its polling thread and of every native stage: the allocator refused a block of the polling side or of the request driver's table. No check of the configuration's values gives this kind; the start does, behind the checks of the configuration at load and behind its reservation of the process's one environment. Nothing of the room is kept, no native step was taken, and the refusal gives back the reservation this call took, so this call spent no start. Memory freed in the process corrects it, and so does a lower count where that count still holds for every client, at or above each client's request slots; every other check judges the new value, and a start that another thread made meanwhile stands. It names `entries`, and the C boundary gives it the number of [`Entries`](Self::Entries).
+    EntryStorage,
     /// The start's budget is short: `dataplane.engine_bytes` does not hold the whole of what the start charges, the sum [`Config::engine_bytes_needed`] gives. `exceeded` holds the limit the sum was held against, the stated one for a start and `usize::MAX` for the sizing call, which holds the sum against no limit, as `used` the bytes of the parts ahead of `part`, which the limit holds, and as `requested` the bytes the start needs from `part` on, so `used` and `requested` together are the bytes needed, the sum. `part` names the first part of the start's charges past the limit, in the order the start charges them: `entries` where the completion table's entries, their buffers, records and waiters, are it. A part that the start builds for each client of the slot is one name, summed over the clients in the place where the start charges the first client's, so for a slot of several clients `part` is the first name whose summed bytes pass the limit, which can stand behind the charge the start would have reached first; it names no client. Where the running sum of the parts passes `usize`, `requested` reads `usize::MAX`: the bytes needed cannot be counted, and `used` and `requested` are not to be added. `part` then names the first part past the limit where one stands ahead of the addition that passed `usize`, and that addition's part where none does, as in the sizing call. In every refusal `used` is the bytes ahead of the named part, which the limit holds. The entries' own debit, called on a budget of its own, gives the same variant with that budget's own refusal.
     EngineBytes {
         exceeded: EngineBudgetExceeded,
@@ -405,7 +407,7 @@ impl ConfigError {
             Self::SilenceFloor => "silence_floor_us",
             Self::Sources | Self::PacketRoom(_) => "dataplane.pools",
             Self::EntryRoom => "body_cap",
-            Self::Entries | Self::EntryBytes(_) => "entries",
+            Self::Entries | Self::EntryBytes(_) | Self::EntryStorage => "entries",
             Self::EngineBytes { .. } => "dataplane.engine_bytes",
         }
     }
@@ -545,6 +547,9 @@ impl ConfigError {
             Self::EntryBytes(_) => f.write_str(
                 "the entries' bytes cannot be counted: `entries` times the sum of `metadata_cap` and `body_cap`, the entries' fixed bytes or the sum of the two overflows",
             ),
+            Self::EntryStorage => f.write_str(
+                "the process could not reserve the room the start takes for this many entries: the allocator refused a block of it; free memory in the process, or lower `entries` where the lower count still holds for every client",
+            ),
             Self::EngineBytes { exceeded, part } => write!(
                 f,
                 "the limit does not hold the whole of what the start charges, and `{part}` is the first part past it: {}",
@@ -648,8 +653,7 @@ fn dropped(mut parts: Parts, entries: u32) -> Parts {
 }
 
 impl Valid {
-    /// The checked configuration, for a case's reads.
-    #[cfg(test)]
+    /// The checked configuration, for the room a start reserves from it ahead of its table and for a case's reads.
     pub(crate) fn config(&self) -> &Config {
         &self.config
     }
@@ -706,7 +710,7 @@ impl Config {
         borrowed.collect()
     }
 
-    /// Checks the value: the whole of what a start refuses ahead of any native step, but for the mappings' lock and file, which the start reads. THE WHOLE IS HELD AT LOAD is the last check: the sum of the start's parts is compared with the stated limit, `dataplane.engine_bytes`, and nothing is debited for it; the entries' one debit follows on the budget built from that limit.
+    /// Makes the load-time checks of the value, and not every check a start makes ahead of a native step: behind this call the start reads the mappings' lock and file, and reserves the room of what grows with the entries, which it refuses as [`ConfigError::EntryStorage`]. THE WHOLE IS HELD AT LOAD is the last check: the sum of the start's parts is compared with the stated limit, `dataplane.engine_bytes`, and nothing is debited for it; the entries' one debit follows on the budget built from that limit.
     ///
     /// # Errors
     ///

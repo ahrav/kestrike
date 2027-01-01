@@ -662,8 +662,7 @@ fn each_refused_field_of_a_record_returns_the_handle_s_number_for_it_and_writes_
     }
 }
 
-/// The number of `entries` among the start errors, as `kestrike.h` writes it: a start whose places are refused is to return this number and no other.
-#[cfg(debug_assertions)]
+/// The number of `entries` among the start errors, as `kestrike.h` writes it: a start whose places are refused is to return this number and no other, and the start's own refusal of the room it could not reserve for its entries takes it with the name.
 const ENTRIES: i32 = 122;
 
 /// A start whose places the allocator refuses returns the number of `entries`, which is the number of the handle's own refusal of that field, with its out-parameter untouched and its launch not called: no table, no shell, no polling thread and no stage stands behind it. The reservation is given back, so the next start on the same latch comes up. A start that then finds the process's start taken returns the taken start's number and never reaches the preparation. The refusal is the test allocator's scripted one, armed where the start calls the preparation, and it met the preparation's first reservation; the reserve is a scripted process's latch under the hosted start's own first half, and the runtime that comes up is a bare one whose polling thread keeps the held start until it ends.
@@ -853,7 +852,7 @@ fn a_contained_start_returns_its_number_and_writes_the_stages_it_holds_and_no_to
     }
 }
 
-/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, and every kind of a validator's refusal that the handle groups under a name, takes the number of the field name the handle's `field` gives it: each of the 26 names has one number and no two names the same one. Each of the nineteen stages has one, a contained start has one, and none of them is another kind's number or a result every call returns.
+/// Each start error has a number of its own. Every refusal of the handle's own table of bounds, every kind of a validator's refusal that the handle groups under a name, and the start's own refusal of the room it could not reserve for its entries, which no bound of that table yields, takes the number of the field name the handle's `field` gives it: each of the 26 names has one number and no two names the same one. The name `entries` has the number 122, under each of its kinds. Each of the nineteen stages has one, a contained start has one, and none of them is another kind's number or a result every call returns.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -867,7 +866,7 @@ fn each_start_error_has_a_number_of_its_own() {
         (row.change)(&mut refused);
         refused.validate().expect_err(row.bound)
     });
-    for refused in bounds.chain(grouped()) {
+    for refused in bounds.chain(grouped()).chain([ConfigError::EntryStorage]) {
         let name = refused.field();
         let number = abi::start_error(&StartError::Config(refused.clone()));
         let named = *numbers.entry(number).or_insert(name);
@@ -876,6 +875,7 @@ fn each_start_error_has_a_number_of_its_own() {
         assert_eq!(numbered, number, "{refused:?}: two numbers for {name}");
     }
     assert_eq!(names.len(), 26, "the field names the handle gives");
+    assert_eq!(names.get("entries"), Some(&ENTRIES));
     let up = UP.map(Stage::Dataplane);
     let stages = [Stage::Thread, Stage::Memory, Stage::Driver];
     for stage in stages.into_iter().chain(up) {
