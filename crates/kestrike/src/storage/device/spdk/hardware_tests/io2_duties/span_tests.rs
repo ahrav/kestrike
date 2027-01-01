@@ -584,3 +584,19 @@ fn a_span_that_asked_the_storage_nothing_states_no_figure_of_its_answers() {
         (&json!(0), &json!(0))
     );
 }
+
+/// A row of hits stands by the storage's own word alone: a flight that holds no answer of the storage prints no row,
+/// whatever its reads bound. With turns inside a gap's length it is kept back as a span of fills is, and with a longer
+/// turn under the word of a broken premise. A gate that chooses between the bound and the witness by the evidence at
+/// hand prints the row of a flight that no answer shows, and fails here.
+#[test]
+fn a_flight_with_no_word_of_the_storage_prints_no_row_of_hits() {
+    let judged = [JUDGED.to_owned()];
+    for (longest_us, word) in [(5_000, "fills"), (100_001, "premise")] {
+        let mut span = spanned();
+        let flight = span.flight.as_mut().unwrap();
+        (flight.shown, flight.longest_us) = (None, longest_us);
+        assert_eq!(span.withheld(), Some(word));
+        assert_eq!(span.lines("io2", &judged), Err(word));
+    }
+}
