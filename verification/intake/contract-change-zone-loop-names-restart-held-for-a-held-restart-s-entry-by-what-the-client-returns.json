@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-zone-loop-names-restart-held-for-a-held-restart-s-entry-by-what-the-client-returns",
+  "kind": "contract-change",
+  "changed": "One clause of the invariant of zone-loop-names-restart-held-for-a-held-restart-s-entry changes its words, and no other clause changes. The clause names the bumps for which held_status builds no final status. It read: a bump that the store denied, rejected or refused on its condition. It reads: a bump for which the store client returned a denial, a rejection or a failed condition (a bump throttled first and then refused or not sent returns as unknown). The old words went by the store's reply. A bump that the store throttled and then refused on its condition met them, and the host builds a final status for it, since the client returns it as unknown (Client::asked_again of crates/kestrike/src/storage/store/client.rs; held_status of crates/kestrike/src/host/recover.rs). The record's reference says the same ahead of its sentence on a restart held on a bump the store denies. No code and no test changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "zone-loop-names-restart-held-for-a-held-restart-s-entry",
+    "reason": "What decides the shape of a held restart's entry is what the store client returned for the bump, and the record's own words for it named the store's reply. LIMITS: the ground is a read of the client and of the host code. No case of the record throttles a bump and then refuses it."
+  }
+}

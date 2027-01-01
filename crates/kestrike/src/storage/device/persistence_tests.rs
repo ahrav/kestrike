@@ -14,18 +14,18 @@ use super::super::test_platform::TestPlatform;
 use super::identify::AttachFacts;
 use super::identify_fixture::{EBS, Fields, facts_sized};
 use super::persistence_contract::{
-    Expectation, Report, Version, Violation, after_reattach, before_stop, outstanding_tokens,
-    pattern, sometimes_outstanding,
+    Expectation, Landing, Picked, Report, Version, Violation, after_reattach, before_stop,
+    outstanding_tokens, pattern,
 };
 use super::sim::{
-    DAMAGE_XOR, Event, Fault, Media, Mode, Omission, QuiesceMode, SCRIPT, ScriptKind, ScriptReason,
-    ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm, media, sim, sim_attached,
-    sim_over,
+    DAMAGE_XOR, Event, Fault, Injection, Media, Mode, Omission, QuiesceMode, SCRIPT, ScriptKind,
+    ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage, StatusForm, media, sim,
+    sim_attached, sim_over,
 };
 use super::sim_tests::{arena, pick, submit, token};
 use super::{
-    BufferArena, BufferConfig, Classification, CommandTable, Completion, DeriveRefusal,
-    DeviceRange, DeviceStatus, Disk, Operation, PoolKind, PoolSpec, ProfileRefusal,
+    BufferArena, BufferConfig, Classification, CommandTable, CommandToken, Completion,
+    DeriveRefusal, DeviceRange, DeviceStatus, Disk, Operation, PoolKind, PoolSpec, ProfileRefusal,
     QuiesceProgress, QuiesceStatus, SECTOR,
 };
 
@@ -609,10 +609,63 @@ fn a_torn_or_short_landing_on_a_qualified_write_stays_refused_beside_the_landed_
 enum Schedule {
     /// Posts every command except the outstanding writes, and executes, without posting, the outstanding writes whose bit is set.
     Executed(u8),
-    /// Posts every command except the outstanding writes whose bit is clear, so the first half observes the completions of the set ones.
-    Posted(u8),
+    /// Posts every command except the outstanding writes whose bit is clear, so the first half observes the completions of the set ones; the fault goes onto the outstanding write it is paired with, whose bit is set.
+    Posted(u8, Option<(usize, Fault)>),
+    /// Posts every command except `withheld`, which it executes, and behind the completion of `ended` reports a success for `reported`: a driver that reports one write twice, or a write it never took, in the place of one it withholds.
+    Misreported {
+        ended: CommandToken,
+        reported: CommandToken,
+        withheld: CommandToken,
+    },
     /// Posts every command, so the first half observes every completion.
     PostAll,
+}
+
+/// Moves the predecessor's device once, as `schedule` says.
+fn advance(control: &SimControl, schedule: Schedule) {
+    let outstanding = outstanding_tokens();
+    for token in control.ready(Stage::Post) {
+        match (schedule, outstanding.iter().position(|&at| at == token)) {
+            (Schedule::Executed(subset), Some(k)) => {
+                if subset >> k & 1 == 1 {
+                    control.execute(token);
+                }
+            }
+            (Schedule::Posted(subset, faulted), Some(k)) => {
+                if subset >> k & 1 == 1 {
+                    if let Some((_, fault)) = faulted.filter(|&(at, _)| at == k) {
+                        control.fault(token, fault);
+                    }
+                    control.post(token);
+                }
+            }
+            (Schedule::Misreported { withheld, .. }, _) if token == withheld => {
+                control.execute(token);
+            }
+            (
+                Schedule::Misreported {
+                    ended, reported, ..
+                },
+                _,
+            ) if token == ended => {
+                control.post(token);
+                let class = if reported == ended {
+                    Injection::Duplicate
+                } else {
+                    Injection::Foreign
+                };
+                let status = DeviceStatus::Nvme(0x0001);
+                control.inject(
+                    Completion {
+                        token: reported,
+                        status,
+                    },
+                    class,
+                );
+            }
+            _ => control.post(token),
+        }
+    }
 }
 
 /// One run of the contract over shared media.
@@ -644,24 +697,7 @@ fn leg(
         None => sim_over(config(Mode::Direct), Rc::clone(&store)),
     };
     control.set_quiesce(QuiesceMode::Reset);
-    let outstanding = outstanding_tokens();
-    let progress = || {
-        for token in control.ready(Stage::Post) {
-            match (schedule, outstanding.iter().position(|&at| at == token)) {
-                (Schedule::Executed(subset), Some(k)) => {
-                    if subset >> k & 1 == 1 {
-                        control.execute(token);
-                    }
-                }
-                (Schedule::Posted(subset), Some(k)) => {
-                    if subset >> k & 1 == 1 {
-                        control.post(token);
-                    }
-                }
-                _ => control.post(token),
-            }
-        }
-    };
+    let progress = || advance(&control, schedule);
     // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls, so an unwind leaves no access in flight.
     let before = unsafe { before_stop(&mut disk, &arena, NONCE, progress) };
     let writes = control.accepted(Operation::Write);
@@ -697,13 +733,91 @@ fn leg(
 
 fn idle(_: &SimControl, _: &Expectation) {}
 
+/// The panic the first half ends with on a device that moves by `schedule`,
+/// and the writes the device had accepted by then.
+fn refusal(schedule: Schedule) -> (String, usize) {
+    let arena = arena();
+    let (mut disk, control) = attached(&media(CAPACITY), ebs_facts(EBS));
+    control.set_quiesce(QuiesceMode::Reset);
+    let ended = crate::sim::unwind::caught(|| {
+        // SAFETY: the simulated device reaches the buffers only on this thread inside driver and control calls that run a command, and none follows the unwind: `accepted` reads a count.
+        unsafe { before_stop(&mut disk, &arena, NONCE, || advance(&control, schedule)) }
+    });
+    let words = ended.expect_err("the first half refuses what the driver returned");
+    (words, control.accepted(Operation::Write))
+}
+
+/// A driver that returns two successes for one write of an initial pair and
+/// none for the other is refused with no rewrite submitted, whichever of the
+/// two it repeats, at each anchor. A contract that holds the two completions
+/// to success alone passes every such driver, and one that looks for the
+/// pair's first token alone passes the driver that repeats it.
+#[test]
+fn an_initial_write_returned_twice_is_refused_ahead_of_any_rewrite() {
+    for k in 0..3 {
+        for twice in [2 * k, 2 * k + 1] {
+            let initial = |index: u64| token(0x51 << 32 | index);
+            let ended = initial(twice);
+            let (words, writes) = refusal(Schedule::Misreported {
+                ended,
+                reported: ended,
+                withheld: initial(twice ^ 1),
+            });
+            let (pair, raw) = (k + 1, ended.raw());
+            assert!(
+                words.ends_with(&format!(
+                    ": initial pair {pair}: token {raw} came back twice"
+                )),
+                "{words}"
+            );
+            assert_eq!(writes as u64, 2 * pair, "no write follows the pair's two");
+        }
+    }
+}
+
+/// A pick that returns one rewrite twice is refused: the second completion
+/// ended no write the contract knows of.
+#[test]
+fn a_rewrite_returned_twice_is_refused_at_its_pick() {
+    let [first, second, _] = outstanding_tokens();
+    let (words, writes) = refusal(Schedule::Misreported {
+        ended: first,
+        reported: first,
+        withheld: second,
+    });
+    assert!(
+        words.ends_with(": the pick of the rewrites: token 352187318272 came back twice"),
+        "{words}"
+    );
+    assert_eq!(writes, 9, "three initial pairs and three rewrites");
+}
+
+/// A pick that returns a token of no rewrite beside those of two rewrites is
+/// refused, where a contract that looks up its own three tokens alone would
+/// count the withheld rewrite as not returned and go on.
+#[test]
+fn a_token_of_no_rewrite_is_refused_at_their_pick() {
+    let [first, second, _] = outstanding_tokens();
+    let (words, writes) = refusal(Schedule::Misreported {
+        ended: first,
+        reported: token(9),
+        withheld: second,
+    });
+    assert!(
+        words.ends_with(
+            ": the pick of the rewrites: token 9 came back and names none of its writes"
+        ),
+        "{words}"
+    );
+    assert_eq!(writes, 9, "three initial pairs and three rewrites");
+}
+
 /// The contract holds over all eight executed-before-stop subsets of the
 /// three outstanding writes: each executed write reads whole new, each
 /// waiting one whole old, every completed unit exact, and every run leaves
-/// all three without an observed completion.
+/// all three not returned.
 #[test]
 fn the_contract_holds_over_every_executed_before_stop_subset() {
-    let mut counts = Vec::with_capacity(8);
     for subset in 0..8u8 {
         let run = leg(
             Some(ebs_facts(EBS)),
@@ -714,7 +828,8 @@ fn the_contract_holds_over_every_executed_before_stop_subset() {
         );
         let expectation = run.before.unwrap();
         assert_eq!(expectation.outstanding(), 3, "subset {subset}");
-        counts.push(expectation.outstanding());
+        assert_eq!(expectation.not_returned(), 3, "subset {subset}");
+        assert!(expectation.leaves_one_unreturned(), "subset {subset}");
         let report = run.after.unwrap().unwrap();
         assert_eq!(report.completed, 3);
         for (k, landing) in report.landings.iter().enumerate() {
@@ -731,12 +846,11 @@ fn the_contract_holds_over_every_executed_before_stop_subset() {
             );
         }
     }
-    assert!(sometimes_outstanding(&counts));
 }
 
 /// A schedule that posts every command lets the first half observe every
 /// completion, so the contract passes with nothing outstanding and the
-/// witness fails.
+/// check against an empty run fails.
 #[test]
 fn a_schedule_with_every_completion_observed_fails_the_outstanding_witness() {
     let run = leg(
@@ -749,7 +863,7 @@ fn a_schedule_with_every_completion_observed_fails_the_outstanding_witness() {
     let expectation = run.before.unwrap();
     assert_eq!(expectation.outstanding(), 0);
     assert_eq!(run.after.unwrap().unwrap().completed, 6);
-    assert!(!sometimes_outstanding(&[expectation.outstanding()]));
+    assert!(!expectation.leaves_one_unreturned());
 }
 
 /// A device without facts and a cache-present device accept no write
@@ -892,22 +1006,124 @@ fn a_write_that_never_completes_fails_the_named_wait() {
     let _ = unsafe { before_stop(&mut disk, &arena, NONCE, || {}) };
 }
 
-/// A schedule that posts one outstanding write before the first half's
-/// pick moves it to the completed set, whose bytes then read back exactly.
+/// The rewrites that the first half's one pick returns with success move to
+/// the completed set, whose bytes then read back exactly, in each of the
+/// eight subsets; the others stay outstanding, and the check against an
+/// empty run fails for the subset of all three alone.
 #[test]
 fn an_outstanding_write_observed_before_the_stop_joins_the_completed_set() {
+    for subset in 0..8u8 {
+        let run = leg(
+            Some(ebs_facts(EBS)),
+            ebs_facts(EBS),
+            Schedule::Posted(subset, None),
+            idle,
+            idle,
+        );
+        let expectation = run.before.unwrap();
+        let returned = [0, 1, 2].map(|k| subset >> k & 1 == 1);
+        assert_eq!(
+            [0, 1, 2].map(|k| expectation.units[k].1.picked),
+            returned.map(|returned| if returned {
+                Picked::Success
+            } else {
+                Picked::NotReturned
+            }),
+            "subset {subset}"
+        );
+        let left = returned.iter().filter(|&&returned| !returned).count();
+        assert_eq!(expectation.outstanding(), left, "subset {subset}");
+        assert_eq!(expectation.not_returned(), left, "subset {subset}");
+        assert_eq!(
+            expectation.leaves_one_unreturned(),
+            subset != 0b111,
+            "subset {subset}"
+        );
+        let report = run.after.unwrap().unwrap();
+        assert_eq!(
+            (report.completed, report.landings.len()),
+            (6 - left, left),
+            "subset {subset}"
+        );
+    }
+}
+
+/// A pick that returns all three rewrites, one with a failure, leaves the
+/// failed one outstanding for the byte rule and none not returned, so the
+/// run keeps its verdict and fails the check against an empty run: over a
+/// failure that left the old bytes and over one that left the new, at each
+/// anchor. A check that asks for one outstanding write passes each.
+#[test]
+fn a_failed_rewrite_keeps_its_byte_verdict_and_counts_as_returned() {
+    let status = DeviceStatus::Nvme(0x0004);
+    let sectors = UNIT as usize / SECTOR;
+    for (fault, old, new) in [
+        (Fault::Status(status), sectors, 0),
+        (Fault::LandedStatus(status), 0, sectors),
+    ] {
+        for (at, token) in outstanding_tokens().into_iter().enumerate() {
+            let run = leg(
+                Some(ebs_facts(EBS)),
+                ebs_facts(EBS),
+                Schedule::Posted(0b111, Some((at, fault))),
+                idle,
+                idle,
+            );
+            let expectation = run.before.unwrap();
+            assert_eq!(expectation.units[at].1.picked, Picked::Failure(status));
+            assert_eq!(expectation.outstanding(), 1, "{fault:?} on write {at}");
+            assert_eq!(expectation.not_returned(), 0, "{fault:?} on write {at}");
+            assert!(
+                !expectation.leaves_one_unreturned(),
+                "{fault:?} on write {at}"
+            );
+            assert_eq!(
+                run.after.unwrap(),
+                Ok(Report {
+                    landings: vec![Landing {
+                        token,
+                        old,
+                        new,
+                        other: 0,
+                    }],
+                    completed: 5,
+                }),
+                "{fault:?} on write {at}"
+            );
+        }
+    }
+}
+
+/// The lines of a run name each initial pair's two tokens and tell the three
+/// ends of a rewrite apart, all three in one pick. A token's number is its
+/// phase's byte, 0x51 or 0x52, times 2^32 plus its place. The same run
+/// counts two rewrites outstanding and one not returned, so it meets the
+/// check against an empty run with a failure beside the one not returned.
+#[test]
+fn the_lines_of_a_run_tell_success_failure_and_not_returned_apart() {
+    let fault = Fault::Status(DeviceStatus::Nvme(0x0004));
     let run = leg(
         Some(ebs_facts(EBS)),
         ebs_facts(EBS),
-        Schedule::Posted(0b010),
+        Schedule::Posted(0b011, Some((1, fault))),
         idle,
         idle,
     );
     let expectation = run.before.unwrap();
     assert_eq!(expectation.outstanding(), 2);
-    assert!(expectation.units[1].1.completed);
-    let report = run.after.unwrap().unwrap();
-    assert_eq!((report.completed, report.landings.len()), (4, 2));
+    assert_eq!(expectation.not_returned(), 1);
+    assert!(expectation.leaves_one_unreturned());
+    assert_eq!(
+        expectation.lines(),
+        [
+            "observe: initial pair 1 tokens 347892350976 347892350977 matched",
+            "observe: initial pair 2 tokens 347892350978 347892350979 matched",
+            "observe: initial pair 3 tokens 347892350980 347892350981 matched",
+            "observe: rewrite 1 token 352187318272 success",
+            "observe: rewrite 2 token 352187318273 failure Nvme(4)",
+            "observe: rewrite 3 token 352187318274 not returned",
+        ]
+    );
 }
 
 /// An outstanding unit holding neither pattern, as when its old write was
@@ -956,9 +1172,9 @@ fn a_whole_landing_between_the_two_reads_fails_as_a_late_landing() {
     assert_eq!(violation.label(), "qualified-late-landing");
 }
 
-/// Bytes a previous run under another nonce left on a completed unit match
-/// no pattern of this run, so a lost completed write cannot pass on reused
-/// media.
+/// The bytes that a run under another nonce left of a completed unit in its
+/// new version differ from this run's new pattern of that unit, so a
+/// completed write lost over them fails as a lost completed write.
 #[test]
 fn a_previous_run_s_bytes_fail_as_a_lost_completed_write() {
     let run = leg(
