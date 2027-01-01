@@ -263,6 +263,9 @@ pub(super) struct Damaged {
     /// The shard of the record that the step read, and the volume that it names active.
     pub(super) shard: u32,
     pub(super) volume: String,
+    /// The SHA-256 of the record of the start ahead of the step. Its bytes are one start's own, where another launch behind
+    /// a wipe draws its ordinal again.
+    pub(super) started: String,
 }
 
 /// The step's attempt: the damage that it is about to write, ahead of start `ordinal`.
@@ -281,7 +284,7 @@ struct Attempt {
 impl Damaged {
     fn of(
         base: &Base,
-        (ordinal, lines): (u64, u64),
+        (ordinal, lines, started): (u64, u64, String),
         (word, shard): (Word, &ShardRecord),
         found: Found,
     ) -> Self {
@@ -298,6 +301,7 @@ impl Damaged {
             lines,
             shard: shard.shard.get(),
             volume: shard.active.as_str().to_owned(),
+            started,
         }
     }
 
@@ -1318,6 +1322,7 @@ pub(super) fn stepped<U: Units>(
     }
     let ahead = following(&exercise).and_then(|(ordinal, mark)| {
         let lines = acknowledged(&exercise, &pattern)?;
+        let started = launched(dir, ordinal - 1).ok_or("the last start's record does not read")?;
         let lock = OwnerLock::acquire(dir).map_err(|error| unlocked(error.kind()))?;
         let stored = stored(dir, &lock)?;
         let serial = subject(&exercise, &stored.shard)?;
@@ -1329,9 +1334,9 @@ pub(super) fn stepped<U: Units>(
                 ordinal - 1
             ));
         }
-        Ok(((ordinal, mark), lines, (stored, serial), lock))
+        Ok(((ordinal, mark), (lines, started), (stored, serial), lock))
     });
-    let ((ordinal, mark), lines, (stored, serial), lock) = match ahead {
+    let ((ordinal, mark), (lines, started), (stored, serial), lock) = match ahead {
         Ok(ahead) => ahead,
         Err(why) => return usage(&why),
     };
@@ -1364,7 +1369,7 @@ pub(super) fn stepped<U: Units>(
         Err(Unstruck::Failed(why)) => return failed(&why),
     };
     let shard = &stepping.stored.shard;
-    let record = Damaged::of(base, (ordinal, lines), (word, shard), found);
+    let record = Damaged::of(base, (ordinal, lines, started), (word, shard), found);
     let name = record_name(RECORD, ordinal);
     if let Err(error) = state::lodged_first(dir, &name, line(&record).as_bytes()) {
         return failed(&format!("{name}: {:?}", error.kind()));
@@ -2127,6 +2132,13 @@ fn cycled(exercise: &Exercise, word: Word) -> Result<(Damaged, Vec<Account>), St
     let ahead = accepted(dir, base, first - 1)?;
     let (pattern, _) = exercise.loaded()?;
     let record = Damaged::read(dir, base, first, (word, &pattern))?;
+    if launched(dir, first - 1).as_ref() != Some(&record.started) {
+        return Err(format!(
+            "{} is of a step behind another start than the one that {} records",
+            record_name(RECORD, first),
+            record_name("start", first - 1)
+        ));
+    }
     let listed = |kind: &str| {
         let unlisted = |error: std::io::Error| format!("the {kind} records: {:?}", error.kind());
         ordinals(dir, kind).map_err(unlisted)

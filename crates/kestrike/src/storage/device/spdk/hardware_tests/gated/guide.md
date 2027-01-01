@@ -3807,6 +3807,7 @@ that is the program's rendering of it. The ordinal is that of the start that fol
 | `damage.refilled` | for a unit, the fills that a whole record of a suffix makes for a key of `takes` and that no later record removes; empty for a block |
 | `lines` | the rows of the ledger at the step, which hold every act of the pattern |
 | `shard`, `volume` | the shard of the record that the step read, and the volume that it names active |
+| `started` | the SHA-256 of `cell-start.<ordinal>` of the start ahead of the step. A launch behind a wipe draws the same ordinals again, and that record's bytes are one launch's own |
 
 ### damage_check
 
@@ -3874,8 +3875,8 @@ starts it judges:
   reads the attempt and holds its word, target and range to the record's;
 - the cycle has an event or a peer, is a takeover's, or holds the armed record of a start or a writes record, which a
   start with an instant leaves;
-- the cycle holds another record of the step, too few starts for the word, or a start ahead of the step that opened
-  nothing as the cache's owner;
+- the cycle holds another record of the step, too few starts for the word, a start ahead of the step that opened
+  nothing as the cache's owner, or another launch of that start than the one that the step's record names;
 - a judged start's status is absent, does not decode or holds no entry of the volume, but for a refused start's
   status that is bare, with all that stands for its entry or one of the two failures beside it, as above. A status or
   an entry of another shard or volume than the step's record names is none,

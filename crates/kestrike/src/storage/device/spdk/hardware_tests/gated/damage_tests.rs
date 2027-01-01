@@ -1821,6 +1821,13 @@ fn a_cycle_whose_last_start_has_the_last_ordinal_is_judged() {
             std::fs::remove_file(dir.join(&name)).unwrap();
         }
     }
+    // The step's record names the start ahead of it by the SHA-256 of that start's record, which states its ordinal.
+    let started = sha256_of(&std::fs::read(dir.join(record_name("start", u64::MAX - 1))).unwrap());
+    let place = dir.join(record_name("damage", u64::MAX));
+    let text = std::fs::read_to_string(&place).unwrap();
+    let restated = text.replacen(&behind.record.started, &started, 1);
+    assert_ne!(restated, text);
+    std::fs::write(&place, restated).unwrap();
     let connect = |_: &Exercise, _: &Acts, _: &Opening| Ok(served);
     let (exit, out) = checked(&behind.cycle.exercise, behind.word, connect);
     assert_eq!(
@@ -1832,10 +1839,11 @@ fn a_cycle_whose_last_start_has_the_last_ordinal_is_judged() {
 
 /// P-DM-5. A record that names the cycle and its start gives no verdict where no step writes its members together, and
 /// none where the step's attempt is not the one that such a step leaves: an absent one, one that states nothing, and one
-/// of another word, target or range.
+/// of another word, target or range. A record is of the one start that the step went behind, so one that a wipe left and
+/// that another launch of the same ordinals meets gives none.
 ///
-/// Rejects a check that takes a record by its rendering, its scope and its word alone, and one that takes an attempt by
-/// its name.
+/// Rejects a check that takes a record by its rendering, its scope and its word alone, one that takes an attempt by
+/// its name, and one that takes the start ahead of the step by its ordinal.
 #[test]
 fn a_record_that_no_step_writes_gets_no_verdict() {
     type Edit = fn(&mut Struck);
@@ -1937,6 +1945,12 @@ fn a_record_that_no_step_writes_gets_no_verdict() {
     });
     let control = Behind::of(Left::Slot, Word::None);
     unformed(&control, "a slot of no unit", &|record| record.units = 0);
+    let again = control.changed(&[("start", 1, &launching)], &control.served);
+    assert_eq!(
+        again,
+        (2, None),
+        "a record of the control behind another launch of the start ahead of it"
+    );
     let place = control.cycle.dir().join("cell-struck.2");
     std::fs::write(&place, attempt).unwrap();
     let judged = control.judged(Word::None, &control.served);
@@ -2189,11 +2203,15 @@ fn the_step_refuses_a_cycle_in_use_or_with_no_open_and_a_failed_step_leaves_no_r
 fn relaunched(cycle: &Cycle) {
     let place = cycle.dir().join(record_name("start", 1));
     let text = std::fs::read_to_string(&place).unwrap();
-    let later = edited(&text, |start| {
+    std::fs::write(place, launching(&text).unwrap()).unwrap();
+}
+
+/// The start record `text` as another launch writes it: of a later reading of the clock.
+fn launching(text: &str) -> Option<String> {
+    edited(text, |start| {
         let clock = start["monotonic_us"].as_u64().unwrap();
         start["monotonic_us"] = (clock + 1).into();
-    });
-    std::fs::write(place, later.unwrap()).unwrap();
+    })
 }
 
 /// A step that failed behind its write leaves the cycle to no later step also where a wipe did not end: it takes the
