@@ -2093,12 +2093,13 @@ fn a_sticky_directory_of_another_account_is_refused() {
 }
 
 /// A mount over an entry of a directory that others can write shows the walk its own root in the
-/// entry's place. The reader here plants the mount ids of the sticky directory and of the private
-/// one in it, and the id 7 for each other member. Where every user or the group alone can write the
-/// sticky directory and the two ids differ, or either is unread, both unread included, the walk names
-/// the private directory, as the parent itself and as a member above it, with the clause on the
-/// mount. It names none where the two ids are one, and none below a directory that has the sticky
-/// bit and no write bit but its owner's.
+/// entry's place. The reader here plants the mount ids of `sticky` and of `subject` in it, and the id
+/// 7 for each other member. The modes of `sticky` take the sticky bit, the group's write bit and the
+/// others' one each on its own, and `subject` is the parent itself and a member above it. With either
+/// write bit and no sticky bit the walk names `sticky`, whatever the ids, by the clause on its mode.
+/// With either write bit and the sticky bit it names `subject`, by the clause on the mount, unless
+/// the two ids are read and are one. With no write bit but the owner's it names none. Rejects a walk
+/// that compares for one of the two write bits alone.
 #[test]
 fn a_member_below_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is_unread() {
     let scratch = Scratch::new("paths-mount");
@@ -2109,31 +2110,37 @@ fn a_member_below_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is
         private(path);
     }
     let (uid, root) = (real_uid(), root_id());
-    let clause = "which does not read the mount id of the sticky directory above it that group or \
-                  others can write";
-    for (mode, above, below, refused) in [
-        (0o1777, Some(7), Some(8), true),
-        (0o1777, None, Some(8), true),
-        (0o1777, Some(7), None, true),
-        (0o1777, None, None, true),
-        (0o1777, Some(8), Some(8), false),
-        (0o1775, Some(7), Some(8), true),
-        (0o1775, Some(8), Some(8), false),
-        (0o1755, Some(7), Some(8), false),
-    ] {
+    let open =
+        "which another account owns or which group or others can write without the sticky bit";
+    let crossed = "which does not read the mount id of the sticky directory above it that group or \
+                   others can write";
+    for mode in [0o755, 0o775, 0o757, 0o777, 0o1755, 0o1775, 0o1757, 0o1777] {
         fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("the mode is set");
-        let planted = |path: &Path| match path {
-            _ if path == sticky => above,
-            _ if path == subject => below,
-            _ => Some(7),
-        };
-        for parent in [&subject, &inner] {
-            assert_eq!(
-                exposed_by(parent, uid, root, planted),
-                refused.then(|| (subject.clone(), clause)),
-                "{mode:o} {above:?} {below:?} {}",
-                parent.display()
-            );
+        for (above, below, one) in [
+            (Some(8), Some(8), true),
+            (Some(7), Some(8), false),
+            (None, Some(8), false),
+            (Some(7), None, false),
+            (None, None, false),
+        ] {
+            let planted = |path: &Path| match path {
+                _ if path == sticky => above,
+                _ if path == subject => below,
+                _ => Some(7),
+            };
+            let refused = match mode {
+                0o755 | 0o1755 => None,
+                0o775 | 0o757 | 0o777 => Some((sticky.clone(), open)),
+                _ => (!one).then(|| (subject.clone(), crossed)),
+            };
+            for parent in [&subject, &inner] {
+                assert_eq!(
+                    exposed_by(parent, uid, root, planted),
+                    refused,
+                    "{mode:o} {above:?} {below:?} {}",
+                    parent.display()
+                );
+            }
         }
     }
 }

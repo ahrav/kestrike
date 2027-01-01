@@ -372,16 +372,23 @@ fn a_directory_the_contract_refuses_is_refused_under_a_held_lock_before_the_lock
 /// A mount directly below a sticky directory that others can write covers
 /// an entry that another account can own. The reader plants the mount IDs of
 /// the sticky directory and of the entries below it, and a third ID above
-/// them, as where the sticky directory is itself a mount. The walks by names
-/// and the one by handles refuse the entry below the sticky directory where
-/// the two IDs differ and every user or the group alone can write that
-/// directory: a directory on the way, and for
-/// [`ancestors`](super::ancestors) and the walk by handles the path itself.
-/// Each passes it where the two IDs are one, and where the sticky directory
-/// has no write bit but its owner's. Each refuses it where either ID is
-/// unread, the walks by names by an error scripted at each step that reads
-/// one. The walk by handles refuses a directory with more levels above it than
-/// the path has.
+/// them, as where the sticky directory is itself a mount. The modes of the
+/// sticky directory take the sticky bit, the group's write bit and the
+/// others' one each on its own. The judged entry, `level`, is the path's last
+/// one or a directory on the way, and for the walk of a path as given it has
+/// absent components below it as well.
+///
+/// With either write bit and no sticky bit the walks by names and the one by
+/// handles refuse the sticky directory. With either write bit and the sticky
+/// bit they refuse `level` unless the two IDs are read and are one. With no
+/// write bit but the owner's they pass. A `..` out of the sticky directory is
+/// held to no ID, and the name behind it is. Rejects a walk that compares for
+/// one of the two write bits alone.
+///
+/// The walks by names refuse `level` too where an error is scripted at a step
+/// that reads an ID, and pass an absent path. The walk by handles refuses a
+/// directory with more levels above it than the path has. No walk makes an
+/// entry.
 #[test]
 fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() {
     let case = Case::new();
@@ -389,59 +396,82 @@ fn an_entry_below_a_sticky_directory_is_refused_unless_both_read_one_mount_id() 
     let level = sticky.join("level");
     fs::create_dir_all(level.join("state")).expect("the directories are created");
     fs::set_permissions(&level, fs::Permissions::from_mode(0o700)).expect("the mode changes");
-    let sentence = format!(
-        "the mount ID of {} is unread or is not that of {}, the sticky directory above it that \
-         its group or others can write",
-        level.display(),
-        sticky.display()
-    );
+    let crossed = |level: &Path, sticky: &Path| {
+        format!(
+            "the mount ID of {} is unread or is not that of {}, the sticky directory above it \
+             that its group or others can write",
+            level.display(),
+            sticky.display()
+        )
+    };
+    let sentence = crossed(&level, &sticky);
     let refused = |walked: Result<(), Error>, at: &str| match walked {
         Err(Error::Refused(refusal)) => assert_eq!(refusal.to_string(), sentence, "{at}"),
         walked => panic!("{at}: {walked:?}"),
     };
+    let told = |walked: Result<(), Error>| match walked {
+        Ok(()) => None,
+        Err(Error::Refused(Refusal::Ancestor(told))) => Some(told),
+        Err(error) => panic!("{error:?}"),
+    };
+    let planted = |above: Option<u64>, below: Option<u64>| {
+        let (sticky, level) = (&sticky, &level);
+        move |path: &Path| {
+            let id = match path.canonicalize()? {
+                path if path.starts_with(level) => below,
+                path if path == *sticky => above,
+                _ => Some(5),
+            };
+            id.ok_or_else(|| std::io::Error::from_raw_os_error(libc::ENOSYS))
+        }
+    };
     let inner = level.join("state");
-    let below = level.join("absent/state");
+    let below_absent = level.join("absent/state");
     let named = |handle: &File| fs::read_link(format!("/proc/self/fd/{}", handle.as_raw_fd()));
-    for (mode, id, refuses) in [
-        (0o1775, 8, true),
-        (0o1775, 7, false),
-        (0o1755, 8, false),
-        (0o1777, 8, true),
-        (0o1777, 7, false),
-    ] {
+    for mode in [0o755, 0o775, 0o757, 0o777, 0o1755, 0o1775, 0o1757, 0o1777] {
         fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("the mode changes");
-        let planted = |path: &Path| {
-            Ok(match path {
-                path if path.starts_with(&level) => id,
-                path if path == sticky => 7,
-                _ => 5,
-            })
-        };
-        let held = |walked: Result<(), Error>, walk: &str| match refuses {
-            true => refused(walked, &format!("{walk} {mode:o} {id}")),
-            false => walked.unwrap_or_else(|error| panic!("{walk} {mode:o} {id}: {error:?}")),
-        };
-        for path in [&level, &inner] {
-            held(view::ancestors_by(path, planted), "ancestors");
+        for (above, below, one) in [
+            (Some(7), Some(7), true),
+            (Some(7), Some(8), false),
+            (None, Some(7), false),
+            (Some(7), None, false),
+            (None, None, false),
+        ] {
+            let planted = planted(above, below);
+            let expected = match mode {
+                0o755 | 0o1755 => None,
+                0o775 | 0o757 | 0o777 => Some(sticky.display().to_string()),
+                _ => (!one).then(|| sentence.clone()),
+            };
+            let held = |walked: Result<(), Error>, walk: &str, path: &Path| {
+                let row = format!("{walk} {mode:o} {above:?} {below:?} {}", path.display());
+                assert_eq!(told(walked), expected, "{row}");
+            };
+            for path in [&level, &inner] {
+                held(view::ancestors_by(path, planted), "ancestors", path);
+                let dir = File::open(path).expect("the directory opens");
+                let by_handle = |handle: &File| planted(&named(handle)?);
+                let walked = view::ancestors_of_by(path, &dir, by_handle);
+                held(walked, "ancestors_of", path);
+            }
+            for path in [&level, &inner, &below_absent] {
+                held(
+                    view::given_ancestors_by(path, planted),
+                    "given_ancestors",
+                    path,
+                );
+            }
         }
-        for path in [&level, &inner, &below] {
-            held(view::given_ancestors_by(path, planted), "given_ancestors");
-        }
-        for path in [&level, &inner] {
-            let dir = File::open(path).expect("the directory opens");
-            let by_handle = |handle: &File| planted(&named(handle)?);
-            held(view::ancestors_of_by(path, &dir, by_handle), "ancestors_of");
-        }
+    }
+    assert!(!level.join("absent").exists());
+    let again = sticky.join("../sticky");
+    let spelled = again.join("level");
+    for (below, expected) in [(7, None), (8, Some(crossed(&spelled, &again)))] {
+        let planted = planted(Some(7), Some(below));
+        assert_eq!(told(view::ancestors_by(&spelled, planted)), expected);
+        assert_eq!(told(view::given_ancestors_by(&spelled, planted)), expected);
     }
     let dir = File::open(&inner).expect("the directory opens");
-    for unread in [&level, &sticky] {
-        let by_handle = |handle: &File| match named(handle)? == *unread {
-            true => Err(std::io::Error::from_raw_os_error(libc::ENOSYS)),
-            false => Ok(7),
-        };
-        let walked = view::ancestors_of_by(&inner, &dir, by_handle);
-        refused(walked, &format!("ancestors_of {}", unread.display()));
-    }
     let fewer = view::ancestors_of(Path::new("/state"), &dir);
     assert!(matches!(fewer, Err(Error::Replaced)), "{fewer:?}");
     let absent = sticky.join("absent");

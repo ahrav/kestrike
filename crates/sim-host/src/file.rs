@@ -1038,12 +1038,19 @@ mod tests {
     }
 
     /// The reader plants the mount IDs of the sticky directory and of the
-    /// directory in it, and the ID 7 for each one above. Where every user or
-    /// the group alone can write the sticky directory, the call refuses the
-    /// one in it, one that stands and one it makes, where the two differ or
-    /// either is unread, and makes nothing below it. It passes both where the
-    /// two are one, and where the sticky directory has no write bit but its
-    /// owner's. Each call that makes one takes a name of its own.
+    /// directory in it, `level`, and the ID 7 for each one above. The modes of
+    /// the sticky directory take the sticky bit, the group's write bit and the
+    /// others' one each on its own. `level` stands or is made by the call, and
+    /// is the path's last directory or one on the way.
+    ///
+    /// With either write bit and no sticky bit the call is refused for the
+    /// sticky directory and makes nothing. With either write bit and the
+    /// sticky bit it is refused for `level` unless the two IDs are read and
+    /// are one; a `level` that it made stands by then, and nothing is made in
+    /// it. With no write bit but the owner's the call passes. A `..` out of
+    /// the sticky directory is held to no ID, and the name looked up behind it
+    /// is. Rejects a walk that compares for one of the two write bits alone,
+    /// and one that leaves out a last directory that it made.
     #[test]
     fn a_directory_under_a_sticky_parent_is_refused_unless_both_read_one_mount_id() {
         use std::os::unix::fs::PermissionsExt;
@@ -1052,56 +1059,81 @@ mod tests {
         let sticky = dir.join("sticky");
         private_dir(&sticky).expect("a directory");
         private_dir(&sticky.join("standing/state")).expect("a directory");
-        let unread = || io::Error::from_raw_os_error(libc::ENOSYS);
-        for (row, (mode, above, below, refuses)) in [
-            (0o1777, Some(7), Some(8), true),
-            (0o1777, None, Some(8), true),
-            (0o1777, Some(7), None, true),
-            (0o1777, None, None, true),
-            (0o1777, Some(8), Some(8), false),
-            (0o1775, Some(7), Some(8), true),
-            (0o1775, Some(8), Some(8), false),
-            (0o1755, Some(7), Some(8), false),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("its mode");
-            let planted = |file: &File| {
+        let planted = |above: Option<u64>, below: Option<u64>| {
+            let sticky = &sticky;
+            move |file: &File| {
                 let held = fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd()))?;
-                let id = match held.strip_prefix(&sticky) {
+                let id = match held.strip_prefix(sticky) {
                     Ok(name) if name.as_os_str().is_empty() => above,
                     Ok(_) => below,
                     Err(_) => Some(7),
                 };
-                id.ok_or_else(unread)
-            };
-            let made = format!("made-{row}");
-            for (name, create) in [("standing", false), (made.as_str(), true)] {
-                let level = sticky.join(name);
-                let state = level.join("state");
-                assert_eq!(level.exists(), !create, "{name}");
-                let walked = private_by(&state, create, planted);
-                assert!(level.is_dir(), "{name}");
-                if !refuses {
-                    walked.expect(name);
-                    assert!(state.is_dir(), "{name}");
-                    continue;
-                }
-                assert_eq!(state.exists(), !create, "{name}");
-                let refused = walked.expect_err(name);
-                assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
-                assert_eq!(
-                    refused.to_string(),
-                    format!(
-                        "the mount ID of {} is unread or is not that of {}, the sticky directory \
-                         above it that its group or other users can write",
-                        level.display(),
-                        sticky.display()
-                    ),
-                    "{mode:o} {above:?} {below:?}"
-                );
+                id.ok_or_else(|| io::Error::from_raw_os_error(libc::ENOSYS))
             }
+        };
+        let crossed = |level: &Path, sticky: &Path| {
+            format!(
+                "the mount ID of {} is unread or is not that of {}, the sticky directory above it \
+                 that its group or other users can write",
+                level.display(),
+                sticky.display()
+            )
+        };
+        let told = |walked: io::Result<()>| {
+            walked.map_err(|refused| {
+                assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied);
+                refused.to_string()
+            })
+        };
+        let mut made = 0;
+        for mode in [0o755, 0o775, 0o757, 0o777, 0o1755, 0o1775, 0o1757, 0o1777] {
+            fs::set_permissions(&sticky, fs::Permissions::from_mode(mode)).expect("its mode");
+            for (above, below, one) in [
+                (Some(8), Some(8), true),
+                (Some(7), Some(8), false),
+                (None, Some(8), false),
+                (Some(7), None, false),
+                (None, None, false),
+            ] {
+                for (create, last) in [(false, false), (false, true), (true, false), (true, true)] {
+                    made += 1;
+                    let level = match create {
+                        true => sticky.join(format!("made-{made}")),
+                        false => sticky.join("standing"),
+                    };
+                    let path = match last {
+                        true => level.clone(),
+                        false => level.join("state"),
+                    };
+                    let (expected, makes_level, makes_path) = match mode {
+                        0o755 | 0o1755 => (Ok(()), true, true),
+                        0o775 | 0o757 | 0o777 => (
+                            Err(format!(
+                                "{} holds {} and is writable by its group or other users and not \
+                                 sticky",
+                                sticky.display(),
+                                path.display()
+                            )),
+                            false,
+                            false,
+                        ),
+                        _ if one => (Ok(()), true, true),
+                        _ => (Err(crossed(&level, &sticky)), true, last),
+                    };
+                    let row = format!("{mode:o} {above:?} {below:?} {}", path.display());
+                    assert_eq!(level.exists(), !create, "{row}");
+                    let walked = private_by(&path, create, planted(above, below));
+                    assert_eq!(told(walked), expected, "{row}");
+                    assert_eq!(level.is_dir(), !create || makes_level, "{row}");
+                    assert_eq!(path.is_dir(), !create || makes_path, "{row}");
+                }
+            }
+        }
+        let again = sticky.join("../sticky");
+        let spelled = again.join("standing");
+        for (below, expected) in [(8, Ok(())), (7, Err(crossed(&spelled, &again)))] {
+            let walked = private_by(&spelled, false, planted(Some(8), Some(below)));
+            assert_eq!(told(walked), expected, "{below}");
         }
         fs::remove_dir_all(&dir).expect("the directory is removed");
     }

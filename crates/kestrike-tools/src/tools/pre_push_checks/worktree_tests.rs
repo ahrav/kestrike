@@ -5111,10 +5111,11 @@ fn a_directory_read_as_writable_at_a_parent_step_refuses_a_name_and_opens_a_pare
 }
 
 /// The stand-in plants the mount ids of `sticky` and of `private` in it; each other entry reads the id
-/// 7. Where every user or the group alone can write `sticky`, the walk refuses `private` where the two
-/// ids differ and where either is unread, both unread included, as the path's last directory and as one
-/// on the way. It passes both paths where the two ids are one, and where `sticky` has the sticky bit
-/// and no write bit but its owner's.
+/// 7. The modes of `sticky` take the sticky bit, the group's write bit and the others' one each on its
+/// own, and the walk comes to `private` as the path's last directory and as one on the way. With either
+/// write bit and no sticky bit `sticky` itself is refused, whatever the ids. With either write bit and
+/// the sticky bit `private` is refused unless the two ids are read and are one. With no write bit but
+/// the owner's both paths pass. Rejects a walk that compares for one of the two write bits alone.
 #[test]
 fn a_directory_in_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is_unread() {
     use std::os::unix::fs::PermissionsExt;
@@ -5132,57 +5133,59 @@ fn a_directory_in_a_sticky_one_is_refused_where_their_mount_ids_differ_or_one_is
     set(&private, 0o700);
     let me = crate::ownership::real_uid();
     let mounts = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
-    for (mode, above, below, refused) in [
-        (0o1777, Some(7), Some(8), true),
-        (0o1777, None, Some(8), true),
-        (0o1777, Some(7), None, true),
-        (0o1777, None, None, true),
-        (0o1777, Some(8), Some(8), false),
-        (0o1775, Some(7), Some(8), true),
-        (0o1775, Some(8), Some(8), false),
-        (0o1755, Some(7), Some(8), false),
-    ] {
+    for mode in [0o755, 0o775, 0o757, 0o777, 0o1755, 0o1775, 0o1757, 0o1777] {
         set(&sticky, mode);
-        let entries = Stubbed {
-            mount: &|held| {
-                Some(Ok(if holds(held, &sticky) {
-                    above
-                } else if holds(held, &private) {
-                    below
-                } else {
-                    Some(7)
-                }))
-            },
-            probe: &|_| None,
-            owner: &|found| found.owner,
-        };
-        for path in [&private, &inner] {
-            let listing = || Some(mounts.clone().into_bytes());
-            let expected = match refused {
-                true => Walk::Foreign(private.clone(), Exposure::Crossed),
-                false => reached(path),
+        for (above, below, one) in [
+            (Some(8), Some(8), true),
+            (Some(7), Some(8), false),
+            (None, Some(8), false),
+            (Some(7), None, false),
+            (None, None, false),
+        ] {
+            let entries = Stubbed {
+                mount: &|held| {
+                    Some(Ok(if holds(held, &sticky) {
+                        above
+                    } else if holds(held, &private) {
+                        below
+                    } else {
+                        Some(7)
+                    }))
+                },
+                probe: &|_| None,
+                owner: &|found| found.owner,
             };
-            assert_eq!(
-                walked(
-                    Some(&scratch.0),
-                    path,
-                    me,
-                    Mapping::Whole,
-                    &entries,
-                    listing
-                ),
-                Ok(expected),
-                "{mode:o} {above:?} {below:?} {}",
-                path.display()
-            );
+            for path in [&private, &inner] {
+                let listing = || Some(mounts.clone().into_bytes());
+                let expected = match mode {
+                    0o755 | 0o1755 => reached(path),
+                    0o775 | 0o757 | 0o777 => Walk::Foreign(sticky.clone(), Exposure::Writable),
+                    _ if one => reached(path),
+                    _ => Walk::Foreign(private.clone(), Exposure::Crossed),
+                };
+                assert_eq!(
+                    walked(
+                        Some(&scratch.0),
+                        path,
+                        me,
+                        Mapping::Whole,
+                        &entries,
+                        listing
+                    ),
+                    Ok(expected),
+                    "{mode:o} {above:?} {below:?} {}",
+                    path.display()
+                );
+            }
         }
     }
 }
 
-/// The holder reads mode 0700 at its own open and gets mode 1777 at the open of `inner`, so the `..`
-/// step alone reads the write bits. The walk then refuses `other`, whose planted mount id differs
-/// from the holder's. It passes the same path ahead of that, where the holder keeps its mode, so the
-/// refusal comes of the bits and not of the two ids alone.
+/// The holder reads mode 1755 at its own open, and the open of `inner` sets the mode of the row, so the
+/// `..` step alone reads a write bit. The sticky bit stands at both reads. The walk then looks up
+/// `other` by name: it refuses it where the step read either write bit and the planted mount id of
+/// `other` is not the holder's, and passes it where the ids are one or the step read no such bit.
+/// Rejects a walk that takes the sticky bit that the step reads for a write bit.
 #[test]
 fn a_holder_s_write_bits_read_at_a_parent_step_reach_the_mount_test_of_a_directory_in_it() {
     use std::os::unix::fs::PermissionsExt;
@@ -5199,16 +5202,24 @@ fn a_holder_s_write_bits_read_at_a_parent_step_reach_the_mount_test_of_a_directo
         set(path, 0o700);
     }
     let mounts = [mount_line(7, "rw"), mount_line(8, "rw")].concat();
-    for (mode, expected) in [
-        (0o700, reached(&other)),
-        (0o1777, Walk::Foreign(other.clone(), Exposure::Crossed)),
+    for (mode, id, refused) in [
+        (0o1755, 8, false),
+        (0o1775, 8, true),
+        (0o1757, 8, true),
+        (0o1777, 8, true),
+        (0o1777, 7, false),
     ] {
+        set(&holder, 0o1755);
+        let expected = match refused {
+            true => Walk::Foreign(other.clone(), Exposure::Crossed),
+            false => reached(&other),
+        };
         let entries = Stubbed {
             mount: &|held| {
                 if holds(held, &inner) {
                     set(&holder, mode);
                 }
-                Some(Ok(Some(if holds(held, &other) { 8 } else { 7 })))
+                Some(Ok(Some(if holds(held, &other) { id } else { 7 })))
             },
             probe: &|_| None,
             owner: &|found| found.owner,
@@ -5221,7 +5232,7 @@ fn a_holder_s_write_bits_read_at_a_parent_step_reach_the_mount_test_of_a_directo
             &entries,
             || Some(mounts.clone().into_bytes()),
         );
-        assert_eq!(walk, Ok(expected), "{mode:o}");
+        assert_eq!(walk, Ok(expected), "{mode:o} {id}");
     }
 }
 

@@ -1418,15 +1418,26 @@ fn the_one_record_of_a_mount_gives_its_kind() {
     }
 }
 
-/// The reader plants the mode of `sticky` and the mount of `inner` in it, and
-/// `other` has a record of an admitted kind, so the two levels' mounts alone
-/// refuse `inner`. The fixture then makes nothing there.
+/// The reader plants the mode of `sticky`, the mounts of `sticky` and of
+/// `inner` in it, and the case's own mount for each other level; `other` has a
+/// record of an admitted kind, so no level's kind refuses it. The modes take
+/// the sticky bit, the group's write bit and the others' one each on its own.
+/// The root asked for is `inner`, the last level, or `deeper` in it.
+///
+/// With either write bit and no sticky bit the fixture refuses `sticky`. With
+/// either write bit and the sticky bit it refuses `inner` unless the two
+/// mounts are one. With no write bit but the owner's it passes. A level whose
+/// mount is unread is refused whatever the modes are. A refusal makes nothing
+/// in the root asked for. Rejects a fixture that compares for one of the two
+/// write bits alone, and one that compares the last two levels alone.
 #[test]
 fn a_scratch_level_on_another_mount_is_refused_directly_below_a_sticky_one_others_can_write() {
-    let scratch = Scratch::new("crossed", &["sticky/inner", "sticky"]);
+    let names = &["sticky/inner/deeper", "sticky/inner", "sticky"];
+    let scratch = Scratch::new("crossed", names);
     let sticky = scratch.dir.join("sticky");
     let inner = sticky.join("inner");
-    for dir in [&sticky, &inner] {
+    let deeper = inner.join("deeper");
+    for dir in [&sticky, &inner, &deeper] {
         fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
     }
     let mut info = mount_info().unwrap();
@@ -1434,39 +1445,54 @@ fn a_scratch_level_on_another_mount_is_refused_directly_below_a_sticky_one_other
     let other = other.expect("premise: the table holds a mount") + 1;
     info.extend_from_slice(format!("{other} 1 0:99 / / rw - ext4 /dev/x rw\n").as_bytes());
     let (own, users) = (mount_id(&inner).unwrap(), Users::read().unwrap());
-    let made = |mode, mount| {
-        let read = |dir: &Path| {
-            let mut read = standing(dir)?;
-            if dir == sticky {
-                read.mode = libc::S_IFDIR | mode;
-            } else if dir == inner {
-                read.mount = mount;
-            }
-            Ok(read)
-        };
-        Scratch::beneath_by(&inner, users, &info, "crossed", &[], read).map(drop)
-    };
+    let unread = |dir: &Path| format!("premise: {dir:?} is unread: no mount ID");
     let pinned = UNIX_EPOCH + Duration::from_secs(86_400);
-    let held = fs::File::open(&inner).unwrap();
-    for mode in [0o1777, 0o1775] {
-        assert_eq!(made(mode, own), Ok(()), "{mode:o}");
-        held.set_modified(pinned)
-            .expect("premise: the case sets its directory's time");
-        assert_eq!(
-            made(mode, other),
-            Err(format!(
-                "premise: {inner:?} stands on the way to the scratch root on another mount than the \
-                 sticky directory above it, which its group or others can write"
-            )),
-            "{mode:o}"
-        );
-        assert_eq!(
-            held.metadata().unwrap().modified().unwrap(),
-            pinned,
-            "an entry was created in the refused directory"
-        );
+    for mode in [0o755, 0o775, 0o757, 0o777, 0o1755, 0o1775, 0o1757, 0o1777] {
+        for (above, below) in [
+            (Some(other), Some(other)),
+            (Some(own), Some(other)),
+            (None, Some(own)),
+            (Some(own), None),
+        ] {
+            let read = |dir: &Path| {
+                let mut read = standing(dir)?;
+                let planted = match dir {
+                    _ if dir == sticky => above,
+                    _ if dir == inner => below,
+                    _ => Some(own),
+                };
+                read.mount = planted.ok_or_else(|| unread(dir))?;
+                if dir == sticky {
+                    read.mode = libc::S_IFDIR | mode;
+                }
+                Ok(read)
+            };
+            let expected = match (mode, above, below) {
+                (_, None, _) => Err(unread(&sticky)),
+                (0o775 | 0o757 | 0o777, ..) => Err(format!(
+                    "premise: {sticky:?} stands on the way to the scratch root with mode {:o}, \
+                     owned by the case's user",
+                    libc::S_IFDIR | mode
+                )),
+                (_, _, None) => Err(unread(&inner)),
+                (0o1775 | 0o1757 | 0o1777, above, below) if above != below => Err(format!(
+                    "premise: {inner:?} stands on the way to the scratch root on another mount \
+                     than the sticky directory above it, which its group or others can write"
+                )),
+                _ => Ok(()),
+            };
+            for root in [&inner, &deeper] {
+                let held = fs::File::open(root).unwrap();
+                held.set_modified(pinned)
+                    .expect("premise: the case sets its directory's time");
+                let made = Scratch::beneath_by(root, users, &info, "crossed", &[], read);
+                let row = format!("{mode:o} {above:?} {below:?} {root:?}");
+                assert_eq!(made.map(drop), expected, "{row}");
+                let modified = held.metadata().unwrap().modified().unwrap();
+                assert_eq!(modified == pinned, expected.is_err(), "{row}");
+            }
+        }
     }
-    assert_eq!(made(0o1755, other), Ok(()));
 }
 
 #[test]
