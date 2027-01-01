@@ -1232,7 +1232,10 @@ zone](../../sizing.md#what-each-owner-and-each-standby-takes) counts three attac
   that attach, and the action stays unreleased while no new standby is enrolled.
 - **Timeout:** `{wave_progress_us}` for the handoff's action or retry ([RB-wave](RB-wave.md) step 3), for the target's
   service and the new standby together: past it the gate halts `progress-unverified` (`Gate::action_halt` in
-  `failover/rollout/gate.rs`), unless another halt stands already.
+  `failover/rollout/gate.rs`), unless another halt stands already. That bound is the gate's, and a halt is acted on at
+  once. Where the shard record names the target owner by then and its serving check is still open, the check has
+  `{recovery_wait}` behind that bound; without a pass by then escalate to `{escalation_owner}` with the record and the
+  entries read.
 - **Deviation:** the target refuses `Local::Ended`: see [a transfer to an ended target](#a-transfer-to-an-ended-target).
   The shard record names the target owner and the target's entry does not read `serving`, with or without that
   refusal: read the shard record and the record of its active volume, and where the volume's record names

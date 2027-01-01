@@ -349,7 +349,7 @@ rules below, and writes it in the order of `docs/storage-assumptions.md`. The ru
 A cell's list is not the whole of what its guarantee rests on. It holds what the cell's cited places name and
 what the rules on the warm load, on the volume and the published checkpoint, on a second write of one place, and on the END premises give.
 What the other rules give holds beside every list it applies to and is written in no cell:
-GATE-BEFORE-MEDIUM, RESTORE where the store was rolled back, the model's lineage registrant set, the three rows that a planned handoff's
+GATE-BEFORE-MEDIUM, RESTORE where the store was rolled back, the model's lineage registrant set, the four rows that a planned handoff's
 rule names, and the crash column's premises for an outgoing owner's restart. The rules on the END premises also
 give a cell across a crash premises that no cell holds. Where the restart takes its lineage arm, END-foreign
 and NEW-EXCLUSION hold beside the list for the other host whose key that arm preempts. Where the crashed
@@ -428,8 +428,9 @@ head of this record gives to every guarantee, holds beside every list as well.
   those writes. The target's preempt of its key stands behind the wait, with END-foreign for a write and
   NEW-EXCLUSION for a later command. Where such an end is missing no transfer goes out: a tenure with a write that
   ended otherwise sets its own roll at a transfer request. A cell of this column whose recovery loads the outgoing
-  owner's checkpoint or suffix rests beside its list on TRANSFER-KEEPS-MANIFEST, CUT-EVIDENCE-CURRENT and
-  HANDOFF-BUILDS.
+  owner's checkpoint or suffix rests beside its list on TRANSFER-KEEPS-MANIFEST, CUT-EVIDENCE-CURRENT,
+  HANDOFF-BUILDS and EQUAL-EFFECTIVE-LIMITS. The owner compares the target's limits with its own only where the
+  target's pair states them, so toward a pair that states none the deployment owes that last row.
 - A cell that rests on the preservation model's fence rests on the model's lineage registrant set as well, a
   premise with no row, which the section on END in `docs/storage-assumptions.md` names; the head of that record
   says how a claim cites it.
@@ -1399,7 +1400,7 @@ Independently of the 2026-12-16 decision in `docs/DECISIONS.md` that opens "A re
 completed, undamaged handoff load is compared with the withdrawal membership less live-only bindings, versions
 excluded by fenced coverage, and permanently expired pairs (a reading of the production source as test builds
 compose it, with these external assumptions: DURABLE, END-foreign, NEW-EXCLUSION, EXPIRY-CLOCK,
-STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL, COMPLETED-LANDS-NO-LATER and S2 for the handoff cells, TRANSFER-KEEPS-MANIFEST, CUT-EVIDENCE-CURRENT and HANDOFF-BUILDS beside them, GATE-BEFORE-MEDIUM
+STORE-CONTRACT, SAME-VOLUME, ONE-SLOT-COUNT, PUBLISH-INTERVAL, COMPLETED-LANDS-NO-LATER and S2 for the handoff cells, TRANSFER-KEEPS-MANIFEST, CUT-EVIDENCE-CURRENT, HANDOFF-BUILDS and EQUAL-EFFECTIVE-LIMITS beside them, GATE-BEFORE-MEDIUM
 for the reads, RESTORE on rollback, CLOCK-PROVIDER and ONE-CONTRACT for warm conversion, and
 DEPLOYED-COMPOSITION for deployment). For expiry, the stored deadline
 must be at or below the earliest bound, reduced by one second to a floor of zero on a stepped scale.

@@ -585,8 +585,11 @@ its command and its approver.
 - **Expected invariant:** the volume stays active and retained. `E` stands behind a restart, whose refusal comes
   ahead of the bump; a takeover raises `E` ahead of its device steps.
 - **Timeout:** 399 s behind the first refusal. The longest run of refused starts that was read ended at most
-  399 s behind its kill, which stands ahead of its first refusal.
-- **Deviation:** the entry reads another check on a rerun: route that check by step D1's table. A rerun that
+  399 s behind its kill, which stands ahead of its first refusal. Where an entry read by then shows `serving`, its
+  owner has `{recovery_wait}` from that entry for the serving check, also past the 399 s.
+- **Deviation:** that owner does not pass within that `{recovery_wait}`: an entry that reads `host-id` again goes to
+  step H2, and for every other open [RB-blocker at step 1](RB-blocker.md#step-1-find-the-blocked-shard) for the
+  shard. The entry reads another check on a rerun: route that check by step D1's table. A rerun that
   refuses `host-id` again sooner than 30 s behind its start passed no limit: where that recurs, stop the wait and
   take it to the Deviation of [step D2](#step-d2-watch-the-hold-end), as another check that recurs on every rerun.
   A report that lists no entry of the owner shows no end of the hold. The shard

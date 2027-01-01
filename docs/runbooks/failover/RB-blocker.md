@@ -961,10 +961,12 @@ are the only signal: follow [RB-route-telemetry](RB-route-telemetry.md) from the
     read the shard's coverage pages, keys `page#<shard>#<page>`, and the entry does not name the page; with
     `absent` or `codec` it parked, so go on to [a coverage fencing refusal](#a-coverage-fencing-refusal).
 - **Expected invariant:** no write by the operator.
-- **Timeout:** `{store_wait}`.
+- **Timeout:** `{store_wait}` for the store's answer. The owner's check that the Deviation asks has `{recovery_wait}`
+  behind that answer.
 - **Deviation:** the store answers and the hold recurs on every rerun: escalate to `{escalation_store}`. The next
   report holds no entry of the owner: that is no evidence that the hold ended. Leave the step open until the owner
-  that the shard record names passes [the serving check](README.md#the-serving-check).
+  that the shard record names passes [the serving check](README.md#the-serving-check); where it does not within that
+  `{recovery_wait}`, resume this shard's pass at step 1.
 - **Retry or reconcile:** the supervisor reruns a process that ended held; nothing for the operator. A parked
   coverage refusal has no rerun and ends at the escalation of
   [a coverage fencing refusal](#a-coverage-fencing-refusal).
@@ -1164,11 +1166,12 @@ It ends in one of three ways (`withdrawn` in `host/serve.rs`):
 - **Expected invariant:** the entry requests no flip and serves nothing until one of the three ends above; the
   volume stays, and no step of an operator changes the registrants.
 - **Timeout:** 30 reports of `unverified`, the window of `withdrawn-unverified` (an assumed number of the alarm
-  catalog).
+  catalog), for a poll whose judgment is still out. From the first reading of a later tenure, in the record or in an
+  entry, the owner of that tenure has `{recovery_wait}` for the serving check, also past those 30 reports.
 - **Deviation:** `entries.flip` reads true: follow [RB-retirement](RB-retirement.md). The entry reads a recovery check
   after its rerun: return to step 3. `entries.ended` reads `deposed`, or a later tenure serves: the third end; the
   entry can keep `unverified` and `entries.flip` false, and the poll's judgment is over. Stop when the owner of
-  the later tenure passes [the serving check](README.md#the-serving-check); when it does not by the timeout, resume this shard's pass at step 1. The withdrawal stays `unverified` past the timeout with neither: the poll needs a Report inside its
+  the later tenure passes [the serving check](README.md#the-serving-check); when it does not within its `{recovery_wait}`, resume this shard's pass at step 1. The withdrawal stays `unverified` past the 30 reports with neither: the poll needs a Report inside its
   window and a volume-record read after it, so a store that fails those reads keeps the judgment open
   (`entries.store`); escalate to `{escalation_owner}` with the entries and the record.
 - **Retry or reconcile:** none for the operator.
