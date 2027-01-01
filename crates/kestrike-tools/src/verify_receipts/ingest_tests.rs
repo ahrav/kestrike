@@ -386,7 +386,9 @@ fn a_report_whose_read_finds_no_room_is_the_fault_of_the_read_and_no_artifact_le
 }
 
 /// The two reads of a selected barrier lane's passing scan. The first answers a scan and judges
-/// nothing. The judging one answers the receipt of the scan with an empty list of refusals, which
+/// nothing: a judgment of the scan asks for the gaps of its callers, and the first read asks for
+/// none. The judging one asks once and answers the receipt of the scan with an empty list of
+/// refusals, which
 /// the aggregate takes as the lane's finished judgment: null refusals, no `refusals` member or
 /// the scan's mark in its place would leave a passing lane incomplete.
 #[test]
@@ -396,11 +398,16 @@ fn a_passing_scan_is_a_scan_to_the_first_read_and_a_receipt_with_an_empty_list_t
     let top = &lane.scratch.0;
     let evidence = top.join("evidence-barriers-77-2");
     fs::rename(lane.evidence(), &evidence).unwrap();
-    assert_eq!(
-        read(top, &evidence, CLASSIFYING).unwrap(),
-        r#"{"scan": true}"#
-    );
-    let judged = json::parse(&read(top, &evidence, JUDGING).unwrap()).unwrap();
+    let asked = std::cell::Cell::new(0);
+    let callers = |_: &[Text]| -> Result<Vec<Text>, Crash> {
+        asked.set(asked.get() + 1);
+        Ok(Vec::new())
+    };
+    let read = |reading| ingest(top, &evidence, &Text::from("r1"), reading, &callers).unwrap();
+    assert_eq!(json::line(&read(CLASSIFYING)), r#"{"scan": true}"#);
+    assert_eq!(asked.get(), 0, "the first read judges the scan");
+    let judged = read(JUDGING);
+    assert_eq!(asked.get(), 1, "the judging read judges the scan");
     let Value::Object(members) = &judged else {
         panic!("no document");
     };
