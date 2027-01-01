@@ -227,7 +227,11 @@ fn a_handoff_whose_owner_and_target_each_hold_an_unreleased_action_carries_the_o
         host: host(1),
         id: operation(8),
     };
-    assert_eq!(busy.details, [Some(owner)]);
+    assert_eq!(
+        busy.details,
+        [Some(owner)],
+        "the action on the owner host is the first fact, and the older one on the target is not"
+    );
 }
 
 /// A rebuilt gate holds two unreleased transfers that both stand on host 1: one moves shard 1 off it and the other
