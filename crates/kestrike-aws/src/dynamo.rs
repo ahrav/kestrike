@@ -452,7 +452,9 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// `Ask::Short` sets the last write's deadline to `ASK` after `write_asked` starts. `Ask::Rest` measures the
     /// service deadline from the saved silent `Ask::Short` start when present; otherwise it uses the same
     /// deadline as `Ask::Full`. A short ask is silent when its call timed out at `Stage::Exchange`. A committed
-    /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started.
+    /// last write yields `Pace::Brisk` when less than `ASK / 2` has elapsed since `write_asked` started, the
+    /// description behind it included. That description runs under the last write's deadline where the write goes
+    /// alone, and beside others, whose successes it shows too, under the full one.
     fn write_asked(
         &mut self,
         writes: &[(String, &Write)],
@@ -481,12 +483,14 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
                 (written, timed_out)
             }
         };
-        let committed = written.last().is_some_and(Result::is_ok);
         let throttled = matches!(written.last(), Some(Err(Fault::Error(code)))
             if classify(code) == Outcome::Throttled);
         if throttled {
             self.asked = Some(saved.unwrap_or(start));
         }
+        let deadline = if writes.len() == 1 { lead } else { full };
+        self.stands(boot, deadline, &mut written);
+        let committed = written.last().is_some_and(Result::is_ok);
         let pace = match (ask, timed_out) {
             (Ask::Short, true) => {
                 self.asked = Some(start);
@@ -495,11 +499,6 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
             _ if committed && start.elapsed() < ASK / 2 => Pace::Brisk,
             _ => Pace::Slow,
         };
-        let deadline = match ask {
-            Ask::Short => full,
-            Ask::Rest | Ask::Full => lead,
-        };
-        self.stands(boot, deadline, &mut written);
         (written, pace)
     }
 

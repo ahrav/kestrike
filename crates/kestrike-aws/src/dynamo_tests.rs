@@ -3333,6 +3333,60 @@ fn a_short_ask_beside_page_writes_gives_250_ms_to_the_last_write_alone() {
     );
 }
 
+/// A wire whose descriptions take `after`.
+struct SlowDescriptions(FakeTable, Duration);
+
+impl Wire for SlowDescriptions {
+    fn send(&self, request: &Request<'_>, deadline: Instant) -> Result<Reply, Lost> {
+        let described = |(name, value): &(String, String)| {
+            name == "x-amz-target" && value.ends_with(".DescribeTable")
+        };
+        if request.headers.iter().any(described) {
+            thread::sleep(self.1);
+        }
+        self.0.send(request, deadline)
+    }
+}
+
+#[test]
+fn a_short_ask_is_brisk_only_where_its_description_came_back_in_time() {
+    use kestrike::storage::store::{Ask, Pace};
+    for (after, pace) in [(Duration::ZERO, Pace::Brisk), (crate::ASK / 2, Pace::Slow)] {
+        let fake = FakeTable::new();
+        let mut table = shown(SlowDescriptions(fake.clone(), after), DEADLINE);
+        table.stood = None;
+        let create = Write::Create(vec![1]);
+        let asked = [("shard#7".to_owned(), &create)];
+        let committed = vec![Ok(Version::FIRST)];
+        assert_eq!(table.write_asked(&asked, Ask::Short), (committed, pace));
+    }
+}
+
+#[test]
+fn a_description_takes_the_deadline_of_the_one_write_it_shows_and_the_full_one_behind_several() {
+    use kestrike::storage::store::Ask;
+    let (_, limits, mut table) = limited(DEADLINE);
+    table.stood = None;
+    let (create, write) = (Write::Create(b"page".to_vec()), step());
+    let alone = ("shard#7".to_owned(), &write);
+    let (written, _) = table.write_asked(std::slice::from_ref(&alone), Ask::Short);
+    assert_eq!(written, [Ok(Version::new(5).unwrap())]);
+    let taken = std::mem::take(&mut *limits.lock().unwrap());
+    assert_eq!(taken.len(), 2, "a write and its description");
+    assert_eq!(taken[1], taken[0]);
+    table.stood = None;
+    let pages = ["page#7#0", "page#7#1"].map(|page| (page.to_owned(), &create));
+    let before = Instant::now();
+    let (written, _) = table.write_asked(&pages, Ask::Short);
+    assert_eq!(written, [Ok(Version::FIRST), Ok(Version::FIRST)]);
+    let taken = limits.lock().unwrap().clone();
+    assert_eq!(taken.len(), 3, "two writes and one description");
+    assert!(
+        before + DEADLINE <= taken[2],
+        "the page beside it has a second"
+    );
+}
+
 #[test]
 fn a_table_counts_each_call_over_150_ms_and_keeps_the_longest_of_sixty_minutes() {
     use kestrike::storage::store::CallTimes;
