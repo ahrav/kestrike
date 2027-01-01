@@ -79,7 +79,8 @@
 # names the module where a means answers and none tells it present. There
 # `build` also asks the host, by rows H1 to H3, for the development files
 # that DPDK's configuration looks up and the host of each install record
-# holds, and stops with a line that names each one the host lacks.
+# holds, and stops with a line that names each probe that failed, with what
+# its program printed.
 #
 # `build` runs `configure`, `make` and `make install` as one job in a process
 # group of its own and records the group's id. On HUP, INT or TERM, `build`
@@ -281,8 +282,11 @@
 #   CC and with compile and link arguments of its own, so that configuration
 #   reads neither variable. `build` starts the word from a directory of its
 #   scratch tree, where a probe's compiler writes each output it names by a
-#   relative path. Where a probe fails, `build` exits 1 with one line that
-#   names each header, library and package the host lacks.
+#   relative path. Each probe runs under the word's limit, and one that runs
+#   past it is ended and leaves the probes as not run. Where a probe fails,
+#   `build` exits 1 with one line that names each failed probe with what its
+#   program printed: a failed probe is not yet a file the host lacks, as
+#   where the compiler could not write its output, and that text tells.
 #   The five libraries the configuration also looks up and no build needs
 #   (libfdt, libarchive, libbsd, jansson, libpcap) are held to "not found"
 #   on every host by a patch of native/patches, so `build` probes none of
@@ -688,8 +692,9 @@ module_absent() {
   [ -n "$told" ]
 }
 
-# Rows H1 to H3. `host_lacks DIRECTORY` exits 0 where the build host holds each lookup the records' hosts answer
-# with "found", and where it lacks one it prints what it lacks, parted by `, `, and exits 1. The word `lookups` of
+# Rows H1 to H3. `host_lacks DIRECTORY` exits 0 where each probe of a lookup the records' hosts answer with
+# "found" passes on the build host, and where one fails it prints each failed probe with what its program
+# printed, parted by `; `, and exits 1. The word `lookups` of
 # the tool runs the probes, each under the fixed list of variables, as `configure` starts, with the words of CC
 # as that list hands them on. The subshell stands in DIRECTORY, a directory of the build's scratch tree, while
 # the probes run: a compiler writes there what its words name by a relative path, as a coverage or a dependency
@@ -765,14 +770,18 @@ build() {
     || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
   # Rows H1 to H3, ahead of the clone: a host that lacks one of the lookups would build headers no shipped record
   # holds.
-  # The word exits 1 with the names of what the host lacks, and any other status means that the probes did not
-  # run, as where the launcher does not start. The probes run in a directory of their own in the scratch tree.
+  # The word exits 1 with the failed probes, and any other status means that the probes did not
+  # run, as where the launcher does not start or a probe runs past the word's limit. The probes run in a
+  # directory of their own in the scratch tree. A failed probe is what the host lacks or a probe that could not
+  # do its work, so the line hands on what each program printed. The two causes of a host that lacks a file
+  # differ: without libnuma the pinned DPDK's configuration stops where it is set for more than one NUMA node,
+  # and without one of the other three the build runs to `record` and ends there on other headers.
   mkdir -- "$tree/probes"
   lacking=$(host_lacks "$tree/probes") || status=$?
   [ "$status" -eq 0 ] || [[ $status -eq 1 && -n $lacking ]] \
     || die "the probes of what the build host holds of DPDK's lookups did not run (exit $status)"
   [ "$status" -eq 0 ] \
-    || die "the build host lacks $lacking, which the host of each shipped install record holds: DPDK's configuration looks each up and writes what it finds into rte_build_config.h, a header the records' digests cover, so this build would end at its last step on other headers than a shipped record holds; install the development files that hold each, libnuma's and OpenSSL's with its pkg-config metadata among them, and run build again"
+    || die "of DPDK's lookups that the host of each shipped install record answers with \"found\", these probes failed on this host: $lacking. Each is named with what its program printed; read it, since a failed probe is not yet a development file the host lacks, as where the compiler could not write its output. Where the host lacks libnuma, its library or numaif.h, DPDK's configuration stops with an error where it is set for more than one NUMA node, as on x86-64, and elsewhere writes other lines into rte_build_config.h; where it lacks execinfo.h, linux/userfaultfd.h or OpenSSL's pkg-config metadata, this build would run to its last step and end there on other headers than a shipped record holds, since the records' digests cover rte_build_config.h. Install the development files that hold each and run build again"
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto

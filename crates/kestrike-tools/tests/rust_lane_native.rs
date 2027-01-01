@@ -2025,8 +2025,9 @@ fn the_controlled_build_refuses_a_host_without_its_python_module_ahead_of_its_cl
 
 /// A stand-in `cc` that answers the probes of the build host's lookups itself: a preprocessing
 /// from standard input of a text that names `<NAME>` exits 1 for each NAME of `headers` and 0
-/// for every other, and a link that names `-lnuma` exits 0 where `library` holds and 1 where it
-/// does not. Each probe first writes the file `side-output` into the directory it starts in, as
+/// for every other, and a link that names `-lnuma` exits 0 where `library` holds and, where it
+/// does not, exits 1 behind one line on standard error, as a linker that finds no library
+/// writes. Each probe first writes the file `side-output` into the directory it starts in, as
 /// a compiler writes an output that its words name by a relative path. Every other start goes
 /// to `cc`, the host's compiler.
 fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
@@ -2035,7 +2036,10 @@ fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
         true => String::new(),
         false => format!("case $text in {}) exit 1 ;; esac; ", patterns.join("|")),
     };
-    let linked = if library { "exit 0" } else { "exit 1" };
+    let linked = match library {
+        true => "exit 0",
+        false => "echo 'ld: cannot find -lnuma' >&2; exit 1",
+    };
     format!(
         concat!(
             "#!/usr/bin/env bash\n",
@@ -2061,9 +2065,16 @@ fn lacking_cc(cc: &Path, headers: &[&str], library: bool) -> String {
 /// claims nothing of such a record. Each row gives `build` a `cc` that refuses the probes of the row's
 /// headers or of `-lnuma`, answers every other probe at exit 0 and takes every other start with
 /// the host's compiler, so no row reads what the test host holds, and a `pkg-config`
-/// that knows the package or does not. Where the host lacks one, `build` exits 1 with one line
-/// of its own that names each missing header, library and package, in that order, and no other:
-/// it makes no clone, the scratch directory holds no tree, no entry stands at the prefix and the
+/// that knows the package or does not. Where a probe fails, `build` exits 1 with one line
+/// of its own that names each failed probe, of a header, the library and the package in that
+/// order, with its program's exit status and what the program printed, here the linker's one
+/// line, and no other. The line claims no proven absence: it says that a failed probe is not
+/// yet a file the host lacks, and it parts the two ends of a host that does lack one, the stop
+/// of DPDK's configuration without libnuma and the end at the last step without one of the
+/// other three. A line that named each as a file the host lacks, or that sent a probe's words
+/// nowhere, tells the builder of a host whose link could not write its output to install
+/// libnuma. The build
+/// makes no clone, the scratch directory holds no tree, no entry stands at the prefix and the
 /// record keeps its bytes. Where the host holds each, the build reaches its clone. Each probe's
 /// compiler writes a file by a relative name, and the crate holds a file of that name: behind
 /// every row, the refused ones and the one that fails at its clone, the crate's file keeps its
@@ -2085,16 +2096,16 @@ fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahe
     let cc = executable_on("cc", &own_path());
     let numa = "numaif.h";
     let (backtrace, postcopy) = ("execinfo.h", "linux/userfaultfd.h");
-    // The row's missing headers, whether it holds the library and the package, and the words
-    // of its refusal, or none where the build reaches its clone.
+    // The row's missing headers, whether it holds the library and the package, and the failed
+    // probes of its refusal, or none where the build reaches its clone.
     #[rustfmt::skip]
     let rows: [(&[&str], bool, bool, Option<&str>); 7] = [
-        (&[numa], true, true, Some("the header numaif.h")),
-        (&[backtrace], true, true, Some("the header execinfo.h")),
-        (&[postcopy], true, true, Some("the header linux/userfaultfd.h")),
-        (&[], false, true, Some("the library numa")),
-        (&[], true, false, Some("the pkg-config metadata of openssl")),
-        (&[numa, postcopy], false, false, Some("the header numaif.h, the header linux/userfaultfd.h, the library numa, the pkg-config metadata of openssl")),
+        (&[numa], true, true, Some("the header numaif.h (cc exited 1 and printed nothing)")),
+        (&[backtrace], true, true, Some("the header execinfo.h (cc exited 1 and printed nothing)")),
+        (&[postcopy], true, true, Some("the header linux/userfaultfd.h (cc exited 1 and printed nothing)")),
+        (&[], false, true, Some("the library numa (cc exited 1: ld: cannot find -lnuma)")),
+        (&[], true, false, Some("the pkg-config metadata of openssl (pkg-config exited 1 and printed nothing)")),
+        (&[numa, postcopy], false, false, Some("the header numaif.h (cc exited 1 and printed nothing); the header linux/userfaultfd.h (cc exited 1 and printed nothing); the library numa (cc exited 1: ld: cannot find -lnuma); the pkg-config metadata of openssl (pkg-config exited 1 and printed nothing)")),
         (&[], true, true, None),
     ];
     let none: Vec<OsString> = Vec::new();
@@ -2130,17 +2141,20 @@ fn the_controlled_build_refuses_a_host_without_a_lookup_of_the_records_hosts_ahe
             .lines()
             .filter(|line| line.starts_with("install.sh: "))
             .collect();
-        let opening = format!(
-            "install.sh: the build host lacks {lacking}, which the host of each shipped install \
-             record holds: DPDK's configuration looks each up and writes what it finds into \
-             rte_build_config.h, a header the records' digests cover, so this build would end \
-             at its last step on other headers than a shipped record holds; "
+        let whole = format!(
+            "install.sh: of DPDK's lookups that the host of each shipped install record answers \
+             with \"found\", these probes failed on this host: {lacking}. Each is named with what \
+             its program printed; read it, since a failed probe is not yet a development file \
+             the host lacks, as where the compiler could not write its output. Where the host \
+             lacks libnuma, its library or numaif.h, DPDK's configuration stops with an error \
+             where it is set for more than one NUMA node, as on x86-64, and elsewhere writes \
+             other lines into rte_build_config.h; where it lacks execinfo.h, \
+             linux/userfaultfd.h or OpenSSL's pkg-config metadata, this build would run to its \
+             last step and end there on other headers than a shipped record holds, since the \
+             records' digests cover rte_build_config.h. Install the development files that \
+             hold each and run build again"
         );
-        assert!(
-            matches!(own_lines.as_slice(), [line] if line.starts_with(&opening)),
-            "{lacking}: {}",
-            step.stderr
-        );
+        assert_eq!(own_lines, [whole.as_str()], "{lacking}: {}", step.stderr);
         assert!(
             absent(&marker),
             "{lacking}: the refused build started its clone"

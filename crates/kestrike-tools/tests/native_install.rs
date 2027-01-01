@@ -1217,14 +1217,16 @@ fn lookup_stand_in(bin: &Path, name: &str) {
 /// `cleared` starts its command: a variable of the caller outside that list reaches no probe,
 /// and each of the six kept ones reaches every probe. The compiler stands under a name of its
 /// own and `bin` holds no `cc`, so a word that dropped `CC` starts no compiler. Where each probe
-/// exits 0 the word prints nothing at exit 0. Where each exits 1 it prints what the host lacks
-/// on standard output, by its kind and in the operands' order, parted by `, ` with no line
+/// exits 0 the word prints nothing at exit 0. Where each exits 1 it prints the failed probes
+/// on standard output, each by its kind with its program, its exit status and what the program
+/// printed on standard error, in the operands' order, parted by `; ` with no line
 /// feed, at exit 1 and with nothing on standard error. A word that started its probes in its
 /// own environment hands them `PKG_CONFIG_PATH` and the caller's functions. Each probe prints
-/// a line on both of its streams, and neither run of the word shows one: a word that handed its
-/// own standard output to a probe prints that line among the names `build` reads, and one that
-/// handed on its standard error prints it there. The case compares the variables' names and
-/// not their values.
+/// a line on both of its streams. The line of its standard output shows in neither run, and
+/// the line of its standard error shows in the entry of a probe that failed alone: a word that
+/// handed its own standard output to a probe prints that line among the entries `build` reads,
+/// and one that handed on its standard error prints the other there. The case compares the
+/// variables' names and not their values.
 #[test]
 fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_host_lacks() {
     let case = Case::new();
@@ -1277,12 +1279,12 @@ fn lookups_starts_each_probe_under_the_kept_variables_alone_and_names_what_the_h
         "three compiler probes and one package probe"
     );
     fs::write(case.0.join("unknown"), "").unwrap();
-    let lacking = "the header one.h, the header sys/two.h, the library three, \
-                   the pkg-config metadata of four";
-    assert_eq!(
-        run("own-cc -DREFUSED"),
-        (Some(1), lacking.to_owned(), String::new())
+    let printed = "exited 1: a line of a probe on standard error)";
+    let lacking = format!(
+        "the header one.h (own-cc {printed}; the header sys/two.h (own-cc {printed}; the \
+         library three (own-cc {printed}; the pkg-config metadata of four (pkg-config {printed}"
     );
+    assert_eq!(run("own-cc -DREFUSED"), (Some(1), lacking, String::new()));
 }
 
 /// A probe that does not start has answered nothing, and the word says so in place of a list:
