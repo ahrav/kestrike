@@ -376,6 +376,132 @@ fn recorded_standbys_refusals_keep_the_exit_and_leave_top_level_traces_intact() 
     }
 }
 
+/// The variable that carries the case's token to the descendant that its stand-in starts.
+#[cfg(target_os = "linux")]
+const DESCENDANT: &str = "KESTRIKE_STANDBYS_DESCENDANT";
+
+/// The seconds the case asks the writer for: another limit than the writer's default of 300
+/// seconds and than the one second of the recorded rows. The job's limit runs while the
+/// stand-in starts its descendant and the case pins it, so the seconds span that start beside
+/// other cases as well.
+#[cfg(target_os = "linux")]
+const REQUESTED: u64 = 20;
+
+/// The writer gives its job the limit it was asked for, whole, and the stop at that limit ends
+/// the job's process group.
+///
+/// The stand-in starts a descendant in the job's process group and waits for it. The descendant
+/// carries the case's token, ignores SIGTERM, writes its own stat record beside the stand-in's
+/// file and then reads a gate, a FIFO whose one writer the case holds: no clock ends the
+/// descendant, and it lives until the case has looked. The case pins it through a process
+/// descriptor while the job runs. The writer then runs into its limit. It returns no sooner than
+/// the requested seconds behind a reading taken ahead of its start, with the sentence of that
+/// limit, and the pinned descendant has ended, which the SIGKILL of the group's stop alone
+/// brings about. A writer that gives its job a shorter limit than it was asked for returns
+/// inside the requested seconds.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_requested_limit_runs_whole_and_its_stop_ends_the_job_s_descendant() {
+    use crate::process_support::{Pinned, records};
+    use std::time::{Duration, Instant};
+
+    let scratch = Scratch::new("test");
+    let stub = scratch.0.join("stub");
+    let output = scratch.0.join("out");
+    fs::create_dir(&output).unwrap();
+    let gate = scratch.0.join("gate");
+    let named = std::ffi::CString::new(gate.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `mkfifo` reads the NUL-terminated path, which outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(named.as_ptr(), 0o600) }, 0);
+    // The open for reading and writing waits for no other end of the FIFO. The file is the
+    // gate's one writer, and its drop at the case's end, a panic included, ends the
+    // descendant's read.
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&gate)
+        .expect("the gate opens");
+    let token = format!("standbys-{}", std::process::id());
+    write_script(
+        &stub,
+        &format!(
+            "#!/bin/sh\n{DESCENDANT}={token} /bin/sh -c 'trap \"\" TERM; \
+             read -r s < /proc/$$/stat; \
+             printf \"%s\\n\" \"$s\" > \"$0.tmp\" && mv \"$0.tmp\" \"$0.member\"; \
+             read -r s < \"${{0%/*}}/gate\"' \"$0\" </dev/null >/dev/null 2>&1 &\nwait\n"
+        ),
+    );
+    let marker = scratch.0.join("stub.member");
+    let limit = Duration::from_secs(REQUESTED);
+    let seconds = REQUESTED.to_string();
+    let args: [&OsStr; 8] = [
+        "--quint".as_ref(),
+        stub.as_os_str(),
+        "--output".as_ref(),
+        output.as_os_str(),
+        "--jobs".as_ref(),
+        "1".as_ref(),
+        "--timeout".as_ref(),
+        seconds.as_ref(),
+    ];
+    let (done, ran, pinned) = std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let begun = Instant::now();
+            let done = run(TOOL, &args);
+            (done, begun.elapsed())
+        });
+        let begun = Instant::now();
+        while !marker.exists() && begun.elapsed() < limit {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let pinned = records(&marker)
+            .map_err(|error| error.to_string())
+            .and_then(|named| {
+                let [record] = named.as_slice() else {
+                    return Err(format!("the marker names {} processes", named.len()));
+                };
+                let pinned = Pinned::carrying(record.pid, DESCENDANT, OsStr::new(&token))
+                    .map_err(|error| error.to_string())?;
+                match pinned.wrote(record) {
+                    Ok(true) if record.group == record.parent => Ok(pinned),
+                    found => {
+                        pinned.released();
+                        Err(format!(
+                            "{record:?} left its record or the group its parent leads: {found:?}"
+                        ))
+                    }
+                }
+            });
+        let (done, ran) = writer.join().expect("the writer's thread ends");
+        (done, ran, pinned)
+    });
+    let pinned = pinned.unwrap_or_else(|error| panic!("setup: {error}"));
+    let looked = Instant::now();
+    while !pinned.ended() && looked.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        pinned.ended(),
+        "the descendant {} outlived the stop of its job's process group",
+        pinned.pid
+    );
+    assert_eq!(done.status.code(), Some(1), "{}", done.status);
+    assert!(done.stdout.is_empty());
+    let message = String::from_utf8_lossy(&done.stderr);
+    let sentence = format!(
+        "standbys_fixtures: run_capRefusesSecond: Quint ran past {REQUESTED} seconds; \
+         its leader ended and its process group was sent the stop's signals"
+    );
+    assert!(
+        message.starts_with(&sentence) && message.lines().count() == 1,
+        "{message}"
+    );
+    assert!(
+        ran >= limit,
+        "the writer returned {ran:?} behind its start, inside the {REQUESTED} seconds asked for"
+    );
+}
+
 #[test]
 fn equal_state_sequences_with_reordered_keys_refuse_the_batch() {
     let scratch = Scratch::new("test");
