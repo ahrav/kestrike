@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-alarm-catalog-controls-and-reference-evaluator-one-page-a-run-of-a-regression-withdrawal",
+  "kind": "contract-change",
+  "changed": "The invariant of alarm-catalog-controls-and-reference-evaluator in verification/obligations.json names what one page counts for an entry withdrawn for a store regression: \"pages once for that withdrawal in each of the six watermark cases\" reads \"pages once for each run of matching entries of one host, shard and volume in each of the six watermark cases\". The reference evaluator keys a row on an entry by its writer host, shard and volume (series_of) and fires it once when a run of matching entries reaches the row's window (Rule::run), so two withdrawn tenures in two accepted reports one behind the other, where both match one row for one writer host, shard and volume, are one run and one page. No other clause of the invariant, no row of the catalog, no test and no production code changes.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "alarm-catalog-controls-and-reference-evaluator",
+    "reason": "Its invariant states what one page counts, and not how many withdrawals a page can stand for: a responder reads the withdrawn tenures from the reports. The listed case failover::report::alarm_tests::a_regression_withdrawal_pages_once_under_each_watermark seals one entry in one report more than the longest report window and requires one firing of the named row under each of the six watermark labels. It seals one tenure, so for two tenures in one run the clause rests on series_of and Rule::run in failover/report/alarm_tests/mod.rs, and this change adds no case."
+  }
+}
