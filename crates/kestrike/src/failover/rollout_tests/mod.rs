@@ -608,8 +608,9 @@ impl World {
     /// Completes `action`: a restart bumps the record once on its host; a transfer has its outgoing owner report
     /// the exit exited behind its planned withdrawal, writes the transfer's tenure, and its target's own bump one
     /// above it, where the target's entry reports the completed lineage recovery of that bump and a third host stands
-    /// by for it, so the outgoing owner's report holds its departed entry alone of the shard's volume. Each entry
-    /// states the kind of the recovery behind its bump.
+    /// by for it, so the outgoing owner's report holds its departed entry alone of the shard's volume. A host reports
+    /// one entry of a volume, so the target's role and the new standby's each take the place of the entry that an
+    /// earlier handoff of the shard left on that host. Each entry states the kind of the recovery behind its bump.
     pub(crate) fn complete(&mut self, action: &Action) {
         let (at, ..) = action.shard;
         let (serving, bumps, kind, ended) = match action.kind {
@@ -624,6 +625,12 @@ impl World {
         let moved = serving != action.host;
         let bystander = moved.then(|| self.bystander(action.host, serving));
         let record = self.records.get_mut(&at).unwrap();
+        if let Some(standby) = bystander {
+            let active = record.active;
+            self.departed.retain(|(host, entry)| {
+                entry.volume != active || (*host != serving && *host != standby)
+            });
+        }
         record.attempts += bumps;
         record.owner = serving;
         record.standby = bystander.or(record.standby);

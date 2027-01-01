@@ -2544,6 +2544,35 @@ fn a_transfer_keeps_its_target_s_lineage_recovery_read_ahead_of_its_owner_s_repo
     }
 }
 
+/// Three handoffs of shard 1 in turn, each onto the standby that the record then names: from host 1 onto host 3, from
+/// there onto host 2 and from there onto host 4, for which host 1 stands by again. Each is released on the tick that
+/// reads it complete, over reports and a record that the product reads: a host that takes a role again reports that
+/// role and no second entry of the volume it left.
+#[test]
+fn three_handoffs_of_one_shard_in_turn_are_each_released_over_reports_that_the_product_reads() {
+    let mut world = World::new().current();
+    let mut gate = gate();
+    let mut named = Vec::new();
+    for id in [7, 8, 9] {
+        world.later(20);
+        let command = handoff(&world, 1, id);
+        let action = tick(&mut gate, &mut world, vec![command]).admitted[0];
+        world.later(20);
+        world.complete(&action);
+        world.assert_readable();
+        tick(&mut gate, &mut world, Vec::new());
+        let read = (gate.unreleased().count(), gate.halt());
+        assert_eq!(read, (0, None), "the handoff of operation {id}");
+        let record = world.records[&shard(1)];
+        named.push((record.owner, record.standby));
+    }
+    let roles = [(3, 2), (2, 4), (4, 1)];
+    assert_eq!(
+        named,
+        roles.map(|(owner, standby)| (host(owner), Some(host(standby))))
+    );
+}
+
 /// The reading that releases a transfer is of the record's owner at the admitted generation, from that owner's fresh
 /// entry at the record's tenure, and of a recovery that completed. Each case reads a first tick inside the
 /// observation window on which one of those fails beside a lineage recovery at the count of the target's own bump,
