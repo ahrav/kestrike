@@ -742,10 +742,25 @@ fn aws(case: &Path, args: &[String]) -> u64 {
                 std::thread::sleep(Duration::from_secs(600));
             }
             if key == sim_host::publish::RECORD {
+                // `work` is what the publisher's work directory, `publish`
+                // beside the record's own file, holds while the record is
+                // put. The publisher starts no further pass until this put
+                // has answered, so the reading is of the pass that the
+                // record names.
+                let work = flag(args, "--body").map_or("unnamed", |record| {
+                    match fs::read_dir(Path::new(&record).with_file_name("publish")) {
+                        Ok(mut entries) => match entries.next() {
+                            Some(_) => "entries",
+                            None => "empty",
+                        },
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => "absent",
+                        Err(_) => "unread",
+                    }
+                });
                 log(
                     case,
                     &json!({"event": "stored", "command": "aws", "key": key, "t": now_ms(),
-                            "body": serde_json::from_slice::<Value>(&body).ok()}),
+                            "body": serde_json::from_slice::<Value>(&body).ok(), "work": work}),
                 );
             }
             // A put that stored its object logs a `done` event as its last

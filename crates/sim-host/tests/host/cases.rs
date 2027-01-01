@@ -2533,24 +2533,63 @@ fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
     case.assign(&build, &["a"], 4);
     case.script("sweep.codes", "0 1 2 3 4 0");
     let runner = case.start();
-    case.wait_for("six sweeps", |case| case.events("sweep", "exit").len() >= 6);
+    // Each poll of this wait reads the runner's local record once and
+    // keeps its phase where the record's stint equals the count of sweep
+    // exits logged. The first five sweeps run on one root, whose stint the
+    // runner raises as each sweep starts, so such a record is one the
+    // runner wrote between the start of the last sweep that exited and the
+    // start of the next: the phase belongs to that exit's gap, or is the
+    // `sweeping` of the sweep itself. The wait sleeps 50 milliseconds
+    // behind each poll, and the runner holds `waiting` for the stint behind
+    // a failed sweep, four seconds here. A phase that no poll read is not
+    // in the set, so an empty reading proves no wait and no absence of one.
+    let phases = std::cell::RefCell::new(BTreeSet::new());
+    case.wait_for("six sweeps", |case| {
+        let exits = case.events("sweep", "exit").len();
+        let health = case.health_now();
+        if let (Some(stint), Some(phase)) = (health["stint"].as_u64(), health["phase"].as_str())
+            && (1..=5).contains(&exits)
+            && stint == exits as u64
+        {
+            phases.borrow_mut().insert((exits - 1, phase.to_owned()));
+        }
+        exits >= 6
+    });
     stop(runner);
+    let phases = phases.into_inner();
     let starts = case.events("sweep", "start");
     let exits = case.events("sweep", "exit");
     let codes = codes(&exits);
     assert_eq!(codes[..6], [0, 1, 2, 3, 4, 0]);
     for index in 0..5 {
-        let gap = time(&starts[index + 1]) - time(&exits[index]);
+        let (exited, next) = (time(&exits[index]), time(&starts[index + 1]));
+        assert!(
+            next >= exited,
+            "sweep {} started {} ms ahead of the exit of sweep {index}",
+            index + 1,
+            exited - next
+        );
+        let read: Vec<&str> = phases
+            .iter()
+            .filter(|(exit, _)| *exit == index)
+            .map(|(_, phase)| phase.as_str())
+            .collect();
         if codes[index] >= 2 {
             assert!(
-                gap >= 4_000,
-                "sweep {index} exited {} and the next started {gap} ms later",
+                next - exited >= 4_000,
+                "sweep {index} exited {} and the next started {} ms later",
+                codes[index],
+                next - exited
+            );
+            assert!(
+                read.contains(&"waiting"),
+                "sweep {index} exited {} and no poll read the runner's wait: {read:?}",
                 codes[index]
             );
         } else {
             assert!(
-                gap < 2_000,
-                "sweep {index} exited {} and the next waited {gap} ms",
+                read.iter().all(|phase| *phase == "sweeping"),
+                "sweep {index} exited {} and the runner's record read {read:?} ahead of the next sweep",
                 codes[index]
             );
         }
@@ -3882,8 +3921,27 @@ fn a_new_head_is_published_once_and_the_next_head_moves_current() {
     case.wait_for("current.json of the next head", |case| {
         published(case, &next)
     });
+    // The publisher stores the record of a pass's outcome behind the pass,
+    // and so behind the removal of its work directory, which follows the
+    // put of `current.json`; during the pass it stores `running` records
+    // alone. The fake reads that directory while it stores the record of
+    // the outcome, ahead of the next pass, whose start removes it too.
+    case.wait_for("the record of the next head's publication", |case| {
+        publisher_records(case)
+            .iter()
+            .any(|(_, record)| record["outcome"] == "published" && record["head"] == next)
+    });
     let output = stop(publisher);
     assert!(output.status.success(), "{output:?}");
+    let stored = case
+        .events("aws", "stored")
+        .into_iter()
+        .find(|stored| stored["body"]["outcome"] == "published" && stored["body"]["head"] == next)
+        .expect("the record of the next head's publication");
+    assert!(
+        stored["work"] == "absent" || stored["work"] == "empty",
+        "the pass that published left its work directory: {stored}"
+    );
     assert_eq!(calls(&case, "cargo").len(), 2);
     assert_eq!(puts(&case, "current.json"), 2);
     assert_eq!(
@@ -8451,27 +8509,44 @@ fn a_slow_record_put_delays_the_next_one_until_it_ends() {
 fn the_stopped_record_is_stored_after_the_final_snapshot_upload() {
     let case = Case::new("record-stopped");
     let build = case.build("one");
-    case.assign(&build, &["a"], 30);
+    case.assign(&build, &["a"], 600);
     case.script("sweep.suspects", "3");
     let runner = case.start();
-    case.wait_for("a running sweep and a stored record", |case| {
-        !case.events("sweep", "start").is_empty() && case.object(RECORD).is_some()
-    });
-    std::thread::sleep(Duration::from_millis(500));
-    let asked = fake::now_ms();
+    // The runner starts a put of the record at its start, ahead of any
+    // assignment, and a second one once that put has ended and the
+    // assignment's stint is in force. Behind the second it starts none
+    // until half the stint less one poll has passed since that put's
+    // start, five minutes here and far above this wait's bound, unless a
+    // put fails. The sweep runs for the stint as well, so it runs when the
+    // wait ends. The fake logs a put's call ahead of its store, so the
+    // count below holds both puts, and each put the fake logs behind it
+    // is one the runner starts behind the signal.
+    let ended = |case: &Case| {
+        case.events("aws", "done")
+            .iter()
+            .filter(|done| done["op"] == "put-object" && done["key"] == RECORD)
+            .count()
+    };
+    case.wait_for(
+        "a running sweep and the second put of the record, which stores its stint",
+        |case| {
+            !case.events("sweep", "start").is_empty()
+                && ended(case) >= 2
+                && stored_record(case, RECORD).is_some_and(|record| record["stint_seconds"] == 600)
+        },
+    );
+    let before = puts(&case, RECORD);
     stop(runner);
     let root = root_of(&case, &build).expect("a root");
-    let after: Vec<u64> = put_times(&case, RECORD)
-        .into_iter()
-        .filter(|put| *put >= asked)
-        .collect();
+    let after = put_times(&case, RECORD).split_off(before);
     assert_eq!(after.len(), 1, "one put of the record after the signal");
-    let sweep_exit = case
-        .events("sweep", "exit")
-        .iter()
-        .map(time)
-        .max()
-        .expect("the sweep exited");
+    let exits = case.events("sweep", "exit");
+    assert_eq!(exits.len(), 1, "one sweep ran: {exits:?}");
+    assert_eq!(
+        exits[0]["terminated"], true,
+        "the sweep ran until the signal: {exits:?}"
+    );
+    let sweep_exit = time(&exits[0]);
     let snapshot = calls(&case, "aws")
         .iter()
         .filter(|call| {
@@ -8483,6 +8558,10 @@ fn the_stopped_record_is_stored_after_the_final_snapshot_upload() {
         .map(time)
         .max()
         .expect("the final snapshot upload");
+    assert!(
+        snapshot >= sweep_exit,
+        "the final snapshot upload follows the sweep's exit"
+    );
     assert!(
         after[0] >= sweep_exit && after[0] >= snapshot,
         "the stopped record follows the sweep's exit and the snapshot upload"
