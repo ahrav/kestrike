@@ -1195,3 +1195,46 @@ fn a_tenure_s_log_opens_under_the_bounds_that_its_turns_show() {
         }
     }
 }
+
+/// A packet that another holder takes behind the tenure's check of the arena and ahead of its claim of the packets refuses
+/// the tenure at that claim: it reads the claimed view once it is its own, ahead of its storage and of the store. The
+/// adapter lends one packet where the tenure asks its limits the second time, behind the checks that found every packet
+/// free. A tenure that claims the view without reading it writes its records and runs an owner that receives into fewer
+/// packets than its plan states. Here it makes no store and starts no driver.
+#[test]
+fn a_packet_lent_between_the_check_and_the_claim_refuses_the_tenure_ahead_of_the_store() {
+    let setup = owner_setup();
+    let store = setup.lock.state_dir().join(STORE_DIR);
+    let shape = shape();
+    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
+    // The arena outlives the closure that lends from it, which the double keeps for as long as it lives.
+    let arena: &'static _ = Box::leak(Box::new(plan.arena(TestPlatform::heap(4096)).unwrap()));
+    let lent = Rc::new(Cell::new(None));
+    let lends = Rc::clone(&lent);
+    let doubled = Doubled {
+        claimed: act(move || {
+            lends.set(arena.pools().acquire(PoolKind::PacketReceive).ok());
+        }),
+        ..doubled()
+    };
+    let mut rig = Sim::shaped(arena, &shape);
+    let (stop, records) = (AtomicBool::new(true), owner_records(&setup));
+    let mut watched = false;
+    let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {
+        watched = true;
+    });
+    let held = lent.take();
+    assert!(held.is_some(), "premise: the double lent a packet");
+    let cut = ended.expect_err("a tenure over a pool with a packet lent");
+    assert_eq!(
+        cut,
+        Cut::new("packets: 1 of the pool's packets is lent at the claim of its view")
+    );
+    assert_eq!((watched, rig.stops, rig.contained), (false, 0, 0));
+    let looked = std::fs::symlink_metadata(&store).map(drop);
+    assert_eq!(
+        looked.map_err(|error| error.kind()),
+        Err(ErrorKind::NotFound)
+    );
+    drop(held);
+}

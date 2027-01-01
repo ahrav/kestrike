@@ -542,6 +542,23 @@ where
     // the module is built in.
     let suffix = BOUNDS;
     let (arena, planner) = (rig.arena(), rig.planner());
+    // The claim comes ahead of the tenure's storage and of the store, and the view is read once it is the tenure's own: a
+    // packet that another holder took behind the check of the arena is found here, where the refusal leaves no record. From
+    // the claim on, the endpoint alone leases from the view.
+    let receive = PacketPool::new(arena, PoolKind::PacketReceive, plan.host().reserve)
+        .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
+    match receive.not_free() {
+        0 => {}
+        1 => {
+            let why = "packets: 1 of the pool's packets is lent at the claim of its view";
+            return Err(Cut::new(why));
+        }
+        lent => {
+            let why =
+                format!("packets: {lent} of the pool's packets are lent at the claim of its view");
+            return Err(Cut::new(why));
+        }
+    }
     let config = plan.endpoint();
     let storage = plan.storage().map_err(Cut::new)?;
     plan.attachable(&storage, arena, (&planner, limits))
@@ -550,8 +567,6 @@ where
     let volume = VolumeId::new(&local.binding.volume).ok_or_else(|| Cut::new("binding: volume"))?;
     let instance =
         InstanceId::new(&local.binding.instance).ok_or_else(|| Cut::new("binding: instance"))?;
-    let receive = PacketPool::new(arena, PoolKind::PacketReceive, plan.host().reserve)
-        .map_err(|error| Cut::new(format!("packets: {error:?}")))?;
     let entries = owner_tests::entries();
     let principals = &owner_tests::PRINCIPALS[..1];
     let memory = Memory::new(plan)?;
