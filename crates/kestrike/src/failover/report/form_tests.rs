@@ -1599,11 +1599,17 @@ fn a_writer_seals_a_second_owner_that_its_reader_takes_and_refuses_each_other_on
 /// frame with those bytes written by hand behind its 283 bytes of host part. A reader gives the two numbers, reads
 /// 17 zero bytes as unavailable and 0 of 3 as a known count of none, and leaves every other field as schema 16
 /// gives it. The two entries and the second owner behind them are stated here field by field, since a reader that
-/// dropped one of them from both schemas would pass the comparison of the two.
+/// dropped one of them from both schemas would pass the comparison of the two. The second owner states a served
+/// count where its entry states none, so a reader that built the second reading from the entry and the shard fails
+/// at either schema. Each flag from 2 to 255 refuses over two zero words, so no second code reads as unavailable.
 #[test]
 fn a_schema_17_report_states_the_declared_gauge_in_the_last_17_bytes_of_its_host_part() {
     let entries = [on_volume(0, 1), on_volume(1, 2)];
-    let sixteen = beside(&entries, &[(1, 2, 1, on_volume(999, 3))]);
+    let served = |at: usize| VolumeEntry {
+        served: Some(41),
+        ..on_volume(at, 3)
+    };
+    let sixteen = beside(&entries, &[(1, 2, 1, served(999))]);
     let framed = |gauge: &[u8]| seventeenth(&sixteen, gauge);
     let gauge = |flag: u8, used: u64, limit: u64| {
         let mut bytes = vec![flag];
@@ -1618,7 +1624,7 @@ fn a_schema_17_report_states_the_declared_gauge_in_the_last_17_bytes_of_its_host
         entry: 1,
         ranges: 2,
         index: 1,
-        reading: on_volume(1, 3),
+        reading: served(1),
     };
     assert_eq!(before.second_owners, [second]);
     for (stated, read) in [
@@ -1635,10 +1641,11 @@ fn a_schema_17_report_states_the_declared_gauge_in_the_last_17_bytes_of_its_host
         expected.host.detector.declared = read;
         let report = Reader::default().accept(&bytes, key);
         assert_eq!(report, Ok(expected), "{stated:?}");
+        let second = &report.unwrap().second_owners[0].reading;
+        assert_eq!(second.served, Some(41), "{stated:?}");
     }
     for (stated, refusal) in [
         (gauge(2, 3, 3), ReportError::Flag),
-        (gauge(2, 0, 0), ReportError::Flag),
         (gauge(0, 3, 3), ReportError::Flag),
         (gauge(0, 0, 3), ReportError::Flag),
         (gauge(0, 1, 0), ReportError::Flag),
@@ -1647,6 +1654,10 @@ fn a_schema_17_report_states_the_declared_gauge_in_the_last_17_bytes_of_its_host
     ] {
         let refused = Reader::default().accept(&framed(&stated), key);
         assert_eq!(refused, Err(refusal), "{stated:?}");
+    }
+    for reserved in 2..=u8::MAX {
+        let refused = Reader::default().accept(&framed(&gauge(reserved, 0, 0)), key);
+        assert_eq!(refused, Err(ReportError::Flag), "flag {reserved}");
     }
 }
 
