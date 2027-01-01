@@ -72,10 +72,10 @@ fn an_identity_is_the_sha256_of_profile_zero_byte_key() {
 }
 
 #[test]
-fn the_identity_of_a_key_with_an_empty_identity_field_takes_the_build() {
+fn the_identity_of_a_key_that_carries_no_identity_takes_the_build() {
     let cut = format!("panic: {}: ", "x".repeat(247));
     assert_eq!(cut.len(), 256, "a key of another class at the key bound");
-    for key in ["out of memory: ", "wall limit: ", cut.as_str()] {
+    for key in ["out of memory: ", "wall limit: ", cut.as_str(), "other"] {
         assert_eq!(
             identity("p", key, "b"),
             crate::file::sha256(format!("p\0{key}\0b: ").as_bytes()),
@@ -89,12 +89,7 @@ fn the_identity_of_a_key_with_an_empty_identity_field_takes_the_build() {
             "a key that spells the scoped key, a zero byte and the build has an id of its own"
         );
     }
-    for key in [
-        "panic: src/a.rs:1:1",
-        "violation: 0201",
-        "other",
-        "wall limit:",
-    ] {
+    for key in ["panic: src/a.rs:1:1", "violation: 0201", "wall limit:"] {
         assert_eq!(identity("p", key, "b"), identity("p", key, "c"), "{key}");
     }
 }
@@ -130,6 +125,32 @@ fn each_build_that_lists_a_key_with_an_empty_identity_field_is_recorded() {
     known.insert(id.clone());
     let again = decided(&both, &known, &BTreeSet::new(), None, NOW);
     assert!(again.failures.is_empty(), "each identity once");
+}
+
+/// The key `other` counts the suspects past a profile's key table and names no failure, so each build
+/// that lists it under a profile gets a record. The low build is recorded first, and then the high one
+/// that lists the key as well, once.
+#[test]
+fn each_build_that_lists_suspects_past_its_key_table_is_recorded() {
+    let (low, high) = ("1".repeat(64), "2".repeat(64));
+    let past = |root: &str| json!({"failures": [group("p", "other", root)]});
+    let first = document(json!({&low: past("sim.i-0000000a.aa")}), json!({}));
+    let both = document(
+        json!({&low: past("sim.i-0000000a.aa"), &high: past("sim.i-0000000b.bb")}),
+        json!({}),
+    );
+    let mut known = BTreeSet::new();
+    let mut recorded = |document: &Value| {
+        let writes = decided(document, &known, &BTreeSet::new(), None, NOW);
+        known.extend(writes.failures.iter().map(|record| record.id.clone()));
+        let builds = writes.failures.into_iter();
+        builds
+            .map(|record| record.body["build"].clone())
+            .collect::<Vec<Value>>()
+    };
+    assert_eq!(recorded(&first), [low.as_str()], "the low build's record");
+    assert_eq!(recorded(&both), [high.as_str()], "the high build's record");
+    assert_eq!(recorded(&both), [""; 0], "each build once");
 }
 
 #[test]

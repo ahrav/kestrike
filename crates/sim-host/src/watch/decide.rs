@@ -15,8 +15,10 @@
 //! It opens at the first document that shows it and closes at the first
 //! that omits it.
 //!
-//! A trailing `: ` marks an empty identity field, so `identity` scopes
-//! the key to `build`: its id is the SHA-256 of the profile, a zero byte,
+//! A trailing `: ` marks an empty identity field, and the key [`OTHER`]
+//! counts the suspects past a profile's key table and names none of them,
+//! so `identity` scopes either
+//! key to `build`: its id is the SHA-256 of the profile, a zero byte,
 //! the key, a zero byte, the build and `: `. Only build-scoped SHA-256
 //! inputs end in `: `.
 
@@ -27,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::hosts::State;
-use crate::report::{FAILURES, FINDINGS, UNKEYED};
+use crate::report::{FAILURES, FINDINGS, OTHER, UNKEYED};
 use crate::status::ALARM;
 
 /// The most failure records one cycle creates.
@@ -87,7 +89,7 @@ pub fn identity(profile: &str, key: &str, build: &str) -> String {
     let mut bytes = profile.as_bytes().to_vec();
     bytes.push(0);
     bytes.extend_from_slice(key.as_bytes());
-    if key.ends_with(": ") {
+    if key.ends_with(": ") || key == OTHER {
         bytes.push(0);
         bytes.extend_from_slice(build.as_bytes());
         bytes.extend_from_slice(b": ");
