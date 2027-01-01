@@ -2144,7 +2144,10 @@ reports the touches before the call as unknown and never as zero.
 At 14 touches for each page of its extent (`PAGE_TOUCHES` in
 `crates/kestrike/src/storage/volume/touches.rs`), under the count at which a
 drive's rate fell, an object
-is written once more in place: the owner sends the record that a hit has just
+is written once more in place, and again behind each further 14. The first time
+behind its fill, or behind a start, comes sooner: its slot and the tenure draw a
+count below the whole that is taken off, so that objects laid together do not come
+due together. At a rewrite the owner sends the record that a hit has just
 read and verified back over the same range. Nothing else changes:
 no index entry, journal record, checkpoint or place. That holds a stretch
 below its count however the reads are spread, since no object gives its
@@ -2226,7 +2229,10 @@ gigabytes: 2,000 MB a second read for bodies of 8 KiB write a drive of 3,750 GB 
 times a day. A hit of such a body reads all three pages, 12 KiB. No run gave
 these figures. They hold for records that start equally often at each page of a block
 of 64 KiB, and hits that ask again and again for records that lie across two blocks
-write more. Read `percentage_used` of the drive's own health log ahead of
+write more. They count a rewrite behind each full 14 touches a page. The first one
+of an object comes sooner, so a volume whose objects are replaced often, or whose
+owner starts often, writes more than they say. Read `percentage_used` of the
+drive's own health log ahead of
 a long run and behind it. A rewrite goes only while a write slot beyond the
 fills' next is free and no fill waits, and at most two stand at once. The
 volume's switch turns them on and off (`Volume::rewrite_in_place`). Turning
