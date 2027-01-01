@@ -76,7 +76,7 @@ fn admitted() -> Result<(), Cut> {
     Ok(())
 }
 
-/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is the read failure a case plants, which its step `latch_at` sets; a planted failure leaves the volume as it stood, where the cell's rigs close the volume in the step that latches one, so it is a control of the cases' checks. With none planted the rig reports the simulated rig's own. While `held` its steps take no step of the simulated rig, neither its device's tick nor its volume's poll, so a volume under it submits nothing, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `pass` counts the chunks that its steps hand on in their places ahead of that one, 0 where none is set. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations. Its step `close_at` closes the volume behind the simulated rig's step, with no failure latched. `once` is a read failure that it reports at one reading and at none behind it, ahead of `failed`: the cell's rigs keep a failure they latched, so it is a control of the checks that read one. `each` is the case's own act at the start of each step, which is handed that step's number.
+/// A rig over a simulated rig that a case steers, with a patience of `POLLS` polls, or the simulated rig's where `POLLS` is 0. `failed` is the read failure a case plants, which its step `latch_at` sets; a planted failure leaves the volume as it stood, where the cell's rigs close the volume in the step that latches one, so it is a control of the cases' checks. With none planted the rig reports the simulated rig's own. While `held` its steps take no step of the simulated rig, neither its device's tick nor its volume's poll, so a volume under it submits nothing, and its step `free_at` ends that. `seen` is the log as its last step over a live volume left it. While `swaps`, its steps hand the next chunk they are given on behind the chunk that follows it, once: `late` keeps that chunk until the following one arrives. `pass` counts the chunks that its steps hand on in their places ahead of that one, 0 where none is set. `chunks` counts the chunks the simulated rig's steps gave it, for a case that holds the count beside its operations. Its step `close_at` closes the volume behind the simulated rig's step, with no failure latched. `once` is a read failure that it reports at one reading and at none behind it, ahead of `failed`: the cell's rigs keep a failure they latched, so it is a control of the checks that read one. `each` is the case's own act at the start of each step, which is handed that step's number. `turn` is the case's own change of the events that a step of the simulated rig gave it, each handed to it once ahead of the step's other changes, so that a case can state another range or another response on a chunk whose bytes stay as they were.
 pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) sim: &'r mut Sim<'a>,
     pub(super) steps: usize,
@@ -86,6 +86,7 @@ pub(super) struct Latching<'r, 'a, const POLLS: usize> {
     pub(super) failed: Option<String>,
     pub(super) once: Cell<Option<String>>,
     pub(super) each: Option<&'r mut dyn FnMut(usize)>,
+    pub(super) turn: Option<&'r mut dyn for<'e> FnMut(&mut ReadEvent<'e>)>,
     pub(super) seen: Option<Logged>,
     pub(super) swaps: bool,
     pub(super) pass: usize,
@@ -106,6 +107,7 @@ impl<'r, 'a, const POLLS: usize> Latching<'r, 'a, POLLS> {
             failed: None,
             once: Cell::new(None),
             each: None,
+            turn: None,
             seen: None,
             swaps: false,
             pass: 0,
@@ -169,6 +171,9 @@ impl<'a, const POLLS: usize> Rig<'a> for Latching<'_, 'a, POLLS> {
             let chunk = |event: &&ReadEvent<'a>| matches!(event, ReadEvent::Chunk { .. });
             let given = out[before..].iter().filter(chunk).count();
             self.chunks.set(self.chunks.get() + given);
+        }
+        if let Some(turn) = &mut self.turn {
+            out[before..].iter_mut().for_each(|event| turn(event));
         }
         if self.swaps {
             self.swapped(out, before);

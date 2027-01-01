@@ -2,7 +2,7 @@
 //!
 //! - ACK-AT-PUBLICATION: with the log open, a fill reads `Acked` in the settle that published it, while the volume is live, its metadata is open and one try of the capture mutex reads the log open; a settle whose try does not take the mutex leaves the fill for the next settle. The publication appended the fill's record under the capture mutex ahead of its return. The record's block is queued for the volume's writer when it seals, and the acknowledgment does not wait for its write. A published fill whose settle reads a log that opened and is no longer open reads `Error`: a log that closed dropped the records of its open block.
 //! - AS-THE-CELL: where the log never opened, a fill is acknowledged once its publication returned and the journal cell settled, which is the cell's rule for its fills, also under a capture pass that holds the log required for its own length. That the module's gets and fills then end with the cell's outcomes over the cell's device commands is claimed as far as a case over the simulated rig holds it: the sequences that case runs, each over a plan whose layout is the cell's. Equal layouts alone fix neither, since each storage draws the keys of its index's hash for itself.
-//! - HIT-IS-THE-PATTERN: a get reads `Hit` only on a complete read under the requested key and at the requested version whose every byte is the pattern's of that key and version. The version is the request's: a read whose chunks or whose end state another version reads as a mismatch, also where its bytes are whole and follow the pattern of the version they state.
+//! - HIT-IS-THE-PATTERN: a get reads `Hit` only on a complete read under the requested key and at the requested version whose every byte is the pattern's of that key and version. The version is the request's: a read whose chunks or whose end state another version reads as a mismatch, also where its bytes are whole and follow the pattern of the version they state. The chunks are held to one response, as the ordinary arm of the cell's operations holds them: each states the information that the first stated, the key, the version and the split among them, and the range that follows the bytes ahead of it, inside that response's length, and the read's end states that information again.
 //!
 //! The module sends no invalidation: one ends `Error` at its start, ahead of every storage call. A fill's body is the pattern's bytes, allocated when the fill is prepared; an allocation that fails there aborts the process, where the cell's operations end that fill with `Error`.
 
@@ -77,6 +77,10 @@ struct Reading {
     /// The pattern of the key at the version that was asked, which each chunk's bytes are compared with in their order.
     pattern: Pattern,
     matched: bool,
+    /// The information that the read's first chunk stated: the response that each later chunk and the read's end are held to.
+    first: Option<VerifiedReadInfo>,
+    /// Each chunk so far stated the first chunk's information and the range that follows the bytes ahead of it, inside the response's length.
+    labeled: bool,
     /// `ahead` counts the grants the read still wants: the read-ahead grants of its get, and one for each grant behind a chunk that merged into a kept grant, up to the plan's read-ahead.
     ahead: u8,
     kept: Vec<u8>,
@@ -226,6 +230,8 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                     seen: 0,
                     pattern: Pattern::new(self.seed, key, version),
                     matched: true,
+                    first: None,
+                    labeled: true,
                     ahead: self.storage.read_ahead,
                     kept: Vec::new(),
                 });
@@ -350,7 +356,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
         for event in events.drain(..) {
             match event {
                 ReadEvent::Chunk {
-                    op, info, chunk, ..
+                    op,
+                    info,
+                    range,
+                    chunk,
                 } => {
                     let mut reading = self.reads.iter_mut().find(|reading| reading.op == op);
                     if let Some(reading) = reading.as_deref_mut() {
@@ -358,6 +367,14 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
                         let identity = info.identity();
                         let asked = identity.version == reading.asked
                             && identity.key == key_bytes(reading.key);
+                        // A chunk of another response than the first chunk's, or one that states another range than the bytes behind the ones seen, inside the response's length, is no next part of one object, whatever its bytes are.
+                        let first = *reading.first.get_or_insert(info);
+                        let start = reading.seen as u64;
+                        let end = start.checked_add(chunk.bytes().len() as u64);
+                        let placed = range.start == start
+                            && Some(range.end) == end
+                            && range.end <= info.payload_len();
+                        reading.labeled &= first == info && placed;
                         reading.matched &= asked & reading.pattern.matches(chunk.bytes());
                         reading.seen += chunk.bytes().len();
                         if keep {
@@ -445,7 +462,10 @@ impl<'t, 's, 'a, R: Rig<'a>> Journaled<'t, 's, 'a, R> {
 fn judge(reading: &Reading, info: Option<VerifiedReadInfo>, status: ReadStatus) -> Outcome {
     let Class { metadata, body } = reading.class;
     let length = reading.class.staged();
-    if !reading.matched || reading.seen > length {
+    // Behind a first chunk the read's end states that chunk's information, as the cell's ordinary arm holds it.
+    let relabeled = reading.first.is_some_and(|first| info != Some(first));
+    let kept = reading.matched && reading.labeled && !relabeled;
+    if !kept || reading.seen > length {
         return tenure_form::mismatched();
     }
     let Some(info) = info.filter(|_| status == ReadStatus::Complete) else {

@@ -29,7 +29,7 @@ use crate::storage::recovery::delta::{Assembler, Block, Record, open as block_op
 use crate::storage::warm_cycle::Rig;
 use crate::storage::{
     CaptureError, CommandToken, DeviceStatus, EXTENT_PAYLOAD, IO_UNIT, MetadataOutcome, Operation,
-    RefusalReason, Storage, SubmitRefusal,
+    ReadEvent, RefusalReason, Storage, SubmitRefusal,
 };
 
 pub(super) const SEED: u64 = 6;
@@ -1369,6 +1369,98 @@ fn a_get_whose_second_and_third_chunks_change_places_reads_mismatched() {
         (changed, made),
         (tenure_form::mismatched(), true),
         "the last two"
+    );
+}
+
+/// One tenure over the shape with a read-ahead of two commands: fills key 1 at version 1 under the class `class`, gets it with no change, which must read `Hit`, and gets it again with each event of the rig's steps handed to `turn`. Returns the chunks that the first get was handed and the second get's outcome.
+fn turned_get(class: usize, turn: &mut dyn for<'e> FnMut(&mut ReadEvent<'e>)) -> (usize, Outcome) {
+    let shape = ahead();
+    let plan = Planned::new(&shape, blocks(&shape, RECORDS).unwrap()).unwrap();
+    let (dir, arena) = (Dir::new(), shape.arena(TestPlatform::heap(4096)));
+    let mut sim = Sim::shaped(&arena, &shape);
+    let mut rig = Latching::<0>::over(&mut sim);
+    let chunks = Rc::clone(&rig.chunks);
+    let of = |op: Op| Request {
+        op,
+        key: 1,
+        version: 1,
+        class,
+    };
+    let ended = tenured(
+        &mut rig,
+        None,
+        dir.path(),
+        &plan,
+        &mut || Ok(()),
+        |rig, tenure| {
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
+            assert_eq!(sent(&mut ops, &[of(Op::Fill)]), [Outcome::Acked]);
+            let before = chunks.get();
+            assert_eq!(sent(&mut ops, &[of(Op::Get)]), [Outcome::Hit]);
+            let whole = chunks.get() - before;
+            drop(ops);
+            rig.turn = Some(turn);
+            let mut ops = Journaled::new(rig, tenure, SEED).unwrap();
+            let changed = sent(&mut ops, &[of(Op::Get)])[0];
+            drop(ops);
+            rig.turn = None;
+            Ok((whole, changed))
+        },
+    );
+    assert_eq!((ended.exit(), ended.cut), (0, None));
+    ended.ran.expect("the run's value")
+}
+
+/// A hit's chunks are held to contiguous ranges and to one response, as the ordinary arm of the cell's operations holds them. A get of an object of the second class, which arrives in more than three chunks, reads `Hit` where the rig changes nothing. Each of the next gets is handed the same bytes in the same order, with a read's end that states the object as it is, and reads `Mismatched`: one whose first, second or last chunk states a range one byte on, one whose second chunk states a range that ends a byte short, and one whose second chunk states another response's information, that of an object of the first class under the same key and version in a tenure of its own, which differs in its split. Operations that held a chunk to the key and the version alone, and the split to the read's end, would read each of them `Hit`, and a span would print a row for a hit whose parts were not shown to be one object's.
+#[test]
+fn a_get_whose_chunk_states_another_range_or_another_response_reads_mismatched() {
+    let (whole, unchanged) = turned_get(1, &mut |_| ());
+    assert!(whole > 3, "premise: the object arrives in {whole} chunks");
+    assert_eq!(unchanged, Outcome::Hit, "no change");
+    let mismatched = tenure_form::mismatched();
+
+    for (nth, on, short) in [(0, 1, 0), (1, 1, 0), (whole - 1, 1, 0), (1, 0, 1)] {
+        let mut seen = 0;
+        let mut moved = |event: &mut ReadEvent<'_>| {
+            if let ReadEvent::Chunk { range, .. } = event {
+                if seen == nth {
+                    *range = range.start + on..range.end + on - short;
+                }
+                seen += 1;
+            }
+        };
+        let ranged = turned_get(1, &mut moved);
+        assert_eq!(
+            ranged,
+            (whole, mismatched),
+            "chunk {nth}: {on} on, {short} short"
+        );
+    }
+
+    let mut other = None;
+    let mut kept = |event: &mut ReadEvent<'_>| {
+        if let ReadEvent::Chunk { info, .. } = event {
+            other.get_or_insert(*info);
+        }
+    };
+    assert_eq!(turned_get(0, &mut kept).1, Outcome::Hit, "the first class");
+    let other = other.expect("a chunk of the first class's object");
+    let mut seen = 0;
+    let mut relabeled = |event: &mut ReadEvent<'_>| {
+        if let ReadEvent::Chunk { info, .. } = event {
+            if seen == 1 {
+                let (own, lent) = (info.identity(), other.identity());
+                assert_eq!((own.key, own.version), (lent.key, lent.version), "premise");
+                assert_ne!(info.body_len(), other.body_len(), "premise: another split");
+                *info = other;
+            }
+            seen += 1;
+        }
+    };
+    assert_eq!(
+        turned_get(1, &mut relabeled),
+        (whole, mismatched),
+        "the split"
     );
 }
 
