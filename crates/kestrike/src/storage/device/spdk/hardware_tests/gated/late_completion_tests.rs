@@ -211,15 +211,9 @@ where
     T: Send,
 {
     let (ordinal, given, keys) = (start.ordinal, start.given, cycle.exercise.keys);
-    cycle.started(ordinal, given);
-    if let Some(boot) = start.boot {
-        let record = start_record(cycle.base(), ordinal, boot, (1_000_000, None, None), true);
-        state::publish(
-            cycle.dir(),
-            &record_name("start", ordinal),
-            record.as_bytes(),
-        )
-        .unwrap();
+    match start.boot {
+        Some(boot) => cycle.started_on(boot, ordinal, given),
+        None => cycle.started(ordinal, given),
     }
     let (kill, stop) = (
         Arc::new(AtomicBool::new(false)),
@@ -1968,6 +1962,9 @@ fn settle_settled_exits_1_at_its_limit_and_2_where_the_cycle_or_the_delay_s_reco
         instant: Some(Instant::Streaming),
         ..Given::default()
     };
+    // A start keeps the record it lodged on its instant, so the case takes the record of no instant away ahead
+    // of the armed record of `streaming`.
+    super::crash_tests::unworded(dir, 1);
     cycle.started(1, &streaming);
     assert_eq!(
         settle(&idle, &[end_us], 1_000),
@@ -2695,7 +2692,7 @@ fn settle_in_either_form_and_quiet_exit_2_ahead_of_any_write_over_an_identity_re
 /// `settle` that ran behind it, of the form and the ask `settled` names.
 fn interrupted(record: Option<Record>, settled: Option<(Form, u64)>) -> Interrupted {
     let armed = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "",
         "instant": "late", "rounds": null, "pace_ms": null,
     });
     let settled = settled.map(|(form, ask)| {
@@ -3017,7 +3014,7 @@ fn a_settled_cycle_with_no_late_terminal_or_a_closed_window_and_a_killed_one_wit
         // So is a start whose armed record names another instant while its owner kept those counts.
         let word = "payload-write-outstanding";
         let armed = json!({
-            "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+            "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "",
             "instant": word, "rounds": null, "pace_ms": null,
         });
         let other = Interrupted {
@@ -3457,7 +3454,7 @@ fn behind_late_other_bytes_stand_ahead_of_the_record_s_rules_those_ahead_of_a_fa
     // with other bytes, which the reuse named or the standing check read, fails a cycle whose start left no
     // record, and with no such hit that cycle is no result.
     let armed = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "",
         "instant": "payload-write-outstanding", "rounds": null, "pace_ms": null,
     });
     let held = Interrupted {
@@ -3618,7 +3615,7 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
         "behind late an owed fill that missed prints its failing result ahead of the event's rule"
     );
     let armed = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "",
         "instant": "streaming", "rounds": 1, "pace_ms": 0,
     });
     let streaming = Interrupted {
@@ -4317,6 +4314,8 @@ fn checks_behind_a_distant_last_start() {
         &delay,
         |_| {
             let unmarked = read(check(exercise));
+            // Start 1 as a start that was given `late` leaves its records: the armed record alone.
+            super::crash_tests::unworded(dir, 1);
             let lodged = Armed::lodged(dir, base, 1, &late(TIMEOUT_US));
             (unmarked, lodged, read(check(exercise)))
         },
@@ -5320,6 +5319,9 @@ fn a_reuse_behind_late_goes_on_past_an_error_and_takes_no_row_for_it_and_any_oth
                         instant: Some(Instant::Streaming),
                         ..Given::default()
                     };
+                    // The start's records as a start that was given `streaming` leaves them.
+                    let last = super::super::cell::exercise::last_start(dir).unwrap();
+                    super::crash_tests::unworded(dir, last);
                     let armed = super::commands::armed(exercise, &streaming);
                     assert_eq!(armed, 0, "the armed record of another instant");
                 }
@@ -6249,11 +6251,18 @@ fn second_tenure_of_the_marks_case(
                 [false, true, true],
                 [false, false, false],
             ];
-            let marks = combinations.map(|[armed, counted, settled]| {
+            // The record on the instant of start 1: its armed record of `late`, or in its place the record of
+            // a start that was given no instant, which is what a gated start with no armed record leaves.
+            let word = |armed: bool| {
+                cut(0);
+                super::crash_tests::unworded(dir, 1);
                 match armed {
                     true => put(0, &texts[0]),
-                    false => cut(0),
+                    false => Armed::lodged(dir, &exercise.base, 1, &Given::default()).unwrap(),
                 }
+            };
+            let marks = combinations.map(|[armed, counted, settled]| {
+                word(armed);
                 let owner = if counted { &record } else { &uncounted };
                 put(1, &line(owner));
                 match settled {
@@ -6262,9 +6271,16 @@ fn second_tenure_of_the_marks_case(
                 }
                 read(check(exercise))
             });
+            // Start 1 with no record on its instant at all, beside the counts and the settle record.
+            cut(0);
+            super::crash_tests::unworded(dir, 1);
+            put(1, &line(&record));
+            put(2, &stated(&record));
+            let wordless = read(check(exercise));
+            let marks = (marks, wordless);
             // Even with a matching settle digest, the reader rejects the interrupted start's owner record if
             // `owed` exceeds `acked` or `session` differs from the open record's `session`.
-            put(0, &texts[0]);
+            word(true);
             let mut overdrawn = record.clone();
             overdrawn.owed = overdrawn.acked + 1;
             let mut estranged = record.clone();
@@ -6355,7 +6371,16 @@ fn second_tenure_of_the_marks_case(
     );
     // A settle record beside no armed record of late is read by no command, so its combination is judged as
     // the one with no mark; the case of the first tenure shows the refusal of `settle` that keeps one from
-    // being written.
+    // being written. A start with no armed record here left the record of a start that was given no instant.
+    let (marks, wordless) = marks;
+    assert!(
+        no_result(
+            &wordless,
+            "start 1 left neither cell-armed.1 nor cell-given.1"
+        ),
+        "an interrupted start whose record on its instant is gone is no start that was given none: \
+         {wordless:?}"
+    );
     let reasons = [
         Some("no settle stated the cycle's form"),
         Some("no settle stated the cycle's form"),

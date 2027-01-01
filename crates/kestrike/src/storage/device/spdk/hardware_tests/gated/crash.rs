@@ -1241,7 +1241,9 @@ impl Interrupted {
     /// # Errors
     ///
     /// `read` returns the refusal of a record it reads, and an error for an owner's record of another session
-    /// than the start's open names. It returns an error for a record whose act in flight is neither a fill nor
+    /// than the start's open names. It reads what the start was given as [`instants::given_to`] does, so it
+    /// returns an error for a gated start that left neither record on its instant, or both, and for a record
+    /// there that states another start record than the one that stands. It returns an error for a record whose act in flight is neither a fill nor
     /// an invalidation, an answer's and a hold's alike: the owner's wire counts those two in flight and no
     /// other act, so no watch writes a `get` there. The refusal names the record and none of its text. It returns an error for a hold's record, one with no ask's number, that the
     /// watch of that start writes at no hold: of a start that holds no armed record, of a start whose armed
@@ -1287,7 +1289,7 @@ impl Interrupted {
                 record_name("instant", ordinal)
             ));
         }
-        let armed = Armed::read(dir, base, ordinal)?;
+        let armed = instants::given_to(dir, base, (ordinal, &opening))?;
         let name = record_name("instant", ordinal);
         if let Some(record) = &record {
             flown(record, ordinal)?;
@@ -2017,7 +2019,7 @@ pub(super) fn reusing_with<C: Call>(
         if let Some(interrupted) = &interrupted {
             interrupted.halved(exercise.keys)?;
         }
-        let armed = Armed::read(dir, base, last)?;
+        let armed = instants::given_to(dir, base, (last, &opening))?;
         let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
         Ok((pattern, (last, late), opening, interrupted, stands))
     });
@@ -2993,11 +2995,12 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 ///
 /// # Errors
 ///
-/// `behind_late` returns the refusal of a record it reads.
+/// `behind_late` returns the refusal of a record it reads, as [`instants::given_to`] reads what the earlier
+/// start was given.
 fn behind_late(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
     match instants::earlier(dir, base, last)? {
-        Some((earlier, _)) if end_status(dir, earlier, base)? != Some(0) => {
-            let armed = Armed::read(dir, base, earlier)?;
+        Some((earlier, opening)) if end_status(dir, earlier, base)? != Some(0) => {
+            let armed = instants::given_to(dir, base, (earlier, &opening))?;
             Ok(armed.is_some_and(|armed| armed.instant == Instant::Late))
         }
         _ => Ok(false),

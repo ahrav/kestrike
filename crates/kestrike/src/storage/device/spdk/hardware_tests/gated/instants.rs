@@ -34,6 +34,12 @@
 //!   order besides, which lets one pass start or lets the held one go on.
 //! - EARLIER-ARMS-NOTHING: a start behind an earlier accepted open of its cycle arms no hold; its owner states the
 //!   reuse of the earlier start's recorded ranges.
+//! - ONE-WORD: a gated start leaves exactly one record on its instant, which its owner's entry lodges under the
+//!   owner lock, ahead of its tenure record: the armed record of a start that was given an instant, or the record
+//!   of a start that was given none ([`GIVEN`]). Each states the digest of the start's own record. So a reader
+//!   that holds an accepted open of a gated start tells a start that was given no instant from one whose
+//!   record is gone, and refuses a start that left neither record or both, and a record of another launch at
+//!   the same ordinal ([`given_to`]).
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -50,13 +56,14 @@ use super::super::cell::inputs::{Base, Reader};
 use super::super::cell::ops::Op;
 use super::super::cell::owner::{FORM, Opened};
 use super::super::cell::pattern::{Fate, Pattern};
-use super::super::cell::rules::Opening;
+use super::super::cell::rules::{Composition, Opening};
 use super::super::cell::said;
 use super::super::cell::state;
 use super::instant::Instant as State;
 use super::late_completion::{self, Keeping, Late};
 use super::ops::Counts;
 use super::pass::{Order, Pass, Passing, Stage};
+use super::reading::launched;
 use super::takeover::{Form, TAKEOVER};
 use crate::storage::checkpoint::LostTries;
 use crate::storage::lenses::{HeldExtent, SlotFact};
@@ -500,7 +507,8 @@ pub(crate) fn refilled(acts: &Pattern) -> u64 {
 /// # Errors
 ///
 /// `recorded` returns an error that names the record and none of its text: for an entry it cannot read, for text
-/// that is no JSON object, for a record of another form, run, cycle or ordinal, for one that lacks a member of `T`
+/// that is no JSON object, for a record of another form, run, cycle or ordinal, a record of its kind's former
+/// form among them ([`formed`]), for one that lacks a member of `T`
 /// or holds one outside it, and for text that is another than `line`'s rendering of the record read (padded or
 /// on several lines, a member twice, members in another order, an absent member that reads as none).
 pub(crate) fn recorded<T: DeserializeOwned + Serialize>(
@@ -539,7 +547,7 @@ pub(crate) fn recorded_within<T: DeserializeOwned + Serialize>(
     let text = text.ok_or_else(|| unread(io::ErrorKind::InvalidData))?;
     let unformed = || format!("{name} is no record");
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|_| unformed())?;
-    let own = value["form"].as_u64() == Some(FORM)
+    let own = value["form"].as_u64() == Some(formed(kind))
         && value["ordinal"].as_u64() == Some(ordinal)
         && value["run"].as_str() == Some(&base.run)
         && value["cycle"].as_u64() == Some(base.cycle);
@@ -559,6 +567,39 @@ pub(crate) fn line(record: &impl Serialize) -> String {
     let mut line = serde_json::to_string(record).unwrap_or_default();
     line.push('\n');
     line
+}
+
+/// The form of the armed record, which states the digest of its start's record. The record of the form before
+/// it stated no start and the cell's own form number.
+const ARMED_FORM: u64 = 2;
+
+/// The kind of the record that a gated start leaves where it was given no instant: `cell-given.<ordinal>`.
+pub(crate) const GIVEN: &str = "given";
+
+/// The form number that a record of `kind` states: the armed record's own, and the cell's for every other
+/// kind. So [`recorded`] refuses an armed record of the former form as one of another form.
+fn formed(kind: &str) -> u64 {
+    match kind {
+        "armed" => ARMED_FORM,
+        _ => FORM,
+    }
+}
+
+/// `own_start` holds the record of `kind` of start `ordinal`, which states the digest `started`, to the start
+/// record that stands at that ordinal, by the reader that the record of a takeover's form is held by
+/// ([`launched`]): a start behind a wipe that left the record draws the same ordinal again.
+///
+/// # Errors
+///
+/// An error that names the record, where the start record that stands has another digest or does not read.
+fn own_start(dir: &Path, kind: &str, ordinal: u64, started: &str) -> Result<(), String> {
+    if launched(dir, ordinal).as_deref() == Some(started) {
+        return Ok(());
+    }
+    Err(format!(
+        "{} states another start record than the one that stands at its ordinal",
+        record_name(kind, ordinal)
+    ))
 }
 
 /// A case's hook of a reader of the open records, which takes the reader's name.
@@ -632,6 +673,10 @@ fn witnesses() -> impl Iterator<Item = &'static str> {
 /// the stream check admits the start, the watch arms and the crash commands see no interruption. A result from
 /// such a directory is no evidence of a predecessor, a stream or a hold.
 ///
+/// A reader that asks the start that the lookup answers for what it was given asks for that start's record on
+/// its instant only where the open names the cache's own owner ([`given_to`]): the fixture owner lodges no such
+/// record, so a cycle that mixes the two owners reads as it did.
+///
 /// The lookup lists the counted records first and the open records second, and runs the thread's [`BETWEEN`]
 /// hook behind the last listing of a counted kind and ahead of the open records' listing. A `start` reads the
 /// lookup under no lock that holds an owner off, and each counted record is published behind the open record of
@@ -704,24 +749,26 @@ pub(crate) fn earlier(
 }
 
 /// `same_stream` holds the start that comes next in `dir` to what sized the tenure of the start it stands
-/// behind. It accepts `given` where [`earlier`] finds no such start, and where `given` and that start's armed
-/// record agree in the two things that size a tenure, as [`Given::refills`] reads them: whether the instant is
-/// `late`, which holds one round of `reuse`, and the stream's rounds, which are none where that start holds no
-/// armed record or the record of a held instant. An accepted start that was given an instant holds its armed
-/// record, since its owner's command lodges the record ahead of its tenure. A held word, a pace and a timeout
+/// behind. It accepts `given` where [`earlier`] finds no such start, and where `given` and that start's word
+/// agree in the two things that size a tenure, as [`Given::refills`] reads them: whether the instant is
+/// `late`, which holds one round of `reuse`, and the stream's rounds, which are none where that start was given
+/// no instant or a held one. It reads that start's word as [`given_to`] reads it: an accepted gated start
+/// left exactly one record on its instant, since its owner's command lodges the record ahead of its tenure, so
+/// a start whose record is gone is told from one that was given no instant. A held word, a pace and a timeout
 /// size none, so a start given `late` behind a start armed with `late` is accepted whatever its timeout.
 ///
 /// # Errors
 ///
-/// `same_stream` returns the failure of the start history's scan, [`earlier`]'s error, [`Armed::read`]'s refusal
-/// of the earlier start's record, and, for another stream or where one of the two starts alone has `late`, a
+/// `same_stream` returns the failure of the start history's scan, [`earlier`]'s error, [`given_to`]'s refusal
+/// of the earlier start's records, an accepted gated start that left neither record or both among them, and,
+/// for another stream or where one of the two starts alone has `late`, a
 /// refusal that names the instant's and the rounds' variables, the earlier start and what each was armed with.
 pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), String> {
     let last = last_start(dir).map_err(|error| format!("the start history: {:?}", error.kind()))?;
-    let Some((before, _)) = earlier(dir, base, last.saturating_add(1))? else {
+    let Some((before, opening)) = earlier(dir, base, last.saturating_add(1))? else {
         return Ok(());
     };
-    let armed = Armed::read(dir, base, before)?.map_or((false, 0), |armed| {
+    let armed = given_to(dir, base, (before, &opening))?.map_or((false, 0), |armed| {
         (armed.instant == Instant::Late, armed.rounds.unwrap_or(0))
     });
     let given = (given.instant == Some(Instant::Late), given.streamed());
@@ -743,8 +790,10 @@ pub(crate) fn same_stream(dir: &Path, base: &Base, given: &Given) -> Result<(), 
     ))
 }
 
-/// The record `cell-armed.<ordinal>` of a gated start that was given an instant: the word, and beside `streaming`
-/// the stream's rounds and pace.
+/// The record `cell-armed.<ordinal>` of a gated start that was given an instant: the digest of that start's own
+/// record, the word, and beside `streaming` the stream's rounds and pace. `started` is the SHA-256 of the
+/// start's record, as the record of a takeover's form states it: a start behind a wipe that left this record
+/// draws the same ordinal again.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Armed {
@@ -752,22 +801,88 @@ pub(crate) struct Armed {
     run: String,
     cycle: u64,
     ordinal: u64,
+    started: String,
     pub(crate) instant: Instant,
     pub(crate) rounds: Option<u64>,
     pub(crate) pace_ms: Option<u64>,
 }
 
-impl Armed {
-    /// The record of start `ordinal` that was given `given`; `None` for a start that was given no instant. It takes
-    /// a `Given` that [`Given::read`] admitted, as both command routes build theirs.
-    pub(crate) fn of((base, ordinal): (&Base, u64), given: &Given) -> Option<Self> {
-        let instant = given.instant?;
-        let streaming = instant == Instant::Streaming;
-        Some(Self {
+/// The record `cell-given.<ordinal>` of a gated start that was given no instant: the digest of that start's
+/// own record and nothing else. A gated start leaves exactly one record on its instant, this one or the armed
+/// record, so a reader tells a start that was given none from one whose record is gone. The owner's entry
+/// lodges it ahead of the tenure record, so it shows no entered tenure, and it is no mark of a crash exercise:
+/// a plain start leaves it, and [`crashless`] does not count it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unarmed {
+    form: u64,
+    run: String,
+    cycle: u64,
+    ordinal: u64,
+    started: String,
+}
+
+impl Unarmed {
+    fn of((base, ordinal): (&Base, u64), started: &str) -> Self {
+        Self {
             form: FORM,
             run: base.run.clone(),
             cycle: base.cycle,
             ordinal,
+            started: started.to_owned(),
+        }
+    }
+
+    /// `read` is whether the record of start `ordinal` stands, as [`recorded`] reads it.
+    ///
+    /// # Errors
+    ///
+    /// [`recorded`]'s error, and [`own_start`]'s for a record of another start than the one whose record
+    /// stands at `ordinal`.
+    fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<bool, String> {
+        match recorded::<Self>(dir, GIVEN, ordinal, base)? {
+            Some(given) => own_start(dir, GIVEN, ordinal, &given.started).map(|()| true),
+            None => Ok(false),
+        }
+    }
+}
+
+/// `given_to` is what the start `ordinal` was given, whose open record reads `opening`: its armed record, or
+/// `None` for a start that was given no instant. Where the open was accepted and names the cache's own owner,
+/// a gated owner entered the start and lodged exactly one record on its instant, so the answer is
+/// [`Armed::worded`]'s, which refuses a start that left neither record. The fixture owner lodges neither
+/// record, and a refused open can stand for a start whose owner ended ahead of its entry: behind those the
+/// answer is the armed record where one stands, as [`Armed::read`] reads it, and else none.
+///
+/// # Errors
+///
+/// As [`Armed::worded`] behind an accepted open of a gated owner, and as [`Armed::read`] behind every other.
+pub(crate) fn given_to(
+    dir: &Path,
+    base: &Base,
+    (ordinal, opening): (u64, &Opening),
+) -> Result<Option<Armed>, String> {
+    match (opening.open, opening.composition) {
+        (Opened::Warm | Opened::Cold, Composition::Cache { .. }) => {
+            Armed::worded(dir, base, ordinal)
+        }
+        _ => Armed::read(dir, base, ordinal),
+    }
+}
+
+impl Armed {
+    /// The record of start `ordinal` that was given `given`, where `started` is the digest of that start's own
+    /// record; `None` for a start that was given no instant. It takes a `Given` that [`Given::read`] admitted,
+    /// as both command routes build theirs.
+    pub(crate) fn of((base, ordinal): (&Base, u64), started: &str, given: &Given) -> Option<Self> {
+        let instant = given.instant?;
+        let streaming = instant == Instant::Streaming;
+        Some(Self {
+            form: ARMED_FORM,
+            run: base.run.clone(),
+            cycle: base.cycle,
+            ordinal,
+            started: started.to_owned(),
             instant,
             rounds: streaming.then_some(given.rounds),
             pace_ms: streaming.then_some(given.pace_ms),
@@ -775,13 +890,16 @@ impl Armed {
     }
 
     /// `read` returns the armed record of start `ordinal`, as [`recorded`] reads it, and `None` where no armed
-    /// record stands: the start was given no instant, or its owner's command ended ahead of the record.
+    /// record stands: the start was given no instant, its owner's command ended ahead of the record, or the
+    /// record is gone. [`Armed::worded`] tells the first from the others for a start whose open was accepted.
     ///
     /// # Errors
     ///
-    /// `read` returns [`recorded`]'s error, and an error for a record that no start that [`Given::read`] admitted
+    /// `read` returns [`recorded`]'s error, a record of the former form among them, which stated no start;
+    /// an error for a record that no start that [`Given::read`] admitted
     /// writes: `streaming` with no rounds, no pace or a stream that [`stream_admitted`] refuses, and a held instant
-    /// with either.
+    /// with either; and [`own_start`]'s error for a record of another start than the one whose record stands
+    /// at `ordinal`.
     pub(crate) fn read(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
         let armed: Option<Self> = recorded(dir, "armed", ordinal, base)?;
         let whole = |armed: &Self| match (armed.instant, armed.rounds, armed.pace_ms) {
@@ -796,7 +914,33 @@ impl Armed {
                 "{} states a stream that its instant does not hold",
                 record_name("armed", ordinal)
             )),
-            armed => Ok(armed),
+            Some(armed) => own_start(dir, "armed", ordinal, &armed.started).map(|()| Some(armed)),
+            None => Ok(None),
+        }
+    }
+
+    /// `worded` is the word of the gated start `ordinal` whose open was accepted: its armed record, or `None`
+    /// where the record of a start that was given no instant stands in its place. The owner's entry lodged one
+    /// of the two under the owner lock, ahead of its tenure record.
+    ///
+    /// # Errors
+    ///
+    /// [`Armed::read`]'s error and the other record's, and an error that names both records where neither
+    /// stands, so that a record that is gone does not read as no instant, and where both stand.
+    pub(crate) fn worded(dir: &Path, base: &Base, ordinal: u64) -> Result<Option<Self>, String> {
+        let armed = Self::read(dir, base, ordinal)?;
+        let unarmed = Unarmed::read(dir, base, ordinal)?;
+        let (name, other) = (record_name("armed", ordinal), record_name(GIVEN, ordinal));
+        match (armed, unarmed) {
+            (Some(armed), false) => Ok(Some(armed)),
+            (None, true) => Ok(None),
+            (None, false) => Err(format!(
+                "start {ordinal} left neither {name} nor {other}: its open was accepted, and the owner of a gated \
+                 start lodges one of the two, where the owner of a returned host's start lodges neither"
+            )),
+            (Some(_), true) => Err(format!(
+                "{name} and {other} both stand, and a gated start leaves one of the two"
+            )),
         }
     }
 
@@ -808,49 +952,76 @@ impl Armed {
             && (self.instant != Instant::Streaming || (self.rounds, self.pace_ms) == stream)
     }
 
-    /// `unopposed` looks at the armed record's name of start `ordinal` and writes nothing. It passes a name with no
-    /// entry, and an entry that reads as the record of `given`.
+    /// `unopposed` looks at the two names of the records on the instant of start `ordinal` and writes nothing.
+    /// It passes where no entry stands at either, and where the one entry that stands reads as the record that
+    /// this start leaves: the armed record of `given`, or the record of a start that was given no instant,
+    /// each with the digest of the start record that stands at `ordinal`.
     ///
     /// # Errors
     ///
     /// `unopposed` returns [`recorded`]'s error, and an error that names the record: for the record of another
-    /// instant or stream, and for each record where the start was given no instant.
+    /// start, instant or stream, for a record that stands where the start was given the other one, and where
+    /// both stand.
     pub(super) fn unopposed(
         dir: &Path,
         base: &Base,
         ordinal: u64,
         given: &Given,
     ) -> Result<(), String> {
-        let own = Self::of((base, ordinal), given);
-        let name = record_name("armed", ordinal);
-        match recorded::<Self>(dir, "armed", ordinal, base)? {
-            None => Ok(()),
-            standing if standing == own => Ok(()),
-            _ if own.is_none() => Err(format!("{name} stands, and its start is given no instant")),
-            _ => Err(format!("{name} holds another record than this start's")),
+        let (name, other) = (record_name("armed", ordinal), record_name(GIVEN, ordinal));
+        let started = launched(dir, ordinal);
+        let of = (base, ordinal);
+        let own = (started.as_deref()).and_then(|started| Self::of(of, started, given));
+        let unarmed = (started.as_deref()).map(|started| Unarmed::of(of, started));
+        let unarmed = unarmed.filter(|_| given.instant.is_none());
+        let standing = (
+            recorded::<Self>(dir, "armed", ordinal, base)?,
+            recorded::<Unarmed>(dir, GIVEN, ordinal, base)?,
+        );
+        match standing {
+            (None, None) => Ok(()),
+            (Some(_), Some(_)) => Err(format!(
+                "{name} and {other} both stand, and a gated start leaves one of the two"
+            )),
+            (standing @ Some(_), None) if standing == own => Ok(()),
+            (None, standing @ Some(_)) if standing == unarmed => Ok(()),
+            (Some(_), None) if given.instant.is_none() => {
+                Err(format!("{name} stands, and its start is given no instant"))
+            }
+            (None, Some(_)) if given.instant.is_some() => {
+                Err(format!("{other} stands, and its start is given an instant"))
+            }
+            (Some(_), None) => Err(format!("{name} holds another record than this start's")),
+            (None, Some(_)) => Err(format!("{other} holds another record than this start's")),
         }
     }
 
-    /// `lodged` publishes the armed record of start `ordinal` that was given `given`, and none for a start that
-    /// was given no instant. It is the record's first write: an entry that stands at the record's name stays, and
-    /// counts as written only where it reads as the record this start writes. The owner's entry lodges the record
-    /// under the owner lock and ahead of its tenure record, so an accepted open of a start with an instant stands
-    /// beside its armed record, and an owner that is refused ahead of that step leaves none. The start lodges it again
-    /// behind its launch.
+    /// `lodged` publishes the one record on the instant of start `ordinal` that was given `given`: the armed
+    /// record, or for a start that was given no instant the record that says so (`cell-given.<ordinal>`), each
+    /// with the digest of the start record that stands at `ordinal`. It is the record's first write: an entry
+    /// that stands at the record's name stays, and counts as written only where it reads as the record this
+    /// start writes. The owner's entry lodges the record under the owner lock and ahead of its tenure record,
+    /// so an accepted open of a gated start stands beside exactly one of the two, and an owner that is refused
+    /// ahead of that step leaves neither. The start lodges the armed record again behind its launch.
     ///
     /// # Errors
     ///
-    /// `lodged` returns an error that names the record: for a stream outside the domain that [`Given::streams`]
-    /// holds, with nothing written; for an entry that reads as another record than this start's; for an entry that
-    /// stands where the start was given no instant; and the kind of the publication's failure.
+    /// `lodged` returns [`Armed::unopposed`]'s error, with nothing written: for an entry at either name that is
+    /// not this start's. It returns an error that names the record for a start record that does not read, for
+    /// a stream outside the domain that [`Given::streams`] holds, with nothing written, and the kind of the
+    /// publication's failure.
     pub(crate) fn lodged(
         dir: &Path,
         base: &Base,
         ordinal: u64,
         given: &Given,
     ) -> Result<(), String> {
-        let Some(record) = Self::of((base, ordinal), given) else {
-            return Self::unopposed(dir, base, ordinal, given);
+        Self::unopposed(dir, base, ordinal, given)?;
+        let started = launched(dir, ordinal)
+            .ok_or_else(|| format!("{} does not read", record_name("start", ordinal)))?;
+        let of = (base, ordinal);
+        let Some(record) = Self::of(of, &started, given) else {
+            return lodged_once(dir, GIVEN, of, &Unarmed::of(of, &started));
         };
         let name = record_name("armed", ordinal);
         if let Err(why) = given.streams() {
@@ -858,7 +1029,7 @@ impl Armed {
                 "{name} is not written for a stream that no start admits: {why}"
             ));
         }
-        lodged_once(dir, "armed", (base, ordinal), &record)
+        lodged_once(dir, "armed", of, &record)
     }
 }
 
@@ -918,7 +1089,9 @@ const CRASH_KINDS: [&str; 7] = [
 /// ordinal, which is above 0. The check of the reading exercise calls it: that check judges by the cell's rule and by a
 /// reading, and neither knows a miss that a recovery owes, so over a crash exercise's cycle it could print a
 /// passing result beside such a miss. `crashless` passes a directory that holds no such record, which states
-/// nothing of the cycle there: an exercise leaves these records only as far as it ran.
+/// nothing of the cycle there: an exercise leaves these records only as far as it ran. The record of a start
+/// that was given no instant ([`GIVEN`]) is none of these kinds: each plain gated start leaves one, and the
+/// reading exercise's cycle is made of such starts.
 ///
 /// # Errors
 ///

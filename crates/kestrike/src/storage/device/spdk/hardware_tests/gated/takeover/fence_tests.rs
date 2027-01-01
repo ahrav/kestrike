@@ -1259,6 +1259,10 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
     };
     // Each row in the arm `event` and in the arm `control`.
     let mut expected = vec![[(1, "withheld"), (0, "holds")]; WITHHELD];
+    // Another launch's record under the ordinal of start 1 withholds the result in `control` as well: the
+    // record on that start's instant states the digest of the start record that its owner entered by.
+    // It is the row of `("start", 1)`, the twenty-seventh.
+    expected[26] = [(1, "withheld"); 2];
     expected.extend([[(0, "check:overwrite"); 2], [(0, "check:readback"); 2]]);
     expected.extend([[(0, "holds"); 2]; 3]);
     let expected: Vec<_> = expected
@@ -1338,7 +1342,9 @@ fn an_armed_check_is_a_result_only_behind_the_restart_s_fence_and_fails_by_the_e
         "cell-overwrite.2 does not state the start record",
         "cell-readback.2 does not state the start record",
         "cell-fence.2 holds other members",
-        "cell-pending.1 does not state the start record",
+        // Another launch's record under the ordinal of start 1: the record on that start's instant states the
+        // former one, and its reader stands ahead of the takeover's.
+        "cell-given.1 states another start record than the one that stands at its ordinal",
         "the readback of start 2 names the overwrite of ask",
         "the readback of start 2 names the overwrite of ask",
         "the readback of start 2 names the overwrite of ask",

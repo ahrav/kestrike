@@ -35,9 +35,12 @@ use super::crash::{
 };
 use super::hold::Arming;
 use super::instant_tests::heard;
-use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
+use super::instants::{
+    Armed, GIVEN, Given, Instant, Record, Watch, line, recorded, refilled, watching,
+};
 use super::owner::{SERVICING, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape};
+use super::reading::launched;
 use super::reading_tests::By;
 use super::successor::Taking;
 use super::successor_tests::local;
@@ -102,14 +105,22 @@ impl Cycle {
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
-    /// and ready records, the armed record of a start that was given an instant, and the record of a takeover's form.
+    /// and ready records, the one record on the start's instant, which is the armed record of a start that was
+    /// given an instant and else the record of a start that was given none, and the record of a takeover's form.
     pub(super) fn started(&self, ordinal: u64, given: &Given) {
+        self.started_on(FIRST_BOOT, ordinal, given);
+    }
+
+    /// [`Cycle::started`] for a start of the boot `boot`: the records on the start's instant and of its form
+    /// state the digest of the start record that names that boot.
+    pub(super) fn started_on(&self, boot: &str, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
-        let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
+        let start = start_record(base, ordinal, boot, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
         let tenure = tenure_record(base, ordinal);
         state::publish(dir, &record_name("tenure", ordinal), tenure.as_bytes()).unwrap();
         readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
+        Armed::lodged(dir, base, ordinal, given).unwrap();
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
@@ -2240,7 +2251,7 @@ fn a_suffix_hold_s_record_whose_persisted_prefix_reached_the_head_refuses_the_re
             instant: Some(Instant::SuffixWrite),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let answer = Record::read(dir, base, 1).unwrap();
         let mut hold = answer.expect("the answer to the fill's ask");
         hold.instant = Instant::SuffixWrite.word().to_owned();
@@ -3610,12 +3621,14 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
         let clean = || {
             let ended = end_record(base, 1, Ended::Clean);
             state::publish(dir, &end, ended.as_bytes()).unwrap();
-            Armed::lodged(dir, base, 2, &given).unwrap();
+            armed_over(dir, base, 2, &given);
         };
         let killed = || {
             for name in [&end, &armed] {
                 std::fs::remove_file(dir.join(name)).unwrap();
             }
+            // Start 2 again as a start that was given no instant leaves it.
+            Armed::lodged(dir, base, 2, &Given::default()).unwrap();
         };
         let refusals = [
             (
@@ -3796,7 +3809,7 @@ fn a_hold_s_record_of_a_start_with_no_armed_record_refuses_the_reuse_and_the_che
             instant: Some(Instant::SuffixWrite),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &given).unwrap();
+        armed_over(dir, base, 1, &given);
         (unarmed, (reuse(), check(exercise), report()))
     });
     let (reused, (exit, out), report) = unarmed;
@@ -3867,14 +3880,43 @@ fn payload_hold(mut answer: Record) -> Record {
     answer
 }
 
+/// `unworded` removes the record of a start that was given no instant from the ordinal of start `ordinal`,
+/// where the fixture's plain start left one: a case that arms the start behind that takes the record's place.
+pub(super) fn unworded(dir: &Path, ordinal: u64) {
+    let unarmed = dir.join(record_name(GIVEN, ordinal));
+    if unarmed.exists() {
+        std::fs::remove_file(unarmed).unwrap();
+    }
+}
+
+/// `armed_behind` lodges the armed record of the cycle's last start by the start's own route behind its
+/// launch, in the place of the record that the fixture's plain start left: the records of a start that was
+/// given `given` while its owner holds at no instant.
+fn armed_behind(exercise: &Exercise, given: &Given) {
+    let dir = exercise.base.state.as_path();
+    let last = super::super::cell::exercise::last_start(dir).unwrap();
+    unworded(dir, last);
+    assert_eq!(super::commands::armed(exercise, given), 0);
+}
+
+/// `armed_over` lodges the armed record of start `ordinal` as a start that was given `given` leaves it, in the
+/// place of the record that the fixture's plain start left.
+fn armed_over(dir: &Path, base: &Base, ordinal: u64, given: &Given) {
+    unworded(dir, ordinal);
+    Armed::lodged(dir, base, ordinal, given).unwrap();
+}
+
 /// `arm` publishes the armed record of start `ordinal` as a start that was given `instant` writes it, over one
-/// that stands.
+/// that stands and in the place of the record of a start that was given none.
 fn arm(dir: &Path, base: &Base, ordinal: u64, instant: Instant) {
     let given = Given {
         instant: Some(instant),
         ..Given::default()
     };
-    let armed = Armed::of((base, ordinal), &given).expect("the armed record of an instant");
+    unworded(dir, ordinal);
+    let started = launched(dir, ordinal).expect("the start record of the armed start");
+    let armed =
+        Armed::of((base, ordinal), &started, &given).expect("the armed record of an instant");
     let name = record_name("armed", ordinal);
     state::publish(dir, &name, line(&armed).as_bytes()).unwrap();
 }
@@ -5799,7 +5841,7 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let held = |acked: usize, flight: Value| {
             let mut record = held_record(payload.word(), (1, 1), &[]);
             (record.session, record.acked, record.owed) = (session, acked as u64, rows as u64);
@@ -5964,7 +6006,7 @@ fn a_hold_s_count_one_above_its_rows_is_no_result_where_the_recovery_serves_the_
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let mut record = held_record(payload.word(), (1, 1), &[]);
         (record.session, record.acked, record.owed) = (session, rows as u64 + 1, rows as u64);
         state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
@@ -6025,7 +6067,7 @@ fn an_owed_miss_fails_the_cycle_ahead_of_the_refusal_of_an_acknowledged_invalida
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let mut record = held_record(payload.word(), (1, 1), &[]);
         (record.session, record.acked, record.owed) = (session, rows as u64 + 1, rows as u64);
         state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
@@ -6122,7 +6164,7 @@ fn a_hold_s_count_above_its_rows_beside_a_reuse_record_or_a_check_report_of_its_
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let mut record = held_record(payload.word(), (1, 1), &[]);
         (record.session, record.acked, record.owed) = (session, rows as u64 + 1, rows as u64);
         state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
@@ -6329,7 +6371,7 @@ fn a_hold_s_count_above_its_rows_beside_a_reuse_record_of_its_tenure_is_no_resul
                 instant: Some(payload),
                 ..Given::default()
             };
-            Armed::lodged(dir, base, 1, &armed).unwrap();
+            armed_over(dir, base, 1, &armed);
             let mut record = held_record(payload.word(), (1, 1), &[]);
             (record.session, record.acked, record.owed) = (session, rows + 1, rows + 1);
             state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
@@ -6637,7 +6679,7 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let idle = recorded_by(rows, session);
         stated(&idle);
         let failing = check_with(exercise, None, 3);
@@ -9962,7 +10004,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
 
 fn armed(word: &str, rounds: Option<u64>) -> Armed {
     let record = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "",
         "instant": word, "rounds": rounds, "pace_ms": rounds.map(|_| 5),
     });
     serde_json::from_value(record).unwrap()
@@ -12286,7 +12328,7 @@ fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_la
         let mut doubled = Doubled::new();
         let (first, (exit, out, rows), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let (time, readings) = (AtomicU64::new(0), AtomicU64::new(0));
                 let rows = Mutex::new(None);
                 let now = || {
@@ -12369,7 +12411,7 @@ fn a_fill_whose_watcher_gets_no_thread_exits_1_unconnected() {
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let (first, filled, parks) = tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-        assert_eq!(super::commands::armed(exercise, &held), 0);
+        armed_behind(exercise, &held);
         let (made, sent, mut out) = (Cell::new(false), Cell::new(0), Vec::new());
         let counting = |_: &Exercise, _: &Acts, opening: &Opening| {
             made.set(true);
@@ -12419,7 +12461,7 @@ fn a_fill_asks_settles_and_relays_in_the_directory_it_holds_whatever_the_state_p
         let (first, (exit, out, planted), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
                 if instant.is_some() {
-                    assert_eq!(super::commands::armed(exercise, &given), 0);
+                    armed_behind(exercise, &given);
                 }
                 let (swapped, session) = (Mutex::new(None), AtomicU64::new(0));
                 let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
@@ -12549,7 +12591,7 @@ fn a_fill_at_a_held_instant_relays_no_record_of_another_session_and_exits_1_on_a
         let mut doubled = Doubled::new();
         let (first, (exit, out), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let readings = AtomicU64::new(0);
                 let now = || {
                     let reading = readings.fetch_add(1, Ordering::AcqRel) + 1;
@@ -12614,7 +12656,7 @@ fn a_fill_refused_ahead_of_its_first_request_relays_no_record_and_an_admitted_fi
         let mut doubled = Doubled::new();
         let (first, (exit, made, out), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let session = connected(exercise);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = session;
@@ -12732,7 +12774,7 @@ fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_
         let mut doubled = Doubled::new();
         let (first, filled, parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let session = connected(exercise);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = session;
@@ -13643,7 +13685,7 @@ fn seen_in_the_wait(instant: Instant, sees: Sees) {
     let (first, (exit, out, within), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &owned), |kill| {
             if instant.held() {
-                assert_eq!(super::commands::armed(exercise, &given), 0);
+                armed_behind(exercise, &given);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = connected(exercise);
                 if sees == Sees::BelowHalf {
@@ -13805,7 +13847,7 @@ fn ended_at_a_failed_act(refused: bool) {
     let mut doubled = Doubled::new();
     let (first, (exit, out, call, turned, told), parks) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-            assert_eq!(super::commands::armed(exercise, &held), 0);
+            armed_behind(exercise, &held);
             let mut record = held_record(instant.word(), (1, 0), &[]);
             record.session = connected(exercise);
             let name = record_name("instant", 1);
@@ -14168,7 +14210,7 @@ fn a_fill_reads_no_record_ahead_of_its_first_whole_request_and_relays_one_while_
         let mut doubled = Doubled::new();
         let (first, (exit, out, call, taken, waited), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = connected(exercise);
                 let publish = |text: &str| {

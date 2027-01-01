@@ -585,8 +585,9 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
  {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
-    let [stray, armed, other, lost] = behind_two_kills(&cycle, || {
-        // Start 1's record answers its fill's ask, start 2 left no word, and the check runs behind both.
+    let [stray, armed, other, gone, lost] = behind_two_kills(&cycle, || {
+        // Start 1's record answers its fill's ask, each start left the record of a start that was given no
+        // instant, and the check runs behind both.
         let mut answer = Record::read(dir, base, 1).unwrap().unwrap();
         let pass = Passing {
             stage: Some(Stage::Idle),
@@ -617,11 +618,19 @@ fn an_earlier_start_armed_at_an_instant_of_the_pass_withholds_the_result_and_a_p
         arm(dir, base, 1, Instant::Streaming);
         let other = judged();
         std::fs::remove_file(dir.join(record_name("armed", 1))).unwrap();
-        [stray, armed, other, judged()]
+        // Start 1 with no record on its instant, and then with the record of a start that was given none.
+        let gone = judged();
+        Armed::lodged(dir, base, 1, &Given::default()).unwrap();
+        [stray, armed, other, gone, judged()]
     });
     assert_eq!(stray, "start 3 states a pass that no word armed");
     let rule = "start 1 was armed with walk-done, an instant of the capture pass";
     assert!(armed.starts_with(rule), "{armed}");
+    let neither = "start 1 left neither cell-armed.1 nor cell-given.1";
+    assert!(
+        gone.contains(neither),
+        "an interrupted start whose record on its instant is gone is told from one that was given none: {gone}"
+    );
     let refusal =
         "cell-instant.1 states a pass, and start 1 holds no armed record of an instant of the pass";
     for why in [other, lost] {

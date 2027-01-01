@@ -5546,8 +5546,27 @@ fn a_start_behind_an_earlier_start_is_refused_ahead_of_its_launch_where_the_two_
     opened(&cycle, 2, Opened::Cold);
     assert_eq!(
         admitted(&cycle),
+        [false; 5],
+        "start 2 holds an accepted open and no record on its instant: its record may be gone, so the start \
+         behind it is refused whatever it is given"
+    );
+    let lost = ahead(&cycle, &Given::default()).unwrap_err();
+    assert_eq!(
+        lost,
+        "start 2 left neither cell-armed.2 nor cell-given.2: its open was accepted, and the owner of a gated \
+         start lodges one of the two, where the owner of a returned host's start lodges neither"
+    );
+    let unarmed = Given::default();
+    let lodged = super::instants::Armed::lodged(&cycle.state, &cycle.base(), 2, &unarmed);
+    assert_eq!(
+        lodged,
+        Ok(()),
+        "the record of a start that was given no instant"
+    );
+    assert_eq!(
+        admitted(&cycle),
         [true, true, false, false, false],
-        "start 2 holds no armed record, so the start behind it takes no stream and no late"
+        "start 2 was given no instant, so the start behind it takes no stream and no late"
     );
     let refused = ahead(&cycle, &late(200_000)).unwrap_err();
     assert_eq!(

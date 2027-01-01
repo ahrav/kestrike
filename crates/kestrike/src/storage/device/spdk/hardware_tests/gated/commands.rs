@@ -941,12 +941,13 @@ pub(super) fn earlier(
 ///
 /// A start that was given a takeover's form runs over the shape that [`takeover::shortened`] returns. Ahead of every
 /// record of its own, `served` exits 2 for a form that is not the cycle's ([`takeover::same`]) and for an entry at
-/// the armed record's name that is not this start's ([`Armed::unopposed`]).
+/// the name of a record on the start's instant that is not this start's ([`Armed::unopposed`]).
 ///
-/// The owner's entry lodges the form's record and behind it the armed record, under the owner lock and ahead of the
-/// tenure record. An owner whose record is not confirmed there exits 1 with no tenure. So no accepted open of a
-/// start with an instant stands without its armed record, and an owner that its clock, its form or the owner lock
-/// refuses leaves none.
+/// The owner's entry lodges the form's record and behind it the one record on the start's instant, the armed
+/// record or the record of a start that was given none, under the owner lock and ahead of the tenure record. An
+/// owner whose record is not confirmed there exits 1 with no tenure. So no accepted open of a gated start
+/// stands without exactly one of the two, and an owner that its clock, its form or the owner lock refuses
+/// leaves neither.
 ///
 /// Beside `late` the watch keeps the counts of the tenure's late terminals, and `late` with no timeout exits 2
 /// here as it does at the owner's entry, so no tenure that was given `late` runs uncounted.
@@ -1022,8 +1023,9 @@ pub(crate) fn served(
         takeover::lodged(base, ordinal, crash.takeover)?;
         Armed::lodged(&base.state, base, ordinal, crash)
     };
-    // The step leaves the form's record and the armed record, each only where the start was given one.
-    let names = usize::from(crash.takeover.is_some()) + usize::from(crash.instant.is_some());
+    // The step leaves the form's record where the start was given one, and one record on the start's instant:
+    // the armed record, or the record of a start that was given none.
+    let names = usize::from(crash.takeover.is_some()) + 1;
     let exit = commands::owner_held(&exercise.base, ordinal, Some((names, &lodge)), |lock| {
         let clean = tenure(
             exercise,
@@ -2064,7 +2066,8 @@ pub(super) fn behind_launch(exit: i32, exercise: &Exercise, crash: &Given) -> i3
 /// `armed` lodges the armed record of the start that just launched, the state directory's last start, where
 /// `crash` names an instant, as [`Armed::lodged`] does. The owner's entry lodged the record ahead of its tenure,
 /// so the start finds it standing and counts it as written where it reads as the record this start writes. A start
-/// that was given no instant looks at no record here: its owner's entry refused one that stood.
+/// that was given no instant looks at no record here: its owner's entry lodged the record that says so, and
+/// refused an entry at either name that was not its own.
 ///
 /// It exits 0 behind the record and for a start that was given no instant. Where the record is not confirmed it
 /// exits 1 and tells that it did not stop the owner's unit, which stays active with its instant until `stop` or
