@@ -123,10 +123,38 @@ fn twenty_seconds(_: Instant, _: Duration) -> Duration {
     Duration::from_secs(20)
 }
 
-/// `case` returns `false` when the bound expires before the event. `bounded` doubles the bound on each retry and panics if `case` returns `false` at 320 s.
-fn bounded(case: impl FnMut(u64) -> bool) {
-    let mut bounds = std::iter::successors(Some(10), |bound| Some(bound * 2)).take(6);
-    assert!(bounds.any(case), "no bound of 10 s to 320 s held the event");
+/// The time that the attempts of one case take in sum at the most: the attempts that missed, and
+/// the bound of the one that `bounded` tries next. The guard
+/// `the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty` runs every case of
+/// the module once more in one child, which it stops at 300 s, so the attempts of a case have
+/// to end inside them.
+const ATTEMPTS: Duration = Duration::from_secs(200);
+
+thread_local! {
+    /// The time that the missed attempts of the case on this thread took. libtest runs each
+    /// case on a thread of its own.
+    static MISSED: std::cell::Cell<Duration> = const { std::cell::Cell::new(Duration::ZERO) };
+}
+
+/// `case` returns `false` when the bound expires before the event. `bounded` starts at 10 s and
+/// doubles the bound behind each such attempt. It panics where the attempts that missed on the
+/// case's thread and the bound that comes next pass `ATTEMPTS` together.
+fn bounded(mut case: impl FnMut(u64) -> bool) {
+    let mut bound = 10;
+    loop {
+        let begun = Instant::now();
+        if case(bound) {
+            return;
+        }
+        let missed = MISSED.get() + begun.elapsed();
+        MISSED.set(missed);
+        bound *= 2;
+        assert!(
+            missed + Duration::from_secs(bound) <= ATTEMPTS,
+            "no bound under {bound} s held the event, and the attempts that missed took \
+             {missed:?} of the {ATTEMPTS:?} that the attempts of a case may take"
+        );
+    }
 }
 
 /// `missed` holds an attempt whose event stayed out to what a slow start alone does to it: the
