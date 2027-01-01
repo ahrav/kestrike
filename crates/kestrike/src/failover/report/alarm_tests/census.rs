@@ -6,7 +6,8 @@
 //! row's operator, source, signal, window and `again` count and names no row, so a row that joins the catalog is
 //! walked as it stands, and a row whose operator has no series here fails the case. It reads those fields from the
 //! catalog's JSON and asks the evaluator for none of them, so a field that the evaluator misreads moves the firings
-//! and leaves the expected count where the catalog puts it.
+//! and leaves the expected count where the catalog puts it. A firing counts for a row only under the row's own id and
+//! severity; one under another id or severity fails the row's series whatever their count.
 //!
 //! A row that fires once a tenure does so through one of two sets of its series: a row over `entries.retention`
 //! through the one keyed by the activated tenure, and an `above` row of the report through the one keyed by the tenure
@@ -19,7 +20,7 @@ use core::slice;
 use serde_json::Value;
 
 use super::controls::{self, STEP, Step};
-use super::{Deltas, Input, accepted, catalog, evaluate, row, with_value};
+use super::{Deltas, Fired, Input, accepted, catalog, evaluate, row, with_value};
 use crate::failover::report::VolumeEntry;
 use crate::net::ownership::ActivatedEpoch;
 
@@ -217,8 +218,8 @@ impl<'r> Shape<'r> {
         }
     }
 
-    fn fired(&self, shows: &[Shows]) -> usize {
-        evaluate(self.row, &self.compose(shows), Deltas::ResetAware).len()
+    fn fired(&self, shows: &[Shows]) -> Vec<Fired> {
+        evaluate(self.row, &self.compose(shows), Deltas::ResetAware)
     }
 
     /// The firings the row's shape gives over a series. A flip lasts one record under a window of reports, so a
@@ -241,9 +242,18 @@ impl<'r> Shape<'r> {
         }
     }
 
-    /// The refusal of a series over which the row fired `fired` times, `None` where its shape gives that count.
-    fn judge(&self, over: Over, fired: usize) -> Option<String> {
-        let expected = self.expected(over);
+    /// The refusal of a series over which the evaluator raised `fired`, `None` where each firing names the row and
+    /// the severity the catalog gives it and the row's shape gives their count.
+    fn judge(&self, over: Over, fired: &[Fired]) -> Option<String> {
+        let (id, severity) = (&self.row["id"], &self.row["severity"]);
+        let other = (fired.iter()).find(|fired| *id != fired.row || *severity != fired.severity);
+        if let Some(other) = other {
+            let (row, at) = (&other.row, other.severity);
+            return Some(format!(
+                "a firing of {row} at {at} over {over:?}; the row is {id} at {severity}"
+            ));
+        }
+        let (fired, expected) = (fired.len(), self.expected(over));
         let what = match over {
             Over::Standing => "one standing hold",
             Over::Returning if fired < expected => {
@@ -277,12 +287,12 @@ fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_
     let mut refusals = Vec::new();
     for row in catalog()["rows"].as_array().unwrap() {
         let shape = Shape::of(row);
-        let counts: Vec<(Over, usize)> = (shape.series().iter())
+        let counts: Vec<(Over, Vec<Fired>)> = (shape.series().iter())
             .map(|&over| (over, shape.fired(&shape.shows(over))))
             .collect();
         let (id, op) = (row["id"].as_str().unwrap(), shape.op);
         let printed: Vec<String> = (counts.iter())
-            .map(|(over, fired)| format!("{over:?} {fired}"))
+            .map(|(over, fired)| format!("{over:?} {}", fired.len()))
             .collect();
         let (window, flips) = (&row["window"], shape.flips());
         let line = format!(
@@ -290,7 +300,7 @@ fn every_row_fires_over_a_standing_a_returning_and_a_flipping_hold_as_its_shape_
             printed.join(", ")
         );
         println!("{line}");
-        let judged = (counts.iter()).filter_map(|&(over, fired)| shape.judge(over, fired));
+        let judged = (counts.iter()).filter_map(|(over, fired)| shape.judge(*over, fired));
         refusals.extend(judged.map(|refusal| format!("{line}: {refusal}")));
     }
     assert!(refusals.is_empty(), "{}", refusals.join("\n"));
@@ -303,7 +313,7 @@ fn a_standing_hold_cut_by_one_clean_record_is_refused() {
     let shape = Shape::of(&row);
     let mut cut = shape.shows(Over::Standing);
     cut[6] = Clear;
-    let refusal = shape.judge(Over::Standing, shape.fired(&cut)).unwrap();
+    let refusal = shape.judge(Over::Standing, &shape.fired(&cut)).unwrap();
     assert!(
         refusal.contains("fires 2 times over one standing hold"),
         "{refusal}"
@@ -321,10 +331,34 @@ fn a_tenure_row_judged_as_one_that_fires_at_each_start_is_refused() {
     };
     let returning = shape.shows(Over::Returning);
     let refusal = shape
-        .judge(Over::Returning, shape.fired(&returning))
+        .judge(Over::Returning, &shape.fired(&returning))
         .unwrap();
     assert!(
         refusal.contains("stands behind its condition's end"),
         "{refusal}"
     );
+}
+
+/// The judge refuses a firing that names a sibling row, and one at another severity than the row's, where the count
+/// of firings is the one the row's shape gives: the second of the two pages of `report-forged` over a returning hold.
+/// It reads the firings ahead of their count, so a sibling's firing alone is refused by its row.
+#[test]
+fn a_firing_of_another_row_or_severity_is_refused_at_the_expected_count() {
+    let row = row(&catalog(), "report-forged");
+    let shape = Shape::of(&row);
+    let fired = shape.fired(&shape.shows(Over::Returning));
+    assert_eq!(fired.len(), 2);
+    assert_eq!(shape.judge(Over::Returning, &fired), None);
+    let (mut sibling, mut ticket) = (fired.clone(), fired);
+    sibling[1].row = "report-schema".to_owned();
+    ticket[1].severity = "ticket";
+    let alone = vec![sibling[1].clone()];
+    for (fired, names) in [
+        (sibling, "a firing of report-schema at page"),
+        (ticket, "a firing of report-forged at ticket"),
+        (alone, "a firing of report-schema at page"),
+    ] {
+        let refusal = shape.judge(Over::Returning, &fired).unwrap();
+        assert!(refusal.contains(names), "{refusal}");
+    }
 }
