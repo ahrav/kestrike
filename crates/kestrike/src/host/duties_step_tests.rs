@@ -13,7 +13,7 @@ use super::tests::{Filling, records};
 use super::view_tests::{Events, Listing};
 use super::{Duties, Open};
 use crate::failover::records::NamedCheckpoint;
-use crate::failover::records::{Record, ShardRecord};
+use crate::failover::records::{Ancestry, Record, ShardRecord, Suffix};
 use crate::failover::serving::{Cause, Event, State};
 use crate::host::duties::tests::TEST_VIEW_US as VIEW_US;
 use crate::host::lane::tests::bounds;
@@ -2105,7 +2105,7 @@ pub(super) struct Reached {
     pub(super) checks: u64,
     /// The cycles whose stop left the record a certified suffix block above its cut that the next cycle loaded.
     pub(super) suffix_loads: u64,
-    /// Counts cycles that stop with a durable suffix end that the shard record has yet to certify.
+    /// Counts the cycles whose stop leaves a tail ([`leaves_tail`]).
     pub(super) tails: u64,
     pub(super) identity: u64,
 }
@@ -2390,7 +2390,11 @@ pub(super) fn run_cycle_as(
                     return Some(Exit::Rerun(crate::host::Rerun::Planned));
                 }
                 let stopped = roll.is_none() && finished && settled_end(storage).is_some();
-                if stopped && !ended.get() && !certified(&store) {
+                let tenure = owner.tenure().get();
+                if stopped
+                    && !ended.get()
+                    && leaves_tail(&shard_record(&store), tenure, settled_end(storage))
+                {
                     reached.tails += 1;
                 }
                 ended.set(stopped);
@@ -2458,6 +2462,49 @@ pub(super) fn run_cycle_as(
             suffixed,
         ))
     })
+}
+
+/// Whether a stop of `tenure` at the durable end `durable` leaves a block that only a replay past the certified end
+/// reads: a block of the tenure's own reserved range at or above the range's start, the published cut and the
+/// certified end. A block under the cut is in the checkpoint, so a load that leaves the tail out serves its objects.
+fn leaves_tail(record: &ShardRecord, tenure: u64, durable: Option<u64>) -> bool {
+    let own = (record.ancestry.as_slice().last()).filter(|suffix| suffix.session == tenure);
+    own.zip(durable).is_some_and(|(own, durable)| {
+        durable > own.start.max(own.certified).max(record.cut) && durable <= own.end
+    })
+}
+
+/// The rows are `(start, certified, end)` of the tenure's suffix, the cut and the durable end.
+#[test]
+fn a_stop_leaves_a_tail_only_where_a_block_stands_above_the_cut_and_the_certified_end() {
+    let rows = [
+        ((30, 40, 45), 20, 41, true),
+        ((30, 40, 45), 40, 41, true),
+        ((30, 40, 45), 41, 41, false),
+        ((30, 41, 45), 20, 41, false),
+        ((41, 41, 45), 20, 41, false),
+        ((30, 40, 41), 20, 42, false),
+    ];
+    for ((start, certified, end), cut, durable, leaves) in rows {
+        let own = Suffix {
+            session: 9,
+            start,
+            certified,
+            end,
+        };
+        let record = ShardRecord {
+            cut,
+            ancestry: Ancestry::new(&[own]).expect("one suffix"),
+            ..crate::failover::restart::tests::shard_record(3)
+        };
+        let row = format!("{own:?}, cut {cut}, durable end {durable}");
+        assert_eq!(leaves_tail(&record, 9, Some(durable)), leaves, "{row}");
+        assert!(
+            !leaves_tail(&record, 8, Some(durable)),
+            "{row}: another tenure"
+        );
+        assert!(!leaves_tail(&record, 9, None), "{row}: a log at work");
+    }
 }
 
 /// The objects the warm volume holds: 1 to 4, object 2 as the predecessor's suffix replaced it.
@@ -4171,7 +4218,6 @@ fn floor_zero_log(
     write: crate::storage::device::BlockWrite,
     end: u64,
 ) -> (Storage<TestPlatform>, Shared, u64) {
-    use crate::failover::records::{Ancestry, Suffix};
     use crate::failover::restart::tests as restart_tests;
     let session = crate::storage::session_at(3, 3).get();
     let mine = Suffix {
