@@ -57,9 +57,17 @@ fn sent_at_version_13(status: &Status) -> Status {
     }
 }
 
-/// One agent beside two owners, shard 1's of link version 13 and shard 2's of this build, as while a wave runs. Each
-/// report holds an entry of either form, and one failed read and one failed write of each owner raise one ticket
-/// each, by the rows of the form that the owner's own entry states.
+/// One agent beside two owners, one of link version 13 and one of this build, as while a wave runs. Each report
+/// holds an entry of either form, and one failed read and one failed write of each owner raise one ticket each, by
+/// the rows of the form that the owner's own entry states. The older owner holds shard 1 and then shard 2, so that
+/// an evaluator that ends its walk of a report's entries at the first guarded one loses the byte rows' ticket of
+/// shard 2, and the counts rise below the largest byte value as well as onto it, where a row fires with no rise.
+/// Each firing is held whole, by its row, its shard, its report and its severity, so that a firing under another
+/// row's name or at another severity fails the case.
+///
+/// The two statuses and their counts are the case's own: no owner runs a failed command here. The case shows that
+/// the agent and the rows route those observations, each to one ticket, and nothing of how an owner produces them
+/// or of a ticket's delivery.
 #[test]
 fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link_version_13() {
     use crate::failover::detect::tests::clock;
@@ -81,49 +89,64 @@ fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link
             ..serving
         }
     };
-    let (mut agent, mut reader) = (agent(), Reader::default());
-    let inputs: Vec<Input> = ([253, 254].into_iter().zip(0..))
-        .map(|(count, at)| {
-            let now = at * REPORT_US;
-            let inputs = Inputs {
-                statuses: &[sent_at_version_13(&counting(1, count)), counting(2, count)],
-                clock: clock(now),
-                wall_us: 1 + now,
-                ..Inputs::NONE
-            };
-            let bytes = agent.turn(now, inputs).report.expect("a report a period");
-            let report = reader.accept(&bytes, reader_key).unwrap();
-            assert_eq!(report.schema, SCHEMA);
-            let byte = Some(count as u8);
-            let forms: Vec<_> = (report.entries.iter())
-                .map(|e| {
-                    let (reads, writes) = (
-                        (e.read_errors, e.read_failed),
-                        (e.write_errors, e.write_failed),
-                    );
-                    (e.shard.get(), reads, writes)
+    for (older, from) in [(1, 3), (1, 253), (2, 3), (2, 253)] {
+        let who = format!("link version 13 on shard {older}, from {from}");
+        let (mut agent, mut reader) = (agent(), Reader::default());
+        let inputs: Vec<Input> = ([from, from + 1].into_iter().zip(0..))
+            .map(|(count, at)| {
+                let now = at * REPORT_US;
+                let statuses = [1, 2].map(|shard| match shard == older {
+                    true => sent_at_version_13(&counting(shard, count)),
+                    false => counting(shard, count),
+                });
+                let inputs = Inputs {
+                    statuses: &statuses,
+                    clock: clock(now),
+                    wall_us: 1 + now,
+                    ..Inputs::NONE
+                };
+                let bytes = agent.turn(now, inputs).report.expect("a report a period");
+                let report = reader.accept(&bytes, reader_key).unwrap();
+                assert_eq!(report.schema, SCHEMA);
+                let byte = Some(count as u8);
+                let forms: Vec<_> = (report.entries.iter())
+                    .map(|e| {
+                        let (reads, writes) = (
+                            (e.read_errors, e.read_failed),
+                            (e.write_errors, e.write_failed),
+                        );
+                        (e.shard.get(), reads, writes)
+                    })
+                    .collect();
+                let form = |shard: u32| match shard == older {
+                    true => (byte, None),
+                    false => (byte, Some(count)),
+                };
+                let stated = [1, 2].map(|shard| (shard, form(shard), form(shard)));
+                assert_eq!(forms, stated, "{who}");
+                Input::Record {
+                    at_us: at,
+                    source: "report",
+                    view: crate::failover::report::tests::view(&report),
+                }
+            })
+            .collect();
+        let (older, own) = (older.to_string(), (3 - older).to_string());
+        for (id, shard) in [
+            ("read-failed-byte", &older),
+            ("write-failed-byte", &older),
+            ("read-failed", &own),
+            ("write-failed", &own),
+        ] {
+            let fired = evaluate(&row(&catalog(), id), &inputs, Deltas::ResetAware);
+            let on: Vec<_> = (fired.iter())
+                .map(|fired| {
+                    let shard = fired.series.split('/').nth(1).unwrap();
+                    (fired.row.as_str(), shard, fired.at_us, fired.severity)
                 })
                 .collect();
-            let (older, own) = ((byte, None), (byte, Some(count)));
-            assert_eq!(forms, [(1, older, older), (2, own, own)]);
-            Input::Record {
-                at_us: at,
-                source: "report",
-                view: crate::failover::report::tests::view(&report),
-            }
-        })
-        .collect();
-    for (id, shard) in [
-        ("read-failed-byte", "1"),
-        ("write-failed-byte", "1"),
-        ("read-failed", "2"),
-        ("write-failed", "2"),
-    ] {
-        let fired = evaluate(&row(&catalog(), id), &inputs, Deltas::ResetAware);
-        let on: Vec<_> = (fired.iter())
-            .map(|fired| (fired.series.split('/').nth(1).unwrap(), fired.at_us))
-            .collect();
-        assert_eq!(on, [(shard, 1)], "{id}");
+            assert_eq!(on, [(id, shard.as_str(), 1, "ticket")], "{id}: {who}");
+        }
     }
 }
 
