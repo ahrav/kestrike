@@ -289,7 +289,7 @@ enum Ended {
     WithdrawnRoute,
 }
 
-/// One request under a standing session that `ending` ends behind a datagram of the owner that the client accepted: a put of 200,000 bytes where `put`, and else a get of a stored object of that size. The put is in flight when the first datagram since its admission reaches the client, and its ending comes behind that one datagram. The get is in flight once the link has carried an ACK of it, which the engine sends only behind the owner's START. The turn in which the engine ends the request writes its terminal. Hands `behind` the scene behind the turn that wrote the request's terminal, that terminal, and the policy's record as that turn left it ([`end_shown`]).
+/// One request under a standing session that `ending` ends behind a datagram of the owner that the client accepted: a put of 200,000 bytes where `put`, and else a get of a stored object of that size. The put is in flight when the first datagram since its admission reaches the client, and its ending comes behind that one datagram. The get is in flight once the link has carried an ACK of it, which the engine sends only behind the owner's first fragment. The turn in which the engine ends the request writes its terminal. Hands `behind` the scene behind the turn that wrote the request's terminal, that terminal, and the policy's record as that turn left it ([`end_shown`]).
 fn a_request_its_session_ends_behind_an_accepted_datagram(
     put: bool,
     ending: Ended,
@@ -310,7 +310,7 @@ fn a_request_its_session_ends_behind_an_accepted_datagram(
         // This round's turn admits the request, behind its poll.
         scene.round();
         let before = arrivals(&scene);
-        // The put's ending comes behind the first datagram that reaches the client since its admission, and the put's own result shows that the client accepted that datagram, since a put with none accepted holds a silence deadline. A get's result shows no such thing, so the get waits for its ACK toward the owner, which the engine sends only behind the owner's START: a reply that the client's fetch core took.
+        // The put's ending comes behind the first datagram that reaches the client since its admission, and the put's own result shows that the client accepted that datagram, since a put with none accepted holds a silence deadline. A get's result shows no such thing, so the get waits for its ACK toward the owner, which the engine sends only behind the owner's first fragment: a reply that the client's fetch core took.
         let reached = |scene: &Scene<'_, '_>| {
             if put {
                 arrivals(scene).0 > before.0
