@@ -460,30 +460,54 @@ fn a_withdrawal_by_the_fencing_s_regression_is_paged() {
     }
 }
 
-/// Three re-reads that show no regression, each with the client's alarm clear. The page as the tenure stored it, left
-/// behind a malformed one, gives the authority no cause through `cover_evidence`. A page under a later activated fence
-/// withdraws the tenure through `cover_end` and, left behind a malformed one, through `cover_evidence`, and the entry
-/// reads `newer-fence` on both roads. `withdrawn-regression` fires on none of the three.
+/// Five re-reads that show no regression, each with the client's alarm clear, and `withdrawn-regression` fires on none
+/// of them. The page as the tenure stored it, left behind a malformed one, gives the authority no cause through
+/// `cover_evidence`. A page under the same fence that keeps the stored interval and holds one more apart from it is a
+/// stronger page: `cover_end` takes it as the page's known value, `cover_evidence` takes no cause from it, and the
+/// tenure stands on both roads. A page under a later activated fence withdraws the tenure through `cover_end` and, left
+/// behind a malformed one, through `cover_evidence`, and the entry reads `newer-fence` on both roads.
 #[test]
 fn a_re_read_that_shows_no_regression_leaves_the_regression_row_silent() {
     use crate::failover::report::alarm_tests::report_rows_firing;
+    use crate::storage::page_coverage::{decode_entries, encode_entries};
+    type Planted = fn(&CoveragePage) -> CoveragePage;
+    let stronger: Planted = |stored| {
+        let mut entries = decode_entries(&stored.entries).unwrap();
+        let [(key, _)] = entries[..] else {
+            panic!("the one acknowledged interval: {entries:?}");
+        };
+        entries.push((key, versions(20, 30)));
+        CoveragePage {
+            entries: encode_entries(&entries),
+            ..stored.clone()
+        }
+    };
+    let later: Planted = |stored| CoveragePage {
+        fence: stored.fence + (2 << 32),
+        ..stored.clone()
+    };
     let newer = Some(Withdrawal::NewerFence);
-    for (withdrawal, latched) in [(None, true), (newer, false), (newer, true)] {
+    let rows: [(&str, Planted, Option<Withdrawal>, bool); 5] = [
+        ("stored", CoveragePage::clone, None, true),
+        ("stronger", stronger, None, false),
+        ("stronger", stronger, None, true),
+        ("later fence", later, newer, false),
+        ("later fence", later, newer, true),
+    ];
+    for (what, planted, withdrawal, latched) in rows {
         scene(&[], |mut scene| {
             let now = viewed(&mut scene, active());
-            let later = if withdrawal.is_some() { 2 << 32 } else { 0 };
-            let (tenure, reply) = reread(&mut scene, now, latched, |stored| CoveragePage {
-                fence: stored.fence + later,
-                ..stored.clone()
-            });
+            let (tenure, reply) = reread(&mut scene, now, latched, planted);
             if latched {
                 scene.owner.cover_evidence(&reply, now);
             } else {
                 let ended = scene.owner.cover_end(reply, &mut Vec::new(), now);
-                assert!(
-                    matches!(ended, Err(Withdraw::NewerFence { .. })),
-                    "{ended:?}"
-                );
+                let taken = match ended {
+                    Ok(Cover::Rebased) => withdrawal.is_none(),
+                    Err(Withdraw::NewerFence { .. }) => withdrawal.is_some(),
+                    _ => false,
+                };
+                assert!(taken, "{what}: {ended:?}");
             }
             let observed = Observed {
                 alarm: Some(tenure.alarm()),
@@ -493,12 +517,12 @@ fn a_re_read_that_shows_no_regression_leaves_the_regression_row_silent() {
             assert_eq!(
                 (left.withdrawal, left.watermark),
                 (withdrawal, Watermark::Clear),
-                "through cover_evidence: {latched}"
+                "{what}, through cover_evidence: {latched}"
             );
             let (firing, _) = report_rows_firing(left);
             assert!(
                 firing.iter().all(|(id, _)| id != "withdrawn-regression"),
-                "{withdrawal:?}, through cover_evidence: {latched}: {firing:?}"
+                "{what}, through cover_evidence: {latched}: {firing:?}"
             );
         });
     }
