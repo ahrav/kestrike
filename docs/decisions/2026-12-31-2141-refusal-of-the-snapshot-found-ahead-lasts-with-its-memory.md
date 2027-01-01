@@ -15,7 +15,8 @@ no later reading trusts that generation and body". The refusal lasts while the
 reader remembers the pair, and no longer. The reader keeps one pair, and a
 later snapshot found ahead takes its place, whatever the dates of the two. A
 displaced pair that returns is judged by its `as_of` alone, as the entry's own
-first limit says.
+first limit says, unless it is also the pair whose judgment last set the
+reader's floor, which the reader refuses while it keeps that pair.
 
 **The second sentence.** Of a restarted daemon that publishes the remembered
 generation with every field of the remembered body, the entry says that "every
