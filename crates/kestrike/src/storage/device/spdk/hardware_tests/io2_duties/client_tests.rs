@@ -100,7 +100,7 @@ pub(super) fn watched_over(
 /// The end of a tenure of `plan` that is stopped once `watch` answers true, or else at `bound` behind the first turn, and
 /// whether `watch` answered true within the bound. The bound is read behind each call, and a call that ends past it is the
 /// last one, whatever it answers: a turn holds two calls, and the tenure reads the stop behind both.
-fn watched_within(
+pub(super) fn watched_within(
     bound: Duration,
     plan: &Plan,
     change: &mut dyn FnMut(&mut Sim<'_>),

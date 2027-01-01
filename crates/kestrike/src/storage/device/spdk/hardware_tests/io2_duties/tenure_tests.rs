@@ -13,6 +13,7 @@ use super::super::cell::cap::Capped;
 use super::super::cell::owner::{CellRig, Cut, MARKED, Refused, Shape};
 use super::super::cell::sim::Sim;
 use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
+use super::client_tests::watched_within;
 use super::sizing::{Plan, RECORD};
 use super::sizing_tests::{hosted, small};
 use super::tenure::{Adapter, OWN, TICKS, journal, tenure, timed};
@@ -128,7 +129,7 @@ impl<'a> Adapter<'a, Sim<'a>> for Doubled {
 }
 
 /// A case whose tenure does not end as the case expects asks it to stop at the first serving turn this long behind the
-/// first one.
+/// first one. What the case waits for is no pass behind it.
 pub(super) const WAIT: Duration = Duration::from_secs(30);
 /// Eleven seconds of the turn clock, in microseconds: past the ten of the open's bound.
 const PAST: u64 = 11_000_000;
@@ -136,6 +137,32 @@ const PAST: u64 = 11_000_000;
 /// The shape of a small rig: 24 keys of the workload's largest class on 64 MiB.
 pub(super) fn shape() -> Shape {
     hosted(&small(24, &[(48, 241_011)], RECORD).unwrap(), &[24])
+}
+
+/// The bound of a case whose tenure ends by itself, counted from the first look.
+struct Bound {
+    within: Duration,
+    since: Option<Instant>,
+    passed: bool,
+}
+
+impl Bound {
+    fn of(within: Duration) -> Self {
+        Self {
+            within,
+            since: None,
+            passed: false,
+        }
+    }
+
+    /// Whether this look or one ahead of it found the bound passed. The watch of a case looks in each of its calls and
+    /// stops the tenure at it, and the case looks once more behind the tenure's end, since that end can come in the turn
+    /// of the stop or behind it and read as the one that the case expects.
+    fn passed(&mut self) -> bool {
+        let since = *self.since.get_or_insert_with(Instant::now);
+        self.passed |= since.elapsed() > self.within;
+        self.passed
+    }
 }
 
 /// What a case does to the turn clock of its thread, at the source that the tenure reads.
@@ -207,52 +234,38 @@ impl Drop for Cleared {
 
 /// While the tenure serves, the owner's report names a new checkpoint of the tenure's session twice, the second by a
 /// later capture, and the tenure then ends clean. The case calls no capture and no Publish: with no capture policy the
-/// report names none, and the case ends `WAIT` behind its first serving turn with none seen. The pool stays empty, so
-/// each pass publishes a cut with no entry. The passes behind the first come due by the time ceiling in the start
-/// commit's tree and by an owed publication in this one, where the duties start a pass at the ceiling only over a change.
+/// report names none, and the case fails [`WAIT`] behind its first serving turn. A second name that comes behind that
+/// bound fails it too. The pool stays empty, so each pass publishes a cut with no entry. The passes behind the first come
+/// due by the time ceiling in the start commit's tree and by an owed publication in this one, where the duties start a pass
+/// at the ceiling only over a change.
 ///
 /// The first serving turn arms the scripted store's refusal of a write on this thread, the owner's. The refusal stands
 /// armed at the tenure's end, so no write that the store's client was asked for behind that turn ran on this thread. A
 /// Publish writes the shard record through that client, which the lane alone holds.
 #[test]
 fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the_owner_s_thread() {
-    let setup = owner_setup();
-    let shape = shape();
-    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
-    let mut rig = Sim::shaped(&arena, &shape);
-    let stop = AtomicBool::new(false);
-    let (mut named, mut captures, mut serving) = (Vec::new(), None, None);
-    let ended = tenure(
-        &mut rig,
-        &doubled(),
-        (&plan, owner_records(&setup)),
-        &stop,
-        &mut |turn| {
-            captures = Some((turn.captures.refused, turn.captures.abandoned));
-            let since = *serving.get_or_insert_with(|| {
-                FAULT.set(Some(Fault::WriteRefused));
-                Instant::now()
-            });
-            if turn.behind
-                && let Some(checkpoint) = turn.checkpoint()
-                && checkpoint.session == turn.session
-                && named.last() != Some(&checkpoint)
-            {
-                named.push(checkpoint);
-                turn.owed.set(true);
-            }
-            if named.len() == 2 || since.elapsed() > WAIT {
-                stop.store(true, Ordering::Release);
-            }
-        },
-    );
+    let plan = Plan::new(&shape(), &[24], 24, 8).unwrap();
+    let (mut named, mut captures) = (Vec::new(), None);
+    let ended = watched_within(WAIT, &plan, &mut |_| {}, &mut |turn| {
+        if captures.is_none() {
+            FAULT.set(Some(Fault::WriteRefused));
+        }
+        captures = Some((turn.captures.refused, turn.captures.abandoned));
+        if turn.behind
+            && let Some(checkpoint) = turn.checkpoint()
+            && checkpoint.session == turn.session
+            && named.last() != Some(&checkpoint)
+        {
+            named.push(checkpoint);
+            turn.owed.set(true);
+        }
+        named.len() == 2
+    });
     let armed = FAULT.take();
     println!(
         "the duties' refused and abandoned captures: {captures:?}; the checkpoints: {named:?}"
     );
-    assert_eq!(ended, Ok(Exit::Stopped));
-    assert_eq!(named.len(), 2, "the tenure's checkpoints in the report");
+    assert_eq!(ended, (Ok(Exit::Stopped), true), "two checkpoints in time");
     assert!(
         named[1].capture > named[0].capture,
         "one capture named twice: {named:?}"
@@ -266,7 +279,6 @@ fn the_duties_own_passes_name_new_checkpoints_of_the_tenure_by_publishes_off_the
         Some(Fault::WriteRefused),
         "the owner's thread ran a write of the serving tenure's store client"
     );
-    assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
 }
 
 /// A write of the metadata area that ends otherwise than written ends a tenure's second use of its slots, and the case
@@ -287,7 +299,7 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
         assert_eq!(plan.layout.slots, slots);
         let mut rig = Sim::shaped(&arena, &shape);
         let stop = AtomicBool::new(false);
-        let (mut captures, mut serving) = (None, None);
+        let (mut captures, mut bound) = (None, Bound::of(WAIT));
         let ended = tenure(
             &mut rig,
             &doubled(),
@@ -297,11 +309,10 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
                 captures = Some((turn.captures.refused, turn.captures.abandoned));
                 turn.stray();
                 turn.owed.set(true);
-                if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
-                    stop.store(true, Ordering::Release);
-                }
+                stop.store(bound.passed(), Ordering::Release);
             },
         );
+        assert!(!bound.passed(), "{ended:?} behind the case's bound");
         let spent = Exit::Fault("the duties stand at a bound of the plan".to_owned());
         assert_eq!((ended, captures), (Ok(spent), Some((Some(1), Some(0)))));
         assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
@@ -316,24 +327,30 @@ fn a_tenure_that_spent_its_checkpoint_slots_ends_as_a_fault() {
 /// no plan makes: behind its three slots it leaves fewer blocks than the 64 of one suffix step, so the first view stops
 /// the open. The tenure ends as a fault behind its driver's stop, where nobody asked it to stop. Without that it would
 /// serve until the case asks, and end as stopped.
+///
+/// The end is a pass inside the case's bound alone. Under a bound of no time the first call of the watch stops the tenure,
+/// and the same turn still ends it as the same fault, or a stop comes ahead of it. Either end is found behind the bound.
 #[test]
 fn a_tenure_whose_duties_open_stopped_ends_as_a_fault() {
-    let setup = owner_setup();
     let shape = shape();
     let mut plan = Plan::new(&shape, &[24], 24, 3).unwrap();
     plan.layout.units = 32;
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
-    let mut rig = Sim::shaped(&arena, &shape);
-    let (stop, mut serving) = (AtomicBool::new(false), None);
-    let records = owner_records(&setup);
-    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
-        if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
-            stop.store(true, Ordering::Release);
+    for (within, late) in [(WAIT, false), (Duration::ZERO, true)] {
+        let setup = owner_setup();
+        let mut rig = Sim::shaped(&arena, &shape);
+        let (stop, mut bound) = (AtomicBool::new(false), Bound::of(within));
+        let records = owner_records(&setup);
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |_| {
+            stop.store(bound.passed(), Ordering::Release);
+        });
+        assert_eq!(bound.passed(), late, "{ended:?} within {within:?}");
+        if !late {
+            let stopped = Exit::Fault("the duties' open stopped".to_owned());
+            assert_eq!(ended, Ok(stopped));
         }
-    });
-    let stopped = Exit::Fault("the duties' open stopped".to_owned());
-    assert_eq!(ended, Ok(stopped));
-    assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+        assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
+    }
 }
 
 /// An owner that a Report shows holding no reservation withdraws, names no exit while its authority stands open, and
@@ -348,15 +365,14 @@ fn a_tenure_whose_owner_withdrew_ends_as_a_fault() {
     let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
     let mut rig = Sim::shaped(&arena, &shape);
     let doubled = doubled();
-    let (stop, mut serving) = (AtomicBool::new(false), None);
+    let (stop, mut bound) = (AtomicBool::new(false), Bound::of(WAIT));
     let records = owner_records(&setup);
     let ended = tenure(&mut rig, &doubled, (&plan, records), &stop, &mut |_| {
         let mut registry = doubled.control.borrow_mut();
         (registry.entries.iter_mut()).for_each(|entry| entry.holder = false);
-        if serving.get_or_insert_with(Instant::now).elapsed() > WAIT {
-            stop.store(true, Ordering::Release);
-        }
+        stop.store(bound.passed(), Ordering::Release);
     });
+    assert!(!bound.passed(), "{ended:?} behind the case's bound");
     let withdrew = Exit::Fault("the owner withdrew, Some(Unheld)".to_owned());
     assert_eq!(ended, Ok(withdrew));
     assert_eq!((rig.stops, rig.contained, rig.attached()), (1, 0, false));
@@ -1050,25 +1066,24 @@ fn a_reading_of_the_journal_is_the_log_s_own_and_not_what_a_tenure_hands_over() 
 /// The duties of a tenure open its log under the bounds that each turn shows as handed over. The first call of the watch
 /// stands ahead of the duties' first turn, so the log has not opened there and gives no reading. The first reading that it
 /// gives has the turn's own time of gathering and its count of blocks that may be not durable.
+///
+/// A log that opens behind the case's bound is no pass: under a bound of no time the run ends at the first call.
 #[test]
 fn a_tenure_s_log_opens_under_the_bounds_that_its_turns_show() {
-    let setup = owner_setup();
-    let shape = shape();
-    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
-    let mut rig = Sim::shaped(&arena, &shape);
-    let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
-    let (mut serving, mut first, mut open) = (None, None, None);
-    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
-        let since = serving.get_or_insert_with(Instant::now);
-        let (read, handed) = (turn.journal(), turn.handed);
-        first.get_or_insert(read);
-        open = open.or(read.map(|read| (read, (handed.gathers_ns, handed.queue))));
-        let done = open.is_some() || since.elapsed() > WAIT;
-        stop.store(done, Ordering::Release);
-    });
-    assert_eq!(ended, Ok(Exit::Stopped));
-    assert_eq!(first, Some(None), "a log that the duties have not opened");
-    let (read, handed) = open.expect("the duties open the log");
-    assert_eq!(read, handed);
+    let plan = Plan::new(&shape(), &[24], 24, 8).unwrap();
+    for (bound, within) in [(Duration::ZERO, false), (WAIT, true)] {
+        let (mut first, mut open) = (None, None);
+        let ended = watched_within(bound, &plan, &mut |_| {}, &mut |turn| {
+            let (read, handed) = (turn.journal(), turn.handed);
+            first.get_or_insert(read);
+            open = open.or(read.map(|read| (read, (handed.gathers_ns, handed.queue))));
+            open.is_some()
+        });
+        assert_eq!(ended, (Ok(Exit::Stopped), within), "a bound of {bound:?}");
+        assert_eq!(first, Some(None), "a log that the duties have not opened");
+        if within {
+            let (read, handed) = open.expect("the duties open the log");
+            assert_eq!(read, handed);
+        }
+    }
 }
