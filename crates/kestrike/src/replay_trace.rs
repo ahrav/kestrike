@@ -580,7 +580,8 @@ fn parsed(json: &str) -> Result<Value, String> {
 }
 
 /// Each object in the JSON value has distinct member names.
-struct Unique(Value);
+#[derive(PartialEq)]
+pub(super) struct Unique(pub(super) Value);
 
 impl<'de> serde::Deserialize<'de> for Unique {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

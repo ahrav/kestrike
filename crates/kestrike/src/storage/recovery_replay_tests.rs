@@ -63,8 +63,9 @@
 //!   from it to read the record (`vol.index`);
 //! - the open fills that are not ready (`vol.queue`), the applied feed position (`vol.replayed`) and the
 //!   reservations the recovered tenure holds (`vol.reused`);
-//! - the record header on each unit's extent (`per.media`), which the record's own reader takes as the header of an
-//!   object's sole extent, at payload offset zero, a unit that no reservation has named standing for an empty one;
+//! - the record header on each unit's extent (`per.media`), which the record format's own check takes for a header of an
+//!   object's sole extent, at index and payload offset zero, and no header that the format's scan can claim on an empty
+//!   unit, a unit that no reservation has named standing for an empty one;
 //! - the entries of the last written checkpoint, read from its slot on the medium, and ahead of the first one that none
 //!   is named (`per.roots`);
 //! - the write commands of the dead tenure that the device holds (`old.q`), each with such a header and with a range
@@ -84,8 +85,11 @@
 //! sector, which for the payload of every fill here is 512 bytes into the extent, so a restored locator keeps the bound
 //! of its read.
 //!
+//! The check of a header expects the identity that a fill took, and the session of the tenure that is live, or of the
+//! first one where none is. It asks neither the bound nor the framing that a read of the volume asks of a header.
+//!
 //! Ahead of any step each action that TLC printed is held to the numbered states beside it: the two states printed at
-//! its ends are those two, in every variable of the model.
+//! its ends are those two, in every variable of the model. A state printed with a member named twice is refused.
 //!
 //! With no volume attached the driver reads the medium, the control half and the store, and takes no binding, no open
 //! fill, no reservation and feed position 0. Ahead of the first `Publish` it holds no checkpoint's name, and ahead of
@@ -164,6 +168,7 @@ use super::{
 use crate::failover::records::{NamedCheckpoint, ShardRecord, Suffix};
 use crate::failover::restart::FENCE_ROUNDS;
 use crate::host::plan::{INTERVALS, SUFFIX};
+use crate::replay_trace::Unique;
 
 const MODEL: &[u8] = include_bytes!("../../../../tla/Recovery.tla");
 /// The device steps one wait of [`Tenure::turn`] may take; the cold bootstrap and the checkpoint's write have bounds of
@@ -273,8 +278,8 @@ struct Dump {
 /// module that joins them, printed between the numbered states at its two ends.
 #[derive(Deserialize)]
 struct Counterexample {
-    state: Vec<Value>,
-    action: Vec<(Value, Action, Value)>,
+    state: Vec<Unique>,
+    action: Vec<(Unique, Action, Unique)>,
 }
 
 #[derive(Deserialize)]
@@ -412,7 +417,8 @@ impl Action {
 
 /// The initial state of the behavior in `json`, and each step with the state behind it, once the file's head names the
 /// digest of [`MODEL`], as many steps as `recipe` with a state behind each, and `recipe` itself, which TLC's printed
-/// actions give as well, each printed between the two numbered states that it joins, with every variable of both.
+/// actions give as well, each printed between the two numbered states that it joins, with every variable of both. No
+/// numbered state and no end of an action names a member twice.
 fn parsed(json: &str, recipe: &[&str]) -> Result<(State, Vec<(Step, State)>), String> {
     let fixture: Fixture = serde_json::from_str(json).map_err(|e| format!("fixture json: {e}"))?;
     let digest: String = Sha256::digest(MODEL)
@@ -426,8 +432,9 @@ fn parsed(json: &str, recipe: &[&str]) -> Result<(State, Vec<(Step, State)>), St
         state: numbered,
         action,
     } = fixture.behavior.counterexample;
-    let state: Vec<(usize, State)> =
-        serde_json::from_value(json!(numbered)).map_err(|e| format!("fixture json: {e}"))?;
+    let state = (numbered.iter()).map(|Unique(state)| <(usize, State)>::deserialize(state));
+    let state: Result<Vec<_>, _> = state.collect();
+    let state = state.map_err(|e| format!("fixture json: {e}"))?;
     let counted = (0..).zip(&state).all(|(n, (_, state))| state.at == n);
     let mut states = state.into_iter().map(|(_, state)| state);
     let first = states.next().ok_or("fixture steps")?;
@@ -468,6 +475,10 @@ enum Driver {
     /// A `Land` leaves the record's header sealed with the payload offset of the record's body in the place of its
     /// extent's, zero.
     SealsBodyOffset,
+    /// A `Fill` leaves such a header on its unit, which the model holds empty until the landing.
+    SealsAheadOfLanding,
+    /// The check of a record's header takes none that another tenure than the reader's wrote.
+    ReadsOwnAlone,
     /// The request that the volume builds from a lease names the version in the place of the session.
     AsksVersionAsSession,
     /// The warm load leaves in each slot a locator built again from its extent's start and unit count alone.
@@ -479,26 +490,6 @@ type Extent = (u64, u32);
 
 fn extent(locator: ExtentLocator) -> Extent {
     (locator.start_unit(), locator.len_units())
-}
-
-/// The identity in the record header that starts `bytes`, the whole bytes of a record's extent, where the read of a
-/// record takes that header as the one of an object's sole extent, whose index and payload offset are zero;
-/// `Some(None)` where the read refuses it, and `None` where no whole header stands there.
-fn identity(format: &ValidRecordConfig, bytes: &[u8]) -> Option<Option<RecordIdentity>> {
-    let crc = Crc32c::detect();
-    let identity = claim_header(crc, format, bytes).ok()?.identity;
-    let expected = ExpectedHeader {
-        identity,
-        reader: identity.session,
-        position: ExtentPosition {
-            index: 0,
-            offset: 0,
-        },
-        len_units: (bytes.len() / IO_UNIT) as u32,
-        lengths: None,
-    };
-    let read = verify_header(crc, format, bytes, &expected);
-    Some(read.is_ok().then_some(identity))
 }
 
 /// What a dead tenure leaves at the device: its control half and the commands of each write it had not seen land.
@@ -580,10 +571,41 @@ impl World {
         (self.unit(held) == Some(self.records[&record].1)).then_some(record)
     }
 
-    /// The [`identity`] in the record header at the start of `unit`'s extent on the medium; `None` as well where no
+    /// The record whose header starts `bytes`, the whole bytes of a record's extent: the one whose fill took the identity
+    /// for which the record format's own check, under a reader of session `reader`, takes that header as the one of an
+    /// object's sole extent, whose index and payload offset are zero. `Some(None)` where the format's scan claims a header
+    /// there that the check takes for no fill, and `None` where the scan claims none. What the scan reads in the header is
+    /// no part of what the check expects.
+    fn headed(
+        &self,
+        format: &ValidRecordConfig,
+        reader: u64,
+        bytes: &[u8],
+    ) -> Option<Option<Record>> {
+        let crc = Crc32c::detect();
+        claim_header(crc, format, bytes).ok()?;
+        let taken = |identity: &RecordIdentity| {
+            let expected = ExpectedHeader {
+                identity: *identity,
+                reader,
+                position: ExtentPosition {
+                    index: 0,
+                    offset: 0,
+                },
+                len_units: (bytes.len() / IO_UNIT) as u32,
+                lengths: None,
+            };
+            let admitted = self.driver != Driver::ReadsOwnAlone || identity.session == reader;
+            admitted && verify_header(crc, format, bytes, &expected).is_ok()
+        };
+        let mut filled = self.records.iter();
+        Some(filled.find_map(|(record, (identity, _))| taken(identity).then_some(*record)))
+    }
+
+    /// The record [`headed`](Self::headed) at the start of `unit`'s extent on the medium; `None` as well where no
     /// reservation has named the unit.
-    fn header(&self, format: &ValidRecordConfig, unit: u8) -> Option<Option<RecordIdentity>> {
-        identity(format, &self.medium.borrow()[self.bytes(unit)?])
+    fn header(&self, format: &ValidRecordConfig, reader: u64, unit: u8) -> Option<Option<Record>> {
+        self.headed(format, reader, &self.medium.borrow()[self.bytes(unit)?])
     }
 
     /// Seals the header on `unit`'s extent again, every checksum of it true, at the payload offset where the body
@@ -620,7 +642,7 @@ impl World {
     /// command carries and the unit whose extent its range takes whole; `None` for a command that is no such write, one
     /// that ends short of the extent or past it included. The commands' buffers are readable for the reason that
     /// [`end_old`](Self::end_old) gives.
-    fn old_writes(&self, format: &ValidRecordConfig) -> Option<BTreeSet<Queued>> {
+    fn old_writes(&self, format: &ValidRecordConfig, reader: u64) -> Option<BTreeSet<Queued>> {
         let Some(Dead { control, .. }) = &self.dead else {
             return Some(BTreeSet::new());
         };
@@ -634,7 +656,7 @@ impl World {
                 range = DeviceRange::new(range.start(), longer).ok()?;
             }
             Some(Queued {
-                r: self.record(&identity(format, &control.submitted(token)?)??)?,
+                r: self.headed(format, reader, &control.submitted(token)?)??,
                 u: self.unit_at(range)?,
             })
         };
@@ -912,6 +934,12 @@ impl<'s, 'a> Tenure<'s, 'a> {
         for command in &commands {
             self.control.hold(*command);
         }
+        if world.driver == Driver::SealsAheadOfLanding {
+            let submitted = self.control.submitted(commands[0]);
+            let unit = world.bytes(write.u).ok_or("no such unit")?;
+            world.medium.borrow_mut()[unit].copy_from_slice(&submitted.ok_or("no such write")?);
+            world.seal_at_body(&self.storage.record, write.u)?;
+        }
         self.open.push(Open {
             write,
             fill,
@@ -1102,8 +1130,7 @@ fn agree(
     };
     let mut granted = false;
     for (l, g) in (1..).zip(state.vol.index) {
-        let bound = tenure.map(|tenure| tenure.binding(world.driver, l, restored(l)));
-        let bound = bound.transpose()?.flatten();
+        let bound = tenure.map_or(Ok(None), |t| t.binding(world.driver, l, restored(l)))?;
         granted |= bound.is_some();
         let named = (g != 0).then_some(Record { l, g });
         let record = bound.map(|(identity, held)| world.record_on(&identity, extent(held)));
@@ -1125,10 +1152,13 @@ fn agree(
     if reused.as_ref() != Some(&state.vol.reused) {
         return Err("reservations".into());
     }
+    // A live tenure reads a record under its own session, and no other tenure reads one. Where none is live, with no
+    // volume attached or the second tenure's below live, the session is the first tenure's, the last that was.
+    let live = tenure.filter(|tenure| tenure.volume.readiness() == Readiness::Live);
+    let reader = live.map_or(session_at(3, 0).get(), |tenure| tenure.volume.session());
     for (unit, held) in (1..).zip(state.per.media) {
-        let header = world.header(format, unit);
         let named = (held != Record { l: 0, g: 0 }).then_some(held);
-        if header.map(|read| read.and_then(|identity| world.record(&identity))) != named.map(Some) {
+        if world.header(format, reader, unit) != named.map(Some) {
             return Err(format!("header of unit {unit}"));
         }
     }
@@ -1136,7 +1166,7 @@ fn agree(
     if written.as_ref().map(Option::as_ref) != named.map(Some) {
         return Err("checkpoint entries".into());
     }
-    if world.old_writes(format).as_ref() != Some(&state.old.q) {
+    if world.old_writes(format, reader).as_ref() != Some(&state.old.q) {
         return Err("old writes".into());
     }
     if world.excluded().as_ref() != Some(&state.excl) {
@@ -1271,12 +1301,14 @@ fn committed_recovery_behaviors_replay() {
 /// invalidation that was not delivered again. Either of these two serves the record that it held ahead of the death: the
 /// behavior agrees whole where its last state binds the label to that record.
 ///
-/// Four wrong forms are put into what the replay reads, each of them one that none of its other comparisons shows: a
-/// command of the dead tenure that runs one unit past its fill's extent, at the death that leaves it to the device; a
-/// landed header with true checksums that names the body's payload offset, which the scan of a header takes and the
-/// read of the record refuses, at its landing; a request that names the version in the place of the session, at the
-/// first lease; and a restored locator without its tail, whose read asks for the whole unit, at the first lease behind
-/// the recovery.
+/// Six wrong forms are put into what the replay reads or into how it checks a header, each of them one that none of its
+/// other comparisons shows: a command of the dead tenure that runs one unit past its fill's extent, at the death that
+/// leaves it to the device; a landed header with true checksums that names the body's payload offset, which the format's
+/// scan claims and its check refuses, at its landing; the same header on the fill's unit ahead of the landing, where the
+/// model holds the unit empty, at the fill; a check that takes no header of another tenure than the reader's, at the
+/// recovery, behind which the second tenure reads the first one's record; a request that names the version in the place
+/// of the session, at the first lease; and a restored locator without its tail, whose read asks for the whole unit, at
+/// the first lease behind the recovery.
 #[test]
 fn a_driver_that_departs_from_the_model_fails_at_its_state() {
     for ((name, json, recipe), driver, error) in [
@@ -1311,6 +1343,16 @@ fn a_driver_that_departs_from_the_model_fails_at_its_state() {
         ),
         (
             RECOVER_REUSE,
+            Driver::SealsAheadOfLanding,
+            "state 1: header of unit 1",
+        ),
+        (
+            RECOVER_REUSE,
+            Driver::ReadsOwnAlone,
+            "state 6: header of unit 1",
+        ),
+        (
+            RECOVER_REUSE,
             Driver::AsksVersionAsSession,
             "state 3: binding of label 1",
         ),
@@ -1320,8 +1362,8 @@ fn a_driver_that_departs_from_the_model_fails_at_its_state() {
             "state 6: record end of label 1",
         ),
     ] {
-        let failed = replay(json, recipe, driver);
-        assert_eq!(failed, Err(error.into()), "{name} under {driver:?}");
+        let failed = replay(json, recipe, driver).unwrap_err();
+        assert_eq!(failed, error, "{name} under {driver:?}");
     }
     for ((name, json, recipe), driver) in [
         (EXCLUDE_ACK, Driver::CoversNothing),
@@ -1432,6 +1474,9 @@ fn an_altered_recovery_behavior_fails_at_the_state_it_changes() {
 /// So is a printed action one of whose ends is another state than the numbered one beside it: the sixth action of a
 /// behavior whose state 6 fills unit 2 ends with that unit empty, as an old write's drop would leave it, or the seventh
 /// begins so.
+///
+/// So is a text whose numbered state 6 names `at` twice, and one where an action's end names twice a member of `per` that
+/// the replay does not read. Each last value is the true one, so the text passes where the last one counts.
 #[test]
 fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
     type Edit = fn(&mut Value);
@@ -1493,8 +1538,26 @@ fn a_recovery_behavior_of_another_model_text_step_count_or_recipe_is_refused() {
     ] {
         for (error, edit) in edits {
             let refused = replay(&altered(json, *edit), recipe, Driver::Faithful);
-            assert_eq!(refused, Err((*error).into()), "{name}");
+            assert_eq!(refused.unwrap_err(), *error, "{name}");
         }
+    }
+    let (_, json, recipe) = RECOVER_REUSE;
+    for (around, twice, error) in [
+        (
+            json.rsplit_once(r#""at":6,"#),
+            r#""at":5,"at":6,"#,
+            "fixture json: fixture member at repeated",
+        ),
+        (
+            json.split_once(r#""next":1"#),
+            r#""next":0,"next":1"#,
+            "fixture json: fixture member next repeated",
+        ),
+    ] {
+        let (ahead, behind) = around.unwrap();
+        let json = format!("{ahead}{twice}{behind}");
+        let refused = replay(&json, recipe, Driver::Faithful).unwrap_err();
+        assert!(refused.starts_with(error), "{refused}");
     }
 }
 
