@@ -2,7 +2,7 @@
 
 `stated_status` of `crates/kestrike-tools/src/readiness/effect.rs` takes the
 cells of the row `Status` from `header_cells` of that file. `header_cells`
-is the one reader of a runbook's header table: the word `revisions` of the
+is the reader of a runbook's header table that two checks share: the word `revisions` of the
 tool `activation-records` reads the row `Revision` through it. Three
 readings of `readiness check` change with it:
 
@@ -45,8 +45,7 @@ opens its table with a header line and a delimiter line at the line's start,
 none holds a line led by `<`, and none comes near either count of cells.
 
 The cases. `a_header_line_with_no_outer_pipe_or_with_blanks_around_it_opens_the_table`
-of `crates/kestrike-tools/src/readiness/entry_tests.rs` holds the rule to a
-header behind three blanks and to none behind four, at either line. The two
+of `crates/kestrike-tools/src/readiness/entry_tests.rs` holds the rule to a table whose two lines stand behind three blanks, and to none where both lines or the delimiter line alone stand behind four. The two
 other changes have no case of `readiness check` itself. Cases of the shared
 reader hold them: `a_header_table_ends_at_the_page_s_limits_of_cells_and_of_empty_cells`
 of `crates/kestrike-tools/src/tools/activation_records/runbook_tests.rs`, and

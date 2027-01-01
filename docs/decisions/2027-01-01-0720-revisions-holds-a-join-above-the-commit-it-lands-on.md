@@ -6,14 +6,12 @@ The tool `activation-records` has a second word, `revisions --base REV
 compares the trees of two commits. Each `docs/runbooks/failover/RB-*.md`
 that both hold with different bytes reads a header row `Revision` at the
 head above the one at the base, or the word exits 1 with one line for the
-runbook. A head that does not reach the base exits 2. The word `check`
+runbook. Where it cannot compare the two, as for a head that does not reach the base or a runbook of more than 4,194,304 bytes, it exits 2. The word `check`
 decides as before. The runbooks' `README.md` states the rule on a merge
 that the word serves, under "Changing a runbook or the rows it answers".
 
 Reason: nothing compared the row with the branch that a change lands on.
-Two branches that each raise a runbook from one number to the next join
-with no conflict, every check passes, and one number then stands for two
-texts. The join `d00a3e352a8f` on `main`, of 30 December 2026, reads 127
+Two branches that each raise a runbook from one number to the next can join with no conflict and with every check passed, and one number then stands for two texts. The join `d00a3e352a8f` on `main`, of 30 December 2026, reads 127
 for `RB-handoff.md` over a first parent that reads 127 for another text.
 
 The base is a commit that the caller names: the commit that the join lands
