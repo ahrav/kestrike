@@ -1,5 +1,6 @@
 //! `Walk` runs one `Agent` for each of the six hosts beside the zone loop of a `Cell`. The loop reads the reports that
-//! the agents seal, as their writers give the bytes, and both read one directory listing.
+//! the agents seal, as their writers give the bytes, and both read one directory listing. Its first tick still reads the
+//! reports that the fixture published as it enrolled the zone's standby.
 //! `Walk::published` emits one `Starting` status for `self.owner.host` when `now` equals the start time returned by
 //! `started(since, now)`, unless that owner serves. A first owner that `Walk::opened` starts publishes a `Serving`
 //! status each second until the first move, its start included, and no `Starting` one. Each host whose pair the volume
@@ -19,7 +20,8 @@ use crate::failover::records::{CoveragePage, ERA, Host, NamedCheckpoint, ShardRe
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::ZonePart;
 use crate::failover::report::{
-    BuildIdentity, Health, Members, Phase, RecordedRole, VolumeEntry, Writer,
+    BuildIdentity, Health, HostReport, Members, Phase, Reader, RecordedRole, ReportKey,
+    VolumeEntry, Writer,
 };
 use crate::failover::retire::Target;
 use crate::failover::serving::State;
@@ -144,6 +146,8 @@ struct Walk {
     lost: Option<Host>,
     /// Each agent's latest sealed report, as its writer gave the bytes.
     sealed: Vec<Option<Vec<u8>>>,
+    /// Each report with a served tenure that an agent seals, whether or not the loop reads it: the turn and the host.
+    served: Vec<(u64, Host)>,
     /// The process of each host that waits on the shard.
     waits: Vec<Option<u32>>,
     refused: Option<(Host, u64)>,
@@ -222,6 +226,7 @@ impl Walk {
             progresses: false,
             lost: None,
             sealed: vec![None; HOSTS as usize],
+            served: Vec::new(),
             waits: vec![None; HOSTS as usize],
             refused: None,
             fell: vec![None; HOSTS as usize],
@@ -365,8 +370,12 @@ impl Walk {
                 Some(Liveness::Dead(suspicion)) if suspicion.failure == Failure::Declared
             );
             let heard = heard && took && declared;
-            if out.report.is_some() {
-                self.sealed[at] = out.report;
+            if let Some(report) = out.report {
+                let key = |host: Host| Some(ReportKey::derive(&host_key(host.get())));
+                if serves(&Reader::default().accept(&report, key).unwrap()) {
+                    self.served.push((now, own));
+                }
+                self.sealed[at] = Some(report);
             }
             for (to, bytes) in out.heartbeats {
                 if (own, Some(to)) == (records[0].owner, records[0].standby) {
@@ -841,11 +850,16 @@ fn shown(walk: &Walk, survey: &Survey, of: Host) -> Option<Shown> {
     Some((entry.phase, entry.role, entry.tenure, entry.serving))
 }
 
-fn anybody_serves(survey: &Survey) -> bool {
-    let reports = (1..=HOSTS).filter_map(|of| view_of(survey, host(of)).report.as_ref());
-    let mut entries = reports.flat_map(|report| report.entries.iter());
+/// Whether `report` holds an entry of a served tenure.
+fn serves(report: &HostReport) -> bool {
+    let mut entries = report.entries.iter();
     entries
         .any(|entry| entry.phase == Some(Phase::Serving) || entry.serving == Some(State::Serving))
+}
+
+fn anybody_serves(survey: &Survey) -> bool {
+    let mut reports = (1..=HOSTS).filter_map(|of| view_of(survey, host(of)).report.as_ref());
+    reports.any(|report| serves(report))
 }
 
 struct TakenBack {
@@ -987,6 +1001,7 @@ fn new_loop(unread: bool) -> NewLoop {
         true => planted("unmarked", || last(walk)),
         false => last(walk),
     };
+    assert!(walk.served.iter().all(|&(at, _)| at < end - HOUR));
     NewLoop {
         back,
         named_us,
@@ -1049,6 +1064,7 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         assert_eq!(pinned(&walk), [second], "at {at}");
     }
     assert_eq!(walk.moves, moves);
+    assert!(walk.served.iter().all(|&(at, _)| at < last_us));
 
     UNCOUNTED.set(true);
     let mut uncounted = taken_back();
