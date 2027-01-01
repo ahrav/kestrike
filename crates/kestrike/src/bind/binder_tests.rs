@@ -7127,9 +7127,10 @@ fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) 
 /// attribute whole.
 ///
 /// The judge takes a word for a number where it is decimal digits, or `0x`
-/// and hexadecimal digits, the two forms the names check lets no names file
-/// name, and takes every other word for a name, in each of the four
-/// attributes and whatever name the process keeps. `ip` reads a type of
+/// or `0X` and hexadecimal digits, with or without one `+` or `-` ahead
+/// of either: the forms the names check lets no names file name. It
+/// takes every other word for a name, in each of the four attributes
+/// and whatever name the process keeps. `ip` reads a type of
 /// service that no name matches in base 16 whatever opens it, so `c`, `1a`
 /// and `EF` are numbers on a host whose files name none of them. The judge
 /// takes them for names all the same, on one premise: the file `ip` reads
@@ -7146,9 +7147,14 @@ fn bound_beside_a_second_address(routes: &str) -> (Fixture, Binder<FakeKernel>) 
 fn first_misread_name(processes: &[Vec<String>]) -> Option<&String> {
     /// The slot of the realm among the four attributes.
     const REALM: usize = 2;
-    let numbered = |word: &str| match word.strip_prefix("0x") {
-        Some(digits) => !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_hexdigit()),
-        None => !word.is_empty() && word.bytes().all(|digit| digit.is_ascii_digit()),
+    let numbered = |word: &str| {
+        let unsigned = word.strip_prefix(['+', '-']).unwrap_or(word);
+        match (unsigned.strip_prefix("0x")).or_else(|| unsigned.strip_prefix("0X")) {
+            Some(digits) => {
+                !digits.is_empty() && digits.bytes().all(|digit| digit.is_ascii_hexdigit())
+            }
+            None => !unsigned.is_empty() && unsigned.bytes().all(|digit| digit.is_ascii_digit()),
+        }
     };
     processes.iter().find_map(|commands| {
         // Per attribute: the kept name, and whether a number was read since it was resolved.
@@ -7490,6 +7496,9 @@ fn the_name_judge_flags_a_name_read_again_after_a_number_in_one_process() {
     assert_eq!(first_misread_name(&numbers_alone), None);
     for (first, between) in [
         ("scope link", "scope 100"),
+        ("proto kernel scope link", "proto +250 scope link"),
+        ("proto kernel scope link", "proto -0 scope link"),
+        ("proto kernel scope link", "proto 0Xfa scope link"),
         ("tos AF11 scope link", "tos 0x10 scope link"),
         ("dsfield AF11 scope link", "tos 0x10 scope link"),
         ("tos 1a scope link", "tos 0x0c scope link"),
