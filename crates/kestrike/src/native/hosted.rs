@@ -46,6 +46,13 @@
 //!   refused it and holds no key text, and no
 //!   line, record or reply of the program holds any. The word `format-set`
 //!   takes no `--state`: it reads no such ID and opens no directory.
+//!   A value is an absolute path, a number or a fixed token, and the
+//!   values of `--peer` and `--pool` are none of these and no word
+//!   either, so no step needs a value spelled exactly as one of its
+//!   words. The reader refuses such a value by the name of the word that
+//!   takes it: a word whose value was left out is then named itself,
+//!   where the word behind it would else be read as its value and the
+//!   refusal would name a rightly given value.
 //! - COUNTS: a start reads the free hugepages of each page size ahead of
 //!   its first stage (first), with everything it acquired still held
 //!   (second: behind the start's return for a start that came up, with its
@@ -532,7 +539,7 @@ pub(crate) use trust::{UNFOLLOWED, WALKED};
 use trust::{client_record, elsewhere, held_by, owned, pinned, private, trust, two_mounts};
 
 /// The usage line of every refused command line.
-pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
+pub(crate) const USAGE: &str = "usage: kestrike-client serve|start-fail --state <dir> --mappings <bind dir>/mappings --peer <IPv4>:<port> [--peer <IPv4>:<port>] --shard <number> --principal <n> --endpoint <n> [--endpoint <n>] --key-file <file> --slots <n> --idle-sleep-us <n> --pool <kind>:<count>x<bytes>... --page 2M|1G --node <n> --reserve <buffers> --descriptors <count> --batch <datagrams> --port <UDP port> --hugepage-dir <dir> --engine-bytes <bytes> --recovery-ms <n> --teardown-ms <n> --no-iommu allowed|refused\n       kestrike-client stop --state <dir> -- <words>\n       kestrike-client check --state <dir>\n       kestrike-client fill|get|miss --state <dir> --seed <n> --limit-ms <n>\n       kestrike-client put --state <dir> --seed <n> --cycle <n> --place <n> --limit-ms <n>\n       kestrike-client concurrent-gets --state <dir> --seed <n> --threads <n> --gets <n> --limit-ms <n>\n       kestrike-client loaded-stop --state <dir> --seed <n> --gets <n> --limit-ms <n>\n       kestrike-client status --state <dir>\n       kestrike-client check requests --state <dir> --seed <n> --cycle <n> --threads <n> --gets <n> [--arm control|restart|takeover]\n       kestrike-client --version\n       kestrike-client format-set\n       --state and --mappings take absolute paths that read no entry of a proc file system, and --key-file an absolute path in a directory that reads none; <bind dir> is the directory kestrike-bind wrote; <file> holds the one line <principal>=<64 hexadecimal digits>; <kind> is packet-receive, packet-header, read-response, receive-write, maintenance or reservation; --endpoint is given once for each --peer, twice at the most, each for the --peer of the same place; --slots caps each client's requests in flight and declares no slot of the driver's table, which --shard alone names; --batch takes at most 65535, and --recovery-ms and --teardown-ms each 1000 to 86400000; a number is decimal digits with no sign and no leading zero, and 0 for zero; --threads takes 1 to 8, --gets of concurrent-gets and of check requests no fewer than --threads, --gets of loaded-stop 1 to 7 and, with its put, no more than the session's slot cap, and --place 0 to 154; --arm names the owner change the checked run went through, and a check requests without it is a control's; a value is an absolute path, a number or a fixed token, and a --peer's and a --pool's are none of these and no word either, so no step needs a value spelled as a word of that step, and the word that takes such a value refuses it by its own name; --version or -V ahead of -- prints the build's revision and formats, and a word behind -- belongs to the stop's command";
 
 /// The refusal of a first word that names no step.
 const STEPS: &str = "the first word is serve, stop, start-fail, check, fill, put, get, miss, concurrent-gets, status, loaded-stop or format-set";
@@ -966,7 +973,7 @@ struct Words {
 }
 
 impl Words {
-    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`.
+    /// Reads `args` as options of `known` names, each with one value, up to an optional `--`. WORDS: a value spelled exactly as a name of `known` is refused by the name of the word that takes it, so a word whose value was left out is the word its refusal names.
     fn read(mut args: impl Iterator<Item = OsString>, known: &[&str]) -> Result<Self, String> {
         let mut options = Vec::new();
         while let Some(name) = args.next() {
@@ -979,6 +986,9 @@ impl Words {
                 return Err(format!("{name} is no word of this step"));
             }
             let value = args.next().ok_or_else(|| format!("{name} takes a value"))?;
+            if let Some(word) = known.iter().find(|word| value == **word) {
+                return Err(format!("{name} takes a value, not the word {word}"));
+            }
             options.push((name, value));
         }
         let rest = None;
@@ -1068,7 +1078,8 @@ fn peer(word: &str) -> Option<(Ipv4Addr, u16)> {
 ///
 /// # Errors
 ///
-/// The first word that is no step, missing, repeated, unknown to its step
+/// The first word that is no step, missing, repeated, unknown to its step,
+/// given a word of its step in its value's place
 /// or outside its grammar, as a sentence for the program's error stream.
 pub(crate) fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Step, String> {
     let mut args = args.into_iter();

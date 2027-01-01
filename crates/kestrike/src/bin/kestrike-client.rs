@@ -245,6 +245,11 @@
 //! A number is decimal digits with no sign and no leading zero, and `0` for zero. A value outside a
 //! word's range or spelling is refused with the usage, at 2, ahead of every lock and record.
 //!
+//! A value is an absolute path, a number or a fixed token, and the values of `--peer` and `--pool`
+//! are none of these and no word either, so no step needs a value spelled exactly as one of its
+//! words. Such a value is refused the same way, by the name of the word that takes it, as
+//! `--page takes a value, not the word --node`: a word whose value was left out is named itself.
+//!
 //! The receive ring's bound is the count of the `packet-receive` pool.
 //!
 //! `serve` is a client host's lifecycle and its service: the bring-up, the
