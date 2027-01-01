@@ -1,13 +1,19 @@
 //! Plans over a volume record whose delta region is longer than any that a new volume takes.
 
+use std::sync::atomic::Ordering;
+
 use super::{
-    Plan, configured, delta_blocks, fresh_tests, hosted, laid, planned_on, recorded_on, topped,
+    Fetched, Plan, Round, UploadOutcome, Volume, configured, delta_blocks, fresh_tests, get,
+    hosted, journal_at_rest, laid, object_key, planned_on, put, recorded_on, tenure, topped,
 };
 use crate::bind::DeviceKind;
 use crate::failover::records::{Layout, Suffix};
+use crate::host::Exit;
 use crate::host::config::Config;
 use crate::host::lane::Plane;
-use crate::storage::{Crc32c, SuffixLog};
+use crate::host::recover::Role;
+use crate::net::owner_tests::OWNER;
+use crate::storage::{Crc32c, IO_UNIT, SuffixLog};
 
 const KINDS: [DeviceKind; 3] = [DeviceKind::Ebs, DeviceKind::Nvme, DeviceKind::Hdd];
 
@@ -152,4 +158,101 @@ fn a_plan_over_1048579_delta_blocks_starts_its_passes_at_half_of_them_and_is_cha
     // A start's allowance is its charges and a 32nd of them.
     let charges = [&longer, &today].map(|plan| plan.allowance() - plan.allowance() / 33);
     assert_eq!(charges[0] - charges[1], more);
+}
+
+/// The bytes of a PUT name its key and its version, so a served object says which PUT it is of.
+fn object(key: u8, version: u64) -> Vec<u8> {
+    let mut bytes = vec![0x5A_u8; 1_024];
+    bytes[0] = key;
+    bytes[1..9].copy_from_slice(&version.to_le_bytes());
+    bytes
+}
+
+/// A first tenure over a record of this region publishes four objects, names a checkpoint that holds them, publishes four
+/// more and a second version of the first, and loses its power. The restart loads the checkpoint and reads the journal
+/// behind it: each key reads back in its last version, and a PUT is published. The payload begins past 4 GiB of the
+/// volume, so an owner that holds a payload's address in 32 bits fails this case, as does a journal that opens over no
+/// region of more than 262,147 blocks. A plan over the same record passes both.
+#[test]
+fn an_owner_over_a_record_of_1048579_delta_blocks_restarts_on_its_checkpoint_and_its_journal_and_serves_each_object()
+ {
+    const SAVED: usize = 4;
+    let config = Config {
+        volume_bytes: 5 << 30,
+        endpoint: OWNER.endpoint,
+        ..large(262_144)
+    };
+    let layout = topped(config.keys_max, 1_048_576);
+    assert_eq!(delta_blocks(&layout), 1_048_579);
+    assert!(layout.units * IO_UNIT as u64 > 1 << 32, "{layout:?}");
+    let plan = recorded_on(&config, Some(DeviceKind::Ebs), &layout).expect("the record plans");
+    let volume = Volume::fresh(&plan, config.volume_bytes);
+    let keys = 1..=2 * SAVED as u8;
+    let puts: Vec<(u8, u64)> = keys.clone().map(|key| (key, 0)).chain([(1, 1)]).collect();
+
+    let (mut upload, mut published, mut rounds) = (None, 0, 0_u64);
+    let mut cut = None::<(Volume, u64)>;
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        if cut.is_some() || rounds == 100_000 {
+            round.stop.store(true, Ordering::Relaxed);
+            return;
+        }
+        if published == SAVED {
+            // The store's record is read each hundredth round: its copy costs more than a round.
+            let record = (rounds % 100 == 0).then(|| volume.shard());
+            if record.is_none_or(|record| record.ancestry.as_slice().is_empty()) {
+                return;
+            }
+        }
+        if let Some(&(key, version)) = puts.get(published) {
+            let (client, bytes) = (&mut round.clients[0], object(key, version));
+            let key = (object_key(key), version);
+            if let Some(outcome) = put(client, &mut upload, key, &bytes, round.now).0 {
+                assert_eq!(outcome, UploadOutcome::Published, "PUT {published}");
+                published += 1;
+            }
+        } else if journal_at_rest(round) {
+            let head = round.storage.with_suffix(|log| log.head());
+            round.control.cut(7);
+            cut = Some((volume.copied(), head.expect("the log")));
+        }
+    };
+    let fresh = (Role::Fresh, &volume);
+    let (_, warm) = tenure(&plan, config.volume_bytes, fresh, (1, true), script);
+    assert!(!warm, "a new volume holds no checkpoint");
+    let (cut, head) = cut.expect("the power was cut behind the last PUT");
+    let record = cut.shard();
+    let units = record.checkpoint.map(|named| named.units);
+    assert!(
+        units == Some(2) && record.cut < head,
+        "premise: the checkpoint has a unit of entries behind its first, and the journal blocks behind its cut: {record:?}, \
+         {head}"
+    );
+
+    let (mut fetch, mut served, mut rounds) = (None, Vec::new(), 0_u64);
+    let (mut upload, mut taken) = (None, None);
+    let script = &mut |round: &mut Round<'_, '_>| {
+        rounds += 1;
+        let client = &mut round.clients[0];
+        if let Some(key) = keys.clone().nth(served.len()) {
+            served.extend(get(client, &mut fetch, object_key(key), round.now));
+        } else if taken.is_none() {
+            let key = (object_key(2), 1);
+            taken = put(client, &mut upload, key, &object(2, 1), round.now).0;
+        }
+        if taken.is_some() || rounds == 10_000 {
+            round.stop.store(true, Ordering::Relaxed);
+        }
+    };
+    let restart = (Role::Restart, &cut);
+    let (exit, warm) = tenure(&plan, config.volume_bytes, restart, (1, true), script);
+    assert_eq!((exit, warm), (Exit::Stopped, true));
+    let last = |key| (Fetched::Complete, object(key, u64::from(key == 1)));
+    assert!(
+        served == keys.map(last).collect::<Vec<_>>(),
+        "{} served",
+        served.len()
+    );
+    assert_eq!(taken, Some(UploadOutcome::Published));
 }
