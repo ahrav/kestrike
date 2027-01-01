@@ -1778,7 +1778,8 @@ fn a_held_issued_receipt_counts_under_held_alone_and_keeps_replacement_issued_si
 /// fills its window and on none before. The clean twin is one run of the loop, which withdraws the attempt once
 /// the stage has stood its bound (`ZoneLoop::withdraws`): as many statuses count the receipt as the bound holds
 /// ticks, the receipt then reads open at attempt 2, the survey behind the freed unit starts shard 2's receipt,
-/// unheld, which stands behind every later round to the history's end, and the row
+/// unheld, which stands behind every later round to the history's end under the request that shard 2's opening
+/// record gives, its namespace, its shard and the next generation, and the row
 /// stays silent. It stays silent as well where the active volume reads no status value on the tick of the
 /// bound, which breaks the run of healthy readings and moves the withdrawal back by the loss run's count. The
 /// window stands above the stage's ticks, the loss run and one tick for the clock's two readings together.
@@ -1803,6 +1804,13 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
         let stage = usize::try_from(cell.bounds.fence_us() / config.tick_us).unwrap();
         let needed = usize::try_from(loss_run(config.loss_ticks)).unwrap();
         let made = created(&mut cell);
+        let opening: ShardRecord = stored(cell.store(), Key::Shard(shard(2)));
+        let expected = crate::failover::loss::Request {
+            namespace: opening.namespace,
+            shard: shard(2),
+            generation: crate::net::ownership::ShardGeneration::new(opening.generation.get() + 1)
+                .unwrap(),
+        };
         cell.fixture.world.volume(volume(2), error());
         let rounds = if rebuilt { 3 * window } else { window };
         let mut boots = vec![Vec::new()];
@@ -1832,14 +1840,14 @@ fn a_loop_rebuilt_inside_the_loss_stage_s_bound_fires_replacement_created_past_w
             }
             let withdrawn = receipt(&cell, 1).is_some_and(|held| held.attempt > 1);
             freed = freed.or(withdrawn.then_some(round));
-            let second = receipt(&cell, 2).map(|held| (round, held.held));
-            if let Some((first, _)) = started {
-                assert!(
-                    second.is_some(),
-                    "round {round}: shard 2's receipt of round {first} stands"
-                );
-            }
-            started = started.or(second);
+            let second = receipt(&cell, 2);
+            let request = second.as_ref().map(|held| held.request);
+            assert!(
+                request == Some(expected) || (started.is_none() && request.is_none()),
+                "round {round}: shard 2's receipt stands from its start under the request of its record, and \
+                 reads {request:?}"
+            );
+            started = started.or(second.map(|held| (round, held.held)));
             boots.last_mut().unwrap().push(tick.part);
         }
         let kept = receipt(&cell, 1).unwrap();

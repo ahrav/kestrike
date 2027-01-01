@@ -4916,7 +4916,8 @@ fn record_fed() -> Vec<String> {
 /// hold flag that meets the row's condition adds none to a run either and raises nothing itself, whether its store
 /// flag reads true or false: with one such record two records ahead of its last, or one, a history of one record
 /// more than the window, whose statuses carry rising ticks of one boot, fires on its last record and on none
-/// before.
+/// before. Behind a firing such a record ends neither the run nor the firing: the row's control, that record and
+/// the control once more fire once, where the first control ends.
 /// `each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone` tests each guard of a row with more than one.
 #[test]
 fn each_record_fed_status_row_holds_an_inconclusive_tick() {
@@ -5010,10 +5011,20 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             };
             let mut held = whole.clone();
             hold(&mut held[0], true);
+            let rising = |mut steps: Vec<controls::Step>| {
+                let mut tick = 0;
+                for step in &mut steps {
+                    if let controls::Step::Status(parts) = step {
+                        tick += 1;
+                        parts.iter_mut().for_each(|part| part.tick = tick);
+                    }
+                }
+                steps
+            };
             if let Some(n) = records_to_fire(row).filter(|&n| n >= 2) {
                 let n = usize::try_from(n).unwrap();
                 let (short, last) = (&control[..n - 1], &control[n - 1..n]);
-                let (on, at) = firing_times(row, &[short, &held[..], last].concat());
+                let (on, at) = firing_times(row, &rising([short, &held[..], last].concat()));
                 assert_eq!(
                     on,
                     [at[n]],
@@ -5023,14 +5034,8 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
                     let place = n - ahead;
                     let mut banked = control[place..place + 1].to_vec();
                     hold(&mut banked[0], read);
-                    let mut steps = [&control[..place], &banked[..], &control[place..n]].concat();
-                    let mut tick = 0;
-                    for step in &mut steps {
-                        if let controls::Step::Status(parts) = step {
-                            tick += 1;
-                            parts.iter_mut().for_each(|part| part.tick = tick);
-                        }
-                    }
+                    let steps =
+                        rising([&control[..place], &banked[..], &control[place..n]].concat());
                     let (on, at) = firing_times(row, &steps);
                     assert_eq!(
                         on,
@@ -5039,6 +5044,19 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
                          none to a run and raises nothing, store {read}"
                     );
                 }
+            }
+            let (alone, _) = firing_times(row, &rising(control.clone()));
+            assert_eq!(alone.len(), 1, "{signal}: the control fires once");
+            for read in [true, false] {
+                let mut latched = control[control.len() - 1..].to_vec();
+                hold(&mut latched[0], read);
+                let steps = rising([&control[..], &latched[..], &control[..]].concat());
+                let (on, _) = firing_times(row, &steps);
+                assert_eq!(
+                    on, alone,
+                    "{signal}: a record under {field} that meets the condition, behind a firing, ends neither the \
+                     run nor the firing, store {read}"
+                );
             }
             let holds = vec![held; again].concat();
             assert_eq!(
