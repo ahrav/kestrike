@@ -3,7 +3,7 @@
 use super::complete::removal;
 use super::gate::{admitted_pairs, tick};
 use super::handover::canary_on_basic;
-use super::rules::{gate_with, handoff, logged, retried};
+use super::rules::{gate_with, handoff, logged, logged_transfer, retried};
 use super::*;
 
 pub(super) fn ownerless() -> World {
@@ -962,10 +962,7 @@ fn a_rebuild_that_restores_a_row_or_a_move_lapses_each_move_the_gate_held_and_ho
     let full = World::new();
     let mut world = ownerless();
     world.records.remove(&shard(3));
-    let transfer = Action {
-        kind: ActionKind::Transfer { target: host(4) },
-        ..logged(&world, 8, 5)
-    };
+    let transfer = logged_transfer(&world, 8, 5);
     let restart = logged(&full, 6, 3);
     assert_eq!((transfer.host, restart.host), (host(1), host(3)));
     let stamp = Some(1_000);
@@ -1499,10 +1496,7 @@ fn a_delivery_withheld_beside_a_standing_move_holds_the_zone_store_and_halts_at_
 {
     let mut world = ownerless();
     world.records.remove(&shard(5));
-    let transfer = Action {
-        kind: ActionKind::Transfer { target: host(3) },
-        ..logged(&world, 8, 1)
-    };
+    let transfer = logged_transfer(&world, 8, 1);
     let mut gate = gate_with(2, 2);
     let listed = [(host(4), first(4))];
     assert_eq!(gate.rebuild([transfer], listed, None, world.now_us), Ok(()));
@@ -1564,10 +1558,7 @@ fn a_wave_that_waits_on_its_canary_holds_store_beside_a_delivery_a_standing_move
     let canary_wait = (State::Verifying, Some(Reason::Canary));
     assert_eq!((installed.state, installed.reason), canary_wait);
     world.later(20);
-    let transfer = Action {
-        kind: ActionKind::Transfer { target: host(4) },
-        ..logged(&world, 8, 2)
-    };
+    let transfer = logged_transfer(&world, 8, 2);
     let listed = [(host(3), first(3))];
     assert_eq!(gate.rebuild([transfer], listed, None, world.now_us), Ok(()));
     let (mut paired, mut whole) = (gate.clone(), world.clone());
@@ -1601,10 +1592,7 @@ fn a_delivery_withheld_beside_a_standing_move_holds_a_settled_wave_store_until_t
     assert_eq!(installed.admitted, []);
     assert_ne!(installed.state, State::Done);
     world.later(1);
-    let transfer = Action {
-        kind: ActionKind::Transfer { target: host(3) },
-        ..logged(&world, 8, 1)
-    };
+    let transfer = logged_transfer(&world, 8, 1);
     let listed = [(host(4), first(4))];
     assert_eq!(gate.rebuild([transfer], listed, None, world.now_us), Ok(()));
     world.records.remove(&shard(2));
@@ -1660,10 +1648,7 @@ fn a_wave_that_read_done_is_held_store_by_a_later_move_beside_a_withheld_deliver
     let installed = tick(&mut gate, &mut world, vec![start(C, release)]);
     assert_eq!(installed.decisions, [Decision::Accepted]);
     world.later(1);
-    let transfer = Action {
-        kind: ActionKind::Transfer { target: host(3) },
-        ..logged(&world, 8, 1)
-    };
+    let transfer = logged_transfer(&world, 8, 1);
     let listed = [(host(4), first(4))];
     assert_eq!(gate.rebuild([transfer], listed, None, world.now_us), Ok(()));
     world.records.remove(&shard(2));
@@ -1721,10 +1706,7 @@ fn a_shard_that_returns_inside_a_store_hold_is_restarted_before_its_color_reads_
     assert_eq!(installed.decisions, [Decision::Accepted]);
     assert_eq!(installed.admitted, []);
     world.later(1);
-    let transfer = Action {
-        kind: ActionKind::Transfer { target: host(3) },
-        ..logged(&world, 8, 1)
-    };
+    let transfer = logged_transfer(&world, 8, 1);
     let listed = [(host(4), first(4))];
     let rebuilt = gate.rebuild([transfer], listed, None, world.now_us);
     assert_eq!(rebuilt, Ok(()));

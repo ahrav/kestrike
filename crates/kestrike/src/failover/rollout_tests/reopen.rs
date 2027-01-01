@@ -4133,7 +4133,7 @@ fn a_restart_that_a_rebuild_ended_and_a_refused_tick_graded_taken_halts_the_firs
         (inventory, None),
         "tick 4, refused at the bound, halts for nothing"
     );
-    world.entry(1).recovery.kind = None;
+    super::refused::shows_a_restart(&mut world);
     world.omitted.clear();
     world.later(1);
     let fitting = tick(&mut gate, &mut world, Vec::new());

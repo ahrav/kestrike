@@ -505,9 +505,8 @@ fn a_rebuilt_gate_s_receipt_reads_the_rebuild_s_time() {
     for (logged_us, read_us) in [(900, 950), (1_500, 950)] {
         let mut world = World::new();
         let row = Action {
-            kind: ActionKind::Transfer { target: host(3) },
             admitted_us: logged_us,
-            ..logged(&world, 7, 1)
+            ..logged_transfer(&world, 7, 1)
         };
         let mut gate = Gate::new(bounds());
         gate.rebuild([row], [], None, 950).unwrap();
