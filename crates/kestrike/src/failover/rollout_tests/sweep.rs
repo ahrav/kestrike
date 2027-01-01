@@ -22,6 +22,8 @@ const PERIODS_US: [u64; 4] = [1_000_000, 3_250_000, 5_000_000, 10_000_000];
 
 struct Seat {
     agent: Agent,
+    /// One reader takes every report that the agent seals, so two reports of one sequence end the run.
+    reader: Reader,
     own: Host,
     directory: Directory<HostProjection>,
     period_us: u64,
@@ -46,6 +48,7 @@ impl Seat {
         .unwrap();
         Self {
             agent,
+            reader: Reader::default(),
             own,
             directory: directory(1, &[1, 2, 3, 4].map(|number| (host(number), Partition(1)))),
             period_us,
@@ -79,7 +82,7 @@ impl Seat {
         let out = self.agent.turn(now, inputs);
         assert!(out.refused.is_empty(), "{:?}", out.refused);
         if let Some(report) = out.report {
-            let report = Reader::default().accept(&report, reader_key).unwrap();
+            let report = self.reader.accept(&report, reader_key).unwrap();
             assert_eq!(report.schema, SCHEMA);
             let at = self.sealed.len();
             self.sealed.push((report.host, report.entries.clone()));
