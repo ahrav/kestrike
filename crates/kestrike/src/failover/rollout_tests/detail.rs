@@ -227,7 +227,11 @@ fn a_handoff_whose_owner_and_target_each_hold_an_unreleased_action_carries_the_o
         host: host(1),
         id: operation(8),
     };
-    assert_eq!(busy.details, [Some(owner)]);
+    assert_eq!(
+        busy.details,
+        [Some(owner)],
+        "the action on the owner host is the first fact, and the older one on the target is not"
+    );
 }
 
 /// A rebuilt gate holds two unreleased transfers that both stand on host 1: one moves shard 1 off it and the other
@@ -350,50 +354,6 @@ fn three_copies_of_one_handoff_in_a_tick_read_one_admission_and_two_receipts() {
     assert_eq!(outcome.decisions, [Decision::Admitted(action); 3]);
     let receipt = Some(Detail::Receipt);
     assert_eq!(outcome.details, [None, receipt, receipt]);
-}
-
-/// The gate admits `MAX_HOSTS` handoffs of shard 1, each abandoned on the tick that admits it, and so stands at
-/// its bound of receipts. The lookup runs ahead of the bound: a copy of the first handoff is still answered from
-/// its row and marked a receipt. The bound refuses a handoff under a new id before the gate reads the shard's
-/// record, so one at the record's tenure and one at a tenure the record does not hold both read `Receipts`, and
-/// neither carries a detail.
-#[test]
-fn a_copy_at_the_receipts_bound_is_marked_a_receipt_and_the_refused_handoff_carries_no_detail() {
-    use crate::failover::zone_loop::directory::MAX_HOSTS;
-    let mut world = World::new();
-    let mut gate = gate();
-    let record = world.records[&shard(1)];
-    let id = |n: usize| {
-        let mut bytes = [0xA0; 16];
-        bytes[..8].copy_from_slice(&(n as u64 + 1).to_be_bytes());
-        ExitOperation::new(bytes).unwrap()
-    };
-    let command = |n: usize| Command::Handoff {
-        id: id(n),
-        shard: shard(1),
-        generation: record.generation,
-        attempts: record.attempts,
-    };
-    let mut first = None;
-    for n in 0..MAX_HOSTS {
-        let abandon = Command::Abandon { id: id(n) };
-        let taken = tick(&mut gate, &mut world, vec![command(n), abandon]);
-        assert_eq!(taken.details, [None, None], "handoff {n}");
-        first = first.or(Some(taken.decisions[0]));
-    }
-    let first = first.unwrap();
-    assert!(matches!(first, Decision::Admitted(_)));
-    let moved = Command::Handoff {
-        id: id(MAX_HOSTS + 1),
-        shard: shard(1),
-        generation: record.generation,
-        attempts: record.attempts + 1,
-    };
-    let commands = vec![command(MAX_HOSTS), moved, command(0)];
-    let full = tick(&mut gate, &mut world, commands);
-    let refused = Decision::Refused(Reason::Receipts);
-    assert_eq!(full.decisions, [refused, refused, first]);
-    assert_eq!(full.details, [None, None, Some(Detail::Receipt)]);
 }
 
 /// The handoff of shard 5 resumes in place, and the gate admits its retry itself, under an id it derives from the

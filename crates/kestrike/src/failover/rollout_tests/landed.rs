@@ -833,6 +833,34 @@ fn a_build_at_link_version_6_is_refused_beside_this_build_in_both_orders() {
     );
 }
 
+/// Link version 8 is the highest that any tree of `main`'s history without `VolumeEntry::held_unrefused_load`
+/// wrote. The figure is read from git and from no constant under test, and a change that admits it owes a decision
+/// of its own. Each set differs from this build's in its link row alone, so the link refuses it and no other family.
+#[test]
+fn a_build_at_link_version_8_is_refused_beside_this_build() {
+    let current = FormatSet::current();
+    let reads_from_7 = Versions {
+        reads: (7, 8),
+        writes: (8, 8),
+    };
+    let refused = Err(FormatRefusal::PresentReads(Family::Link));
+    for link in [Versions::one(8), reads_from_7] {
+        let before = super::gate::with_row(current, Family::Link, link);
+        for rollback in [false, true] {
+            assert_eq!(
+                compatible(&before, &current, rollback),
+                refused,
+                "{link:?} as the present build, rollback {rollback}"
+            );
+            assert_eq!(
+                compatible(&current, &before, rollback),
+                refused,
+                "{link:?} as the target, rollback {rollback}"
+            );
+        }
+    }
+}
+
 #[test]
 fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_a_build_that_reads_no_report_of_its_schema()
  {
