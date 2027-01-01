@@ -266,7 +266,7 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_702,
+        histories: 6_703,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
@@ -454,6 +454,10 @@ const NAMED: &[Named] = &[
     ("A1? B2w 0<A 0<B T<0 rA hB", LIVE_ONLY, 7),
     ("A1? B2 0<A T<0 rA hB", PASS, 0),
     ("A1? B2w 0<A T<0 rA B3? hB", LIVE_ONLY, 7),
+    // A cover in the activated tenure takes the entry out where that tenure restores nothing,
+    // also behind a hit of it. The hit shows that the load held the entry, so nothing was
+    // lost, and the restore that no row records is owed by nobody.
+    ("A1 0<A (11'x1 T<0 hA )1", PASS, 0),
     // A restore, a use or an end behind a cover of the captured landing.
     ("A1? 0<A T<0 x1 A2? rA", COVERED_RESTORE, 6),
     ("A1? 0<A T<0 x* A2? rA", COVERED_RESTORE, 6),
@@ -921,11 +925,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_118,
+        histories: 2_119,
         parted: 0,
         bound: 540,
         bound_parted: 0,
-        told: 5_336,
+        told: 5_339,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);

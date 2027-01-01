@@ -98,6 +98,10 @@
 //! change product code. What no row records, as a removal that the recorder did not
 //! see, the check cannot judge.
 //!
+//! The captures of one cut stand under one scope of evidence. The check counts each of them
+//! whatever scope it bears, so a load owes what two hypotheses say of its cut, and one that
+//! is right under either of them can fail wrongly. No recorder of the tree writes two.
+//!
 //! # Starts, drops and damage
 //!
 //! A row whose outcome carries no information records no removal, restore,
