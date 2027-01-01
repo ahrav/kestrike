@@ -2181,10 +2181,11 @@ fn a_takeover_by_a_transfer_s_target_after_the_owner_s_unread_restart_halts_and_
 /// tick reads the record between the two writes. The record the gate reads next names the owner it held, at the
 /// admitted generation and above the floor of the restart's own bump, so no owner change shows. Each case reads one
 /// tick on such a record with the host's entry at the record's tenure, serving at the release's build, a standby
-/// enrolled and the window passed; the cases differ in the attempt count and the kind of the entry's last recovery
-/// alone. A takeover recovery above the admitted tenure halts `Takeover` and keeps the slot. The kinds of the
-/// restart's own bump, a plain restart and the lineage arm's, are released, and so are the two entries the kind
-/// cannot tell from the restart: one that reports no kind, and one whose host restarted after its takeover.
+/// enrolled and the window passed; the cases differ in the attempt count and in the entry's recovery part alone,
+/// which holds the case's kind as completed, or no kind and no outcome. A takeover recovery above the admitted
+/// tenure halts `Takeover` and keeps the slot. The kinds of the restart's own bump, a plain restart and the lineage
+/// arm's, are released, and so are the two entries the kind cannot tell from the restart: one that reports no kind,
+/// and one whose host restarted after its takeover.
 #[test]
 fn a_takeover_by_a_wave_restart_s_own_host_above_the_admitted_tenure_halts_and_keeps_the_slot() {
     use crate::failover::report::RecoveryKind::{Lineage, Restart, Takeover};
@@ -2336,10 +2337,11 @@ fn a_wave_restart_of_a_host_that_holds_its_shard_by_an_earlier_takeover_waits_fo
 
 /// Above the tenure a transfer wrote, the kind of its target's last recovery is the gate's one reading of a
 /// takeover. Each case reads one tick on a record that names the target at the admitted generation, with a standby
-/// enrolled again, the window passed and the owner's exit held; the cases differ in the attempt count and the kind
-/// alone. A takeover recovery halts at any count. No other entry halts: the lineage arm's restart at the target's
-/// own bump is released, and the three entries the kind cannot tell from a takeover wait with the slot kept, a
-/// plain restart at the own bump or above it and an entry that reports no kind.
+/// enrolled again, the window passed and the owner's exit held; the cases differ in the attempt count and in the
+/// entry's recovery part alone, which holds the case's kind as completed, or no kind and no outcome. A takeover
+/// recovery halts at any count. No other entry halts: the lineage arm's restart at the target's own bump is released,
+/// and the three entries the kind cannot tell from a takeover wait with the slot kept, a plain restart at the own
+/// bump or above it and an entry that reports no kind.
 #[test]
 fn above_the_tenure_a_transfer_wrote_only_a_takeover_recovery_of_its_target_halts() {
     use crate::failover::report::RecoveryKind::{Lineage, Restart, Takeover};
@@ -2374,7 +2376,8 @@ fn above_the_tenure_a_transfer_wrote_only_a_takeover_recovery_of_its_target_halt
 }
 
 /// The record of shard 1 names host 3 owner `above` attempts over `admitted` with host 2 its enrolled standby, and
-/// host 3's entry serves at that tenure after a completed recovery of `kind`.
+/// host 3's entry serves at that tenure after a completed recovery of `kind`, or with no recovery part where `kind` is
+/// `None`.
 fn served_by_target(
     world: &mut World,
     admitted: u32,
