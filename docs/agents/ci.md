@@ -8982,8 +8982,9 @@ pull request that cites a mutation report, follow
 
   Keep every other publication hold. Uncertain causes, intermittent failures
   and incomplete records still require the result before the next merge
-  that touches the package. If the failure recurs or the diagnosis proves
-  wrong, stop publication and investigate. The driver collects the result
+  that touches the package. If the case fails on a batch that excludes
+  the change, or if the diagnosis proves wrong, stop publication and
+  investigate. The driver collects the result
   even if the pull request closes. A run without a verdict leaves the
   package on hold. A diagnostic run gives no landing credit.
 
