@@ -1752,6 +1752,87 @@ fn the_reader_s_first_refusal_follows_the_usage_s_order_of_the_variables() {
     assert!(!scratch.path().join("state").exists());
 }
 
+/// A reader that takes a word by its first letters, by another case or by its trimmed form, or a pace with a sign, takes one of the refused values.
+#[test]
+fn the_word_and_the_pace_are_read_by_their_whole_text_and_fragments_stands_beside_the_edges_pool_and_a_planned_turn()
+ {
+    use super::arrival::{FRAGMENT, Turn, Word, paced};
+    const WIDE: Turn = Turn {
+        fragments: 32,
+        copy_bytes: 33 * FRAGMENT,
+        jobs: 64,
+        threaded: false,
+        edged: [true, true],
+    };
+    fn var<'v>(set: &'v [(&'v str, &'v str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'v {
+        |name| {
+            let stated = (set.iter()).find(|(short, _)| name == format!("KESTRIKE_CELL_{short}"));
+            stated.map(|(_, value)| std::ffi::OsString::from(value))
+        }
+    }
+    let word = |value: &'static str| Word::named(&var(&[("BODIES", value)]));
+    assert_eq!(Word::named(&var(&[])), Ok(Word::Whole));
+    assert_eq!(word("whole"), Ok(Word::Whole));
+    assert_eq!(word("fragments"), Ok(Word::Fragments));
+    for refused in [
+        "",
+        "fragment",
+        "Fragments",
+        " fragments",
+        "whole\n",
+        "edges",
+    ] {
+        let why = word(refused).expect_err(refused);
+        assert!(why.starts_with("KESTRIKE_CELL_BODIES: "), "{why}");
+    }
+    let pace = |value: &'static str| paced(&var(&[("ARRIVAL_US", value)]));
+    assert_eq!(paced(&var(&[])), Ok(None));
+    assert_eq!(pace("0"), Ok(Some(0)));
+    assert_eq!(pace("1000000"), Ok(Some(1_000_000)));
+    for refused in [
+        "",
+        "1000001",
+        "+5",
+        "5 ",
+        "1e3",
+        "0x10",
+        "18446744073709551616",
+    ] {
+        let why = pace(refused).expect_err(refused);
+        assert!(why.starts_with("KESTRIKE_CELL_ARRIVAL_US: "), "{why}");
+    }
+    let planned = Some((32, 33 * FRAGMENT));
+    let asked = |set: &[(&str, &str)], word, edges, turn| {
+        super::arrival::asked(&var(set), word, edges, (turn, Some((64, false))))
+    };
+    assert_eq!(asked(&[], Word::Whole, true, planned), Ok(None));
+    assert_eq!(asked(&[], Word::Whole, false, None), Ok(None));
+    let owner_s = Turn {
+        edged: super::arrival::EDGED,
+        ..WIDE
+    };
+    assert_eq!(
+        asked(&[], Word::Fragments, true, planned),
+        Ok(Some((owner_s, 0)))
+    );
+    let stated = [("ARRIVAL_US", "10")];
+    let paced = asked(&stated, Word::Fragments, true, planned);
+    assert_eq!(paced, Ok(Some((owner_s, 10))));
+    let whole = asked(&stated, Word::Whole, true, planned).unwrap_err();
+    assert!(
+        whole.starts_with("KESTRIKE_CELL_ARRIVAL_US: 10: "),
+        "{whole}"
+    );
+    let unpooled = asked(&[], Word::Fragments, false, planned).unwrap_err();
+    assert!(
+        unpooled.contains("KESTRIKE_CELL_COMPARE=edges"),
+        "{unpooled}"
+    );
+    let unplanned = asked(&[], Word::Fragments, true, None).unwrap_err();
+    let named = unplanned.starts_with("KESTRIKE_CELL_BODIES: fragments: ");
+    assert!(named && unpooled != unplanned, "{unplanned}");
+}
+
 /// With a missing workload, a `SHAPE` of `state/cell-tape/below` triggers `KESTRIKE_CELL_SHAPE` during the collision check; `workload.json/below` reaches the workload read, which reports `KESTRIKE_CELL_WORKLOAD`.
 #[test]
 fn a_path_below_a_regular_file_is_refused_as_the_input_check_reads_it() {

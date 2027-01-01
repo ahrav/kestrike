@@ -5,8 +5,7 @@ use std::cell::Cell;
 use std::num::NonZeroUsize;
 
 use super::arrival::{
-    AT, AT_LANDING, AT_OFFER, Arrival, FRAGMENT, IN_TURN, LIES, PACED, Step, Turn, Word, paced,
-    packets,
+    AT, AT_LANDING, AT_OFFER, Arrival, FRAGMENT, IN_TURN, LIES, PACED, Step, Turn, packets,
 };
 use super::ops::{BLOCK, BLOCKS, Class, Local, Op, Ops, Outcome, Pool, Request};
 use super::owner::{BUFFER_BYTES, Cut, Shape, Storages, open, stop};
@@ -634,79 +633,6 @@ fn with_no_pace_the_record_states_no_beginning_where_a_first_check_ran_below_its
     assert_eq!(bodies["begins"], serde_json::Value::Null);
     assert_eq!(fragments["load"]["ahead"], 1);
 }
-fn var<'v>(set: &'v [(&'v str, &'v str)]) -> impl Fn(&str) -> Option<std::ffi::OsString> + 'v {
-    |name| {
-        let stated = (set.iter()).find(|(short, _)| name == format!("KESTRIKE_CELL_{short}"));
-        stated.map(|(_, value)| std::ffi::OsString::from(value))
-    }
-}
-
-/// A reader that takes a word by its first letters, by another case or by its trimmed form, or a pace with a sign, takes one of the refused values.
-#[test]
-fn the_word_and_the_pace_are_read_by_their_whole_text_and_fragments_stands_beside_the_edges_pool_and_a_planned_turn()
- {
-    let word = |value: &'static str| Word::named(&var(&[("BODIES", value)]));
-    assert_eq!(Word::named(&var(&[])), Ok(Word::Whole));
-    assert_eq!(word("whole"), Ok(Word::Whole));
-    assert_eq!(word("fragments"), Ok(Word::Fragments));
-    for refused in [
-        "",
-        "fragment",
-        "Fragments",
-        " fragments",
-        "whole\n",
-        "edges",
-    ] {
-        let why = word(refused).expect_err(refused);
-        assert!(why.starts_with("KESTRIKE_CELL_BODIES: "), "{why}");
-    }
-    let pace = |value: &'static str| paced(&var(&[("ARRIVAL_US", value)]));
-    assert_eq!(paced(&var(&[])), Ok(None));
-    assert_eq!(pace("0"), Ok(Some(0)));
-    assert_eq!(pace("1000000"), Ok(Some(1_000_000)));
-    for refused in [
-        "",
-        "1000001",
-        "+5",
-        "5 ",
-        "1e3",
-        "0x10",
-        "18446744073709551616",
-    ] {
-        let why = pace(refused).expect_err(refused);
-        assert!(why.starts_with("KESTRIKE_CELL_ARRIVAL_US: "), "{why}");
-    }
-    let planned = Some((32, 33 * FRAGMENT));
-    let asked = |set: &[(&str, &str)], word, edges, turn| {
-        super::arrival::asked(&var(set), word, edges, (turn, Some((64, false))))
-    };
-    assert_eq!(asked(&[], Word::Whole, true, planned), Ok(None));
-    assert_eq!(asked(&[], Word::Whole, false, None), Ok(None));
-    let owner_s = Turn {
-        edged: super::arrival::EDGED,
-        ..WIDE
-    };
-    assert_eq!(
-        asked(&[], Word::Fragments, true, planned),
-        Ok(Some((owner_s, 0)))
-    );
-    let stated = [("ARRIVAL_US", "10")];
-    let paced = asked(&stated, Word::Fragments, true, planned);
-    assert_eq!(paced, Ok(Some((owner_s, 10))));
-    let whole = asked(&stated, Word::Whole, true, planned).unwrap_err();
-    assert!(
-        whole.starts_with("KESTRIKE_CELL_ARRIVAL_US: 10: "),
-        "{whole}"
-    );
-    let unpooled = asked(&[], Word::Fragments, false, planned).unwrap_err();
-    assert!(
-        unpooled.contains("KESTRIKE_CELL_COMPARE=edges"),
-        "{unpooled}"
-    );
-    let unplanned = asked(&[], Word::Fragments, true, None).unwrap_err();
-    let named = unplanned.starts_with("KESTRIKE_CELL_BODIES: fragments: ");
-    assert!(named && unpooled != unplanned, "{unplanned}");
-}
 
 /// An arena laid over a buffer that holds no whole fragment, for a turn that takes none, or at a pace of no nanosecond would check nothing or copy a fragment in parts.
 #[test]
@@ -748,18 +674,6 @@ fn an_arena_is_laid_for_whole_fragments_a_turn_that_takes_one_and_no_pace_or_a_n
         body: 8_200_000,
     };
     refused(laid(&[long], STRIDE, WIDE, 1));
-}
-
-/// A turn read from another row of the plan, or a copy budget of the batch alone, gives other counts.
-#[test]
-fn the_turn_of_a_kind_is_its_plan_s_receive_batch_and_the_bytes_of_that_batch_and_one_fragment() {
-    let start_form = include_str!("binding.rs") == include_str!("binding_start.rs");
-    // The plan receives 32 datagrams a turn over nvme and 16 over ebs and hdd.
-    let planned = |batch: u32| (!start_form).then_some((batch, (batch as usize + 1) * 8192));
-    assert_eq!(super::binding::arrival_turn("nvme"), planned(32));
-    assert_eq!(super::binding::arrival_turn("ebs"), planned(16));
-    assert_eq!(super::binding::arrival_turn("hdd"), planned(16));
-    assert_eq!(super::binding::arrival_turn("made"), None);
 }
 
 /// A paced fill whose start no call stated never lands, and its request stays in flight to the run's limit.

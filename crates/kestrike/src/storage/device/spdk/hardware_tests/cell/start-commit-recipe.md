@@ -254,16 +254,21 @@ scan reads the file's cases as items and credits the one start among them to the
 tokens of a call. `cell/arrival.rs` holds its engine in one body: the buffers, the body checker, the lends and
 the record of a fill that arrives in fragments, with the imports and the constants that the engine alone reads.
 The word, its rules, the turn and the lengths of a body's parts stand outside that body, and the binding file's
-two forms give shared code `Arrival`, `Buffers` and `arrival_over`. The cases of `cell/arrival_tests.rs` drive that engine, but
-two: the case of the word and the pace and the case of a kind's turn read what stands outside the engine, and
-they stand in the macro with the rest. The cases of
+two forms give shared code `Arrival`, `Buffers` and `arrival_over`. The cases of `cell/arrival_tests.rs` drive that engine.
+Two cases read what stands outside the engine and run in both forms, and they stand in other files, since a
+case beside the macro would end the scan's reading of that file's cases as items: the case of the word and the
+pace in `cell/inputs_tests.rs`, and the case of a kind's turn, which holds no turn for any kind in the start
+form, in `cell/binding_tests.rs`. The cases of
 `cell/plan_tests/composed/fragments_tests.rs` stand in the macro too, but the one that runs with the word unset, and the case of
 `cell/plan_tests/composed/young_tests.rs` that runs in fragments.
 The macro also holds each case that asks a thing the start commit does not have. The cases of the planned owner
 turn build an `OwnerTurn` by hand, and the start form's `plan_marked` answers that this build plans no owner:
-sixteen cases of `cell/plan_tests/composed/turn_tests.rs`, one of which also writes a report's `filling_slots`
-by hand, four of `cell/plan_tests/composed/standing_tests.rs`,
-two of `cell/plan_tests/composed/measure_tests.rs` and one of `cell/plan_tests/composed/young_tests.rs`. One more
+fourteen cases of `cell/plan_tests/composed/turn_tests.rs`, one of which also writes a report's `filling_slots`
+by hand, and the half of two more that runs under such a turn, four of `cell/plan_tests/composed/standing_tests.rs`,
+two of `cell/plan_tests/composed/measure_tests.rs` and one of `cell/plan_tests/composed/young_tests.rs`. The two
+cases of `cell/plan_tests/composed/turn_tests.rs`, of the stage's calls and of a fill whose start finds every fill
+record held, stand outside the macro: each keeps its run under the hand-built turn in a body of the macro inside
+the case and runs its control, under the cell's own turn, in both forms. One more
 case of `cell/plan_tests/composed/standing_tests.rs` compares the cell's charge with the host plan's sizing. The
 cases of the product's own owner are
 `composition_tests::a_composed_file_is_admitted_beside_the_words_of_the_played_road_alone` and

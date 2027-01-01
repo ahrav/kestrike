@@ -232,7 +232,6 @@ fn driven_over(
     history(&mut driven);
 }
 
-super::cell::binding::head_form! {
 /// The storage of these cases holds no object and takes no operation: its first maintenance call reports more work and each later call none. A stage that calls in each turn calls at 300. A stage that rests behind each call makes its second call at 1,100. A rest that always runs out makes its fourth call at 2,200.
 #[test]
 fn the_planned_stage_calls_again_behind_work_left_rests_behind_none_and_ends_its_rest_at_an_ended_fill_and_an_invalidation()
@@ -255,10 +254,12 @@ fn the_planned_stage_calls_again_behind_work_left_rests_behind_none_and_ends_its
         driven.turn(1_600, &[]);
         driven.turn(1_700, &[]);
     };
-    driven(Some(TURN), &plays, |driven| {
-        history(driven);
-        assert_eq!(driven.calls, [100, 200, 1_200, 1_400, 1_500]);
-    });
+    super::cell::binding::head_form! {
+        driven(Some(TURN), &plays, |driven| {
+            history(driven);
+            assert_eq!(driven.calls, [100, 200, 1_200, 1_400, 1_500]);
+        });
+    }
     driven(None, &plays, |driven| {
         history(driven);
         let each = [
@@ -267,7 +268,6 @@ fn the_planned_stage_calls_again_behind_work_left_rests_behind_none_and_ends_its
         assert_eq!(driven.calls, each, "the cell's stage calls in each turn");
         assert_eq!(driven.ops.tally.waits, None);
     });
-}
 }
 
 super::cell::binding::head_form! {
@@ -354,39 +354,39 @@ fn a_wait_s_end_is_judged_by_the_reading_that_started_its_turn_and_not_by_the_on
 }
 }
 
-super::cell::binding::head_form! {
 /// The loop can reuse an ended fill's place before maintenance releases its record. When every record is held, the planned turn keeps the fill in flight, counts one record wait, and retries after maintenance in the same turn. The cell's turn reports a refusal on the first start.
 #[test]
 fn a_fill_whose_start_finds_every_fill_record_held_starts_again_behind_its_turn_s_call_and_counts_one_record_wait()
  {
     let again: [Play; 2] = [Play::Recordless, Play::Later(2, Outcome::Acked)];
     let plays: [(u64, &[Play]); 1] = [(1, &again)];
-    driven(Some(TURN), &plays, |driven| {
-        driven.turn(200, &[]);
-        assert_eq!(driven.turn(300, &[request(Op::Fill, 1)]), [None]);
-        let tally = &driven.ops.tally;
-        assert_eq!((tally.record_waits, tally.waits), (Some(1), Some(0)));
-        assert_eq!(driven.ops.ops.log, ["start 1", "start 1"]);
-        assert_eq!(
-            driven.calls,
-            [300],
-            "the second start stands behind the call"
-        );
-        assert_eq!(driven.ended, [], "no outcome in the turn of the start");
-        driven.turn(400, &[]);
-        assert_eq!(driven.ended, [(1, Outcome::Acked)]);
-        let tally = &driven.ops.tally;
-        assert_eq!((tally.record_waits, tally.refused.len()), (Some(1), 0));
-        assert_eq!(tally.issued[1], 1, "one fill issued, started twice");
-        assert_eq!(tally.ended[1], [0, 0, 1, 0, 0, 0], "one fill, acknowledged");
-    });
+    super::cell::binding::head_form! {
+        driven(Some(TURN), &plays, |driven| {
+            driven.turn(200, &[]);
+            assert_eq!(driven.turn(300, &[request(Op::Fill, 1)]), [None]);
+            let tally = &driven.ops.tally;
+            assert_eq!((tally.record_waits, tally.waits), (Some(1), Some(0)));
+            assert_eq!(driven.ops.ops.log, ["start 1", "start 1"]);
+            assert_eq!(
+                driven.calls,
+                [300],
+                "the second start stands behind the call"
+            );
+            assert_eq!(driven.ended, [], "no outcome in the turn of the start");
+            driven.turn(400, &[]);
+            assert_eq!(driven.ended, [(1, Outcome::Acked)]);
+            let tally = &driven.ops.tally;
+            assert_eq!((tally.record_waits, tally.refused.len()), (Some(1), 0));
+            assert_eq!(tally.issued[1], 1, "one fill issued, started twice");
+            assert_eq!(tally.ended[1], [0, 0, 1, 0, 0, 0], "one fill, acknowledged");
+        });
+    }
     driven(None, &plays, |driven| {
         driven.turn(200, &[]);
         let started = driven.turn(300, &[request(Op::Fill, 1)]);
         assert_eq!(started, [Some(Outcome::Refused)], "the cell's turn");
         assert_eq!(driven.ops.tally.record_waits, None);
     });
-}
 }
 
 super::cell::binding::head_form! {
