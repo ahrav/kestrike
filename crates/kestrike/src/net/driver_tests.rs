@@ -645,15 +645,14 @@ impl OwnerSide<'_, '_> {
 
     /// Queues toward the driver a HOLDER of shard `number` that the owner's key seals and no session carries, as [`sealed_holder`] makes it. The driver's client takes it in its next poll, whether or not the owner takes a turn.
     pub(crate) fn holder(&mut self, number: u32) {
-        self.net.borrow_mut().inject(0, &sealed_holder(number).0);
+        self.net.borrow_mut().inject(0, &sealed_holder(number));
     }
 }
 
-/// A HOLDER of shard `number` as one datagram toward the client of the fixtures' first principal, sealed under that principal's key, beside the tenure it names: an active volume's serving report of a tenure of generation 1, from that tenure's host. An ownership frame is taken on its tag alone, so the header carries the nonces and the epoch of no session.
-pub(crate) fn sealed_holder(number: u32) -> (Vec<u8>, Tenure) {
+/// A HOLDER of shard `number` as one datagram toward the client of the fixtures' first principal, sealed under that principal's key: an active volume's serving report of a tenure of generation 1, from that tenure's host. An ownership frame is taken on its tag alone, so the header carries the nonces and the epoch of no session.
+pub(crate) fn sealed_holder(number: u32) -> Vec<u8> {
     let shard = super::ownership::Shard::new(number).expect("a nonzero shard number");
-    let tenure = super::client::route::tests::tenure(1, 1, 1);
-    (sealed_holder_of(shard, tenure), tenure)
+    sealed_holder_of(shard, super::client::route::tests::tenure(1, 1, 1))
 }
 
 pub(crate) fn sealed_holder_of(shard: super::ownership::Shard, tenure: Tenure) -> Vec<u8> {
