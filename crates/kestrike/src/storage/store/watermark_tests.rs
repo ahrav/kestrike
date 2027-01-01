@@ -1426,8 +1426,9 @@ fn a_file_lengthened_inside_a_whole_record_refuses_a_load_and_the_next_raise_in_
 /// A `NotFound` that a metadata read of an open descriptor answers says nothing of the log's name. The reload reads
 /// the file it published behind its directory's sync, once for its owner and once, with its entry, for its name.
 /// The sweep reads the log beside a marked stage for its links, and its entry once more behind the write-back. Each
-/// read that fails so answers kind `Other` in the read's own words: no reload reports a lost log, no sweep a
-/// replaced one, and the sweep keeps the stage. The rows with no place run with no failed read.
+/// of the two then samples the links and the length of the file it wrote. Each read that fails so answers kind
+/// `Other` in the read's own words: no reload reports a lost log, no sweep a replaced one, and the sweep keeps the
+/// stage. The rows with no place run with no failed read.
 #[test]
 fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
     use std::cell::RefCell;
@@ -1450,7 +1451,7 @@ fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
     };
     let [file, entry] = ["fstat of descriptor N", "fstat of watermark"].map(failed);
     // The steps and reads a row's failed read ends, and what the reload or the sweep then says.
-    let rows: [(_, &[&str], _); 7] = [
+    let rows: [(_, &[&str], _); 9] = [
         ("reload", &[], "the marks".to_owned()),
         (
             "reload",
@@ -1479,6 +1480,20 @@ fn a_metadata_read_that_answers_not_found_behind_an_open_reports_no_lost_log() {
             kept(&format!(
                 "could not be looked up behind the write-back: {entry}"
             )),
+        ),
+        (
+            "reload",
+            &["sample"],
+            "Other: the metadata read of the opened log found no entry: No such file or directory (os error 2)"
+                .to_owned(),
+        ),
+        (
+            "sweep",
+            &["sample"],
+            kept(
+                "does not show the length that the sweep wrote back: the metadata read of the opened log found no \
+                 entry: No such file or directory (os error 2)",
+            ),
         ),
     ];
     let mut seen = Vec::new();

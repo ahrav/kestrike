@@ -1926,12 +1926,32 @@ pub(crate) fn unshared(
 /// it for a lost log; every other kind passes unchanged.
 pub(super) fn exact(file: &File, length: usize, look: Resized) -> io::Result<()> {
     let read = crate::bind::past_pin("metadata read of the opened log");
+    #[cfg(test)]
+    let file = &Sampled(file);
     let meta = file.metadata().map_err(read)?;
     match (meta.nlink(), look) {
         (0, _) => Err(io::ErrorKind::NotFound.into()),
         (2.., Resized::Ahead) => Err(io::Error::new(io::ErrorKind::InvalidData, Linked)),
         _ if meta.len() != length as u64 => Err(io::Error::new(io::ErrorKind::InvalidData, look)),
         _ => Ok(()),
+    }
+}
+
+/// The file that [`exact`] samples in a test build. A case's [`STAND_IN_READ`](crate::bind::STAND_IN_READ) is asked
+/// under the operation `sample`, and an error number that it gives fails the sample ahead of the file's own read.
+#[cfg(test)]
+struct Sampled<'a>(&'a File);
+
+#[cfg(test)]
+impl Sampled<'_> {
+    fn metadata(&self) -> io::Result<std::fs::Metadata> {
+        let failed = crate::bind::STAND_IN_READ.with_borrow_mut(|reader| {
+            reader.as_mut()?("sample", &crate::bind::Opened::Descriptor(self.0))
+        });
+        match failed {
+            Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+            None => self.0.metadata(),
+        }
     }
 }
 
