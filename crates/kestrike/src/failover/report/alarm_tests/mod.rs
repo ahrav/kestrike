@@ -4910,7 +4910,9 @@ fn record_fed() -> Vec<String> {
 /// record short of a window of two or more, the same tick moves the run's count neither way: the row fires on the
 /// record behind it and on none before, and a run of one record fewer than the window raises nothing with that tick
 /// inside it, so the tick adds no record to the run. A clean tick that read its store in that place ends the run, so
-/// as many records behind it as stood before it raise nothing.
+/// as many records behind it as stood before it raise nothing. A clean tick under one of the row's hold flags moves
+/// neither the run nor the firing: inside a run one record short of the window the row fires on the record behind
+/// it, and as many such ticks as would end a firing leave a second control behind them silent.
 /// `each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone` tests each guard of a row with more than one.
 #[test]
 fn each_record_fed_status_row_holds_an_inconclusive_tick() {
@@ -4982,6 +4984,40 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             2,
             "{signal}: the row's count of clean ticks that read their store ends the firing"
         );
+        for guard in filters(&row["guard"]) {
+            let field = guard["field"].as_str().unwrap();
+            let Some(flag) =
+                (field.strip_prefix("zones.flags.")).filter(|_| !COMPLETENESS.contains(&field))
+            else {
+                continue;
+            };
+            let mut held = whole.clone();
+            let controls::Step::Status(parts) = &mut held[0] else {
+                panic!("a status row")
+            };
+            match flag {
+                "warm-up" => parts[0].flags.warm_up = true,
+                "zone-host" => parts[0].flags.zone_host = true,
+                "operator" => parts[0].flags.operator = true,
+                other => panic!("{signal}: the case sets no hold flag {other}"),
+            }
+            if let Some(n) = records_to_fire(row).filter(|&n| n >= 2) {
+                let n = usize::try_from(n).unwrap();
+                let (short, last) = (&control[..n - 1], &control[n - 1..n]);
+                let (on, at) = firing_times(row, &[short, &held[..], last].concat());
+                assert_eq!(
+                    on,
+                    [at[n]],
+                    "{signal}: a clean tick under {field} inside a run moves its count neither way"
+                );
+            }
+            let holds = vec![held; again].concat();
+            assert_eq!(
+                fired(row, &[control.clone(), holds, control.clone()].concat()).len(),
+                1,
+                "{signal}: clean ticks under {field} behind a firing end neither the run nor the firing"
+            );
+        }
         let short = vec![whole.clone(); again.saturating_sub(1)].concat();
         let ahead = [control.clone(), short, gap].concat();
         let steps = [ahead.clone(), control.clone()].concat();
