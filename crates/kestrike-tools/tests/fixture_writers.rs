@@ -925,7 +925,7 @@ const WRITERS: [Writer; 33] = [
     Writer {
         tool: "coverage_fixtures",
         style: Style::Record,
-        count: 17,
+        count: 21,
         recipes: &[
             "successorRefusesAckedFill",
             "successorRefusesAckedFillsOnBothPages",
@@ -944,6 +944,10 @@ const WRITERS: [Writer; 33] = [
             "fencedBeforeFirstFill",
             "heldEntriesShareOneWrite",
             "heldBesideAWriteLeavesWithTheNext",
+            "invalidateOverAConditionReread",
+            "invalidateOverARejectionReread",
+            "secondEntryBehindAnUnknownWrite",
+            "secondEntryAloneBehindAnUnknownWrite",
         ],
         model: "coverage",
         fixtures: "crates/kestrike/src/storage/coverage_replay_fixtures",

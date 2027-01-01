@@ -251,8 +251,26 @@ const MUTANTS: &[Planted] = &[
             "resident' = resident,",
         )],
     ),
+    (
+        "invalidate-past-the-reread",
+        "CoverageNeverDecreases",
+        &[(
+            "at: pg.ver, value: value, k: k, v: v })",
+            concat!(
+                "at: pages.get(p).ver, value: { ...value, ver: pages.get(p).ver + 1 }, ",
+                "k: k, v: v })"
+            ),
+        )],
+    ),
 ];
-const MUTANT_SETTINGS: &[&str] = &["fence-unconditional", "invalidate-before-fenced"];
+/// The settings of each mutant that the family's defaults do not search. A lone tenure finds a page past the value it
+/// knows behind its own write alone, so `invalidate-past-the-reread` ends there at the re-read it passes, where two
+/// tenures give a shorter violation that holds no re-read.
+const MUTANT_SETTINGS: &[(&str, &[(&str, &str)])] = &[
+    ("fence-unconditional", &[UNFENCED]),
+    ("invalidate-before-fenced", &[UNFENCED]),
+    ("invalidate-past-the-reread", ONE_TENURE),
+];
 
 /// The step that adds the purge of the wide key by versions, and the instances of its two safety searches:
 /// one tenure over nine steps, and a tenure with its successor over seven.
@@ -709,7 +727,7 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
         (
             "purgeThatSaturatesSparesNothing",
             [
-                first,
+                first.clone(),
                 steps(&[
                     "hold(1, 1, 1, false)",
                     "fill(1, 3, 2)",
@@ -718,6 +736,89 @@ fn runs() -> Vec<(&'static str, Vec<String>, &'static str)> {
             ]
             .concat(),
             "resident == Set() and cov.get(1).sat == Set(0) and wide(cov.get(1)) == Set((3, 1))",
+        ),
+        (
+            "invalidateOverAConditionReread",
+            [
+                first.clone(),
+                steps(&["invalidate(1, 1, 1)", "applyId(3)", "timeoutId(3)"]),
+                invalidate(1, 1, 1, 4),
+                invalidate(1, 1, 1, 5),
+                steps(&["reread(1, 0)", "fill(1, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "not(results.get(4).ok) and not(results.get(5).ok) and acks == Set() and stale == Set() ",
+                "and known.get(1).get(0) == pages.get(0) and pages.get(0).ver == 2 ",
+                "and refused == Set((1, 1, 1))"
+            ),
+        ),
+        (
+            "invalidateOverARejectionReread",
+            [
+                first.clone(),
+                steps(&["invalidate(1, 1, 1)", "rejectId(3)", "replyId(3)"]),
+                invalidate(1, 1, 1, 4),
+                steps(&["fill(1, 3, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "results.get(3).rejected and oversized.map(r => r.id) == Set(3) ",
+                "and acks == Set({ t: 1, k: 1, v: 1, id: 4 }) ",
+                "and pages.get(0) == { fence: 1, ver: 2, entries: Set((1, 1)), sat: false } ",
+                "and resident == Set((1, 3, 1))"
+            ),
+        ),
+        (
+            "secondEntryBehindAnUnknownWrite",
+            [
+                first.clone(),
+                steps(&[
+                    "hold(1, 1, 1, false)",
+                    "cover(1, 0, false)",
+                    "applyId(3)",
+                    "timeoutId(3)",
+                    "hold(1, 3, 1, true)",
+                    "cover(1, 0, true)",
+                    "applyId(4)",
+                    "replyId(4)",
+                    "reread(1, 0)",
+                    "cover(1, 0, true)",
+                    "applyId(5)",
+                    "replyId(5)",
+                    "fill(1, 3, 1)",
+                ]),
+            ]
+            .concat(),
+            concat!(
+                "timedOut == Set(3) and not(results.get(4).ok) and results.get(4).page.sat ",
+                "and owed(1, 0) == Set() ",
+                "and pages.get(0) == { fence: 1, ver: 3, entries: Set(), sat: true } ",
+                "and refused == Set((1, 3, 1))"
+            ),
+        ),
+        (
+            "secondEntryAloneBehindAnUnknownWrite",
+            [
+                first,
+                steps(&[
+                    "invalidate(1, 1, 1)",
+                    "applyId(3)",
+                    "timeoutId(3)",
+                    "hold(1, 3, 1, true)",
+                ]),
+                invalidate(1, 3, 1, 4),
+                steps(&["reread(1, 0)"]),
+                invalidate(1, 3, 1, 5),
+                steps(&["fill(1, 1, 1)"]),
+            ]
+            .concat(),
+            concat!(
+                "timedOut == Set(3) and not(results.get(4).ok) ",
+                "and results.get(4).page.entries == Set((3, 1)) and not(results.get(4).page.sat) ",
+                "and pages.get(0).sat and acks == Set({ t: 1, k: 3, v: 1, id: 5 }) ",
+                "and refused == Set((1, 1, 1))"
+            ),
         ),
     ]
 }
@@ -799,20 +900,20 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
         })?);
     }
     for &(name, property, mutations) in MUTANTS {
-        cases.push(Case::try_from(CaseFields {
+        let settings = MUTANT_SETTINGS.iter().find(|(of, _)| *of == name);
+        let planted = Case::try_from(CaseFields {
             invariant: Some(property.into()),
             expected: Expected::Violation,
             mutations: mutations
                 .iter()
                 .map(|&(a, b)| (a.into(), b.into()))
                 .collect(),
-            settings: if MUTANT_SETTINGS.contains(&name) {
-                unfenced()
-            } else {
-                Settings::default()
-            },
             ..named(format!("coverage-mutant-{name}"))
-        })?);
+        })?;
+        cases.push(forms::settled(
+            planted,
+            settings.map_or(&[], |(_, settings)| *settings),
+        )?);
     }
     let versions = |f: CaseFields, settings: &[(&str, &str)]| {
         let stepped = CaseFields {
