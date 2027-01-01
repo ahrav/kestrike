@@ -377,11 +377,12 @@ the product plans no start for takes no rate. RECORD states the two under volume
 bytes_per_s, beside shape_scope; unset, a run plans, attaches and records as it did, and its RECORD holds
 neither member.
 Optional: KESTRIKE_CELL_OWNER, the owner that the run turns: product, its one word. Another word, an empty one
-included, is refused at the input check, and so is product in a build without the lab cfg
-and beside a workload of another kind than ebs, nvme and hdd. Unset, the command turns the cell's own owner, and every
-word of the table below is refused by its name. The kinds' prepare command holds the words to the same rules.
-The start form of the cell starts no owner of the product's: it refuses product in every build and reads no
-word of the table below.
+included, is refused at the input check, and so is product in a build that is neither a test build nor one with
+the lab cfg, and beside a workload of another kind than ebs, nvme and hdd. Unset, the command turns the cell's own
+owner, and in the head form every word of the table below is refused by its name. The kinds' prepare command
+holds the words to the same rules.
+The start form of the cell starts no owner of the product's: it refuses product in every build, and with the
+variable unset it reads no word of the table below.
 Under product the command starts the product's owner over the bound device by the product's plan and start, with
 its record store in memory and rings in memory in the network card's place. The first life opens fresh, lays the
 tape's load section and runs the phases that the words name. It stops, and a second life opens warm and sends hits.

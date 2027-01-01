@@ -109,6 +109,27 @@ fn the_input_check_takes_a_composed_file_and_a_step_gate_and_refuses_a_plain_fil
     );
 }
 
+/// A start form whose composed check calls no reader of the owner takes `product`, and one that reads the owner behind the compare refuses an empty compare first. The head form's composed check reads nothing of the owner, so there the case ends behind the unset pass.
+#[test]
+fn the_start_form_s_composed_check_admits_an_unset_owner_and_refuses_a_set_one_ahead_of_the_compare()
+ {
+    let scratch = Scratch::new();
+    let whole = composed_inputs(&scratch);
+    let unset = on_low_cpus(|| checked(&|name| whole.get(name).cloned().map(Into::into)));
+    assert_eq!(unset.map(drop), Ok(()), "an unset owner");
+    if include_str!("../../binding.rs") != include_str!("../../binding_start.rs") {
+        return;
+    }
+    assert_eq!(
+        refusal(&whole, &[("OWNER", "product")]),
+        "KESTRIKE_CELL_OWNER: product: the start form of the cell starts no owner of the product's"
+    );
+    assert_eq!(
+        refusal(&whole, &[("OWNER", ""), ("COMPARE", "")]),
+        "KESTRIKE_CELL_OWNER: : the one word is product"
+    );
+}
+
 #[test]
 fn the_input_check_refuses_a_stated_rate_of_a_kind_the_product_plans_no_start_for_and_makes_no_state_directory()
  {
