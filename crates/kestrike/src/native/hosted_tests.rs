@@ -993,6 +993,22 @@ fn named_by_word(parse: impl Fn(Vec<OsString>) -> Result<Step, String>) {
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
+/// The control of `b-program-refusals-name-their-word`: the parse with its refusal of several missing words cut to the first of them, as a reader that asks the words one at a time gives it, is handed to the table's check, which fails on the line that lacks three words of a start.
+#[test]
+#[should_panic(
+    expected = "the line that lacks three words of a start: reads `--mappings is required`"
+)]
+fn negative_control_a_reader_that_names_the_first_missing_word_alone_fails_the_line_of_three() {
+    named_by_word(|words| {
+        parse(words).map_err(|refused| match refused.split_once(", ") {
+            Some((first, rest)) if rest.ends_with(" are required") => {
+                format!("{first} is required")
+            }
+            _ => refused,
+        })
+    });
+}
+
 fn parsed_with(name: &str, value: &str) -> Result<Step, String> {
     let mut words = words("serve", Path::new("/var/lib/kestrike/client/state"), ROUTED);
     let at = words.iter().position(|word| word == name).unwrap();
