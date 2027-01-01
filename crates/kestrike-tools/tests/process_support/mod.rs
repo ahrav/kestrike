@@ -2348,6 +2348,20 @@ fn an_answered_open_that_names_no_descriptor_is_refused_ahead_of_its_adoption() 
     );
 }
 
+/// Sets the process's limit of descriptors so that it can open `free` more and no other: a new
+/// descriptor takes the lowest number that is free. The limit stands below the numbers that
+/// [`open_descriptors`] reads, so a descriptor that the process gets meanwhile is counted.
+fn room_for(free: usize) {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let last = (0..1024).filter(|&number| closed(number)).nth(free - 1);
+    let last = last.expect("premise: free numbers below 1024");
+    let limit = Rlimit {
+        current: Some(u64::try_from(last).expect("a number is positive") + 1),
+        ..getrlimit(Resource::Nofile)
+    };
+    setrlimit(Resource::Nofile, limit).expect("premise: the limit is set");
+}
+
 /// Sends `count` descriptors of `handle` and `bytes` in one message over `socket`.
 fn message_sent(socket: &UnixDatagram, handle: libc::c_int, count: usize, bytes: &[u8]) {
     #[repr(C)]
@@ -2358,7 +2372,9 @@ fn message_sent(socket: &UnixDatagram, handle: libc::c_int, count: usize, bytes:
     // SAFETY: `Many` holds integers alone, and `msghdr` integers and pointers alone, so all-zero
     // bytes are a value of each.
     let (mut many, mut message): (Many, libc::msghdr) = unsafe { std::mem::zeroed() };
-    many.header.cmsg_len = Rights::length(count) as _;
+    let length = u32::try_from(count * size_of::<libc::c_int>()).expect("the length fits");
+    // SAFETY: `CMSG_LEN` adds the header's length to its argument and reads no memory.
+    many.header.cmsg_len = unsafe { libc::CMSG_LEN(length) } as _;
     many.header.cmsg_level = libc::SOL_SOCKET;
     many.header.cmsg_type = libc::SCM_RIGHTS;
     many.handles = [handle; 4];
@@ -2384,22 +2400,26 @@ fn message_sent(socket: &UnixDatagram, handle: libc::c_int, count: usize, bytes:
 
 /// [`received`] takes a message of one descriptor and nothing else, and leaves no descriptor of a
 /// message that it refuses: of two, which both fit the room of its buffer, of three, where the kernel
-/// cuts the third, and of one beside a byte, which the kernel cuts as well.
+/// cuts the third, of two where the process has one number left, so that one comes with the mark of a
+/// cut alone, and of one beside a byte, which the kernel cuts as well.
 #[test]
 fn a_message_that_is_no_handle_alone_is_refused_and_leaves_no_descriptor() {
     own_leg!();
     let (reader, _writer) = piped();
     let pipe = identity(reader.as_raw_fd()).expect("premise: the pipe's read end reads");
-    let rows: [(usize, &[u8], bool); 5] = [
-        (1, b"", true),
-        (0, b"", false),
-        (2, b"", false),
-        (3, b"", false),
-        (1, b"k", false),
+    let rows: [(usize, &[u8], usize, bool); 6] = [
+        (1, b"", 4, true),
+        (0, b"", 4, false),
+        (2, b"", 4, false),
+        (3, b"", 4, false),
+        (2, b"", 1, false),
+        (1, b"k", 4, false),
     ];
-    for (count, bytes, whole) in rows {
+    for (count, bytes, free, whole) in rows {
+        room_for(4);
         let (socket, peer) = UnixDatagram::pair().expect("premise: a socket pair");
         message_sent(&peer, reader.as_raw_fd(), count, bytes);
+        room_for(free);
         let before = open_descriptors();
         let taken = received(&socket).map(|handle| identity(handle.as_raw_fd()).ok());
         let after = open_descriptors();
@@ -2408,7 +2428,7 @@ fn a_message_that_is_no_handle_alone_is_refused_and_leaves_no_descriptor() {
         } else {
             Err(io::ErrorKind::InvalidData)
         };
-        let row = format!("{count} descriptors and {} bytes", bytes.len());
+        let row = format!("{count} descriptors and {bytes:?}, with room for {free}");
         assert_eq!(taken.map_err(|error| error.kind()), expected, "{row}");
         assert_eq!(after, before, "{row}: the count of open descriptors");
     }
