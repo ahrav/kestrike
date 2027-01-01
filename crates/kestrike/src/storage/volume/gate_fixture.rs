@@ -746,8 +746,14 @@ impl Reserving {
     }
 
     /// The simulated device, with the double's queue ended: the device keeps no registration of a reservation
-    /// command the double held.
+    /// command the double held. The table forgets a device that it gives up idle, so no abort ends a command that the
+    /// device's next driver submits. A device that still holds a command stays noted for the double's pair, and an
+    /// abort ends what it then holds.
     pub(crate) fn into_disk(self) -> SimDisk {
+        let device = self.inner.control();
+        if device.outstanding() == 0 {
+            (self.registry.borrow_mut().devices).retain(|(_, noted)| !noted.names(&device));
+        }
         self.inner
     }
 }
@@ -2441,10 +2447,11 @@ fn foreign_preempts(registry: &Control, memory: DmaRange) {
     assert_eq!(status, DeviceStatus::Nvme(0), "premise: the preempt");
 }
 
-/// A double that takes the device of another one issues on it for its own pair alone: an abort at the preempt of the
-/// earlier pair's registration ends no command of the later one. The later double reads its pair from the shared
-/// table in the call that builds it, as a caller does that holds the table borrowed. A table that keeps the earlier
-/// pair on the device ends the later pair's read there.
+/// A double that takes the device of another one issues on it for its own pair alone, over the earlier one's table and
+/// over a table of its own: an abort at the preempt of the earlier pair's registration ends no command of the later
+/// one. The later double reads its pair from the earlier table in the call that builds it, as a caller does that holds
+/// the table borrowed. A table that keeps the earlier pair on the device ends the later pair's read there, and one that
+/// puts the later pair in its place alone never learns of a pair that issues over another table.
 #[test]
 fn a_preempt_of_the_pair_that_gave_a_device_up_ends_no_command_of_the_pair_that_took_it() {
     use super::super::volume_fixture::{BUFFER, device_with};
@@ -2452,44 +2459,49 @@ fn a_preempt_of_the_pair_that_gave_a_device_up_ends_no_command_of_the_pair_that_
         exhid: Exhid::new([3; 16]).unwrap(),
         ..foreign()
     };
-    let mut pages = [[0u8; 4096]; 2];
-    let memory = pages.each_mut().map(|page| page_range(page, 4096));
-    let device = DeviceRange::new(0, 4096).unwrap();
-    let (disk, control) = device_with(7, BUFFER);
-    let (earlier, registry) = reserving(disk);
-    let mut earlier = earlier.with_medium_open();
-    registry.borrow_mut().abort = true;
-    registry.borrow_mut().rtype = 2;
-    registry.borrow_mut().entries = [(own(), true), (foreign(), false), (taker, false)]
-        .map(|(pair, holder)| Registrant {
-            cntlid: 1,
-            holder,
-            pair,
-        })
-        .to_vec();
-    // SAFETY: page 0 backs this read alone, no reference to `pages` is live, and the pages outlive the device, whose
-    // next pick delivers the read's completion.
-    unsafe { earlier.submit_read(CommandToken::from_raw(1), device, memory[0]) }
-        .expect("premise: the device accepts the earlier pair's read");
-    control.tick(1);
-    assert_eq!(picked(&mut earlier, 4), (vec![1], true), "premise");
+    for shared in [true, false] {
+        let another = registry();
+        let mut pages = [[0u8; 4096]; 2];
+        let memory = pages.each_mut().map(|page| page_range(page, 4096));
+        let device = DeviceRange::new(0, 4096).unwrap();
+        let (disk, control) = device_with(7, BUFFER);
+        let (earlier, registry) = reserving(disk);
+        let mut earlier = earlier.with_medium_open();
+        registry.borrow_mut().abort = true;
+        registry.borrow_mut().rtype = 2;
+        registry.borrow_mut().entries = [(own(), true), (foreign(), false), (taker, false)]
+            .map(|(pair, holder)| Registrant {
+                cntlid: 1,
+                holder,
+                pair,
+            })
+            .to_vec();
+        // SAFETY: page 0 backs this read alone, no reference to `pages` is live, and the pages outlive the device, whose
+        // next pick delivers the read's completion.
+        unsafe { earlier.submit_read(CommandToken::from_raw(1), device, memory[0]) }
+            .expect("premise: the device accepts the earlier pair's read");
+        control.tick(1);
+        assert_eq!(picked(&mut earlier, 4), (vec![1], true), "premise");
 
-    let disk = earlier.into_disk();
-    let later = reserving_as(disk, &registry, registry.borrow().entries[2].pair, 2);
-    let mut later = later.with_medium_open();
-    // SAFETY: page 1 backs this read alone, no reference to `pages` is live, and the pages outlive the device, whose
-    // next pick delivers the read's completion.
-    unsafe { later.submit_read(CommandToken::from_raw(2), device, memory[1]) }
-        .expect("premise: the device accepts the later pair's read");
-    foreign_preempts(&registry, memory[1]);
-    control.tick(1);
-    let mut out = Vec::with_capacity(4);
-    later.pick_completions(&mut CompletionSink::new(&mut out, 4));
-    let read = Completion {
-        token: CommandToken::from_raw(2),
-        status: DeviceStatus::Kernel(4096),
-    };
-    assert_eq!((out, registry.borrow().aborted), (vec![read], 0));
+        let disk = earlier.into_disk();
+        let table = if shared { &registry } else { &another };
+        let later = reserving_as(disk, table, registry.borrow().entries[2].pair, 2);
+        let mut later = later.with_medium_open();
+        // SAFETY: page 1 backs this read alone, no reference to `pages` is live, and the pages outlive the device, whose
+        // next pick delivers the read's completion.
+        unsafe { later.submit_read(CommandToken::from_raw(2), device, memory[1]) }
+            .expect("premise: the device accepts the later pair's read");
+        foreign_preempts(&registry, memory[1]);
+        control.tick(1);
+        let mut out = Vec::with_capacity(4);
+        later.pick_completions(&mut CompletionSink::new(&mut out, 4));
+        let read = Completion {
+            token: CommandToken::from_raw(2),
+            status: DeviceStatus::Kernel(4096),
+        };
+        let left = (out, registry.borrow().aborted);
+        assert_eq!(left, (vec![read], 0), "over the earlier table: {shared}");
+    }
 }
 
 /// A double refuses a device that still holds a command of another double, since an abort would take that command
