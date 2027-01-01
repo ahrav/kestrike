@@ -39,7 +39,9 @@ use super::late_completion::{
 };
 use super::ops::{BACKSTOP_US, Counts as Counted, Link, PLANT, Seen as Wired, refuted};
 use super::owner::{BOUNDS, Direct, Inside, SERVICING, Tenured, boot_ticks};
-use super::owner_tests::{Doubled, PATTERN, Run, copied, device, rig, shape, tenured_by, widened};
+use super::owner_tests::{
+    Doubled, PATTERN, PacedTicks, Run, copied, device, rig, shape, tenured_by, widened,
+};
 use super::sizing;
 use crate::bind::authority_tests::owner_setup;
 use crate::net::{Outcome as Fetched, UploadOutcome};
@@ -95,6 +97,9 @@ thread_local! {
     /// The turn clock's first reading since a case's link last took it here, in nanoseconds. Each turn of a
     /// [`tenure`]'s owner begins with a reading, and its wire runs on that one.
     static TURN_NS: Cell<Option<u64>> = const { Cell::new(None) };
+    /// Whether a [`tenure`] on this thread runs its turns on [`PacedTicks`], which a pause of the owner's thread
+    /// moves by one step at most. The device's delay stays on the boot clock, so a pause ends it early and never late.
+    static PACED: Cell<bool> = const { Cell::new(false) };
 }
 
 /// What a case orders of the medium under an owner, and what came of the order.
@@ -243,6 +248,7 @@ where
     let watching = watching(watch);
     let refills = given.refills(&cycle.acts).unwrap();
     let requested = AtomicBool::new(false);
+    let turns = PacedTicks::default();
     let open = cycle.dir().join(record_name("open", ordinal));
     let (tenured, done) = std::thread::scope(|threads| {
         let client = threads.spawn(|| {
@@ -261,7 +267,10 @@ where
             stops_at_open: false,
             patience_us: if ordinal == 1 { 200_000 } else { 10_000_000 },
             ticks_ns: &|| {
-                let read = boot_ticks();
+                let read = match PACED.get() {
+                    true => turns.read(),
+                    false => boot_ticks(),
+                };
                 TURN_NS.set(TURN_NS.get().or(read));
                 read
             },
@@ -4329,13 +4338,15 @@ fn under_a_delayed_terminal_a_get_and_a_fill_are_answered_inside_the_wire_s_boun
     // it.
     //
     // Each act's end is judged by the clock that the wire compares with the act's wait. This case's own clock reads
-    // the whole of a call, so it holds what a call took at least, and no assertion bounds a call by it. A call whose
-    // act never ends fails at the connection's own limit.
+    // the whole of a call, so it holds what a call took at least, and no assertion bounds a call by it. An act that
+    // never ends is ended by a guard: the tenure's watchdog at 60 s, or the connection's limit of 160 s.
     for (wait_us, timeout_us, latency) in [
         (None, SCALED_TIMEOUT_US, SCALED_LATENCY),
         (Some(1_000_000), TIMEOUT_US, LATENCY),
     ] {
         let given = late(timeout_us);
+        // The first arm asks for two acts that succeed, so no pause of the owner's thread passes its wait.
+        PACED.set(wait_us.is_none());
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
         let (dir, base) = (cycle.dir(), cycle.base());
