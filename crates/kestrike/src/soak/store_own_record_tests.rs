@@ -349,7 +349,7 @@ fn a_start_over_a_full_file_system_names_the_file_and_the_cause_at_each_of_its_w
     for (nvme, ran, writes, marks) in rows {
         for step in [RecordStep::Create, RecordStep::Write, RecordStep::FileSync] {
             let mut writes = writes.to_vec();
-            if step == RecordStep::FileSync {
+            if step != RecordStep::Create {
                 writes.extend([marked].repeat(marks));
             }
             for ahead in 0..=writes.len() {
