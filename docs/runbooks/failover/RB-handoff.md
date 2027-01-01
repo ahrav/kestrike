@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 135 |
+| Revision | 136 |
 | Status | DRAFT |
 | Outcome | Each shard of the plan moved to its recorded standby on the same volume and serves warm there, or it moved to that standby and the target's warm load ended refused with no request to retire, behind which the target holds with the checkpoint still named and serves nothing, under every recorded cause and under none, unless the cause is `saved` or `limit` and the cold fallback clears the shard record's checkpoint for a cold start of the target's next incarnation (step 4), or that load ended refused with `entries.flip` true, a request to retire that [RB-retirement step 1](RB-retirement.md#step-1-confirm-the-request) takes, or it moved to that standby and nothing read gives step 4's service evidence, which is recorded as moved with the service unverified, or it resumed in place on its owner before the withdrawal, or, after a withdrawal whose transfer write did not move the record, its owner restarted once on its own tenure and serves there, or a confirmed non-enqueue (`Closed` or `Full`) stopped the procedure at step 2 with no action admitted for that submission, or the gate refused the handoff at step 2 and the procedure stopped there: the gate admitted no action for it and this procedure wrote nothing, a read of the shard record issued after the refusal names the owner at step 1's `(g, E)` or a tenure that another writer recorded since step 1's read, from which a handoff starts again at step 1, and the escalation stays open where the reason reads `receipts`; a drained host takes no new role, and a drain in which a designation gave it a standby role is not complete: it stays open at step 5's escalation. A handoff that the gate released shows that the target serves under the gate's checks (step 4); whether the target serves the bytes stored ahead of the handoff is shown by a read, ahead of any refill of its key, of a key known from ahead of the handoff. |
 | Applies to / excludes | A planned transfer of one shard to the standby its record names, and a drain of one host (every shard it owns, one handoff at a time). Excludes a deploy wave's restarts in place ([RB-wave](RB-wave.md)) and the replacement of a host ([RB-host-replacement](RB-host-replacement.md)). |
@@ -1513,10 +1513,11 @@ fire for the shard: a third host, attached fresh to the retained volume, recover
 host's health bit: once the loop names a standby for the shard, the agent reads the parked owner silent
 once the role's silence clock is more than `RESTART_GRACE_US` old, or unreported where it holds no status of
 the role, and the bit turns false (HOST-HEALTH in `host/agent.rs`; [the health bit of a host](RB-blocker.md#the-health-bit-of-a-host) states
-both states and the time each counts from). One target stands outside that cost. A target that had sent a nomination
-of the transferred tenure ahead of the transfer's commit carries the agent's takeover mark, since the transfer
-leaves the record that a takeover leaves: its park leaves the bit true, and the bit opens no takeover of the
-shard until the mark ends as that rule states. The standbys of
+both states and the time each counts from). One target stands outside that cost. A target whose agent still holds a
+nomination that it sent against the transferred tenure, or against an earlier attempt of that owner in the same
+generation, and took no `Serving` status of the volume above the nomination's attempt, carries the agent's takeover
+mark, since the agent reads the record and cannot tell the transfer from a takeover: its park by itself leaves the
+bit true and opens no takeover of the shard until the mark ends as that rule states. The standbys of
 the host's other shards keep each one whose tenure the host's unhealthy heartbeat lists on an active volume. The guides of the recovery and
 standby-capacity routes read the two rows. Behind a gated handoff this shard alone does not fire `need-fresh` where the loop
 designates a taker within two statuses: the row counts three statuses in a row with a positive zone count, which
