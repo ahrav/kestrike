@@ -799,23 +799,24 @@ fn the_step_complements_four_payload_bytes_of_the_recorded_target_and_none_chang
     }
 }
 
-/// The step reads what each record of the journal does to the pattern. A removal ends the incarnation that it names
-/// and no newer one of its key, and it names its fill by itself where it states the whole identity: a whole removal
-/// of another version under the same allocation and session ends nothing. A removal that names no entry leaves the
-/// lists short of what a replay does, and the step refuses it, but an entry of a key that the pattern lacks is known
-/// and in no list. The lists hold fills that the pattern makes, as the check asks of a record: the step refuses a
-/// version that the pattern does not fill, and a refill older than the fill that it follows. Behind the hole of an
-/// unflushed tail a load takes nothing, so a record there refills no key of a damaged unit, and it stands in the list
-/// of a damaged block. The list of a damaged unit rests on the rows that a written slot holds a unit, so the step
-/// refuses a slot of the compact form, which the cache reads and packs more rows into. The records are written by
-/// hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a range that the case gives
-/// the suffix: how much of it the tenure reserved, and the count of the pattern's own records there, hang on the
-/// tenure's last capture.
+/// The step reads what each record of the journal does to the pattern. What fills a key of a damaged unit again is what
+/// the cache's replay leaves standing: a removal ends the entry that it names and no newer one of its key, a whole
+/// removal of another version under the same allocation and session ends nothing, and an insert of the very entry that
+/// an earlier record removed stays out. For a damaged block a removal names its fill by itself where it states the whole
+/// identity. One that names no entry leaves that list short, and the step refuses it under a journal word, but an entry
+/// of a key that the pattern lacks is known and in no list. The lists hold fills that the pattern makes, as the check
+/// asks of a record: the step refuses a version that the pattern does not fill, and a refill older than the fill that it
+/// follows. Behind the hole of an unflushed tail a load takes nothing, so a record there refills no key of a damaged
+/// unit, and it stands in the list of a damaged block. The list of a damaged unit rests on the rows that a written slot
+/// holds a unit, so the step refuses a slot of the compact form, which the cache reads and packs more rows into. The
+/// records are written by hand, one a block, and so are the lists. They stand from the checkpoint's cut on, in a range
+/// that the case gives the suffix: how much of it the tenure reserved, and the count of the pattern's own records there,
+/// hang on the tenure's last capture.
 ///
 /// Rejects a step that takes a late removal for the end of the key's newer fill, one that takes a whole removal by
-/// its name alone, one that leaves out a removal of an entry that it never read, one that writes for a list which the
-/// check then refuses, one that takes a record behind a tail's hole for a refill, and one that writes beside a hole
-/// ahead of a later command.
+/// its name alone, one that counts an insert which an earlier removal keeps out, one that leaves out a removal of an
+/// entry that it never read, one that writes for a list which the check then refuses, one that takes a record behind a
+/// tail's hole for a refill, and one that writes beside a hole ahead of a later command.
 #[test]
 fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     use Word::{CheckpointUnit, JournalCertified};
@@ -842,8 +843,9 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         panic!("the unit holds two keys of two fills: {taken:?}");
     };
     let others = taken.iter().filter(|fill| ![a, f].contains(&fill.0));
-    let [&(b, b1), &(c, _), &(d, d1), &(e, _), ..] = others.collect::<Vec<_>>()[..] else {
-        panic!("the unit holds rows of six fills: {taken:?}");
+    let [&(b, b1), &(c, _), &(d, d1), &(e, _), &(g, g1), ..] = others.collect::<Vec<_>>()[..]
+    else {
+        panic!("the unit holds rows of seven fills: {taken:?}");
     };
     let foreign = cell.cycle.acts.keys;
     let entry = |key: u64, slot: usize, version: u64| CaptureEntry {
@@ -859,6 +861,11 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     };
     let remove = |key, slot, version| removal(identity_of(&entry(key, slot, version)));
     let old = |key| removal(row(unit, key).unwrap());
+    // The insert of the very entry that the record ahead of it removes: a replay keeps it out, so nothing fills `g` again.
+    let back = CaptureEntry {
+        allocation: row(unit, g).unwrap().allocation,
+        ..entry(g, 238, g1)
+    };
     let bodies = [
         insert(a, 230, 11),
         remove(a, 230, 11),
@@ -873,6 +880,8 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         remove(f, 235, 11),
         insert(foreign, 236, 1),
         remove(foreign, 237, 1),
+        old(g),
+        Record::Insert(back),
     ]
     .map(|record| record.body().unwrap());
     let forgotten = short_body(&entry(foreign, 236, 1), Cause::Evict, suffix.session, None);
@@ -902,6 +911,7 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
         (e, 11),
         (f, 11),
         (f, 12),
+        (g, g1),
     ];
     listed.sort_unstable();
     assert_eq!(damage.takes, listed);
@@ -939,18 +949,25 @@ fn the_step_lists_what_each_record_of_the_journal_does_to_the_pattern() {
     restored(&mut cell, &[bodies[0].clone(), unnamed]);
     cell.certified_to(first + 2);
     let block = first + 1;
-    let words = [CheckpointUnit, JournalCertified];
     refused(
         &mut cell,
-        &words,
+        &[JournalCertified],
         &format!("block {block} removes an entry"),
     );
     assert_eq!(cell.struck(Word::None).unwrap().damage, None);
+    let damage = cell.struck(CheckpointUnit).unwrap().damage.unwrap();
+    assert_eq!(
+        (damage.takes, damage.refilled),
+        (taken.clone(), vec![(a, 11)]),
+        "a removal of an entry that the slot lacks leaves the unit's lists whole"
+    );
 
     let other = insert(b, 232, 13).body().unwrap();
     restored(&mut cell, &[bodies[0].clone(), other]);
     let holds = format!("block {block} inserts a key of the pattern at a version");
-    refused(&mut cell, &words, &holds);
+    refused(&mut cell, &[JournalCertified], &holds);
+    let holds = format!("leaves key {b} at version 13, which the pattern does not fill");
+    refused(&mut cell, &[CheckpointUnit], &holds);
     let earlier = insert(a, 232, 1).body().unwrap();
     restored(&mut cell, &[earlier]);
     cell.certified_to(first + 1);

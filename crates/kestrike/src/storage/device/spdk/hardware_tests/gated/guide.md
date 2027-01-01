@@ -3739,9 +3739,9 @@ whole ahead of the step: a hole below the certified end or ahead of a block of a
 passes its checks and holds an invalid record. A recovery that ignores the step's damage and refuses that one would
 pass. The unflushed tail of a suffix is no damage, also where blocks of the hole's own command landed behind it: a load
 takes nothing of them, so a record there refills no key of a damaged unit, and it stands in `takes` of a damaged
-block. A damaging word also refuses a journal with a removal whose fill no block read names, a slot or a journal that
-holds a key of the pattern at a version that the pattern does not fill, and lists that the check would refuse in the
-record. An entry of another key is known and stands in no list. Such a cycle gives no result.
+block. A journal word also refuses a journal with a removal whose fill no block read names. A damaging word refuses a
+slot or a journal that holds a key of the pattern at a version that the pattern does not fill, and lists that the
+check would refuse in the record. An entry of another key is known and stands in no list. Such a cycle gives no result.
 
 **The damage.** The step complements 4 bytes of the target, from byte 128 on: one burst of 32 bits, which the
 target's crc32c never misses. The header ends at or below that byte and stays whole, so the target fails its chunk
@@ -3807,7 +3807,7 @@ that is the program's rendering of it. The ordinal is that of the start that fol
 | `damage.before`, `damage.after` | the SHA-256 of that range as read ahead of the write and behind it |
 | `damage.class` | `chunk`, the class that the cache's decode gave behind the write |
 | `damage.takes` | for a unit, each key and version of the pattern with a row on it; for a block, each key and version of the pattern that a record at or behind it in the suffix inserts or removes |
-| `damage.refilled` | for a unit, the fills that a whole record of a suffix makes for a key of `takes` and that no later record removes; empty for a block |
+| `damage.refilled` | for a unit, the fills of a key of `takes` that stand behind the cache's replay of the suffixes: a removal ends the entry that it names, and keeps out a later insert of that same entry; empty for a block |
 | `lines` | the rows of the ledger at the step, which hold every act of the pattern |
 | `shard`, `volume` | the shard of the record that the step read, and the volume that it names active |
 | `started` | the SHA-256 of `cell-start.<ordinal>` of the start ahead of the step. A launch behind a wipe draws the same ordinals again, and that record's bytes are one launch's own |

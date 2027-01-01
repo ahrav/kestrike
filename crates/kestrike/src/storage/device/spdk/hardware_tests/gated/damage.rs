@@ -439,22 +439,12 @@ impl Journal {
 /// `None` for an entry of another key.
 type Names = BTreeMap<delta::Name, Option<Fill>>;
 
-/// A record of a suffix that decoded whole: the block that ends it, whether that block holds all of it, and what it
-/// removes and inserts, each with its fill of the pattern. A removal states its entry's whole identity or its name alone.
+/// A record of a suffix that decoded whole: the block that ends it, whether that block holds all of it, and the fills of
+/// the pattern that it removes and inserts.
 struct Entry {
     lsn: u64,
     alone: bool,
-    removed: Option<(delta::Removed, Fill)>,
-    inserted: Option<(delta::Identity, Fill)>,
-}
-
-impl Entry {
-    fn fills(&self) -> impl Iterator<Item = Fill> {
-        let removed = self.removed.map(|(_, fill)| fill);
-        removed
-            .into_iter()
-            .chain(self.inserted.map(|(_, fill)| fill))
-    }
+    fills: Vec<Fill>,
 }
 
 /// The records of a suffix, those of the blocks that landed behind its unflushed tail's first hole among them. A load
@@ -688,8 +678,9 @@ impl Reading<'_> {
             .ok_or_else(|| "a job of the slot's decode failed".to_owned())
     }
 
-    /// The product's replay of the suffixes of `image`, whose report tells a suffix's unflushed tail from damage.
-    fn replay(&self, image: &Image) -> Result<SuffixReport, String> {
+    /// The product's replay of the suffixes of `image`: the entries that stand behind it, which a load takes beside the
+    /// slot's, and its report, which tells a suffix's unflushed tail from damage.
+    fn replay(&self, image: &Image) -> Result<(Vec<delta::Identity>, SuffixReport), String> {
         let (shard, (reader, limits)) = (&self.stored.shard, self.reader()?);
         let suffixes = (shard.cut, shard.ancestry.as_slice());
         let of = (&self.stored.layout, &limits);
@@ -701,8 +692,8 @@ impl Reading<'_> {
                 fold.take(lsn, 1, &mut bytes.clone());
             }
         }
-        let (_, report, ..) = fold.finish();
-        Ok(report)
+        let (live, report, ..) = fold.finish();
+        Ok((live.iter().map(|entry| *entry.identity).collect(), report))
     }
 
     /// What each entry is that `load` keeps.
@@ -865,7 +856,7 @@ impl Reading<'_> {
                     walk.lacks.get_or_insert((lsn, why));
                     return None;
                 };
-                Some((removed, fill?))
+                fill
             });
             let inserted = inserted.and_then(|inserted| {
                 let entry = inserted.identity;
@@ -876,20 +867,19 @@ impl Reading<'_> {
                     return None;
                 };
                 names.insert(delta::name_of(&entry), fill);
-                Some((entry, fill?))
+                fill
             });
             walk.entries.push(Entry {
                 lsn,
                 alone: head.count == 1,
-                removed,
-                inserted,
+                fills: removed.into_iter().chain(inserted).collect(),
             });
         }
         Some(())
     }
 
-    /// The step's target for `word` in the slot of `load` and the suffixes of `image`, which replay as `replay` states,
-    /// and `None` for the word `none`.
+    /// The step's target for `word` in the slot of `load` and the suffixes of `image`, which replay as `replay` states
+    /// and leave the entries `live`, and `None` for the word `none`.
     ///
     /// # Errors
     ///
@@ -898,7 +888,7 @@ impl Reading<'_> {
     fn chosen(
         &self,
         image: &Image,
-        (load, replay): (&SlotLoad, &SuffixReport),
+        (load, live, replay): (&SlotLoad, &[delta::Identity], &SuffixReport),
         word: Word,
     ) -> Result<Option<Chosen>, String> {
         if load.damage.is_some() || load.verdict.is_err() || load.slot_withheld != 0 {
@@ -918,36 +908,29 @@ impl Reading<'_> {
             return Ok(None);
         }
         let mut names = self.kept(load)?;
+        if word == Word::CheckpointUnit {
+            let placed = self.placed(&image.units, load)?;
+            return self.of_slot(&placed, live).map(Some);
+        }
         let walks = image
             .journals
             .iter()
             .map(|journal| self.walked(journal, &mut names));
         let walks: Vec<Walk> = walks.collect();
-        // What stands behind a tail's hole is in the damaged block's list alone.
-        let counts = |walk: &Walk, at: u64| word != Word::CheckpointUnit || at < walk.hole;
-        let lacks = walks
-            .iter()
-            .find_map(|walk| walk.lacks.filter(|&(at, _)| counts(walk, at)));
-        if let Some((block, why)) = lacks {
+        if let Some((block, why)) = walks.iter().find_map(|walk| walk.lacks) {
             return Err(format!(
                 "the journal states no whole history of the pattern: block {block} {why}"
             ));
         }
-        match word {
-            Word::None => Ok(None),
-            Word::CheckpointUnit => self
-                .of_slot(&self.placed(&image.units, load)?, &walks)
-                .map(Some),
-            Word::JournalCertified | Word::JournalUncertified => {
-                let newest = image.journals.last().zip(walks.last());
-                let (journal, walk) = newest.ok_or("the shard record names no suffix")?;
-                self.of_journal(journal, walk, word).map(Some)
-            }
-        }
+        let newest = image.journals.last().zip(walks.last());
+        let (journal, walk) = newest.ok_or("the shard record names no suffix")?;
+        self.of_journal(journal, walk, word).map(Some)
     }
 
-    /// The lowest data unit that holds a row of a fill of `placed` while another of them stands on other units alone.
-    fn of_slot(&self, placed: &Placed, walks: &[Walk]) -> Result<Chosen, String> {
+    /// The lowest data unit that holds a row of a fill of `placed` while another of them stands on other units alone. Of
+    /// the fills that it takes, those stand again that the entries `live` of the suffixes hold: the replay settles which
+    /// insert a removal ends and which it keeps out, in whichever order the two stand.
+    fn of_slot(&self, placed: &Placed, live: &[delta::Identity]) -> Result<Chosen, String> {
         let on = |unit: u32| {
             let held = placed
                 .iter()
@@ -965,25 +948,22 @@ impl Reading<'_> {
             )
         })?;
         let takes: Vec<Fill> = on(unit).collect();
-        // A removal ends the incarnation that it names and no later one of its key. One that states a whole identity
-        // names that entry alone, as the product's replay takes it, and not another version under the same name.
-        let mut last: BTreeMap<u64, (delta::Identity, Fill)> = BTreeMap::new();
-        let loaded = |walk: &'_ Walk, entry: &&Entry| entry.lsn < walk.hole;
-        let ahead = walks
-            .iter()
-            .flat_map(|walk| walk.entries.iter().filter(move |entry| loaded(walk, entry)));
-        for entry in ahead {
-            if let Some((removed, (key, _))) = entry.removed
-                && last.get(&key).is_some_and(|(own, _)| removed.names(own))
-            {
-                last.remove(&key);
-            }
-            last.extend(entry.inserted.map(|own| (own.1.0, own)));
+        let mut again = BTreeMap::new();
+        for entry in live {
+            let fill = self.fill(&entry.key, entry.version);
+            let fill = fill.map_err(|(key, version)| {
+                format!(
+                    "the journal leaves key {key} at version {version}, which the pattern does not fill"
+                )
+            })?;
+            again.extend(fill);
         }
-        let refilled = takes.iter().filter_map(|(key, _)| last.get(key));
+        let refilled = takes
+            .iter()
+            .filter_map(|&(key, _)| Some((key, *again.get(&key)?)));
         Ok(Chosen {
             target: Target::Unit(unit),
-            refilled: refilled.map(|(_, fill)| *fill).collect(),
+            refilled: refilled.collect(),
             takes,
         })
     }
@@ -996,7 +976,7 @@ impl Reading<'_> {
             (walk, journal.certified, &journal.lsns);
         let (lsn, lacks) = match word {
             Word::JournalCertified => {
-                let own = |entry: &&Entry| entry.alone && entry.fills().next().is_some();
+                let own = |entry: &&Entry| entry.alone && !entry.fills.is_empty();
                 let first = entries.iter().find(own).map(|entry| entry.lsn);
                 let lacks = "no block below that end holds a whole record of the pattern";
                 (first.filter(|&lsn| lsn < certified), lacks)
@@ -1017,7 +997,9 @@ impl Reading<'_> {
         );
         let lsn = lsn.ok_or_else(|| format!("{holds}: {lacks}"))?;
         let behind = entries.iter().filter(|entry| entry.lsn >= lsn);
-        let takes: BTreeSet<Fill> = behind.flat_map(Entry::fills).collect();
+        let takes: BTreeSet<Fill> = behind
+            .flat_map(|entry| entry.fills.iter().copied())
+            .collect();
         Ok(Chosen {
             target: Target::Lsn(lsn),
             takes: takes.into_iter().collect(),
@@ -1096,8 +1078,8 @@ fn strike<'a, R: CellRig<'a>>(
     };
     // A decode or a replay that did not end tells nothing of a target, so it is no refusal.
     let load = reading.loaded(&image.units).map_err(Unstruck::Failed)?;
-    let replay = reading.replay(&image).map_err(Unstruck::Failed)?;
-    let chosen = reading.chosen(&image, (&load, &replay), word);
+    let (live, replay) = reading.replay(&image).map_err(Unstruck::Failed)?;
+    let chosen = reading.chosen(&image, (&load, &live, &replay), word);
     let Some(chosen) = chosen.map_err(Unstruck::Refused)? else {
         return Ok(found);
     };
