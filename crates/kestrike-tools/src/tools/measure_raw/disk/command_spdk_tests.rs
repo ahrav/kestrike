@@ -204,6 +204,66 @@ fn ran_within(
     done(&cell.host, word, &asked, Instant::now())
 }
 
+thread_local! {
+    /// The instant from which the command of the case on this thread last counted a run of fio
+    /// on this road, as it handed that instant to the fixture's clock.
+    static GRANTED: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// The clock of `Cell::new`, which also notes in `GRANTED` the instant it is handed. On this
+/// road the command reads that instant as it grants fio its time, ahead of fio's start, and
+/// hands it to the clock behind the run, cut or not.
+fn clock_that_notes_the_grant(begun: Instant, asked: Duration) -> Duration {
+    GRANTED.set(Some(begun));
+    asked.max(Duration::from_secs(1))
+}
+
+/// `taken` runs the point of a cell that `made` builds with its line, and returns the cell
+/// whose point was taken. On this road the command counts fio's own 42 s from ahead of fio's
+/// start, so a start that outlasts them cuts a run that no case asked to be cut. `taken` builds
+/// a new cell and runs the point once more, and no more than once, only on evidence that the
+/// run was not observed: the refusal is the command's sentence for that bound, whole, with one
+/// of its two ends of fio, the record ends 1 with it and holds no rung, and the stand-in's
+/// first line, which writes `starts`, was not found ahead of the bound's end, on the clock the
+/// command counted it from. A run that was cut though its stand-in had begun, any other
+/// refusal, and a second cut fail the case with what each attempt showed.
+fn taken(said: &str, made: impl Fn() -> (Cell, String)) -> Cell {
+    let bound = "a run of fio reached its 42 s";
+    let ends = [
+        format!("{bound}, and SIGINT ended fio"),
+        format!(
+            "{bound}, and fio ended with signal: 2 (SIGINT), so its drives stay bound: reboot \
+             the host ahead of the next bind"
+        ),
+    ];
+    let mut cut: Option<String> = None;
+    loop {
+        let (mut cell, line) = made();
+        cell.host.clock = clock_that_notes_the_grant;
+        GRANTED.set(None);
+        let began = || !lines(&cell, "starts").is_empty();
+        let (ran, began) = found(began, || ran(&cell, Word::Point, "spdk", &line));
+        let Err(refusal) = ran else { return cell };
+        let granted = GRANTED.get();
+        let end = granted.map(|granted| granted + Duration::from_secs(42));
+        let late = end.is_some_and(|end| began.is_none_or(|began| began >= end));
+        let shown = format!(
+            "{refusal:?}, with fio granted its time at {granted:?} and its first line found at \
+             {began:?}"
+        );
+        assert!(
+            ends.contains(&refusal) && late && cut.is_none(),
+            "{said}: {shown}{}",
+            cut.map_or_else(String::new, |first| format!("; and ahead of it {first}"))
+        );
+        let record = cell.record();
+        assert_eq!(*of(&record, "exit"), Value::Integer(1), "{shown}");
+        assert_eq!(*of(&record, "refusal"), text(&refusal));
+        assert!(items(of(&record, "rungs")).is_empty(), "{shown}");
+        cut = Some(shown);
+    }
+}
+
 fn lines(cell: &Cell, name: &str) -> Vec<String> {
     let text = match fs::read_to_string(cell.at(name)) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
@@ -222,11 +282,13 @@ fn volume(serial: &str) -> String {
 
 #[test]
 fn a_point_on_two_drives_binds_each_in_a_directory_and_under_a_name_of_its_own() {
-    let cell = seated("measure-raw-two");
-    cell.fact(1, "nsid", "7\n");
-    cell.write("binder-behavior", "back=disk\n");
-    let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
-    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let cell = taken("the point is taken", || {
+        let cell = seated("measure-raw-two");
+        cell.fact(1, "nsid", "7\n");
+        cell.write("binder-behavior", "back=disk\n");
+        let line = format!("{} {} {COMMON} {POINT}", cell.drive(0), cell.drive(1));
+        (cell, line)
+    });
     let expected = ["bind wc-manifest"; 2].into_iter().chain(["fio spdk"]);
     let expected: Vec<&str> = expected.chain(["bind release"; 2]).collect();
     assert_eq!(lines(&cell, "order"), expected);
@@ -281,18 +343,20 @@ fn a_point_on_two_drives_binds_each_in_a_directory_and_under_a_name_of_its_own()
 
 #[test]
 fn an_ebs_volume_is_bound_by_its_id_and_no_serial() {
-    let cell = seated("measure-raw-ebs");
-    cell.fact(
-        0,
-        "device/model",
-        "Amazon Elastic Block Store              \n",
-    );
-    cell.fact(0, "device/serial", "vol0123456789abcdef0\n");
-    cell.write("sys/class/nvme/nvme0/serial", "vol0123456789abcdef0\n");
-    let drive = cell.drive(0).replace("SERIAL0", "vol0123456789abcdef0");
-    let line = format!("{drive} {COMMON} {POINT} --kind ebs");
-    cell.write(OUTSIDE_POOLS[0], "1\n");
-    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let cell = taken("the point is taken", || {
+        let cell = seated("measure-raw-ebs");
+        cell.fact(
+            0,
+            "device/model",
+            "Amazon Elastic Block Store              \n",
+        );
+        cell.fact(0, "device/serial", "vol0123456789abcdef0\n");
+        cell.write("sys/class/nvme/nvme0/serial", "vol0123456789abcdef0\n");
+        let drive = cell.drive(0).replace("SERIAL0", "vol0123456789abcdef0");
+        let line = format!("{drive} {COMMON} {POINT} --kind ebs");
+        cell.write(OUTSIDE_POOLS[0], "1\n");
+        (cell, line)
+    });
     let Value::Text(state) = of(&cell.record(), "drives.0.spdk.state_dir").clone() else {
         panic!("no directory");
     };
@@ -433,13 +497,15 @@ fn a_drive_that_another_program_opens_for_a_moment_is_bound_behind_it() {
         "identity: in-use device=drive0",
         "Identity(OpenFile(\"drive0\"))",
     ] {
-        let cell = seated("measure-raw-moment");
-        let moment = format!(
-            "[ $(wc -l < \"$dir/binds\") -lt 3 ] && {{ echo 'kestrike-bind: {said}' >&2; exit 1; }}\n"
-        );
-        cell.write("binder-behavior", &moment);
-        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-        ran(&cell, Word::Point, "spdk", &line).expect(said);
+        let cell = taken(said, || {
+            let cell = seated("measure-raw-moment");
+            let moment = format!(
+                "[ $(wc -l < \"$dir/binds\") -lt 3 ] && {{ echo 'kestrike-bind: {said}' >&2; exit 1; }}\n"
+            );
+            cell.write("binder-behavior", &moment);
+            let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+            (cell, line)
+        });
         let order = lines(&cell, "order");
         let bind = "bind wc-manifest";
         assert_eq!(
@@ -511,21 +577,25 @@ fn a_drive_that_does_not_come_back_is_recorded_with_its_rung_and_by_what_its_bin
 
 #[test]
 fn a_drive_that_comes_back_late_is_waited_for() {
-    let cell = seated("measure-raw-late");
-    cell.write("binder-behavior", "lost=late\n");
-    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-    ran(&cell, Word::Point, "spdk", &line).expect("the drive comes back");
+    let cell = taken("the drive comes back", || {
+        let cell = seated("measure-raw-late");
+        cell.write("binder-behavior", "lost=late\n");
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        (cell, line)
+    });
     assert_eq!(*of(&cell.record(), "drives.0.spdk.stands"), text("kernel"));
 }
 
 #[test]
 fn the_queue_map_of_the_record_is_the_one_that_the_returned_drive_has() {
-    let cell = seated("measure-raw-remapped");
-    let swapped = "returning='map=$dir/bound$minor/mq; mv \"$map/0/cpu0\" \"$map/1/\"; \
-                   mv \"$map/1/cpu1\" \"$map/0/\"'\n";
-    cell.write("binder-behavior", swapped);
-    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let cell = taken("the point is taken", || {
+        let cell = seated("measure-raw-remapped");
+        let swapped = "returning='map=$dir/bound$minor/mq; mv \"$map/0/cpu0\" \"$map/1/\"; \
+                       mv \"$map/1/cpu1\" \"$map/0/\"'\n";
+        cell.write("binder-behavior", swapped);
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        (cell, line)
+    });
     let pairs = [[0, 1], [1, 0]].map(|pair| Value::Array(pair.map(Value::Integer).to_vec()));
     let map = Value::Array(pairs.to_vec());
     assert_eq!(*of(&cell.record(), "drives.0.processor_queues"), map);
@@ -1032,18 +1102,24 @@ fn a_file_size_limit_under_the_room_of_a_standard_error_is_refused_ahead_of_any_
     assert_eq!(refusal, expected);
     assert!(lines(&cell, "order").is_empty() && state_dirs(&cell) == 0);
     assert!(!cell.at("record").exists());
-    cell.host.file_size = || Ok(1_048_577);
-    ran(&cell, Word::Point, "spdk", &line).expect("the limit holds the room");
+    taken("the limit holds the room", || {
+        let mut cell = seated("measure-raw-file-limit");
+        cell.host.file_size = || Ok(1_048_577);
+        let line = format!("{} --condition fresh {COMMON} {POINT}", cell.drive(0));
+        (cell, line)
+    });
 }
 
 #[test]
 fn the_standard_error_of_kestrike_bind_and_of_fio_has_its_room_ahead_of_their_start() {
-    let cell = seated("measure-raw-room");
-    let noted = "stat -L -c '%b %B' /dev/stderr >> \"$dir/rooms\"\n";
-    cell.write("binder-behavior", noted);
-    cell.write("spdk-behavior", noted);
-    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-    ran(&cell, Word::Point, "spdk", &line).expect("the point is taken");
+    let cell = taken("the point is taken", || {
+        let cell = seated("measure-raw-room");
+        let noted = "stat -L -c '%b %B' /dev/stderr >> \"$dir/rooms\"\n";
+        cell.write("binder-behavior", noted);
+        cell.write("spdk-behavior", noted);
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        (cell, line)
+    });
     let rooms = lines(&cell, "rooms");
     assert_eq!(rooms.len(), 3, "a bind, fio and a release: {rooms:?}");
     for room in rooms {
@@ -1438,14 +1514,16 @@ fn fio_loads_the_plugin_that_was_digested_wherever_its_path_leads_meanwhile() {
 
 #[test]
 fn the_fio_that_was_checked_runs_through_spdk_wherever_its_path_leads_meanwhile() {
-    let cell = seated("measure-raw-spdk-replaced");
-    let swap = "mv \"$dir/fio\" \"$dir/checked\"\n\
-                printf '#!/bin/sh\\ntouch %s/other\\n' \"$dir\" > \"$dir/fio\"\n\
-                chmod 755 \"$dir/fio\"\n";
-    let once = format!("[ \"$1\" = --release ] || {{\n{swap}}}\n");
-    cell.write("binder-behavior", &once);
-    let line = format!("{} {COMMON} {POINT}", cell.drive(0));
-    ran(&cell, Word::Point, "spdk", &line).expect("the checked fio runs");
+    let cell = taken("the checked fio runs", || {
+        let cell = seated("measure-raw-spdk-replaced");
+        let swap = "mv \"$dir/fio\" \"$dir/checked\"\n\
+                    printf '#!/bin/sh\\ntouch %s/other\\n' \"$dir\" > \"$dir/fio\"\n\
+                    chmod 755 \"$dir/fio\"\n";
+        let once = format!("[ \"$1\" = --release ] || {{\n{swap}}}\n");
+        cell.write("binder-behavior", &once);
+        let line = format!("{} {COMMON} {POINT}", cell.drive(0));
+        (cell, line)
+    });
     assert!(cell.at("checked").exists() && !cell.at("other").exists());
 }
 

@@ -1200,21 +1200,22 @@ fn a_case_whose_every_bound_misses_fails_behind_150_s_of_bounds() {
     });
 }
 
-/// `seen` runs `command` beside a thread that looks for `mark` every 5 ms, and returns what the
-/// command returned and whether that thread found the mark ahead of `end`. The thread reads the
-/// clock behind the look that found the mark, so a mark found ahead of `end` was made ahead of
-/// `end`, on the clock of the `Instant` from which the command counts its limit.
-fn seen<T>(mark: impl Fn() -> bool + Sync, end: Instant, command: impl FnOnce() -> T) -> (T, bool) {
+/// `found` runs `command` beside a thread that looks for `mark` every 5 ms until the command
+/// has returned, and returns what the command returned and the instant at which that thread
+/// found the mark. The thread reads the clock behind the look that found the mark, so a mark
+/// found ahead of an instant was made ahead of it, on the clock of the `Instant` from which the
+/// command counts its limit.
+fn found<T>(mark: impl Fn() -> bool + Sync, command: impl FnOnce() -> T) -> (T, Option<Instant>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     let over = AtomicBool::new(false);
     std::thread::scope(|scope| {
         let look = scope.spawn(|| {
             loop {
                 if mark() {
-                    return Instant::now() < end;
+                    return Some(Instant::now());
                 }
-                if over.load(Ordering::SeqCst) || Instant::now() >= end {
-                    return false;
+                if over.load(Ordering::SeqCst) {
+                    return None;
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -1223,6 +1224,12 @@ fn seen<T>(mark: impl Fn() -> bool + Sync, end: Instant, command: impl FnOnce() 
         over.store(true, Ordering::SeqCst);
         (ran, look.join().expect("the look for the mark"))
     })
+}
+
+/// `seen` is `found` with the mark held against `end`: whether the mark was found ahead of it.
+fn seen<T>(mark: impl Fn() -> bool + Sync, end: Instant, command: impl FnOnce() -> T) -> (T, bool) {
+    let (ran, at) = found(mark, command);
+    (ran, at.is_some_and(|at| at < end))
 }
 
 /// `Reaped` ends and reaps, where it is dropped, each child that the calling thread has left:
