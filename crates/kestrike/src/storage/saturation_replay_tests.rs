@@ -895,8 +895,18 @@ fn an_altered_saturation_trace_fails_at_the_state_and_the_member_it_changes() {
     }
 }
 
+/// The sets that the alternatives of [`STEP`] draw their arguments from.
+const DRAWN: [&str; 5] = [
+    "1.to(J)",
+    "0.to(LMAX + J)",
+    "LSNS",
+    "SLOTS",
+    "SLOTS.union(Set(-1))",
+];
+
 /// The actions that `step` chooses among, in their order. `step` is one choice, and each alternative is the name of an
-/// action or one call, behind one draw of its argument where it has one. `None` for every other form.
+/// action or one call, behind one draw of its argument from a set of [`DRAWN`] where it has one. `None` for every other
+/// form.
 fn alternatives(step: &str) -> Option<Vec<&str>> {
     let opens = "  action step = any {";
     step.strip_prefix(opens)?;
@@ -907,15 +917,16 @@ fn alternatives(step: &str) -> Option<Vec<&str>> {
             return replay_trace::called(item);
         };
         let (draw, call) = draw.split_once(".oneOf() ")?;
-        let one = !draw.contains("oneOf");
-        replay_trace::called(call).filter(|_| one)
+        let (name, set) = draw.split_once(" = ")?;
+        let one = !name.is_empty() && name.chars().all(char::is_alphanumeric);
+        replay_trace::called(call).filter(|_| one && DRAWN.contains(&set))
     };
     let names = items.into_iter().map(named).collect::<Option<_>>()?;
     (&step[close..] == "}").then_some(names)
 }
 
-/// An alternative with no comma behind it counts, and a `step` that holds a second choice, beside the first or inside an
-/// alternative, is refused.
+/// An alternative with no comma behind it counts, and a `step` that holds a second choice, beside the first, inside an
+/// alternative or inside the set of its draw, is refused.
 #[test]
 fn the_alternatives_of_the_saturation_step_are_read_whole() {
     let edited = |from: &str, to: &str| {
@@ -936,6 +947,10 @@ fn the_alternatives_of_the_saturation_step_are_read_whole() {
     let reserve = "nondet k = SLOTS.oneOf() reserve(k)";
     let inner = format!("any {{\n      graceRelease(0),\n      {reserve}\n    }}");
     assert_eq!(alternatives(&edited(reserve, &inner)), None);
+    let filtered =
+        "SLOTS.filter(i => any {slots.step == -2, slots.step == i}).oneOf() writeUnit(k)";
+    let filtered = edited("SLOTS.oneOf() writeUnit(k)", filtered);
+    assert_eq!(alternatives(&filtered), None);
 }
 
 /// A trace of another model text, step count or recipe is refused ahead of the driver, and a model whose `step` holds

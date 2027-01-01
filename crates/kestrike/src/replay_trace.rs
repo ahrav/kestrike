@@ -8,8 +8,9 @@
 //! The check reads a model of this repository by its words and its brackets, and it is no parser of Quint. It refuses
 //! some right forms, and the replay then fails: a model whose first line opens with `#!`, a model that holds a string
 //! over several lines, a copy of the pinned lines inside quotes ahead of them, and another spacing of a draw or of the
-//! last two braces of `step`. [`choices`] refuses each string, and panics over a choice that does not close. The
-//! controls can misread an `any {` inside quotes.
+//! last two braces of `step`. [`choices`] refuses each string, and a `step` with no braces of its own that holds a draw,
+//! and it panics over a choice that does not close. A word that Quint takes for no name, as `1slot`, passes [`choices`].
+//! The controls can misread an `any {` inside quotes.
 //!
 //! A trace's number is a single-member `#bigint` object whose text parses as the replay's integer
 //! type, or a JSON integer that type represents; [`plain`] refuses every other number as
@@ -345,7 +346,7 @@ fn step_span(model: &str, step: &str) -> Option<Range<usize>> {
     let end = at + step.lines().count();
     let behind = lines.get(end)?;
     let opens = self::words(&lines[at..end]).starts_with(&["action", "step"]);
-    let whole = opens && owned(&lines, end) && ends(&behind.code);
+    let whole = opens && owned(&lines, at) && owned(&lines, end) && ends(&behind.code);
     (declared.count() == 1 && whole).then(|| lines[at].raw.start..lines[end - 1].raw.end)
 }
 
@@ -564,7 +565,7 @@ fn placed(model: &str, span: &Range<usize>, live: &str) -> Vec<String> {
 /// its body in `wrapped` it asserts that `wrapped_choice` refuses these texts of `model`:
 ///
 /// - the lines hold one more item of a choice, or lack one;
-/// - another choice stands ahead of them in the action, or the first draw takes another set;
+/// - another choice stands ahead of them in the action, or the first draw spells its set in other words;
 /// - they stand in line comments or in a block comment alone;
 /// - they stand twice, or as an inner choice behind which the outer one goes on;
 /// - a line goes on behind them between two line comments that name the marks of a block, or behind
@@ -706,7 +707,8 @@ pub(crate) fn refuses_a_changed_wrapper(model: &[u8], wrapped: &[(&str, &str)]) 
 /// - `step` stands inside another action alone, below a first line that opens with `#!` and holds a closing bracket.
 ///
 /// It asserts that `step_line` refuses the declaration of another action, whose name begins with `step`, in the place of
-/// `step`, where the model holds both, and the lines of a declaration up to a local one of its expression.
+/// `step`, where the model holds both, the lines of a declaration up to a local one of its expression, and the lines of
+/// another action from a `step` inside it to that action's end.
 /// It asserts that `step_line` takes the text that keeps `step` below such a copy, below a
 /// declaration whose longer name begins or ends with those words, below a line comment that names
 /// the mark of a block, below a comment's mark and a brace inside quotes, below `module` and
@@ -810,6 +812,10 @@ pub(crate) fn refuses_a_grown_step(model: &[u8], step: &str) {
         let parted = format!("{part}\n    val ready = true\n    if (ready) init else pick");
         let checked = step_line(&relined(&model, &span, &parted), part);
         assert_eq!(checked, Err(OTHER_CHOICES), "a part of the declaration");
+        let tail = format!("{step}\n    step\n  }}");
+        let held = format!("  action other = {{\n{tail}");
+        let checked = step_line(&relined(&model, &span, &held), &tail);
+        assert_eq!(checked, Err(OTHER_CHOICES), "the end of another action");
         taken(&format!("  pure val label = \"module\"\n{declared}"));
         taken(&format!("  pure val label = \"action step\"\n{declared}"));
         taken(&format!("  pure val transactionstep = 0\n{declared}"));
