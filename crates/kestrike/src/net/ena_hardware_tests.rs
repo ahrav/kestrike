@@ -75,9 +75,9 @@
 //! from outside. Where the host refuses the thread's timed wait, the
 //! thread keeps its custody and makes no later attempt until its park
 //! returns. A clear that reads back is no proof of the reset a port's
-//! stop asks of its card. The cases' supervisor records each request to
-//! contain ahead of its panic, and a port asks where its stop gave no
-//! proof. So where a start unwinds behind a recorded request, the thread
+//! stop asks of its card. The runner records each request to contain its
+//! thread makes of a start's supervisor, as a port that holds its lease
+//! makes one behind an unproven stop. Behind a recorded request the thread
 //! parks as well, behind a line of its own, though the function's bus
 //! mastering is shown off, unless the host shows the function under an
 //! IOMMU. The runner's claim is the network function's alone: it
@@ -187,11 +187,12 @@ const DEADLINE_CASE: &str =
 /// A recovery deadline that is set and is no text is refused by its word's
 /// name, and never read as unset. A process that runs this case alone is
 /// given the word as the one byte 0xff and reads it through the cases' own
-/// reader, whose panic it catches and reports.
+/// reader, whose panic it catches and reports. A second such process is
+/// given the word 250 and reports the 250 milliseconds the reader took.
 ///
 /// The case rejects a reader through `std::env::var`, which takes a value
 /// that is no text for an absent one and gives the 30 seconds of a case
-/// that declares no deadline.
+/// that declares no deadline, and a reader that refuses every set value.
 #[test]
 fn a_recovery_deadline_that_is_no_text_is_refused_by_its_word_s_name() {
     use crate::exact_child::{self, ExactChild, Outcome};
@@ -217,6 +218,11 @@ fn a_recovery_deadline_that_is_no_text_is_refused_by_its_word_s_name() {
     };
     let refused = "KESTRIKE_RECOVERY_DEADLINE_MS=\u{fffd} is no whole number of milliseconds";
     assert_eq!(reports[..], [refused.to_owned()]);
+    let taken = [("KESTRIKE_RECOVERY_DEADLINE_MS", std::ffi::OsStr::new("250"))];
+    let child = ExactChild::spawn(DEADLINE_CASE, &taken).expect("the child starts");
+    let outcome = child.finish(Instant::now() + Duration::from_secs(60));
+    let read = matches!(&outcome, Outcome::Completed { reports } if reports[..] == ["read 250ms"]);
+    assert!(read, "the word 250: {outcome:?}");
 }
 
 /// The recovery watch a burst the case builds itself arms each episode with:
@@ -228,31 +234,48 @@ pub(super) fn recovery_watch() -> RecoveryWatch {
 }
 
 thread_local! {
-    /// Whether [`Unexpected`] was asked to contain on this thread, at any
-    /// time: nothing clears the record, and a hardware case makes one start.
+    /// Whether the supervisor of this thread's start of the runner was asked
+    /// to contain on this thread ([`Recorded`]): the runner's entry sets it back.
     static ASKED: Cell<bool> = const { Cell::new(false) };
     /// The host that [`protected`] reads on this thread in the system's
     /// place, where a case set one: the scratch host of a start over
-    /// scripted stages, which shows that start's function.
+    /// scripted stages, which shows that start's function. The three
+    /// failed-start gates ([`under_an_iommu`], [`port_attach_start`],
+    /// [`view_start`]) read it too, and no hardware case sets one.
     pub(crate) static HOST: RefCell<Option<Host>> = const { RefCell::new(None) };
+}
+
+/// The runner's supervisor over the case's own: it records each request to
+/// contain for the asking thread, asks the case's own and gives its answers.
+struct Recorded(Arc<dyn Supervisor>);
+
+impl Supervisor for Recorded {
+    fn contain(&self) {
+        ASKED.set(true);
+        self.0.contain();
+    }
+    fn verified(&self) -> bool {
+        self.0.verified()
+    }
+    fn leaves(&self) -> bool {
+        self.0.leaves()
+    }
+    fn shares(&self) -> bool {
+        self.0.shares()
+    }
 }
 
 /// Containment the tests never expect: a request panics wherever it is
 /// made, also while its thread unwinds, and fails the run. A port dropped
 /// there ends the panic in its drop and keeps its stop unproven, so the
 /// unwind in flight reaches the shared runner's reading of the function.
-/// Each request is recorded for its thread ahead of the panic. A port
-/// asks where its stop gave no proof, its card's reset among what that
-/// stop proves, and the runner's own stop of the function makes no reset:
-/// the clear it reads back is no proof of one. So behind an unwind the
-/// runner reads the record, and a recorded request holds the process
-/// unless the host shows the function under an IOMMU
-/// ([`stopped_or_held`]).
+/// The runner records the request and then holds the process unless the
+/// host shows the function under an IOMMU: the clear its own stop reads
+/// back is no proof of a reset ([`stopped_or_held`]).
 pub(crate) struct Unexpected;
 
 impl Supervisor for Unexpected {
     fn contain(&self) {
-        ASKED.set(true);
         panic!("containment requested");
     }
 }
@@ -877,17 +900,17 @@ pub(super) fn served_under<C>(
 /// and is not shown, and where bus mastering was shown off and a request
 /// of the function's own stayed pending or could not be read. A function
 /// that is shown stopped can still hold its thread, under
-/// [`HELD_UNRESET`], behind a recorded request to contain: the clear this
-/// line asks for is no proof of its card's reset.
+/// [`HELD_UNRESET`], behind a recorded request to contain: the clear its
+/// stop makes is no proof of its card's reset.
 const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
 
-/// The notice of a case's thread that parks because its start unwound
-/// behind a recorded request to contain ([`Unexpected`]) with its network
+/// The notice of a case's thread that parks because its start ended
+/// behind a recorded request to contain ([`Recorded`]) with its network
 /// function shown stopped, on a host that does not show that function
 /// under an IOMMU: the line its park attempts, as [`HELD_IN_REACH`] is
 /// attempted. It names what the hold rests on: the request, which a port
-/// makes where its stop gave no proof; the clear, which is no proof of the
-/// card's reset; and the host's reading.
+/// that holds its lease makes where its stop gave no proof; the clear,
+/// which is no proof of the card's reset; and the host's reading.
 const HELD_UNRESET: &str = "the hardware case's network function may still reach memory: its supervisor was asked to contain, as a port asks whose stop gave no proof, the function's bus mastering off with no request of its own pending is no proof of its card's reset, and the host does not show the function under an IOMMU";
 
 /// The notice of a case's thread that parks because its start ended with a
@@ -950,14 +973,14 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// shown, the calling thread parks for good with [`HELD_IN_REACH`] as its
 /// notice, and so keeps the process and what it holds: the device may
 /// still write memory that an exit would hand back. Where it is shown, the
-/// start ends as its own outcome says, but for an unwind behind a recorded
+/// start ends as its own outcome says, but for an end behind a recorded
 /// request to contain.
 ///
 /// A RECORDED REQUEST HOLDS: the stages' stop shows the clear and makes no
 /// reset, so it is no proof of the reset a port's stop asks of its card.
-/// The cases' supervisor records each request to contain for its thread
-/// ahead of its panic ([`Unexpected`]), and a port asks where its stop
-/// gave no proof. Where the bring-up unwound, the calling thread's record
+/// The runner hands the bring-up a supervisor that records each request
+/// to contain for the thread that makes it and then asks the case's own
+/// ([`Recorded`]). Where the start ended, the calling thread's record
 /// holds a request and the stages' stop is shown, the thread parks for
 /// good with [`HELD_UNRESET`] as its notice, unless the host shows the
 /// function under an IOMMU, by the reading the failed-start cases start
@@ -965,10 +988,10 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// the function under none, or the reading cannot be made, the card may
 /// still write memory that an exit would hand back. The stop is asked
 /// first, so a held process has stopped what it could. The record is the
-/// calling thread's, on which a port asks: a request that a watchdog's
-/// worker made is none of it. It is read
-/// behind an unwind alone: a request of this supervisor panics, so it
-/// leaves the bring-up by an unwind unless the case's own body caught it.
+/// calling thread's, on which a port that holds its lease asks where its
+/// stop gave no proof, and such a port proves no stop later: a watchdog's
+/// worker's request is none of it. The runner sets the record back at its
+/// entry and reads it where the bring-up returned and where it unwound.
 ///
 /// THE CASE'S OWN WRITE ENDS NOTHING: ahead of its claim the runner sets
 /// the write signals ignored for the process ([`ignore_write_signals`]).
@@ -1030,6 +1053,8 @@ where
     C::Error: std::fmt::Debug,
 {
     ignore_write_signals().expect("the write signals accept the ignore action");
+    ASKED.set(false);
+    let supervisor: Arc<dyn Supervisor> = Arc::new(Recorded(supervisor));
     // The claim is the network function's alone, and the stages' claim refuses an inventory that records a storage controller: the runner claims over the start's inventory with no controller recorded. A stage that brings its device starts over the inventory whole, and one that brings none over the record the claim was made over.
     let network = Mappings {
         nvme: None,
@@ -1064,7 +1089,7 @@ where
             let function = in_reach(body.as_ref().err(), Some(release), || {
                 Stages::<P>::stop_function(stages)
             });
-            (function.then_some(HELD_IN_REACH), unstopped(release))
+            (function, unstopped(release))
         }
         Err(_) => {
             let stopped = catch_unwind(AssertUnwindSafe(|| caller.stop()));
@@ -1073,14 +1098,14 @@ where
             let function = in_reach(None::<&StartError<C::Error>>, None, || {
                 Stages::<P>::stop_function(stages)
             });
-            // A stop that is shown proves the clear and no reset of the card. Behind a recorded request to contain the host is read, there and no earlier, over the record the claim passed, which holds the function.
-            let function = match function {
-                true => Some(HELD_IN_REACH),
-                false if ASKED.get() && protected(&network) != Some(true) => Some(HELD_UNRESET),
-                false => None,
-            };
             (function, device)
         }
+    };
+    // A stop that is shown proves the clear and no reset of the card. Behind a recorded request to contain the host is read, there and no earlier, over the record the claim passed, which holds the function.
+    let function = match function {
+        true => Some(HELD_IN_REACH),
+        false if ASKED.get() && protected(&network) != Some(true) => Some(HELD_UNRESET),
+        false => None,
     };
     match (device, function) {
         (false, None) => {}
@@ -1676,7 +1701,7 @@ fn under_an_iommu<R>(
 /// Whether the host shows the recorded network function of `mappings`
 /// under an IOMMU, read ahead of the environment's start: the argument of
 /// [`under_an_iommu`]. The shared runner asks the same reading where its
-/// start unwound behind a recorded request to contain with its function
+/// start ended behind a recorded request to contain with its function
 /// shown stopped ([`stopped_or_held`]). The host is the system's, or the
 /// one a case set for its thread ([`HOST`]). The registration admits the
 /// IOMMU posture only

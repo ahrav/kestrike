@@ -1,4 +1,4 @@
-//! The hardware cases' shared runner over the scripted stages: what its start leaves of the scripted network function where it ends, and where its thread parks. The runner calls the bring-up itself, so THE DIRECT CALLER'S RULE is the runner's to keep: its process ends only with the function shown stopped: its bus mastering cleared and read back, or read off with nothing written where no port shows its start to control the function, and, read behind either, no request of the function's own pending. That reading is no proof of the reset a port's stop asks of its card: behind an unwind with a request to contain that the hardware cases' supervisor recorded, the process ends only where the host also shows the function under an IOMMU.
+//! The hardware cases' shared runner over the scripted stages: what its start leaves of the scripted network function where it ends, and where its thread parks. The runner calls the bring-up itself, so THE DIRECT CALLER'S RULE is the runner's to keep: its process ends only with the function shown stopped: its bus mastering cleared and read back, or read off with nothing written where no port shows its start to control the function, and, read behind either, no request of the function's own pending. That reading is no proof of the reset a port's stop asks of its card: behind a request to contain that the runner recorded on its start's thread, the process ends only where the host also shows the function under an IOMMU.
 
 mod stage;
 
@@ -23,6 +23,11 @@ const QUIET: u16 = 0x0402;
 
 /// What a body that unwinds panics with.
 const UNWOUND: &str = "the body's check fails";
+
+/// The ending of a start whose port's driver refuses its stop and whose body unwinds: the dropped port asks its supervisor to contain, behind a clear that reads back. [`RETURNED`] is that start with a body that returns, whose release is held at the port's stop, and [`PROVEN`] a start whose body unwinds over a port whose stop is proven.
+const ASKED: Ending = (None, Some(Plant::Refuse(ReleaseStage::PortStop)), true);
+const RETURNED: Ending = (None, ASKED.1, false);
+const PROVEN: Ending = (None, None, true);
 
 /// What a body that returns hands the runner beside its transport.
 const SERVED: u8 = 7;
@@ -124,13 +129,16 @@ struct Scene {
     hardware: bool,
     /// The scripted host has no IOMMU and gives a physical address for every page, and the start's words allow such a host, as every role's configuration of the hardware runner does.
     physical: bool,
-    /// The scripted host shows the function under an IOMMU, as the bind module reads one ([`under_a_unit`]). Unset, the host's IOMMU class lists no unit.
-    contained: bool,
+    /// The scripted host's IOMMU class lists a unit and the function stands in a group ([`under_a_unit`]): `Some(true)` where sysfs names that group's VFIO device, so the host shows the function under an IOMMU, and `Some(false)` where it names another group's alone, so the reading cannot be made. Unset, the class lists no unit.
+    unit: Option<bool>,
+    /// An earlier start ran on the row's thread and left it by its body's unwind behind a request to contain, on a host that shows the function under an IOMMU.
+    ahead: bool,
 }
 
-/// Makes `host` show the scripted network function under an IOMMU, as the bind module reads one: a unit in the kernel's IOMMU class, and the function in a group whose VFIO device bears the group's plain name.
-fn under_a_unit(host: &Host) {
+/// Makes `host` list a unit in the kernel's IOMMU class and hold the scripted network function in a group, whose VFIO device it names by the group's plain name where `named`, and by another group's where not: the bind module then reads the function as under an IOMMU, and with no device named for its group it cannot make the reading.
+fn under_a_unit(host: &Host, named: bool) {
     let (group, device) = ("kernel/iommu_groups/7", "class/vfio/7");
+    let device = if named { device } else { "class/vfio/0" };
     let function = host.pci(ENI);
     for made in [
         &host.sys.join("class/iommu/dmar0"),
@@ -157,13 +165,22 @@ fn posture(physical: bool) -> &'static str {
 fn told(scene: Scene, ending: Ending) -> mpsc::Receiver<Told> {
     let (told, seen) = mpsc::channel();
     let start = std::thread::spawn(move || {
+        if scene.ahead {
+            // The earlier start's own supervisor is asked, once, and its host contains the function, so its call leaves.
+            let mut earlier = Process::new();
+            under_a_unit(&earlier.stages.host.0, true);
+            HOST.set(Some(earlier.stages.host.0.clone()));
+            let asked = earlier.supervisor.clone();
+            let ended = started(&mut earlier, asked.clone(), ASKED, false);
+            assert_eq!((ended, asked.requests()), (Err(UNWOUND.to_owned()), 1));
+        }
         let mut process = Process::new();
         process.script.function.set(scene.register);
         process.script.unwritable.set(scene.unwritable);
         process.script.unopenable.set(scene.unopenable);
         process.script.physical.set(scene.physical);
-        if scene.contained {
-            under_a_unit(&process.stages.host.0);
+        if let Some(named) = scene.unit {
+            under_a_unit(&process.stages.host.0, named);
         }
         // The runner on this thread reads the scripted host, where it reads a host at all.
         HOST.set(Some(process.stages.host.0.clone()));
@@ -406,45 +423,46 @@ fn the_runner_holds_its_thread_where_its_function_s_stop_is_not_shown() {
 
 const UNRESET: &str = concat!(
     "native::bringup_tests::runner::",
-    "the_runner_holds_an_unwind_behind_a_containment_request_where_no_iommu_holds_its_function",
+    "the_runner_holds_its_thread_behind_a_containment_request_where_no_iommu_holds_its_function",
 );
 
-/// A start of the runner that unwinds behind a request to contain parks its thread for good where the host shows its function under no IOMMU, though the function's stop is shown. The start runs under the hardware cases' own supervisor, on a host with no IOMMU that its words allow, over a command register that takes its writes, and its body unwinds over a port whose driver refuses its stop: the dropped port clears bus mastering, which reads back, asks the supervisor to contain and ends that supervisor's panic in its drop. The runner's one ask for the function's stop then reads bus mastering off, and the scripted host, which shows the function on `vfio-pci`, lists no IOMMU unit: the park is told inside [`PROMPT`] with the notice of a function shown stopped and not shown reset, behind that one ask, and no return and no unwind of the runner's call is told inside [`UNRETURNED`] behind it. On a host that shows the function under an IOMMU the same start leaves its thread by the body's unwind, behind the one ask.
+/// A start of the runner that ends behind a request to contain parks its thread for good where the host does not show its function under an IOMMU, though the function's stop is shown. In the five first rows the port's driver refuses its stop, over a command register that takes its writes: the port clears bus mastering, which reads back, and asks its supervisor to contain, and the runner's one ask for the function's stop then reads bus mastering off. Four rows park, each told inside [`PROMPT`] with the notice of a function shown stopped and not shown reset, behind that one ask, with no end of the runner's call told inside [`UNRETURNED`] behind it: a body that unwinds under the hardware cases' own supervisor, which panics in the dropped port's stop; one under the script's recorder, which returns; a body that returns under that recorder, whose release is held at the port's stop; and a body that unwinds on a host whose reading cannot be made, which lists a unit and names no VFIO device for the function's group. The three first stand on a host that lists no unit, which their words allow. Two rows leave by the body's unwind, behind the one ask: on a host that shows the function under an IOMMU, and on a host with no unit where the port's stop is proven and the one request on the thread is an earlier start's.
 ///
-/// The case rejects a runner that takes the clear's read-back for the stop the port asked and did not prove: its call then leaves the thread by the body's unwind on the host with no IOMMU, and its process ends with the card never shown reset. The second start rejects a runner that holds behind every recorded request: its thread then parks where the host contains the function.
+/// The first row rejects a runner that takes the clear's read-back for the stop the port asked and did not prove: its call leaves by the body's unwind. The second rejects a record that the hardware cases' supervisor keeps and the runner does not: under a supervisor that returns, the call leaves by the body's unwind. The third rejects a runner that reads the record behind an unwind alone: its call ends with the held release. The fourth rejects a runner that holds only where the host shows the function under none: its call leaves where the reading cannot be made. The fifth rejects a runner that holds behind every recorded request, and the sixth one that never sets its record back: each parks.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
 )]
 #[test]
-fn the_runner_holds_an_unwind_behind_a_containment_request_where_no_iommu_holds_its_function() {
+fn the_runner_holds_its_thread_behind_a_containment_request_where_no_iommu_holds_its_function() {
     run_in_scratch(UNRESET, CHILD, || {
-        let unwinds = (None, Some(Plant::Refuse(ReleaseStage::PortStop)), true);
-        let uncontained = Scene {
-            hardware: true,
-            physical: true,
-            ..Scene::default()
-        };
-        let seen = told(uncontained, unwinds);
-        let read = (seen.recv_timeout(PROMPT), seen.recv_timeout(UNRETURNED));
-        let parked = Told::Parked(HELD_UNRESET.to_owned(), 1, Some(QUIET));
-        assert_eq!(
-            read,
-            (Ok(parked), Err(mpsc::RecvTimeoutError::Timeout)),
-            "on a host that shows no IOMMU: the thread parks behind the one ask for the stop, \
-             which reads back, and the runner's call tells no end behind the park"
-        );
-        let contained = Scene {
-            hardware: true,
-            contained: true,
-            ..Scene::default()
-        };
-        let row = "on a host that shows the function under an IOMMU";
-        assert_eq!(
-            gone(row, &told(contained, unwinds)),
-            (Err(UNWOUND.to_owned()), (1, Some(QUIET))),
-            "{row}: the call ends by the body's unwind, behind the one ask"
-        );
+        // Each row: whether its supervisor is the hardware cases' own, what its host lists of a unit, whether an earlier start asked on its thread, its ending, and whether its thread parks.
+        let rows = [
+            ("the hardware supervisor", true, None, false, ASKED, true),
+            ("a supervisor that returns", false, None, false, ASKED, true),
+            ("a body that returns", false, None, false, RETURNED, true),
+            ("an unreadable host", false, Some(false), false, ASKED, true),
+            ("a containing host", true, Some(true), false, ASKED, false),
+            ("an earlier request", false, None, true, PROVEN, false),
+        ];
+        for (row, hardware, unit, ahead, ending, parks) in rows {
+            let scene = Scene {
+                hardware,
+                physical: unit.is_none(),
+                unit,
+                ahead,
+                ..Scene::default()
+            };
+            let seen = told(scene, ending);
+            let first = seen.recv_timeout(PROMPT);
+            let unreturned = seen.recv_timeout(UNRETURNED) == Err(mpsc::RecvTimeoutError::Timeout);
+            let as_the_row_says = match &first {
+                Ok(Told::Parked(why, 1, Some(QUIET))) => parks && unreturned && why == HELD_UNRESET,
+                Ok(Told::Left(Err(unwound), _, 1, Some(QUIET))) => !parks && unwound == UNWOUND,
+                _ => false,
+            };
+            assert!(as_the_row_says, "{row}: {first:?}, unreturned {unreturned}");
+        }
     });
 }
 
