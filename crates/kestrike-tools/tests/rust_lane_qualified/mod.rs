@@ -310,6 +310,10 @@ fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_f
 /// tree asks, and denies it to the file's owner.
 #[test]
 fn the_long_run_lane_refuses_a_pinned_node_that_it_cannot_execute() {
+    if rustix::process::geteuid().is_root() {
+        eprintln!("skipped: uid 0 executes a file of mode 0610");
+        return;
+    }
     let fixture = Fixture::new("long-run");
     let tree = fixture.quint.as_ref().expect("the lane's Quint tree");
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o610);
