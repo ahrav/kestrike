@@ -90,9 +90,11 @@ const PASSED: [&str; 10] = [
 pub(crate) type Var<'v> = &'v dyn Fn(&str) -> Option<std::ffi::OsString>;
 pub(crate) type Publish<'p> = &'p mut dyn FnMut(&Path, &str, &[u8], Put) -> std::io::Result<()>;
 /// What a caller of [`checked`] hands to have that check's refills recorded ([`Seam::noting`]): `checked` calls
-/// it with the start it judges, the session that the refills go under and the keys of the misses that it is
-/// about to refill.
-pub(crate) type Note<'n> = &'n mut dyn FnMut(u64, u64, &[u64]) -> Result<(), String>;
+/// it with the start it judges and that start's record as its selection read it ([`selected`]), the session
+/// that the refills go under with the count of the ledger's rows as the check read them under the lock, and
+/// the keys of the misses that it is about to refill.
+pub(crate) type Note<'n> =
+    &'n mut dyn FnMut((u64, &super::exercise::Started), (u64, usize), &[u64]) -> Result<(), String>;
 
 /// The sixth argument of [`checked`]: the caller's publisher of the check report, or none, and for a caller
 /// that publishes a report behind its own judgment the place where `checked` leaves the ledger's hold. An
@@ -168,9 +170,10 @@ impl<'p> Seam<'p> {
     }
 
     /// This seam with `note`: where `checked` is about to refill a miss, it first calls `note`, under the
-    /// ledger's lock and ahead of the first refill's send, with the start it judges, the session of that
-    /// start's open and the keys of the misses that it is about to refill. An error of `note` ends the check
-    /// with 1, with no refill sent. A caller records the keys through it: behind an acknowledged refill a
+    /// ledger's lock and ahead of the first refill's send, with what [`Note`] names. Behind an error of `note`
+    /// the check sends no refill and no further read. It then ends with 1, unless the scan that had ended read
+    /// a hit that fails rule 1 or rule 2: the check ends with that failing result, and the caller names the
+    /// error of its `note` beside it. A caller records the keys through it: behind an acknowledged refill a
     /// later check of the start reads a hit where this one read a miss.
     #[cfg(test)]
     pub(crate) fn noting(self, note: Note<'p>) -> Self {
@@ -3992,7 +3995,9 @@ pub(crate) fn checked<'p, C: Call>(
     };
     let call = call.as_mut().map(|call| call as &mut dyn Call);
     let rows = ledger.lines.len();
-    let mut noted = note.map(|note| move |session: u64, keys: &[u64]| note(last, session, keys));
+    let timed = (last, &start);
+    let mut noted =
+        note.map(|note| move |session: u64, keys: &[u64]| note(timed, (session, rows), keys));
     let noting = noted
         .as_mut()
         .map(|noted| noted as super::exercise::Noting<'_>);

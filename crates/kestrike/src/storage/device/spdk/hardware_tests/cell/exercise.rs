@@ -2155,15 +2155,17 @@ pub(crate) type Judgment = (Value, u64, Vec<(u64, u64, Stood)>, Ledger);
 
 /// What a caller of [`judged_under`] hands to have the check's refills recorded: it is called once, under the
 /// ledger's lock and ahead of the first refill's send, with the session that the refills go under and the
-/// keys of the misses that the check is about to refill, and its error ends the check ahead of that send.
+/// keys of the misses that the check is about to refill. Behind its error the check sends nothing more.
 pub(crate) type Noting<'n> = &'n mut dyn FnMut(u64, &[u64]) -> Result<(), String>;
 
 /// `judged_under` is `judged` under `arm` and `boundary`. A scene of `Composition::Cache` holds the event
 /// `successor`, a peer and a boundary together or none of the three. Ahead of its other checks and of any request,
 /// `judged_under` returns `boundary::UNMARKED` where the boundary alone is missing and `GATED_SUCCESSOR` for any
 /// other part of the three, then `UNREAD` for a warm or cold open of that composition whose checkpoint note is
-/// unread. Where it is about to refill a miss, it first hands `noting` the keys of those misses, and returns the
-/// error of that call with no refill sent.
+/// unread. Where it is about to refill a miss, it first hands `noting` the keys of those misses. Behind an
+/// error of that call it sends no refill and no further read, and judges the answers of the scan that had
+/// ended: a hit that fails rule 1 or rule 2 there gives its failing result, since that failure needs no
+/// refill, and every other verdict gives way to the error of the call, which `judged_under` returns.
 pub(crate) fn judged_under(
     scene: &Scene<'_>,
     boundary: Option<Boundary<'_>>,
@@ -2215,6 +2217,7 @@ pub(crate) fn judged_under(
     let mut answers = Vec::with_capacity(keys);
     let mut unanswered = 0;
     let mut unemptied = false;
+    let mut unnoted = None;
     let gone = super::replace::invalidated(scene.event, &ledger, pattern.keys);
     let matched = match open.composition {
         Composition::Cache { .. } => Some(issued(pattern, &ledger, scene.peer)?),
@@ -2283,11 +2286,15 @@ pub(crate) fn judged_under(
             .filter_map(|key| Some((key, fills[key as usize]?)))
             .collect();
         // Behind an acknowledged refill a later read of the key is a hit, so the misses that are about to be
-        // refilled are handed on ahead of the first send.
+        // refilled are handed on ahead of the first send. Behind a note that failed nothing more is sent.
         if let (Some(noting), Some(own), false) = (noting, own, missed.is_empty()) {
             let keys: Vec<u64> = missed.iter().map(|&(key, _)| key).collect();
-            noting(own, &keys)?;
+            unnoted = noting(own, &keys).err();
         }
+        let (missed, gone) = match unnoted {
+            Some(_) => (Vec::new(), Vec::new()),
+            None => (missed, gone),
+        };
         for &(key, version) in &missed {
             if let Some(own) = own {
                 book.room(Op::Fill, key, version, own)?;
@@ -2326,6 +2333,11 @@ pub(crate) fn judged_under(
         .all(|(fill, answer)| fill.is_none() || timed_hit(answer, *fill).is_some());
     let replaced = (scene.event, arm) == (Event::Replace, Arm::Event);
     let failed = case.verdict_under(arm)?;
+    // The note that failed withholds each verdict that a refill could change. A hit with other bytes, and one
+    // of a version that an invalidation removed, was read by the scan that had ended and stands.
+    if let Some(why) = unnoted.filter(|_| !matches!(failed, Some("1" | "2"))) {
+        return Err(why);
+    }
     let failed = failed.or((unemptied || (replaced && !refilled)).then_some("4"));
     let timed = open.open == Opened::Warm || admitted;
     let since = |at: Option<u64>| {

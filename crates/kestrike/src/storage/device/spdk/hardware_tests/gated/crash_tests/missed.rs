@@ -9,15 +9,17 @@
 //! first's release of the ledger's lock, over a plain connection. No case here shows a recovery that lost a
 //! key: the miss is the connection's, and the open's word is planted.
 use super::super::super::cell::ledger::FAILED_SYNCS;
+use super::super::reading::launched;
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
-/// What two checks of one start leave a case: what the first returned, the owed key, the session of start 2,
-/// the ledger's count of rows ahead of the first check and behind it, the record of the missed keys as it
-/// stood behind the first check, and the second check's exit, `RESULT` and report.
+/// What two checks of one start leave a case: what the first returned, the owed key, the session of start 2
+/// and the digest of its record, the ledger's count of rows ahead of the first check and behind it, the record
+/// of the missed keys as it stood behind the first check, and the second check's exit, `RESULT` and report.
 struct Twice<T> {
     first: T,
     key: u64,
     session: u64,
+    launch: String,
     rows: [usize; 2],
     record: Option<String>,
     second: (i32, Value, Value),
@@ -43,6 +45,7 @@ fn twice<T: Send>(first: impl FnOnce(&Exercise, u64) -> T + Send) -> Twice<T> {
             first,
             key,
             session: second_session(dir),
+            launch: launched(dir, 2).expect("the record of start 2"),
             rows,
             record,
             second: check_with(exercise, None, 2),
@@ -50,18 +53,26 @@ fn twice<T: Send>(first: impl FnOnce(&Exercise, u64) -> T + Send) -> Twice<T> {
     })
 }
 impl<T> Twice<T> {
-    /// The record names the owed key alone, under the session of start 2.
+    /// The record names the owed key alone, at the count of the rows that the first check read, under the
+    /// session of start 2 and the digest of that start's record.
     fn recorded(&self) {
         let record = self.record.as_deref();
         let record = record.expect("the record of the missed keys");
         let record: Value = serde_json::from_str(record.trim_end()).unwrap();
+        let keys = json!({self.key.to_string(): self.rows[0]});
         assert_eq!(
             (
                 &record["ordinal"],
+                record["started"].as_str(),
                 record["session"].as_u64(),
                 &record["keys"]
             ),
-            (&json!(2), Some(self.session), &json!([self.key])),
+            (
+                &json!(2),
+                Some(self.launch.as_str()),
+                Some(self.session),
+                &keys
+            ),
             "the record of the missed keys behind the first check: {record}"
         );
     }
@@ -246,22 +257,25 @@ fn a_second_check_fails_the_cycle_whose_first_check_ended_at_its_refill_at_the_r
 /// A second check that itself refills another key takes that key into the record beside the first. The first
 /// check misses and refills one owed key. The second check's connection misses a second owed key, which it
 /// refills: its own reads count one missed fill, and the cycle fails on both keys, the one it missed and the
-/// one that the record names. The record then names both keys in rising order. A writer that puts its keys
-/// in the record's place loses the first key, and the second check counts one failing miss.
+/// one that the record names. The record then names both keys in rising order, the first at the count of the
+/// rows that the first check read and the second at one row more, the row of the first check's refill. A
+/// writer that puts its keys in the record's place loses the first key, and the second check counts one
+/// failing miss.
 #[test]
 fn a_second_check_that_refills_another_key_records_it_beside_the_first_and_fails_the_cycle_on_both()
 {
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
-    let (mut keys, first, second, record) = behind_a_kill(&cycle, || {
+    let (keys, rows, first, second, record) = behind_a_kill(&cycle, || {
         cold(exercise, 2);
         let held = Book::open(dir, &exercise.header()).unwrap();
-        let owed = filled(&held.expect("the cycle's ledger").0);
+        let ledger = held.expect("the cycle's ledger").0;
+        let owed = filled(&ledger);
         let keys = [owed[0].0, owed[1].0];
         let first = check_with(exercise, Some(keys[0]), 2);
         let second = check_with(exercise, Some(keys[1]), 2);
         let record = state::read(dir, &record_name("missed", 2)).unwrap();
-        (keys, first, second, record)
+        (keys, ledger.lines.len() as u64, first, second, record)
     });
     assert_eq!(
         first.1["reason_code"],
@@ -288,11 +302,11 @@ fn a_second_check_that_refills_another_key_records_it_beside_the_first_and_fails
     );
     let record = record.expect("the record of the missed keys");
     let record: Value = serde_json::from_str(record.trim_end()).unwrap();
-    keys.sort_unstable();
+    let named: BTreeMap<u64, u64> = serde_json::from_value(record["keys"].clone()).unwrap();
     assert_eq!(
-        record["keys"],
-        json!(keys),
-        "the record names both keys: {record}"
+        named,
+        BTreeMap::from([(keys[0], rows), (keys[1], rows + 1)]),
+        "the record names both keys, each at the rows that the check that missed it read: {record}"
     );
 }
 /// A cycle in which no key misses holds no record, and each of its two checks passes: the record fails no
@@ -358,13 +372,16 @@ fn a_check_behind_a_warm_open_refills_nothing_and_writes_no_record_and_a_second_
     );
 }
 /// A record that stands and does not read is no result. The first check fails the cycle, refills the owed key
-/// and writes the record. The text under the record's name is then another one: no record of its form, a
-/// record under another session than the open of start 2, and a record that names a key that the pattern does
-/// not hold. Over each, a second check exits 1 with no `RESULT` and publishes the standing report of the start
-/// with a null `result` and a reason that names the record. Over the first of them, a check whose connection
-/// misses another owed key ends ahead of its first refill: it exits 1 with no line, the ledger gains no row
-/// and the text under the record's name keeps its bytes. A reader that takes a record it cannot read for none
-/// passes the cycle at the second check, and a writer that does so loses the keys that the record named.
+/// and writes the record. The text under the record's name is then another one: no record of its form, and
+/// the record as its writer wrote it with one member changed, in the writer's order of members: the digest
+/// of another launch's start record, another session than the open of start 2, and one key more that the
+/// pattern does not hold. Over each, a second check exits 1 with no `RESULT` and publishes the standing
+/// report of the start with a null `result` and a reason that names the record and the row's own rule. Over
+/// the first of them and over the record of another launch, a check whose connection misses another owed
+/// key ends ahead of its first refill: it exits 1 with no line, the ledger gains no row and the text under
+/// the record's name keeps its bytes. A reader that takes a record it cannot read for none passes the cycle
+/// at the second check, and a writer that does so loses the keys that the record named. A reader without
+/// one of the three rules on a member gives its row the reason of another rule or none.
 #[test]
 fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check() {
     let cycle = Cycle::new();
@@ -376,7 +393,7 @@ fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check
             let held = Book::open(dir, &exercise.header()).unwrap();
             held.expect("the cycle's ledger").0
         };
-        let owed = filled(&ledger());
+        let (owed, read) = (filled(&ledger()), ledger().lines.len());
         let (key, other) = (owed[0].0, owed[1].0);
         let first = check_with(exercise, Some(key), 2);
         assert_eq!(
@@ -386,52 +403,278 @@ fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check
         );
         let own = state::read(dir, &name).unwrap();
         let own = own.expect("the record of the missed keys");
-        let stated = |change: &dyn Fn(&mut Value)| {
-            let mut record: Value = serde_json::from_str(own.trim_end()).unwrap();
-            change(&mut record);
-            format!("{record}\n")
+        // The record with `member` turned to `other`, every other byte as its writer left it.
+        let stated = |member: String, other: String| {
+            assert_eq!(
+                own.matches(&member).count(),
+                1,
+                "premise: {member} in {own}"
+            );
+            own.replace(&member, &other)
         };
         let session = second_session(dir);
+        let launch = launched(dir, 2).expect("the record of start 2");
+        let relaunched = sha256_of(b"the start record of another launch");
+        let another = stated(
+            format!("\"started\":\"{launch}\""),
+            format!("\"started\":\"{relaunched}\""),
+        );
         let texts = [
-            ("no record of its form", "{}\n".to_owned()),
+            (
+                "no record of its form",
+                "is of another form, run, cycle or ordinal".to_owned(),
+                "{}\n".to_owned(),
+            ),
+            (
+                "a record of another launch",
+                "states another start record".to_owned(),
+                another.clone(),
+            ),
             (
                 "a record under another session",
-                stated(&|record| record["session"] = (session + 2).into()),
+                format!("names session {}", session + 2),
+                stated(
+                    format!("\"session\":{session},"),
+                    format!("\"session\":{},", session + 2),
+                ),
             ),
             (
                 "a record of a key that the pattern does not hold",
-                stated(&|record| record["keys"] = json!([key, exercise.keys])),
+                "names a key that the exercise's pattern does not hold".to_owned(),
+                stated(
+                    format!("\"keys\":{{\"{key}\":{read}}}"),
+                    format!("\"keys\":{{\"{key}\":{read},\"{}\":{read}}}", exercise.keys),
+                ),
             ),
         ];
-        let rows = texts.map(|(what, text)| {
+        let rows = texts.map(|(what, rule, text)| {
             state::publish(dir, &name, text.as_bytes()).unwrap();
             let (exit, out) = check(exercise);
-            (what, exit, out, standing_under(dir, 2))
+            (what, rule, exit, out, standing_under(dir, 2))
         });
-        state::publish(dir, &name, b"{}\n").unwrap();
-        let before = ledger().lines.len();
-        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
-            missing(exercise, acts, opening, other)
-        };
-        let ended = checked_over(exercise, connect);
-        let kept = state::read(dir, &name).unwrap();
-        (rows, (ended, ledger().lines.len() - before, kept))
+        let unsent = ["{}\n".to_owned(), another].map(|text| {
+            state::publish(dir, &name, text.as_bytes()).unwrap();
+            let before = ledger().lines.len();
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                missing(exercise, acts, opening, other)
+            };
+            let ended = checked_over(exercise, connect);
+            let kept = state::read(dir, &name).unwrap();
+            (ended, ledger().lines.len() - before, kept == Some(text))
+        });
+        (rows, unsent)
     });
-    for (what, exit, out, report) in rows {
-        assert_eq!((exit, out.as_str()), (1, ""), "{what}: no RESULT");
+    // Each row is judged by itself, so that a reader without one rule shows each row that it then misreads.
+    let mut misread = Vec::new();
+    for (what, rule, exit, out, report) in rows {
         let report = report.expect("the report of start 2");
         let report: Value = serde_json::from_str(report.trim_end()).unwrap();
         let why = report["no_result"].as_str().unwrap_or("");
-        assert_eq!(result_of(&report), &Value::Null, "{what}: {report}");
-        assert!(
-            why.contains(&name),
-            "{what}: the reason names the record: {report}"
-        );
+        let refused = (exit, out.as_str()) == (1, "") && result_of(&report) == &Value::Null;
+        if !(refused && why.contains(&name) && why.contains(&rule)) {
+            misread.push(format!("{what} ({rule}): exit {exit}, {out:?}, {report}"));
+        }
     }
     assert_eq!(
-        unsent,
-        ((1, String::new()), 0, Some("{}\n".to_owned())),
-        "a check that would refill over a record that does not read ends ahead of its refill: its exit and \
-         lines, the rows it appended, and the text under the record's name"
+        misread,
+        Vec::<String>::new(),
+        "each row exits 1 with no RESULT, and its report holds a null result and a reason that names the \
+         record and the row's rule"
     );
+    for ended in unsent {
+        assert_eq!(
+            ended,
+            ((1, String::new()), 0, true),
+            "a check that would refill over a record that does not read, or over another launch's, ends \
+             ahead of its refill: its exit and lines, the rows it appended, and whether the text under the \
+             record's name kept its bytes"
+        );
+    }
+}
+/// `alone` runs `commands` in the first tenure of a fresh cycle, behind its fill, and returns what they
+/// returned: the pattern's own tenure, which stands behind no interrupted start. The tenure opens cold, so
+/// its standing check refills a key whose first read missed.
+fn alone<T: Send>(commands: impl FnOnce(&Exercise, &Path) -> T + Send) -> T {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (filled, done), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+        (fill(exercise, &given), commands(exercise, dir))
+    });
+    assert_eq!(
+        (first.open, filled),
+        (Opened::Cold, (0, String::new())),
+        "premise: the pattern's own tenure opened cold and its fill sent the pattern: {first:?}"
+    );
+    done
+}
+/// Two checks in the pattern's own tenure, which no interruption stands ahead of. The first check's
+/// connection misses a key that the tenure filled and never invalidated: the check records the key and
+/// refills it. The tenure owes its own fills, so the cycle fails with `check:missed-fill` at the check that
+/// read the miss and at the second check, whose read found the key: the record's miss fails beside its reads
+/// and outside the count that is held to `missed_fills`. Beside no record the same tenure passes at both
+/// checks. A check that hands the standing verdict on where no interruption stands, ahead of the read of the
+/// record, passes the cycle at the second check and puts a passing report in the failing one's place.
+#[test]
+fn a_second_check_of_the_pattern_s_own_tenure_fails_the_cycle_on_the_key_that_its_first_check_recorded()
+ {
+    let (first, second, record, control) = alone(|exercise, dir| {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let (key, _) = filled(&held.expect("the cycle's ledger").0)[0];
+        let first = check_with(exercise, Some(key), 1);
+        let record = state::read(dir, &record_name("missed", 1)).unwrap();
+        (first, check_with(exercise, None, 1), record, key)
+    });
+    let record = record.expect("the record of the missed keys");
+    let record: Value = serde_json::from_str(record.trim_end()).unwrap();
+    let named = record["keys"].as_object().map(|keys| keys.len());
+    assert_eq!(
+        (named, record["keys"].get(control.to_string()).is_some()),
+        (Some(1), true),
+        "premise: the first check recorded the key that it missed and refilled: {record}"
+    );
+    for (which, (exit, result, report)) in [("first", &first), ("second", &second)] {
+        assert_eq!(
+            (*exit, result["ok"].as_bool(), &result["reason_code"]),
+            (0, Some(false), &json!("check:missed-fill")),
+            "the {which} check of a tenure behind no interruption whose record names a key that it owes: \
+             {report}"
+        );
+        assert_eq!(
+            (result_of(report), report["missed_carried"].as_u64()),
+            (result, Some(1)),
+            "the {which} check's report holds the printed result and counts the record's miss: {report}"
+        );
+    }
+    let unmissed = alone(|exercise, dir| {
+        let checks = [(); 2].map(|()| check_with(exercise, None, 1));
+        (checks, state::read(dir, &record_name("missed", 1)).unwrap())
+    });
+    for (exit, result, report) in &unmissed.0 {
+        assert_eq!(
+            (*exit, result["ok"].as_bool(), report.get("missed_carried")),
+            (0, Some(true), None),
+            "a check of the same tenure that missed no key: {report}"
+        );
+    }
+    assert_eq!(unmissed.1, None, "no key was missed, and no record stands");
+}
+/// The same tenure over a record that stands and does not read: a second check exits 1 with no `RESULT` and
+/// publishes the start's report with a null `result` and a reason that names the record. A check that reads
+/// the record only behind an interruption takes the text for no record and passes the cycle.
+#[test]
+fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_in_the_pattern_s_own_tenure() {
+    let name = record_name("missed", 1);
+    let (recorded, (exit, out), report) = alone(|exercise, dir| {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let (key, _) = filled(&held.expect("the cycle's ledger").0)[0];
+        check_with(exercise, Some(key), 1);
+        let recorded = state::read(dir, &name).unwrap().is_some();
+        state::publish(dir, &name, b"{}\n").unwrap();
+        (recorded, check(exercise), standing_under(dir, 1))
+    });
+    assert!(
+        recorded,
+        "premise: the first check read the miss and wrote the record"
+    );
+    assert_eq!((exit, out.as_str()), (1, ""), "no RESULT");
+    let report = report.expect("the report of start 1");
+    let report: Value = serde_json::from_str(report.trim_end()).unwrap();
+    let why = report["no_result"].as_str().unwrap_or("");
+    assert_eq!(result_of(&report), &Value::Null, "{report}");
+    assert!(
+        why.contains(&name) && why.contains("is of another form, run, cycle or ordinal"),
+        "the reason names the record and why it does not read: {report}"
+    );
+}
+/// A record of the missed keys that cannot be written or read hides no hit with other bytes that the scan
+/// had read. The check's connection hands back other bytes in the hit of one key and misses another owed
+/// key, whose record the check would write ahead of its refill. Where the record's staging name holds
+/// another writer's bytes, so the record does not write, and where the text under the record's name is no
+/// record, the check sends no refill, exits 0 behind `check:1` and names the record in its report's
+/// `refused`; the ledger gains no row, and what stood under the two names keeps its bytes. The same miss
+/// beside no such hit ends the check with 1 and no line, as before. A check that returns the record's error
+/// ahead of its verdict on the bytes exits 1 with no `RESULT` beside the hit too.
+#[test]
+fn a_hit_with_other_bytes_fails_the_cycle_beside_a_miss_whose_record_does_not_write_or_does_not_read()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let name = record_name("missed", 2);
+    let stage = format!("{name}.tmp");
+    let rows = behind_a_kill(&cycle, || {
+        cold(exercise, 2);
+        let ledger = || {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            held.expect("the cycle's ledger").0
+        };
+        let owed = filled(&ledger());
+        let (changed, missed) = (owed[0].0, owed[1].0);
+        let plants: [(&str, &str, &[u8]); 2] = [
+            (
+                "does not write",
+                stage.as_str(),
+                b"another writer's stage\n",
+            ),
+            ("does not read", name.as_str(), b"{}\n"),
+        ];
+        plants.map(|(what, at, bytes)| {
+            std::fs::write(dir.join(at), bytes).unwrap();
+            let before = ledger().lines.len();
+            let over = |other: Option<u64>| {
+                move |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                    let call = commands::remote(exercise, acts, opening)?;
+                    let (miss, sent) = (Some(missed), None);
+                    Ok(Changing {
+                        call,
+                        miss,
+                        other,
+                        sent,
+                    })
+                }
+            };
+            let unchanged = checked_over(exercise, over(None));
+            let (exit, out) = checked_over(exercise, over(Some(changed)));
+            let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
+            let report = standing_under(dir, 2)
+                .and_then(|report| serde_json::from_str(report.trim_end()).ok())
+                .unwrap_or(Value::Null);
+            let hit = (exit, result, report);
+            let kept = std::fs::read(dir.join(at)).unwrap() == bytes;
+            let stands = [&name, &stage].map(|entry| dir.join(entry).exists());
+            std::fs::remove_file(dir.join(at)).unwrap();
+            (
+                what,
+                unchanged,
+                hit,
+                (ledger().lines.len() - before, kept),
+                stands,
+            )
+        })
+    });
+    for (what, unchanged, (exit, result, report), sent, stands) in rows {
+        assert_eq!(
+            unchanged,
+            (1, String::new()),
+            "a record that {what}, beside no hit with other bytes: the check ends ahead of its refill"
+        );
+        assert_eq!(
+            (exit, result["ok"].as_bool(), &result["reason_code"]),
+            (0, Some(false), &json!("check:1")),
+            "a record that {what}, beside a hit with other bytes: the cycle fails on the bytes: {report}"
+        );
+        let refused = report["refused"].as_str().unwrap_or("");
+        assert!(
+            result_of(&report) == &result && refused.contains(&name),
+            "a record that {what}: the report holds the printed result and names the record: {report}"
+        );
+        assert_eq!(
+            (sent, stands.iter().filter(|stands| **stands).count()),
+            ((0, true), 1),
+            "a record that {what}: no refill is sent, and the one entry that was planted keeps its bytes"
+        );
+    }
 }

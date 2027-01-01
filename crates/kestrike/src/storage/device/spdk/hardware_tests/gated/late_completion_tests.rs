@@ -40,6 +40,7 @@ use super::late_completion::{
 use super::ops::{BACKSTOP_US, Counts as Counted, PLANT, Seen as Wired, refuted};
 use super::owner::{BOUNDS, Direct, Inside, SERVICING, Tenured};
 use super::owner_tests::{Doubled, PATTERN, Run, copied, device, rig, shape, tenured_by, widened};
+use super::reading::launched;
 use super::sizing;
 use crate::bind::authority_tests::owner_setup;
 use crate::net::{Outcome as Fetched, UploadOutcome};
@@ -2778,7 +2779,7 @@ fn ruled_behind(
         (std::slice::from_ref(cycle), &opens),
         reused,
         rows,
-        (missed, &std::collections::BTreeSet::new()),
+        (missed, &std::collections::BTreeMap::new()),
         standing,
     )
 }
@@ -3596,7 +3597,7 @@ fn the_same_records_with_an_unmet_event_and_an_owed_fill_missed_fail_behind_late
             (&ledger, sent, None),
             (
                 if lost { &missed } else { &none },
-                &std::collections::BTreeSet::new(),
+                &std::collections::BTreeMap::new(),
             ),
             (passing, report),
         );
@@ -4112,14 +4113,15 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
         "key 4, whose fill the interrupted session does not owe: the round had its refill acknowledged and \
          the standing check missed it, so the cycle fails and the report names the key"
     );
-    // The same key where an earlier check of the start read its miss, refilled it and recorded it, and this
-    // check's own read found it: the record's key counts as the miss, outside the count that is held to the
-    // standing check's `missed_fills`.
-    let recorded = {
-        let (none, earlier) = (std::collections::BTreeSet::new(), [4].into());
+    // The same key where an earlier check of the start read its miss and recorded it, and this check's own
+    // read found it. `at` gives the count of the ledger's rows that the earlier check read: at the pass's last
+    // row the miss was read behind the pass, and at its first count ahead of it.
+    let recorded = |at: fn(&super::crash::Reused) -> u64| {
+        let none = std::collections::BTreeSet::new();
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
         let (record, ledger) = (crediting(4), rows(4));
+        let earlier = [(4, at(&record))].into();
         let opens = [(cycle.ordinal, SESSION), (cycle.ordinal + 1, SESSION + 1)];
         let (report, verdict) = ruled(
             (std::slice::from_ref(&cycle), &opens),
@@ -4134,10 +4136,19 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
         (verdict, counts, report.get("missed_refilled").cloned())
     };
     assert_eq!(
-        recorded,
+        recorded(|record| record.pass[1]),
         (fails(), [json!(0), json!(1), json!(0)], Some(json!([4]))),
-        "key 4 where the record of the start's checks names it and this check's read found it: the cycle \
-         fails as it failed at the check that read the miss"
+        "key 4 where the record of the start's checks names a miss that was read behind the pass and this \
+         check's read found it: the cycle fails as it failed at the check that read the miss"
+    );
+    // A miss that a check read ahead of the pass is the one that the pass refilled: the acknowledged refill
+    // came behind it, so nothing was lost behind that refill. A rule that charges each recorded key that the
+    // pass credits fails this cycle, which passed ahead of the record.
+    assert_eq!(
+        recorded(|record| record.pass[0]),
+        (passes(), [json!(0), json!(0), json!(1)], None),
+        "key 4 where the recorded miss was read ahead of the pass: the pass's refill answers it, the miss \
+         passes and the report names no key"
     );
     assert_eq!(
         judged(3, &[4]),
@@ -7019,6 +7030,106 @@ fn a_hit_with_other_bytes_ahead_of_a_refill_of_the_standing_check_that_ends_with
     );
 }
 
+/// A miss that a check read ahead of the cycle's `reuse` charges that `reuse` with nothing. Start 1 was armed
+/// with `late` and stands by its start and open records alone, so no fill of it binds a key; start 2 opens
+/// cold and fills the pattern. A check of start 2 misses one filled key, records it and refills it. The one
+/// `reuse` then reads that key as an exact hit and has its refill acknowledged, so its record credits the
+/// key. The last check reads a hit of it. It ends as the last check of the same cycle ends whose first check
+/// missed no key: the same exit, the same verdict, no failing miss and no key under `missed_refilled`. Start
+/// 1 left no owner's record, so the late order withholds the result of both cycles; a rule that charges each
+/// recorded key that the pass credits counts a proven miss, which stands ahead of that refusal, fails the
+/// first cycle with `check:missed-fill` and names the key.
+#[test]
+fn behind_late_a_miss_that_a_check_read_ahead_of_the_reuse_is_not_charged_to_that_reuse_s_refill() {
+    let given = late(SCALED_TIMEOUT_US);
+    // What the last check of such a cycle leaves, where the first check's connection misses the first
+    // filled key or none: that key, the keys that the first check recorded with their rows, the round's
+    // record, and the last check's exit, verdict and report.
+    let cycle_with = |missing: bool| {
+        let cycle = Cycle::new();
+        let (exercise, dir, base) = (&cycle.exercise, cycle.dir(), cycle.base());
+        cycle.started(1, &given);
+        // Start 1 opened under a session of its own, another than the one that start 2 takes.
+        opened(&cycle, 1, SESSION + 2);
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let counts = Rc::new(Counts::against(SCALED_TIMEOUT_US));
+        let mut kept = keeping(&counts);
+        let delay = Delay::of(SCALED_LATENCY);
+        let started = Started {
+            ordinal: 2,
+            given: &given,
+            boot: None,
+            counts: Some(Rc::clone(&counts)),
+        };
+        let (second, done) = tenure(&cycle, (&mut rig, &mut kept), started, &delay, |_| {
+            let sent = fill(exercise, &given);
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let (key, _) = filled(&held.expect("the fill's ledger").0)[0];
+            let first = check_changed(exercise, (missing.then_some(key), None));
+            let noted = state::read(dir, &record_name("missed", 2)).unwrap();
+            let reused = reusing(exercise, own_euid(), commands::remote, &mut clock_us);
+            let round: Option<Reused> = recorded(dir, "reuse", 2, base).unwrap();
+            let (exit, out) = check(exercise);
+            let verdict = tagged(&out, "RESULT")
+                .map(|result| (result["ok"].clone(), result["reason_code"].clone()));
+            let last = (exit, verdict, check_report(dir, 2));
+            (sent.0, key, first.0, noted, (reused, round), last)
+        });
+        assert_eq!(
+            (second.open, done.0, done.4.0),
+            (Opened::Cold, 0, 0),
+            "premise: the open is cold, the fill sent the pattern and the reuse ran: {second:?}"
+        );
+        let (_, key, _, noted, (_, round), last) = done;
+        (key, noted, round.expect("the round's record"), last)
+    };
+    let (key, noted, round, (exit, verdict, report)) = cycle_with(true);
+    let noted: Value =
+        serde_json::from_str(noted.expect("the record of the missed keys").trim_end())
+            .expect("a record");
+    let rows = noted["keys"][key.to_string()].as_u64();
+    assert!(
+        rows.is_some_and(|rows| rows < round.pass[0]),
+        "premise: the first check recorded the key at a count of rows below the pass's first: {noted}, \
+         {round:?}"
+    );
+    assert!(
+        round.keys.contains(&key) && !round.unacked.contains(&key) && round.missed.is_empty(),
+        "premise: the round read the key as an exact hit and had its refill acknowledged: {round:?}"
+    );
+    let (_, unmissed, _, control) = cycle_with(false);
+    assert_eq!(
+        unmissed, None,
+        "premise: the control's first check missed no key"
+    );
+    let counted = |report: &Value| {
+        (
+            report["missed_failing"].clone(),
+            report.get("missed_refilled").cloned(),
+        )
+    };
+    assert_eq!(
+        (exit, &verdict, counted(&report)),
+        (control.0, &control.1, counted(&control.2)),
+        "the last check ends as that of the cycle whose first check missed no key: {report}"
+    );
+    assert_eq!(
+        (
+            report.get("missed_refilled"),
+            verdict.map(|(_, reason)| reason)
+        ),
+        (None, control.1.map(|(_, reason)| reason)),
+        "the report names no key whose refill the round had acknowledged and that a check then missed: \
+         {report}"
+    );
+    assert_ne!(
+        report["missed_failing"].as_u64(),
+        Some(1),
+        "the miss that the first check read fails nothing at the last check: {report}"
+    );
+}
+
 #[test]
 fn the_same_hit_ahead_of_such_a_refill_behind_a_start_armed_with_a_held_instant_stays_the_standing_exit()
  {
@@ -8075,7 +8186,7 @@ fn behind_a_refused_lookup() -> (Unruled, Judged, Unruled) {
         let (ledger, held) = Book::open(dir, &exercise.header()).unwrap().unwrap();
         let covered = judged(
             exercise,
-            3,
+            (3, &launched(dir, 3).unwrap()),
             &Reads::default(),
             (&handed, &printed),
             (&ledger, ledger.lines.len()),
@@ -8170,7 +8281,7 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
         let stood = handed(&text);
         let refused = judged(
             exercise,
-            2,
+            (2, &launched(dir, 2).unwrap()),
             &none,
             (&stood, &printed),
             (&ledger, ledger.lines.len()),
@@ -8187,7 +8298,7 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
     let stood = handed(&standing);
     let reread = judged(
         exercise,
-        2,
+        (2, &launched(dir, 2).unwrap()),
         &none,
         (&stood, &printed),
         (&ledger, ledger.lines.len()),
@@ -8200,7 +8311,7 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
     let stood = handed(&text);
     let another = judged(
         exercise,
-        2,
+        (2, &launched(dir, 2).unwrap()),
         &none,
         (&stood, &printed),
         (&ledger, ledger.lines.len()),
@@ -8366,7 +8477,7 @@ fn the_judge_reads_a_writer_s_cycle_by_the_record_that_its_settle_record_names_a
             (std::slice::from_ref(&cycle), &opens),
             Some(&judged),
             (&ledger, stream, None),
-            (&missed, &std::collections::BTreeSet::new()),
+            (&missed, &std::collections::BTreeMap::new()),
             (result, report),
         );
         let verdict = verdict.map(|result| result["ok"].clone());
@@ -8457,7 +8568,7 @@ fn a_hit_with_other_bytes_in_the_first_start_s_reuse_record_fails_a_cycle_that_n
     let none = Reads::default();
     let ruling = judged(
         exercise,
-        2,
+        (2, &launched(dir, 2).unwrap()),
         &none,
         (&handed, &printed),
         (&ledger, ledger.lines.len()),

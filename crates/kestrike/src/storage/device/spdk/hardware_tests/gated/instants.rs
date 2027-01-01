@@ -889,8 +889,8 @@ pub(super) fn lodged_once<T: DeserializeOwned + Serialize + PartialEq>(
 /// The case that judges a crash exercise's cycle, which the refusal of [`crashless`] names.
 const CRASH_CHECK: &str = "storage::device::spdk::hardware_tests::gated::crash::check";
 
-/// The kind of the record of the misses that a standing check refilled, which the crash exercise's `check`
-/// alone has that check write.
+/// The kind of the record of the misses that a standing check was about to refill, which the crash exercise's
+/// `check` alone has that check write.
 pub(crate) const MISSED: &str = "missed";
 
 /// The kind of the claim of a second fill, which the crash exercise's `fill` of a successor alone lodges,
@@ -902,7 +902,7 @@ pub(crate) const SECOND: &str = "second-fill";
 /// of a crash exercise's command, the record of a `reuse`, that command's ask itself, which stands alone
 /// where the start was cut ahead of its owner's answer, the reservation of a `reuse`, which stands with
 /// no reuse record where a signal cut the pass, the record of the misses that the standing check
-/// of a crash exercise's `check` refilled, and the claim of a second fill, which stands alone where that
+/// of a crash exercise's `check` was about to refill, and the claim of a second fill, which stands alone where that
 /// fill was cut ahead of its first act.
 const CRASH_KINDS: [&str; 7] = [
     "armed",
