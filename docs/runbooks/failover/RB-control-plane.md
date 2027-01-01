@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 114 |
+| Revision | 115 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -162,8 +162,11 @@
   names no shard. Behind every start of a service that reads host reports, read the first document whose
   `holds.warm_up` reads false and take each shard row whose `class` does not read `Served`, or whose `unserved_us`
   is a number, through [RB-shard-unserved step 2](RB-shard-unserved.md#step-2-open-the-runbook-of-the-cause),
-  without a wait for its page. The reconciler service of this tree installs no source of host reports and holds no
-  such count ([RB-shard-unserved](RB-shard-unserved.md#what-the-code-does)).
+  without a wait for its page. The reconciler service of this tree installs no source of host reports. It holds such
+  a count only for a shard that the directory has listed since a survey judged its owner's host retired and down, and
+  only in a run that admitted a directory with no host in the zone
+  ([RB-shard-unserved](RB-shard-unserved.md#what-the-code-does)). Where a document of it prints a number in
+  `unserved_us`, take that row through the same step, whatever `holds.warm_up` reads.
 
 ### Step 1: Tell an outage from a stopped service
 

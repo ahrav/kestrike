@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 43 |
+| Revision | 44 |
 | Status | DRAFT |
 | Outcome | The operator knows what the ownership alarm means and has opened the procedure its row of the decision table names, or has recorded an observation with no action. |
 | Applies to / excludes | Every alarm row whose `route` is `ownership` and whose `runbook` is this guide. The rows `retirement-requested`, `retirement-by-format`, `retirement-parked-fresh`, `fence-foreign`, `fence-overdue`, `shard-unserved`, `unknown-recovery-write`, `registrant-ended` and `quorum-unreachable` name their procedures directly ([RB-retirement](RB-retirement.md), the first five, the fence rows through its section [a fence stopped with no flip committed](RB-retirement.md#a-fence-stopped-with-no-flip-committed); [RB-shard-unserved](RB-shard-unserved.md), [RB-unknown-write](RB-unknown-write.md), [RB-attach-slots](RB-attach-slots.md), [RB-blocker](RB-blocker.md#a-lost-owner-whose-standby-cannot-gather-a-quorum)). |
@@ -138,8 +138,10 @@ thing. This row names the cause, a lost owner ahead of its generation's fence, a
 status. The page `shard-unserved` fires for any shard that nobody has served for longer than the unserved bound,
 1,083 s at the default configuration, whatever holds it, and names no cause
 ([RB-shard-unserved](RB-shard-unserved.md)). Where both stand, take step U1 of this guide: step 2 of
-RB-shard-unserved sends such a shard here. The page needs a source of host reports, and the service of this tree
-installs none, so there the page cannot fire and this row counts the stretch ahead of the bump alone.
+RB-shard-unserved sends such a shard here. The page needs a source of host reports for every shard but those whose
+owner's host is retired and down, and the service of this tree installs none. There the page can fire for such a
+shard alone, and only in a run that admitted a directory with no host in the zone; in every other run of it the page
+cannot fire and this row counts the stretch ahead of the bump alone.
 
 Three neighbouring states leave a shard with no serving owner while its first owner lives and its first
 acquisition refuses on every attempt. The loop reads that owner live, so this row counts none of them. The

@@ -4481,8 +4481,11 @@ The files:
   its owner has sealed 30 reports in a row on which a survey read it
   served, with no survey between them that read it down, or a directory
   left it out since; the count needs a source of
-  host reports, and this service installs none, so every document it
-  writes prints `null`),
+  host reports for every shard but those whose owner's host is retired
+  and down, and this service installs none, so it prints `null` for every
+  shard that holds no count, and for all of them until the clocks' warm-up
+  ends, which it can only in a run that admitted a directory with no host
+  in the zone),
   `unserved_past` (whether nobody serves the shard and that time is past
   the bound of the alarm `shard-unserved`), `moved` and `class`
   (the serving class the tick's status builder counted for the shard:
