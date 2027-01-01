@@ -23,8 +23,9 @@ impl App {
     /// frees it.
     /// While paused, a snapshot is held instead, its history write error
     /// replaces the shown error, and an older held one is returned. A held
-    /// snapshot whose observation comes again keeps its fetch time too, so
-    /// the age that a resume shows starts at the first read of it.
+    /// snapshot whose observation comes again, with no other one between,
+    /// keeps its fetch time too, so the age that a resume shows starts at the
+    /// first read of that run.
     pub fn apply(&mut self, mut fetch: Fetch) -> Option<Arc<Derived>> {
         self.fetch_ms = Some(millis(fetch.awake));
         self.latest_failed = fetch.result.is_err();
@@ -147,8 +148,8 @@ impl App {
     }
 }
 
-/// Whether `a` and `b` are one observation, read twice. Its age counts from
-/// the first read.
+/// Whether `a` and `b` are one observation, read twice. For two reads with no
+/// other observation between, the age counts from the first.
 pub(super) fn same_observation(a: &Derived, b: &Derived) -> bool {
     a.snapshot.observed_ms == b.snapshot.observed_ms
 }

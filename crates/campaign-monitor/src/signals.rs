@@ -96,10 +96,12 @@ impl<'a> Context<'a> {
 
     /// The sample that the NEW marker compares against: the newest one at
     /// least [`BASELINE_MS`] older than the snapshot, else the oldest one
-    /// older than it. A group is then NEW for its first hour to each reader
-    /// of the history; against the last sample the next poll of any reader
-    /// would end the marker for all. `None` when no sample is older or the
-    /// last one is newer than the snapshot.
+    /// older than it. Against the last sample the next poll of any reader of
+    /// the history would end the marker for all. The distance is one of
+    /// snapshot stamps: a gap between samples or a repeated snapshot keeps a
+    /// group NEW for longer on the wall clock, and a reset or a full history
+    /// that reaches back less far ends it sooner. `None` when no sample is
+    /// older or the last one is newer than the snapshot.
     fn previous(&self) -> Option<&Sample> {
         let now = self.snapshot.observed_ms;
         if self
@@ -701,9 +703,10 @@ fn idle_queue(context: &Context) -> Vec<Signal> {
     if running {
         return Vec::new();
     }
-    // A finish dated past the observation is recent only where the attempt
-    // can have ended while the snapshot was read. One dated further ahead was
-    // written before the host's clock stepped back.
+    // A finish dated past the observation can have come while the snapshot
+    // was read, so a little ahead counts as recent. One dated further ahead
+    // can be left by a clock that stepped back. The stamps do not tell the
+    // two apart, and the bound between them is a tolerance.
     let now = context.snapshot.observed_ms;
     let last = jobs
         .iter()

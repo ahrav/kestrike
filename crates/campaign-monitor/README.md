@@ -33,15 +33,16 @@ defaults to `campaign` on `PATH`. The monitor polls every 15 seconds
 (`--interval`), and waits at least four times the last fetch between
 polls. Time that the machine slept during a fetch counts in the age of its
 snapshot and not in that wait. The header shows the snapshot age and turns
-`STALE` when the next snapshot is overdue. The age counts from the fetch,
-and from the first one where a source gives the same observation again,
-also while the monitor is paused. For a saved snapshot it counts from the
-observation where that is longer ago, so an old file reads as old, and
-`STALE`, at the first frame. Where the terminal is narrow, the header leaves
-out words and keeps the counts behind their marks (`!!` critical, `!`
-warning), the age, `STALE` and `PAUSED`. Below 60x16 the monitor shows only
-the severity counts and the worst signal, and ahead of the first snapshot
-that it waits, or why the fetch failed.
+`STALE` when the next snapshot is overdue. The age counts from the fetch.
+Where a source gives one observation several times with no other between, it
+counts from the first of them, also while the monitor is paused. For a saved
+snapshot it counts from the observation where that is longer ago, so an old
+file reads as old, and `STALE`, at the first frame. Where the terminal is
+narrow, the header leaves out words and keeps the counts behind their marks
+(`!!` critical, `!` warning), the age, `STALE` and `PAUSED`. Below 60x16
+the monitor shows only the severity counts and the worst signal, and ahead
+of the first snapshot that it waits, that it holds that one while paused, or
+why the fetch failed.
 
 `campaign-monitor --help` lists every option. Useful ones:
 
@@ -99,22 +100,22 @@ A name that a table has no room for ends in `…`. Where the subjects of a
 signal do not fit, `y` copies all of them as the screen has them; a `check`
 reads the source anew and can find others.
 
-`campaign calibrate` runs faulty controls that have to fail, so that one
-ended `unsuccessful` is no warning here. Nor is it a seed change that a
-control ends otherwise at the next run, as it does where a seed gives its
-plant no effect. That holds as well for a control that failed in another
-way than it declares: the verdict of `calibrate` names it, and the monitor
-does not.
+`campaign calibrate` runs faulty controls that have to fail, and two of
+them, `cluster-late-leak` and `cluster-version-end`, end `unsuccessful`
+where their plant works. So no control that ended `unsuccessful` is a
+warning here, and a control that ends otherwise at its next run is no seed
+change. A control that ends `unsuccessful` and declares another failure is
+silent here as well: the verdict of `calibrate` alone tells of it.
 
 The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`
 stopped, where a new start ends at once. The monitor does not tell the two
 apart: the warning's detail sends its reader to the report of the window
 that ended, which names the limit, and puts the start last. Where a
-controller runs, or the snapshot does not know, the warning
-that jobs wait and nothing runs comes ten minutes behind the last finish. A
-finish dated more than ten minutes past the snapshot, as a clock that
-stepped back leaves it, does not count.
+controller runs, or the snapshot does not know, the warning that jobs wait
+and nothing runs comes ten minutes behind the last finish. A finish dated
+more than ten minutes past the snapshot, as a clock that stepped back can
+leave it, does not count; the ten minutes are a tolerance and prove no step.
 
 `campaign status` joins findings that hold no failure identity into one
 failure group where their records name one build: `panic` findings at one
@@ -128,17 +129,21 @@ first run's line. The Findings tab shows that line for both. A group of
 one place in two builds reads as two groups, each `NEW` by itself.
 
 A group reads `NEW` while the newest history sample at least an hour older
-than the snapshot lacks it, so for its first hour, and for each reader of
-one history alike. Where no sample is that old, the oldest one counts; with
-no earlier sample nothing reads `NEW`.
+than the snapshot lacks it, for each reader of one history alike. Where no
+sample is that old, the oldest one counts; with no earlier sample nothing
+reads `NEW`. The hour lies between the stamps of the snapshots and is no
+promise of an hour on screen: a gap in the samples and a snapshot that comes
+again make it longer, and a reset and a full history that reaches back less
+than an hour make it shorter.
 
 The history key of a joined group names its build with its place or its
 profile, so a group that an earlier sample keyed by its first finding
-reads `NEW` for an hour. A row that lacks its place or its profile, or whose
-build with that text passes 512 bytes, is keyed by its first finding, as
-a group with no join is. A monitor built before the join reads a joined
-group by its first finding and words it as one failure identity, so
-upgrade the monitor no later than the supervisor whose status it reads.
+reads `NEW` like one that came since. A row that lacks its place or its
+profile, or whose build with that text passes 512 bytes, is keyed by its
+first finding, as a group with no join is. A monitor built before the join
+reads a joined group by its first finding and words it as one failure
+identity, so upgrade the monitor no later than the supervisor whose status
+it reads.
 
 ## Keys
 
@@ -187,7 +192,7 @@ campaign-monitor check --state /data/dst/state --json   # one JSON object
 ```
 
 A `check` that runs less often than once an hour beside an open watch can
-miss the hour in which a failure group reads `NEW`, since both share one
+miss the time in which a failure group reads `NEW`, since both share one
 history. With a `--history` of its own it compares with its last run.
 
 | Exit | Meaning |
