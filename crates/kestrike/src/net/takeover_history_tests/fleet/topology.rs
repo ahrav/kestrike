@@ -12,13 +12,14 @@ use crate::failover::attachments::InstanceId;
 use crate::failover::detect::host::WatchCensus;
 use crate::failover::records::{Host, VolumeId};
 use crate::failover::standbys::Zone;
+use crate::failover::zone_loop::status::{ShardState, ZoneStatus};
 use crate::net::ownership::Shard;
 
 use super::draws::{self, Draws, Refusal, Tag};
 
 /// What a case changes of the placement of the fleets the calling thread seeds, and whether their agents' turns fill
-/// the thread's [`DetectorLog`]. A run's configuration and its identity name no knob, so a case plays a fleet of its
-/// own while the knobs are set and reads no shared run.
+/// the thread's [`DetectorLog`] and their zone loops' ticks its [`TickLog`]. A run's configuration and its identity
+/// name no knob, so a case plays a fleet of its own while the knobs are set and reads no shared run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Knobs {
     /// The owner and standby host indices of the six shards of `small` or `trio`, in place of [`Placing::SMALL`] or
@@ -26,7 +27,10 @@ pub(crate) struct Knobs {
     pub(crate) pairs: Option<[(usize, usize); 6]>,
     /// The cells whose records name no standby at the start, so the zone loop names each one's first.
     pub(crate) bare: &'static [usize],
-    pub(crate) detector_log: bool,
+    /// `large` places one zone of eight hosts and eight shards, [`Placing::WIDE_PARTITIONS`] and [`Placing::WIDE`],
+    /// in place of its two zones.
+    pub(crate) wide: bool,
+    pub(crate) logs: bool,
 }
 
 /// One agent turn's reading of its detector.
@@ -46,23 +50,42 @@ pub(crate) struct DetectorRow {
 /// more than its round.
 pub(crate) type DetectorLog = Vec<DetectorRow>;
 
+/// What one tick of a zone loop read of its zone's repairs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TickRow {
+    /// The rounds since the hosts started.
+    pub(crate) round: u64,
+    pub(crate) reconciler: usize,
+    /// The status's count of enrollments in flight.
+    pub(crate) inflight: Option<usize>,
+    /// Whether the status reports the zone's host hold.
+    pub(crate) held: bool,
+    pub(crate) states: Vec<(u32, ShardState)>,
+}
+
+/// The rows of a run in tick order, each one a reconciler's first or one whose units, hold or states differ from the
+/// reconciler's row before it.
+pub(crate) type TickLog = Vec<TickRow>;
+
 thread_local! {
     static KNOBS: Cell<Knobs> = const { Cell::new(Knobs::OFF) };
     static DETECTOR_LOG: RefCell<DetectorLog> = const { RefCell::new(Vec::new()) };
+    static TICK_LOG: RefCell<TickLog> = const { RefCell::new(Vec::new()) };
 }
 
 impl Knobs {
     pub(crate) const OFF: Self = Self {
         pairs: None,
         bare: &[],
-        detector_log: false,
+        wide: false,
+        logs: false,
     };
 
     pub(crate) fn now() -> Self {
         KNOBS.get()
     }
 
-    /// Sets the calling thread's knobs for the life of the guard, which starts with an empty log.
+    /// Sets the calling thread's knobs for the life of the guard, which starts with empty logs.
     pub(crate) fn set(self) -> KnobsSet {
         assert_eq!(Self::now(), Self::OFF, "a case set the knobs already");
         KNOBS.set(self);
@@ -77,12 +100,17 @@ impl KnobsSet {
     pub(crate) fn take_log(&self) -> DetectorLog {
         DETECTOR_LOG.take()
     }
+
+    pub(crate) fn take_ticks(&self) -> TickLog {
+        TICK_LOG.take()
+    }
 }
 
 impl Drop for KnobsSet {
     fn drop(&mut self) {
         KNOBS.set(Knobs::OFF);
         DETECTOR_LOG.take();
+        TICK_LOG.take();
     }
 }
 
@@ -94,9 +122,9 @@ pub(crate) fn refuse_armed(entry: &str) {
     );
 }
 
-/// Adds the row `read` returns where the log is on and the host's last row differs from it.
+/// Adds the row `read` returns where the logs are on and the host's last row differs from it.
 pub(super) fn log_detector(read: impl FnOnce() -> DetectorRow) {
-    if !Knobs::now().detector_log {
+    if !Knobs::now().logs {
         return;
     }
     let row = read();
@@ -109,6 +137,32 @@ pub(super) fn log_detector(read: impl FnOnce() -> DetectorRow) {
                 ..kept.clone()
             } != row
         }) {
+            rows.push(row);
+        }
+    });
+}
+
+/// Adds the row of reconciler `reconciler`'s tick in round `round` where the logs are on and the reconciler's last
+/// row reads other units, another hold or other states.
+pub(super) fn log_tick(round: u64, reconciler: usize, status: &ZoneStatus) {
+    if !Knobs::now().logs {
+        return;
+    }
+    let states = status.shards.iter().map(|row| (row.shard.get(), row.state));
+    let row = TickRow {
+        round,
+        reconciler,
+        inflight: status.inflight,
+        held: status.holds.zone_host,
+        states: states.collect(),
+    };
+    TICK_LOG.with_borrow_mut(|rows| {
+        let mut kept = rows.iter().rev();
+        let last = kept.find(|kept| kept.reconciler == reconciler);
+        let differs = |kept: &TickRow| {
+            (kept.inflight, kept.held, &kept.states) != (row.inflight, row.held, &row.states)
+        };
+        if last.is_none_or(differs) {
             rows.push(row);
         }
     });
@@ -212,6 +266,20 @@ impl Placing {
         (4, 1),
         (4, 3),
     ];
+    /// One zone of eight hosts in the partitions (H0, H1), (H2, H3, H6), (H4, H7) and (H5), and the eight shards of
+    /// [`Placing::LARGE`] with H6 in H2's place as s5's owner and H7 in H4's as s7's. The largest partition holds three
+    /// hosts, so three lost or unknown hosts stay within the zone loop's host hold.
+    pub(crate) const WIDE_PARTITIONS: [u32; 8] = [0, 0, 1, 1, 2, 3, 1, 2];
+    pub(crate) const WIDE: [(usize, usize); 8] = [
+        (0, 3),
+        (0, 5),
+        (0, 3),
+        (0, 5),
+        (2, 1),
+        (6, 5),
+        (4, 1),
+        (7, 3),
+    ];
 
     /// The zone, partition, host and shard counts a fixed layout places, or `None` for a drawn one.
     pub(crate) fn counts(self) -> Option<(u16, u32, u32, u32)> {
@@ -221,6 +289,7 @@ impl Placing {
             Self::Tiny => Some((1, 3, 4, 2)),
             Self::Az => Some((2, 4, 6, 8)),
             Self::Trio => Some((1, 4, 8, 6)),
+            Self::Large if Knobs::now().wide => Some((1, 4, 8, 8)),
             Self::Large => Some((2, 4, 6, 16)),
         }
     }
@@ -249,6 +318,7 @@ impl Placing {
     fn partition(self, zone: u16, j: u32, partitions: u32) -> u32 {
         match (self, zone) {
             (Self::Drawn, _) => j % partitions,
+            (Self::Large, _) if Knobs::now().wide => Self::WIDE_PARTITIONS[j as usize],
             (Self::Small | Self::Large, _) | (Self::Az, 1) => Self::SMALL_PARTITIONS[j as usize],
             (Self::Tiny, _) | (Self::Az, _) => Self::TINY_PARTITIONS[j as usize],
             (Self::Trio, _) => Self::TRIO_PARTITIONS[j as usize],
@@ -265,6 +335,7 @@ impl Placing {
                 (Zone(2), (owner + small, standby + small))
             }
             Self::Tiny => (Zone(1), Self::TINY[i]),
+            Self::Large if Knobs::now().wide => (Zone(1), Self::WIDE[i]),
             Self::Large => {
                 let (zone, j) = (i / Self::LARGE.len(), i % Self::LARGE.len());
                 let hosts = Self::SMALL_PARTITIONS.len() * zone;
@@ -288,7 +359,8 @@ impl Shape {
     ///
     /// On `small`, `tiny`, `az` or `trio`, whose tables hold one row a shard, when the shape names more shards than
     /// the layout places, at an index past the layout's last. `large` reads its table of eight rows once a zone and
-    /// does not panic there: such an index gets a placement in a zone past the layout's two.
+    /// does not panic there: such an index gets a placement in a zone past the layout's two. Under [`Knobs::wide`]
+    /// `large` reads one row a shard and panics as those four do.
     pub(crate) fn seeded(&self, i: usize) -> Option<Placement> {
         self.placing.counts()?;
         if i >= self.shards as usize {
