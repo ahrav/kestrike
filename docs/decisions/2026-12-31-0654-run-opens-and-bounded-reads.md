@@ -5,8 +5,15 @@ writes in its directory through one open, `output` of
 `crates/kestrike-tools/src/test_run/supervise.rs`: a step's two
 outputs and a case's two transcripts, which `truncated` makes, and the
 record `artifact.json`, which `Run::save` writes. The open waits for no
-reader of a FIFO, follows no link at the name and gives a regular file
-alone. The fault controller's open of its case log, `open_case_log` of
+reader of a FIFO and gives a regular file alone. It follows no link at
+the name, but for one spelling: `/proc/self/fd/<number>`, the path of
+one of the descriptors this process holds, which it follows and holds
+to a regular file. The flags end two waits, for a FIFO's other end and
+for the holder of a lease on the file, a read lease or a write lease;
+they set no deadline on a filesystem's
+or a device driver's own open, and what stands at the name is read
+from the opened descriptor, behind the open. The fault controller's
+open of its case log, `open_case_log` of
 `crates/kestrike-tools/src/fis_controller/run.rs`, holds the same
 rule. The run reads the outputs it judges through the lane's one
 opener and within a bound, `read` of
@@ -46,7 +53,7 @@ What a user reads differently, for the hardware lane and for the tool
   the open itself, as it did.
 - A link there is refused, where the tool truncated its target. One
   path is opened with no refusal of a link: `/proc/self/fd/<number>`,
-  the path of one of this process's own descriptors, which the row
+  the path of one of the descriptors this process holds, which the row
   judge (`child` of
   `crates/kestrike-tools/src/verify_receipts/row_workspace.rs`) hands
   the supervisor for a stream's file that it made itself, new, so that
@@ -55,10 +62,14 @@ What a user reads differently, for the hardware lane and for the tool
   what it opens to a regular file, as for every path. The rule gives
   up the refusal of a link for that spelling alone. It takes `/proc`
   for the kernel's own: the listing of this process's descriptors
-  holds what this process opened and nothing a case can put there, and
-  the caller answers for what its descriptor names. Every other
-  spelling of a descriptor's path, `/dev/fd/<number>` among them, is a
-  link at a name and is refused.
+  holds the descriptors this process holds, whether it opened,
+  inherited or received them, and nothing written into a run's
+  directory puts an entry there. `own_descriptor` reads the spelling
+  and no descriptor, so the caller answers for what its descriptor
+  names. Every other spelling of a descriptor's path,
+  `/dev/fd/<number>` and `/proc/<pid>/fd/<number>` among them, keeps
+  `O_NOFOLLOW` on its last component: it is a link at a name and is
+  refused.
 - A file there on which another process holds a lease fails the open
   at once with `EWOULDBLOCK`, where the open waited for the lease's
   holder.
@@ -67,8 +78,10 @@ What a user reads differently, for the hardware lane and for the tool
   entry is no regular file` and `<step>: <path>: longer than <bound>
   bytes`, and no part of a longer output is judged. For
   `reproduce-test` that ends the run as a rejected input; an attempt
-  that prints more than 64 MiB to standard output ends it that way,
-  where it was judged.
+  that prints more than 64 MiB to standard output ends it that way
+  where the attempt reaches the judgment of its standard output, where
+  the output was judged whole. An attempt that its watchdog ends first
+  is not read.
 - An output's path at which the opener finds no entry reads the
   sentence of a missing file, a link to itself and a path through a
   file among them, where the plain read gave the kernel's own sentence

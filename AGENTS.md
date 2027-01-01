@@ -70,7 +70,7 @@ A run or a step that a safety classifier stops is blocked on purpose: it stays s
 
 Beside the section, three rules hold:
 
-- The section says who decides. It lifts no narrower rule: a rule of this file, a guide under `docs/agents/` or a contract such as `chaos/approval-policy.md` that names an approval, a stop or an act of the owner binds for the work it covers: the act it gates is blocked on purpose, so leave it, note it in the run's report and go on. Where such a rule is outdated, stands outside a frozen path and gates no credential, account or stored evidence, rewrite it in a change of its own that says why and lands before the act; do not read past it.
+- The section lifts no narrower rule: those of this file, `docs/agents/` and contracts like `chaos/approval-policy.md` bind. A role decides only what its rule assigns; nobody approves their own change. While a stop binds, approval is missing or only the owner may act, keep the act blocked, note it in the run report, go on. The lead whose ticket needs it has an outdated rule rewritten in its own change that says who decides and why, is read outside its author's model family and lands before the act. This covers no rule under a frozen path and no gate on one, credentials, accounts or stored evidence.
 - Where what broke is a commit, the section's "Revert first" is a `git revert` of your own commit, never a reset or a restore over edits you do not own.
 - A route around something blocked on purpose stays outside what was withheld. Do not create or widen a credential, a role or a permission to pass a deliberate block.
 

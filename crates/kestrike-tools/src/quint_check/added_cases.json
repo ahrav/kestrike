@@ -602,6 +602,7 @@
 {"family": "suffix", "name": "suffix-mutant-terminal-counts-an-uncarried-block", "after": "suffix-run-failedRunLandsInPart-reached"},
 {"family": "suffix", "name": "suffix-mutant-failed-run-keeps-the-ring", "after": "suffix-mutant-terminal-counts-an-uncarried-block"},
 {"family": "prefix", "name": "prefix-replay", "after": "prefix-mutant-stage-numbered-at-placement"},
+{"family": "saturation", "name": "saturation-replay", "after": "saturation-mutant-stray-leaves-the-flag"},
 {"family": "prefix", "name": "prefix-mutant-stage-numbered-at-placement", "after": "prefix-mutant-timeout-frees-slot"},
 {"family": "suffix", "name": "suffix-attempt-early-return-serves-no-hit", "after": "suffix-attempt-mutant-publish-asks-the-other-member"},
 {"family": "suffix", "name": "suffix-attempt-joined-safety", "after": "suffix-attempt-early-return-serves-no-hit"},
