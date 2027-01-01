@@ -325,7 +325,7 @@ shard, and hears nothing of it while its clock stands still.
 - **Effect:** READ-ONLY
 - **Precondition:** the runbook that step 2 named reports its outcome, or step 1 found the shard served.
 - **Target proof:** the shard's row.
-- **Action:** read the row in two documents of `status.json` whose `tick` differs.
+- **Action:** read the row in two documents of `status.json` whose `tick` differs. The row counts the owner's service and says nothing of a client. Where the shard record names another owner than ahead of the outage, a client whose slot lists the former host alone still reads nothing: take [RB-handoff step C1](RB-handoff.md#step-c1-start-the-shards-clients-toward-the-target) for each such client of the shard, or leave its outage open in the ticket.
 - **Expected invariant:** both are of the run of the document that showed the count and carry its `directory_version`.
   A document names its run: compare its `run.invocation`, the ID of the unit's invocation, with the one recorded from
   that document. They are of one run where both print the same ID and `tick` is higher. Where the IDs differ, the

@@ -8091,7 +8091,7 @@
           "The configuration lists the host (`no_iommu=1`), and the start read no IOMMU that contains its devices.",
           "The host has an IOMMU that contains the devices, whatever the configuration's `no_iommu` says.",
           "Status 13 is the end inside the owner's stop, at a deadline or behind an unwind;",
-          "Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset; the line says so ahead of these words.",
+          "Behind status 9 the operator's `reset` comes first and that start second, since the supervisor starts nothing ahead of the reset. Keep what `kestrike-owner status` prints and a copy of the supervisor's record in `{evidence_store}` ahead of the `reset`, which empties that record and the shard's store records; the line says so ahead of these words.",
           "`kestrike-owner status` shows that start with `phase=KeepsCustody` until its `end` row, and a `line` row whose text opens `custody ` and repeats the line."]},
   {"case": "a_committed_line_of_a_stop_that_is_not_shown_names_its_act_on_the_page_as_the_code_prints_it",
    "document": "crates/kestrike/src/native/ena.rs",
