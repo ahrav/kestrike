@@ -730,14 +730,34 @@ impl Fixture {
         fixture
     }
 
-    /// `command` prepares `program` in the repository with the fixture's environment alone.
+    /// `command` prepares `program` in the repository with the fixture's environment alone. A
+    /// program named without a slash is started by the path of the first file that the fixture's
+    /// own `PATH` holds for the name and that this process may execute, with the name as the
+    /// child's first word: the file a search in the child would start. A name for which that
+    /// `PATH` holds no such file stays as given. The child's umask is the fixture's. Where the
+    /// calling thread's own mask is that mask, the command carries no hook; elsewhere, and on a
+    /// target other than Linux, a `pre_exec` hook sets it.
+    ///
+    /// The standard library forks this process for a command that carries a hook, and for one
+    /// that names its program without a slash beside an environment of its own. A command with
+    /// neither starts through `posix_spawn` where the C library gives that call a working
+    /// directory.
     pub fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> Command {
-        let mut command = Command::new(program);
+        let program = program.as_ref();
+        let found = self.searched(program);
+        let mut command = Command::new(found.as_deref().map_or(program, Path::as_os_str));
+        if found.is_some() {
+            command.arg0(program);
+        }
         command
             .env_clear()
             .envs(self.env.iter().cloned())
             .current_dir(&self.repo);
         let umask = self.umask;
+        #[cfg(target_os = "linux")]
+        if kestrike_tools::plants::umask().ok() == Some(umask) {
+            return command;
+        }
         // SAFETY: the closure runs in the child before `execve` and calls `umask` alone, which is
         // async-signal-safe and always succeeds.
         unsafe {
@@ -747,6 +767,20 @@ impl Fixture {
             });
         }
         command
+    }
+
+    /// `searched` is the file that the fixture's `PATH` gives for `program`, a name without a
+    /// slash, read from the repository, the child's working directory: the first entry that
+    /// holds a regular file of that name which this process may execute. It is `None` for a
+    /// program named with a slash, for an empty name and where no entry holds such a file.
+    fn searched(&self, program: &std::ffi::OsStr) -> Option<PathBuf> {
+        if program.is_empty() || program.as_bytes().contains(&b'/') {
+            return None;
+        }
+        let (_, path) = self.env.iter().rev().find(|(key, _)| key == "PATH")?;
+        let entries = std::env::split_paths(path).map(|entry| self.repo.join(entry));
+        let path = std::env::join_paths(entries).ok()?;
+        crate::scratch_support::searched(program, &path)
     }
 
     /// `git` runs `git args`, fails the case unless it passes, and returns its trimmed standard output.
@@ -1226,6 +1260,89 @@ fn each_git_wrapper_starts_the_program_its_link_names_with_its_arguments() {
         for suffix in [".delegate", ".before"] {
             let _ = fs::remove_file(fx.logged(suffix));
         }
+    }
+}
+
+/// A command of a fixture whose umask is the calling thread's adds to the executable's count of
+/// forks what a start with a working directory and no hook adds. It starts the file that the
+/// fixture's own `PATH` holds for a name without a slash, and that name is the child's first word.
+/// Under a umask of its own the command adds one fork, and its child holds that mask. The case runs
+/// in a process of its own, where no other thread forks. It rejects a fixture that registers its
+/// hook on every command, one that leaves a name without a slash to a search in a forked child,
+/// one that searches this process's `PATH`, which holds no such file, one that names the file's
+/// path as the child's first word and one that registers no hook under a umask of its own.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn a_command_of_the_fixture_forks_this_process_only_for_a_umask_of_its_own() {
+    use std::sync::atomic::Ordering;
+
+    use crate::restart::{Start, bounded, started_again};
+
+    const AT: &str = "KESTRIKE_TOOLS_FIXTURE_FORKS";
+    if started_again(AT).is_none() {
+        let case = crate::case_id(
+            module_path!(),
+            "a_command_of_the_fixture_forks_this_process_only_for_a_umask_of_its_own",
+        );
+        let mut own = Command::new(std::env::current_exe().expect("the test executable"));
+        own.args(["--exact", &case, "--nocapture", "--test-threads", "1"]);
+        let start = Start::of(&mut own, AT);
+        let run = bounded(own, Duration::from_secs(120));
+        let shown = format!(
+            "{}{}",
+            String::from_utf8_lossy(&run.stdout),
+            String::from_utf8_lossy(&run.stderr)
+        );
+        assert!(
+            start.taken(),
+            "the restarted process left its token: {shown}"
+        );
+        assert_eq!(run.status.code(), Some(0), "{shown}");
+        assert!(shown.contains("test result: ok. 1 passed;"), "{shown}");
+        return;
+    }
+    let forks = |start: &mut dyn FnMut()| {
+        let before = crate::FORKS.load(Ordering::Relaxed);
+        start();
+        crate::FORKS.load(Ordering::Relaxed) - before
+    };
+    let own = kestrike_tools::plants::umask().expect("the thread's umask reads");
+    let other = if own == 0o027 { 0o022 } else { 0o027 };
+    let mut fx = Fixture::new();
+    let mut plain = Command::new("/bin/true");
+    plain.current_dir(&fx.repo);
+    let unhooked = forks(&mut || assert!(plain.status().expect("true starts").success()));
+    executable(&fx.bin.join("masked"), "#!/bin/sh\necho masked\numask\n");
+    std::os::unix::fs::symlink("/bin/sh", fx.bin.join("named")).expect("the link is made");
+    for (umask, hooks) in [(own, 0), (other, 1)] {
+        fx.umask = umask;
+        let mut output = None;
+        let added = forks(&mut || output = fx.command("masked").output().ok());
+        let output = output.expect("the stand-in starts");
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout),
+            format!("masked\n{umask:04o}\n"),
+            "{umask:o}: {output:?}"
+        );
+        assert_eq!(added, unhooked + hooks, "{umask:o}");
+        let mut reader = fx
+            .command("named")
+            .args(["-c", "read line"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("the shell starts");
+        // A start returns ahead of the new program's words, which the record shows once the
+        // kernel has placed them.
+        let record = format!("/proc/{}/cmdline", reader.id());
+        let mut words = Vec::new();
+        let shown = waited(|| {
+            words = fs::read(&record).unwrap_or_default();
+            !words.is_empty()
+        });
+        reader.kill().expect("the shell is killed");
+        reader.wait().expect("the shell is reaped");
+        assert!(shown, "{umask:o}: the shell's record shows no words");
+        assert_eq!(words, b"named\0-c\0read line\0", "{umask:o}");
     }
 }
 

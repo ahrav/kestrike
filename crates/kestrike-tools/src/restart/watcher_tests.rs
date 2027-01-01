@@ -19,10 +19,10 @@ use rustix::process::{
 };
 
 use super::{
-    ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, HANDLED, Held, Info, Queued, REPORT,
-    Record, SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO, acknowledge,
-    answer, answered, arranged, exempt, followed, handed, look, own_child, pair, polled, queued,
-    received, record, said, sent, signalled, stands, told, turned, unwaited,
+    ACK, ANSWER_MS, Arranged, FLOOR, GO, GROUPED, HANDED, HANDLED, Held, Info, PASSED, Queued,
+    REPORT, Record, SPARE, Sender, UNHANDED, UNREQUESTED, UNSIGNALLED, WATCHED, Word, ZERO,
+    acknowledge, answer, answered, arranged, exempt, followed, handed, look, own_child, pair,
+    polled, queued, received, record, said, sent, signalled, stands, told, turned, unwaited,
 };
 use crate::chaos_harness::Stopper;
 use crate::chaos_harness::tests::{STARTED, UNHANDLED, UNWATCHED, alone};
@@ -2477,6 +2477,53 @@ fn a_record_of_another_form_is_refused_and_what_it_carries_is_closed() {
     again(NAME, |_| ());
 }
 
+/// The receiver holds the child of a record that the child's starter passed for it, and queues
+/// that child no acknowledgment: the child blocks the acknowledgment's signal ahead of the record
+/// and reads none pending behind its receipt. The case rejects a receiver that refuses the record
+/// and one that acknowledges it as it acknowledges a handoff.
+#[test]
+fn a_passed_record_is_held_and_its_child_takes_no_acknowledgment() {
+    let [far, near] = pair().expect("the record socket is made");
+    let [parent, child] = pair().expect("the release socket is made");
+    let blocked = forked(|| {
+        // SAFETY: all-zero bytes are a valid `sigset_t`, and each signal-set call reads or writes
+        // a local set. Each call is async-signal-safe.
+        unsafe {
+            let mut wake: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&raw mut wake);
+            libc::sigaddset(&raw mut wake, ACK);
+            if libc::sigprocmask(libc::SIG_BLOCK, &raw const wake, std::ptr::null_mut()) != 0
+                || !said(&child, GO)
+                || answered(&child, ANSWER_MS) != Some(GO)
+            {
+                return 2;
+            }
+            let mut pending: libc::sigset_t = std::mem::zeroed();
+            if libc::sigpending(&raw mut pending) != 0 {
+                return 2;
+            }
+            libc::sigismember(&raw const pending, ACK)
+        }
+    });
+    assert_eq!(answered(&parent, ANSWER_MS), Some(GO), "the child blocks");
+    let pin = pidfd(blocked.unsigned_abs()).expect("the child's process descriptor opens");
+    let mut left = ANSWER_MS;
+    assert!(
+        sent(near.as_raw_fd(), &[PASSED], pin.as_raw_fd(), &mut left),
+        "the record is sent"
+    );
+    assert!(readable(&far), "the record arrives");
+    let mut held = Vec::<Held>::new();
+    assert!(received(&far, &mut held), "the socket stays open");
+    let names: Vec<String> = held.iter().map(|child| named(&child.pin)).collect();
+    assert!(said(&parent, GO), "the child is released");
+    assert_eq!(
+        (names, exit_of(blocked)),
+        (vec![blocked.to_string()], Some(0)),
+        "the receiver holds the child, which reads no acknowledgment pending"
+    );
+}
+
 fn narrow_calls(name: &str, text: &str) -> Vec<String> {
     let tokens = rust_tokens::read(text).unwrap_or_else(|refused| {
         let (line, reason) = (refused.line(), refused.reason());
@@ -2542,6 +2589,7 @@ fn narrow_calls(name: &str, text: &str) -> Vec<String> {
 #[test]
 fn each_raw_call_of_the_watcher_and_of_its_cases_passes_six_full_words() {
     let sources = [
+        ("watched.rs", include_str!("watched.rs")),
         ("watcher.rs", include_str!("watcher.rs")),
         ("watcher_tests.rs", include_str!("watcher_tests.rs")),
     ];
