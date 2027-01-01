@@ -51,6 +51,16 @@ use super::write::Ending;
 
 const ARRIVAL_HINTS: usize = 2;
 
+/// The byte count limits how much of each completed read the terminal hints ahead of verification.
+fn arrival_bytes() -> usize {
+    static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *BYTES.get_or_init(|| {
+        let stated = std::env::var("KESTRIKE_HITLOOP_ARRIVAL_BYTES").ok();
+        let stated = stated.and_then(|word| word.parse().ok());
+        stated.unwrap_or(ARRIVAL_HINTS * LINE)
+    })
+}
+
 /// `WithdrawOnUnwind` withdraws readiness while the call it guards unwinds.
 pub(super) struct WithdrawOnUnwind<'w>(pub(super) &'w super::super::readiness::Word);
 
@@ -1179,8 +1189,9 @@ impl<'a, P: Platform, D: Disk> Volume<'_, 'a, P, D> {
                     return;
                 }
                 // Verification of these bytes follows the burst's remaining terminals; the hints request the device-written first lines ahead of it.
-                let start = done.bytes().as_ptr();
-                for line in 0..ARRIVAL_HINTS {
+                let arrived = done.bytes();
+                let start = arrived.as_ptr();
+                for line in 0..arrival_bytes().min(arrived.len()).div_ceil(LINE) {
                     hint_read(start.wrapping_add(line * LINE));
                 }
                 // The read's last terminal subtracts its right from its object's slot word; the write hint requests that word's line ahead of the verification.
