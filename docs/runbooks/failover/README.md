@@ -1660,7 +1660,8 @@ states them), tools (`{report_viewer}` and `{aws_cli}`) and
 the waits, wave values and controller commands each runbook names, among the
 waits `{evidence_store_wait}`, a time the operator file gives, which bounds in
 sum the operations in `{evidence_store}` that one step makes under
-`{directory_lock}`.
+`{directory_lock}`, and by itself those of each holding that writes a
+checkpoint alone.
 [RB-store-degraded step R1](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore)
 and
 [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service)
@@ -1762,7 +1763,7 @@ step that needs one stops.
 | `{disk_name}`, `{disk_serial}`, `{disk_controller}` | For the bind of an instance's NVMe disk: the name that the operator gives the disk (`--volume`), the serial that the disk's controller reports (`--serial`), and the controller's name under `/sys/class/nvme`. | run |
 | `{soak_executable}` | The absolute path of the `kestrike-soak` executable of the build whose declared format set step 11 of [RB-activation](RB-activation.md) reads. | run |
 | `{bind_wait}`, `{control_plane_wait}`, `{detach_wait}`, `{diagnosis_wait}`, `{recovery_wait}`, `{replacement_wait}`, `{restart_wait}`, `{stale_wait}`, `{store_wait}`, `{warm_up_wait}` | A wait: how long a step that names it waits, and for `{bind_wait}` the bound on each read that RB-bind-volume makes by it as well. A site sets `{bind_wait}` by the rule that the Deviation of [RB-bind-volume](RB-bind-volume.md)'s step 3 states for the largest process table of its hosts. | site |
-| `{evidence_store_wait}` | A time the operator file gives, which bounds in sum the operations in `{evidence_store}` that one step makes under `{directory_lock}`. | site |
+| `{evidence_store_wait}` | A time the operator file gives, which bounds in sum the operations in `{evidence_store}` that one step makes under `{directory_lock}`, and by itself those of each holding that writes a checkpoint alone. | site |
 | `{answer_wait}` | The bound on one answer in step C1 of [RB-route-recovery](RB-route-recovery.md): how long each read, question, search, write and send waits for its answer, and the interval at which a joining handler reads the record. | site |
 | `{completion_wait}` | How long one handler's naming stands in step C1 of RB-route-recovery, and the most a joining handler waits on other handlers' namings. It is set at or above the bound of the host reads and of the read of the deployment's records and five times `{answer_wait}` together. | site |
 | `{bypass_review_wait}` | The time within which `{approver}` reviews what `{oncall}` executed in [RB-emergency-stop](RB-emergency-stop.md), whose steps 1 and 2 one person may run under EMERGENCY-BYPASS. | site |
