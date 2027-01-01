@@ -1403,7 +1403,8 @@ fn the_sizing_page_states_the_plan_s_figures() {
         grouped(asked_beside)
     ));
     page.states(&format!(
-        "and a start that fences no page for {} s ends without serving.",
+        "A pass that leaves such pages and ends with no page fenced for {} s is the last one, and the start then ends \
+         without serving.",
         FENCE_SPAN_US / 1_000_000
     ));
 
@@ -2719,18 +2720,32 @@ fn the_sizing_page_states_the_plan_s_figures() {
         served(1_700),
         served(2_400)
     ));
-    page.states(&format!(
-        "Its journal keeps {} sealed blocks in all, those of the write under way among them, where the volume states one \
-         of its two rates or none, and {} where it states both.",
-        AttachShape::suffix_queue_of(DeviceKind::Ebs, false),
-        AttachShape::suffix_queue_of(DeviceKind::Ebs, true)
-    ));
+    let queue = |keys: u64, rates: Option<(u64, u64)>| {
+        let (volume_iops, volume_bytes_per_sec) = rates.unzip();
+        let config = Config {
+            volume_iops,
+            volume_bytes_per_sec,
+            ..configured(GIB, keys, 1_024, ENGINE_BYTES).unwrap()
+        };
+        let plan = mapped_plan(&config, DeviceKind::Ebs);
+        let blocks = crate::failover::records::delta_blocks(&plan.layout());
+        (blocks, plan.suffix.limits.queue_blocks)
+    };
+    // By hand: four delta blocks a key and three more, and the kind's row asks for 8,192.
+    assert_eq!(
+        [(2_047, RATES), (2_048, RATES), (2_048, None)].map(|(keys, rates)| queue(keys, rates)),
+        [(8_191, 8), (8_195, 32), (8_195, 8)]
+    );
+    page.states(
+        "Its journal keeps 8 blocks in all that are not yet durable, the open one and those of the write under way among \
+         them. Where the volume states both of its rates and its delta region holds 8,192 blocks or more, as from 2,048 \
+         keys on, it keeps 32.",
+    );
     let run = AttachShape::suffix_run_of(DeviceKind::Ebs, true) as usize;
     page.states(&format!(
-        "its queue holds {} blocks in all, those of the write under way among them: behind a command of {run} blocks it \
-         takes {} more.",
-        AttachShape::suffix_queue_of(DeviceKind::Ebs, true),
-        AttachShape::suffix_queue_of(DeviceKind::Ebs, true) - run
+        "over a delta region of 8,192 blocks or more its queue holds 32 blocks in all, the open one and those of the write \
+         under way among them: behind a command of {run} blocks it takes {} more.",
+        32 - run
     ));
     let pressed = AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000;
     page.states(&format!(
@@ -3991,9 +4006,12 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "Simulated cases of `host::plan::tests::flush` hold the row of an NVMe device at 97,000 fills \
          a second, a REMOVE and an INSERT each with blocks sealed at {wait} microseconds. One block write of 5 ms or of \
          20 ms refuses no fill, and neither does a store that answers in 20 or in 50 ms. A queue of 8 blocks refuses \
-         fills behind the write of 5 ms, and a row of {above} blocks beside the store of 20 ms. Changes 20 \
-         microseconds apart share a block by 14 on `nvme` and by 2 on `hdd`, and on `ebs` they fill each block."
+         fills behind the write of 5 ms, and a row of {above} blocks beside the store of 20 ms."
     ));
+    page.states(
+        "Changes 20 microseconds apart share a block by 14 on `nvme` and by 2 on `hdd`, and on `ebs` they fill each \
+         block.",
+    );
     page.states(&format!(
         "On an EBS volume the row of {} bounds the store's time too",
         grouped(crate::storage::AttachShape::suffix_uncertified(

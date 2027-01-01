@@ -1872,13 +1872,14 @@ at nine tenths some were. A drive under a stated load of a half keeps
 room for such a time. INVALIDATEs wait for no drive.
 
 An owner on `ebs` holds fewer INVALIDATEs through a stop. Its journal keeps 8
-sealed blocks in all, those of the write under way among them, where the volume
-states one of its two rates or none, and 32 where it states both. While the
+blocks in all that are not yet durable, the open one and those of the write under way
+among them. Where the volume states both of its rates and its delta region holds
+8,192 blocks or more, as from 2,048 keys on, it keeps 32. While the
 volume takes no write
 the INVALIDATEs fill those blocks, and one past them gets no answer until it is
 asked again behind the stop. A volume with 32 blocks answers more of them through a
 stop than one with 8. State
-both rates of a volume whose service purges.
+both rates of a volume whose service purges, and give it 2,048 keys or more.
 
 Each of the 23 puts has a waiting place for a free run of units, as each of
 the 4 puts has on `ebs`.
@@ -2884,8 +2885,8 @@ every reach:
   (`suffix_uncertified` and `suffix_queue` in
   `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in
   `crates/kestrike/src/host/plan.rs`): the blocks a tenure stands above its
-  certified end, and the blocks whose write has not ended, those of one under
-  way among them. A step
+  certified end, and the blocks whose write has not ended, the open one and those
+  of a write under way among them. A step
   reserves as many blocks as the first, and the store steps and the roll
   are asked half as many ahead of each bound. An NVMe device holds 2,048 and 128
   where its delta region holds 8,192 blocks or more, a sizing of 2,048 keys
@@ -2940,7 +2941,10 @@ every reach:
   sealed at 250 microseconds. One block write of 5 ms or of 20 ms refuses no fill,
   and neither does a store that answers in 20 or in 50 ms. A queue of 8 blocks
   refuses fills behind the write of 5 ms, and a row of 256 blocks beside the store of
-  20 ms. Changes 20 microseconds apart share a block by 14 on `nvme` and by 2 on
+  20 ms.
+
+  <!-- figures: simulated host::plan::tests::flush::changes_twenty_microseconds_apart_share_a_block_by_fourteen_on_nvme_by_two_on_hdd_and_fill_each_block_on_ebs -->
+  Changes 20 microseconds apart share a block by 14 on `nvme` and by 2 on
   `hdd`, and on `ebs` they fill each block.
 
   Where the store takes time, the certified end and the reserved end move
@@ -3465,9 +3469,10 @@ behind such a write:
   seen on one volume, in raw commands, and is no bound.
 
   **An owner's uploads wait there as well.** Its journal has one write command
-  out at a time, and on a volume that states both rates its queue holds 32 blocks
-  in all, those of the write under way among them: behind a command of 16 blocks
-  it takes 16 more. On a volume with a second host attached that was
+  out at a time, and on a volume that states both rates and over a delta region of
+  8,192 blocks or more its queue holds 32 blocks
+  in all, the open one and those of the write under way among them: behind a command
+  of 16 blocks it takes 16 more. On a volume with a second host attached that was
   driven past its rate, that command stood long enough for the queue to fill.
   Uploads whose bytes were written then waited for the journal's next block,
   some were declined and sent again, and the slowest ended later than with one
@@ -3667,7 +3672,9 @@ demand on writes alone, and the start's reads come beside it
 behind that demand. One that admits as many ends the start in 30 s only where its
 units reach each page as it asks and its calls are answered in time: with units to
 spare, a page whose partition of the table is at its limit, or whose calls are
-slow, stays unfenced, and a start that fences no page for 30 s ends without serving. No
+slow, stays unfenced. A pass that leaves such pages and ends with no page fenced for
+30 s is the last one, and the start then ends without serving. A pass of slow calls is
+not cut short, so a start can fence its last page later than that and serve. No
 provider's store was called for
 these figures.
 
