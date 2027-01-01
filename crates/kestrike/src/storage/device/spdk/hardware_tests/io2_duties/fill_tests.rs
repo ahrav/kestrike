@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::{CellRig, Shape};
@@ -41,15 +41,20 @@ use crate::storage::{CaptureError, Crc32c};
 /// The bound of a case's tenure, from its first turn on.
 const PATIENCE: Duration = Duration::from_secs(60);
 
-/// A sample that was read at the first try, by its certified end, its durable end, its head and its reserved end.
-fn read(ends: (u64, u64, u64, u64)) -> Sampling {
+/// A sample that was read behind `held` tries under a held mutex, by its certified end, its durable end, its head and its
+/// reserved end.
+fn read(ends: (u64, u64, u64, u64), held: u32) -> Sampling {
     let mut sampling = Sampling::default();
+    for _ in 0..held {
+        assert!(!sampling.turn(Err(CaptureError::Unavailable)));
+    }
     assert!(sampling.turn(Ok(sample(ends))));
     sampling
 }
 
 /// A fill span that every condition holds for: 8 s with 400 ms of gaps, two Publishes, 370 acknowledged fills among 7,000
-/// requests, and a log whose closing certified end stands two blocks above the opening head.
+/// requests, and a log whose closing certified end stands two blocks above the opening head. Each end of the log moved by
+/// another count of blocks, and its two samples were held at other counts of turns.
 pub(super) fn filled() -> Filled {
     Filled {
         span: Spanned {
@@ -79,8 +84,8 @@ pub(super) fn filled() -> Filled {
             load: spanned().load,
         },
         session: SESSION,
-        opening: read((110, 118, 120, 184)),
-        closing: read((122, 125, 126, 190)),
+        opening: read((110, 118, 120, 184), 3),
+        closing: read((122, 125, 128, 190), 5),
         loaded: 0,
         opened_us: Some(77),
     }
@@ -89,6 +94,20 @@ pub(super) fn filled() -> Filled {
 /// The judge's line of the sealed fill row over the span's file, which stands under the row's own id in the span's.
 pub(super) const JUDGED: &str =
     r#"MEASURE {"target": "io2.fill-latency-p99", "value": 1.912, "low": 1.801, "high": 2.033}"#;
+
+/// What `RECORD` states of the log of [`filled`], each figure written here by hand: the samples from the fixture, and the
+/// movement as the difference of the two.
+pub(super) fn logged() -> Value {
+    json!({
+        "gate": "passed",
+        "moved": {"certified": 12, "reserved": 6, "head": 8, "durable": 7},
+        "opening": {"session": 7, "start": 100, "certified": 110, "reserved": 184, "head": 120, "durable": 118, "open": true},
+        "closing": {"session": 7, "start": 100, "certified": 122, "reserved": 190, "head": 128, "durable": 125, "open": true},
+        "opening_held": 3,
+        "closing_held": 5,
+        "opened_us": 77,
+    })
+}
 
 /// A span that every condition holds for prints three lines: the judge's figures under the row's own id, what the span was
 /// measured under, and the log's four differences with both samples whole. The judge's line of a hit in the same file is no
@@ -103,8 +122,8 @@ fn a_fill_span_prints_its_row_with_the_log_s_differences_and_both_samples() {
     ];
     let lines = filled().lines("io2", &judged).unwrap();
     let opening = r#"{"certified":110,"durable":118,"head":120,"open":true,"reserved":184,"session":7,"start":100}"#;
-    let closing = r#"{"certified":122,"durable":125,"head":126,"open":true,"reserved":190,"session":7,"start":100}"#;
-    let moved = r#"{"certified":12,"durable":7,"head":6,"reserved":6}"#;
+    let closing = r#"{"certified":122,"durable":125,"head":128,"open":true,"reserved":190,"session":7,"start":100}"#;
+    let moved = r#"{"certified":12,"durable":7,"head":8,"reserved":6}"#;
     let expected = [
         r#"MEASURE {"target": "io2.fill-latency-p99-duties-capture", "value": 1.912, "low": 1.801, "high": 2.033}"#
             .to_owned(),
@@ -120,18 +139,17 @@ fn a_fill_span_prints_its_row_with_the_log_s_differences_and_both_samples() {
     ];
     assert_eq!(lines, expected);
     let stated = filled().json("io2", None, Some(&Ok(judged.to_vec())));
-    assert_eq!(
-        stated["log"],
-        json!({
-            "gate": "passed",
-            "moved": {"certified": 12, "reserved": 6, "head": 6, "durable": 7},
-            "opening": {"session": 7, "start": 100, "certified": 110, "reserved": 184, "head": 120, "durable": 118, "open": true},
-            "closing": {"session": 7, "start": 100, "certified": 122, "reserved": 190, "head": 126, "durable": 125, "open": true},
-            "opening_held": 0,
-            "closing_held": 0,
-            "opened_us": 77,
-        })
-    );
+    assert_eq!(stated["log"], logged());
+    let told = [
+        "printed",
+        "withheld",
+        "why",
+        "judge_measure",
+        "relayed",
+        "loaded_missed",
+    ]
+    .map(|name| &stated[name]);
+    assert_eq!(json!(told), json!([true, null, null, FILL, lines[0], 0]));
     let flight = &stated["flight"];
     let gaps = [
         "gaps",
@@ -148,7 +166,7 @@ fn a_fill_span_prints_its_row_with_the_log_s_differences_and_both_samples() {
         json!([3, null, 400_000, 150_000, 7_600_000, 95.0, null])
     );
     let one = Filled {
-        closing: read((121, 125, 126, 190)),
+        closing: read((121, 125, 128, 190), 5),
         ..filled()
     };
     assert_eq!(one.lines("io2", &judged), Err("log"));
