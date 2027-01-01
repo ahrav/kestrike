@@ -15,10 +15,11 @@ use super::super::cell::timed::Row;
 use super::super::gated::owner::{BOUNDS, boot_ticks};
 use super::super::io2::tenure::Counted;
 use super::client::Objects;
-use super::client_tests::{SEED, mixed, now_us};
+use super::client_tests::{SEED, mixed, now_us, watched};
 use super::fill::{FillLeft, FillSpan, Filled, Filling, working};
 use super::front::Front;
 use super::gaps::Idle;
+use super::gaps_tests::Stepped;
 use super::log::{Sample, Sampling, gate};
 use super::log_tests::{SESSION, sample};
 use super::passes::{Flight, Passes, Requests};
@@ -330,6 +331,73 @@ fn the_record_states_the_log_s_bounds_and_the_period_of_its_steps() {
         "sample_turns": 1_024,
     });
     assert_eq!(working(), expected);
+}
+
+/// The tenure runs its log under what `RECORD` states, by what the log and its steps show. The log opens with 64 blocks
+/// reserved and a queue of 8. The case holds the turn clock and appends one block at a time, which a step of the period
+/// alone certifies:
+///
+/// - Where the clock moves on by 10 ms at a time, five certificates behind the first take 150 ms of it or more: the first
+///   step was sent up to 100 ms ahead of its certificate.
+/// - Where it moves on by 50 ms behind a certificate and no further, the next step certifies the next block. That step is
+///   one try of the capture mutex, which the case's own reading can cost it. So the clock moves on again behind a fifth of
+///   a second, and three blocks of six ask no second move.
+///
+/// So duties that were handed a shorter or a longer period than the stated one fail the case.
+#[test]
+fn the_tenure_s_log_opens_under_the_stated_bounds_and_steps_at_the_stated_period() {
+    const PERIOD_US: u64 = 50_000;
+    let clock = Stepped::held();
+    let (mut certificates, mut moved_us, mut at_once) = (0, 0, 0);
+    let (mut appended, mut cut, mut opened) = (false, None, false);
+    let (mut moves, mut last_us) = (0, 0);
+    watched(&mixed(24), &mut |turn| {
+        if !turn.behind {
+            return false;
+        }
+        let read = turn.storage.with_suffix(|log| {
+            let limit = log.backlog(|| None).map(|backlog| backlog.limit);
+            (limit, log.recorded(), log.durable())
+        });
+        let Ok((Some(limit), suffix, durable)) = read else {
+            return false;
+        };
+        if !std::mem::replace(&mut opened, true) {
+            clock.step(0);
+            assert_eq!((limit, suffix.end - suffix.start), (8, 64));
+        }
+        if !appended {
+            let taken = turn.storage.probe_append(boot_ticks().unwrap());
+            (appended, cut, moves) = (taken.map(Result::unwrap).is_some(), None, 0);
+            return false;
+        }
+        let Some(block) = cut else {
+            cut = turn.storage.with_suffix(|log| log.seal_cut()).ok();
+            return false;
+        };
+        if suffix.certified >= block {
+            (appended, certificates) = (false, certificates + 1);
+            match certificates {
+                1 => moved_us = 0,
+                2..=5 => {}
+                6 => assert!(moved_us >= 3 * PERIOD_US, "{moved_us} us"),
+                _ => at_once += u32::from(moves == 1),
+            }
+            return certificates == 12;
+        }
+        // The lane's thread needs time of the host for a step. What it gets moves no bound of the case.
+        let (by_us, rests_us) = match certificates {
+            1..=5 => (10_000, 5_000),
+            _ if moves == 0 => (PERIOD_US, 0),
+            _ => (PERIOD_US, 200_000),
+        };
+        if durable >= block && now_us() >= last_us + rests_us {
+            clock.step(by_us);
+            (moves, moved_us, last_us) = (moves + 1, moved_us + by_us, now_us());
+        }
+        false
+    });
+    assert!(at_once >= 3, "{at_once} of 6");
 }
 
 /// The reads of the passes as a hit span hands them over behind its own end: it closed behind the namings of two captures,
