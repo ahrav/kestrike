@@ -53,15 +53,16 @@ only an entered owner writes joins every reader of such records".
 act behind it, prints the hold's record and the instant's word, and writes no
 ledger row for that invalidation. The wire's own wait ends the invalidation
 after 5 s while the lane still holds. `fill` then reads the key until the
-channel ends or its limit passes, so it ends behind the kill, as a `fill` at
-every other held instant does.
+channel ends or its limit passes. So the kill starts at the instant's word and
+waits for no end of `fill`, which its limit can bring first.
 
 **The check at the committed instant.** Three judgments join the crash's check:
 
 - Where the owner's record does not show the hold at its point with its member
   and a committed write, the cycle is no result.
 - A hit of the key at a version that the invalidation covers fails with
-  `check:unanswered-commit-served`, whatever reply the dead owner had seen.
+  `check:unanswered-commit-served`, whichever reply the dead owner had or had not
+  seen.
 - An adopted coverage that does not exclude the version fails with
   `check:adopted-coverage`, also where the key misses.
 

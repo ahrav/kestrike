@@ -605,7 +605,7 @@ fn first_named(verdict: Verdict) -> Option<String> {
 /// `sending` sends the pattern through its first invalidation, with a ledger row behind each acknowledged act, and no act
 /// behind it. The wire's own wait can end that invalidation unanswered while the lane holds. Where the hold was
 /// `relayed` by then, `sending` reads the key until a call ends with no reply, which the kill leaves, or `limit_s`
-/// seconds have passed, so the fill ends behind the kill and leaves its connection to nothing else.
+/// seconds have passed, so the end of the wire's wait does not end the fill.
 ///
 /// # Errors
 ///
