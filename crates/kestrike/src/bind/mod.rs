@@ -504,6 +504,8 @@ pub(crate) mod refusal_marker_tests;
 #[cfg(test)]
 mod release_identity_tests;
 #[cfg(test)]
+mod release_judged_tests;
+#[cfg(test)]
 mod release_listing_tests;
 #[cfg(test)]
 mod release_record_states_tests;

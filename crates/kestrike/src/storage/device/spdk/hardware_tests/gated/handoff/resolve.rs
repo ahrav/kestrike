@@ -280,18 +280,22 @@ pub(super) fn booted() -> Option<String> {
 }
 
 /// The start of `base`'s cycle that a launch made, which began at the clock's reading `first`, or `None` for a launch that
-/// made none. A launch states that reading in its start's record, so the last start of another launch is none of its own.
+/// made none. A launch states that reading in its start's record, so a start of another launch is none of its own. Another
+/// launch can have made a later start since this one let the lifecycle lock go, so the look goes back past each start that
+/// began later.
 ///
 /// # Errors
 ///
 /// A start history or a start record that does not read.
 pub(super) fn made(base: &Base, first: Option<u64>) -> Result<Option<u64>, String> {
     let last = last_start(&base.state).map_err(|error| format!("{:?}", error.kind()))?;
-    if last == 0 {
-        return Ok(None);
+    for ordinal in (1..=last).rev() {
+        let began = Some(started(&base.state, ordinal, base)?.monotonic_us);
+        if began <= first {
+            return Ok((began == first).then_some(ordinal));
+        }
     }
-    let own = Some(started(&base.state, last, base)?.monotonic_us) == first;
-    Ok(own.then_some(last))
+    Ok(None)
 }
 
 /// What a start command knows of its launch: the start that it [`made`], whether its host is the second one, the store as it

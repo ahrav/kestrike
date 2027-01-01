@@ -170,7 +170,7 @@ fn missed_with_second_records(records: Option<&str>) -> Result<(), IdentityError
     symlink(Path::new("../..").join(DEVICE), listing.join("nvme0")).unwrap();
     let table = fixture.host.proc.join("thread-self/mountinfo");
     let (second, at) = (records.map(str::to_owned), table.clone());
-    let changed = ahead_of("identityField", move || match second {
+    let changed = ahead_of("serial", move || match second {
         Some(records) => fs::write(&at, records).unwrap(),
         None => fs::remove_file(&at).unwrap(),
     });

@@ -23,8 +23,8 @@ use std::rc::Rc;
 
 use super::binder::{BindError, Binder, DeviceState, Left, Released, Unshown, mappings_path};
 use super::binder_tests::{
-    ALLOWLISTED, ENI_REPLAY, LATER_BOOT, aged, bind_eni, bind_volume, kernel_logs, new_binder,
-    observed, rewritten, standing,
+    ALLOWLISTED, ENI_REPLAY, LATER_BOOT, aged, bind_eni, bind_volume, held_state, kernel_logs,
+    new_binder, observed, rewritten, standing,
 };
 use super::expected_identity_tests::recorded_on_vfio;
 use super::fixture::{
@@ -45,12 +45,12 @@ const OTHER_BDF: &str = "0000:00:1d.0";
 
 const CONTROLLER: &str = "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0";
 const INTERFACE: &str = "eni.id=eni-0123456789abcdef0";
-const BOTH: &str =
+pub(super) const BOTH: &str =
     "nvme.volume=vol-0123456789abcdef0,nvme.bdf=0000:00:1f.0,eni.id=eni-0123456789abcdef0";
 
 /// Leaves the record of `identity`'s devices, each on `vfio-pci`, and returns its path. The record states each
 /// device's mark where `marked` is set, as one of format 5 does, and is one of format 4 where it is not.
-fn recorded(fixture: &Fixture, identity: &str, marked: bool) -> PathBuf {
+pub(super) fn recorded(fixture: &Fixture, identity: &str, marked: bool) -> PathBuf {
     let path = mappings_path(&fixture.state_dir());
     let binder = new_binder(fixture);
     let mut nvme = None;
@@ -87,7 +87,9 @@ fn release_beside(
     identity: &str,
 ) -> Result<Released, BindError> {
     let identity = RecordIdentity::parse(identity).expect("premise: an identity");
-    binder.release_identified(others, &identity).0
+    binder
+        .release_identified(&held_state(binder), others, &identity)
+        .0
 }
 
 /// How a release ended: its outcome, or the first line of its refusal.
@@ -358,11 +360,11 @@ fn a_release_with_an_identity_consults_the_other_owners_it_was_given() {
 }
 
 /// More bytes than an attribute's bound, so a bounded read of a pipe that holds them takes some and waits for none.
-const PIPE_BYTES: libc::c_int = 1 << 17;
+pub(super) const PIPE_BYTES: libc::c_int = 1 << 17;
 
 /// Puts a pipe at `path` that holds [`PIPE_BYTES`] bytes. An open of it for reading returns at once while the
 /// returned end lives, and [`unread`] tells whether anything read from it.
-fn full_pipe(path: &Path) -> File {
+pub(super) fn full_pipe(path: &Path) -> File {
     make_fifo(path);
     let pipe = File::options().read(true).write(true).open(path).unwrap();
     // SAFETY: `F_SETPIPE_SZ` takes an integer and touches no memory of the caller.
@@ -372,7 +374,7 @@ fn full_pipe(path: &Path) -> File {
     pipe
 }
 
-fn unread(pipe: &File) -> libc::c_int {
+pub(super) fn unread(pipe: &File) -> libc::c_int {
     let mut bytes = 0;
     // SAFETY: `FIONREAD` stores the pipe's unread byte count in `bytes`.
     let asked = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut bytes) };
@@ -387,7 +389,7 @@ fn serial_file(fixture: &Fixture) -> PathBuf {
 
 /// Lays the controller's record and puts the controller back on `nvme` under it, where the controller shows
 /// the serial of another volume. Returns the record's path and bytes and the serial that it states.
-fn on_nvme_as_another(fixture: &Fixture, marked: bool) -> (PathBuf, Vec<u8>, String) {
+pub(super) fn on_nvme_as_another(fixture: &Fixture, marked: bool) -> (PathBuf, Vec<u8>, String) {
     let record = recorded(fixture, CONTROLLER, marked);
     let bytes = fs::read(&record).unwrap();
     let restored = new_binder(fixture).release(&[]);
@@ -424,7 +426,8 @@ fn a_release_with_an_identity_refuses_a_controller_on_nvme_that_does_not_show_th
         let refused = unshown(release(&binder, CONTROLLER));
         assert_eq!(refused, (BDF.to_owned(), stands), "{row}");
         assert_eq!(left(&fixture, &binder, &record), before, "{row}");
-        let named = new_binder(&fixture).release_expecting(&[], VOLUME, false).0;
+        let alone = new_binder(&fixture);
+        let named = (alone.release_expecting(&held_state(&alone), &[], VOLUME, false)).0;
         assert_eq!(
             ended(named),
             Ok(Released::Restored),

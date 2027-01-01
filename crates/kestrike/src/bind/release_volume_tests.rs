@@ -19,7 +19,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use super::binder::{BindError, Binder, Released, mappings_path};
-use super::binder_tests::{aged, bind_eni, kernel_logs, new_binder, observed, rewritten, standing};
+use super::binder_tests::{
+    aged, bind_eni, held_state, kernel_logs, new_binder, observed, rewritten, standing,
+};
 use super::expected_identity_tests::recorded_on_vfio;
 use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, owner_dir, record_at,
@@ -123,7 +125,11 @@ fn a_release_that_names_the_recorded_volume_ends_as_a_release_that_names_none() 
         let record = recorded(&fixture, boot);
         let binder = new_binder(&fixture);
         assert_eq!(
-            ended(binder.release_expecting(&[], named, false).0),
+            ended(
+                binder
+                    .release_expecting(&held_state(&binder), &[], named, false)
+                    .0
+            ),
             Ended::Released(expected),
             "{boot:?}, {named}"
         );
@@ -184,7 +190,9 @@ fn another_volume_refuses_ahead_of_the_device_locks(
 #[test]
 fn a_release_that_names_another_volume_refuses_ahead_of_every_device_lock_write_and_command() {
     another_volume_refuses_ahead_of_the_device_locks(|binder, named| {
-        binder.release_expecting(&[], named, false).0
+        binder
+            .release_expecting(&held_state(binder), &[], named, false)
+            .0
     });
 }
 
@@ -214,7 +222,11 @@ fn a_release_that_names_its_volume_consults_the_other_owners_it_was_given() {
     let others = [other.clone()];
     let before = left(&fixture, &binder, &record, BDF);
     assert_eq!(
-        ended(binder.release_expecting(&others, OTHER, false).0),
+        ended(
+            binder
+                .release_expecting(&held_state(&binder), &others, OTHER, false)
+                .0
+        ),
         Ended::OtherVolume {
             expected: OTHER.to_owned(),
             recorded: Some(VOLUME.to_owned()),
@@ -222,7 +234,11 @@ fn a_release_that_names_its_volume_consults_the_other_owners_it_was_given() {
         "another volume refuses ahead of the consult of the other owner"
     );
     assert_eq!(
-        ended(binder.release_expecting(&others, VOLUME, false).0),
+        ended(
+            binder
+                .release_expecting(&held_state(&binder), &others, VOLUME, false)
+                .0
+        ),
         Ended::Refused(format!(
             "OtherOwner {{ bdf: {BDF:?}, state_dir: {other:?} }}"
         )),
@@ -234,7 +250,11 @@ fn a_release_that_names_its_volume_consults_the_other_owners_it_was_given() {
         "the record's entry, time and bytes, the kernel's logs and the controller"
     );
     assert_eq!(
-        ended(binder.release_expecting(&[], VOLUME, false).0),
+        ended(
+            binder
+                .release_expecting(&held_state(&binder), &[], VOLUME, false)
+                .0
+        ),
         Ended::Released(Released::Cleared {
             boot: BOOT.to_owned(),
         }),
@@ -274,7 +294,11 @@ fn a_release_that_names_a_volume_refuses_a_record_of_an_interface_alone() {
     ];
     for (named, expected) in rows {
         assert_eq!(
-            ended(binder.release_expecting(&[], named, false).0),
+            ended(
+                binder
+                    .release_expecting(&held_state(&binder), &[], named, false)
+                    .0
+            ),
             Ended::OtherVolume {
                 expected: expected.to_owned(),
                 recorded: None,
@@ -346,7 +370,11 @@ fn the_named_volume_is_compared_behind_the_checks_of_the_record_s_instance_and_b
         aged(&record);
         let before = left(&fixture, &binder, &record, BDF);
         assert_eq!(
-            ended(binder.release_expecting(&[], OTHER, false).0),
+            ended(
+                binder
+                    .release_expecting(&held_state(&binder), &[], OTHER, false)
+                    .0
+            ),
             Ended::Refused(refusal.to_owned()),
             "{name}"
         );
@@ -377,13 +405,17 @@ fn a_release_that_names_a_volume_refuses_a_directory_that_holds_no_record() {
     };
     for named in [VOLUME, OTHER_BARE] {
         assert_eq!(
-            not_found(binder.release_expecting(&[], named, false).0),
+            not_found(
+                binder
+                    .release_expecting(&held_state(&binder), &[], named, false)
+                    .0
+            ),
             Ok(io::ErrorKind::NotFound),
             "{named}: a release that names a volume, over a directory with no record"
         );
     }
     assert_eq!(kernel_logs(&binder), [0; 4], "the refusals' kernel logs");
-    let found = binder.release_found(&[]).0;
+    let found = binder.release_found(&held_state(&binder), &[]).0;
     assert!(
         matches!(found, Ok(None)),
         "control: a release that names none finds no record there: {found:?}"

@@ -22,7 +22,7 @@ use super::binder::{
     BindError, BindRequest, Binder, EarlierBoot, Left, OtherRecord, RELEASE_SCOPE, Released,
     mappings_path,
 };
-use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, observed, stale_gateway};
+use super::binder_tests::{ALLOWLISTED, ENI_REPLAY, bind_eni, held_state, observed, stale_gateway};
 use super::fixture::{
     BDF, BOOT, ENI_BDF, ENI_MAC, ENI_NETDEV, FakeKernel, FakeMetadata, Fixture, VOLUME, answered,
     group_of, listened, make_fifo, owner_dir, record_at, release as reader_of,
@@ -219,7 +219,10 @@ impl World {
                 }
             }
             Op::Release(_) => binder.release_kept(&others).0.map(Some),
-            Op::Detached(_) => binder.release_expecting(&others, volume, true).0.map(Some),
+            Op::Detached(_) => binder
+                .release_expecting(&held_state(binder), &others, volume, true)
+                .0
+                .map(Some),
         };
         let answer = match &result {
             Ok(_) => "ok".to_owned(),
@@ -920,7 +923,9 @@ fn a_release_of_an_earlier_boot_s_record_keeps_it_where_the_controller_left() {
     let outcome = world.release(Owner::A, true);
     assert!(outcome.refused("EarlierBoot"), "{outcome:?}");
     let binder = world.tool(Owner::A);
-    let named = binder.release_expecting(&[], V1, false).0;
+    let named = binder
+        .release_expecting(&held_state(&binder), &[], V1, false)
+        .0;
     let kept =
         matches!(&named, Err(BindError::EarlierBoot(EarlierBoot::Device { bdf, .. })) if bdf == X);
     assert!(kept, "a release that names the volume alone: {named:?}");
@@ -950,7 +955,9 @@ fn a_detached_release_clears_an_earlier_boot_s_record_where_the_controller_left_
 fn unmet(world: &World, what: &str) -> EarlierBoot {
     let before = world.bytes(Owner::A);
     let binder = world.tool(Owner::A);
-    let ended = binder.release_expecting(&[], V1, true).0;
+    let ended = binder
+        .release_expecting(&held_state(&binder), &[], V1, true)
+        .0;
     assert_eq!(binder.kernel.writes.take(), [], "{what}: driver writes");
     assert_eq!(binder.kernel.runs.take(), [] as [String; 0], "{what}");
     assert!(world.bytes(Owner::A) == before, "{what}: the record");
@@ -1136,38 +1143,28 @@ fn a_release_writes_nothing_where_another_interface_stands_on_ena_at_the_recorde
     assert_eq!(world.driver(X).as_deref(), Some("nvme"));
 }
 
-/// Opening the `driver_override` FIFO for writing blocks until a reader opens it, so a reader controls when the
-/// writer can restore the `driver` link. `release` answers `NotRecorded` for the ENI and leaves the driver
-/// files, the command log and `Owner::A`'s record unchanged.
+/// The first read of the ENI's `driver` link fails, and the link stands again by the time that its `driver_override`
+/// is read. `release` answers `NotRecorded` for the ENI and leaves the driver files, the command log and
+/// `Owner::A`'s record unchanged.
 #[test]
 fn a_release_writes_nothing_where_the_first_read_of_the_recorded_eni_s_driver_fails_under_another_mac()
  {
-    use std::io::Write;
     let world = World::with_eni();
     world.interface_on_ena(OTHER_MAC);
     let function = world.fixture.host.pci(ENI_BDF);
-    let (driver, recorded) = (function.join("driver"), function.join("driver_override"));
+    let driver = function.join("driver");
     let ena = fs::read_link(&driver).unwrap();
     fs::remove_file(&driver).unwrap();
     fs::write(&driver, "").unwrap();
     let unread = world.fixture.host.driver_link(ENI_BDF);
     assert_eq!(unread, None, "premise: the entry reads as no link");
-    make_fifo(&recorded);
     let before = world.bytes(Owner::A);
-    let outcome = std::thread::scope(|scope| {
-        let writer = scope.spawn(|| {
-            let sink = fs::OpenOptions::new().write(true).open(&recorded);
-            fs::remove_file(&driver).unwrap();
-            symlink(&ena, &driver).unwrap();
-            fs::remove_file(&recorded).unwrap();
-            fs::write(&recorded, "(null)\n").unwrap();
-            drop(sink.map(|mut sink| sink.write_all(b"(null)\n")));
-        });
-        let outcome = world.release(Owner::A, true);
-        let _reader = reader_of(&recorded);
-        writer.join().unwrap();
-        outcome
+    let restored = ahead_of("driver_override", move || {
+        fs::remove_file(&driver).unwrap();
+        symlink(&ena, &driver).unwrap();
     });
+    let outcome = world.release(Owner::A, true);
+    drop(restored);
     assert_eq!(
         world.driver(ENI_BDF).as_deref(),
         Some("ena"),

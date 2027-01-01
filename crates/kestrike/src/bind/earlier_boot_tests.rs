@@ -9,8 +9,8 @@ use super::binder::{
     VFIO, mappings_path,
 };
 use super::binder_tests::{
-    ALLOWLISTED, LATER_BOOT, PEERS, kernel_logs, new_binder, observed, put_back, rebooted, request,
-    untouched,
+    ALLOWLISTED, LATER_BOOT, PEERS, held_state, kernel_logs, new_binder, observed, put_back,
+    rebooted, request, untouched,
 };
 use super::fixture::{
     BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, StandInOverflow, VOLUME, owner_dir,
@@ -839,7 +839,9 @@ fn a_detached_release_keeps_an_earlier_boot_s_record_of_each_kind_whose_controll
         boot_id(&fixture, LATER_BOOT);
         let stale = recorded_at(&binder, EMPTY_BDF);
         let logs = kernel_logs(&binder);
-        let refused = binder.release_expecting(&[], VOLUME, true).0;
+        let refused = binder
+            .release_expecting(&held_state(&binder), &[], VOLUME, true)
+            .0;
         let at_another = EarlierBoot::Serial {
             bdf: EMPTY_BDF.to_owned(),
             found: Ok(BDF.to_owned()),
@@ -855,7 +857,9 @@ fn a_detached_release_keeps_an_earlier_boot_s_record_of_each_kind_whose_controll
         );
         let replaced = "AWS9F8E7D6C5B4A3210";
         fixture.file("sys/class/nvme/nvme1/serial", &format!("{replaced:<20}\n"));
-        let cleared = binder.release_expecting(&[], VOLUME, true).0;
+        let cleared = binder
+            .release_expecting(&held_state(&binder), &[], VOLUME, true)
+            .0;
         let boot = BOOT.to_owned();
         assert!(
             matches!(&cleared, Ok(Released::Cleared { boot: of }) if *of == boot),

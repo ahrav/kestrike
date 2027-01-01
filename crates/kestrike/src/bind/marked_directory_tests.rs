@@ -5,7 +5,7 @@ use std::fs;
 
 use super::binder::{BindError, Binder, VFIO, mappings_path};
 use super::binder_tests::{
-    LATER_BOOT, bind_eni, kernel_logs, new_binder, observed, rebooted, request,
+    LATER_BOOT, bind_eni, held_state, kernel_logs, new_binder, observed, rebooted, request,
 };
 use super::fixture::{BDF, BOOT, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME};
 use super::{BootMarkRefusal, OwnerLock};
@@ -53,9 +53,15 @@ fn run(act: Act, binder: &Binder<FakeKernel>) -> Result<(), BindError> {
     let (metadata, manifest) = (FakeMetadata::new(), Fixture::manifest_of(&binder.host));
     let both = request(true, true, &metadata, &manifest, &[]);
     match act {
-        Act::Release => binder.release_found(&[]).0.map(drop),
-        Act::ReleaseVolume => binder.release_expecting(&[], VOLUME, false).0.map(drop),
-        Act::ReleaseDetached => binder.release_expecting(&[], VOLUME, true).0.map(drop),
+        Act::Release => binder.release_found(&held_state(binder), &[]).0.map(drop),
+        Act::ReleaseVolume => binder
+            .release_expecting(&held_state(binder), &[], VOLUME, false)
+            .0
+            .map(drop),
+        Act::ReleaseDetached => binder
+            .release_expecting(&held_state(binder), &[], VOLUME, true)
+            .0
+            .map(drop),
         Act::Bind => binder.bind(&both).map(drop),
         Act::BindEarlier => binder.bind_earlier(&both).0.map(drop),
     }

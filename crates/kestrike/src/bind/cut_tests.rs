@@ -16,10 +16,12 @@
 //! leaves no record and every driver unchanged. A cut once the record's
 //! rename lands and before a release or a rollback unlinks it leaves a
 //! valid record naming the pre-bind state, from which a fresh release
-//! restores every device and removes the record. A cut after a release or
-//! a rollback unlinks the record leaves every device restored and no
-//! record, and a fresh release refuses on the missing record with no
-//! write.
+//! restores every device and removes the record. A release moves the record
+//! aside ahead of its unlink, so a cut between the two leaves that record
+//! at the other name, and a fresh release finds it back at its own. A cut
+//! after a release or a rollback unlinks the record leaves every device
+//! restored and no record, and a fresh release refuses on the missing
+//! record with no write.
 //!
 //! The kill models process death on a running system: the page cache
 //! survives, and power loss is outside what these cases show. Recovery
@@ -45,7 +47,7 @@ use super::fixture::{
     euid, host_at, neighbor_entry, temp_base, with_non_utf8_base,
 };
 use super::host::Kernel;
-use super::mappings::{Mappings, MappingsError};
+use super::mappings::{Mappings, MappingsError, REMOVING_NAME};
 use super::prepare_state_dir;
 use super::record_step::{RecordStep, SCRIPT, Script};
 use crate::exact_child::{self, ExactChild, Outcome};
@@ -104,6 +106,10 @@ enum Disposition {
     /// A valid record names the pre-bind state, and a fresh release
     /// restores from it and removes it.
     Recorded,
+    /// A valid record stands at the name that a release's removal moves it to,
+    /// and none at its own. A fresh release puts it back, restores from it and
+    /// removes it.
+    SetAside,
     /// Every device is restored and the record removed, and a fresh release
     /// refuses on the missing record with no write.
     Released,
@@ -172,7 +178,7 @@ fn cut_named(name: &str) -> &'static Cut {
 
 /// The frozen cut matrix of the combined controller and ENI bind, its
 /// rollback, and its release.
-const CUTS: [Cut; 34] = [
+const CUTS: [Cut; 35] = [
     cut(
         "bind/next-hop-flush",
         Action::Bind,
@@ -352,10 +358,16 @@ const CUTS: [Cut; 34] = [
         Disposition::Recorded,
     ),
     cut(
+        "release/record-move",
+        Action::Release,
+        Site::Record(RecordStep::Rename, 1),
+        Disposition::Recorded,
+    ),
+    cut(
         "release/unlink",
         Action::Release,
         Site::Record(RecordStep::Unlink, 1),
-        Disposition::Recorded,
+        Disposition::SetAside,
     ),
     cut(
         "release/unlinked",
@@ -777,23 +789,25 @@ impl Episode {
     /// Checks that every driver write in `entries` names a recorded device
     /// and was issued with a complete record of the pre-bind snapshot in
     /// place, published: a bind's writes follow the directory sync after
-    /// its record's rename, and no write follows a record's unlink.
+    /// its record's rename, and no write follows a release's move of its
+    /// record or a record's unlink.
     fn writes_follow_the_record(&self, entries: &[Entry]) {
         let step = |name: &str| entries.contains(&Entry::Step(name.to_owned()));
-        // A release finds its record published; a bind publishes its own.
-        let mut published = !step("Rename");
+        // A release finds its record published; a bind creates and publishes its own.
+        let binds = step("Create");
+        let mut published = !binds;
         let (mut synced, mut renamed) = (false, false);
         for entry in entries {
             match entry {
                 Entry::Step(at) if at == "FileSync" => synced = true,
-                Entry::Step(at) if at == "Rename" => {
+                Entry::Step(at) if at == "Rename" && binds => {
                     assert!(synced, "the record's file syncs before its rename");
                     (published, renamed) = (false, true);
                 }
                 Entry::Step(at) if at == "DirectorySync" && renamed => {
                     (published, renamed) = (true, false);
                 }
-                Entry::Step(at) if at == "Unlink" => published = false,
+                Entry::Step(at) if at == "Rename" || at == "Unlink" => published = false,
                 _ => {}
             }
             if let Entry::Write {
@@ -884,7 +898,11 @@ fn converge(episode: &mut Episode, cut: &Cut, killed: &[Entry]) {
 /// [`converge`], with the fresh child running `release`.
 fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Action) {
     episode.writes_follow_the_record(killed);
-    let record = fs::read(episode.record()).ok();
+    let mut record = fs::read(episode.record()).ok();
+    if cut.disposition == Disposition::SetAside {
+        assert_eq!(record, None, "{}: no record at its name", cut.name);
+        record = fs::read(episode.record().with_file_name(REMOVING_NAME)).ok();
+    }
     let (survivor, expected) = match cut.disposition {
         Disposition::Unpublished => {
             assert_eq!(record, None, "{}: no record", cut.name);
@@ -892,7 +910,7 @@ fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Acti
             assert_eq!(episode.drivers(), episode.snapshot);
             ("no record, drivers unchanged", "Err(Mappings(Io(")
         }
-        Disposition::Recorded => {
+        Disposition::Recorded | Disposition::SetAside => {
             let bytes = record
                 .as_deref()
                 .unwrap_or_else(|| panic!("{}: the record survives", cut.name));
@@ -926,7 +944,7 @@ fn converge_by(episode: &mut Episode, cut: &Cut, killed: &[Entry], release: Acti
     );
     assert!(!episode.record().exists(), "{}: no record left", cut.name);
     match cut.disposition {
-        Disposition::Recorded => {
+        Disposition::Recorded | Disposition::SetAside => {
             let runs = runs(&released);
             assert_eq!(
                 runs,
@@ -1002,6 +1020,7 @@ fn declares_each_cut_once_and_every_disposition(cuts: &[Cut]) {
         Disposition::Unpublished,
         Disposition::Recorded,
         Disposition::Released,
+        Disposition::SetAside,
     ] {
         assert!(
             cuts.iter().any(|cut| cut.disposition == disposition),
@@ -1316,6 +1335,11 @@ fn a_release_killed_after_the_eni_bind_converges_on_a_fresh_release() {
 #[test]
 fn a_release_killed_in_its_network_batch_converges_on_a_fresh_release() {
     witness("release/network-batch");
+}
+
+#[test]
+fn a_release_killed_ahead_of_its_record_s_move_converges_on_a_fresh_release() {
+    witness("release/record-move");
 }
 
 #[test]

@@ -275,15 +275,17 @@ fn authority_record(name: &[u8]) -> bool {
         })
 }
 
-/// `swept_name` is true for a staging name of [`OWNER_RECORDS`]: a record name that one of those families
-/// recognizes as it stands, followed by the staging suffix byte for byte. The owner-directory sweep unlinks an
-/// eligible file at such a name alone and keeps an entry of every other spelling, so a caller that must not lose
+/// `swept_name` is true for a name at which an acquisition of the owner lock acts on an entry: a staging name of
+/// [`OWNER_RECORDS`], a record name that one of those families recognizes as it stands followed by the staging
+/// suffix byte for byte, and [`REMOVING_NAME`](super::mappings::REMOVING_NAME). The owner-directory sweep unlinks an
+/// eligible file at such a staging name alone and keeps an entry of every other spelling, and the acquisition moves a
+/// record at the removal's name back to its own. So a caller that must not lose
 /// a file to an acquisition of the owner lock holds the file's name against this rule. The predicate reads the
 /// name and no file: it is also true for an entry the sweep would keep, such as a link or a file of two names.
 #[cfg(any(test, feature = "measure"))]
 pub(crate) fn swept_name(name: &[u8]) -> bool {
     let record = name.strip_suffix(super::mappings::STAGING_SUFFIX.as_bytes());
-    record.is_some_and(owner_record)
+    name == super::mappings::REMOVING_NAME.as_bytes() || record.is_some_and(owner_record)
 }
 
 /// For a digest-named stage, removal requires the stage's record name to match `refusal_name` or
@@ -655,7 +657,9 @@ impl OwnerLock {
     /// `acquire` discards a failed unlock's error, and the lock then ends when the last descriptor of the open
     /// file closes. A `bind.lock` entry the call created stays in the opened directory.
     ///
-    /// Once every check has passed, `acquire` sweeps the held directory's staging names of `OWNER_RECORDS` and
+    /// Once every check has passed, `acquire` puts a mappings record that a removal cut short had moved aside
+    /// back at its name (`Mappings::returned_in`) and returns the error of that move where it fails. It then
+    /// sweeps the held directory's staging names of `OWNER_RECORDS` and
     /// stores the sweep report on the lock. [`take_kept`](Self::take_kept) returns the report. `acquire`
     /// returns the lock whatever the sweep reports.
     pub fn acquire(state_dir: &Path) -> io::Result<Self> {
@@ -666,16 +670,12 @@ impl OwnerLock {
         Self::acquire_for(state_dir, None, false)
     }
 
-    pub(crate) fn vacant(state_dir: &Path) -> bool {
-        let absent = |directory: &HeldDirectory, name: &str| {
+    pub(crate) fn vacant(directory: &HeldDirectory) -> bool {
+        let absent = |name: &str| {
             let looked = directory.link_metadata(OsStr::new(name));
             looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
         };
-        HeldDirectory::open(state_dir).is_ok_and(|directory| {
-            directory.is_local()
-                && absent(&directory, LOCK_NAME)
-                && absent(&directory, MAPPINGS_NAME)
-        })
+        directory.is_local() && absent(LOCK_NAME) && absent(MAPPINGS_NAME)
     }
 
     pub(crate) fn acquire_held(held: &HeldDirectory, state_dir: &Path) -> io::Result<Self> {
@@ -809,6 +809,15 @@ impl OwnerLock {
                 return Err(error);
             }
         };
+        // The sweep judges a staged record beside the mappings record, so one that a cut removal moved goes back
+        // ahead of it. Where another record stands by then, both stay, and a release refuses beside them.
+        if make
+            && let Err(error) = Mappings::returned_in(&directory)
+            && error.kind() != io::ErrorKind::AlreadyExists
+        {
+            let _ = file.unlock();
+            return Err(error);
+        }
         let own = |_: &[u8], staged: &File| Mappings::staged_beside(&directory, owner, staged);
         let [mappings, authority] = OWNER_RECORDS;
         let kept = match make {

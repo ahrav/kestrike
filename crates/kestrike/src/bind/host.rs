@@ -1661,10 +1661,17 @@ impl Host {
 
     /// Reads the kernel attribute at `path` and removes one final newline,
     /// the one the kernel appends. Every other byte, edge whitespace
-    /// included, is part of the value. `None` for an unreadable file, a
-    /// file of more than [`ATTRIBUTE_BYTES`] bytes or bytes outside UTF-8.
+    /// included, is part of the value. `None` for an unreadable file, one
+    /// that is no [`regular`](Self::regular) file, a file of more than
+    /// [`ATTRIBUTE_BYTES`] bytes or bytes outside UTF-8. A release reads
+    /// attributes under its locks, so the open waits for no writer of a pipe.
     pub(super) fn attribute(path: &Path) -> Option<String> {
-        Self::attribute_in(File::open(path).ok()?)
+        let file = Self::regular(path).ok()?;
+        #[cfg(test)]
+        if let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str) {
+            super::replay_control::act_ahead_of(name);
+        }
+        Self::attribute_in(file)
     }
 
     /// As [`attribute`](Self::attribute), of a file that is open.

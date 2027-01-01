@@ -76,6 +76,11 @@ pub(crate) const STAGING_SUFFIX: &str = ".tmp";
 /// and [`staged_record`] maps no such name, so no staging sweep lists or removes an entry under one.
 pub(crate) const DISPLACED_SUFFIX: &str = ".displaced";
 
+/// The name in a state directory to which [`Mappings::discard_read`] moves the mappings record ahead of its
+/// unlink. It is no staging name and no displaced name, so no sweep removes an entry under it:
+/// [`Mappings::returned_in`] puts one back.
+pub(super) const REMOVING_NAME: &str = "mappings.removing";
+
 /// A case-folding directory resolves every ASCII case variant of [`STAGING_SUFFIX`] to one entry, so
 /// `staged_record` matches the suffix case-insensitively.
 /// Inserting non-ASCII bytes within or after a matching suffix preserves the match.
@@ -636,7 +641,8 @@ pub struct EniBinding {
     /// address to one the ENI can hold in the recorded subnet, inside it and neither the unspecified address, a
     /// loopback or a multicast address nor the limited broadcast address, and to one of the addresses `net`
     /// saves; and its MAC to one that names one station, neither all zeros nor a group address. It refuses any
-    /// other as `Format("eni.ipv4")` and as `Format("eni.mac")`.
+    /// other as `Format("eni.ipv4")` and as `Format("eni.mac")`. It refuses as `Format("eni.bdf")` an ENI at the
+    /// recorded controller's PCI address, since a release tells the two devices apart by it.
     pub eni: Eni,
     pub original_driver: String,
     pub original_override: Option<String>,
@@ -679,9 +685,9 @@ pub struct Marks {
 pub enum MappingsError {
     Io(io::Error),
     /// A field is missing, repeated, unknown or malformed, or no device is recorded. A read that feeds a start,
-    /// a bind, a release or a write also returns it for a well-formed `eni.next_hops`, `eni.ipv4` or `eni.mac`
-    /// that it refuses, as the fields of [`EniBinding`] state; the measurement cell's stop of kind `ebs` takes
-    /// those three by structure alone.
+    /// a bind, a release or a write also returns it for a well-formed `eni.next_hops`, `eni.ipv4`, `eni.mac` or
+    /// `eni.bdf` that it refuses, as the fields of [`EniBinding`] state; the measurement cell's stop of kind
+    /// `ebs` takes those four by structure alone.
     Format(&'static str),
     /// The file's format version is not this reader's.
     Version,
@@ -2372,6 +2378,73 @@ impl Mappings {
         Self::sync_in(directory)
     }
 
+    /// Removes the mappings record of `directory` durably where it is `read`, the file that its caller read, and
+    /// leaves every other entry at the record's name. An unlink takes what a name links at the call, so the
+    /// record moves to [`REMOVING_NAME`] first, by a rename that replaces no entry, and is compared and unlinked
+    /// there. Another entry that the move took goes back, and so does the record where its unlink fails.
+    ///
+    /// A crash between the move and the unlink leaves the entry at [`REMOVING_NAME`] and none at the record's
+    /// name. The next acquisition of the owner lock puts it back ([`returned_in`](Self::returned_in)), so that
+    /// crash leaves the record as one ahead of the move does.
+    ///
+    /// # Errors
+    ///
+    /// [`Unconfirmed::Displaced`] where the record's name linked another file than `read` at the move. `NotFound`
+    /// where it linked nothing. `AlreadyExists`, with a text that names it, where an entry stands at
+    /// [`REMOVING_NAME`]. The error of a look, of the move or of the unlink otherwise. Behind each the record's
+    /// name links what it linked. The error of a move back that failed names [`REMOVING_NAME`], where the entry
+    /// then stands. An error from opening or syncing `directory` follows a completed unlink.
+    pub(super) fn discard_read(directory: &HeldDirectory, read: &File) -> io::Result<()> {
+        let [name, removing] = [MAPPINGS_NAME, REMOVING_NAME].map(OsStr::new);
+        let own = || match directory.links(removing, read)? {
+            true => Ok(()),
+            false => Err(Unconfirmed::Displaced.error()),
+        };
+        let moved = step(RecordStep::Rename, || {
+            directory.rename_noreplace(name, removing)
+        });
+        moved.map_err(|error| match error.kind() {
+            io::ErrorKind::AlreadyExists => {
+                let text = format!(
+                    "{removing:?} holds a record that a removal cut short left there, beside the one at \
+                     {name:?}: both stand"
+                );
+                Precondition::error(text, error)
+            }
+            _ => error,
+        })?;
+        let removed = step(RecordStep::Probe, own)
+            .and_then(|()| step(RecordStep::Unlink, || directory.unlink(removing)));
+        if let Err(error) = removed {
+            Self::returned_in(directory).map_err(|failed| {
+                let text = format!(
+                    "the removal of the record failed ({error}), and the entry it moved stands at \
+                     {removing:?}: its move back failed"
+                );
+                Precondition::error(text, failed)
+            })?;
+            return Err(error);
+        }
+        Self::sync_in(directory)
+    }
+
+    /// Puts the entry at [`REMOVING_NAME`], which a removal of the record left there, back at the record's name,
+    /// and does nothing where there is none.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` where an entry stands at the record's name: both stay. The error of the look at
+    /// [`REMOVING_NAME`] or of the rename otherwise.
+    pub(super) fn returned_in(directory: &HeldDirectory) -> io::Result<()> {
+        let [name, removing] = [MAPPINGS_NAME, REMOVING_NAME].map(OsStr::new);
+        let moved = (directory.link_metadata(removing))
+            .and_then(|_| directory.rename_noreplace(removing, name));
+        match moved {
+            Err(absent) if absent.kind() == io::ErrorKind::NotFound => Ok(()),
+            moved => moved,
+        }
+    }
+
     /// Removes the entry `name` of `directory` durably. An absent entry counts as removed only behind a sync of
     /// the directory, which also carries an earlier unlink that no sync followed. The sync answers for this call
     /// alone: a sync that an earlier call reported as failed stays failed.
@@ -2427,9 +2500,9 @@ impl Mappings {
     /// format's `format` line, whatever its other lines; `Format` naming a
     /// missing, repeated or malformed field, `eni.next_hops` as well for a
     /// well-formed next hop that breaks the rule of
-    /// [`EniBinding::next_hops`], `eni.ipv4` and `eni.mac` as well for a
-    /// well-formed address and MAC that break the rule of
-    /// [`EniBinding::eni`], `line` or `key` for a line
+    /// [`EniBinding::next_hops`], `eni.ipv4`, `eni.mac` and `eni.bdf` as
+    /// well for a well-formed address, MAC and PCI address that break the
+    /// rules of [`EniBinding::eni`], `line` or `key` for a line
     /// without `=` or with an unknown key, or `device` when no device is
     /// recorded.
     #[cfg(any(test, feature = "measure"))]
@@ -2456,10 +2529,11 @@ impl Mappings {
     }
 
     /// `parsed` applies the parsing rules of [`read`](Self::read), including the conditions for `Version` and
-    /// `Format` errors, with one exception: it takes the ENI's address, the ENI's MAC and each next hop by
-    /// structure alone, under any address that parses, any six-byte MAC and any repeat of a peer address. The
-    /// cell's stop reads a record's devices through it and sends to no next hop and from no ENI, and its verdict
-    /// over a record's bytes is the one its start form's reader gives.
+    /// `Format` errors, with one exception: it takes the ENI's address, the ENI's MAC, the ENI's PCI address and
+    /// each next hop by structure alone, under any address that parses, any six-byte MAC, the controller's own
+    /// PCI address and any repeat of a peer address. The cell's stop reads a record's devices through it and
+    /// sends to no next hop and from no ENI, and its verdict over a record's bytes is the one its start form's
+    /// reader gives.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn parsed(text: &str) -> Result<Self, MappingsError> {
         Self::parse_under(text, false)

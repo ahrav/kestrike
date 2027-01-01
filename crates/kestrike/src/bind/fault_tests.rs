@@ -1042,7 +1042,7 @@ fn release_directory_after_unlink() {
                 panic!("{at:?} fails the release: {released:?}");
             };
             assert_eq!(error.raw_os_error(), Some(code));
-            assert_eq!(reached[0], (RecordStep::Unlink, None));
+            assert_eq!(reached[2], (RecordStep::Unlink, None));
             assert!(!bound.path().exists(), "the record is already removed");
             assert!(bound.restored());
             bound.unrelated_untouched();
@@ -1057,6 +1057,8 @@ fn release_success() {
     assert_eq!(
         reached,
         [
+            (RecordStep::Rename, None),
+            (RecordStep::Probe, None),
             (RecordStep::Unlink, None),
             (RecordStep::DirectoryOpen, None),
             (RecordStep::DirectorySync, None)

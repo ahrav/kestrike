@@ -2158,6 +2158,18 @@ bind left it. A link or any other entry at the record's name is refused
 with its `Mappings` line and exit 1, and a state directory that does not
 stand is refused by name with exit 1.
 
+A release removes the `mappings` that it read and no other. Where another
+file stands at that name by the time of the removal, the file stays as it
+is: the devices of the record that was read are restored, nothing is said
+of the other one, and the release prints `mappings failed: the record's
+name links another file than the one read, or none` and exits 1. The
+removal moves the record to `mappings.removing` ahead of its unlink. A
+release that is killed between the two leaves the record there, and the
+next bind or release in the directory puts it back at `mappings` as it
+takes the directory's lock. Where a `mappings` stands beside it by then,
+both stay, and each release in the directory ends at `mappings failed`
+with the name `mappings.removing` in its line: escalate, and remove neither.
+
 A release of a record of this boot whose recorded controller's or
 ENI's PCI function has left the host, as a detach inside the boot
 leaves it, writes nothing at that address, runs no network command for

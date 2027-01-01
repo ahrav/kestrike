@@ -30,13 +30,13 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, BootMarkRefusal, CROSSING, DEVICE_LOCKS, DeviceKind,
     DeviceRequest, ESCALATE, EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError,
-    EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
-    MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
-    PathFault, Rebound, RecordIdentity, Released, RootRule, SESSION_SPAN, StateDirFault,
-    StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown, VFIO_MODULES, VfioPosture, WcError,
-    WcManifest, admit_state_dir, drive_above, escaped_path, identities, is_cache_volume, is_eni_id,
-    is_serial, is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of,
-    shell_word,
+    EniRequest, HeldDirectory, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
+    LOCK_NAME, Left, MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine,
+    NOT_THE_WRITER, OtherRecord, PathFault, Rebound, RecordIdentity, Released, RootRule,
+    SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown,
+    VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, drive_above, escaped_path,
+    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path,
+    move_kept, one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
@@ -176,12 +176,14 @@ impl Slip {
 }
 
 fn printable(text: &str) -> String {
-    text.chars()
-        .map(|c| match c.is_control() {
-            true => c.escape_default().to_string(),
-            false => c.to_string(),
-        })
-        .collect()
+    let mut printed = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c.is_control() {
+            true => printed.extend(c.escape_default()),
+            false => printed.push(c),
+        }
+    }
+    printed
 }
 
 fn explain(slip: Option<Slip>) {
@@ -547,7 +549,10 @@ fn state_dir_refused(arguments: &Arguments, error: &io::Error) -> Option<Slip> {
     state_dir_slip(&arguments.state_dir, arguments.reads_record(), error)
 }
 
-fn state_dir_ready(arguments: &Arguments, owner: u32) -> Result<(), (String, Option<Slip>)> {
+fn state_dir_ready(
+    arguments: &Arguments,
+    owner: u32,
+) -> Result<HeldDirectory, (String, Option<Slip>)> {
     let state_dir = arguments.state_dir.as_path();
     let release = matches!(arguments.action, Action::Release);
     let ready = match release {
@@ -2907,11 +2912,14 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
     }
     // A directory another user can write, at or above the state directory,
     // could swap in a planted lock or mappings file, or redirect its creation.
-    if let Err((line, slip)) = state_dir_ready(&arguments, 0) {
-        eprintln!("kestrike-bind: {line}");
-        explain(slip);
-        return ExitCode::FAILURE;
-    }
+    let admitted = match state_dir_ready(&arguments, 0) {
+        Ok(admitted) => admitted,
+        Err((line, slip)) => {
+            eprintln!("kestrike-bind: {line}");
+            explain(slip);
+            return ExitCode::FAILURE;
+        }
+    };
     let binder = Binder {
         host,
         kernel: SysfsKernel,
@@ -2923,7 +2931,7 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
     let (result, kept) = match &arguments.action {
         Action::Release => {
             outlast_signals();
-            released_line(&binder, &arguments)
+            released_line(&binder, &admitted, &arguments)
         }
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
@@ -3098,18 +3106,19 @@ fn reported(
 /// which answers `None` for such a directory, and that answer is the line `nothing to release`.
 fn released_line(
     binder: &Binder<SysfsKernel>,
+    admitted: &HeldDirectory,
     arguments: &Arguments,
 ) -> (Result<String, BindError>, Vec<KeptStaging>) {
     if let Some(identity) = &arguments.identity {
-        let (released, kept) = binder.release_identified(&arguments.others, identity);
+        let (released, kept) = binder.release_identified(admitted, &arguments.others, identity);
         return (released.map(verdict), kept);
     }
     if let Some(volume) = &arguments.volume {
         let (released, kept) =
-            binder.release_expecting(&arguments.others, volume, arguments.detached);
+            binder.release_expecting(admitted, &arguments.others, volume, arguments.detached);
         return (released.map(verdict), kept);
     }
-    let (found, kept) = binder.release_found(&arguments.others);
+    let (found, kept) = binder.release_found(admitted, &arguments.others);
     let line = found.map(|found| match found {
         Some(released) => verdict(released),
         None => format!(
@@ -3986,7 +3995,7 @@ mod tests {
             peers: true,
             ..Given::default()
         };
-        let first = "kestrike-bind: choose one action; give --wc-manifest <file> with --volume <id> [--kind <ebs|nvme|hdd>] [--serial <text>], --eni <id> --peer <ipv4>..., or both, [--allow-no-iommu] [--earlier-boot] [--owner-file <file>]; or --release [--volume <id> [--detached] | --record <identity>]; or --move-kept with --state-dir <dir>; and optionally --state-dir <dir> and --other-state-dir <dir>...";
+        let first = "kestrike-bind: choose one action";
         let cases: [(&Given, &[&str], &[&str]); 6] = [
             (
                 &release,
@@ -9621,7 +9630,11 @@ mod tests {
         let owner = unsafe { libc::geteuid() };
         kestrike::bind::prepare_state_dir(&base, owner)
             .expect("premise: a private base of this user");
-        let dir = base.join(format!("state-{}-{name}", std::process::id()));
+        let mut drawn = [0; 8];
+        std::fs::File::open("/dev/urandom")
+            .and_then(|mut source| std::io::Read::read_exact(&mut source, &mut drawn))
+            .expect("premise: a name that no earlier run left");
+        let dir = base.join(format!("state-{:016x}-{name}", u64::from_ne_bytes(drawn)));
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
             .create(&dir)
             .expect("premise: a fresh directory of this case");
@@ -9635,6 +9648,12 @@ mod tests {
         };
         arguments.state_dir = state_dir.to_owned();
         arguments
+    }
+
+    fn admitted(arguments: &Arguments) -> HeldDirectory {
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let owner = unsafe { libc::geteuid() };
+        admit_state_dir(&arguments.state_dir, owner).expect("premise: this user's directory")
     }
 
     fn entries(dir: &Path) -> Vec<String> {
@@ -9655,7 +9674,8 @@ mod tests {
                 kernel: SysfsKernel,
                 state_dir: arguments.state_dir.clone(),
             };
-            let (result, kept) = released_line(&binder, &arguments);
+            let admitted = admitted(&arguments);
+            let (result, kept) = released_line(&binder, &admitted, &arguments);
             let report = located(&kept, &arguments.state_dir);
             let classes = EniClasses::default();
             std::process::exit(i32::from(reported(
@@ -9734,7 +9754,8 @@ mod tests {
                 kernel: SysfsKernel,
                 state_dir: arguments.state_dir.clone(),
             };
-            let (result, kept) = released_line(&binder, &arguments);
+            let admitted = admitted(&arguments);
+            let (result, kept) = released_line(&binder, &admitted, &arguments);
             let report = located(&kept, &arguments.state_dir);
             let classes = EniClasses::default();
             std::process::exit(i32::from(reported(
@@ -9786,6 +9807,77 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A release with `--record`, as the command parses it, over a standing record of this host and an earlier
+    /// boot. An identity that names another volume and one that names the record's volume at another address are
+    /// each refused as another record's, and the record keeps its bytes. A command that left the identity out of
+    /// the release fails both rows, and one that compared the volume alone fails the second. Both releases end
+    /// ahead of the first device lock.
+    #[test]
+    fn a_release_by_record_refuses_an_identity_that_the_standing_record_does_not_have() {
+        let Some((instance, boot)) = Host::system().shown_instance_and_boot() else {
+            let reason = "this host shows no instance ID and boot ID";
+            assert!(
+                std::env::var_os("KESTRIKE_REQUIRE_BODY").is_none(),
+                "not run where KESTRIKE_REQUIRE_BODY requires the case's body: {reason}"
+            );
+            eprintln!("not run: {reason}");
+            return;
+        };
+        let earlier = match boot.as_str() {
+            "6f2a9a1c-0000-4000-8000-000000000001" => "6f2a9a1c-0000-4000-8000-000000000002",
+            _ => "6f2a9a1c-0000-4000-8000-000000000001",
+        };
+        let bdf = "ffff:ff:1f.7";
+        let root = state_scratch("by-record");
+        let state = root.join("state");
+        std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
+            .create(&state)
+            .unwrap();
+        let path = state.join("mappings");
+        let record = Mappings {
+            instance,
+            boot: earlier.into(),
+            wc: approving(""),
+            nvme: Some(kestrike::bind::NvmeBinding {
+                volume: VOLUME.into(),
+                bdf: bdf.into(),
+                nsid: 1,
+                sector_size: 4096,
+                capacity: 1 << 40,
+                original_driver: "nvme".into(),
+                serial: "vol0123456789abcdef0".into(),
+                ..kestrike::bind::NvmeBinding::of_kind("ebs").expect("premise: the kind")
+            }),
+            eni: None,
+            marks: kestrike::bind::Marks::default(),
+        };
+        record.write(&path).expect("premise: the record");
+        let bytes = std::fs::read(&path).unwrap();
+        let own = format!("nvme.volume={VOLUME},nvme.bdf={bdf}");
+        let asked = [
+            format!("nvme.volume=vol-0fedcba9876543210,nvme.bdf={bdf}"),
+            format!("nvme.volume={VOLUME},nvme.bdf=ffff:ff:1e.7"),
+        ];
+        let ended = asked.each_ref().map(|identity| {
+            let state_dir = ["--release", "--state-dir", state.to_str().unwrap()];
+            let arguments = request(&[&state_dir[..], &["--record", identity]].concat());
+            let binder = Binder {
+                host: Host::system(),
+                kernel: SysfsKernel,
+                state_dir: state.clone(),
+            };
+            let (line, _) = released_line(&binder, &admitted(&arguments), &arguments);
+            let stands = std::fs::read(&path).is_ok_and(|now| now == bytes);
+            (line.map_err(|refused| refused.to_string()), stands)
+        });
+        std::fs::remove_dir_all(&root).unwrap();
+        let refused = asked.map(|identity| {
+            let line = format!("OtherIdentity {{ expected: \"{identity}\", recorded: \"{own}\" }}");
+            (Err(line), true)
+        });
+        assert_eq!(ended, refused, "(the release's end, the record stands)");
+    }
+
     #[test]
     fn a_release_of_a_state_directory_that_does_not_stand_is_refused_by_name_and_makes_nothing() {
         // SAFETY: `geteuid` has no caller-side safety preconditions.
@@ -9798,7 +9890,9 @@ mod tests {
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
             .create(&stands)
             .unwrap();
-        let admitted = state_dir_ready(&asked_at(&stands, true), owner).map_err(|(line, _)| line);
+        let admitted = state_dir_ready(&asked_at(&stands, true), owner)
+            .map(drop)
+            .map_err(|(line, _)| line);
         let within = entries(&stands);
         let file = dir.join("file");
         std::fs::write(&file, b"").unwrap();
@@ -9841,7 +9935,9 @@ mod tests {
         let refused = state_dir_ready(&asked_at(&below, false), owner);
         let made = entries(&dir);
         let last = dir.join("kb");
-        let ready = state_dir_ready(&asked_at(&last, false), owner).map_err(|(line, _)| line);
+        let ready = state_dir_ready(&asked_at(&last, false), owner)
+            .map(drop)
+            .map_err(|(line, _)| line);
         let mode = std::fs::metadata(&last)
             .map(|meta| meta.permissions().mode() & 0o7777)
             .ok();

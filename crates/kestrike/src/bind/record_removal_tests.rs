@@ -137,6 +137,8 @@ fn release_returns_a_directory_open_failure_after_the_unlink() {
         RecordStep::DirectoryOpen,
         libc::EMFILE,
         &[
+            (RecordStep::Rename, None),
+            (RecordStep::Probe, None),
             (RecordStep::Unlink, None),
             (
                 RecordStep::DirectoryOpen,
@@ -152,6 +154,8 @@ fn release_returns_a_directory_sync_failure_after_the_unlink() {
         RecordStep::DirectorySync,
         libc::EIO,
         &[
+            (RecordStep::Rename, None),
+            (RecordStep::Probe, None),
             (RecordStep::Unlink, None),
             (RecordStep::DirectoryOpen, None),
             (RecordStep::DirectorySync, Some(Scripted::Errno(libc::EIO))),
@@ -275,7 +279,11 @@ fn a_refused_unlink_returns_its_error_with_the_file_in_place() {
     );
     assert_eq!(
         released.reached,
-        [(RecordStep::Unlink, Some(Scripted::Errno(libc::EACCES)))],
+        [
+            (RecordStep::Rename, None),
+            (RecordStep::Probe, None),
+            (RecordStep::Unlink, Some(Scripted::Errno(libc::EACCES))),
+        ],
         "a refused unlink ends the removal"
     );
     assert_eq!(
@@ -314,11 +322,13 @@ fn a_release_with_no_fault_returns_ok_and_removes_the_record() {
     assert_eq!(
         released.reached,
         [
+            (RecordStep::Rename, None),
+            (RecordStep::Probe, None),
             (RecordStep::Unlink, None),
             (RecordStep::DirectoryOpen, None),
             (RecordStep::DirectorySync, None),
         ],
-        "the removal unlinks, then opens and syncs the directory"
+        "the removal moves the record, looks at it and unlinks it, then opens and syncs the directory"
     );
     assert_eq!(
         released.eni,

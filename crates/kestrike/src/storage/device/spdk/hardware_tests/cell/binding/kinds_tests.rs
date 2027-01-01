@@ -4798,7 +4798,7 @@ fn behind_its_own_bind_the_guard_refuses_a_show_at_the_window_s_end_and_a_link_l
     use crate::bind::ahead_of;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
-    const OPENED: &str = "identityField";
+    const OPENED: &str = "serial";
     let passes = |read_us: &Arc<AtomicU64>, us: u64| {
         let read_us = Arc::clone(read_us);
         ahead_of(OPENED, move || read_us.store(us, Ordering::SeqCst))

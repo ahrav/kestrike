@@ -2,11 +2,13 @@
 //! step forced to fail, refused postures and groups, unreadable host state,
 //! the owner lock, and release restoring exactly the recorded state.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::symlink;
 use std::path::Path;
+use std::rc::Rc;
 
 use super::binder::{
     BindError, BindRequest, Binder, DeviceState, EarlierBoot, EniRequest, OtherRecord, Released,
@@ -22,6 +24,7 @@ use super::fixture::{
     release,
 };
 use super::group::{CONTAINER_SET, VIABLE};
+use super::held_directory::HeldDirectory;
 use super::host::{Host, Kernel};
 use super::identity::{ControllerIdentity, IdentityError};
 use super::kind::{DeviceKind, DeviceRequest};
@@ -43,6 +46,10 @@ pub(super) fn new_binder(fixture: &Fixture) -> Binder<FakeKernel> {
         kernel: FakeKernel::new(&fixture.host),
         state_dir: fixture.state_dir(),
     }
+}
+
+pub(super) fn held_state<K: Kernel>(binder: &Binder<K>) -> HeldDirectory {
+    HeldDirectory::open(&binder.state_dir).unwrap()
 }
 
 /// Binds `volume` alone under the fixture's approved write-combining module.
@@ -5787,36 +5794,6 @@ fn a_detour_tree_made_under_a_group_writable_umask_keeps_its_root_private() {
     );
 }
 
-/// `answer_reads` replaces the file at `path` with a FIFO that holds `first` and has a writer, so the first read's
-/// open returns at once.
-fn answer_reads(path: &std::path::Path, first: &'static [u8]) -> std::thread::JoinHandle<()> {
-    use std::io::Write;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    let (path, later) = (path.to_owned(), path.with_extension("later"));
-    fs::rename(&path, &later).unwrap();
-    let name = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `name` is a NUL-terminated path; the call keeps no pointer.
-    assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
-    let mut pipe = fs::File::options()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .unwrap();
-    pipe.write_all(first).unwrap();
-    std::thread::spawn(move || {
-        let mut unread: libc::c_int = 1;
-        while unread > 0 {
-            assert!(later.exists(), "no read took {first:?} from the pipe");
-            std::thread::sleep(std::time::Duration::from_millis(1));
-            // SAFETY: `FIONREAD` stores the pipe's unread byte count in `unread`.
-            let read = unsafe { libc::ioctl(pipe.as_raw_fd(), libc::FIONREAD, &mut unread) };
-            assert_eq!(read, 0, "{}", io::Error::last_os_error());
-        }
-        fs::rename(&later, &path).unwrap();
-    })
-}
-
 /// [`start_one_test_polled`] sets the environment variable named by `RELEASE_BASE` to the child's scratch base.
 const RELEASE_BASE: &str = "KESTRIKE_RELEASE_CASE_BASE";
 
@@ -6333,12 +6310,23 @@ fn release_does_not_verify_an_override_it_could_not_read() {
             let binder = new_binder(&fixture);
             bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
             let override_file = fixture.host.pci(ENI_BDF).join("driver_override");
-            let (started, feeder) = std::sync::mpsc::channel();
-            binder.kernel.after_write.replace(Some((
-                "0000:00:06.0/driver_override=\n",
-                Box::new(move || started.send(answer_reads(&override_file, first)).unwrap()),
-            )));
+            let later = override_file.with_extension("later");
+            let (stands, back) = (later.clone(), Rc::new(Cell::new(None)));
+            let kept = back.clone();
+            let shown_once = move || {
+                fs::rename(&override_file, &later).unwrap();
+                fs::write(&override_file, first).unwrap();
+                let returned = move || fs::rename(&later, &override_file).unwrap();
+                kept.set(Some(super::replay_control::ahead_of(
+                    "driver_override",
+                    returned,
+                )));
+            };
+            let cleared = "0000:00:06.0/driver_override=\n";
+            (binder.kernel.after_write).replace(Some((cleared, Box::new(shown_once))));
             let refused = binder.release(&[]);
+            drop(back.take());
+            assert!(!stands.exists(), "premise: {first:?} is read once");
             assert!(
                 matches!(
                     refused,
@@ -6351,18 +6339,6 @@ fn release_does_not_verify_an_override_it_could_not_read() {
                 "{first:?}: {refused:?}"
             );
             assert!(mappings_path(&fixture.state_dir()).exists(), "{first:?}");
-            drop((binder, fixture));
-            let feeder = feeder.recv().unwrap();
-            let bound = std::time::Duration::from_secs(10);
-            let until = std::time::Instant::now() + bound;
-            while !feeder.is_finished() {
-                assert!(
-                    std::time::Instant::now() < until || feeder.is_finished(),
-                    "{first:?}: the feeder's thread has not ended {bound:?} behind the first read"
-                );
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-            feeder.join().unwrap();
         }
     });
 }
@@ -7918,23 +7894,23 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
         names.sort();
         names
     };
-    let found = kind(binder.release_found(&[]).0);
+    let found = kind(binder.release_found(&held_state(&binder), &[]).0);
     let unmade = entries();
     let kept = kind(binder.release_kept(&[]).0.map(Some));
     let plain = kind(binder.release(&[]).map(|()| None));
-    let locked = (kind(binder.release_found(&[]).0), entries());
+    let locked = (
+        kind(binder.release_found(&held_state(&binder), &[]).0),
+        entries(),
+    );
     let holder = super::fixture::acquired_once_free(&fixture.state_dir()).unwrap();
-    let beside = binder.release_found(&[]).0;
+    let beside = binder.release_found(&held_state(&binder), &[]).0;
     drop(holder);
-    let mut away = new_binder(&fixture);
-    away.state_dir = fixture.state_dir().join("away");
-    let unopened = away.release_found(&[]).0;
     let record = mappings_path(&fixture.state_dir());
     symlink(fixture.state_dir().join("absent"), &record).unwrap();
-    let over_a_link = binder.release_found(&[]).0;
+    let over_a_link = binder.release_found(&held_state(&binder), &[]).0;
     fs::remove_file(&record).unwrap();
     bind_volume(&binder, VOLUME, ALLOWLISTED).unwrap();
-    let bound = kind(binder.release_found(&[]).0);
+    let bound = kind(binder.release_found(&held_state(&binder), &[]).0);
     assert_eq!(
         (found, kept, plain, bound),
         (
@@ -7959,10 +7935,6 @@ fn a_release_of_a_directory_with_no_record_is_told_apart_only_to_the_caller_that
         matches!(&beside, Err(BindError::Lock(held)) if held.kind() == io::ErrorKind::WouldBlock),
         "release_found beside a held lock in a directory with no record: {beside:?}"
     );
-    assert!(
-        matches!(&unopened, Err(BindError::Lock(lost)) if lost.kind() == io::ErrorKind::NotFound),
-        "release_found of a state directory that does not stand: {unopened:?}"
-    );
 }
 
 /// The state directory starts empty. With either `nfs` or `unreadable_type`, `release_found` returns the owner
@@ -7973,7 +7945,7 @@ fn a_release_of_a_vacant_directory_on_a_refused_file_system_answers_the_lock_s_r
     let binder = new_binder(&fixture);
     for reader in [nfs as super::binder::TypeReader, unreadable_type] {
         super::binder::STAND_IN_TYPE.set(Some(reader));
-        let found = binder.release_found(&[]).0;
+        let found = binder.release_found(&held_state(&binder), &[]).0;
         super::binder::STAND_IN_TYPE.set(None);
         let denied = io::ErrorKind::PermissionDenied;
         assert!(
@@ -8013,8 +7985,9 @@ const EARLIER_RECORD_SHA256: &str =
 
 /// THE RELEASE'S RECORD: a release returns the SHA-256 of exactly the bytes it decoded under the owner lock,
 /// and of no earlier and no later read. Another record stands under the record's name until the step that
-/// reads it under the lock, and a copy of that other record is renamed over the name once the locked read has
-/// pinned its file. So a release that reported the digest of a read ahead of that step, or of a second read
+/// reads it under the lock, and a copy of that other record takes the name once the locked read has pinned its
+/// file, until the record's own file is back there ahead of the removal. So a release that reported the digest
+/// of a read ahead of that step, or of a second read
 /// by the name behind the pin, would return the other record's, and one that reported the digest of the
 /// decoded record written again would return that of other bytes than the file held.
 #[test]
@@ -8027,13 +8000,20 @@ fn a_release_returns_the_sha256_of_the_record_bytes_it_decoded_under_the_owner_l
     record_at(&path, &other).unwrap();
     record_at(&staged, &other).unwrap();
     let (at, from) = (path.clone(), staged.clone());
+    let read = fixture.root.join("read-record");
+    let back = Rc::new(Cell::new(None));
+    let kept = back.clone();
     let ahead = super::replay_control::ahead_of("readRecord", move || {
         fs::write(&at, EARLIER_RECORD).unwrap();
-        let renamed = Box::new(move || fs::rename(&from, &at).unwrap());
-        super::held_directory::PINNED.set(Some(renamed));
+        super::held_directory::PINNED.set(Some(Box::new(move || {
+            fs::rename(&at, &read).unwrap();
+            fs::rename(&from, &at).unwrap();
+            let returned = move || fs::rename(&read, &at).unwrap();
+            kept.set(Some(super::replay_control::ahead_of("unlink", returned)));
+        })));
     });
     let released = binder.release_digested(&[], None).0;
-    drop(ahead);
+    drop((ahead, back.take()));
     assert_eq!(
         released.map_err(|error| format!("{error:?}")),
         Ok((
@@ -9044,10 +9024,14 @@ fn make_state_dir_makes_the_last_component_alone_under_a_parent_that_stands() {
     let scratch = private_scratch("make-state-dir");
     let (root, owner) = (scratch.path().to_owned(), euid());
     let made = root.join("made");
-    let first = super::binder::make_state_dir(&made, owner).map_err(|error| error.kind());
+    let first = super::binder::make_state_dir(&made, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     let mode = fs::metadata(&made).map(|meta| meta.permissions().mode() & 0o7777);
     fs::write(made.join("kept"), b"kept").unwrap();
-    let again = super::binder::make_state_dir(&made, owner).map_err(|error| error.kind());
+    let again = super::binder::make_state_dir(&made, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     let kept = fs::read(made.join("kept")).ok();
     let below = root.join("absent").join("state");
     let refused = super::binder::make_state_dir(&below, owner);
@@ -9059,14 +9043,20 @@ fn make_state_dir_makes_the_last_component_alone_under_a_parent_that_stands() {
     let above_made = root.join("absent").exists();
     let file = root.join("file");
     fs::write(&file, b"").unwrap();
-    let over_a_file = super::binder::make_state_dir(&file, owner).map_err(|error| error.kind());
+    let over_a_file = super::binder::make_state_dir(&file, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     assert_eq!(
         (first, mode.ok(), again, kept.as_deref()),
         (Ok(()), Some(0o700), Ok(()), Some(&b"kept"[..])),
         "(a missing last component, its mode, the same directory again, the file it held)"
     );
     assert_eq!(
-        (refused.map_err(|error| error.kind()), named, above_made),
+        (
+            refused.map(drop).map_err(|error| error.kind()),
+            named,
+            above_made
+        ),
         (
             Err(std::io::ErrorKind::NotFound),
             Some(root.join("absent")),
@@ -9083,11 +9073,15 @@ fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
     let scratch = private_scratch("admit-state-dir");
     let (root, owner) = (scratch.path().to_owned(), euid());
     let absent = root.join("absent").join("state");
-    let refused = super::binder::admit_state_dir(&absent, owner).map_err(|error| error.kind());
+    let refused = super::binder::admit_state_dir(&absent, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     let made = [absent.exists(), root.join("absent").exists()];
     let stands = root.join("stands");
     fs::DirBuilder::new().mode(0o700).create(&stands).unwrap();
-    let admitted = super::binder::admit_state_dir(&stands, owner).map_err(|error| error.kind());
+    let admitted = super::binder::admit_state_dir(&stands, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     let entries = fs::read_dir(&stands).unwrap().count();
     let file = root.join("file");
     fs::OpenOptions::new()
@@ -9096,7 +9090,9 @@ fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
         .mode(0o600)
         .open(&file)
         .unwrap();
-    let a_file = super::binder::admit_state_dir(&file, owner).map_err(|error| error.kind());
+    let a_file = super::binder::admit_state_dir(&file, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     assert_eq!(
         (refused, made, admitted, entries, a_file),
         (
@@ -9515,7 +9511,11 @@ fn a_state_directory_that_a_call_makes_is_synced_into_its_parent_and_one_that_st
     };
     let synced = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
     let made = root.join("made");
-    let make = || super::binder::make_state_dir(&made, owner).map_err(|error| error.kind());
+    let make = || {
+        super::binder::make_state_dir(&made, owner)
+            .map(drop)
+            .map_err(|error| error.kind())
+    };
     let (first, reached) = scripted_run(&[], |_| {}, make);
     assert_eq!((first, steps(reached)), (Ok(()), synced.to_vec()));
     let (again, reached) = scripted_run(&[], |_| {}, make);
@@ -9570,7 +9570,11 @@ fn a_release_whose_directory_sync_failed_keeps_its_device_lock_until_a_later_rel
     assert!(failed && unlinked, "{first:?}, unlinked {unlinked}");
     assert_eq!(taken(), kept, "behind the sync that failed");
 
-    let (second, _) = scripted_run(&fails, |_| {}, || binder.release_found(&[]).0);
+    let (second, _) = scripted_run(
+        &fails,
+        |_| {},
+        || binder.release_found(&held_state(&binder), &[]).0,
+    );
     assert!(
         matches!(&second, Err(BindError::Mappings(MappingsError::Io(error)))
             if error.kind() != io::ErrorKind::NotFound),
@@ -9578,7 +9582,11 @@ fn a_release_whose_directory_sync_failed_keeps_its_device_lock_until_a_later_rel
     );
     assert_eq!(taken(), kept, "behind the second sync that failed");
 
-    let (third, reached) = scripted_run(&[], |_| {}, || binder.release_found(&[]).0);
+    let (third, reached) = scripted_run(
+        &[],
+        |_| {},
+        || binder.release_found(&held_state(&binder), &[]).0,
+    );
     let asked: Vec<RecordStep> = reached.into_iter().map(|(step, _)| step).collect();
     assert!(matches!(third, Ok(None)), "{third:?}");
     assert!(
@@ -9673,7 +9681,7 @@ fn a_bind_s_rollback_whose_directory_sync_failed_keeps_its_device_locks_until_a_
         "behind the removal whose sync failed"
     );
 
-    let released = binder.release_found(&[]).0;
+    let released = binder.release_found(&held_state(&binder), &[]).0;
     assert!(matches!(released, Ok(None)), "{released:?}");
     let freed = |bdf: &str| {
         super::fixture::device_acquired_once_free(&locks, bdf)

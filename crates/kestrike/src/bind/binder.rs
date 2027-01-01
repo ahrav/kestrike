@@ -20,7 +20,8 @@
 //! the crate (`Binder::release_digested`), the SHA-256 of exactly the bytes
 //! it decoded under the owner lock, taken in the call that decoded them, and
 //! of no earlier and no later read of the record. `release`, `release_kept`,
-//! `release_expecting` and `kestrike-bind` report no digest.
+//! `release_expecting`, `release_identified` and `kestrike-bind` report no
+//! digest.
 //!
 //! A caller inside the crate can give that call the digest of the record it
 //! expects. The release compares it with the digest of its locked read
@@ -29,8 +30,9 @@
 //! device lock, driver write, network restore and the record's unlink: a
 //! release that is given an expected digest changes no driver, network
 //! state or record unless the record it decoded under the owner lock has
-//! that digest. `release`, `release_kept`, `release_expecting` and
-//! `kestrike-bind` give no expected digest. `release`, `release_kept` and a
+//! that digest. `release`, `release_kept`, `release_expecting`,
+//! `release_identified` and `kestrike-bind` give no expected digest.
+//! `release`, `release_kept` and a
 //! `kestrike-bind` release with neither `--volume` nor `--record` release the
 //! record their state directory holds at the locked read, while
 //! `release_expecting` and `kestrike-bind --release --volume` release it only
@@ -376,8 +378,9 @@ pub enum BindError {
     /// owner lock has another SHA-256 (THE RELEASE'S RECORD). That release
     /// took no device lock, wrote no driver file, restored no network state
     /// and kept the record. No public call gives an expected digest, so
-    /// `release`, `release_kept`, `release_expecting` and `kestrike-bind`
-    /// return the variant for another owner's record alone.
+    /// `release`, `release_kept`, `release_expecting`, `release_identified`
+    /// and `kestrike-bind` return the variant for another owner's record
+    /// alone.
     RecordChanged {
         state_dir: PathBuf,
     },
@@ -678,6 +681,14 @@ enum Named<'n> {
     Record(&'n RecordIdentity),
 }
 
+/// A binder's own record, as one read under the owner lock gave it.
+struct OwnRecord {
+    mappings: Mappings,
+    sha256: String,
+    /// The file that was read. A release removes this file alone.
+    file: File,
+}
+
 /// Binds and releases the configured controller and dataplane ENI.
 pub struct Binder<K: Kernel> {
     pub host: Host,
@@ -773,10 +784,13 @@ impl Trusted {
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
     pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
+        self.judged(state_dir).map(|(path, _)| path)
+    }
+
+    fn judged(self, state_dir: &Path) -> Result<(PathBuf, File), Untrusted> {
         canonical_where(state_dir, |component, opened| {
             self.private(component, opened)
         })
-        .map(|(path, _)| path)
     }
 
     /// The walk applies [`canonical`](Self::canonical)'s checks but rejects paths at or below `/proc` by name before checking their owner or mode.
@@ -1394,22 +1408,29 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     private(state_dir)
 }
 
-pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
-    private_to(Trusted::read(owner)?, state_dir)?;
-    match fs::metadata(state_dir) {
-        Ok(found) if found.is_dir() => Ok(()),
-        Ok(_) => {
-            let fault = StateDirFault::Create(io::ErrorKind::AlreadyExists.into());
-            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
-        }
-        Err(error) => {
-            let fault = StateDirFault::Unexamined(PathFault::Unread, error);
-            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
-        }
-    }
+/// Judges `state_dir` as [`private_state_dir`] does and returns the directory that the judged walk ended at, held
+/// open. A caller that acts in the returned directory acts in the one that was judged, whatever takes its path.
+///
+/// # Errors
+///
+/// The errors of [`prepare_state_dir`] for a path that fails a rule, and a [`StateDirRefusal`] with
+/// `StateDirFault::Create` of kind `AlreadyExists` where the path leads to an entry that is no directory.
+pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<HeldDirectory> {
+    admitted(Trusted::read(owner)?, state_dir)
 }
 
-pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
+fn admitted(trusted: Trusted, state_dir: &Path) -> io::Result<HeldDirectory> {
+    let (_, held) = trusted.judged(state_dir).map_err(level_refused)?;
+    HeldDirectory::duplicate(held.as_fd()).map_err(|error| {
+        let fault = match error.raw_os_error() {
+            Some(libc::ENOTDIR) => StateDirFault::Create(io::ErrorKind::AlreadyExists.into()),
+            _ => StateDirFault::Unexamined(PathFault::Unread, error),
+        };
+        StateDirRefusal::new(state_dir.to_owned(), fault).into()
+    })
+}
+
+pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<HeldDirectory> {
     use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
     let above = match state_dir.parent() {
@@ -1436,7 +1457,7 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
         let fault = StateDirFault::Create(error);
         return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
     }
-    private_to(trusted, state_dir)
+    admitted(trusted, state_dir)
 }
 
 /// `named` syncs the parent of `made`, a directory its caller created, so that a power cut keeps the name ahead
@@ -1995,13 +2016,19 @@ impl<K: Kernel> Binder<K> {
         Ok((earlier.boot, mappings))
     }
 
-    fn own_record(&self, lock: &OwnerLock) -> Result<(Mappings, String), MappingsError> {
+    fn own_record(&self, lock: &OwnerLock) -> Result<OwnRecord, MappingsError> {
         let directory = lock.directory();
-        let pin = directory.pinned(OsStr::new(MAPPINGS_NAME));
-        let pin = pin.map_err(MappingsError::Io)?;
+        let file = directory.placed(OsStr::new(MAPPINGS_NAME));
+        let file = file.map_err(MappingsError::Io)?;
         let trusted = Trusted::of_held(directory).map_err(MappingsError::Io)?;
         let named = mappings_path(&self.state_dir);
-        trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&pin, rule))
+        let (mappings, sha256) =
+            trusted.ruled(&named, |rule| OwnerLock::mappings_digested_of(&file, rule))?;
+        Ok(OwnRecord {
+            mappings,
+            sha256,
+            file,
+        })
     }
 
     fn earlier_record(
@@ -2009,8 +2036,8 @@ impl<K: Kernel> Binder<K> {
         request: &BindRequest<'_>,
         lock: &OwnerLock,
     ) -> Result<Mappings, BindError> {
-        let (record, _) = checkpoint::step("readRecord", "", || self.own_record(lock))
-            .map_err(BindError::Mappings)?;
+        let read = checkpoint::step("readRecord", "", || self.own_record(lock));
+        let record = read.map_err(BindError::Mappings)?.mappings;
         let (instance, boot) = self.host.shown_instance_and_boot().ok_or(BindError::Host)?;
         match record.check_current(&instance, &boot) {
             Ok(()) => return Err(BindError::EarlierRecord(EarlierRecord::ThisBoot)),
@@ -2216,7 +2243,7 @@ impl<K: Kernel> Binder<K> {
                 return Err(unkept(error));
             };
             let error = earlier_again(earlier, &error).err().unwrap_or(error);
-            let kept = (self.own_record(lock)).is_ok_and(|(kept, _)| kept.boot == earlier.boot);
+            let kept = (self.own_record(lock)).is_ok_and(|kept| kept.mappings.boot == earlier.boot);
             return Err(match kept {
                 true => BindError::EarlierKept {
                     error,
@@ -2513,8 +2540,10 @@ impl<K: Kernel> Binder<K> {
             let ahead = held.link_metadata(name);
             #[cfg(test)]
             super::replay_control::act_ahead_of("consultRead");
-            let read =
-                |rule: &dyn Fn(&fs::Metadata) -> bool| Mappings::read_in_where(&held, name, rule);
+            let read = |rule: &dyn Fn(&fs::Metadata) -> bool| {
+                let placed = held.placed(name).map_err(MappingsError::Io)?;
+                Mappings::read_pinned(name, &placed, rule)
+            };
             let mappings = match trusted.ruled(&mappings_path(state_dir), read) {
                 Ok(mappings) => Some(mappings),
                 Err(MappingsError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
@@ -2679,7 +2708,17 @@ impl<K: Kernel> Binder<K> {
         let eni = (mappings.eni.as_ref())
             .filter(|e| stands(&e.eni.bdf))
             .map_or(Ok(()), |e| self.restore_eni(e, unbind(&e.eni.bdf)?));
-        nvme.and(eni)
+        let Err(second) = &eni else { return nvme };
+        nvme.map_err(|mut refused| {
+            if let BindError::Step { error, .. } = &mut refused
+                && let Some(first) = error
+            {
+                let both = format!("{first}, and the restore of the ENI: {second}");
+                *first = io::Error::new(first.kind(), both);
+            }
+            refused
+        })?;
+        eni
     }
 
     fn restore_eni(&self, binding: &EniBinding, unbind: VfioUnbind<'_>) -> Result<(), BindError> {
@@ -3169,7 +3208,9 @@ impl<K: Kernel> Binder<K> {
     /// `vfio-pci` without a guard or any third driver, which then writes
     /// nothing for it; `Network` when the device of an ENI selected for restoration fails to
     /// return; or the failed step with the device's actual state. The
-    /// unlink runs only after the restore or the clear returns `Ok`. Every
+    /// removal of the record runs only after the restore or the clear returns `Ok`. It removes the file that the
+    /// release read under the lock and no other: where another file stands at the record's name by then, that one
+    /// stays and the release answers the `mappings` step with an error of kind `NotFound`. Every
     /// refusal and failure keeps the file, a failed unlink included, except
     /// a directory open or sync failing after the unlink, which returns its
     /// error as the `mappings` step with the file already removed.
@@ -3231,12 +3272,13 @@ impl<K: Kernel> Binder<K> {
     /// command.
     pub fn release_expecting(
         &self,
+        admitted: &HeldDirectory,
         others: &[PathBuf],
         volume: &str,
         detached: bool,
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
-        let (released, kept) =
-            self.release_naming(others, None, Some(Named::Volume(volume, detached)));
+        let named = Some(Named::Volume(volume, detached));
+        let (released, kept) = self.release_naming(Some(admitted), others, None, named);
         (released.map(|(released, _)| released), kept)
     }
 
@@ -3281,10 +3323,12 @@ impl<K: Kernel> Binder<K> {
     /// the release ahead of its restore and precedes its first driver write.
     pub fn release_identified(
         &self,
+        admitted: &HeldDirectory,
         others: &[PathBuf],
         identity: &RecordIdentity,
     ) -> (Result<Released, BindError>, Vec<super::KeptStaging>) {
-        let (released, kept) = self.release_naming(others, None, Some(Named::Record(identity)));
+        let named = Some(Named::Record(identity));
+        let (released, kept) = self.release_naming(Some(admitted), others, None, named);
         (released.map(|(released, _)| released), kept)
     }
 
@@ -3313,25 +3357,29 @@ impl<K: Kernel> Binder<K> {
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
-        self.release_naming(others, expected, None)
+        self.release_naming(None, others, expected, None)
     }
 
     /// `release_found` returns `Ok(None)` when the read of the mappings record and `link_metadata` on
-    /// `MAPPINGS_NAME` both return `NotFound` under the owner lock.
+    /// `MAPPINGS_NAME` both return `NotFound` under the owner lock. Like each release that takes `admitted`, it
+    /// locks that directory, which [`admit_state_dir`] judged, and refuses with `Lock` where the binder's state
+    /// directory names another one by then.
     pub fn release_found(
         &self,
+        admitted: &HeldDirectory,
         others: &[PathBuf],
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
-        if OwnerLock::vacant(&self.state_dir) {
+        if OwnerLock::vacant(admitted) {
             return (Ok(None), Vec::new());
         }
-        let (ended, kept) = self.release_read(others, None, None);
+        let (ended, kept) = self.release_read(Some(admitted), others, None, None);
         let found = ended.map(|found| found.ok().map(|(released, _)| released));
         (found, kept)
     }
 
     fn release_naming(
         &self,
+        admitted: Option<&HeldDirectory>,
         others: &[PathBuf],
         expected: Option<&str>,
         named: Option<Named<'_>>,
@@ -3339,7 +3387,7 @@ impl<K: Kernel> Binder<K> {
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
-        let (ended, kept) = self.release_read(others, expected, named);
+        let (ended, kept) = self.release_read(admitted, others, expected, named);
         let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
         (ended.and_then(|found| found.map_err(absent)), kept)
     }
@@ -3349,11 +3397,16 @@ impl<K: Kernel> Binder<K> {
     /// unlink.
     fn release_read(
         &self,
+        admitted: Option<&HeldDirectory>,
         others: &[PathBuf],
         expected: Option<&str>,
         named: Option<Named<'_>>,
     ) -> (Result<ReleaseRead, BindError>, Vec<super::KeptStaging>) {
-        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+        let acquire = || match admitted {
+            Some(held) => OwnerLock::acquire_held(held, &self.state_dir),
+            None => OwnerLock::acquire(&self.state_dir),
+        };
+        match checkpoint::step("owner", "", acquire) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
                 if let Err(marked) = self.unmarked(&lock) {
@@ -3363,9 +3416,7 @@ impl<K: Kernel> Binder<K> {
                 let looked = || lock.directory().link_metadata(OsStr::new(MAPPINGS_NAME));
                 let unrecorded = |error: &io::Error| error.kind() == io::ErrorKind::NotFound;
                 let ended = match read {
-                    Ok((mappings, digest)) => self
-                        .released(others, expected, named, lock, mappings, digest)
-                        .map(Ok),
+                    Ok(own) => self.released(others, expected, named, lock, own).map(Ok),
                     Err(MappingsError::Io(absent))
                         if unrecorded(&absent) && looked().is_err_and(|look| unrecorded(&look)) =>
                     {
@@ -3401,9 +3452,13 @@ impl<K: Kernel> Binder<K> {
         expected: Option<&str>,
         named: Option<Named<'_>>,
         lock: OwnerLock,
-        mappings: Mappings,
-        record_sha256: String,
+        own: OwnRecord,
     ) -> Result<(Released, String), BindError> {
+        let OwnRecord {
+            mappings,
+            sha256: record_sha256,
+            file,
+        } = own;
         if expected.is_some_and(|expected| expected != record_sha256) {
             return Err(BindError::RecordChanged {
                 state_dir: self.state_dir.clone(),
@@ -3495,8 +3550,8 @@ impl<K: Kernel> Binder<K> {
             on(bdf, VFIO) || self.host.driver_override(bdf).flatten().as_deref() == Some(VFIO)
         };
         let carried = |n: &NvmeBinding| {
-            let found = self.carrier(n).and_then(Result::ok);
-            found.is_some_and(|found| found.bdf == n.bdf && found.serial == n.serial)
+            let function = self.function(&n.bdf);
+            function.is_ok_and(|function| self.shows_serial(n, &function).is_ok())
         };
         let (on, moved, carried) = (&on, &moved, &carried);
         let nvme_held = (mappings.nvme.as_ref()).map(|n| {
@@ -3539,7 +3594,7 @@ impl<K: Kernel> Binder<K> {
         // The record goes before the device locks, so a bind that takes a
         // released device's lock finds no stale record of it.
         let (directory, record) = (lock.directory(), OsStr::new(MAPPINGS_NAME));
-        let discarded = checkpoint::step("unlink", "", || Mappings::discard_in(directory, record))
+        let discarded = checkpoint::step("unlink", "", || Mappings::discard_read(directory, &file))
             .map_err(|error| BindError::Step {
                 step: "mappings",
                 error: Some(error),

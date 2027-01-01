@@ -771,15 +771,9 @@ impl Host {
     /// the field's width. Every other character is part of the value that
     /// resolution compares with the lookup serial or a row's model,
     /// leading whitespace and a tab or no-break space before the padding
-    /// included. `None` for an unreadable file, one that is no
-    /// [`regular`](Self::regular) file or bytes outside UTF-8. A caller reads
-    /// every controller under its locks, so the open waits for no writer of a
-    /// pipe.
+    /// included. `None` for an unreadable file or bytes outside UTF-8.
     fn identity_field(path: &Path) -> Option<String> {
-        let file = Self::regular(path).ok()?;
-        #[cfg(test)]
-        super::replay_control::act_ahead_of("identityField");
-        Self::attribute_in(file).map(Self::unpadded)
+        Self::attribute(path).map(Self::unpadded)
     }
 
     fn unpadded(mut field: String) -> String {

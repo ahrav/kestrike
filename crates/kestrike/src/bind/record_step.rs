@@ -28,7 +28,9 @@ use std::io::{self, Write};
 /// standing under the record's name. Its removal
 /// ([`Mappings::remove_in`](super::Mappings::remove_in),
 /// [`Mappings::discard_in`](super::Mappings::discard_in)) unlinks the record,
-/// then opens and syncs its directory.
+/// then opens and syncs its directory. A release's removal
+/// (`Mappings::discard_read`) first moves the record to a name of its own
+/// ([`RecordStep::Rename`]) and looks at it there ([`RecordStep::Probe`]).
 ///
 /// The write for a caller that replaces the file it read
 /// (`Mappings::write_kept_over`) takes the record write's steps through

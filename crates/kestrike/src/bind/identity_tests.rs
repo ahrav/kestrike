@@ -27,6 +27,7 @@ use super::identity::{Controller, ControllerIdentity, IdentityError, TABLE_READ,
 use super::joined_threads::joined;
 use super::kind::{DeviceKind, DeviceRequest};
 use super::reading_label_tests::printed;
+use super::release_identity_tests::{PIPE_BYTES, full_pipe, unread};
 use super::replay_control::ahead_of;
 use super::rings::Kernel;
 use super::walk::{Directory, Node, Unanswered};
@@ -7534,6 +7535,18 @@ fn an_attribute_over_its_bound_is_unreadable_to_the_look_and_one_at_it_reads() {
     }
 }
 
+/// A pipe in the place of a device's `driver_override` is unreadable, and nothing reads from it. A release reads
+/// that file under its locks.
+#[test]
+fn a_pipe_in_the_place_of_an_override_is_unreadable_and_is_not_read() {
+    let fixture = Fixture::new(4096);
+    let file = fixture.host.pci(BDF).join("driver_override");
+    assert_eq!(fixture.host.driver_override(BDF), Some(None), "premise");
+    let pipe = full_pipe(&file);
+    assert_eq!(fixture.host.driver_override(BDF), None);
+    assert_eq!(unread(&pipe), PIPE_BYTES, "the read took bytes of the pipe");
+}
+
 #[test]
 fn a_fifo_in_a_bounded_read_s_place_reads_as_unreadable_without_blocking() {
     let fixture = Fixture::new(512);
@@ -11385,7 +11398,7 @@ fn a_listing_moved_away_during_its_scan_is_unverifiable() {
         fs::remove_dir_all(listing.join("nvme0")).unwrap();
         fs::write(listing.join("nvme1/serial"), "vol0cccccccccccccccc\n").unwrap();
         let (from, away) = (listing.clone(), fixture.host.sys.join("class/nvme-away"));
-        let opened = ahead_of("identityField", move || {
+        let opened = ahead_of("serial", move || {
             if moved {
                 fs::rename(&from, &away).unwrap();
             }
