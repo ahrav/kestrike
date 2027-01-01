@@ -1438,9 +1438,9 @@ fn loads(rules: Rules, nth: u32, act: Act) -> (World, Ends, Ruled) {
     (world, ends, ruled)
 }
 
-/// A takeover of A inside C's load: the reading it fell at, the commands that the exclusion and the abort ended, and
-/// C's ends.
-type Swept = (Option<u32>, (usize, usize), Ends);
+/// A takeover of A inside C's load: the reading it fell at, the commands that the exclusion and the abort ended, the
+/// deposing statuses that C's device delivered, and C's ends.
+type Swept = (Option<u32>, (usize, usize), Vec<DeviceStatus>, Ends);
 
 /// A's takeover at each reading at which a medium command of C's load waits, in turn, over a world each. The last
 /// entry is the load with no such reading left for the takeover.
@@ -1448,7 +1448,8 @@ fn sweep(rules: Rules) -> Vec<Swept> {
     let mut swept = Vec::new();
     for nth in 1.. {
         let (_, ends, ruled) = loads(rules, nth, Act::Takes(None));
-        swept.push((ruled.at, (ruled.excluded, ruled.aborted), ends));
+        let counts = (ruled.excluded, ruled.aborted);
+        swept.push((ruled.at, counts, ruled.deposing, ends));
         if ruled.at.is_none() {
             break;
         }
@@ -1460,16 +1461,19 @@ fn sweep(rules: Rules) -> Vec<Swept> {
 fn swept_past() -> Swept {
     let successor: Road = (c_host(), None, 6);
     let serves = Ends::serves(successor, RecoveryKind::Lineage, Label::Rerun);
-    (None, (0, 0), serves)
+    (None, (0, 0), Vec::new(), serves)
 }
 
 /// The sweep under the exclusion alone over a load of `length` readings. A takeover ahead of the last one cuts the
 /// load at the next command that C submits, and at the last one C submits no further command of the load.
 fn swept_by_exclusion(length: u32) -> Vec<Swept> {
     let back: Road = (a_host(), None, 8);
-    let cut = |nth| (Some(nth), (1, 0), load_cut(back, &TAKES_FROM_C));
+    let cut = |nth| {
+        let cut = load_cut(back, &TAKES_FROM_C);
+        (Some(nth), (1, 0), vec![conflict()], cut)
+    };
     let deposed = load_deposed(&TAKES_FROM_C);
-    let last = (Some(length), (0, 0), deposed);
+    let last = (Some(length), (0, 0), Vec::new(), deposed);
     (1..length).map(cut).chain([last, swept_past()]).collect()
 }
 
@@ -1491,7 +1495,8 @@ fn swept_by_exclusion(length: u32) -> Vec<Swept> {
 /// the reservation alone.
 ///
 /// The readings are an incarnation's [`Ends`], what stood behind the load as a [`Ruled`], and for a sweep one tuple a
-/// takeover: the reading it fell at, the commands the rule ended, and C's ends.
+/// takeover: the reading it fell at, the commands the rule ended, the deposing statuses that C's device delivered, and
+/// C's ends.
 #[test]
 fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_double_s_exclusion_rule()
  {
@@ -1555,7 +1560,10 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_that_load_by_the_doub
         swept_by_exclusion(length),
         "the sweep with the rule on"
     );
-    let deposed = |nth| (Some(nth), (0, 0), load_deposed(&TAKES_FROM_C));
+    let deposed = |nth| {
+        let deposed = load_deposed(&TAKES_FROM_C);
+        (Some(nth), (0, 0), Vec::new(), deposed)
+    };
     let unruled: Vec<_> = (1..=length).map(deposed).chain([swept_past()]).collect();
     assert_eq!(sweep(NEITHER), unruled, "the sweep with the rule off");
 }
@@ -1614,7 +1622,7 @@ fn a_predecessor_s_takeover_inside_a_successor_s_load_ends_the_command_in_flight
     assert_eq!(ruled, taken, "control: the exclusion ends nothing there");
 
     for rules in [ABORT, BOTH] {
-        let aborted = (1..=length).map(|nth| (Some(nth), (0, 1), cut()));
+        let aborted = (1..=length).map(|nth| (Some(nth), (0, 1), vec![preempted()], cut()));
         let aborted: Vec<_> = aborted.chain([swept_past()]).collect();
         assert_eq!(sweep(rules), aborted, "the sweep under {rules:?}");
     }
