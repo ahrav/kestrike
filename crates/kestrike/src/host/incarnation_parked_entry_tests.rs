@@ -56,6 +56,9 @@ enum End {
     /// The caller's hook applies these events to the authority and returns no exit, so the owner's state names
     /// the turn's exit.
     Events(Vec<Event>),
+    /// The caller's hook returns the exit this gives for the `(g, owner, E)` the shard record held ahead of the
+    /// incarnation.
+    Hook(fn(Target) -> Exit),
 }
 
 /// A warm restart that served and ended, as its host's agent read it.
@@ -105,6 +108,7 @@ fn served(end: End) -> Served {
         own: holder.instance.as_str().to_owned(),
         foreign: Arc::clone(&listed),
     };
+    let target = Target::of(&shard_now(&world.store));
     let mut ended = false;
     // The turn in which the agent first holds the serving entry ends the tenure's service, once.
     let mut once = move || serves() && !std::mem::replace(&mut ended, true);
@@ -126,6 +130,7 @@ fn served(end: End) -> Served {
             });
             applying = Some(applies);
         }
+        End::Hook(exit) => hooked = Some(Box::new(move |_| once().then(|| exit(target)))),
     }
     let parking = Rc::clone(&turn);
     let mut park = move || (parking.borrow_mut())();
@@ -204,4 +209,51 @@ fn a_served_tenure_that_parks_publishes_the_entry_of_an_authority_that_withdrew_
         let named = entries.filter(|entry| serves_under_a_park_or_a_hold(entry));
         assert_eq!(named.count(), 0, "{row}: an entry serves under the park");
     }
+}
+
+/// The third road of a served tenure to an exit that parks is the hook `incarnate` takes from its caller: the
+/// hook returns the exit on a serving turn, with the authority as it stands. The turn's ending status is built
+/// behind the hook from that authority, and the park publishes its entry under the phase `Parked`. The case
+/// holds each parked status and each sealed entry of such a park to a serving state other than `Serving`, for
+/// each of the three exits that park.
+#[test]
+fn a_tenure_its_hook_parks_while_its_authority_serves_publishes_no_entry_that_reads_serving() {
+    type Parks = fn(Target) -> Exit;
+    let retire: Parks = Exit::Retire;
+    let refused: Parks = |_| Exit::Refused(Refusal::Restart(restart::Check::Named));
+    let retired: Parks = |_| Exit::Retired;
+    let rows = [
+        ("retire", retire),
+        ("refused", refused),
+        ("retired", retired),
+    ];
+    let read = rows.map(|(row, exit)| {
+        let served = served(End::Hook(exit));
+        let ending = &served.ending;
+        assert!(ending.exit.parks(), "{row}: {:?}", ending.exit);
+        assert_eq!(ending.left, Some(Exit::Stopped), "{row}");
+        let (ahead, behind) = served.around_the_park();
+        let serving = (Some(Phase::Serving), Some(State::Serving));
+        assert!(
+            reported(ahead).contains(&serving),
+            "{row}: a report ahead of the park holds the serving owner's entry: {:?}",
+            reported(ahead)
+        );
+        let (taken, reported) = (taken(behind), reported(behind));
+        assert_eq!((taken.len(), reported.len()), PARK, "{row}");
+        for (step, (phase, _)) in taken.iter().chain(&reported).enumerate() {
+            assert_eq!(*phase, Some(Phase::Parked), "{row}: step {step}");
+        }
+        let serves = |(_, serving): &&Reading| *serving == Some(State::Serving);
+        let serve = taken.iter().chain(&reported).filter(serves).count();
+        let entries = behind.iter().flat_map(|(_, sealed)| sealed);
+        let named = entries.filter(|entry| serves_under_a_park_or_a_hold(entry));
+        (row, serve, named.count())
+    });
+    assert_eq!(
+        read,
+        [("retire", 0, 0), ("refused", 0, 0), ("retired", 0, 0)],
+        "for each exit of the hook: the parked statuses and sealed entries that read `Serving`, of ten, and \
+         the sealed entries the comparison names, of six"
+    );
 }
