@@ -4337,6 +4337,43 @@ fn a_path_through_procfs_is_refused_at_proc() {
     );
 }
 
+/// A preparation makes each missing level as an entry of the directory it judged and holds, so the level
+/// stands in the judged directory whatever its path names by then. An act at the end of the walk of the
+/// nearest existing ancestor renames that ancestor away and gives its name to another private directory: a
+/// preparation that made the levels by their paths would make them in the planted directory. The path leads
+/// into the planted directory by then, where no state directory stands, so the preparation is refused.
+#[test]
+fn a_preparation_makes_each_missing_level_below_the_directory_it_judged() {
+    use std::os::unix::fs::DirBuilderExt;
+    let scratch = private_scratch("held-parent");
+    let [judged, planted, aside] =
+        ["judged", "planted", "aside"].map(|name| scratch.path().join(name));
+    for directory in [&judged, &planted] {
+        fs::DirBuilder::new().mode(0o700).create(directory).unwrap();
+    }
+    let state = judged.join("missing").join("state");
+    let swapped = super::replay_control::ahead_of("walkEnd", {
+        let (judged, aside) = (judged.clone(), aside.clone());
+        move || {
+            fs::rename(&judged, &aside).unwrap();
+            fs::rename(&planted, &judged).unwrap();
+        }
+    });
+    let prepared = prepare_state_dir(&state, euid()).map_err(|error| error.kind());
+    drop(swapped);
+    assert!(aside.is_dir(), "the premise: the act ran");
+    assert_eq!(
+        (
+            fs::read_dir(&judged).unwrap().count(),
+            aside.join("missing").join("state").is_dir(),
+            prepared,
+        ),
+        (0, true, Err(io::ErrorKind::NotFound)),
+        "(the entries of the planted directory, which took the judged directory's name; the levels made in \
+         the judged directory; the preparation, whose path leads to no state directory by then)"
+    );
+}
+
 #[test]
 fn bind_refuses_before_any_write_when_the_original_override_cannot_be_read() {
     use std::os::unix::fs::PermissionsExt;
