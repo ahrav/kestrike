@@ -413,8 +413,10 @@ with the agent, which keeps it in memory.
   `entries.serving`; read the state actually reported. A missing `entries.serving` value does not qualify an entry for
   retirement by the `foreign-format` label alone. At a planned withdrawal, the outgoing owner of a handoff and an
   owner ending for a planned same-host restart share `planned` in `entries.withdrawal`. To tell the requested exits
-  apart, match `entries.exit.operation` to the id of the handoff or restart request for this shard. A roll started
-  without a request creates no exit operation id of its own.
+  apart, match `entries.exit.operation` to the id of the handoff or restart request for this shard. That id names the
+  last request that the owner accepted and no cause of the withdrawal. A roll started without a request creates no exit
+  operation id of its own, so behind a request whose status was previously reported as `resumed-*` at the same
+  tenure, such a roll can have made the withdrawal: record the reported cause as `planned` and lay it to no request.
 - **Expected invariant:** `entries.recovery.check` names one check of `restart::Check`, `takeover::Check` or
   `fresh::Check`, or is absent in three cases. While `entries.recovery.outcome` reads `running`: a check describes
   a refused attempt, and the entry `recovery-stuck` fires on is still running; step 3's last row routes it by its
