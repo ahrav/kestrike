@@ -253,9 +253,9 @@ escalate to `{escalation_owner}` with the rows.
   otherwise. Several claims can have that `zone` and
   `version`; only the one among the returned claims at that `zone` and `version` that names this execution
   and whose time shows it was recorded at this read under the lock
-  counts as its read-back. If it cannot complete that search or read back that claim through it, it leaves
-  the hold set,
-  releases the lock and stops. Either failure alone stops the run: where the search cannot be completed, the
+  counts as its read-back. If the run cannot complete that search or read back that claim through it, the run leaves
+  the hold set, releases the lock and stops. Either failure alone stops the run: where the search cannot be
+  completed, the
   stop on a failed read-back applies even where the search returned that claim. The same run records its end
   there only at its completion or its whole rollback, not when step 1 ends and the run continues; the completion or
   rollback names the same execution as the claim.
