@@ -12,7 +12,7 @@ control-plane calls are denied. They promise one behind that:
   same volume and generation.
 - A takeover inside the window disproves the run, and so do a host that
   activates one of those shards inside it, any owner's reply that decides a
-  request the run sends on one of them inside it, behind the host's stop, and a
+  request the run sends on one inside it, behind the report of the stop, and a
   shard not taken over by the end of an observation that the filled package
   fixes before the run while what its length assumes held. That observation is
   no shorter than the fence and the takeover behind it need.
@@ -92,7 +92,7 @@ for, and behind the last mark the standby's next read of its role and its
 takeover. The verdict on the stopped owner's own host adds no time there, since
 the fence ends the attach of an owner that reads live, unknown or lost alike.
 All of that is a floor. A provider can carry a detach out late, a call can go
-unanswered, the loop can wait for a processor between two calls until its tick
+unanswered, the loop can wait for a processor or a disk page until its tick
 is spent and then rightly defers (`Budget::in_tick`), and a listing can hold its
 reader's write back by that reader's own rule: `Zone::fences`, `ZoneLoop::end`,
 `ZoneLoop::release` and `Reconciler::mark_deposed` for the fence,
@@ -100,8 +100,8 @@ reader's write back by that reader's own rule: `Zone::fences`, `ZoneLoop::end`,
 length assumes, as the catalog lists it. A missing takeover disproves the run
 where all of that held for every call that was made, and leaves the clause
 unobserved where a part of it failed or was not observed. What the loop or the
-standby left undone although what it waits for stood and it had the processor
-for it is its own fault.
+standby left undone although what it waits for stood and nothing outside held
+it back is its own fault.
 The silent window and the stopped dwell count elsewhere: the loop reads a
 stopped host lost, and replaces it as a standby, only behind both. So the
 re-enrollment drain, whose budget is null today, has to hold both.
