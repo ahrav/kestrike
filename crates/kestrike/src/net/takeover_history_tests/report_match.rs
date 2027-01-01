@@ -2597,6 +2597,7 @@ fn a_capture_past_its_bound_is_no_evidence_of_an_unread_unit() {
     let refilled = serve_taken(&mut world, c_host(), |world, serving, outcome| {
         assert_eq!(outcome, MetadataOutcome::Open, "{name}");
         let read = serving.accepted;
+        assert!(read > 0, "{name}: the tenure read commands of the device");
         serving.control.rebase();
         for n in world.restored().into_iter().take(read as usize) {
             let (key, now) = (object_key(n), serving.time());
