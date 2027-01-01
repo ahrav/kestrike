@@ -255,7 +255,8 @@ beside them, only a build under the lab cfg, which no manifest, Cargo configurat
   displaced host, and its two writers read both records again ahead of their write (`reconcile::flip_pends`). The
   owner's mark closes the loss path until the takeover commits, and behind it the fence ends and marks every other
   displaced host. A naming of the spare that commits between that read and the write of the mark stands beside the
-  mark: the loss path then stays closed under `Alarm(Fence)` until the takeover commits, and no detach goes out.
+  mark: with one loop over the store the loss path then stays closed under `Alarm(Fence)` until the takeover
+  commits, and no detach goes out.
 - **A planned handoff.** The planned transfer of a serving tenure to its named standby: the owner drains,
   withdraws and writes the transfer (`crates/kestrike/src/failover/planned/machine.rs`, the module's
   documentation: "THE CUT RULE: the machine withdraws only on the acknowledgment of the certify it requested last, when the"
