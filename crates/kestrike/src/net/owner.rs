@@ -981,7 +981,7 @@ pub struct Owner<'s, 'a, 'm, P: Platform, D: Disk, T> {
     /// Receive batches and storage ticks the last turn ran.
     #[cfg(test)]
     turn_stages: (u32, u32),
-    /// Whether the last turn's PUT core admitted a placement as a run waiter under the cap.
+    /// Whether the last turn's PUT core admitted a placement as a run waiter under the cap. A claim that waits for the journal alone registers as one too, so it brings a maintenance call in that turn; it has no mark of its own and brings none in the turns behind it.
     run_wait_woke: bool,
     /// `pass_visits` counts read visits over the owner's lifetime: `.0` for the ended pass and `.1` for the grant pass.
     #[cfg(test)]

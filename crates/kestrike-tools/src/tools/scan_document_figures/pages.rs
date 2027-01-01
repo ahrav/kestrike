@@ -1,5 +1,6 @@
 //! [`page`] splits a document into sentences and table rows and records the active mark, if any, for each.
 
+use std::rc::Rc;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -43,7 +44,7 @@ impl Kind {
         format!("<!-- figures: {}{case} -->", self.word())
     }
 
-    fn read(line: &str) -> Option<Self> {
+    pub(super) fn read(line: &str) -> Option<Self> {
         let mark = line.strip_prefix("<!-- figures: ")?.strip_suffix(" -->")?;
         let (word, case) = mark
             .split_once(' ')
@@ -61,6 +62,9 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Part {
     pub line: usize,
+    /// Of a table's row, the sentence that introduces the table and the row of its heads, which the rows of the
+    /// table share. Empty for other text.
+    pub under: Rc<str>,
     pub text: String,
     pub reading: bool,
     pub mark: Option<Kind>,
@@ -83,6 +87,12 @@ static DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
 
 static ITEM: LazyLock<Regex> = LazyLock::new(|| compiled(r"^(?:[-*+]|\d{1,9}[.)])\s+"));
 
+static HEADING: LazyLock<Regex> = LazyLock::new(|| compiled(r"^#{1,6}(?:\s|$)"));
+
+/// The line under an underlined heading, or a rule.
+static UNDERLINE: LazyLock<Regex> =
+    LazyLock::new(|| compiled(r"^(?:=+|-+|(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})$"));
+
 static DELIMITER: LazyLock<Regex> =
     LazyLock::new(|| compiled(r"^\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?$"));
 
@@ -95,12 +105,14 @@ struct Reader {
     mark: Option<Kind>,
     prose: Vec<(usize, String)>,
     lead: String,
+    under: Rc<str>,
 }
 
 impl Reader {
     fn push(&mut self, line: usize, text: String, reading: bool) {
         self.page.parts.push(Part {
             line,
+            under: Rc::clone(&self.under),
             text,
             reading,
             mark: self.mark,
@@ -135,7 +147,11 @@ impl Reader {
     }
 
     fn table(&mut self, rows: &[(usize, String)]) {
-        let introduced = tells(&plain(&std::mem::take(&mut self.lead)));
+        let lead = std::mem::take(&mut self.lead);
+        let introduced = tells(&plain(&lead));
+        self.under = rows
+            .first()
+            .map_or_else(Rc::default, |(_, head)| format!("{lead}\n{head}").into());
         let mut heads: Vec<bool> = Vec::new();
         for (at, (line, row)) in rows.iter().enumerate() {
             if at == 1 {
@@ -162,6 +178,7 @@ impl Reader {
             }
             self.push(*line, row.clone(), reading);
         }
+        self.under = Rc::default();
     }
 }
 
@@ -214,33 +231,56 @@ fn fence(line: &str) -> Option<(char, usize)> {
 }
 
 fn ends_table(line: &str) -> bool {
-    line.is_empty() || line.starts_with("<!--") || line.starts_with('#') || fence(line).is_some()
+    line.is_empty()
+        || line.starts_with("<!--")
+        || HEADING.is_match(line)
+        || UNDERLINE.is_match(line)
+        || fence(line).is_some()
+}
+
+/// `placed` splits `line` into the depth of its quote, its indent behind the last quote sign and its text.
+fn placed(line: &str) -> (usize, usize, &str) {
+    let text = line.trim_start_matches([' ', '\t', '>']);
+    let ahead = &line[..line.len() - text.len()];
+    let indent = ahead.chars().rev().take_while(|sign| *sign != '>');
+    let indent = indent.map(|sign| if sign == '\t' { 4 } else { 1 }).sum();
+    (ahead.matches('>').count(), indent, text.trim_end())
 }
 
 pub fn page(text: &str) -> Page {
-    let lines: Vec<&str> = text
-        .lines()
-        .map(|line| line.trim_start_matches([' ', '\t', '>']).trim_end())
-        .collect();
+    let lines: Vec<(usize, usize, &str)> = text.lines().map(placed).collect();
     let mut reader = Reader::default();
-    let mut open: Option<(char, usize)> = None;
+    let mut open: Option<((char, usize), (usize, usize))> = None;
     let mut at = 0;
     while at < lines.len() {
-        let (number, line) = (at + 1, lines[at]);
+        let (number, (depth, indent, line)) = (at + 1, lines[at]);
+        let (before, _, above) = at.checked_sub(1).map_or((0, 0, ""), |above| lines[above]);
+        let marked = DIRECTIVE.is_match(above);
         at += 1;
-        let next = lines.get(at).copied().unwrap_or("");
-        if line.is_empty() {
-            reader.sentences();
+        let next = (lines.get(at).filter(|next| next.0 == depth)).map_or("", |next| next.2);
+        if open.is_some_and(|(_, (quoted, _))| depth < quoted) {
+            (open, reader.mark) = (None, None);
+        }
+        if open.is_none() && depth != before && !line.is_empty() {
+            if depth > before {
+                reader.sentences();
+            }
             reader.mark = None;
-        } else if let Some((sign, length)) = open {
-            if line.trim_start_matches(sign).is_empty() && line.len() >= length {
-                open = None;
-            } else {
+        }
+        if let Some(((sign, length), (quoted, least))) = open {
+            let signs = line.len() >= length && line.trim_start_matches(sign).is_empty();
+            if signs && depth == quoted && indent < least + 4 {
+                (open, reader.mark) = (None, None);
+            } else if !line.is_empty() {
+                // A list item that holds the block ends ahead of a line with less indent.
+                reader.mark = reader.mark.filter(|_| depth > quoted || indent >= least);
                 reader.push(number, words(line), reports(line));
             }
+        } else if line.is_empty() {
+            reader.sentences();
+            reader.mark = None;
         } else if DIRECTIVE.is_match(line) {
-            let block = !next.is_empty() && !next.starts_with('#') && fence(next).is_none();
-            let ahead = reader.prose.is_empty() && reader.mark.is_none() && block;
+            let ahead = reader.prose.is_empty() && reader.mark.is_none() && !next.is_empty();
             reader.sentences();
             match Kind::read(line) {
                 Some(kind) if ahead => reader.mark = Some(kind),
@@ -249,30 +289,35 @@ pub fn page(text: &str) -> Page {
         } else if let Some(opened) = fence(line) {
             reader.sentences();
             reader.lead.clear();
+            reader.mark = reader.mark.filter(|_| marked);
+            open = Some((opened, (depth, indent)));
+        } else if UNDERLINE.is_match(line) {
+            reader.sentences();
             reader.mark = None;
-            open = Some(opened);
         } else if line.contains('|') && next.contains('|') && DELIMITER.is_match(next) {
             reader.sentences();
             let first = at - 1;
-            while at < lines.len() && !ends_table(lines[at]) {
+            let held = |row: &(usize, usize, &str)| row.0 == depth && !ends_table(row.2);
+            while lines.get(at).is_some_and(held) {
                 at += 1;
             }
             let rows: Vec<(usize, String)> = (first..at)
-                .map(|row| (row + 1, words(lines[row])))
+                .map(|row| (row + 1, words(lines[row].2)))
                 .collect();
             reader.table(&rows);
         } else {
             let item = ITEM.find(line).map_or(0, |found| found.end());
-            let heading = line.starts_with('#');
+            let heading = HEADING.is_match(line);
             if item > 0 || heading {
                 reader.sentences();
             }
             if heading {
-                reader.mark = None;
+                reader.mark = reader.mark.filter(|_| marked);
             }
             reader.prose.push((number, words(&line[item..])));
             if heading {
                 reader.sentences();
+                reader.mark = None;
             }
         }
     }

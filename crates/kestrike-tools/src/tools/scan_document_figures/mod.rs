@@ -57,6 +57,11 @@ const OPTIONS: [Opt; 4] = [
     },
 ];
 
+/// Whether `line` is one of the marks that free a figure, with nothing ahead of it and nothing behind it.
+pub fn is_mark(line: &str) -> bool {
+    Kind::read(line).is_some()
+}
+
 fn help() -> String {
     let kinds: Vec<String> = Kind::ALL.into_iter().map(Kind::mark).collect();
     format!(
@@ -68,7 +73,9 @@ fn help() -> String {
          where it moved or is wrapped anew. With no BASE no text is free.\n\n\
          A push publishes each of its commits. With --at the tool judges COMMIT, a commit on the way\n\
          to HEAD, in the place of HEAD: the figures that its parents, the merge base and HEAD do not\n\
-         hold under docs/, so one that a later commit took out again.\n\n\
+         hold under docs/, so one that a later commit took out again. A table row held by a\n\
+         parent or HEAD frees it only under the same head and behind the same sentence ahead of the\n\
+         table, and a figure of a parent frees it only under the same mark.\n\n\
          A sentence is refused where it holds a time, a rate or a share in digits and its wording\n\
          tells of a run: a verb of the past, or a word such as reading or percentile. A table row is\n\
          refused where a cell holds such a sentence, and where the head of a column or the sentence\n\
@@ -77,7 +84,9 @@ fn help() -> String {
          rate or miss rate is one too, where it counts nothing. Code spans, link targets, dates,\n\
          ordinals and versions hold no number; a unit alone in a code span is read as a unit.\n\n\
          A mark frees a figure that no run read. It stands on a line of its own directly ahead of a\n\
-         paragraph or a table and holds to the next blank line or fenced block. It is one of\n  \
+         paragraph, a table, a heading or a fenced block. It holds for that one heading or fenced\n\
+         block, and ahead of a paragraph or a table to the next blank line, heading or fenced block.\n\
+         An underline, a rule and a change of a quote's depth end it too. It is one of\n  \
          {}\n\
          and says that the figure is\n  \
          bound          a number that the code or a stated configuration fixes\n  \
@@ -149,8 +158,8 @@ fn compare(environ: &Environ, range: &Range<'_>) -> Result<Compared, String> {
         return compared(&start, &free, &head);
     };
     let at = commit(&start, "--at", at)?;
-    free.judged = parents(&start, &at)?;
-    free.judged.push(head);
+    free.parents = parents(&start, &at)?;
+    free.tip = Some(head);
     compared(&start, &free, &at)
 }
 
@@ -174,8 +183,8 @@ fn cures(read: &Compared, passing: bool) -> Vec<String> {
         cures.push(format!(
             "take each figure that a run read out of the page and say what holds without it; for a \
              figure that no run read, set one of {} on a line of its own directly ahead of the \
-             paragraph or the table; simulated names the committed case that gives the figure again, \
-             digit for digit, at each start",
+             paragraph, the table, the heading or the fenced block; simulated names the committed case \
+             that gives the figure again, digit for digit, at each start",
             kinds.join(", ")
         ));
     }
@@ -187,7 +196,8 @@ fn cures(read: &Compared, passing: bool) -> Vec<String> {
     }
     if refused(Verdict::Untaken) {
         cures.push(format!(
-            "write a mark as one of {}, on a line of its own directly ahead of a paragraph or a table",
+            "write a mark as one of {}, on a line of its own directly ahead of a paragraph, a table, a \
+             heading or a fenced block",
             kinds.join(", ")
         ));
     }
@@ -196,8 +206,8 @@ fn cures(read: &Compared, passing: bool) -> Vec<String> {
     }
     if passing && !cures.is_empty() {
         cures.push(
-            "a later commit holds none of these lines, and a push still publishes this one: rewrite the \
-             commit, or join it with the later one"
+            "a later commit holds none of these lines as they stand here, and a push still publishes this \
+             one: rewrite the commit, or join it with the later one"
                 .to_owned(),
         );
     }

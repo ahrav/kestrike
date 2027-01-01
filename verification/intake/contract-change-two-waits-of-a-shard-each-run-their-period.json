@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-two-waits-of-a-shard-each-run-their-period",
+  "kind": "contract-change",
+  "changed": "Two records of the fleet's histories. fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure: a view period of the standby waits that finds the record's running standby beside a waiting process whose host the record names owner steps both waits, each a process of its own host. Before this change it stepped the standby's alone and ended the other's with no role read, and the host log listed the tick (HostLog::dropped_targets). That list is gone, so a host run's digest covers every field of its host log. The fleet's identity tag moves to v128, since a history that reached such a tick runs otherwise. planned-handoff-fault-cells-resume-in-place-restart-once-or-hand-the-shard-over: its limit on a target that alone loses the store behind its admission now names the cases that run it, where it gave a reading of the code.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "fleet-host-loss-takes-each-lost-shard-over-on-its-named-standby-with-one-owner-per-tenure",
+    "reason": "Its invariant states the digest's cover with no exception, and the renamed digest test asserts it. The case a_view_period_steps_the_record_s_standby_and_the_named_owner_that_waits_beside_it holds both waits, and the two cases of the target without its store hold what follows."
+  }
+}

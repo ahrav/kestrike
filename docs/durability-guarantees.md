@@ -679,6 +679,7 @@ waiting for its INSERT when the owner closes, the next start does not recover th
 teardown was `Stopped` and teardown returned the owner's parts with a count, `TAIL_LEFT` includes that fill
 along with the records in pending journal blocks.
 
+<!-- figures: bound -->
 | Loss | What is lost | Recorded cause | Stating places |
 | --- | --- | --- | --- |
 | Damage that a recovery reader meets | By the action of the damage's row in the corruption table. | The row's label and, where the table gives the row one, its class label. The rows: the root rows, the activation rows, the `header-` rows, `unit-header`, `unit-chunk`, `unit-data-content`, `unit-count`, `unit-0-counts`, `unit-unread`, `slot-contradiction`, `slot-repeat`, `block-header`, `block-chunk`, `block-content`, `block-unread`, `suffix-damage`, `suffix-tail`, `suffix-closed`, `suffix-dropped`, `guard-refusal`, `attach-unreadable`, `attach-stale-write`, `attach-other-encoding` and `withheld-entry`. | `crates/kestrike/src/storage/recovery/mod.rs`, the corruption table's lead, states the three actions: "`recover` proceeds and loses nothing beyond what the damage destroyed", "`skip` yields nothing from the damaged unit", and "`refuse` ends the load or the attach with a typed outcome and installs nothing". |

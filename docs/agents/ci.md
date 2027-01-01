@@ -3976,7 +3976,15 @@ row per `r8gb` size, `aarch64-r8gb-4xlarge-ebs` and
 envelope but for `eni` and the network function of `devices`, and the two
 aarch64 rows hold every envelope field
 empty, so no profile credits until the platform owner fills a row and sets
-`supported`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
+`supported`. The platform owner is the lead whose session is to run a row's
+profiles. The mark shows no pass: the lane refuses a profile on an unsupported
+row ahead of its build, so the mark opens the runs, and each credit rests on the
+receipts of its own run. The owner sets it once at least one profile `runs` on
+the row and every field of the envelope is filled: what a host shows is read from
+a host of its instance type, and each authority and each disposable resource is
+named by the one who may grant it. A second reader who took none of those
+readings has compared the row with them. The change that sets the mark names what
+stays `pending`. A row's envelope includes `cpu_family`, the raw `/proc/cpuinfo`
 identity lines (`CPU implementer` and `CPU part` on aarch64, `vendor_id`,
 `cpu family` and `model` on x86_64), which the host must report exactly. Each
 profile names a disposition on every row: `runs`, `pending` while the
@@ -8348,7 +8356,9 @@ judged whole, with no text free. A push publishes each commit it sends, so the
 tool also judges each sent commit below the tip that changes a path under
 `docs/`, for the figures that neither its parents nor the base nor the tip holds:
 one that a commit adds and a later one takes out fails the push, and the
-cure is to rewrite the commit. A sent commit that `refs/remotes/origin/main`
+cure is to rewrite the commit. A parent or the tip holds a table row only where
+it stands under the same head and behind the same introducing sentence, and a
+parent holds a figure only under the same mark. A sent commit that `refs/remotes/origin/main`
 holds is not judged, as where a clone of a fork pushes to a remote that is
 behind the fork's `main`. The tool prints
 `pre-push: TIP: tool.sh scan-document-figures --base BASE` before a tip's scan
@@ -9322,7 +9332,13 @@ pull request that cites a mutation report, follow
   failed or that it passed.
   `not reproduced` covers
   single-test isolation only. A count of attempts shows how rare a failure
-  the run could still miss, and this rule sets no floor for it. Where a case
+  the run could still miss. Ask for at least three attempts for each run in
+  which the case is known to fail once: 960 for a case that fails once in 320
+  runs. Where each attempt fails at that rate and independently of the others,
+  fewer than one such count of attempts in 20 passes over the failure, since
+  (1 - 1/n) to the power 3n is below 0.05 for each n. A failure that comes from
+  the host or from how the run was started can strike many attempts of one run
+  together, and no count of attempts in one run bounds it. Where a case
   run alone fails one attempt in 320 and each attempt fails independently of
   the others, the tool reads `not reproduced in 20 attempts` in 94 of 100
   such runs and `not reproduced in 1000 attempts` in 4 of 100, since
@@ -10130,7 +10146,21 @@ is too few, and no check of the lane reads the limit. At 1,024 the library
 cases of `kestrike-aws` fail on `Too many open files`: on an aarch64 host
 in three of three runs at one test thread and in each of two at four, with
 49 and 55 cases red. At 65,535 the same binary passed at four threads. No
-run read a limit between the two. On a
+run read a limit between the two. On a host with SELinux, in permissive mode as
+well, the kernel drops a program's request for a signal at its starter's end
+(`PR_SET_PDEATHSIG`) where an exec changes the program's domain. The installed
+policy and the unit together decide whether one does. On the hosts read on 31
+December 2026, a unit that named a script as its program ran it in the service
+manager's domain, `init_t`, and each exec of a system program from there changed
+the domain. Five cases then failed in every run:
+`bind::supervise::tests::a_child_takes_sigterm_at_the_end_of_the_thread_that_started_it`
+of `kestrike`, `restart::limits::a_child_gets_sigkill_when_its_starter_ends` and
+two of `restart::watcher::tests` of `kestrike-tools`, and
+`a_start_that_breaks_a_check_of_the_stand_in_ends_ahead_of_the_controllers_work`
+of `campaign-supervisor`. The same binaries passed them in a
+unit that named `/usr/bin/bash` as its program and the script as its argument, so
+a unit that runs suites takes that form. The first of the five states the premise
+and fails at once where an exec changes the domain. On a
 service of 12 GiB the kernel ends the compilers of three build steps, as the
 record of 2026-12-25 below shows, so the lane ends red at that step and
 never green. The other lanes keep the service of

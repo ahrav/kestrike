@@ -4,9 +4,12 @@
 owner: PUTs refused ahead of their grant, and PUTs whose body was written and
 whose record found no journal room by the end of its wait (`record_refused`).
 
-A rise has one of two causes: the journal had opened and had too little room, or
-a required journal never opened. The status that the client gets tells them
-apart: `ObjectPressure` for the first, `Contended` for the second.
+The status that the client gets names the last observed reason of the wait:
+`ObjectPressure` where the journal had too little room, `Contended` where a
+required journal had not opened. The end of a wait reads the journal no further,
+so the status shows what the owner last observed and not how the journal stands
+at that moment: a journal that opened behind the last reading still leaves
+`Contended`.
 
 Reason: for one cause the client reads the same status in both counts, and an
 operator asks one question of the field: how many PUTs did the journal turn back?

@@ -121,7 +121,8 @@ Beside the section, three rules hold:
   the tool `scan-barriers` and `campaign sim archive` read or record the
   environment they are given. To reproduce a CI failure use the failing lane's
   own recipe (`docs/agents/ci.md`), and use the plain dev profile when
-  debugging needs full symbols.
+  debugging needs full symbols. On Linux, `kestrike`'s tests build
+  `libfuzzer-sys`, which needs a C++ compiler and its standard library.
 - Before pushing changes to the test inventory, test registry, test selector
   (`crates/kestrike-tools/src/selector/`), obligation catalog, its list of control-less records
   (`verification/control-less.json`), intake register (`verification/intake/`), or
