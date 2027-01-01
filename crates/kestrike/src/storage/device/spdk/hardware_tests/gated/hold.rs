@@ -344,6 +344,67 @@ pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String>
     Ok(entered(dir, ordinal, base)? || left(dir, ordinal)?.is_some())
 }
 
+/// `prefix` opens the entry once. It returns at most `HEADER_LIMIT` bytes from the start of the writes record
+/// in `dir`, or `None` if the entry is absent.
+fn prefix(dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
+        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))
+}
+
+type Stated = (Instant, bool);
+
+/// What the second line of a writes record's prefix states of its arming, as [`armed_in`] reads it.
+pub(crate) type ArmedLine = Result<Option<Stated>, String>;
+
+/// `armed_in` returns the armed hold's instant and whether the hold waits for a publication, as the second line
+/// of `prefix` states them. It returns `Ok(None)` where no second line ends with its line feed inside `prefix`,
+/// where that line is no JSON text, and where it states no member `armed`: no arming line stands there, or a torn
+/// one, or a line of another kind. A second line that runs past `prefix` has no line feed inside it and reads as
+/// none as well, also where it is an arming line that an edit padded past the bound: the wrapper writes no
+/// such line.
+///
+/// # Errors
+///
+/// `armed_in` returns an error for a second line that ends with its line feed, states a member `armed` and is
+/// not a whole arming line: it contains a key other than `armed`, differs byte for byte from the serialization
+/// of its parsed value, as a line with repeated keys does, or yields `None` from [`super::reading::armed_by`].
+fn armed_in(prefix: &[u8]) -> ArmedLine {
+    let mut lines = prefix.split_inclusive(|byte| *byte == b'\n').skip(1);
+    let Some(line) = lines.next().and_then(|line| line.strip_suffix(b"\n")) else {
+        return Ok(None);
+    };
+    let Ok(stated) = serde_json::from_slice::<Value>(line) else {
+        return Ok(None);
+    };
+    if stated.get("armed").is_none() {
+        return Ok(None);
+    }
+    // Parsing collapses duplicate keys; the byte comparison rejects lines that contain them.
+    let own = stated.as_object().is_some_and(|members| members.len() == 1)
+        && stated.to_string().as_bytes() == line;
+    match super::reading::armed_by(&stated).filter(|_| own) {
+        Some((instant, _, behind)) => Ok(Some((instant, behind))),
+        None => Err(format!("{WRITES} holds no whole arming line")),
+    }
+}
+
+/// `standing_armed` returns the header of the writes record in `dir` with the result of [`armed_in`] for the
+/// same bytes. One call of [`prefix`] supplies both, so the header and the arming line come from one file.
+/// `standing_armed` returns `None` if the entry is absent. The arming line's refusal stands beside the header
+/// and is no error of this read: a reader of the header alone takes the header.
+///
+/// # Errors
+///
+/// `standing_armed` propagates errors from [`prefix`] and returns an error if [`Header::of`] yields `None`.
+pub(crate) fn standing_armed(dir: &Path) -> Result<Option<(Header, ArmedLine)>, String> {
+    let Some(bytes) = prefix(dir)? else {
+        return Ok(None);
+    };
+    let header =
+        Header::of(&bytes).ok_or_else(|| format!("{WRITES} opens with no header of the record"))?;
+    Ok(Some((header, armed_in(&bytes))))
+}
+
 /// `standing` returns the header of the writes record in `dir`, or `None` where no entry stands at its name. It
 /// opens the entry without following a link or waiting on a FIFO's writer, and reads at most `HEADER_LIMIT`
 /// bytes of it.
@@ -353,26 +414,20 @@ pub(crate) fn ran(dir: &Path, ordinal: u64, base: &Base) -> Result<bool, String>
 /// The reason, for a first line that is no header of the record, which a creation cut ahead of the header's line
 /// feed leaves, and for an entry that is no regular file or does not open or read.
 pub(crate) fn standing(dir: &Path) -> Result<Option<Header>, String> {
-    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
-        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
-    let Some(bytes) = read else {
-        return Ok(None);
-    };
-    Header::of(&bytes)
-        .map(Some)
-        .ok_or_else(|| format!("{WRITES} opens with no header of the record"))
+    Ok(standing_armed(dir)?.map(|(header, _)| header))
 }
 
+/// `pointing` is whether the hold that the arming line of the writes record in `dir` states, the record's
+/// second, waits for a publication, as a crash's point does. `None` where no entry stands at the record's name
+/// and where no whole arming line stands behind the header, a line that [`armed_in`] refuses among them.
+/// A whole arming line is the serialization of its parsed value and has `armed` as its one key ([`armed_in`]).
+///
+/// # Errors
+///
+/// The reason, for an entry that is no regular file or does not open or read.
 pub(crate) fn pointing(dir: &Path) -> Result<Option<bool>, String> {
-    let read = state::read_bounded(dir, WRITES, HEADER_LIMIT - 1)
-        .map_err(|error| format!("{WRITES} does not read: {:?}", error.kind()))?;
-    let second = read.as_deref().and_then(|bytes| {
-        let mut lines = bytes.split_inclusive(|byte| *byte == b'\n').skip(1);
-        lines.next()?.strip_suffix(b"\n")
-    });
-    let armed = second.and_then(|line| serde_json::from_slice::<Value>(line).ok());
-    let armed = armed.as_ref().and_then(super::reading::armed_by);
-    Ok(armed.map(|(_, _, behind)| behind))
+    let armed = prefix(dir)?.and_then(|bytes| armed_in(&bytes).ok().flatten());
+    Ok(armed.map(|(_, behind)| behind))
 }
 
 /// `created_by` holds the writes record that stands in `dir` to the start `writer`: its header states that
@@ -417,8 +472,12 @@ impl Armed {
     }
 }
 
-/// `armed` reads what a command that names `named` arms beside the writes record of `dir`, for the command's
-/// `(run, cycle)`. A command that names no instant reads no record. A cycle arms once: a tenure arms only
+/// `armed_with` reads what a command that names `named` arms beside the writes record of `dir`, for the command's
+/// `(run, cycle)`, and beside [`Armed::Later`] whether the hold that the record's arming line states waits for a
+/// publication, as a crash's point does: `None` where no arming line stands behind the header, and beside every
+/// other answer. The header and the arming line come from one read of the record ([`standing_armed`]), so a record
+/// replaced between two reads gives no pair that no one record states. A command that names no instant reads no
+/// record. A cycle arms once: a tenure arms only
 /// where neither record of an earlier arming stands, and a trip record is taken only as the hold of the
 /// tenure the writes record states.
 ///
@@ -428,34 +487,38 @@ impl Armed {
 /// as [`Trip::standing`], a trip record beside the mark of a pending publish among it, for a trip record
 /// that stands beside no writes record, and for one of another
 /// tenure than the writes record's header states, by its run, cycle, start, start record and instant.
-pub(crate) fn armed(
+/// Behind those, the refusal of [`armed_in`] for a record whose arming line is not whole.
+pub(crate) fn armed_with(
     named: Option<Instant>,
     dir: &Path,
     (run, cycle): (&str, u64),
-) -> Result<Armed, String> {
+) -> Result<(Armed, Option<bool>), String> {
     let Some(instant) = named else {
-        return Ok(Armed::Nothing);
+        return Ok((Armed::Nothing, None));
     };
     let trip = Trip::standing(dir)?;
     let wiped = format!(
         "a wipe removes it ahead of a cycle's first start, only {}",
         super::authority::QUIET
     );
-    match standing(dir)? {
+    match standing_armed(dir)? {
         None if trip.is_some() => Err(format!("{TRIP} stands and no {WRITES} does: {wiped}")),
-        None => Ok(Armed::First(instant)),
-        Some(header) if (header.run.as_str(), header.cycle) != (run, cycle) => Err(format!(
+        None => Ok((Armed::First(instant), None)),
+        Some((header, _)) if (header.run.as_str(), header.cycle) != (run, cycle) => Err(format!(
             "{WRITES} is of run {} and cycle {}: {wiped}",
             header.run, header.cycle,
         )),
-        Some(header) if header.instant != instant => Err(format!(
+        Some((header, _)) if header.instant != instant => Err(format!(
             "{WRITES} states the instant {}: both starts of a cycle take the same words",
             header.instant.name()
         )),
-        Some(header) if trip.is_some_and(|trip| trip.of != header) => Err(format!(
+        Some((header, _)) if trip.is_some_and(|trip| trip.of != header) => Err(format!(
             "{TRIP} is of another tenure than {WRITES} states: {wiped}"
         )),
-        Some(header) => Ok(Armed::Later(instant, header.ordinal)),
+        Some((header, armed)) => {
+            let pointed = armed?.map(|(_, behind)| behind);
+            Ok((Armed::Later(instant, header.ordinal), pointed))
+        }
     }
 }
 

@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use super::super::cell::inputs::Base;
 use super::super::cell::owner::Opened;
 use super::super::cell::rules::Opening;
+use super::super::cell::state;
 use super::crash::Reused;
 use super::hold::{Removed, TRIP, Trip, WRITES};
 use super::instant::Instant;
@@ -67,6 +68,29 @@ pub(super) fn held(
     }
     of.created(dir)?;
     Ok(Some(trip.line()))
+}
+
+/// `synced` is [`held`] for a reader whose line times a power cut. The owner takes the pending mark away and then
+/// syncs the state directory, and a reader sees the mark gone from the first of the two on: a cut between them can
+/// bring the mark back, and the next start then refuses the trip record. So `synced` syncs the directory itself
+/// behind the record it read, and returns the record only behind a sync that succeeded.
+///
+/// The sync shows nothing of the owner: it can still be in its own sync, ahead of its park.
+///
+/// # Errors
+///
+/// As [`held`], and the kind of the directory's failed open or sync.
+pub(super) fn synced(
+    dir: &Path,
+    start: (&Base, u64),
+    of: Instant,
+) -> Result<Option<String>, String> {
+    let held = held(dir, start, of)?;
+    if held.is_some() {
+        state::sync_directory(dir)
+            .map_err(|error| format!("the state directory's sync: {:?}", error.kind()))?;
+    }
+    Ok(held)
 }
 
 /// For `judged`'s check, `met` verifies `interrupted`'s hold at `point`.

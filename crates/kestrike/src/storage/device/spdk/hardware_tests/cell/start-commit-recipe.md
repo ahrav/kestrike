@@ -158,6 +158,9 @@ the case of the program lock (`cell/owner_tests/program_lock.rs`, the module tha
 the attach shape in the case of the maintenance count and, in the case of a record's two switches, the read of
 the plan's config and the rows of the kinds (both `cell/shape_tests.rs`), and in `cell/device_tests.rs`
 the queue pairs of the config a bind step is handed and the rows of the case of a queue grant.
+`head_form!` also holds the one statement of `filled_on` in `cell/commands.rs` that asks the gated relay ahead
+of the plain fill. That statement names `gated/`, a module the start tree does not hold, and stands under
+`cfg(test)` as well, so the head tree's measure binary builds without it too.
 The first item of the binding cases is seven methods of the case kernel `Settled`: the start of a plain listing
 (`start_listing`), the start of a settled listing (`start_settled_listing`) and the five block-device methods
 (`open_device`, `device_geometry`, `block_size`, `set_block_size` and `sync_device`). The start commit's `Kernel`
@@ -215,7 +218,7 @@ recorded address into their host inside the macro, with the record's PCI pair, s
 claims that function ahead of its checks and the start form's `claimed` holds nothing.
 The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file` holds one use in
 `cell/sim.rs`, one in `cell/owner_tests/reach.rs`, one in `cell/owner_tests/program_lock.rs`, two in
-`cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands_tests.rs`, one in
+`cell/binding_tests.rs`, one in `cell/clocked_tests.rs`, one in `cell/commands.rs`, one in `cell/commands_tests.rs`, one in
 `cell/counted.rs`, one in `cell/device.rs`, six in
 `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`,
 four in `cell/measure.rs`, one in
