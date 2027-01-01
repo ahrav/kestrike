@@ -220,6 +220,25 @@ Pull requests and pushes to `main` run, in dependency order:
    four start `mount` and `umount` by name, for a bind mount and a tmpfs
    mount in that namespace; the seven of `kept-threads` make tmpfs
    mounts and bind mounts there, and one remounts `/proc` read-only.
+   The three of the tools crate make no probe. Their helper
+   `Lane::over_mount` of `crates/kestrike-tools/tests/rust_lane/mod.rs`
+   starts the lane under `unshare` with those words and
+   `--propagation unchanged`, behind a wrapper that binds a directory,
+   with `mount` by name, at or below the tree the lane removes, and
+   ends at 77 where that mount fails. Once the bind stands, the wrapper
+   writes a mark through a descriptor that it closes before it starts
+   the lane, so no process of the lane inherits a descriptor of the
+   mark. Where the wrapper has no number for that descriptor, or cannot
+   write the mark or close the descriptor, it ends at 97 and starts no
+   lane. `Lane::mount_kept` reads the finished run by that mark and
+   starts no second `unshare`. The mark shows that the bind stood and
+   that the wrapper wrote it, not that the lane started. Behind the
+   mark the case judges the run whole, also where the lane's command
+   did not start: an exit of 1, the lane's failure file and the entry
+   beyond the mount. A run without the mark takes the `not run` path
+   where it ended at 77 or at 1, the status of `unshare`'s own failure,
+   which is also the lane's own exit. Any other end without the mark
+   fails the case.
    Five of the listed cases, the four of `bind::fuse_base_tests` and
    `a_path_write_unlinks_an_empty_stage_only_where_the_listing_shows_its_exact_name`
    of `bind::equated_names_tests`, mount a
@@ -325,7 +344,8 @@ Pull requests and pushes to `main` run, in dependency order:
    it reads as no path, and its limits. The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
    `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
-   `"${NAME[@]}"`, then `test`, any plain words, `--doc` and words to the line's
+   `"${NAME[@]}"`, where the script assigns the array once as a Cargo command up
+   to its word `cargo`, then `test`, any plain words, `--doc` and words to the line's
    end, every word but those two quoted ones of letters, digits and
    `_:-.=/+,@`, with no word `--` or `--doc` ahead of that `--doc` and no
    `--lib` in the line's code. On a documentation step of another form the
@@ -336,8 +356,8 @@ Pull requests and pushes to `main` run, in dependency order:
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
    [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
    state that form, the one of a list's entry and their limits. The check reads
-   the script as it is written: it sees no path that Bash builds by an expansion
-   or out of quoted parts, as `{host,storage}::`.
+   the script as it is written: it sees no path that Bash builds by an expansion,
+   as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
    `rust_lane_text::each_unit_test_of_the_kestrike_builds_in_exactly_one_target`
    of `crates/kestrike-tools/tests/rust_lane_text.rs` refuses a group of
@@ -1113,8 +1133,9 @@ A plain declaration stays lawful. Wrap one only where all of this holds:
   the call keeps. One without an attribute, in a test-only file, gains
   `#[cfg(test)]` on its call.
 - No list of `frozen_paths`, in the `project.yaml` of `chaos/`,
-  `verification/invariants/` and `verification/checkpoint-recovery/`, covers
-  the declaring file or a file at or below the module.
+  `verification/invariants/`, `verification/checkpoint-recovery/` and
+  `verification/recovery-and-handoff/`, covers the declaring file or a file at
+  or below the module.
 - No JSON record under `scripts/`, `verification/` or `chaos/` holds, as a whole
   string, the path by which the test listings name the module or a module or
   test below it. Neither check below judges this; search as with
