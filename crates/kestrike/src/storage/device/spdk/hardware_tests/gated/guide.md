@@ -2128,7 +2128,9 @@ What a verdict of `check` rests on, beside the rules above:
   start. Each order of commands in this guide calls `reuse` once behind a start. A pass that a
   signal cut leaves its reservation and no reuse record. `check` then gives no result (`start N holds the
   reservation of a reuse and no reuse record`), where the pass ran at the judged start and where it ran at
-  a start below it, unless a failure stands, which reads with those words under `refused`. A pass at an
+  a start below it, unless a failure stands, which reads with those words under `refused`. Only an absent
+  entry at the reuse record's name reads as no record: a lookup of that name that fails otherwise shows
+  neither a record nor the lack of one, and is the refusal of that start. A pass at an
   earlier start can have read a miss, or other bytes, of a key that the next owner then serves right, and
   nothing keeps the answer of a pass that left no record.
 - **A miss in a tenure that no interruption stands ahead of.** A miss that the reuse record of the

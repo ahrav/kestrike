@@ -53,7 +53,9 @@
 //!   right ahead of its first request. A pass that ends ahead of its reservation sent nothing: it publishes
 //!   no reuse record, and the same start can be asked again. A pass that a signal cut leaves its reservation and no reuse record, and `check`
 //!   says so ([`cut_short`]): at whichever start up to the judged one the pass ran, the cycle is no result
-//!   unless a failure stands, which then reads with those words under `refused`. A pass at an earlier start
+//!   unless a failure stands, which then reads with those words under `refused`. Only an absent entry at the
+//!   reuse record's name reads as no record: a lookup of that name that fails otherwise is the refusal of
+//!   its start. A pass at an earlier start
 //!   can have read the one answer that showed a loss, which the next owner then serves right.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
 //!   reads the reuse record of every start of the cycle up to it whose open was accepted and, where the listing
@@ -1641,9 +1643,13 @@ fn attempted(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
 }
 
 /// `cut_short` names the pass of `reuse` that left no record, where one did: the lowest start up to `last` that
-/// holds a reservation ([`attempted`]) and under whose reuse record's name no entry stands. A signal cut such
-/// a pass between its reservation and the publication of its record, and a second `reuse` behind that start
+/// holds a reservation ([`attempted`]) and under whose reuse record's name no entry stands. A pass ended
+/// there between its reservation and the publication of its record, and a second `reuse` behind that start
 /// is refused, so no record will hold what the pass read.
+///
+/// Only an absent entry reads as absent. Where the lookup of the reuse record's name fails otherwise, it
+/// shows neither a record nor the lack of one: that is the refusal of its start, in the place of the lowest
+/// start as the lack of a record is.
 ///
 /// Such a pass withholds the result at whichever start it ran, the judged one and each one below it. A pass
 /// at an earlier start can have read a miss, or other bytes, of a key that the next owner then serves right:
@@ -1655,21 +1661,31 @@ fn attempted(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
 /// # Errors
 ///
 /// The failure of the listing of the reservations.
-fn cut_short(dir: &Path, last: u64) -> Result<Option<String>, String> {
+pub(super) fn cut_short(dir: &Path, last: u64) -> Result<Option<String>, String> {
     let unlisted = |error: std::io::Error| format!("the reservations of reuse: {:?}", error.kind());
     let mut reserved = ordinals(dir, ATTEMPT).map_err(unlisted)?;
     reserved.retain(|start| *start <= last);
-    let recorded = |start: &u64| {
-        let entry = std::fs::symlink_metadata(dir.join(record_name("reuse", *start)));
-        !matches!(entry, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
-    };
-    let cut = reserved.into_iter().filter(|start| !recorded(start)).min();
-    Ok(cut.map(|start| {
-        format!(
-            "start {start} holds the reservation of a reuse and no reuse record: the pass was cut, and no \
-             record holds what it read"
-        )
-    }))
+    reserved.sort_unstable();
+    for start in reserved {
+        let name = record_name("reuse", start);
+        match std::fs::symlink_metadata(dir.join(&name)) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Some(format!(
+                    "start {start} holds the reservation of a reuse and no reuse record: the pass was cut, \
+                     and no record holds what it read"
+                )));
+            }
+            Err(error) => {
+                return Ok(Some(format!(
+                    "start {start} holds the reservation of a reuse, and the lookup of its reuse record \
+                     fails: {name}: {:?}",
+                    error.kind()
+                )));
+            }
+        }
+    }
+    Ok(None)
 }
 
 /// `tried` reads each of `keys` once in order, leaves a key that misses as it is and refills a key whose hit holds

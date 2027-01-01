@@ -4380,6 +4380,57 @@ fn cut_pass(dir: &Path, start: u64) {
     state::lodged_first(dir, &name, format!("{line}\n").as_bytes()).unwrap();
 }
 
+/// A lookup of a reuse record that fails is no completion. Beside the reservation of a start, an entry at the
+/// reuse record's name shows a pass that published, and no entry shows a pass that did not. Any other answer
+/// of that lookup shows neither, and it is the refusal of that start. The case holds a reservation in a
+/// directory and moves the directory to a path so long that the record's own path passes the longest one the
+/// host takes, while the directory's listing still reads.
+#[test]
+fn a_lookup_of_the_reuse_record_that_fails_beside_a_reservation_is_the_refusal_of_that_start() {
+    // The longest path that the host takes: `PATH_MAX` of Linux less its terminator.
+    const LONGEST: usize = 4095;
+    let cycle = Cycle::new();
+    let room = cycle.dir().parent().expect("the state directory's room");
+    let short = room.join("held");
+    std::fs::create_dir(&short).unwrap();
+    cut_pass(&short, 3);
+    let cut = super::crash::cut_short(&short, 3).unwrap();
+    let cut = cut.expect("a reservation beside no reuse record");
+    assert!(
+        cut.contains("start 3") && cut.contains("no reuse record"),
+        "an absent record: {cut}"
+    );
+    // The directory at a path four bytes below the longest: the path of each entry in it passes the longest.
+    let length = |path: &Path| path.as_os_str().len();
+    let mut deep = room.join("deep");
+    while LONGEST - 4 - length(&deep) - 1 > 255 {
+        deep.push("d".repeat(200));
+    }
+    std::fs::create_dir_all(&deep).unwrap();
+    let long = deep.join("d".repeat(LONGEST - 4 - length(&deep) - 1));
+    std::fs::rename(&short, &long).unwrap();
+    let name = record_name("reuse", 3);
+    let lookup = std::fs::symlink_metadata(long.join(&name));
+    let kind = lookup.expect_err("a path beyond the longest").kind();
+    let refused = super::crash::cut_short(&long, 3);
+    std::fs::rename(&long, &short).unwrap();
+    assert_ne!(
+        kind,
+        std::io::ErrorKind::NotFound,
+        "premise: the lookup fails, and not on an absent entry"
+    );
+    let refused = refused.unwrap().expect("the refusal of start 3");
+    assert!(
+        refused.contains("start 3")
+            && refused.contains(&format!("{name}: {kind:?}"))
+            && !refused.contains("no reuse record"),
+        "a lookup that fails shows neither a record nor the lack of one: {refused}"
+    );
+    // An entry at the record's name: the pass published, and nothing is withheld.
+    state::publish(&short, &name, b"{}\n").unwrap();
+    assert_eq!(super::crash::cut_short(&short, 3), Ok(None));
+}
+
 /// A pass of `reuse` that a signal cut leaves its reservation and no reuse record, and `check` says so. Start 1
 /// fills and is killed, start 2 is killed with no command sent, and start 3 is judged. A reservation at start
 /// 3 beside no reuse record is no result, and the miss of an owed fill stands beside it. A reservation at

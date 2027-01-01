@@ -72,7 +72,11 @@ answers, and nothing keeps the answer of a pass that left no record. An
 earlier text of this decision let such a pass at an earlier start
 stand with the start named in the report, on the ground that `reuse`
 refills no key that it missed; that ground does not hold for an answer
-that the next owner does not repeat.
+that the next owner does not repeat. Only an absent entry at the reuse
+record's name reads as no record: a lookup of that name that fails
+otherwise is the refusal of that start. Reason: such a lookup shows
+neither a record nor the lack of one, and read as a record it let a
+cut pass through.
 
 **The member `pass` of the reuse record.** The record states where the
 ledger stood around its pass: the ledger's count of rows when the pass
