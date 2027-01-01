@@ -71,7 +71,7 @@ fn camel_case(member: &str) -> String {
 fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
     let hold = |numerator: u32| json!({ "numerator": numerator, "denominator": 4 });
     let above_a_third = || json!(u64::MAX / 3 + 1);
-    let rows: [(&[&str], Value, &str, &str); 28] = [
+    let rows: [(&[&str], Value, &str, &str); 29] = [
         (
             &["name"],
             json!("US-EAST-1A"),
@@ -90,6 +90,12 @@ fn a_refused_zone_value_states_the_requirement_of_the_check_it_fails() {
             "Bounds(WindowTooShort)",
             "`owner.window` must be above the larger of `owner.report_period` and `owner.report_deadline`, plus \
              `owner.report_deadline` plus `owner.clock_error`",
+        ),
+        (
+            &["owner", "report_deadline"],
+            json!(u64::MAX),
+            "Bounds(Overflow)",
+            "`owner` refused: Overflow",
         ),
         (
             &["owner", "registrant_max"],
