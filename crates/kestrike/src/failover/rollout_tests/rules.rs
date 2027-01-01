@@ -5035,6 +5035,9 @@ fn a_transfer_verifies_only_once_its_owner_reported_its_own_exit_at_or_past_the_
         .chain(swept)
         .chain(stale)
         .collect();
+    // The named rows, then each label beside no cause and beside each cause of the table, then the stale reports.
+    let causes = crate::failover::report::WITHDRAWALS.len();
+    assert_eq!(rows.len(), 15 + 3 * (1 + causes) + 3);
     let mut read = Vec::new();
     let mut expected = Vec::new();
     for first in [Received, Draining] {
