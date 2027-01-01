@@ -4544,7 +4544,10 @@ Where one of those starts cannot be taken away in the same act, leave this unit 
 acts below. A leaving that waits for this removal makes no release and no detach, and goes to
 `{escalation_owner}`. Run `systemctl disable kestrike-bind.service`, then `sync -f /etc/systemd/system`, which has
 to exit 0 ahead of the next act, for the reason of the install's item 5. Then take the `Requisite=`, `After=` and
-`WantedBy=` lines of the install's item 4 out of each unit of `{namespace_units}`, disable each such unit, and read
+`WantedBy=` lines of the install's item 4 out of each unit of `{namespace_units}` and disable each such unit. Run
+`sync -f <path>` for each file so changed, then `sync -f /etc/systemd/system` once more, each of which has to exit 0
+ahead of the removal below: a power cut that loses a changed line and keeps the removal leaves a unit that
+requires one the host no longer has. Read
 back that `systemctl show <unit> -p Requisite -p After` names `kestrike-bind.service` in neither value. Remove
 `/usr/local/lib/systemd/system/kestrike-bind.service`, its drop-in directory
 `/etc/systemd/system/kestrike-bind.service.d` and
