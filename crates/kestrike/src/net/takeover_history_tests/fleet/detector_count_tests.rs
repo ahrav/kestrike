@@ -57,7 +57,7 @@ fn placed(fleet: &Fleet<'_>) -> bool {
 /// whose shard the loop reports blocked, and no lost host's attach waits for its end or its release. An owner drops
 /// the pair of an ended attach before its release, so a loss of the owner ahead of that leaves the reclaim due and the
 /// fleet unsettled.
-fn repaired(fleet: &Fleet<'_>) -> bool {
+pub(super) fn repaired(fleet: &Fleet<'_>) -> bool {
     let mut cells = 0..fleet.cells.len();
     let over = cells.all(|at| {
         let record = fleet.record_now(at);
@@ -177,12 +177,6 @@ impl Played {
         settled.map(|end| (end.served, end.blocker)).collect()
     }
 
-    /// The rounds of the loop's ticks under the zone's host hold, less those ahead of the hosts' first reports.
-    pub(super) fn held(&self) -> impl Iterator<Item = u64> {
-        let held = self.report.recon.zone_held_rounds.iter().copied();
-        held.filter(|&round| round >= hosts::REPORT_ROUNDS)
-    }
-
     /// The shards the loop designated a fresh host for, each with the host, in shard order. A shard stands once for
     /// each such designation, so a second one of a shard shows.
     pub(super) fn fresh(&self) -> Vec<(u32, u64)> {
@@ -195,7 +189,8 @@ impl Played {
 
     /// The loop's ticks under the zone's host hold, less those ahead of the hosts' first reports.
     pub(super) fn held_ticks(&self) -> usize {
-        self.held().count()
+        let held = self.report.recon.zone_held_rounds.iter();
+        held.filter(|&&round| round >= hosts::REPORT_ROUNDS).count()
     }
 
     fn rows(&self, host: u64) -> impl Iterator<Item = &DetectorRow> {
@@ -219,8 +214,17 @@ impl Played {
         turns.flat_map(suspects).collect()
     }
 
+    /// The host's counts, at each round of `span` in which they changed.
+    pub(super) fn counts(&self, host: u64, span: impl RangeBounds<u64>) -> Vec<(u64, Count)> {
+        let counts = self.rows(host).map(|row| (row.round, count(row)));
+        let mut counts: Vec<_> = counts.collect();
+        counts.dedup_by_key(|row| row.1);
+        counts.retain(|row| span.contains(&row.0));
+        counts
+    }
+
     /// The host's counts from its first turn that counted three to its last, each repeat left out.
-    pub(super) fn since_three(&self, host: u64) -> Vec<(usize, usize, bool)> {
+    pub(super) fn since_three(&self, host: u64) -> Vec<Count> {
         let mut counts: Vec<_> = self.rows(host).map(count).collect();
         counts.dedup();
         let three = counts.iter().position(|count| count.1 >= 3);
@@ -294,14 +298,6 @@ impl Played {
         assert_eq!([published(1), published(2)], [takeovers, 0]);
         assert!(takeovers > 0 && self.report.hosts.nominations == takeovers);
     }
-
-    /// The nominations published behind the first loss alone, and those behind the second.
-    pub(super) fn nominated(&self) -> [u32; 2] {
-        [1, 2].map(|loss| {
-            let rows = self.report.hosts.published.iter();
-            rows.filter(|row| row.1 == loss).map(|row| row.2).sum()
-        })
-    }
 }
 
 pub(super) type End = (bool, Option<Blocker>);
@@ -320,7 +316,10 @@ fn suspects(row: &DetectorRow) -> BTreeSet<u64> {
     dead.map(|(host, _)| *host).collect()
 }
 
-pub(super) fn count(row: &DetectorRow) -> (usize, usize, bool) {
+/// The hosts a turn tracks, those of them it suspects, and whether it returned a repair demand.
+pub(super) type Count = (usize, usize, bool);
+
+pub(super) fn count(row: &DetectorRow) -> Count {
     (row.census.tracked, row.census.suspected, row.demand)
 }
 
@@ -449,8 +448,8 @@ fn three_lost_owners_at_the_threshold_keep_every_survivor_in_self_suspicion() {
 
 /// Where the loop counts hosts that suspect themselves as probers it names another standby once for each of the three
 /// shards, when the wait for a nomination is over and ahead of [`HELD_OPEN`]. A new standby's detector opens its
-/// observation of the lost owner anew, so behind the designations H5 counts one fewer for s2 and H6 two fewer for s0
-/// and s1, and at the end both suspect themselves as before.
+/// observation of the lost owner anew: behind the last designation H5 counts two and H6 one, and both end at three with
+/// a repair demand.
 #[test]
 fn control_with_suspecting_hosts_counted_as_probers_the_loop_names_new_standbys_to_no_avail() {
     let config = Config::partition_repair_at(1).hostile(Plant::LostProbersCounted, 0);

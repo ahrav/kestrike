@@ -14,12 +14,11 @@ use std::ops::Range;
 
 use super::degraded::Kind;
 use super::detector_count_tests::{
-    End, H0, H1, H2, H3, H4, H5, H6, H7, LOGGED, Played, SERVED, count, lose, losses, play, runs,
-    short_of_a_pair,
+    Count, End, H0, H1, H2, H3, H4, H5, H6, H7, LOGGED, Played, SERVED, count, lose, losses, play,
+    repaired, runs, short_of_a_pair,
 };
 use super::faults::{Action, Episode, Trigger};
-use super::host_tests::taken;
-use super::hosts::Up;
+use super::hosts::{REPORT_ROUNDS, Up};
 use super::reconcile::{Designation, RETIRE_TICKS, Repair, TICK_ROUNDS};
 use super::topology::{Knobs, TickRow};
 use super::*;
@@ -27,20 +26,22 @@ use crate::failover::standbys::Need;
 use crate::failover::zone_loop::plan::Step;
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, ShardState};
 
-/// A start of cell `at` is in flight: the zone's census gives the shard's slot to a running host that the shard's
-/// record does not name standby.
+/// A start of cell `at` is in flight: the zone's census gives the shard's slot to a running host, and the standby that
+/// the shard's record names is down.
 fn in_flight(fleet: &Fleet<'_>, at: usize) -> bool {
     let placement = &fleet.cells[at].placement;
     let census = fleet.census_now(placement.zone);
     let slot = census.and_then(|census| census.slot(placement.shard));
-    let named = fleet.record_now(at).standby;
-    slot.is_some_and(|slot| named != Some(slot.host) && runs(fleet, slot.host))
+    let member = |host| fleet.member_of(host).expect("a member");
+    let down = |host| fleet.hosts[member(host)].up == Up::Down;
+    slot.is_some_and(|slot| runs(fleet, slot.host))
+        && fleet.record_now(at).standby.is_some_and(down)
 }
 
-/// The loss of the members `first`, and of `then` in the first round at whose start the loop has reserved a host in a
-/// lost standby's place. The reservation is what tells the repair under way: a takeover commits only once the loop
-/// fenced the lost owner, and every lost standby is replaced by then. The operator retires `retired` once the zone's
-/// host hold stood [`RETIRE_TICKS`] ticks.
+/// The loss of the members `first`, and of `then` in the first round at whose start the loop has reserved a host in the
+/// place of a lost standby, which is one of `first`. The reservation is what tells the repair under way: a takeover
+/// commits only once the loop fenced the lost owner, and every lost standby is replaced by then. The operator retires
+/// `retired` once the zone's host hold stood [`RETIRE_TICKS`] ticks.
 fn lose_inside(config: Config, first: &[usize], then: &[usize], retired: Option<u64>) -> Played {
     let mut script = losses(&config, first, then);
     let replacing = |fleet: &Fleet<'_>| (0..fleet.cells.len()).any(|at| in_flight(fleet, at));
@@ -50,10 +51,13 @@ fn lose_inside(config: Config, first: &[usize], then: &[usize], retired: Option<
     })
 }
 
-/// The loop's steps of `kind` that advanced, each as its round, its shard and its host.
+/// The steps of `kind` in the plans of the loop's ticks, each as its round, its shard and its host. Each advanced, so a
+/// start that a tick planned under a hold stands here even where its actuation would refuse it. A `ReleaseAttach`
+/// alone waits, for two settled listings, and stands here in the round it advanced.
 fn steps(played: &Played, kind: Kind) -> Vec<(u64, u32, u64)> {
     let steps = played.report.recon.outcomes.iter();
-    let steps = steps.filter(|row| row.advanced() && row.planned().0 == kind);
+    let steps = steps.filter(|row| row.planned().0 == kind);
+    let steps = steps.filter(|row| row.advanced() || kind != Kind::ReleaseAttach);
     let host = |step: &Step| match *step {
         Step::Reserve { host, .. }
         | Step::RecordAttach { host, .. }
@@ -66,15 +70,20 @@ fn steps(played: &Played, kind: Kind) -> Vec<(u64, u32, u64)> {
         Step::Replace { .. } => panic!("no case replaces a volume"),
     };
     steps
-        .map(|row| (row.round, row.planned().1, host(&row.step)))
+        .map(|row| {
+            assert!(row.advanced(), "planned and not made: {row:?}");
+            (row.round, row.planned().1, host(&row.step))
+        })
         .collect()
 }
 
-/// The round in which `host` took `shard` over.
-fn took(played: &Played, shard: u32, host: u64) -> u64 {
-    let mut won = played.report.hosts.takeovers.iter();
-    let won = won.find(|row| (row.shard, row.host, &row.refused) == (shard, host, &None));
-    won.expect("the takeover").round
+/// Each takeover, as its round, its shard and its host.
+fn won(played: &Played) -> Vec<(u64, u32, u64)> {
+    let won = played.report.hosts.takeovers.iter();
+    let won = won.filter(|row| row.refused.is_none());
+    let mut won: Vec<_> = won.map(|row| (row.round, row.shard, row.host)).collect();
+    won.sort_unstable();
+    won
 }
 
 /// The first host the loop named for `shard`.
@@ -84,13 +93,46 @@ fn first_named(played: &Played, shard: u32) -> Designation {
     *first.expect("a designation")
 }
 
-/// The rounds from the last loss to each nomination behind it.
-fn nominated_behind(played: &Played) -> Vec<u64> {
-    let fired = &played.report.hosts.fired;
-    let last = fired.last().copied().flatten().expect("the last loss");
-    let published = played.report.hosts.published.iter();
-    let behind = published.filter(|row| row.1 == fired.len());
-    behind.map(|row| row.0 - last).collect()
+/// Each nomination, as the round in which its host first sent it to its standby process, its shard and its host. The
+/// detectors published one nomination for each, in that round, and no other.
+fn nominated(played: &Played) -> Vec<(u64, u32, u64)> {
+    let hosts = &played.report.hosts;
+    let mut nominated: Vec<(u64, u32, u64)> = Vec::new();
+    for &(round, host, shard, _) in &hosts.addressed_witnesses {
+        if !nominated.iter().any(|row| (row.1, row.2) == (shard, host)) {
+            nominated.push((round, shard, host));
+        }
+    }
+    let published = hosts.published.iter();
+    let published = published.flat_map(|row| (0..row.2).map(|_| row.0));
+    let rounds = nominated.iter().map(|row| row.0);
+    assert_eq!(published.collect::<Vec<_>>(), rounds.collect::<Vec<_>>());
+    nominated
+}
+
+/// The counts of a host that the loop designates in round `named` while it counts three of `tracked`. Its detector opens
+/// its observations anew, so it counts `anew` for three turns, the last two with no demand.
+fn counts_anew(named: u64, tracked: usize, anew: usize) -> [(u64, Count); 3] {
+    [
+        (named + 1, (tracked, anew, true)),
+        (named + 2, (tracked, anew, false)),
+        (named + 4, (tracked, 3, true)),
+    ]
+}
+
+/// The ticks of `reconciler`'s loop.
+fn ticks(played: &Played, reconciler: usize) -> impl Iterator<Item = &TickRow> {
+    let ticks = played.ticks.iter();
+    ticks.filter(move |row| row.reconciler == reconciler)
+}
+
+/// Whether `reconciler`'s loop read the host hold of its zone, at each round in which that changed. The reading ahead
+/// of the hosts' first reports is left out.
+fn hold(played: &Played, reconciler: usize) -> Vec<(u64, bool)> {
+    let holds = ticks(played, reconciler).map(|row| (row.round, row.held));
+    let mut holds: Vec<_> = holds.filter(|row| row.0 >= REPORT_ROUNDS).collect();
+    holds.dedup_by_key(|row| row.1);
+    holds
 }
 
 fn names(played: &Played, host: u64) -> bool {
@@ -111,7 +153,7 @@ fn a_partition_lost_inside_a_host_s_repair_is_held_by_the_zone_host_hold_in_self
     let second = played.second_loss();
     assert_eq!(steps(&played, Kind::Reserve), [(second - 1, 4, H4)]);
     assert_eq!(report.recon.designations, []);
-    assert_eq!(taken(report), [(3, H5)]);
+    assert_eq!(won(&played), [(73, 3, H5)]);
     let kept = [(H3, Some(H0)), (H2, Some(H5)), (H4, Some(H1))];
     let lost = (H0, Some(H3));
     let ahead = [lost, lost, (H5, None)];
@@ -126,8 +168,7 @@ fn a_partition_lost_inside_a_host_s_repair_is_held_by_the_zone_host_hold_in_self
         assert_eq!(played.suspected(host, first..second), one, "{host}");
         assert_eq!(played.suspected(host, second..), three, "{host}");
     }
-    assert_eq!(played.nominated(), [3, 0]);
-    assert_eq!(report.hosts.nominations, 3);
+    assert_eq!(nominated(&played), [(5, 1, H3), (5, 2, H3), (5, 3, H5)]);
     let barred: End = (false, None);
     let s2 = short_of_a_pair(Blocker::NoEligibleHost);
     let s4 = short_of_a_pair(Blocker::SelfSuspect);
@@ -135,61 +176,95 @@ fn a_partition_lost_inside_a_host_s_repair_is_held_by_the_zone_host_hold_in_self
     let settles = report.verdicts.settles.rule();
     assert_eq!(settles, Some(oracles::UNSETTLED));
     assert_eq!(played.quorum(H5, H2), 2);
-    assert!(played.held_ticks() > 0, "three hosts are lost");
+    assert_eq!(hold(&played, 0), [(10, false), (52, true)]);
     assert!(report.recon.retired.is_empty());
 }
 
+/// The loop is through with the loss of H0, its three shards are taken over, and no record names it.
+fn moved_from_h0(fleet: &Fleet<'_>) -> bool {
+    let won = fleet.log.takeovers.iter();
+    let won = won.filter(|row| row.refused.is_none());
+    let freed = (0..fleet.cells.len()).all(|at| {
+        let record = fleet.record_now(at);
+        ![Some(record.owner), record.standby].contains(&Host::new(H0))
+    });
+    repaired(fleet) && won.count() == 3 && freed
+}
+
 /// The same two losses with the first repair over ahead of the second loss: no record names H0 then, so each survivor
-/// counts H2 and H3 alone. The hold stands here too and bars no takeover, and H4 and H5 take s3 and s4 over.
+/// suspects nobody at that loss and counts H2 and H3 alone behind it. The hold stands here too from round 182 on and
+/// bars no takeover, and H4 and H5 take s3 and s4 over in round 232.
 #[test]
 fn the_same_two_losses_with_the_repair_between_them_count_two_and_are_taken_over() {
-    let played = lose(Config::partition_repair(1), LOGGED, &[0], &[2, 3]);
-    let of_h0 = [(1, H3), (2, H3), (3, H5)];
-    let of_the_partition = [(1, H1), (2, H4), (4, H4), (5, H5)];
-    let mut both = [&of_h0[..], &of_the_partition].concat();
-    both.sort_unstable();
-    assert_eq!(taken(&played.report), both);
+    let config = Config::partition_repair(1);
+    let mut script = losses(&config, &[0], &[2, 3]);
+    script[1].trigger = Trigger::When(moved_from_h0);
+    let played = play(&config, LOGGED, script, |_| {});
+    let second = played.second_loss();
+    let of_h0 = at(71, &[(1, H3), (2, H3), (3, H5)]);
+    let of_the_partition = at(232, &[(1, H1), (2, H4), (4, H4), (5, H5)]);
+    assert_eq!(won(&played), [of_h0, of_the_partition].concat());
     assert!(!names(&played, H0), "{:?}", played.pairs());
     played.counts_two_at_most((3, 1, false));
-    assert!(played.held_ticks() > 0, "three hosts are lost");
+    for host in played.survivors() {
+        assert_eq!(count(played.ahead(host, second)), (4, 0, false), "{host}");
+        let read = played.suspected(host, second..);
+        assert_eq!(read, BTreeSet::from([H2, H3]), "{host}");
+    }
+    assert_eq!(hold(&played, 0), [(10, false), (182, true)]);
 }
 
 /// The operator retires H0 alone, and two lost hosts raise no hold. The loop names fresh hosts for the three shards
 /// that lost both of theirs: H1 for s0 and H4 for s1 and s3. s0 and s1 still name H0 their owner, so each survivor
-/// counts three until H1 and H4 took them over, which they do on the fence that H3's nominations of H0 brought about.
-/// Then H4 takes s3, for which it was named, and H5 takes s4, whose standby it was placed: no successor stands in for
-/// either. A fresh host's detector opens its observations anew, so H1 and H4 count fewer for the few turns behind
-/// their designations.
+/// counts three until H1 and H4 took them over, which they do in round 181 on the fence that H3's nominations of H0
+/// brought about. The hosts read a taken shard's record once its taker's bring-up ends, here in round 185. Then H4
+/// takes s3, for which it was named, and H5 takes s4, whose standby it was placed: no successor stands in for either.
+/// A fresh host's detector opens its observations anew, so H1 and H4 count fewer for three turns behind their
+/// designations.
 #[test]
 fn retiring_the_lost_host_alone_ends_the_hold_and_both_shards_are_taken_over() {
     let played = lose_inside(Config::partition_repair(1), &[0], &[2, 3], Some(H0));
     let report = &played.report;
+    let second = played.second_loss();
     assert_eq!(report.recon.retired, [H0]);
-    assert_eq!(played.held_ticks(), RETIRE_TICKS as usize);
-    let released = played.held().last().expect("the hold");
+    let released = 52 + u64::from(RETIRE_TICKS) * TICK_ROUNDS;
+    let held = [(10, false), (52, true), (released, false)];
+    assert_eq!(hold(&played, 0), held);
+    let reserved = [
+        at(second - 1, &[(4, H4)]),
+        at(released, &[(1, H1), (2, H4), (3, H1)]),
+        at(182, &[(1, H5), (2, H5)]),
+        at(252, &[(4, H1), (5, H4)]),
+    ];
+    assert_eq!(steps(&played, Kind::Reserve), reserved.concat());
     for (shard, host) in [(1, H1), (2, H4), (4, H4)] {
         let named = first_named(&played, shard);
-        let fresh = (named.host, named.repair);
-        assert_eq!(fresh, (host, Repair::Need(Need::Fresh)), "shard {shard}");
-        assert!(named.round > released, "{named:?}");
+        let fresh = (named.round, named.host, named.repair);
+        let expected = (100, host, Repair::Need(Need::Fresh));
+        assert_eq!(fresh, expected, "shard {shard}");
     }
-    assert_eq!(taken(report), [(1, H1), (2, H4), (3, H5), (4, H4), (5, H5)]);
+    let of_h0 = at(181, &[(1, H1), (2, H4)]);
+    let of_the_partition = at(252, &[(4, H4), (5, H5)]);
+    let took = [at(73, &[(3, H5)]), of_h0, of_the_partition];
+    assert_eq!(won(&played), took.concat());
     assert_eq!(played.ends(), [SERVED; 6]);
     assert!(!names(&played, H0), "{:?}", played.pairs());
-    let freed = took(&played, 1, H1).max(took(&played, 2, H4));
-    for (shard, host) in [(4, H4), (5, H5)] {
-        assert!(took(&played, shard, host) > freed, "shard {shard}");
-    }
-    assert_eq!(played.nominated(), [3, 2]);
+    let of_h0 = at(5, &[(1, H3), (2, H3), (3, H5)]);
+    let of_the_partition = at(187, &[(4, H4), (5, H5)]);
+    assert_eq!(nominated(&played), [of_h0, of_the_partition].concat());
+    let two = BTreeSet::from([H2, H3]);
     let three = BTreeSet::from([H0, H2, H3]);
-    for (host, anew) in [(H1, Some(2)), (H4, Some(1)), (H5, None)] {
-        let anew = anew.map(|count| [(5, count, true), (5, count, false), (5, 3, true)]);
-        let mut counts = vec![(5, 3, true)];
-        counts.extend(anew.into_iter().flatten());
-        counts.extend([(4, 2, true), (4, 2, false), (2, 0, false)]);
-        assert_eq!(played.since_three(host), counts, "{host}");
-        let read = played.suspected(host, played.second_loss()..freed);
-        assert_eq!(read, three, "{host}");
+    for (host, lost, anew) in [(H1, 37, Some(2)), (H4, 36, Some(1)), (H5, 36, None)] {
+        let mut counts = vec![(lost, (5, 3, true))];
+        counts.extend(anew.into_iter().flat_map(|anew| counts_anew(100, 5, anew)));
+        counts.extend([
+            (185, (4, 2, true)),
+            (186, (4, 2, false)),
+            (255, (2, 0, false)),
+        ]);
+        assert_eq!(played.counts(host, second..), counts, "{host}");
+        assert_eq!(played.suspected(host, second..185), three, "{host}");
+        assert_eq!(played.suspected(host, 185..), two, "{host}");
     }
 }
 
@@ -197,49 +272,52 @@ fn retiring_the_lost_host_alone_ends_the_hold_and_both_shards_are_taken_over() {
 const NOMINATED_ALONE: [u64; 2] = [4, 5];
 
 /// At the threshold no hold stands. H7 is lost, and the partition (H5, H6) behind the reservation of H0 in its place as
-/// s3's standby. The designation of H0 takes H7's name out of s3's record, and H3's takeover of s5, on its nomination
-/// ahead of the second loss, takes it out of the last. Until then each survivor counts three. H0 and H4 nominate
-/// behind that takeover, within the dwell of a survivor's self-suspicion, `WatchBounds::arbiter`'s 2 rounds, and the
-/// longer wait of [`NOMINATED_ALONE`]: by round 73 + 2 + 5.
+/// s3's standby. The designation of H0 takes H7's name out of s3's record, and H3's takeover of s5 in round 73, on its
+/// nomination ahead of the second loss, takes it out of the last. The hosts read that record in round 77, and until
+/// then each survivor counts three, but for H0 in the three turns behind its designation. H4 and H0 nominate behind
+/// that takeover, within the dwell of a survivor's self-suspicion, `WatchBounds::arbiter`'s 2 rounds, and the longer
+/// wait of [`NOMINATED_ALONE`]: by round 73 + 2 + 5.
 #[test]
 fn at_the_threshold_a_takeover_inside_the_repair_waits_until_no_record_names_the_lost_host() {
     let played = lose_inside(Config::partition_repair_at(1), &[7], &[5, 6], None);
     let second = played.second_loss();
     assert_eq!(steps(&played, Kind::Reserve)[0], (second - 1, 4, H0));
-    assert_eq!(taken(&played.report), [(4, H0), (5, H4), (6, H3)]);
+    assert_eq!(won(&played), [(73, 6, H3), (131, 5, H4), (141, 4, H0)]);
     assert_eq!(played.ends(), [SERVED; 6]);
     assert!(!names(&played, H7), "{:?}", played.pairs());
     assert_eq!(played.held_ticks(), 0);
-    let fresh = first_named(&played, 4);
-    let dropped = took(&played, 6, H3);
-    assert_eq!((fresh.host, fresh.repair), (H0, Repair::Need(Need::Fresh)));
-    assert!((second..dropped).contains(&fresh.round), "{fresh:?}");
+    let named = first_named(&played, 4);
+    let fresh = (named.round, named.host, named.repair);
+    assert_eq!(fresh, (70, H0, Repair::Need(Need::Fresh)));
+    let two = BTreeSet::from([H5, H6]);
+    let three = BTreeSet::from([H5, H6, H7]);
     for host in played.survivors() {
-        let read = played.suspected(host, second..dropped);
-        assert_eq!(read, BTreeSet::from([H5, H6, H7]), "{host}");
-        let counts = played.since_three(host);
-        let end = [(6, 2, true), (6, 2, false), (5, 1, false), (4, 0, false)];
-        assert!(counts.ends_with(&end), "{host}: {counts:?}");
+        let mut counts = vec![(37, (7, 3, true))];
+        if host == H0 {
+            counts.extend(counts_anew(70, 7, 2));
+        }
+        counts.extend([(77, (6, 2, true)), (78, (6, 2, false))]);
+        counts.extend([(135, (5, 1, false)), (145, (4, 0, false))]);
+        assert_eq!(played.counts(host, second..), counts, "{host}");
+        assert_eq!(played.suspected(host, second..77), three, "{host}");
+        assert_eq!(played.suspected(host, 77..), two, "{host}");
     }
+    let nominated = nominated(&played);
+    let by: Vec<_> = nominated.iter().map(|row| (row.1, row.2)).collect();
+    assert_eq!(by, [(6, H3), (5, H4), (4, H0)]);
     let dwell = hosts::watch_bounds().arbiter.dwell / super::super::ROUND_US;
-    let waits = dropped + 1..=dropped + dwell + NOMINATED_ALONE[1];
-    let nominated = nominated_behind(&played);
-    let rounds: Vec<u64> = nominated.iter().map(|behind| second + behind).collect();
-    assert_eq!(rounds.len(), 2);
-    assert!(
-        rounds.iter().all(|round| waits.contains(round)),
-        "{rounds:?}"
-    );
-    for (shard, host) in [(4, H0), (5, H4)] {
-        assert!(took(&played, shard, host) > dropped, "shard {shard}");
-    }
+    let waits = 74..=73 + dwell + NOMINATED_ALONE[1];
+    let mut behind = nominated[1..].iter();
+    assert!(behind.all(|row| waits.contains(&row.0)), "{nominated:?}");
 }
 
 #[test]
 fn control_the_partition_alone_is_taken_over_with_no_wait() {
     let played = lose(Config::partition_repair_at(1), LOGGED, &[5, 6], &[]);
-    assert_eq!(taken(&played.report), [(4, H7), (5, H4)]);
-    assert_eq!(nominated_behind(&played), NOMINATED_ALONE);
+    let loss = played.first_loss();
+    assert_eq!(won(&played), at(71, &[(4, H7), (5, H4)]));
+    let [h7, h4] = NOMINATED_ALONE.map(|wait| loss + wait);
+    assert_eq!(nominated(&played), [(h7, 4, H7), (h4, 5, H4)]);
     played.counts_two_at_most((5, 0, false));
     assert_eq!(played.held_ticks(), 0);
 }
@@ -296,14 +374,25 @@ fn of_h0(played: &Played, kind: Kind) -> Vec<(u64, u32, u64)> {
     steps
 }
 
-/// The ticks of zone 1's loop.
-fn ticks(played: &Played) -> impl Iterator<Item = &TickRow> {
-    played.ticks.iter().filter(|row| row.reconciler == 0)
+/// The attach requests that the control plane logged for s5 and s7, each as its shard, its host and their count, in the
+/// order of a shard's first request for the host.
+fn requested(played: &Played) -> Vec<(u32, u64, usize)> {
+    let instance = |host: &u64| {
+        let host = Host::new(*host).expect("a nonzero host");
+        crate::failover::sim::instance_of_host(host)
+    };
+    let host = |of: &str| (H0..=H7).find(|host| instance(host).as_str() == of);
+    let mut calls = Vec::new();
+    for (shard, rows) in &played.report.evidence.requests {
+        let rows = rows.iter().filter(|_| [6, 8].contains(&shard.get()));
+        calls.extend(rows.map(|row| (shard.get(), host(&row.0).expect("a host"), row.1)));
+    }
+    calls
 }
 
 /// The count of starts in flight, at each round of `span` in which it changed.
 fn units(played: &Played, span: Range<u64>) -> Vec<(u64, usize)> {
-    let units = ticks(played).map(|row| (row.round, row.inflight.expect("a census")));
+    let units = ticks(played, 0).map(|row| (row.round, row.inflight.expect("a census")));
     let mut units: Vec<_> = units.collect();
     units.dedup_by_key(|row| row.1);
     units.retain(|row| span.contains(&row.0));
@@ -316,7 +405,7 @@ fn states(played: &Played, shards: &[u32], span: Range<u64>) -> Vec<(u64, Vec<Sh
         let states = row.states.iter().filter(|row| shards.contains(&row.0));
         (row.round, states.map(|row| row.1).collect())
     };
-    let mut states: Vec<(u64, Vec<ShardState>)> = ticks(played).map(of).collect();
+    let mut states: Vec<(u64, Vec<ShardState>)> = ticks(played, 0).map(of).collect();
     states.dedup_by(|next, kept| next.1 == kept.1);
     states.retain(|row| span.contains(&row.0));
     states
@@ -344,14 +433,19 @@ fn blocked(played: &Played, shards: &[u32], named: &[(Blocker, u64, u64)]) {
     }
 }
 
-/// H0 paused in round `pause`. Each tick from round `from` to the resume reads the zone's host hold, and no other
-/// does. No standby takes a shard over. Returns the resume's round.
+/// H0 paused in round `pause`. Each tick of zone 1's loop from round `from` to the resume reads the zone's host hold,
+/// and no other tick of either zone's does. No host nominates, and no standby takes a shard over. Returns the resume's
+/// round.
 fn held_from(played: &Played, pause: u64, from: u64) -> u64 {
     let resumed = pause + SILENT;
     assert_eq!(played.report.hosts.fired, [Some(1), Some(pause)]);
-    let held: Vec<u64> = (from..resumed).step_by(TICK_ROUNDS as usize).collect();
-    assert_eq!(played.held().collect::<Vec<_>>(), held);
-    assert_eq!(taken(&played.report), []);
+    let ahead = (from > REPORT_ROUNDS).then_some((REPORT_ROUNDS, false));
+    let ends = resumed.next_multiple_of(TICK_ROUNDS);
+    let held = ahead.into_iter().chain([(from, true), (ends, false)]);
+    assert_eq!(hold(played, 0), held.collect::<Vec<_>>());
+    assert_eq!(hold(played, 1), [(REPORT_ROUNDS, false)]);
+    assert_eq!(nominated(played), []);
+    assert_eq!(won(played), []);
     resumed
 }
 
@@ -382,7 +476,7 @@ fn replaced_with_no_hold(wide: bool, starts: &[(u32, u64)]) {
         [&ahead[..], &designating].concat()
     );
     assert_eq!(played.held_ticks(), 0);
-    assert_eq!(taken(report), []);
+    assert_eq!(won(&played), []);
 }
 
 #[test]
@@ -407,6 +501,8 @@ fn an_owner_silent_with_four_starts_in_flight_loses_its_own_two_starts_to_their_
     let designated = [at(40, &ON_LARGE), at(resumed + 17, &moved)].concat();
     assert_eq!(steps(&played, Kind::Designate), designated);
     assert_eq!(of_h0(&played, Kind::Attach), at(42, &ON_H0));
+    let calls = [(6, H0, 1), (6, H1, 1), (8, H0, 1), (8, H2, 1)];
+    assert_eq!(requested(&played), calls);
     assert_eq!(of_h0(&played, Kind::End), at(162, &ON_H0));
     assert_eq!(of_h0(&played, Kind::ReleaseAttach), at(212, &ON_H0));
 
@@ -473,7 +569,8 @@ fn an_owner_silent_fifteen_rounds_behind_the_loss_gets_no_start_ahead_of_its_res
 /// volume takes three attaches, and the owner, the lost standby and H0 hold them. The hold withholds the end that would
 /// free one, so it comes at the resume. H0 failed both slots, and H1 and H2 take the roles.
 #[test]
-fn an_owner_silent_behind_its_starts_designations_holds_two_recorded_attaches_to_its_resume() {
+fn an_owner_paused_ahead_of_four_designations_and_read_silent_behind_them_holds_two_recorded_attaches()
+ {
     let played = silent_owner(false, Some(behind_the_loss::<25>));
     let resumed = held_from(&played, 26, 42);
     let moved = [(6, H1), (8, H2)];
@@ -483,6 +580,7 @@ fn an_owner_silent_behind_its_starts_designations_holds_two_recorded_attaches_to
     assert_eq!(steps(&played, Kind::Designate), designated);
     assert_eq!(of_h0(&played, Kind::RecordAttach), at(40, &ON_H0));
     assert_eq!(of_h0(&played, Kind::Attach), []);
+    assert_eq!(requested(&played), [(6, H1, 1), (8, H2, 1)]);
     assert_eq!(of_h0(&played, Kind::End), at(resumed, &ON_H0));
 
     let span = 42..resumed;
@@ -510,8 +608,9 @@ fn control_on_eight_hosts_the_two_lost_standby_hosts_are_replaced_with_no_hold()
 
 /// The same silence where no hold stands. Behind the slots' clock the loop ends H0's two recorded attaches in round 164
 /// and starts s5 and s7 on H4 and H2. Their designations in round 180 take the names of H3 and H5 out of the records,
-/// so the survivors count H0 alone, and the four new standbys nominate it. The loop fences H0 in round 190. Behind two
-/// settled listings of its detached instance they take its shards over, in round 241 and ahead of its resume.
+/// so from the turn behind them the survivors count H0 alone, and the four new standbys nominate it in rounds 182 and
+/// 185. The loop fences H0 in round 190. Behind two settled listings of its detached instance they take its shards
+/// over, in round 241 and ahead of its resume.
 #[test]
 fn on_eight_hosts_the_silent_owner_s_shards_are_taken_over_once_its_two_starts_moved() {
     let played = silent_owner(true, Some(behind_the_loss::<25>));
@@ -531,6 +630,7 @@ fn on_eight_hosts_the_silent_owner_s_shards_are_taken_over_once_its_two_starts_m
     assert_eq!(steps(&played, Kind::Designate), designated.concat());
     assert_eq!(of_h0(&played, Kind::RecordAttach), at(40, &ON_H0));
     assert_eq!(of_h0(&played, Kind::Attach), []);
+    assert_eq!(requested(&played), [(6, H4, 1), (8, H2, 1)]);
     let fenced: Vec<_> = OWNED.iter().map(|&shard| (shard, H0)).collect();
     let ended = [at(164, &ON_H0), at(190, &fenced)].concat();
     assert_eq!(of_h0(&played, Kind::End), ended);
@@ -555,12 +655,25 @@ fn on_eight_hosts_the_silent_owner_s_shards_are_taken_over_once_its_two_starts_m
     ];
     blocked(&played, &OWNED, &named);
 
-    let won = report.hosts.takeovers.iter();
-    let won = won.filter(|row| row.refused.is_none());
-    let mut won: Vec<_> = won.map(|row| (row.round, row.shard, row.host)).collect();
-    won.sort_unstable();
-    assert_eq!(won, at(241, &ON_WIDE));
-    for host in played.survivors() {
-        assert_eq!(played.last(host).census.suspected, 0, "{host}");
+    let [h2, h4, h6, h7] = ON_WIDE;
+    let of_h0 = [at(182, &[h6, h7]), at(185, &[h2, h4])];
+    assert_eq!(nominated(&played), of_h0.concat());
+    assert_eq!(won(&played), at(241, &ON_WIDE));
+    let one = BTreeSet::from([H0]);
+    let three = BTreeSet::from([H0, H3, H5]);
+    for host in [H1, H2, H4, H6, H7] {
+        let mut counts = vec![(29, (7, 3, true))];
+        if host != H1 {
+            counts.extend(counts_anew(40, 7, 2));
+        }
+        counts.extend([
+            (181, (5, 1, true)),
+            (182, (5, 1, false)),
+            (245, (4, 0, false)),
+        ]);
+        assert_eq!(played.counts(host, 26..), counts, "{host}");
+        assert_eq!(played.suspected(host, 26..181), three, "{host}");
+        assert_eq!(played.suspected(host, 181..), one, "{host}");
     }
+    assert_eq!(played.last(H0).census.suspected, 0);
 }

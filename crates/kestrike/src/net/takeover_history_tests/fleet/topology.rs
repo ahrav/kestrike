@@ -58,10 +58,12 @@ pub(crate) struct TickRow {
     pub(crate) reconciler: usize,
     /// The status's count of enrollments in flight.
     pub(crate) inflight: Option<usize>,
+    /// Whether the status reports the zone's host hold.
+    pub(crate) held: bool,
     pub(crate) states: Vec<(u32, ShardState)>,
 }
 
-/// The rows of a run in tick order, each one a reconciler's first or one whose units or states differ from the
+/// The rows of a run in tick order, each one a reconciler's first or one whose units, hold or states differ from the
 /// reconciler's row before it.
 pub(crate) type TickLog = Vec<TickRow>;
 
@@ -141,7 +143,7 @@ pub(super) fn log_detector(read: impl FnOnce() -> DetectorRow) {
 }
 
 /// Adds the row of reconciler `reconciler`'s tick in round `round` where the logs are on and the reconciler's last
-/// row reads other units or states.
+/// row reads other units, another hold or other states.
 pub(super) fn log_tick(round: u64, reconciler: usize, status: &ZoneStatus) {
     if !Knobs::now().logs {
         return;
@@ -151,12 +153,16 @@ pub(super) fn log_tick(round: u64, reconciler: usize, status: &ZoneStatus) {
         round,
         reconciler,
         inflight: status.inflight,
+        held: status.holds.zone_host,
         states: states.collect(),
     };
     TICK_LOG.with_borrow_mut(|rows| {
         let mut kept = rows.iter().rev();
         let last = kept.find(|kept| kept.reconciler == reconciler);
-        if last.is_none_or(|kept| (kept.inflight, &kept.states) != (row.inflight, &row.states)) {
+        let differs = |kept: &TickRow| {
+            (kept.inflight, kept.held, &kept.states) != (row.inflight, row.held, &row.states)
+        };
+        if last.is_none_or(differs) {
             rows.push(row);
         }
     });
