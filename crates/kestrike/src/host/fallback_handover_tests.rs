@@ -546,33 +546,43 @@ fn a_cold_open_over_a_record_with_an_account_reports_it_for_the_whole_attach() {
     use crate::failover::records::{Ancestry, NamedCheckpoint};
     use crate::failover::report::{Metadata, VolumeEntry};
     use crate::failover::takeover::tests::rewrite;
-    let reads_the_account = |entry: VolumeEntry, row: &str| {
+    let reads_the_account = |entry: VolumeEntry, (refusal, cause), row: &str| {
         let encoded = entry.encode().expect("the entry encodes");
         let entry = VolumeEntry::decode(&encoded).expect("the entry decodes");
         let read = (entry.metadata, entry.load_refusal, entry.load_cause);
-        let account = (Some(DROPPED.refusal), Some(DROPPED.cause));
-        assert_eq!(read, (Some(Metadata::Open), account.0, account.1), "{row}");
+        assert_eq!(
+            read,
+            (Some(Metadata::Open), Some(refusal), Some(cause)),
+            "{row}"
+        );
         assert_eq!(fired_on_entries("load-refused", &[entry]), 1, "{row}");
     };
     let registry = own_holds();
     let (store, media, _) = warm_volume_with(true);
     let world = (&store, &registry, &media);
-    rewrite(&store, |record| ShardRecord {
-        checkpoint: None,
-        cut: 0,
-        ancestry: Ancestry::accounting(DROPPED).expect("a dropping cause"),
-        ..record
-    });
+    let stores = |refusal, cause| {
+        let account = FellBack { refusal, cause };
+        rewrite(&store, |record| ShardRecord {
+            checkpoint: None,
+            cut: 0,
+            ancestry: Ancestry::accounting(account).expect("a dropping cause"),
+            ..record
+        });
+    };
     let mut limited = no_attempt();
     let drop = crate::failover::retire::Target::of(&shard_now(&store));
     limited.fell_back(LoadRefusal::Limits, LoadCause::Limit, drop);
-    for (row, status) in [
-        ("a status of no attempt", no_attempt()),
-        ("a status of another pair", limited),
+    let limit = (LoadRefusal::OtherEncoding, LoadCause::Limit);
+    let saved = (LoadRefusal::StaleWrite, LoadCause::Saved);
+    for (row, account, status) in [
+        ("another stored pair", limit, no_attempt()),
+        ("a status of no attempt", saved, no_attempt()),
+        ("a status of another pair", saved, limited),
     ] {
+        stores(account.0, account.1);
         let (entry, installed) = live_entry(world, status);
         assert_eq!(installed, 0, "premise: {row}: the incarnation opens cold");
-        reads_the_account(entry, row);
+        reads_the_account(entry, account, row);
     }
     let (first, later) = incarnation(world, |brought, _, _, _| {
         let Ok(owner) = brought else {
@@ -593,9 +603,9 @@ fn a_cold_open_over_a_record_with_an_account_reports_it_for_the_whole_attach() {
         (first, observed_entry(&store, owner, 3_000, no_attempt()))
     });
     assert_eq!(first.checkpoint, None);
-    reads_the_account(first, "ahead of the first checkpoint");
+    reads_the_account(first, saved, "ahead of the first checkpoint");
     assert!(later.checkpoint.is_some(), "premise: the shard names one");
-    reads_the_account(later, "behind the first checkpoint");
+    reads_the_account(later, saved, "behind the first checkpoint");
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

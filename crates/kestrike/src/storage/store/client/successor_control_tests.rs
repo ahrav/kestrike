@@ -36,16 +36,13 @@ fn each_exact_write_refuses_an_account_the_read_record_lacks_before_any_request(
     use crate::storage::store::Key;
     use crate::storage::store_tests::{client, planted, record, shard};
     use crate::storage::{LoadCause, LoadRefusal};
-    let account = |cause| {
-        let refusal = LoadRefusal::StaleWrite;
-        Ancestry::accounting(FellBack { refusal, cause }).unwrap()
-    };
+    let account = |refusal, cause| Ancestry::accounting(FellBack { refusal, cause }).unwrap();
     let unnamed = ShardRecord {
         attempts: 2,
         ..record()
     };
     let accounted = ShardRecord {
-        ancestry: account(LoadCause::Saved),
+        ancestry: account(LoadRefusal::StaleWrite, LoadCause::Saved),
         ..unnamed
     };
     let named = ShardRecord {
@@ -58,14 +55,19 @@ fn each_exact_write_refuses_an_account_the_read_record_lacks_before_any_request(
         ..unnamed
     };
     let limited = ShardRecord {
-        ancestry: account(LoadCause::Limit),
+        ancestry: account(LoadRefusal::StaleWrite, LoadCause::Limit),
+        ..unnamed
+    };
+    let bounded = ShardRecord {
+        ancestry: account(LoadRefusal::Bounds, LoadCause::Saved),
         ..unnamed
     };
     let refused = Err(StoreError::Successor(SuccessorRule::Ancestry));
     let rows = [
         ("a clear with an account", named, accounted, refused),
         ("an account added", unnamed, accounted, refused),
-        ("another account", accounted, limited, refused),
+        ("another cause", accounted, limited, refused),
+        ("another refusal", accounted, bounded, refused),
         ("the account kept", accounted, accounted, Ok(accounted)),
     ];
     for (what, prior, next, expected) in rows {
@@ -85,6 +87,56 @@ fn each_exact_write_refuses_an_account_the_read_record_lacks_before_any_request(
                 expected,
                 "{what}, all {all}"
             );
+        }
+    }
+}
+
+/// Both public creates refuse a valid record with an account over an empty store, ahead of any request for the record
+/// or a page. Its cut is zero and it holds no suffix, so a ceiling that weighs the width alone would let it through.
+#[test]
+fn neither_create_introduces_a_record_with_an_account_and_neither_sends_a_request() {
+    use crate::failover::records::{Ancestry, CodecError, Reach, ShardRecord};
+    use crate::failover::report::FellBack;
+    use crate::net::ownership::ShardGeneration;
+    use crate::storage::store::{Key, sim::Shared};
+    use crate::storage::store_tests::{client, record, shard};
+    use crate::storage::{LoadCause, LoadRefusal};
+    let account = FellBack {
+        refusal: LoadRefusal::StaleWrite,
+        cause: LoadCause::Saved,
+    };
+    let shared = ShardRecord {
+        attempts: 2,
+        ancestry: Ancestry::accounting(account).unwrap(),
+        ..record()
+    };
+    let attached = ShardRecord {
+        generation: ShardGeneration::new(1).unwrap(),
+        reach: Reach::Attached,
+        spare: None,
+        ..shared
+    };
+    for record in [shared, attached] {
+        let reach = record.reach;
+        assert!(
+            record.storable(),
+            "premise: {reach:?}: a successor stores it"
+        );
+        for whole in [false, true] {
+            let store = Shared::new();
+            let mut writer = client(&store);
+            let created = match whole {
+                false => writer.create(Key::Shard(shard()), record),
+                true => writer.create_shard(record),
+            };
+            assert_eq!(
+                created.map(drop),
+                Err(StoreError::Codec(CodecError::Version)),
+                "{reach:?}, with its pages {whole}"
+            );
+            let held = store.0.borrow();
+            assert_eq!(held.asked(), 0, "{reach:?}, with its pages {whole}");
+            assert_eq!(held.keys().count(), 0, "{reach:?}, with its pages {whole}");
         }
     }
 }

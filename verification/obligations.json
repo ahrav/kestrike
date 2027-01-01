@@ -27190,6 +27190,7 @@
         "failover::records::account_tests::a_record_of_an_earlier_format_decodes_with_no_account",
         "failover::successor_rule_tests::a_shard_record_successor_keeps_the_account_until_it_names_a_checkpoint",
         "storage::store::client::successor_control_tests::each_exact_write_refuses_an_account_the_read_record_lacks_before_any_request",
+        "storage::store::client::successor_control_tests::neither_create_introduces_a_record_with_an_account_and_neither_sends_a_request",
         "failover::flip::account_tests::the_bump_carries_the_account",
         "failover::flip::account_tests::the_bound_bump_carries_the_account",
         "failover::flip::account_tests::the_takeover_carries_the_account",

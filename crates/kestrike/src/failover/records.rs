@@ -7,8 +7,9 @@
 //! volume decoder formats 2 to 5. Each later format's decoder accepts every earlier format a retained record may
 //! hold. Deploy all readers of a new format before its first writer so every retained record stays readable. A
 //! version-1 reader rejects format-2 and format-3 records at its length check. Shard format 3 is format 2 followed
-//! by the standby host, and the encoder writes it only for a record that names a standby, so a format-2 reader reads
-//! every record without one.
+//! by the standby host. Among shared records with no account whose cut and suffix ends lie at or below `2^32 - 1`, the
+//! encoder writes it for one that names a standby and format 2 for one that names none, so a format-2 reader reads
+//! each of the latter.
 //!
 //! The coverage page has formats 1 and 2, of one layout: the fence, the saturation flag, the length of the entry
 //! bytes and the entry bytes. The formats differ in the page a key lies on, which no byte of a page holds: format 1
@@ -17,7 +18,8 @@
 //! store client refuses to write a page that names format 1, so this build reads both formats and writes format 2.
 //!
 //! Shard format 4 is the format-3 layout followed by a reach byte, the label's state byte and format ID, and the
-//! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record whose
+//! binding's instance field and execution bytes: [`SINGLE_REACH_LEN`] bytes. The encoder writes format 4 for a record with
+//! no account whose cut and suffix ends lie at or below `2^32 - 1` and whose
 //! reach is [`Reach::Instance`] or [`Reach::Attached`], and the decoder reads formats 2 and 3 as [`Reach::Shared`]
 //! with both label and binding unset. The format-4 decoder returns `Field` for a spare or a nonzero standby.
 //!
@@ -387,7 +389,7 @@ pub struct Suffix {
 /// The suffixes a recovery replays after the named checkpoint's cut, oldest first, at most [`MAX_CHAIN`]. The
 /// entries past the length are zero. The ancestry of a record that names no checkpoint can hold, in their place, the
 /// account of the load whose refusal dropped the last one.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Ancestry {
     len: u8,
     suffixes: [Suffix; MAX_CHAIN],

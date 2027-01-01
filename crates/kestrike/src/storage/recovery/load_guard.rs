@@ -29,7 +29,7 @@ pub struct LoadLimits {
     #[cfg_attr(test, serde(default))]
     pub tails: bool,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(test, derive(serde::Serialize, serde::Deserialize))]
 pub enum LoadRefusal {
     /// The load exceeds a limit outside the entries: at a warm read, a slot the reader refuses, such as a checkpoint
@@ -62,7 +62,7 @@ pub enum LoadRefusal {
     OtherEncoding,
 }
 /// [`LoadCause`] classifies the check that refused a warm load.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LoadCause {
     /// `Saved` classifies damaged, malformed or contradictory saved state. It includes extents whose length is zero
     /// or exceeds `DIRECT_UNITS`.

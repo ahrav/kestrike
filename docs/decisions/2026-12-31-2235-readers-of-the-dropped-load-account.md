@@ -16,7 +16,9 @@ and one for the cause behind it, 315 bytes for a record of any reach. The
 encoder writes it for a record with an account and for no other. The decoder
 refuses a named checkpoint, a cut, a suffix, `E = 0` and a cause that drops no
 checkpoint. One length for every shape means that a record cut short decodes
-as no other record. This takes version 8, which the entry of 2026-12-24 on the
+as no other record. The decoder admits `E = 1`, where no drop can stand, since
+a refusal would leave the shard unreadable to every process and no writer
+stores such a record. This takes version 8, which the entry of 2026-12-24 on the
 wide shard record in [Decisions](../DECISIONS.md) names as the next unused
 one. The next unused shard version is 9. A new refusal or a new cause is a
 format change of its own, since a build that does not know the byte refuses
@@ -51,9 +53,11 @@ that takes over and the reconciler that names or retires a spare write it so.
 
 (4) The entry of an attach that opened cold reports the account of the shard
 record that its own tenure's restart or takeover completed on, from the first
-entry and for the whole attach. No copy in the memory of a host goes ahead of
-it. Where that record holds none, the entry reads the host's recovery status,
-as before. `kestrike-record` prints the account on a line of its own.
+entry and for the whole attach. The start-up fills a field of the owner from
+that completed read, and the field goes ahead of the host's recovery status.
+No other copy in the memory of a host does. Where the record holds no
+account, the entry reads the recovery status, as before. `kestrike-record`
+prints the account on a line of its own.
 
 (5) The deploy gate counts a stored format 8 as one that a build writes where
 the build's listed READ range holds it (`writes` in

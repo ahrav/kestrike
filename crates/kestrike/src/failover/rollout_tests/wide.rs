@@ -136,8 +136,9 @@ fn the_admission_refuses_each_stored_format_from_5_to_7_ahead_of_the_standby_che
 
 /// A build that reads format 8 writes the account of a dropped load back as it read it, whatever its declared writes
 /// end at. So over a stored record with an account the gate admits a restart where the listed reads of the target and of
-/// the named standby's build hold format 8, as this build's do. It refuses one toward a build whose reads end at 7, one
-/// beside a standby on such a build, and one toward a digest that no release lists.
+/// the named standby's build hold format 8, as this build's do. It refuses one toward a build whose reads end at 7 and one
+/// beside a standby on such a build. For a restart toward a digest that the bound release does not list `unwritten` names
+/// the shard; a command with such a target ends one check earlier.
 #[test]
 fn a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_that_list_reads_of_format_8()
  {
@@ -181,15 +182,15 @@ fn a_restart_over_a_stored_account_is_admitted_only_toward_and_beside_builds_tha
             assert_eq!(gate.unwritten(&action, &seen), None, "shard {at}");
             let unlisted = Action {
                 kind: ActionKind::Restart {
-                    release: 2,
-                    digest: NEW,
+                    release: 1,
+                    digest: [0x3F; 32],
                 },
                 ..action
             };
             assert_eq!(
                 gate.unwritten(&unlisted, &seen),
                 Some(shard(at)),
-                "shard {at}: a digest that no release lists"
+                "shard {at}: a digest that the bound release does not list"
             );
         }
     }

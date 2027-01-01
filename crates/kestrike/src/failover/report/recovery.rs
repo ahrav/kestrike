@@ -51,7 +51,7 @@ pub enum Barrier {
 
 /// The refusal and cause of a warm load whose checkpoint the cold fallback dropped. The cause is one the fallback
 /// drops behind ([`LoadCause::droppable`]), so a record names no clock class.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FellBack {
     pub refusal: LoadRefusal,
     pub cause: LoadCause,
