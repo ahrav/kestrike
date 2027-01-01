@@ -41,17 +41,57 @@ of its time.
 The clock is one of the ways a wait ends, and the others stand as they
 were. A wait ends early with its ACK due where a further request of
 the peer is admitted while the receipt's own request still holds its
-wire slot, where a frame of the ended request arrives, and at the
-client's close. It ends with no ACK due where the first frame of a
-later request on the slot is handed over, and at the session's end.
-The receipt outlives the wait, so a later frame of the owner that
-names it makes the final ACK due again: the table gives a wait one due
-time under the clock, and promises no count of ACKs for a GET and no
+wire slot, and where a DATA frame that names the ended request arrives
+while the table retains the receipt. No other frame of the ended
+request ends the wait: a PARKED or an ERROR that names a completed GET
+reaches the fetch core, which changes only a GET that is not decided.
+The client's close ends every wait with its ACK due, by a tick it
+forces at `u64::MAX`: that is the teardown, and no timer's expiry. A
+wait ends with no ACK due where the first frame of a later request on
+the slot is handed over, which drops the receipt, and at the session's
+end, which clears the table. While the table retains the receipt it
+outlives the wait, so a later DATA frame of the owner that names it
+makes the final ACK due again: the table gives a wait one due time
+under the clock, and promises no count of ACKs for a GET and no
 delivery.
 
+The time the table stores is a deadline, and the tick that reads it
+can come later. The ACK becomes due at the first tick at or behind the
+stored time, whatever that tick's own time is, and at no tick ahead of
+it.
+
 The invariant: while its wait stands, a final ACK is counted exactly
-once, and the table's clock makes it due once, at its own time and at
-no earlier one. The one exception is stated where the time enters.
+once, and the table's clock makes it due once, at the first tick at or
+behind its own time and at no earlier one. The one exception is stated
+where the time enters.
+
+Two orders change with the mark, at times no clock reaches. Both are
+the order the table's texts already stated.
+
+The first is the order of an admission. `waiting` ranks the free wire
+slots of a peer whose receipts wait by their times, and the request it
+admits takes the first: that slot gives the request its wire ID, and
+the hand-over of its first frame drops that slot's receipt. `release`
+cleared bit 63 of the word also for the request that had left the
+receipt, so a time from 2^63 on stood in the word without that bit
+once its own request gave the slot up, and ranked ahead of every time
+below 2^63 that was greater than its remainder. Of two free slots
+whose final ACKs are due a hundred microseconds short of 2^63 and a
+hundred behind it, the next request took the second; it now takes the
+first, the one that has waited longest. No tick stands between the
+two orders: the next wire ID and the receipt that the hand-over drops
+differ.
+
+The second is what an admission does to a final ACK left at
+`u64::MAX`. `wait` stored that time as the empty word and set the
+slot's bit in `kept`, and `hold` cleared the bit only for a word that
+was not empty. So the slot stayed in `kept` under the later request
+that took it, and the admission read it as a receipt whose own request
+still holds its slot: it made the old final ACK due at once, and left
+the wait counted. The time is now kept as `u64::MAX - 1`, `hold` takes
+the slot out of `kept`, and the final ACK waits as every other does
+under a later request: until its time, or until the hand-over of that
+request's first frame drops its receipt.
 
 Reason: the two forms were a final ACK's presence kept apart from its
 time, as the slot timers of `crates/kestrike/src/net/slot_index.rs`
@@ -81,7 +121,7 @@ No number or counter that a hosted caller reads changes. No clock in
 microseconds comes near the times this decision is about: 2^63
 microseconds are over two hundred thousand years.
 
-Three cases hold it. In
+Four cases hold it. In
 `crates/kestrike/src/net/client_namespace_tests.rs`,
 `a_final_ack_becomes_due_once_at_its_time_or_at_the_receipt_table_s_last_time`
 leaves final ACKs at `u64::MAX`, at two distinct times above 2^63, at
@@ -94,14 +134,25 @@ gave back ahead of the hand-over of its first frame. That case
 requires that the slot stays out of `kept` while it is held and comes
 back into `kept` at the release, and it makes the table read the
 held slot's word at a tick, once while the later request holds the
-slot and once behind its release. In
+slot and once behind its release.
+`a_final_ack_becomes_due_at_its_time_while_a_later_request_holds_its_wire_slot`
+crosses the time while the later request still holds the slot: the
+old final ACK is due at that tick, once, with its receipt, ahead of
+the later request's first frame, and the release behind it brings
+back neither a second ACK nor a wait. In
 `crates/kestrike/src/net/fetch_tests.rs`,
 `a_get_completed_at_the_clock_s_last_values_sends_its_final_ack_once`
 completes a GET a hundred microseconds short of the clock's last value
 and requires its final ACK at the tick of `u64::MAX - 1`, at no
 earlier tick, and once. The cases reject the table as it stood, the
 table without the bound, the bound beside the mark, a `hold` that
-leaves a held slot in `kept`, and a `release` that does not put it
-back.
+leaves a held slot in `kept`, a `release` that does not put it
+back, and a tick that makes an ACK due only for a slot in `kept`.
+
+The case of the admission's order,
+`the_next_request_takes_the_free_wire_slot_whose_receipt_waits_longest`,
+gains the row of the two times on the two sides of 2^63 and requires
+the slot of the earlier one first. It rejects the old order, and a
+table that strips bit 63 only where it ranks the slots.
 
 This replaces no decision.
