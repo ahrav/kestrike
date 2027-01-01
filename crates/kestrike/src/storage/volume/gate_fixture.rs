@@ -2399,10 +2399,10 @@ fn a_write_that_a_rule_ended_lands_nothing_at_a_power_cut_ahead_of_its_completio
     }
 }
 
-/// A split write whose second part's submit unwinds leaves no part at the device, so a rule that acts between the
+/// A split write whose second part is scripted to unwind leaves no part at the device, so a rule that acts between the
 /// unwind and the next tick has none to end: no byte lands at the tick or at a power cut in its place, and no
-/// completion comes. A device that keeps the first part keeps it past both rules, which learn of a command behind its
-/// submit's return.
+/// completion comes. A device that keeps the first part keeps it past both rules here, where no submit of the double
+/// has returned.
 #[test]
 fn a_split_write_whose_submit_unwinds_leaves_no_part_that_runs_past_a_rule() {
     use super::super::device::sim::Unwind;
