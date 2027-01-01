@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-placement-behind-a-close-writes-no-returned-unit-second",
+  "kind": "contract-change",
+  "changed": "The invariant of placement-behind-a-close-writes-no-returned-unit in verification/obligations.json changes. The clause on the history's passive interval read \"once the blocks of the opened suffix landed\" and reads \"once the helper's wait at the suffix's open ended\": the opened suffix holds no record, so no block of it lands in that wait, and the interval starts where the wait ends. The clause on the two reads and the device's count read \"behind the suffix's landing\" and reads \"after the helper's wait at the suffix's open,\", which dates the same interval by the same wait.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clauses on the wait date the history's observations by what the history does. No property, judgment, test, control or expected outcome changes."
+  }
+}
