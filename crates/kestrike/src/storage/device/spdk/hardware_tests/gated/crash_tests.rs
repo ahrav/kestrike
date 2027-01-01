@@ -4281,15 +4281,15 @@ fn cut_pass(dir: &Path, start: u64) {
 /// A pass of `reuse` that a signal cut leaves its reservation and no reuse record, and `check` says so. Start 1
 /// fills and is killed, start 2 is killed with no command sent, and start 3 is judged. A reservation at start
 /// 3 beside no reuse record is no result, and the miss of an owed fill stands beside it. A reservation at
-/// start 2, an earlier start that was given no `late`, leaves the verdict as it reads without it, and the
-/// report names the start. Where start 2 was armed with `late`, whose owner answers the read of a damaged
-/// object once, the same reservation is no result.
+/// start 2, an earlier start, is no result as well, whatever that start was armed with: its pass can have
+/// read the one answer that showed a loss, which the owner of start 3 then serves right. The miss of an owed
+/// fill stands beside it too.
 #[test]
-fn a_reservation_of_a_reuse_beside_no_reuse_record_is_no_result_at_the_judged_start_and_is_named_at_an_earlier_one()
+fn a_reservation_of_a_reuse_beside_no_reuse_record_is_no_result_at_the_judged_start_and_at_an_earlier_one()
  {
     let cycle = Cycle::new();
     let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
-    let (plain, cut, lost, earlier, late) = behind_two_kills(&cycle, || {
+    let (plain, cut, lost, earlier, below, late) = behind_two_kills(&cycle, || {
         let key = first_filled(exercise);
         let plain = check_with(exercise, None, 3);
         cut_pass(dir, 3);
@@ -4298,14 +4298,16 @@ fn a_reservation_of_a_reuse_beside_no_reuse_record_is_no_result_at_the_judged_st
         unreserved(dir, 3);
         cut_pass(dir, 2);
         let earlier = check_with(exercise, None, 3);
+        let below = check_with(exercise, Some(key), 3);
         arm(dir, base, 2, Instant::Late);
-        (plain, cut, lost, earlier, check_with(exercise, None, 3))
+        let late = check_with(exercise, None, 3);
+        (plain, cut, lost, earlier, below, late)
     });
     let (exit, result, report) = &plain;
     assert_eq!(
         (*exit, result["ok"].as_bool(), report.get("reuse_cut")),
         (0, Some(true), None),
-        "premise: with no reservation the cycle passes, and its report names no cut pass: {report}"
+        "premise: with no reservation the cycle passes: {report}"
     );
     let (exit, result, report) = cut;
     let told = report["no_result"].as_str().unwrap_or_default();
@@ -4331,11 +4333,27 @@ fn a_reservation_of_a_reuse_beside_no_reuse_record_is_no_result_at_the_judged_st
         "{report}"
     );
     let (exit, result, report) = earlier;
+    let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (exit, &result, &report["reuse_cut"], &report["no_result"]),
-        (plain.0, &plain.1, &json!([2]), &Value::Null),
-        "a reservation at an earlier start that was given no late leaves the verdict as it reads without \
-         it, and the report names the start: {report}"
+        (exit, &result, result_of(&report), report.get("reuse_cut")),
+        (1, &Value::Null, &Value::Null, None),
+        "a reservation at an earlier start beside no reuse record withholds the result as at the judged \
+         start: the pass can have read an answer that the next owner serves right: {report}"
+    );
+    assert!(
+        told.contains("start 2 holds the reservation of a reuse and no reuse record"),
+        "{report}"
+    );
+    let (exit, result, report) = below;
+    let named = report["refused"].as_str().unwrap_or_default();
+    assert_eq!(
+        (exit, &result["reason_code"], &report["no_result"]),
+        (0, &json!("check:missed-fill"), &Value::Null),
+        "the miss of a fill that start 1 owes stands beside the cut pass of the earlier start: {report}"
+    );
+    assert!(
+        named.contains("start 2 holds the reservation of a reuse and no reuse record"),
+        "{report}"
     );
     let (exit, result, report) = late;
     let told = report["no_result"].as_str().unwrap_or_default();
@@ -4345,18 +4363,17 @@ fn a_reservation_of_a_reuse_beside_no_reuse_record_is_no_result_at_the_judged_st
         "the same reservation at an earlier start that was armed with late is no result: {report}"
     );
     assert!(
-        told.contains("start 2 holds the reservation of a reuse and no reuse record")
-            && told.contains("given late"),
+        told.contains("start 2 holds the reservation of a reuse and no reuse record"),
         "{report}"
     );
 }
 
 /// The same at a judged start that stands behind no interrupted start, whose check passes the standing lines
 /// through. Start 1 fills and stops clean, and start 2 is judged. A reservation at start 1 beside no reuse
-/// record leaves the standing verdict as it reads, and the report, the standing one, names the start.
+/// record withholds the standing verdict: the pass of start 1 left no record of what it read, and start 2
+/// serves each key.
 #[test]
-fn a_reservation_at_an_earlier_start_behind_a_clean_stop_is_named_in_the_report_of_the_standing_verdict()
- {
+fn a_reservation_at_an_earlier_start_behind_a_clean_stop_withholds_the_standing_verdict() {
     let given = Given::default();
     let cycle = Cycle::new();
     let (exercise, dir) = (&cycle.exercise, cycle.dir());
@@ -4386,10 +4403,15 @@ fn a_reservation_at_an_earlier_start_behind_a_clean_stop_is_named_in_the_report_
         "premise: with no reservation the standing verdict passes through: {report}"
     );
     let (exit, result, report) = named;
+    let told = report["no_result"].as_str().unwrap_or_default();
     assert_eq!(
-        (exit, &result, &report["reuse_cut"], result_of(&report)),
-        (plain.0, &plain.1, &json!([1]), &plain.1),
-        "the standing verdict reads as without the reservation, and the report names start 1: {report}"
+        (exit, &result, result_of(&report), report.get("reuse_cut")),
+        (1, &Value::Null, &Value::Null, None),
+        "the standing verdict is withheld beside the reservation of start 1: {report}"
+    );
+    assert!(
+        told.contains("start 1 holds the reservation of a reuse and no reuse record"),
+        "{report}"
     );
 }
 

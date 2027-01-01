@@ -43,13 +43,15 @@ the reading exercise's check, which refuses a crash exercise's cycle by
 the kinds of its records, lists it as a fifth kind beside the four that
 the decision of 18:00 on the gated checks names. A pass that a signal
 cut leaves its reservation and no
-record, and the check says so: at the judged start, and at an earlier
-start that was armed with `late`, the cycle is no result unless a
-failure stands; at any other earlier start the verdict stands and the
-report names the start. Reason for the split: `reuse` refills no key
-that it missed, so a key that was lost at an earlier start still misses
-at a later read, while the owner of a tenure that was given `late`
-answers the first read of a damaged object once.
+record, and the check says so: at whichever start up to the judged one
+the pass ran, the cycle is no result unless a failure stands. Reason: a
+pass at an earlier start can have read a miss, or other bytes, of a key
+that the next owner then serves right, with no refill between the two
+answers, and nothing keeps the answer of a pass that left no record. An
+earlier text of this decision let such a pass at an earlier start
+stand with the start named in the report, on the ground that `reuse`
+refills no key that it missed; that ground does not hold for an answer
+that the next owner does not repeat.
 
 **The member `pass` of the reuse record.** The record states where the
 ledger stood around its pass: the ledger's count of rows when the pass

@@ -49,10 +49,9 @@
 //!   (`cell-reuse-attempt.<ordinal>`, [`attempted`]) under the ledger's lock, behind its refusals that read the
 //!   cycle's records and ahead of its first request. A second `reuse` behind that start exits 2, sends nothing
 //!   and changes no entry. A pass that a signal cut leaves its reservation and no reuse record, and `check`
-//!   says so ([`cut_short`]): at the judged start, and at an earlier start that was armed with `late`, the
-//!   cycle is no result unless a failure stands, which then reads with those words under `refused`; at any
-//!   other earlier start the verdict reads as without it, with one line on the error stream and the start in
-//!   the report's member `reuse_cut`.
+//!   says so ([`cut_short`]): at whichever start up to the judged one the pass ran, the cycle is no result
+//!   unless a failure stands, which then reads with those words under `refused`. A pass at an earlier start
+//!   can have read the one answer that showed a loss, which the next owner then serves right.
 //! - NO-RESULT: where the judged start stands behind no interrupted start and was given no instant, `check`
 //!   reads the reuse record of every start of the cycle up to it whose open was accepted and, where the listing
 //!   of those records and
@@ -1591,53 +1590,36 @@ fn attempted(dir: &Path, base: &Base, last: u64) -> Result<(), String> {
     })
 }
 
-/// `cut_short` reads the passes of `reuse` that left no record: the starts up to `last` that hold a
-/// reservation ([`attempted`]) and under whose reuse record's name no entry stands. A signal cut such a pass
-/// between its reservation and the publication of its record, and a second `reuse` behind that start is
-/// refused, so no record will hold what the pass read. It returns the refusal of the cycle, where one such
-/// pass withholds its result, and the earlier starts whose cut pass withholds none.
+/// `cut_short` names the pass of `reuse` that left no record, where one did: the lowest start up to `last` that
+/// holds a reservation ([`attempted`]) and under whose reuse record's name no entry stands. A signal cut such
+/// a pass between its reservation and the publication of its record, and a second `reuse` behind that start
+/// is refused, so no record will hold what the pass read.
 ///
-/// A cut pass at `last`, the judged start, is a refusal: the judgment of that start reads no reuse record,
-/// and would read the cycle as one in which no `reuse` ran. A cut pass at an earlier start withholds
-/// nothing where its tenure was given no `late`: `reuse` refills no key that it missed, so a key that was
-/// lost there still misses at a later read, and a hit with other bytes ends a pass ahead of any refill of
-/// that key. It is a refusal where that start was armed with `late`: the owner of such a tenure answers the
-/// first read of a damaged object as a hit with no bytes and a later read of its key as a miss ([`tried`]),
-/// so a cut pass can have read the one answer that showed the damage.
+/// Such a pass withholds the result at whichever start it ran, the judged one and each one below it. A pass
+/// at an earlier start can have read a miss, or other bytes, of a key that the next owner then serves right:
+/// two owners can answer one key differently with no refill between them, and nothing keeps the answer of a
+/// pass that left no record. A failure that stands without the pass still stands beside the refusal: the two
+/// standing failures, a hit with other bytes that a record names and a miss that the rules counted
+/// (PROVEN-MISS).
 ///
 /// # Errors
 ///
-/// The failure of the listing of the reservations, and the refusal of an armed record that it reads.
-fn cut_short(dir: &Path, base: &Base, last: u64) -> Result<(Option<String>, Vec<u64>), String> {
+/// The failure of the listing of the reservations.
+fn cut_short(dir: &Path, last: u64) -> Result<Option<String>, String> {
     let unlisted = |error: std::io::Error| format!("the reservations of reuse: {:?}", error.kind());
     let mut reserved = ordinals(dir, ATTEMPT).map_err(unlisted)?;
     reserved.retain(|start| *start <= last);
-    reserved.sort_unstable();
-    reserved.dedup();
-    let recorded = |start: u64| {
-        let entry = std::fs::symlink_metadata(dir.join(record_name("reuse", start)));
+    let recorded = |start: &u64| {
+        let entry = std::fs::symlink_metadata(dir.join(record_name("reuse", *start)));
         !matches!(entry, Err(error) if error.kind() == std::io::ErrorKind::NotFound)
     };
-    let mut earlier = Vec::new();
-    for start in reserved.into_iter().filter(|start| !recorded(*start)) {
-        let armed = Armed::read(dir, base, start)?;
-        let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
-        if start == last || late {
-            let why = match start == last {
-                true => "the pass was cut, and no record holds what it read",
-                false => {
-                    "the pass was cut in a tenure that was given late, whose owner answers the read of a \
-                     damaged object once, and no record holds what it read"
-                }
-            };
-            let refusal = format!(
-                "start {start} holds the reservation of a reuse and no reuse record: {why}"
-            );
-            return Ok((Some(refusal), earlier));
-        }
-        earlier.push(start);
-    }
-    Ok((None, earlier))
+    let cut = reserved.into_iter().filter(|start| !recorded(start)).min();
+    Ok(cut.map(|start| {
+        format!(
+            "start {start} holds the reservation of a reuse and no reuse record: the pass was cut, and no \
+             record holds what it read"
+        )
+    }))
 }
 
 /// `tried` reads each of `keys` once in order, leaves a key that misses as it is and refills a key whose hit holds
@@ -4192,10 +4174,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 ///
 /// A failed [`Verdict`] carries [`ruled`]'s reason, beside the report that states it under `no_result`.
 ///
-/// A pass of `reuse` that a signal cut, a reservation beside no reuse record, is read by [`cut_short`]: where
-/// it withholds the result, its refusal stands as the refusal of a reuse record that does not read does,
-/// and else `judged` tells the start once and names it in the report's member `reuse_cut`, also in the
-/// report of a standing verdict that it would have passed through.
+/// A pass of `reuse` that a signal cut, a reservation beside no reuse record at a start up to the judged one,
+/// is read by [`cut_short`]: it withholds the result as a reuse record that does not read does, behind an
+/// interrupted start and behind none, and a failure that stands without it stands beside it.
 ///
 /// Where `judged` refuses the cycle ahead of the rules on a miss and a filled key missed at the standing
 /// check's first read, it returns the standing report with a null `result`, the refusal under `no_result`
@@ -4265,18 +4246,10 @@ pub(super) fn judged(
         named: std::cell::OnceCell::new(),
     };
     let met = changed(&held, &pattern, last);
-    // The passes of `reuse` that a signal cut, a reservation beside no reuse record: the refusal of the
-    // cycle where one withholds its result, and the earlier starts whose cut pass withholds none, each told
-    // once and named in the report. A listing or a record of them that fails is a refusal as well.
-    let (cut, noted) = match cut_short(dir, base, last) {
-        Ok(cut) => cut,
-        Err(why) => (Some(why), Vec::new()),
-    };
-    for start in &noted {
-        told(format_args!(
-            "start {start} holds the reservation of a reuse and no reuse record: the pass was cut"
-        ));
-    }
+    // A pass of `reuse` that a signal cut, a reservation beside no reuse record, withholds the result at
+    // whichever start up to the judged one it ran. A listing of the reservations that fails is a refusal as
+    // well.
+    let cut = cut_short(dir, last).unwrap_or_else(Some);
     // The judged start stands behind no interrupted start.
     let lone = matches!(&interruptions, Ok(all) if all.is_empty());
     // The count of the carried misses that fail this verdict: those `changed` counts, where the standing check
@@ -4311,13 +4284,7 @@ pub(super) fn judged(
             (Ok(None), Ok(Carried::Misses(..))) if carried == 0 && unread.is_none() => {
                 match (cut.clone(), late_marked(dir, base, last)) {
                     (Some(cut), _) => Err(cut),
-                    (None, Ok(None)) if noted.is_empty() => return Ok(None),
-                    // The standing verdict as it reads, with the cut passes named in its report.
-                    (None, Ok(None)) => {
-                        let (result, clock, mut report) = left(exercise, last, (handed, printed))?;
-                        report["reuse_cut"] = json!(noted);
-                        return Ok(Some((report, Ok((result, clock)))));
-                    }
+                    (None, Ok(None)) => return Ok(None),
                     (None, Ok(Some(marked))) => Err(marked),
                     (None, Err(why)) => Err(why),
                 }
@@ -4523,9 +4490,6 @@ pub(super) fn judged(
             (report, Ok(result), clock)
         }
     };
-    if !noted.is_empty() {
-        report["reuse_cut"] = json!(noted);
-    }
     // The count is stated beside the verdict that it gave and beside no other: a rule of `ruled` that withholds
     // the result stands ahead of the carried miss, and the report of that cycle states none.
     let by_miss = |result: &Value| result["reason_code"].as_str() == Some("check:missed-fill");

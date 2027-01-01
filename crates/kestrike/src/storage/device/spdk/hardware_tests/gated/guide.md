@@ -2104,13 +2104,11 @@ What a verdict of `check` rests on, beside the rules above:
   ledger's lock, behind its refusals that read the cycle's records and ahead of its first request. A second
   `reuse` behind the same start exits 2, sends nothing and changes no entry, also behind a record of a hit
   with other bytes. Each order of commands in this guide calls `reuse` once behind a start. A pass that a
-  signal cut leaves its reservation and no reuse record. At the judged start `check` then gives no result
-  (`start N holds the reservation of a reuse and no reuse record`), unless a failure stands, which reads
-  with those words under `refused`. At an earlier start the verdict reads as without it, `check` writes one
-  line on the error stream and the report names the start under `reuse_cut`: `reuse` refills no key that it
-  missed, so a key that was lost there still misses at a later read. At an earlier start that was armed
-  with `late` the cycle is no result as well, since that tenure's owner answers the first read of a damaged
-  object once.
+  signal cut leaves its reservation and no reuse record. `check` then gives no result (`start N holds the
+  reservation of a reuse and no reuse record`), where the pass ran at the judged start and where it ran at
+  a start below it, unless a failure stands, which reads with those words under `refused`. A pass at an
+  earlier start can have read a miss, or other bytes, of a key that the next owner then serves right, and
+  nothing keeps the answer of a pass that left no record.
 - **A miss in a tenure that no interruption stands ahead of.** A miss that the reuse record of the
   pattern's own tenure names, or of a tenure behind clean stops alone, fails the cycle with
   `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and at each later
