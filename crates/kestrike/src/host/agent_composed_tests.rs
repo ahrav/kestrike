@@ -1223,7 +1223,7 @@ fn a_displaced_owner_that_no_record_names_answers_misses_once_its_read_is_older_
 }
 
 /// One turn of `agent` at `now` that syncs the shard record `store` holds.
-fn resync(agent: &mut Agent, store: &Shared, now: u64) {
+pub(super) fn resync(agent: &mut Agent, store: &Shared, now: u64) {
     let records = [shard_now(store)];
     let placement = placement();
     let out = agent.turn(
