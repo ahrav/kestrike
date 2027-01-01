@@ -36,7 +36,7 @@
    "region": [{"step": "3", "field": "Action"}],
    "in": [
     "(the unit restarts by itself after 75 s)",
-    "The unit restarts by itself after 75 s, unless a stop ended the run; when it is stopped, start it once, by the start rule above and only where rule B of [the watermark rules](#watermark-rules) holds, since a death by a signal leaves the final tick unproved.",
+    "With no bar of the live restart (above) in force, the shipped unit restarts by itself after 75 s, unless a stop ended the run. Under that bar, `Restart=no`, no restart follows but one that was scheduled ahead of the bar; where the bar stands or may stand, the unit takes no start here, and the paragraph on the live restart governs it. When the unit is stopped and no such bar can stand, start it once, by the start rule above and only where rule B of [the watermark rules](#watermark-rules) holds, since a death by a signal leaves the final tick unproved.",
     "this step's Deviation judges the two runs, with both runs' journal lines."
    ]
   },
@@ -169,7 +169,7 @@
    "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"step": "3", "field": "Action"}, {"flat": true}],
-   "in": ["still lists it 300 s behind the signal, the unit's `TimeoutStopSec`"]
+   "in": ["the unit's `TimeoutStopSec` of 300 s and a start's 300 s"]
   },
   {
    "case": "a_stop_of_the_reconciler_unit_sends_sigterm_and_is_bounded_by_the_300_s_step_r1_states",
@@ -353,7 +353,7 @@
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
    "document": "docs/runbooks/failover/RB-control-plane.md",
    "region": [{"row": "Revision"}],
-   "equals": "118"
+   "equals": "119"
   },
   {
    "case": "a_stopped_reconciler_completes_no_new_takeover_and_the_runbooks_say_what_a_lost_host_s_shards_wait_for",
