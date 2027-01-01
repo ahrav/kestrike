@@ -3,11 +3,14 @@
 `reset_swept` of `crates/kestrike/src/host/provision.rs` looks, behind
 the root's lock and ahead of every owner's lock, at each name
 `owner.<k>` from the count of owners its configuration names up to the
-most that one drive takes (`Provision::uncounted`). The look reads each
-name through the root's descriptor with no link followed and opens
-nothing. Where an entry stands at such a name the reset refuses, names
-each, and removes nothing; its line tells the operator to raise the
-count of owners or to take the entries away. A configuration of one
+most that one drive takes (`Provision::uncounted`). The look opens each
+entry that stands at such a name through the root's descriptor, without
+following a link, and reads its metadata; it opens none for data and
+takes no lock of such a directory. Where an entry stands at such a name
+the reset refuses, names each, and resets neither the store nor an
+installed record. Its line names no removal: it tells the operator to
+reconcile the layout with the configuration and to keep the key file,
+the configuration and whatever shows a binding. A configuration of one
 owner counts no `owner.<k>`, so every such name is beyond its count.
 
 Reason: a reset removes the local records of the owners that its
@@ -22,27 +25,37 @@ The other choice, cleaning those directories too behind their locks,
 was not taken. A reset removes what the configuration it was admitted
 under names and no more; a lab word that cleaned directories which no
 configuration names would remove records on a guess. The refusal
-leaves the choice with the operator, who names the owners by the count
-or takes their directories away.
+leaves the layout with the operator. Its line advises no removal by a
+name alone, since the name says nothing of what stands there. A key
+file or a configuration can be placed at an owner's name: raising the
+count makes no directory of it, and taking it away breaks the path that
+names it. And that a directory stands there says nothing of whether the
+binding its record shows can be discarded.
 
 What a later start of such an owner reads: behind the refusal, its
-record as it stood, in a root whose store the reset did not empty, so
-the two still agree. Once the count covers the owner and a reset has
-ended well, or the directory is gone, a start reads no local record
+record as it stood, in a root whose store the reset did not empty. The
+refusal does not further change how the record and the store stand to
+each other, and it establishes no agreement between them. Once the
+count is raised far enough to cover every entry, where every other
+check passes, and a reset has ended well, a start reads no local record
 there, as the start of any owner behind a reset does.
 
 Limits:
 
 - The look is at names. An entry of any type at a name beyond the count
-  refuses, an empty directory among them, and a directory of an owner
-  under another name than `owner.<k>` is not seen.
+  refuses, an empty directory, a file and a link that leads nowhere
+  among them, and a directory of an owner under another name than
+  `owner.<k>` is not seen.
 - The count is the one of the configuration the reset was admitted
-  under. A root whose count was raised holds no entry beyond it, and
-  the reset cleans each owner the count names, as before.
+  under. A count that is raised far enough leaves no entry beyond it,
+  and the reset then cleans each owner the count names, as before; a
+  count raised by less refuses for the entries that stay beyond it.
 - The refusal stands ahead of every owner's lock, so no owner's
   directory is swept and no lock file is made behind it. The root's
   directory is swept by the acquisition of the root's lock, which the
-  command makes ahead of the reset.
+  command makes ahead of the reset, so the line says that the store and
+  the installed records are not reset and does not say that nothing is
+  removed.
 
 The case, of `crates/kestrike/src/host/provision_tests.rs`:
 `a_reset_of_a_root_that_holds_owners_beyond_its_configuration_s_count_removes_nothing`

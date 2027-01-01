@@ -26,6 +26,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::AUTHORITY_NAME;
+use super::behind_open::Opened;
 use super::binder::{BindError, BindRequest, OtherRecord, mappings_path};
 use super::boot_mark::{BootMarkRefusal, judged_marks};
 use super::held_directory::HeldDirectory;
@@ -63,19 +64,28 @@ fn owners(root: &Path) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 /// `recorded_volumes` returns the volume names in the local records of `root` and of each `owner.<k>` below it.
+/// OWN-DIRECTORY: it opens `root` once and each `owner.<k>` through it by [`own_directory`], so a record that
+/// stands under an owner's name in another tree is no evidence of the root's layout.
 ///
 /// # Errors
 ///
-/// `recorded_volumes` returns `InvalidData` if decoding fails. It skips missing records and propagates other
-/// directory-open and record-read errors.
+/// `recorded_volumes` returns `InvalidData` if decoding fails. It skips a root and an `owner.<k>` whose name is
+/// absent at the lookup, and a missing record, and propagates the other errors of the root's open, of
+/// [`own_directory`] and of the record's read.
 pub(crate) fn recorded_volumes(root: &Path) -> io::Result<Vec<String>> {
     let mut volumes = Vec::new();
-    for directory in std::iter::once(root.to_owned()).chain(owners(root)) {
-        let read = HeldDirectory::open(&directory).and_then(|directory| {
-            let name = OsStr::new(AUTHORITY_NAME);
-            Mappings::read_bytes_in(&directory, name, RECORD_BYTES as u64, |_| true)
-        });
-        match read {
+    let held = match HeldDirectory::open(root) {
+        Ok(held) => held,
+        Err(absent) if absent.kind() == io::ErrorKind::NotFound => return Ok(volumes),
+        Err(error) => return Err(error),
+    };
+    let read = |directory: &HeldDirectory| {
+        let name = OsStr::new(AUTHORITY_NAME);
+        Mappings::read_bytes_in(directory, name, RECORD_BYTES as u64, |_| true)
+    };
+    let below = owners(root).map(|state| own_directory(&held, &state).and_then(|own| read(&own)));
+    for bytes in std::iter::once(read(&held)).chain(below) {
+        match bytes {
             Ok(bytes) => {
                 let record = LocalRecord::decode(&bytes);
                 let record = record.map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?;
@@ -107,17 +117,19 @@ pub fn drive_above(directory: &Path) -> Result<Option<OwnerPlace<'_>>, MappingsE
 }
 
 /// OWN-DIRECTORY: `own_directory` opens the directory at the last name of `state_dir` below the held `root` and
-/// holds it to the root's mount.
+/// holds it to the root's mount. It compares the directory it opened and no entry inside it.
 ///
 /// # Errors
 ///
+/// `NotFound` where the name is absent at the lookup, and for no error behind the open.
 /// `NotADirectory` for a link, one that leads nowhere among them, and for every other entry that is no directory.
 /// `InvalidData`, with both mount IDs in its text, for a directory on another mount than the root, as one that is
 /// mounted at the name; the error of the two mount IDs' read, behind the words that the mounts cannot be
 /// compared, with `Unsupported` where the kernel reports no mount ID, and behind the same words the error of the
-/// duplicate of the opened directory's descriptor that the read takes. The other errors are those of
-/// [`HeldDirectory::subdirectory`].
-pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Result<HeldDirectory> {
+/// duplicate of the opened directory's descriptor that the read takes. Behind the open a `NotFound` of that read
+/// is no absent name and its `WouldBlock` is no held lock: each is `Other`, the first as [`Opened::read`] gives
+/// it. The other errors are those of [`HeldDirectory::subdirectory`].
+pub(crate) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Result<HeldDirectory> {
     let (_, name) = HeldDirectory::split(state_dir)?;
     let own = root
         .subdirectory(name)
@@ -130,8 +142,11 @@ pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Resul
         })?;
     // The duplicate shares the opened directory's open file description, so the mount ID read through it is that
     // of the directory this returns. It closes behind the read.
-    let below = own.as_fd().try_clone_to_owned().map(fs::File::from);
-    match below.and_then(|below| root.mounts(&below)) {
+    let compared = Opened::Named(name).read("statx", || {
+        let below = fs::File::from(own.as_fd().try_clone_to_owned()?);
+        root.mounts(&below)
+    });
+    match compared {
         Ok((below, above)) if below == above => Ok(own),
         Ok((below, above)) => {
             let other = format!(
@@ -141,13 +156,18 @@ pub(super) fn own_directory(root: &HeldDirectory, state_dir: &Path) -> io::Resul
         }
         Err(error) => {
             let unread = format!("its mount cannot be compared with the root's: {error}");
-            Err(io::Error::new(error.kind(), unread))
+            let kind = match error.kind() {
+                io::ErrorKind::WouldBlock => io::ErrorKind::Other,
+                kind => kind,
+            };
+            Err(io::Error::new(kind, unread))
         }
     }
 }
 
 /// `recorded_owners` returns each `k` whose `owner.<k>` below the directory that `root` holds has an entry at the
-/// record's name. The caller reads the entry.
+/// record's name. The caller reads the entry. It skips an `owner.<k>` and a record whose name is absent at the
+/// lookup, and no other: a read that fails behind an open leaves the owner unlisted by an error.
 ///
 /// # Errors
 ///

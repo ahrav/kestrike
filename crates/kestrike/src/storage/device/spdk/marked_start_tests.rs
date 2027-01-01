@@ -1742,6 +1742,29 @@ fn a_lift_behind_two_owners_whose_files_are_gone_from_the_pool_asks_each_card_th
     assert!(!stands, "both cards show quiet: {line}");
 }
 
+/// PROOF-ALONE and MARK-KEPT: the pool shows no file of the ended process, so the owners' records alone name the
+/// second card, in `owner.5`. The read of the two mounts fails behind the open of that directory with `ENOENT`,
+/// which `statx` can answer on a held descriptor: that is no absent owner. The start ends with the list's error,
+/// asks no card and keeps the mark. Rejects a list that leaves the owner out, behind which the proof would cover
+/// the first card alone and lift the mark.
+#[test]
+fn a_lift_whose_read_fails_behind_the_open_of_a_recorded_owner_asks_no_card_and_keeps_the_mark() {
+    crate::bind::STAND_IN_READ.set(Some(Box::new(|asked, opened| {
+        (asked == "statx" && opened.to_string() == "owner.5").then_some(libc::ENOENT)
+    })));
+    let (line, asked, _, stands) = lifted_over_two_cards("0000:ec:07.0", [true, false], false);
+    crate::bind::STAND_IN_READ.set(None);
+    let unlisted = "the owners' records below this state directory did not list: ";
+    let behind = "/owner.5: its mount cannot be compared with the root's: statx of owner.5 behind its open: ";
+    assert!(line.contains(unlisted) && line.contains(behind), "{line}");
+    assert!(
+        !line.contains("remove that entry"),
+        "the line asks for no entry's removal: {line}"
+    );
+    assert_eq!(asked, [""; 0], "no card is asked: {line}");
+    assert!(stands, "the mark stays: {line}");
+}
+
 #[test]
 fn a_lift_over_an_owner_s_record_that_names_no_function_of_this_boot_keeps_the_files_and_the_mark()
 {

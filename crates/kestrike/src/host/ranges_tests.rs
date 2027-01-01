@@ -286,6 +286,48 @@ fn a_restart_reads_the_other_layouts_only_where_its_drive_s_root_shows_another_o
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// OWN-DIRECTORY: a restart's look at its drive's root takes each owner's directory through the checked opener.
+/// The root shows both ranges of two and, at the spare name `owner.2`, an empty directory. Where that directory
+/// reads another mount than the root's, as a mount over a record of a layout of three shows it, the root does not
+/// read as showing the start's layout alone: the restart asks the store, which refuses the drive that is live
+/// under the other layout. The same directory of the root's own mount asks the store nothing. Rejects a look that
+/// opens each owner's directory by its path, finds no record at the spare name and asks the store nothing.
+#[test]
+fn a_restart_asks_the_store_where_an_owner_s_directory_of_its_root_stands_on_another_mount() {
+    const THIRD: &str = "vol-0123456789abcd32";
+    let both = [("owner.0", Some(FIRST)), ("owner.1", Some(LAST))];
+    let root = drive_root("layouts-mounted", &both);
+    std::fs::create_dir(root.join("owner.2")).unwrap();
+    let own = volume(LAST, VolumeState::Active);
+    let live = stored(&[own.clone(), volume(THIRD, VolumeState::Active)]);
+    let state = root.join("owner.1");
+    let vetted = |mounted: bool| {
+        crate::bind::STAND_IN_READ.set(Some(Box::new(move |read, opened| {
+            if mounted && read == "statx" && opened.to_string() == "owner.2" {
+                crate::bind::MOUNTED.set(Some((7, 3)));
+            }
+            None
+        })));
+        let before = asked(&live);
+        let start = (Role::Restart, state.as_path());
+        let vetted = one_layout(&ranged(LAST), &mut client(&live), start, &own);
+        crate::bind::STAND_IN_READ.set(None);
+        let unspent = crate::bind::MOUNTED.take().is_some();
+        (vetted, asked(&live) - before, unspent)
+    };
+    let (plain, covered) = (vetted(false), vetted(true));
+    std::fs::remove_dir_all(root).unwrap();
+    assert_eq!(
+        plain,
+        (Ok(()), 0, false),
+        "an empty directory of the root's mount"
+    );
+    let words =
+        format!("the drive is live under another layout: the volume record of {THIRD} is Active");
+    assert_eq!((covered.0, covered.2), (Err(words), false));
+    assert!(covered.1 > 0, "the store is asked: {} reads", covered.1);
+}
+
 #[test]
 fn a_start_of_another_kind_or_under_a_name_that_no_range_takes_makes_no_read() {
     let own = volume(LAST, VolumeState::Active);

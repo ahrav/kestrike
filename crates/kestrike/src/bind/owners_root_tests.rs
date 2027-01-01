@@ -18,10 +18,11 @@ use super::fixture::{
     BDF, BOOT, ENI, ENI_BDF, FakeKernel, FakeMetadata, Fixture, VOLUME, neighbor_entry, owner_dir,
     record_at, temp_base,
 };
-use super::held_directory::{HeldDirectory, UNREPORTED};
+use super::held_directory::{HeldDirectory, UNPLACED, UNREPORTED};
 use super::kind::DeviceRequest;
-use super::mappings::Mappings;
-use super::owners_root::own_directory;
+use super::lock::OwnerLock;
+use super::mappings::{MAPPINGS_NAME, Mappings};
+use super::owners_root::{own_directory, recorded_owners};
 
 struct Function {
     id: &'static str,
@@ -480,4 +481,50 @@ fn the_opener_of_an_owner_s_directory_refuses_a_directory_of_another_mount_than_
     assert_eq!(refused.0, io::ErrorKind::Unsupported, "{refused:?}");
     let words = "its mount cannot be compared with the root's: ";
     assert!(refused.1.starts_with(words), "{refused:?}");
+}
+
+/// OWN-DIRECTORY: the list of the owners that hold a record skips a name that is absent at the lookup and no
+/// other. The read of the two mounts that fails behind the open of `owner.0` with `ENOENT`, which `statx` can
+/// answer on a held descriptor, is a named error and leaves no shorter list; where it fails with `EAGAIN` the
+/// error is no `WouldBlock`, which a caller reads as a held lock. Rejects a list that takes every `NotFound` for an
+/// absent owner, and an opener that hands on the kind of a read behind its open as a lookup's or a lock's.
+#[test]
+fn the_list_of_recorded_owners_names_a_read_that_fails_behind_an_owner_s_open() {
+    let dir = crate::scratch::own_dir(&temp_base(), "recorded-owners", 0o700);
+    fs::create_dir(dir.join("owner.0")).unwrap();
+    fs::write(dir.join("owner.0").join(MAPPINGS_NAME), b"").unwrap();
+    let root = OwnerLock::acquire(&dir);
+    let listed = |errno: Option<i32>| {
+        let root = root.as_ref().ok()?;
+        UNPLACED.set(errno.map(|errno| (true, errno)));
+        let listed = recorded_owners(root);
+        let unspent = UNPLACED.take().is_some();
+        Some((
+            listed.map_err(|error| (error.kind(), error.to_string())),
+            unspent,
+        ))
+    };
+    let plain = listed(None);
+    let unread = listed(Some(libc::ENOENT));
+    let busy = listed(Some(libc::EAGAIN));
+    let locked = root.map(drop).map_err(|error| error.to_string());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(locked, Ok(()), "premise: the root's lock");
+    let absent = "owner.0 holds a record, and the seven names behind it are absent";
+    assert_eq!(plain, Some((Ok(vec![0]), false)), "{absent}");
+    let (unread, unspent) = unread.expect("the root's lock");
+    let unread =
+        unread.expect_err("a read that fails behind the open of owner.0 is no absent name");
+    assert_eq!(
+        (unread.0, unspent),
+        (io::ErrorKind::Other, false),
+        "{unread:?}"
+    );
+    let behind = "/owner.0: its mount cannot be compared with the root's: statx of owner.0 behind its open: ";
+    assert!(unread.1.contains(behind), "{unread:?}");
+    let (busy, unspent) = busy.expect("the root's lock");
+    let busy = busy.expect_err("a read that would block behind the open of owner.0");
+    assert_eq!((busy.0, unspent), (io::ErrorKind::Other, false), "{busy:?}");
+    let compared = "/owner.0: its mount cannot be compared with the root's: ";
+    assert!(busy.1.contains(compared), "{busy:?}");
 }

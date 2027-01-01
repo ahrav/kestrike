@@ -3249,7 +3249,7 @@ fn a_reset_of_a_root_whose_owner_s_directory_stands_on_another_mount_removes_no_
     drop((scripted, lock));
     let refused = format!(
         "owner 1 in {}: the state directory's lock: a directory of another mount (mount ID 7) than the root's \
-         (mount ID 3) stands at its name; nothing is removed",
+         (mount ID 3) stands at its name; the store and the installed records are not reset",
         rig.state.path("owner.1").display()
     );
     assert_eq!((ended, unspent), (Err(refused), false));
@@ -3259,8 +3259,69 @@ fn a_reset_of_a_root_whose_owner_s_directory_stands_on_another_mount_removes_no_
     assert_eq!(ended, Ok(records.len()), "the same root with no mount");
 }
 
+/// OWN-DIRECTORY: a read of the two mounts that would block behind the open of owner 1's directory is no held
+/// lock. The reset's line gives the comparison's own words for it, and every record stands as it stood. Rejects
+/// a reset that reads a comparison's `WouldBlock` as the lock's and says that the lock is held.
+#[test]
+fn a_reset_whose_read_of_an_owner_s_mount_would_block_does_not_say_that_the_lock_is_held() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    let before = rig.all();
+    owners_unheld(&rig);
+    let provision = rig.provision().0;
+    let mut lock = rig.free("");
+    crate::bind::STAND_IN_READ.set(Some(Box::new(|asked, opened| {
+        (asked == "statx" && opened.to_string() == "owner.1").then_some(libc::EAGAIN)
+    })));
+    let ended = provision.reset(&mut lock);
+    crate::bind::STAND_IN_READ.set(None);
+    drop(lock);
+    let error = io::Error::from_raw_os_error(libc::EAGAIN);
+    let refused = format!(
+        "owner 1 in {}: the state directory's lock: its mount cannot be compared with the root's: {error}; the \
+         store and the installed records are not reset",
+        rig.state.path("owner.1").display()
+    );
+    assert_eq!(ended, Err(refused));
+    assert_eq!(rig.all(), before, "each record");
+}
+
+/// OWN-DIRECTORY: the words on which owners' assignments stand take each owner's directory through the checked
+/// opener. A provision that ends at owner 1's lock, whose directory reads another mount than the root's, names
+/// owner 1 as one whose assignment's name cannot be read, though an assignment stands in the directory at that
+/// name. The same root with nothing scripted is provisioned whole. Rejects words that open the directory at an
+/// owner's name with no comparison and count an assignment of another tree as standing.
+#[test]
+fn a_provision_refused_for_an_owner_s_directory_on_another_mount_counts_no_assignment_in_it() {
+    let rig = Rig::shared(2);
+    rig.each(draws).unwrap();
+    let before = rig.all();
+    owners_unheld(&rig);
+    crate::bind::STAND_IN_READ.set(Some(Box::new(|asked, opened| {
+        if asked == "statx" && opened.to_string() == "owner.1" {
+            MOUNTED.set(Some((7, 3)));
+        }
+        None
+    })));
+    let ended = rig.each_once(no_draw);
+    crate::bind::STAND_IN_READ.set(None);
+    let unspent = MOUNTED.take().is_some();
+    let ended = ended.expect_err("owner 1's directory reads another mount than the root's");
+    let mounted = "the state directory's lock: a directory of another mount (mount ID 7) than the root's (mount \
+                   ID 3) stands at its name; ";
+    let counted = "; owners whose assignment stands: 0; owners with none: none; owners whose assignment's name \
+                   cannot be read: 1";
+    assert!(
+        ended.contains(mounted) && ended.ends_with(counted) && !unspent,
+        "{ended}"
+    );
+    assert_eq!(rig.all(), before, "each file");
+    owners_unheld(&rig);
+    rig.each(|| no_draw).expect("the same root with no mount");
+}
+
 /// A reset refuses a root that holds an entry at an owner's name beyond the owners its configuration counts, as
-/// behind a count that was lowered. Its line names each such entry, and nothing is removed: every record of the
+/// behind a count that was lowered. Its line names each such entry and no removal, and nothing is reset: every record of the
 /// counted owners and a staged file of one stand, and the directories of `owner.2` and `owner.3` hold what they
 /// held, with no lock file made in either. With the count raised to cover them the reset ends well and removes
 /// their records with the others. Rejects a reset that cleans the owners its configuration counts and leaves the
@@ -3291,8 +3352,9 @@ fn a_reset_of_a_root_that_holds_owners_beyond_its_configuration_s_count_removes_
         rig.provision().0.reset(&mut rig.free(""))
     };
     let refused = "owners beyond the configuration's: the state directory holds owner.2, owner.3, and the \
-                   configuration counts 2 below it; a reset would leave their local records beside the store it \
-                   empties, so raise the count of owners or take them away; nothing is removed";
+                   configuration counts 2 below it; a reset would leave what stands at those names beside the \
+                   store it empties, so reconcile the layout with the configuration, and keep the key file, the \
+                   configuration and whatever shows a binding; the store and the installed records are not reset";
     assert_eq!(reset(), Err(refused.to_owned()));
     assert_eq!(rig.all(), before, "each record and the staged file");
     assert_eq!(
@@ -3412,7 +3474,10 @@ fn a_reset_of_a_root_of_two_owners_removes_each_owner_s_local_records_or_nothing
     let refused = |owner: usize| {
         let dir = rig.state.path(&format!("owner.{owner}"));
         let dir = dir.display();
-        format!("owner {owner} in {dir}: the state directory's lock is held; nothing is removed")
+        format!(
+            "owner {owner} in {dir}: the state directory's lock is held; the store and the installed records are \
+             not reset"
+        )
     };
     let reset = || rig.provision().0.reset(&mut rig.free(""));
     // Each reset of the case is asked once, where the module's takes ask again while a lock reads as held: a reset

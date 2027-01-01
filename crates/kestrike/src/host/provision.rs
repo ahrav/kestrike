@@ -1187,18 +1187,21 @@ impl Provision {
     }
 
     /// Whether the root that `lock` holds has an entry at an owner's name beyond the owners this provision
-    /// holds: `owner.<k>` from their count up to the most that one drive takes, each read through the lock's
-    /// descriptor with no link followed. A reset removes the local records of the owners that its configuration
-    /// counts and empties the one store, which held every owner's shard: a directory that stood beyond the count,
-    /// as behind a count that was lowered, would keep a local record that names a tenure of the ended cycle. So
-    /// the reset refuses such a root ahead of every owner's lock and removes nothing; the operator raises the
-    /// count or takes the entries away. An entry of any type at such a name refuses, since the look opens none
-    /// of them.
+    /// holds: `owner.<k>` from their count up to the most that one drive takes. The look opens each such entry
+    /// through the lock's descriptor without following a link, for its metadata alone: it opens none for data
+    /// and takes no lock of such a directory. A reset removes the local records of the owners that its
+    /// configuration counts and empties the one store, which held every owner's shard: a directory that stood
+    /// beyond the count, as behind a count that was lowered, would keep a local record that names a tenure of
+    /// the ended cycle. So the reset refuses such a root ahead of every owner's lock and resets neither the
+    /// store nor an installed record. An entry of any type at such a name refuses, a link that leads nowhere
+    /// among them, and the name alone says nothing of what the entry is: it can be the key file or the
+    /// configuration, placed there, or a directory whose record shows a binding. So the line names no removal.
+    /// It tells the operator to reconcile the layout with the configuration and to keep those.
     ///
     /// # Errors
     ///
-    /// As a line for the operator, with nothing removed: the names that stand, and a name whose entry cannot be
-    /// read.
+    /// As a line for the operator, with neither the store nor an installed record reset: the names that stand,
+    /// and a name whose entry cannot be read.
     fn uncounted(&self, lock: &OwnerLock) -> Result<(), String> {
         let counted = self.owners.len();
         let mut beyond = Vec::new();
@@ -1210,7 +1213,7 @@ impl Provision {
                 Err(error) => {
                     return Err(format!(
                         "owners beyond the configuration's: the entry {name} of the state directory cannot be \
-                         read, and nothing is removed: {error}"
+                         read, and the store and the installed records are not reset: {error}"
                     ));
                 }
             }
@@ -1220,8 +1223,9 @@ impl Provision {
         }
         Err(format!(
             "owners beyond the configuration's: the state directory holds {}, and the configuration counts \
-             {counted} below it; a reset would leave their local records beside the store it empties, so raise \
-             the count of owners or take them away; nothing is removed",
+             {counted} below it; a reset would leave what stands at those names beside the store it empties, so \
+             reconcile the layout with the configuration, and keep the key file, the configuration and whatever \
+             shows a binding; the store and the installed records are not reset",
             beyond.join(", ")
         ))
     }
@@ -1303,10 +1307,15 @@ impl Provision {
     ///
     /// # Errors
     ///
-    /// The line of `Lock` or of `Store`, with nothing removed; an owner's lock that is refused, with nothing removed; a
+    /// The line of `Lock` or of `Store`, with nothing removed; an entry at an owner's name beyond the owners the
+    /// configuration counts, or one that cannot be read, with neither the store nor an installed record reset
+    /// ([`uncounted`](Self::uncounted)); an owner's lock that is refused, a directory at the owner's name on
+    /// another mount than the root among the causes, with neither the store nor an installed record reset, behind
+    /// the sweeps that the locks taken ahead of it made of their directories' staging names; a
     /// configuration that does not stand at its
     /// path, or a kept file that cannot be read, with nothing removed; a record file of the supervisor that
-    /// is no regular file, has more than one link or is a kept file under another name, with nothing
+    /// is no regular file, has more than one link, stands on another mount than the state directory, as a file
+    /// with one link that is mounted at its name does, or is a kept file under another name, with nothing
     /// removed; then the failures of [`emptied_with`], and behind them a record file that did not empty.
     fn reset_swept(&self, lock: &mut OwnerLock, swept: &mut Swept) -> Result<usize, String> {
         self.locked(lock).map_err(|other| other.to_string())?;
@@ -1317,7 +1326,7 @@ impl Provision {
             let own = own_lock(lock, state, swept);
             owners.push(own.map_err(|why| {
                 let state = state.display();
-                format!("owner {owner} in {state}: {why}; nothing is removed")
+                format!("owner {owner} in {state}: {why}; the store and the installed records are not reset")
             })?);
         }
         let owners: Vec<&OwnerLock> = owners.iter().collect();
@@ -1664,11 +1673,13 @@ impl Provision {
         Ok(format!("{words}; {SEVERAL}"))
     }
 
-    /// The words on which owners' assignments stand, each looked up below the directory that `lock` holds.
+    /// The words on which owners' assignments stand, each looked up below the directory that `lock` holds, in the
+    /// directory that the checked opener takes at the owner's name (OWN-DIRECTORY): an owner whose directory the
+    /// opener refuses, as one on another mount than the root, reads as one whose name cannot be read, and an
+    /// assignment in such a directory is not counted as standing.
     fn assigned(&self, lock: &OwnerLock) -> String {
         let look = |state: &PathBuf| {
-            let (_, name) = HeldDirectory::split(state)?;
-            let directory = lock.directory().subdirectory(name)?;
+            let directory = crate::bind::own_directory(lock.directory(), state)?;
             directory.link_metadata(OsStr::new(ASSIGNMENT_NAME))
         };
         let looks: Vec<Option<bool>> = (self.owners.iter())
@@ -1843,10 +1854,15 @@ impl LabProvision {
     /// # Errors
     ///
     /// As the text its caller prints to its operator: another directory's lock, with nothing removed; another
-    /// store directory than the admitted one under the lock, with nothing removed; a configuration that no
-    /// longer stands at its path, with nothing removed; an owner's lock that is refused, with nothing removed; a
+    /// store directory than the admitted one under the lock, with nothing removed; an entry at an owner's name
+    /// beyond the owners the configuration counts, with neither the store nor an installed record reset; a
+    /// configuration that no
+    /// longer stands at its path, with nothing removed; an owner's lock that is refused, a directory at the
+    /// owner's name on another mount than the root among the causes, with neither the store nor an installed
+    /// record reset; a
     /// record file of the supervisor that is no regular
-    /// file with one link, or is a kept file under another name, with nothing removed; then
+    /// file with one link, stands on another mount than the state directory or is a kept file under another
+    /// name, with nothing removed; then
     /// the failures of [`emptied_with`], and behind them a record file that did not empty.
     pub fn reset(self, lock: &mut OwnerLock) -> (Result<usize, String>, Swept) {
         let mut swept = Vec::new();

@@ -493,7 +493,8 @@ fn appending(file: &File) -> io::Result<()> {
 
 /// The two record files of the state directory `state` that stand, each opened for writing, for a reset to
 /// empty behind its removals: the supervisor's record and the open file. Each name is read through the held
-/// directory with no link followed and held to the directory's mount, as [`Record::open`] holds it, and `kept`
+/// directory with no link followed and held to the directory's mount, as [`Record::open`] holds the supervisor's
+/// record, and `kept`
 /// names the files a reset keeps, by device and inode, each with
 /// the words a refusal names it by. The device, the inode and the link count are those of the opened file,
 /// which is the file [`emptied_in_place`] empties.
