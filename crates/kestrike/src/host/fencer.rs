@@ -7,9 +7,12 @@
 //! Invariants:
 //!
 //! - HOST-GATE: building a [`Fencer`] requires a [`HostGate`].
-//! - RecordsBeforeDevice, CAS-BEFORE-DEVICE: the connect closure runs at the sequence's first device call:
+//! - RecordsBeforeDevice, CAS-BEFORE-DEVICE: for a reserving fencer the connect closure runs at the sequence's
+//!   first device call:
 //!   `Device::start` of the restart and the takeover, and the fresh path's host-ID step, which follows its
-//!   acknowledged `E` bump. A sequence that refuses before that call issued no device command through its fencer; the
+//!   acknowledged `E` bump. A single-reach sequence reads the fencer's built statement and, where it is fresh,
+//!   runs its admission ahead of the connect, and can refuse there with the closure never called and no device
+//!   I/O made. A sequence that refuses before that call issued no device command through its fencer; the
 //!   takeover starts only after its acknowledged compare-and-swap. Where the caller's stage attached the controller
 //!   ahead of the records, that withheld attach is the one device work ahead of the call (the WITHHELD invariant
 //!   of `storage::device::spdk::withheld`): it resets and connects this host's own controller, with no host

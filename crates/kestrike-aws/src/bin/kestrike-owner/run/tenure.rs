@@ -413,7 +413,7 @@ fn stop_held<D: Disk, T: Carries>(
 
 /// The stop that the run installs in its incarnation. It marks the composition stopped, so that a park behind
 /// it is an exit's (STANDBY-ENDS), runs [`stop_held`] over the stage and leaves the stopped port in
-/// `stopped` for the body's return. It returns only behind two proven stops.
+/// `stopped` for the body's return. It returns only where each stop it made is proven.
 pub(crate) fn installed<'x, 's, 'a, 'm, D: Disk, T: Carries>(
     parking: &'x Cell<Parking>,
     stage: &'x impl Halts<D>,

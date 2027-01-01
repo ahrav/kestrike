@@ -2839,10 +2839,10 @@ fn installed_stop_of_an_unwound_custody(
 /// Each hold is entered with nothing of what the stop was handed dropped: a run's hold keeps those values
 /// for good, and the case's hold reads the count of drops at its entry.
 ///
-/// A stop that holds the process for every custody of an unwind, as the run's did before a connect's unwind
-/// reached it, fails the first row, and so do a stop that asks its stage for no handle and one that returns
-/// the port with no stop of it. A stop that drops the transport ahead of its hold fails a row of a hold at
-/// the count, and a stop that leaves by an unwind of its own in the place of the hold fails it by name.
+/// A stop that holds the process for every custody of an unwind fails the first row, and so do a stop that
+/// asks its stage for no handle and one that returns the port with no stop of it. A stop that drops the
+/// transport ahead of its hold fails a row of a hold at the count, and a stop that leaves by an unwind of
+/// its own in the place of the hold fails it by name.
 fn the_stop_halts_the_handle_its_stage_still_holds_and_then_the_port() {
     const HANDLE: Option<&str> = Some("the stage's handle");
     const UNWOUND: &str = "a release or a connect that unwound left no proven stop";

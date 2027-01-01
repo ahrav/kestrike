@@ -44,8 +44,10 @@ What a caller sees, each a change of behavior:
   composition of the library (`host/several_ranged.rs`); this file
   claims no running deployment of several owners for it. The stop asks
   its lender for the leased driver. Three things are told apart for it:
-  - It returns to the owner's thread on every road, and the range's
-    tenure ends behind it.
+  - Returned errors go back to the owner's thread, and the range's
+    tenure ends behind them: the stop holds the process on no error. A
+    wedged operation need not return: ahead of the port's stop the stop
+    takes its lender's serial guard, which has no deadline.
   - It hands a port back only where the custody carried the transport
     and the lender's stop of the port returned one; behind an owner's
     shutdown that unwound it has no transport and hands none back.
@@ -76,23 +78,29 @@ What a caller sees, each a change of behavior:
     incarnation that ended `Rerun::Unwound` leaves its cycle's end
     unproven, and its line says that `the next start follows a reset`;
     `docs/runbooks/failover/RB-activation.md` holds the guidance for
-    that status. Where the release is held, as behind a registration's
-    undo that is refused, the release's containment decides apart from
-    this stop: on a host whose IOMMU contains the devices it keeps the
-    process, and the run ends with no status.
+    that status. Where the release is held with a device still in reach
+    of memory, as where the registration's undo is refused, the
+    release's containment decides apart from this stop: on a host whose
+    IOMMU contains the devices it keeps the process, and no status
+    follows. A failure behind the undo is another thing: where the
+    undo succeeds and the controller's detach is refused, no device is
+    in reach, the release is held with the lock kept, and the process
+    ends with status 9.
   - Ahead of the take, where the halt returns its error, the
     incarnation's stop does not return, and its line names the halt's
     own cause.
   - Ahead of the take, where the halt is proven and the port's stop
-    stays unproven, the incarnation's stop does not return, on one of
-    two roads. A stop of the ENA port that fails while the port holds
+    stays unproven, the incarnation's stop does not return. A stop of
+    the ENA port that fails while the port holds
     its lease is contained inside the port: the port offers the line
     that opens `no stop is shown of the function at`, and its supervisor
     holds the process with the cause
     `a stop of the dataplane stayed unproven or passed its deadline`.
-    A port whose stop returns its failure, as one that was lost earlier
-    does, is held by the stop with the cause
-    `the port's stop stayed unproven`.
+    The string `the port's stop stayed unproven` is the stop's
+    fallback for a port call that returns its failure. It is no second
+    cause that an operator is promised for the shipped road ahead of the
+    take: a first refused clear of the run's leased port selects the
+    supervisor's cause.
   - Behind the take, and behind a release that unwound, the stage holds
     no handle. The incarnation's stop does not return, and its line
     reads `a release or a connect that unwound left no proven stop`.

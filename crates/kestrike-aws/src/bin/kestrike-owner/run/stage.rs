@@ -12,8 +12,9 @@
 //! that timed out: the arena is released on one path alone, behind the controller's proven stop, and on the
 //! other path, a stop that stays unproven, it is held with the process.
 //!
-//! Down, every end that still holds the controller gives it to one stop, and the stop has one of two
-//! callers. The incarnation's
+//! Down, every end that releases the controller for a halt gives it to one stop, and the stop has one of
+//! two callers. An end whose volume did not quiesce or whose owner did not shut down releases nothing for
+//! a halt: the incarnation's stop holds the process with that custody whole. The incarnation's
 //! own stop, where one runs, takes the driver or the fencer's table it is handed, or the handle of the
 //! withheld attach where it is handed the transport alone, as ahead of an exit's park, or in the custody
 //! of a connect that ran and refused, or in the custody of an unwind where no connect took the handle, and
