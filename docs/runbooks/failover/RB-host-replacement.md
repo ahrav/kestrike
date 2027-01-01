@@ -78,10 +78,10 @@
   entry of the host and no live attach of it stands beside a shard record of single reach, by the read of
   [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
-  added host number, and escalate to `{escalation_owner}` as that precondition states. Ahead of the drain set the
-  deadline of step 4's last round of checks: `{recovery_wait}` once for each shard that the host owns. A count of
-  shards whose round cannot end inside the age that the serving check admits for the first pair is a limit of the
-  site: start no drain and escalate it.
+  added host number, and escalate to `{escalation_owner}` as that precondition states. Ahead of the drain look at
+  step 4's last round of checks: where `{recovery_wait}` once for each shard that the host owns now, or has handed
+  off ahead of this drain, does not fit inside the age that the serving check admits for the first pair, start no
+  drain and escalate to `{escalation_owner}`.
 - **Target proof:** the host's number and instance in `{directory_file}`, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks, in which the file's `zone` is
   `{zone_name}`'s number. Record the number and the instance: step 4 retires the host that this edit left
@@ -380,7 +380,8 @@
   `entries.served` is no part of this read. That owner has then preempted the old
   host's registration. The check behind a handoff of this drain has to have passed by the deadline that the handoff recorded
   ([RB-handoff](RB-handoff.md) step 4, Timeout): a shard that lacks it holds the stop, so escalate it to
-  `{escalation_owner}`. Then read `gate.unreleased` beside `gate.rebuilt` in
+  `{escalation_owner}`. For an earlier handoff whose required read cannot be established, keep the host running and
+  escalate before the gate wait. Then read `gate.unreleased` beside `gate.rebuilt` in
   `status.json` ([reading the reconciler status](README.md#reading-the-reconciler-status)): zero beside true shows
   that the gate holds no unreleased action. On another reading wait `{wave_progress_us}` for the release. Behind
   that wait the stop goes ahead only where the gate's action list, or the controller's action log where `gate` reads
@@ -389,8 +390,10 @@
   can hold for it with no stop, and proof 1 only behind a stop of the instance, not of its supervisor
   alone. Behind the gate's wait make the read of each of those shards again, in one round for all of them: a pair
   from ahead of the wait, or from the handoff itself, can be older at the stop than the age that the serving check
-  admits. The shards are read one behind the other, and the round's deadline is the one that step 1 set ahead of the
-  drain: `{recovery_wait}` once for each moved shard, from the round's first read.
+  admits. The shards are read one behind the other. Set the round's deadline when the round begins, by the shards
+  that it checks: `{recovery_wait}` once for each, one of an earlier handoff and one that the host took over during
+  the drain included. Where that set has grown since step 1 and its time no longer fits inside that age for the first
+  pair, keep the host running and escalate to `{escalation_owner}`.
   The stop rests on this round alone. A shard that does not pass in it holds the stop: escalate it to
   `{escalation_owner}` with the record and the entries read.
   Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
