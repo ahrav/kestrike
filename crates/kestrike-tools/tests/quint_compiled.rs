@@ -52,6 +52,11 @@ fn swap(file: &Path, old: &str, new: &str) {
 /// directory in both forms that the tool writes: escaped in a failure's path, as it displays in the line of a
 /// file that differs.
 fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
+    compared_by(false, change)
+}
+
+/// [`compared`] with `--quint` as the stand-in's path, or as its `bare` name, which `PATH` finds.
+fn compared_by(bare: bool, change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
     let scratch = Scratch::new("quint-compiled");
     let root = fs::canonicalize(&scratch.0).expect("the scratch directory resolves");
     let [texts, bin, starts] = ["texts", "bin", "starts"].map(|name| root.join(name));
@@ -73,7 +78,11 @@ fn compared(change: impl FnOnce(&Path)) -> (Option<i32>, String, String) {
     let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
         .arg(top())
         .args(["quint-check", "compiled", "--quint"])
-        .arg(bin.join("quint"))
+        .arg(if bare {
+            "quint".into()
+        } else {
+            bin.join("quint")
+        })
         .arg("--output")
         .arg(root.join("made"))
         .env("PATH", path)
@@ -102,6 +111,7 @@ fn the_committed_texts_pass_where_quint_and_the_jar_hand_out_the_same_bytes() {
                   case.qnt\n";
     let expected = (Some(0), String::new(), starts.to_owned());
     assert_eq!(compared(|_| ()), expected);
+    assert_eq!(compared_by(true, |_| ()), expected, "by its bare name");
 }
 
 #[test]
@@ -235,6 +245,28 @@ fn a_relative_quint_home_or_program_is_refused_ahead_of_each_start() {
         let refusal = format!("{TOOL}: {reason}\n");
         assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
     }
+}
+
+/// The version makes a part of the jar's path. A lone surrogate written there as its escape would name another
+/// path, and the tool would start `jar` on it.
+#[test]
+fn a_version_of_apalache_with_a_lone_surrogate_is_refused_ahead_of_each_start() {
+    let scratch = Scratch::new("quint-compiled-version");
+    let registry = "verification/quint/expected.json";
+    let file = scratch.0.join(registry);
+    fs::create_dir_all(file.parent().expect("the registry's directory")).expect("it is made");
+    fs::write(&file, r#"{"apalache": {"version": "0.62.1\ud800"}}"#).expect("the registry");
+    let output = Command::new(env!("CARGO_BIN_EXE_kestrike-tools"))
+        .arg(&scratch.0)
+        .args(["quint-check", "compiled", "--quint", "/absent", "--output"])
+        .arg(scratch.0.join("made"))
+        .env("QUINT_HOME", "/absent")
+        .output()
+        .expect("the tool starts");
+    let said = String::from_utf8_lossy(&output.stderr);
+    let refusal = format!("{registry} declares no version of apalache as a string\n");
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.ends_with(&refusal), "{said}");
 }
 
 /// The committed copy differs from the jar's module in one line that the tool expects. A module with no such

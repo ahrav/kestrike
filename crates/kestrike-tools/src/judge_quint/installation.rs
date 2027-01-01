@@ -252,16 +252,25 @@ pub fn declared_versions(top: &Path) -> Result<[Text; 2], Error> {
     ])
 }
 
-/// The version of the one tool `tool` as [`REGISTRY`] declares it.
-pub fn declared_version(top: &Path, tool: &str) -> Result<Text, Error> {
-    version_of(&read_json(top, Path::new(REGISTRY))?.0, tool)
+/// The version of the one tool `tool` as [`REGISTRY`] declares it. A caller makes a path of it, so a string with a
+/// lone surrogate, which no path holds, is refused.
+pub fn declared_version(top: &Path, tool: &str) -> Result<String, Error> {
+    let version = version_of(&read_json(top, Path::new(REGISTRY))?.0, tool)?;
+    version
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| undeclared(tool))
 }
 
 fn version_of(registry: &Object, tool: &str) -> Result<Text, Error> {
     match registry.get(tool).map(|row| lookup(row, "version")) {
         Some(Ok(Some(Value::String(version)))) => Ok(version.clone()),
-        _ => Err(tool_failure(format!(
-            "{REGISTRY} declares no version of {tool} as a string"
-        ))),
+        _ => Err(undeclared(tool)),
     }
+}
+
+fn undeclared(tool: &str) -> Error {
+    tool_failure(format!(
+        "{REGISTRY} declares no version of {tool} as a string"
+    ))
 }

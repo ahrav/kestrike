@@ -18,6 +18,13 @@ TLC tells states apart by a fingerprint. It gives the chance that two states
 shared one, so that it missed a state, as 2.2E-4 at the first search and 1.1E-5
 at the second by its formula, and lower by the fingerprints that it found.
 
+Both checks ran on one aarch64 Linux host, by the Java runtime that TLC prints as
+"Eclipse Adoptium 21.0.12.1 64bit". The host, its system and that runtime are
+trusted and unproved, as the parts under `trusted_base` are. The records hold
+none of the three, and no sum of the runtime was recorded with the checks. The
+JDK that `verification/tlc/expected.json` declares is the repository's lane's: the
+same version, built for x64.
+
 Each status is a bounded check of a model. No trace ties either model to the
 code, so neither is a conformance check, and none of them says what an owner on
 a device does. The other properties of the two modules stay with the Quint lane
@@ -27,9 +34,12 @@ alone.
 body of `ClosedReleaseUnclaimed` is emptied under its name. What shows that the
 statement which was checked is the one in the tree is a comparison of bytes. At
 this change each file under the `paths` of both targets has the sum that it has
-at the pinned commit. No check of the repository repeats that comparison, so a
-later change of one of these files sets its property back to `unchecked` in the
-same change, until the binary has checked it again.
+at the pinned commit. No check of the repository repeats that comparison. So a
+later change of one of these files sets each property that reads it back to
+`unchecked` in the same change, until the binary has checked it again; a change
+of `quint/suffix.qnt` does so to both. A change of a property's agreed text or of
+the name that is checked, and one of its target, the target's selector or its
+bounds, does the same.
 
 Reason: both properties were agreed, and no judge of the contract had decided
 them. The binary's search goes over the same model and bound as the lane's.
