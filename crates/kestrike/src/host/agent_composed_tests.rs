@@ -59,6 +59,7 @@ use crate::net::ownership::ActivatedEpoch;
 use crate::net::{Outcome as Fetched, RequestId, SessionState};
 use crate::storage::AuthorityRefusal;
 use crate::storage::EngineBudget;
+use crate::storage::Operation;
 use crate::storage::ServingClock;
 use crate::storage::device::sim::Media;
 use crate::storage::gate_fixture::{
@@ -2219,11 +2220,10 @@ struct Seen {
     /// Whether A's agent read its host healthy at every turn of the tenure.
     healthy: bool,
     nominations: usize,
-    /// Whether the double took a medium command, a read that the owner admitted, in the poll of a turn that reads
-    /// [`SERVES`].
+    /// Whether the owner's device accepted a read in the poll of a turn that reads [`SERVES`].
     reads: bool,
-    /// Whether it took one at any other time: in the poll of a turn that reads a refusal or a withdrawal, or behind
-    /// the last poll.
+    /// Whether it accepted one at any other time: in the poll of a turn that reads a refusal or a withdrawal, or
+    /// behind the last poll.
     refused_reads: bool,
     /// The owner's Reports that the double took.
     reports: usize,
@@ -2263,7 +2263,10 @@ fn watch(scene: Scene) -> Seen {
         drop(settings);
         let (turns, round_now) = (Cell::new(0), Cell::new(0));
         let anchor = Cell::new(None::<(u64, usize, usize)>);
-        // The medium commands up to the newest poll, and those of the polls whose turn reads `SERVES`.
+        // The reads that the owner's device accepted up to the newest poll, and those of the polls whose turn reads
+        // `SERVES`. C's device counts its own.
+        let device = stage.rounds.control.clone();
+        let accepted = || device.accepted(Operation::Read);
         let (polled, open) = (Cell::new(0), Cell::new(0));
         let since = || anchor.get().map(|(at, ..)| round_now.get() - at);
         let succeeded = RefCell::new(None::<Succeeded>);
@@ -2280,8 +2283,8 @@ fn watch(scene: Scene) -> Seen {
                 let reached = preempted || (!scene.takeover && turns.get() >= 20);
                 if reached && anchor.get().is_none() {
                     let mut table = registry.borrow_mut();
-                    anchor.set(Some((round, table.medium, table.reports_by(holder))));
-                    polled.set(table.medium);
+                    anchor.set(Some((round, accepted(), table.reports_by(holder))));
+                    polled.set(accepted());
                     table.silent = (scene.silent > 0).then_some(holder);
                     rounds
                         .skip
@@ -2299,8 +2302,8 @@ fn watch(scene: Scene) -> Seen {
                 turns.set(turns.get() + 1);
                 let report = a.authority_report();
                 let reading = (report.state, report.refusal, report.withdrawal);
-                let medium = registry.borrow().medium;
-                let taken = medium - polled.replace(medium);
+                let reads = accepted();
+                let taken = reads - polled.replace(reads);
                 if since().is_some() && reading == SERVES {
                     open.set(open.get() + taken);
                 }
@@ -2343,7 +2346,7 @@ fn watch(scene: Scene) -> Seen {
             stage.rounds.round();
             ledger.collect(&stage.rounds);
         }
-        let (_, medium, reports) = anchor.get().expect("the tenure reached its anchor");
+        let (_, reads, reports) = anchor.get().expect("the tenure reached its anchor");
         let table = registry.borrow();
         let c_served = succeeded.into_inner().map_or(Vec::new(), |taken| {
             assert_eq!(taken.exit, Exit::Stopped, "C serves to its stop");
@@ -2358,7 +2361,7 @@ fn watch(scene: Scene) -> Seen {
             healthy,
             nominations: standby.nominations.get(),
             reads: open.get() > 0,
-            refused_reads: table.medium - medium > open.get(),
+            refused_reads: accepted() - reads > open.get(),
             reports: table.reports_by(holder) - reports,
             replies: (ledger.fence)
                 .is_some_and(|fence| stage.rounds.delivered_since(CLIENT_END, fence) > 0),
