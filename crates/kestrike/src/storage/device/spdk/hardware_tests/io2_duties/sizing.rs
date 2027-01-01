@@ -22,6 +22,7 @@ use super::super::cell::ops::{Class, SHARDS};
 use super::super::cell::owner::{CHUNK_LEN, ENGINE_BUDGET, Shape};
 use super::super::cell::shape::{Dry, Planner};
 use super::super::gated::owner::BOUNDS;
+use super::client::unfit;
 use super::front::Front;
 use super::host_form;
 use crate::failover::records::{Layout, MAX_ROOT_UNIT, MIN_SLOTS, prefix_floor, slot_units};
@@ -293,6 +294,13 @@ impl Plan {
             ));
         }
         let charges = charges(shape)?;
+        // A front starts no flight while its objects name such a class, whichever one the request is of.
+        if let Some(class) = shape.classes.iter().find(|class| unfit(class)) {
+            return Err(format!("classes: no front plays a tape over {class:?}"));
+        }
+        if shape.concurrency == 0 {
+            return Err("concurrency: a load of no request plays no row".to_owned());
+        }
         let counted = residents.iter().map(|&keys| u128::from(keys)).sum::<u128>();
         if residents.len() != shape.classes.len() || counted != u128::from(shape.keys) {
             return Err(format!(

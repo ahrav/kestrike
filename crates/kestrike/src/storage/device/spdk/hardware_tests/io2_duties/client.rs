@@ -118,6 +118,13 @@ pub(super) fn config(owner: &OwnerConfig, places: u32) -> Result<ClientConfig, C
     })
 }
 
+/// Whether no flight takes an object of `class`, for which [`TapeClient::start`] cuts and a plan is refused. The wire's
+/// lengths, a fill's allocation and the source buffers each rest on the bound of one extent, a sample states its class's
+/// body, which the samples' reader refuses at 0, and a hit rests on bytes that name their version.
+pub(super) fn unfit(class: &Class) -> bool {
+    class.body == 0 || class.staged() < LEAST || class.staged() as u64 > EXTENT_PAYLOAD
+}
+
 /// What a client borrows for its life.
 pub(super) struct Memory {
     config: ClientConfig,
@@ -561,11 +568,6 @@ impl<'m> TapeClient<'m> {
         } = request;
         let Some(&class) = objects.classes.get(class) else {
             return Err(Cut::new(format!("client: key {key} names no class")));
-        };
-        // The wire's lengths, a fill's allocation and the source buffers each rest on the bound of one extent, a sample states
-        // its class's body, which the samples' reader refuses at 0, and a hit rests on bytes that name their version.
-        let unfit = |class: &Class| {
-            class.body == 0 || class.staged() < LEAST || class.staged() as u64 > EXTENT_PAYLOAD
         };
         if objects.classes.iter().any(unfit) {
             let why =

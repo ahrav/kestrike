@@ -354,6 +354,30 @@ fn a_plan_refuses_what_it_cannot_hold_and_its_watermarks_count_an_object_of_both
     assert_eq!(terms.floor(8), Ok(1025));
 }
 
+/// A plan refuses a shape over which no front plays a row, ahead of any storage: one with a load of no request, and one with
+/// a class that the client starts no flight over. That is a class of no body or of 7 bytes in all, where 8 name a version.
+/// Such a class refuses the plan where no resident is of it too, since a front's objects name each class of the shape and
+/// the client looks at all of them.
+#[test]
+fn a_plan_refuses_a_shape_over_which_no_front_plays_a_row() {
+    let shape = small(24, &[(48, 241_011)], RECORD).unwrap();
+    let idle = Shape {
+        concurrency: 0,
+        ..shape
+    };
+    let why = Plan::new(&idle, &[24], 24, 8).expect_err("a load of no request");
+    assert_eq!(why, "concurrency: a load of no request plays no row");
+    let beside = |class| {
+        let shape = small(24, &[(48, 241_011), class], RECORD)?;
+        Plan::new(&shape, &[24, 0], 24, 8).map(drop)
+    };
+    assert_eq!(beside((0, 8)), Ok(()));
+    for class in [(48, 0), (0, 7)] {
+        let why = beside(class).expect_err("a class with no flight");
+        assert!(why.starts_with("classes: no front plays "), "{why}");
+    }
+}
+
 /// A plan's storage takes the members of its record that the fixture's volume and the rows above hold at one value, here
 /// one read-ahead buffer and two metadata commands. A plan of zero passes holds the least three checkpoint slots.
 #[test]

@@ -65,6 +65,9 @@ where
 /// more than the PUTs, the parked GETs and the GETs waiting on reads of one peer, each of which holds one of that peer's
 /// request slots.
 ///
+/// The load of `shape` is one request at the least, which [`Plan::over`](super::sizing::Plan::over) holds ahead of this call:
+/// a load of none would leave the packet pool the batch alone, all of it kept from data.
+///
 /// # Errors
 ///
 /// `read_ops` with the counts, where the lesser of the reads that the shape and its pool back and of the request table's
