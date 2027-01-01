@@ -47,8 +47,8 @@ them. The binary's search goes over the same model and bound as the lane's.
 **The pin.** `commit` is `5609402b7b1f6c68b35af680116290840ae4dc2a`, a commit of
 `main` that holds both texts.
 
-- The commit that `formal/project.yaml` pins and the freeze commit of the two
-  verification ledgers may differ, since each names the commit at which its own
+- The commit that `formal/project.yaml` pins and the freeze commit of a
+  verification ledger may differ, since each names the commit at which its own
   checks were made.
 - Only the work that keeps the formal contract changes `formal/project.yaml`.
   Work that needs another commit or another build asks for it in one line, with
@@ -59,17 +59,29 @@ them. The binary's search goes over the same model and bound as the lane's.
   tree under two home directories gave two sums. A build with another sum is
   not the pinned build, whatever its source.
 
-**What this replaces.** Each entry keeps its words.
+**What the contract still owes.** No property of it lacks a verdict. Two
+statements of its files wait for a change of their own, since both verdicts rest
+on those files as they were checked. `trusted_base` of `formal/project.yaml` does
+not name the Java runtime, the system and the host. And the entry
+`d-premise-end` of `formal/ledger.json` gives an owner that stops in order on a
+device of its own the rule of a shared range, which asks more of it than it owes.
 
-- The entry of 2026-12-28 in `docs/DECISIONS.md` on the two suffix models: the
-  four causes for which the binary gave no verdict. The targets start TLC on a
-  text that stands in the tree, in the place of Quint and the checker that it
-  starts by itself; `check_timeout_s` is 16200 and no longer 900; and the pinned
-  commit holds both modules.
+**What this replaces.** Each entry keeps its words, and earlier amendments of
+them remain in force. The entry of 2027-01-01 in `docs/DECISIONS.md` names the
+same statements of that page.
+
+- The entry of 2026-12-28 there on the two suffix models: that the binary gives no
+  verdict on either. Its four causes are the reasons for which the checks of that
+  day gave none. The targets start TLC now, on a text that stands in the tree, in
+  the place of Quint and the checker that it starts by itself; `check_timeout_s` is
+  16200 and no longer 900; and the pinned commit holds both modules. Its last
+  sentence, that every attempt of an earlier tenure has ended, is overtaken by
+  `d-premise-end`, which speaks of the open writes of the tenure ahead.
 - The entry of 2026-12-31 there on the two properties that return as work that
-  is owed: that no verdict stands on either.
+  is owed: that no verdict stands on either, and that the formal contract stays
+  open with that.
 - The entry of 2026-12-31 there on the pin: the commit `a131ec793089` and its
-  reason. The entry of 2027-01-01 behind it says the same on that page.
+  reason.
 - `2026-12-31-2105-ledgers-credited.md`: that the formal contract pins the
   freeze commit, that no verdict of any build stands for either property, and
   the sentence "What else parts the two builds was not established", of which
