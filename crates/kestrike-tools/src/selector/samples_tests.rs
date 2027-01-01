@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use super::{DERIVED, SAMPLES, samples, scenario_lines, stored, test_lanes};
 use crate::json::Value;
 use crate::selector::command::load_declared;
+use crate::selector::fleet_scenarios::tests::judged_lines;
 use crate::text::Text;
 
 fn top() -> PathBuf {
@@ -77,9 +78,9 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
         .find(|row| super::row_id(row) == "fleet-scenarios")
         .expect("the fleet-scenarios row");
     let lines = scenario_lines(row).expect("the lines build");
-    // The digest rows of 126 scenarios from the lane's process and from each fresh process stand
-    // between the situations line and the digests line.
-    let (closing, rows) = (lines.len() - 1, 3 * 126);
+    // The sweep's lines close with the digest rows of 126 scenarios under each fresh process's label
+    // and the digests line. The digest case's lines follow: the same rows with no label.
+    let (closing, rows) = (lines.len() - 1 - 126, 2 * 126);
     let tail: Vec<String> = [closing - rows - 2, closing - rows - 1, closing]
         .iter()
         .map(|at| lines[*at].to_string())
@@ -94,8 +95,13 @@ fn the_fleet_scenario_lines_close_with_the_count_the_situations_and_the_digests(
         tail[2],
         "fleet: 126 scenario digests of root 1 reported alike by two fresh processes"
     );
-    let judged =
-        crate::selector::judge_fleet_scenarios(row, &lines).expect("the judge reads the row");
+    let starts = |lines: &[Text], start: &str| {
+        let start = Text::from(start);
+        lines.iter().all(|line| line.starts_with(&start))
+    };
+    assert!(starts(&lines[closing - rows..closing], "fleet: process "));
+    assert!(starts(&lines[closing + 1..], "fleet: scenario-digest "));
+    let judged = judged_lines(row, &lines).expect("the judge reads the row");
     assert_eq!(judged, Vec::<Text>::new());
 }
 
@@ -118,7 +124,7 @@ fn fleet_sample() -> (Value, Vec<Text>) {
 }
 
 fn reasons(row: &Value, lines: &[Text]) -> Vec<String> {
-    crate::selector::judge_fleet_scenarios(row, lines)
+    judged_lines(row, lines)
         .expect("the judge reads the row")
         .iter()
         .map(ToString::to_string)
@@ -450,7 +456,7 @@ fn fault(change: impl FnOnce(&mut crate::json::Object)) -> String {
         panic!("the row is an object");
     };
     change(object);
-    match crate::selector::judge_fleet_scenarios(&row, &lines) {
+    match judged_lines(&row, &lines) {
         Err(crate::selector::Error::Fault(sentence)) => sentence.to_string(),
         other => panic!("a fault, not {other:?}"),
     }
@@ -745,7 +751,7 @@ fn three_equal_rows_of_a_scenario_are_credited_in_the_credit_it_requires_and_in_
         panic!("the foreign entry");
     };
     foreign.remove("credit");
-    match crate::selector::judge_fleet_scenarios(&row, &lines) {
+    match judged_lines(&row, &lines) {
         Err(crate::selector::Error::Fault(sentence)) => assert_eq!(
             sentence.to_string(),
             "the judge cannot read `credit` of the hostile entry foreign: it is absent"
@@ -934,4 +940,200 @@ fn an_ignore_with_no_utf_8_spelling_stands_once_in_each_array_of_the_lane_s_docu
         let count = items.iter().filter(|item| **item == named).count();
         assert_eq!(count, 1, "{key}: {items:?}");
     }
+}
+
+const SWEEP_TEST: &str = "fleet::every_scenario_passes_on_roots_1_to_16";
+const DIGEST_TEST: &str = "fleet::every_scenario_reports_its_root_1_digest";
+const UNLABELLED: &str = "fleet: scenario-digest ";
+
+/// The judge names the two tests of the row as the checkout's inventory does, in the row's order.
+#[test]
+fn the_checkout_s_row_names_the_sweep_and_the_digest_case_the_judge_reads() {
+    use crate::selector::fleet_scenarios::{DIGEST_CASE, SWEEP};
+    assert_eq!([SWEEP, DIGEST_CASE], [SWEEP_TEST, DIGEST_TEST]);
+    let (row, _) = fleet_sample();
+    let tests = super::text_list(super::at(&row, &["tests"]));
+    assert_eq!(tests, [SWEEP_TEST, DIGEST_TEST].map(Text::from));
+}
+
+/// The long-run lane of the checkout's inventory.
+fn long_run_lane(inventory: &Value) -> &Value {
+    let lanes = test_lanes(inventory).into_iter();
+    let (_, lane) = lanes
+        .into_iter()
+        .find(|(name, _)| **name == "long-run")
+        .expect("the long-run lane");
+    lane
+}
+
+/// The run of a target whose harness prints each case's lines ahead of its outcome: `outcomes` between
+/// the target's header and a passing summary of as many cases as `outcomes` holds outcome lines.
+fn harness_run(outcomes: &str) -> Text {
+    let ran = outcomes
+        .lines()
+        .filter(|line| line.starts_with("test ") && line.ends_with(" ... ok"))
+        .count();
+    Text::from(format!(
+        "     Running src/worker.rs (target/debug/deps/sim_worker-0123abcd)\n\nrunning {ran} tests\n{outcomes}\ntest result: ok. {ran} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s\n"
+    ))
+}
+
+/// The verdict of the `fleet-scenarios` row of `lane` on the run `text`: whether the row is credited,
+/// and its reasons.
+fn fleet_verdict(lane: &Value, text: &Text) -> (bool, Vec<String>) {
+    let summaries = crate::selector::parse_summaries(text).expect("the run's summaries read");
+    let verdicts = crate::selector::judge_rows(&top(), lane, text, &summaries);
+    let verdicts = verdicts.expect("the rows are judged");
+    let verdict = verdicts
+        .iter()
+        .find(|verdict| super::row_id(verdict) == "fleet-scenarios")
+        .expect("the row's verdict");
+    let credited = matches!(super::at(verdict, &["credited"]), Some(Value::Bool(true)));
+    let reasons = super::text_list(super::at(verdict, &["reasons"]));
+    (credited, reasons.iter().map(ToString::to_string).collect())
+}
+
+/// The lines of each of the row's two tests in the run `text`, joined in the row's order, as the rules
+/// that every row holds search them.
+fn joined(text: &Text) -> Vec<Text> {
+    let outputs = crate::selector::test_outputs(text, true).expect("the run's outputs read");
+    let lines_of = |test: &str| {
+        let found = outputs.iter().find(|(name, _)| *name == test);
+        found.map(|(_, lines)| lines.clone()).unwrap_or_default()
+    };
+    [lines_of(SWEEP_TEST), lines_of(DIGEST_TEST)].concat()
+}
+
+/// The scenario a digest row names.
+fn digest_scenario(row: &Text) -> String {
+    let row = row.to_string();
+    let (_, rest) = row.split_once("scenario-digest ").expect("a digest row");
+    let (name, _) = rest.split_once(" root ").expect("the row's root");
+    name.to_owned()
+}
+
+/// A run of the row's two tests alone, each with its own lines ahead of its outcome.
+fn two_tests(swept: &[Text], own: &[Text]) -> Text {
+    let mut outcomes = String::new();
+    for (test, lines) in [(SWEEP_TEST, swept), (DIGEST_TEST, own)] {
+        outcomes.extend(lines.iter().map(|line| format!("{line}\n")));
+        outcomes.push_str(&format!("test {test} ... ok\n"));
+    }
+    harness_run(&outcomes)
+}
+
+/// A digest row that the lane's own process prints counts from the digest case alone, and the digests
+/// line from the sweep alone. A run that moves the digest case's first row to the end of the sweep's
+/// output, or the sweep's last line, the digests line, to the front of the digest case's, keeps both
+/// outcomes `ok` and the row's joined lines as they were, so the witnesses and the member expression
+/// hold. The judge refuses each: it reads every line from the test that printed it.
+#[test]
+fn a_line_moved_between_the_row_s_two_tests_is_refused_though_the_joined_lines_stand() {
+    let inventory = declared();
+    let (row, lines) = fleet_sample();
+    let Value::Object(lane) = long_run_lane(&inventory) else {
+        panic!("the lane is an object");
+    };
+    let mut lane = lane.clone();
+    lane.insert("rows", Value::Array(vec![row]));
+    let lane = Value::Object(lane);
+    let unlabelled = Text::from(UNLABELLED);
+    let (own, swept): (Vec<Text>, Vec<Text>) = lines
+        .into_iter()
+        .partition(|line| line.starts_with(&unlabelled));
+    assert_eq!(own.len(), 126);
+    let placed = two_tests(&swept, &own);
+    assert_eq!(fleet_verdict(&lane, &placed), (true, Vec::new()));
+
+    let mut longer = swept.clone();
+    longer.push(own[0].clone());
+    let row_moved = two_tests(&longer, &own[1..]);
+    assert_eq!(joined(&row_moved), joined(&placed));
+    assert_eq!(
+        fleet_verdict(&lane, &row_moved),
+        (
+            false,
+            vec![
+                format!(
+                    "the lane's process reports no digest row of {} root 1",
+                    digest_scenario(&own[0])
+                ),
+                format!("{SWEEP_TEST} prints 1 lines that {DIGEST_TEST} prints"),
+            ]
+        )
+    );
+
+    let (closing, shorter) = swept.split_last().expect("the sweep's lines");
+    assert!(
+        closing
+            .to_string()
+            .ends_with(" reported alike by two fresh processes")
+    );
+    let mut fronted = vec![closing.clone()];
+    fronted.extend(own.iter().cloned());
+    let line_moved = two_tests(shorter, &fronted);
+    assert_eq!(joined(&line_moved), joined(&placed));
+    assert_eq!(
+        fleet_verdict(&lane, &line_moved),
+        (
+            false,
+            vec![format!(
+                "{DIGEST_TEST} prints 1 lines that {SWEEP_TEST} prints"
+            )]
+        )
+    );
+}
+
+/// The sample run of the long-run lane files each line of the fleet's scenarios under the test that
+/// prints it: the digest rows with no label under the digest case, and the run lines, the count line,
+/// the situations line, the rows under a label and the digests line under the sweep. The judge credits
+/// that run, and refuses the run that differs from it by one digest row that stands ahead of the sweep's
+/// outcome line in place of behind it.
+#[test]
+fn the_sample_run_files_each_fleet_line_under_its_test_and_one_row_moved_is_refused() {
+    let inventory = declared();
+    let lane = long_run_lane(&inventory);
+    let sample = long_run(&inventory);
+    let text = harness_run(&sample.outcomes);
+    let outputs = crate::selector::test_outputs(&text, true).expect("the sample's outputs read");
+    let lines_of = |test: &str| {
+        let found = outputs.iter().find(|(name, _)| *name == test);
+        found.map(|(_, lines)| lines.clone()).expect("the test ran")
+    };
+    let starts = |line: &Text, start: &str| line.starts_with(&Text::from(start));
+    let (swept, own) = (lines_of(SWEEP_TEST), lines_of(DIGEST_TEST));
+    assert_eq!(own.len(), 126);
+    assert!(own.iter().all(|line| starts(line, UNLABELLED)));
+    let count = |start: &str| swept.iter().filter(|line| starts(line, start)).count();
+    assert_eq!(count(UNLABELLED), 0);
+    assert_eq!(count("fleet: process "), 2 * 126);
+    assert_eq!(count("fleet: scenario "), 2000);
+    assert_eq!(count("fleet: scenarios: "), 1);
+    assert_eq!(count("fleet: situations reached: "), 1);
+    assert_eq!(swept.len(), 2000 + 2 + 2 * 126 + 1);
+    assert_eq!(fleet_verdict(lane, &text), (true, Vec::new()));
+
+    let outcome = format!("test {SWEEP_TEST} ... ok");
+    let mut lines: Vec<&str> = sample.outcomes.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == outcome)
+        .expect("the sweep's outcome line");
+    assert_eq!(lines[at + 1], own[0].to_string());
+    lines.swap(at, at + 1);
+    let moved = harness_run(&format!("{}\n", lines.join("\n")));
+    assert_eq!(joined(&moved), joined(&text));
+    assert_eq!(
+        fleet_verdict(lane, &moved),
+        (
+            false,
+            vec![
+                format!(
+                    "the lane's process reports no digest row of {} root 1",
+                    digest_scenario(&own[0])
+                ),
+                format!("{SWEEP_TEST} prints 1 lines that {DIGEST_TEST} prints"),
+            ]
+        )
+    );
 }

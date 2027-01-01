@@ -19,6 +19,7 @@ use super::check::{Loaded, at, string};
 use super::command::{
     Args, STREAM_FAILED, answered, load_declared, stopped, verdict_of_declared, written,
 };
+use super::fleet_scenarios::printer;
 use super::input::normalized;
 use super::{Error, Refusal, TOOL_FAILURE, libtest_lane, selection_of};
 use crate::args::{Kind, Opt, Prefixes, Reader};
@@ -227,12 +228,14 @@ fn cohort_lines(row: &Value) -> Vec<Text> {
         .collect()
 }
 
-/// `scenario_lines` gives the fleet catalog's lines on a passing run: the run line of each member of the
+/// `scenario_lines` gives the fleet catalog's lines on a passing run, in the order of the row's two
+/// tests. The sweep's lines stand first: the run line of each member of the
 /// row and of each hostile entry on roots 1 to 16, in that order with each key once, then the count line,
 /// the situations line, which counts for each situation the run lines that name it, in the names' order,
-/// the digest row of each scenario and of the drawn cycles on root 1, as the
-/// lane's own process prints it and under the label of each of the two fresh processes, and the digests
-/// line, which counts one process's rows. A run line names the situations its scenario's list holds, each
+/// the digest row of each scenario and of the drawn cycles on root 1 under the label of each of the two
+/// fresh processes, and the digests line, which counts one process's rows. The digest case's lines
+/// follow: the same digest rows with no label, as the lane's own process prints them. [`placed`] files
+/// each line under the test that prints it. A run line names the situations its scenario's list holds, each
 /// once and in the list's order, behind the count of the list's places: a run reaches a situation once,
 /// so a list that holds a name twice gives a line that counts one name more than it names. A hostile
 /// entry's line names its table's verdicts,
@@ -402,9 +405,10 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
     }
     rows.push((Text::from("cycles"), Text::from("pass")));
     let digest = "5a".repeat(32);
-    for label in ["", "process 1 ", "process 2 "] {
-        for (name, word) in &rows {
-            lines.push(text!(
+    let digest_rows = |label: &'static str| {
+        let digest = digest.as_str();
+        rows.iter().map(move |(name, word)| {
+            text!(
                 "fleet: ",
                 label,
                 "scenario-digest ",
@@ -412,15 +416,19 @@ fn scenario_lines(row: &Value) -> Result<Vec<Text>, Error> {
                 " root 1: ",
                 word,
                 "; digest ",
-                digest.as_str()
-            ));
-        }
+                digest
+            )
+        })
+    };
+    for label in ["process 1 ", "process 2 "] {
+        lines.extend(digest_rows(label));
     }
     lines.push(text!(
         "fleet: ",
         rows.len().to_string(),
         " scenario digests of root 1 reported alike by two fresh processes"
     ));
+    lines.extend(digest_rows(""));
     Ok(lines)
 }
 
@@ -511,6 +519,11 @@ fn owner<'a>(rows: &'a [(Value, Vec<Text>)], line: &Text) -> Option<&'a Value> {
         .map(|(row, _)| row)
 }
 
+/// `placed` writes the outcome lines of the tests `ran` with `lines`, the sample lines of `rows`, among
+/// them. A line stands in the output of the first test that ran among those that print it: the one test
+/// [`printer`] names for a line of the `fleet-scenarios` row, whose two tests print lines of different
+/// kinds, and the tests of its row for every other line. A line none of whose tests ran stands ahead of
+/// every outcome.
 fn placed(
     rows: &[(Value, Vec<Text>)],
     ran: &[Text],
@@ -521,9 +534,11 @@ fn placed(
         ran.iter().map(|name| (name.clone(), Vec::new())).collect();
     let mut first = Vec::new();
     for line in lines {
-        let tests = owner(rows, line)
-            .map(|row| text_list(at(row, &["tests"])))
-            .unwrap_or_default();
+        let tests = match owner(rows, line) {
+            Some(row) if row_id(row) == "fleet-scenarios" => vec![Text::from(printer(line))],
+            Some(row) => text_list(at(row, &["tests"])),
+            None => Vec::new(),
+        };
         match tests
             .iter()
             .find_map(|test| printed.iter().position(|(name, _)| name == test))

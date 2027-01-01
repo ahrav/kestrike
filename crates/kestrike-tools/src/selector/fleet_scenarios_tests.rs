@@ -14,7 +14,7 @@ use std::panic::AssertUnwindSafe;
 use std::slice;
 use std::sync::LazyLock;
 
-use super::{closing_line, counts_of, judge_fleet_scenarios};
+use super::{DIGEST_CASE, SWEEP, closing_line, counts_of, judge_fleet_scenarios, printer};
 use crate::json::{self, Integer, Object, Value};
 use crate::python;
 use crate::selector::Error;
@@ -317,8 +317,30 @@ fn judged(name: &str) -> Judged {
 }
 
 fn judged_entry(entry: &Value) -> Judged {
-    let (row, lines) = head_form(&edited_row(entry), &lines_of(entry));
-    judge_fleet_scenarios(&row, &lines)
+    let (row, swept, own) = head_form(&edited_row(entry), &lines_of(entry));
+    judged_cases(&row, &swept, &own)
+}
+
+/// `judged_cases` judges a run of the row's two tests in which the sweep printed `swept` and the digest
+/// case `own`.
+fn judged_cases(row: &Value, swept: &[Text], own: &[Text]) -> Judged {
+    let (sweep, digests) = (Text::from(SWEEP), Text::from(DIGEST_CASE));
+    judge_fleet_scenarios(row, &[(&sweep, swept), (&digests, own)])
+}
+
+/// `judged_sweep` judges a run in which the sweep printed `lines` and the digest case no line.
+fn judged_sweep(row: &Value, lines: &[Text]) -> Judged {
+    judged_cases(row, lines, &[])
+}
+
+/// `judged_lines` judges `lines` as a run of the row's two tests prints them: each digest row with no
+/// label as a line of the digest case, and every other line as a line of the sweep.
+pub(crate) fn judged_lines(row: &Value, lines: &[Text]) -> Judged {
+    let (own, swept): (Vec<Text>, Vec<Text>) = lines
+        .iter()
+        .cloned()
+        .partition(|line| printer(line) == DIGEST_CASE);
+    judged_cases(row, &swept, &own)
 }
 
 fn texts(values: &[Value]) -> Vec<Text> {
@@ -1129,10 +1151,7 @@ fn a_line_that_holds_a_lone_surrogate_is_a_fault_that_names_its_number() {
     };
     assert_eq!(judged(name), fault(419));
     let lines = lines_of(judge_row(name));
-    assert_eq!(
-        judge_fleet_scenarios(&Value::Array(Vec::new()), &lines),
-        fault(419)
-    );
+    assert_eq!(judged_sweep(&Value::Array(Vec::new()), &lines), fault(419));
     let ended = |line: &str, code: u32| {
         Text::from_code_points(line.chars().map(u32::from).chain([code])).expect("code points")
     };
@@ -1142,13 +1161,13 @@ fn a_line_that_holds_a_lone_surrogate_is_a_fault_that_names_its_number() {
     let situations = "fleet: situations reached: veto 1";
     for second in [count, hostile, situations, "other"] {
         let lines = [Text::from("other \u{fffd}"), ended(second, 0xd800)];
-        assert_eq!(judge_fleet_scenarios(row, &lines), fault(2), "{second}");
+        assert_eq!(judged_sweep(row, &lines), fault(2), "{second}");
         let lines = [Text::from("other \u{fffd}"), ended(second, 0xfffd)];
-        assert!(judge_fleet_scenarios(row, &lines).is_ok(), "{second}");
+        assert!(judged_sweep(row, &lines).is_ok(), "{second}");
     }
     let lines = [Text::from("other"), ended(count, 0xfffd)];
     assert_eq!(
-        judge_fleet_scenarios(row, &lines),
+        judged_sweep(row, &lines),
         Ok(vec![
             Text::from("the count line names 1 legal and 0 hostile runs, the lines 0 and 0"),
             Text::from(
@@ -1207,15 +1226,17 @@ fn a_long_member_or_many_lines_ahead_of_a_fault_ask_no_memory_for_each_item() {
             "the judge cannot read `judged` of the row: it is absent",
         ),
     ];
+    let sweep = Text::from(SWEEP);
     for (row, lines, sentence) in &cases {
-        let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(row, lines));
+        let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(row, &[(&sweep, *lines)]));
         assert_eq!(found, Err(Error::Fault(Text::from(*sentence))));
         assert!(bytes < 4096, "{sentence}: {bytes} bytes");
     }
     let item = "s".repeat(1 << 22);
     let lines = [Text::from(format!("fleet: situations reached: {item} 1"))];
     let whole = &*ROW;
-    let (found, bytes) = crate::heap::asked(|| judge_fleet_scenarios(whole, &lines));
+    let (found, bytes) =
+        crate::heap::asked(|| judge_fleet_scenarios(whole, &[(&sweep, &lines[..])]));
     assert_eq!(
         found,
         Ok(vec![Text::from(format!(
@@ -1368,4 +1389,91 @@ fn a_name_that_holds_a_code_point_unicode_13_0_leaves_unassigned_is_written_as_i
         .collect();
     assert_ne!(escaped, script_reasons(name));
     assert_eq!(judged(name), Ok(escaped));
+}
+
+/// The recorded passing run as the head's rules read it: the sweep's lines, then the digest case's.
+fn passing_cases() -> (Vec<Text>, Vec<Text>) {
+    let (_, swept, own) = head_form(at(&RECORDED, "row"), &PASSING);
+    (swept, own)
+}
+
+/// `moved` takes the one line of `from` that starts with `start` and puts it at the end of `to`.
+fn moved(from: &mut Vec<Text>, to: &mut Vec<Text>, start: &str) {
+    let start = Text::from(start);
+    let mut places = (0..from.len()).filter(|at| from[*at].starts_with(&start));
+    let (Some(at), None) = (places.next(), places.next()) else {
+        panic!("one line starts with {start}");
+    };
+    to.push(from.remove(at));
+}
+
+/// A line counts from the test that prints it alone. The row's witnesses and its member expression
+/// search the joined lines of the row's tests, so each of these runs keeps every line they search;
+/// the judge refuses the run by the line that stands in another test's output, and it holds that line
+/// to no other rule: a digest row that moved is a row its process did not report, and a digests line
+/// that moved closes no digest row.
+#[test]
+fn a_line_in_the_output_of_another_test_counts_nowhere_and_blocks_the_row() {
+    let row = &*ROW;
+    let (swept, own) = passing_cases();
+    assert_eq!(own.len(), 123);
+    assert_eq!(judged_cases(row, &swept, &own), Ok(Vec::new()));
+    let misplaced = |test: &str, lines: usize, owner: &str| {
+        Text::from(format!("{test} prints {lines} lines that {owner} prints"))
+    };
+    let unlabelled = "fleet: scenario-digest restarts-six root 1: ";
+    let labelled = "fleet: process 1 scenario-digest restarts-six root 1: ";
+    let closing = "fleet: 123 scenario digests of root 1 ";
+
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut case, &mut sweep, unlabelled);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![
+            Text::from("the lane's process reports no digest row of restarts-six root 1"),
+            misplaced(SWEEP, 1, DIGEST_CASE),
+        ])
+    );
+
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, labelled);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![
+            Text::from("process 1 reports no digest row of restarts-six root 1"),
+            misplaced(DIGEST_CASE, 1, SWEEP),
+        ])
+    );
+
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, closing);
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![misplaced(DIGEST_CASE, 1, SWEEP)])
+    );
+
+    let (mut sweep, mut case) = (swept.clone(), own.clone());
+    moved(&mut sweep, &mut case, "fleet: scenarios: ");
+    moved(&mut sweep, &mut case, "fleet: situations reached: ");
+    assert_eq!(
+        judged_cases(row, &sweep, &case),
+        Ok(vec![misplaced(DIGEST_CASE, 2, SWEEP)])
+    );
+
+    let (mut sweep, mut case, mut third) = (swept.clone(), own.clone(), Vec::new());
+    moved(&mut sweep, &mut third, closing);
+    moved(&mut case, &mut third, unlabelled);
+    let names = [SWEEP, DIGEST_CASE, "fleet::another"].map(Text::from);
+    let printed = [
+        (&names[0], &sweep[..]),
+        (&names[1], &case[..]),
+        (&names[2], &third[..]),
+    ];
+    assert_eq!(
+        judge_fleet_scenarios(row, &printed),
+        Ok(vec![
+            misplaced("fleet::another", 1, SWEEP),
+            misplaced("fleet::another", 1, DIGEST_CASE),
+        ])
+    );
 }

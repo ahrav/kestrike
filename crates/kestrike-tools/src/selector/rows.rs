@@ -15,7 +15,9 @@
 //! witness that other than one line matches, and for the members that the `member` pattern's group 1
 //! names on no line, outside `members`, or on more than one line. It then adds the reasons of the
 //! row's fleet judge, for each id of [`FLEET_JUDGES`]: [`judge_fleet_scenarios`],
-//! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. It searches a line with [`Pattern`], and
+//! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. The judge of the `fleet-scenarios` row takes
+//! each test of the row with its own lines, and the two cycle judges the row's lines. It searches a
+//! line with [`Pattern`], and
 //! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
 //! unmatched whatever its text.
 //!
@@ -41,7 +43,7 @@ use toml::Spanned;
 use toml::de::{DeTable, DeValue};
 
 use super::fleet_scenarios::{
-    closing_line, counts_of, digits, judge_fleet_scenarios, member, member_of, unreadable,
+    Printed, closing_line, counts_of, digits, judge_fleet_scenarios, member, member_of, unreadable,
 };
 use super::input::{read_verbatim, refused};
 use super::summaries::{FINISHED, OUTCOME, STARTED, Summary, target_of};
@@ -816,9 +818,14 @@ fn verdict(
         unreachable!("`member_of` read a member of the row");
     };
     let mut lines: Vec<&Text> = Vec::new();
+    let mut printed: Vec<Printed<'_>> = Vec::new();
     for test in tests.iter() {
         match test {
-            Value::String(name) => lines.extend(outputs.get(name).copied().unwrap_or_default()),
+            Value::String(name) => {
+                let own = outputs.get(name).copied().unwrap_or_default();
+                lines.extend(own);
+                printed.push((name, own));
+            }
             Value::Array(_) | Value::Object(_) => {
                 return Err(unreadable("a test of the row", Some(test)));
             }
@@ -877,7 +884,7 @@ fn verdict(
         Value::String(name) => {
             if let Some(judged) = name
                 .to_str()
-                .and_then(|name| fleet_reasons(name, row, &lines))
+                .and_then(|name| fleet_reasons(name, row, &lines, &printed))
             {
                 reasons.extend(judged?);
             }
@@ -1007,14 +1014,23 @@ fn member_reasons(
 }
 
 /// `fleet_reasons` returns the reasons of the fleet judge of the row `id`, or `None` for an id
-/// outside [`FLEET_JUDGES`].
-fn fleet_reasons(id: &str, row: &Value, lines: &[&Text]) -> Option<Result<Vec<Text>, Error>> {
+/// outside [`FLEET_JUDGES`]. `lines` are the joined lines of the row's tests and `printed` each of
+/// those tests with its own lines: the judge of the `fleet-scenarios` row reads `printed`, since that
+/// row names two tests that print lines of different kinds, and every other judge reads `lines`.
+fn fleet_reasons(
+    id: &str,
+    row: &Value,
+    lines: &[&Text],
+    printed: &[Printed<'_>],
+) -> Option<Result<Vec<Text>, Error>> {
     if !FLEET_JUDGES.contains(&id) {
         return None;
     }
+    if id == "fleet-scenarios" {
+        return Some(judge_fleet_scenarios(row, printed));
+    }
     let lines: Vec<Text> = lines.iter().map(|line| (*line).clone()).collect();
     Some(match id {
-        "fleet-scenarios" => judge_fleet_scenarios(row, &lines),
         "fleet-cycles" => judge_fleet_cycles(&lines),
         _ => judge_fleet_cycle_set(row, &lines),
     })

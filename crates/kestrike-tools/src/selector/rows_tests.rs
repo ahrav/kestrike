@@ -23,6 +23,7 @@ use super::{
 };
 use crate::json::{self, Integer, Object, Value};
 use crate::paths::tests::Scratch;
+use crate::selector::fleet_scenarios::DIGEST_CASE;
 use crate::selector::fleet_scenarios::tests::head_form;
 use crate::selector::{Error, TOOL_FAILURE, parse_summaries};
 use crate::text::Text;
@@ -450,9 +451,11 @@ fn run_of(text: &Value) -> Text {
     Text::from(lines.join("\n"))
 }
 
-/// `digested` is the run `text` of `lane` with the digest rows that [`head_form`] writes ahead of the
-/// digests line for the lane's `fleet-scenarios` row. The text of a lane without that row, and a text
-/// that holds a lone surrogate, stay as they are.
+/// `digested` is the run `text` of `lane` as the head's rules read the lane's `fleet-scenarios` row:
+/// with the lines that [`head_form`] writes for the sweep, the digest rows under each fresh process's
+/// label ahead of the digests line among them, and with the digest case's rows ahead of each outcome
+/// line of that case, where the lane's custom harness prints a case's lines. The text of a lane without
+/// that row, and a text that holds a lone surrogate, stay as they are.
 fn digested(lane: &Value, text: Text) -> Text {
     let scenarios = Value::String(Text::from("fleet-scenarios"));
     let row = match lane {
@@ -468,8 +471,16 @@ fn digested(lane: &Value, text: Text) -> Text {
         return text;
     };
     let lines: Vec<Text> = run.split('\n').map(Text::from).collect();
-    let (_, lines) = head_form(row, &lines);
-    Text::join("\n", &lines)
+    let (_, swept, own) = head_form(row, &lines);
+    let outcome = Text::from(format!("test {DIGEST_CASE} ... "));
+    let mut written = Vec::with_capacity(swept.len() + own.len());
+    for line in swept {
+        if line.starts_with(&outcome) {
+            written.extend(own.iter().cloned());
+        }
+        written.push(line);
+    }
+    Text::join("\n", &written)
 }
 
 fn judged(entry: &Value) -> Value {
@@ -925,16 +936,16 @@ fn a_pattern_is_compiled_only_for_a_row_that_has_a_line() {
 fn each_id_of_fleet_judges_has_a_judge_and_another_id_has_none() {
     let row = Value::Object(Object::new());
     for id in FLEET_JUDGES {
-        assert!(fleet_reasons(id, &row, &[]).is_some(), "{id}");
+        assert!(fleet_reasons(id, &row, &[], &[]).is_some(), "{id}");
     }
     for id in ["warm-cycles", "fleet-roots", "fleet-cycles-", ""] {
-        assert!(fleet_reasons(id, &row, &[]).is_none(), "{id}");
+        assert!(fleet_reasons(id, &row, &[], &[]).is_none(), "{id}");
     }
     let delay = fixture("lines", "fleet-cycles-delay");
     let lines: Vec<&Text> = array(delay).iter().map(text_of).collect();
     let mut row = Object::new();
     row.insert("id", string("fleet-cycles-delay"));
-    let judged = fleet_reasons("fleet-cycles-delay", &Value::Object(row), &lines[1..]);
+    let judged = fleet_reasons("fleet-cycles-delay", &Value::Object(row), &lines[1..], &[]);
     let reason = "the closing line names 4 runs and totals [4, 160, 480], the root lines 3 and [3, 120, 360]";
     assert_eq!(judged, Some(Ok(vec![Text::from(reason)])));
 }

@@ -867,7 +867,8 @@ situation in the situations line, and the count of the digest line.
 run lines, count line, situations line, digest rows and digests line from the row: a run line with the
 names its scenario's list holds, the situations line with each name
 counted once for each run line that names it, and one digest row for each
-scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes. A hostile entry takes its name in the exclusion list of the
+scenario the members name and for the drawn cycles, as the lane's own process prints it and under the label of each of the two fresh processes.
+Its sample run files each line under the test that prints it. A hostile entry takes its name in the exclusion list of the
 member expression's legal alternative. The lane's judges are
 functions of the selector library: `judge_fleet_scenarios` of
 `crates/kestrike-tools/src/selector/fleet_scenarios.rs` for the
@@ -917,7 +918,16 @@ fresh processes, whose rows `fleet::every_scenario_passes_on_roots_1_to_16`
 prints under the labels `process 1` and `process 2`. Each fresh process's row
 holds the value of the lane's own and the line counts one process's rows, so
 a row that is missing, repeated or changed, a row under another label, of
-another scenario or root, or outside the form blocks the row. A digest row
+another scenario or root, or outside the form blocks the row. The judge
+reads each line from the test that printed it. The run lines, the count
+line, the situations line, the rows under a label and the digests line count
+from `fleet::every_scenario_passes_on_roots_1_to_16` alone, and the rows
+with no label from `fleet::every_scenario_reports_its_root_1_digest` alone.
+A line of one of those kinds in another test's output counts for no rule
+and blocks the row by a reason of its own. Both tests may pass in such a
+run, and the row's witnesses and member expression, which search the joined
+lines of the row's tests, still hold: a digests line in the digest case's
+output meets its witness, and the judge reads no digests line. A digest row
 holds its form to its end: its value is the run's credit word as the worker
 writes it, `; digest ` and the 64 lower-case hexadecimal digits of the
 report's hash, and a row with another value is outside the form, so three

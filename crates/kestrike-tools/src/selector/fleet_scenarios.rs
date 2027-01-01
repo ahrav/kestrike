@@ -21,6 +21,11 @@
 //! `pass` for a scenario without an entry and for the drawn cycles. The digests line credits nothing
 //! without those rows.
 //!
+//! The row names two tests, and the judge reads each line from the one that prints it: the digest rows
+//! with no label from the case that reports the digests of the lane's own process ([`DIGEST_CASE`]),
+//! and every other line from the sweep ([`SWEEP`]). A line the judge reads that stands in another
+//! test's output counts for no rule and gives a reason.
+//!
 //! The judge returns [`Error::Fault`] for a line that holds a lone surrogate before it reads the row. It
 //! reads the row's `judged` table before it matches any run line, reads each other member where a line
 //! needs it, and returns [`Error::Fault`] for a member it cannot read.
@@ -93,6 +98,14 @@ static FLEET_DIGEST: LazyLock<Regex> = LazyLock::new(|| {
 const FLEET_DIGEST_ROW: &str = "fleet: scenario-digest ";
 const FLEET_PROCESS_ROW: &str = "fleet: process ";
 
+/// The test of the row that sweeps the catalog. It prints the run lines, the count line, the situations
+/// line, each fresh process's digest rows under the process's label and the digests line.
+pub(super) const SWEEP: &str = "fleet::every_scenario_passes_on_roots_1_to_16";
+
+/// The test of the row that prints the digest rows of the lane's own process, which hold no label. The
+/// sweep runs it alone in each of its two fresh processes.
+pub(super) const DIGEST_CASE: &str = "fleet::every_scenario_reports_its_root_1_digest";
+
 /// The name of the digest row of the drawn cycles, which closes each process's rows.
 const FLEET_CYCLES: &str = "cycles";
 
@@ -103,12 +116,12 @@ const FLEET_PROCESSES: [u32; 2] = [1, 2];
 /// several do; for several it adds the reason `<count> lines start with <start as Text::repr writes it>`
 /// to `reasons`.
 pub(super) fn closing_line<'a>(
-    lines: &'a [Text],
+    lines: impl IntoIterator<Item = &'a Text>,
     start: &str,
     reasons: &mut Vec<Text>,
 ) -> Option<&'a Text> {
     let start = Text::from(start);
-    let mut found = lines.iter().filter(|line| line.starts_with(&start));
+    let mut found = lines.into_iter().filter(|line| line.starts_with(&start));
     let first = found.next()?;
     match found.count() {
         0 => Some(first),
@@ -157,14 +170,25 @@ pub(super) fn digits(group: &str) -> u32 {
         .expect("nine ASCII digits or fewer fit in a u32")
 }
 
-/// `judge_fleet_scenarios` returns the reasons that `lines`, the output lines of the row's own tests each
-/// without its line break, disagree with `row`: those of each run line in order, then the count of
+/// A test of the row with the lines it printed, each without its line break.
+pub type Printed<'a> = (&'a Text, &'a [Text]);
+
+/// `judge_fleet_scenarios` returns the reasons that `printed`, each test of the row in the row's order
+/// with its output lines, disagrees with `row`: those of each run line in order, then the count of
 /// scenario lines outside the run line's form, then those of the count line, of the situations line and
-/// of the digest rows ([`digest_reasons`]). A run line holds its form to its last code point, so one
+/// of the digest rows ([`digest_reasons`]), then those of the lines a test prints in another's place
+/// ([`misplaced_reasons`]). A run line holds its form to its last code point, so one
 /// that ends in a line feed stands outside the form, and so does one without the names of the situations
 /// it reached. A count line, a situations line or a digests line
 /// that is absent, and a count line outside its totals form, give no reason, so for a `row` whose
-/// `judged` table the judge reads, empty `lines` give an empty list.
+/// `judged` table the judge reads, tests without a line give an empty list.
+///
+/// The judge reads each line from the test that prints it. The run lines, the count line, the
+/// situations line, the digest rows under a label and the digests line count from [`SWEEP`] alone, and
+/// the digest rows with no label from [`DIGEST_CASE`] alone. A line of one of those kinds in another
+/// test's output counts nowhere and gives a reason of its own: the row's witnesses and its member
+/// expression search the joined lines of the row's tests, so without that reason a digests line in the
+/// digest case's output would meet its witness while the judge read none and held no digest row.
 ///
 /// A run line names as many situations as it counts reached. Where the judge read the names the run's
 /// scenario requires, each name of the line is one of them, and the line holds none more often than
@@ -175,7 +199,8 @@ pub(super) fn digits(group: &str) -> u32 {
 ///
 /// # Errors
 ///
-/// [`Error::Fault`] names the line that holds a lone surrogate, by its number from 1, or the row or the
+/// [`Error::Fault`] names the line that holds a lone surrogate, by its number from 1 over the tests'
+/// lines in order, or the row or the
 /// member of `row` the judge cannot read, and either that value's type or that it is absent: a row other
 /// than an object or without a member the judge reads; a `judged` table other than a list or an empty
 /// string or object; a group other than an object or without `scenarios`; `scenarios` that do not
@@ -186,20 +211,22 @@ pub(super) fn digits(group: &str) -> u32 {
 /// without a member its line or its digest row reads, or with `situations` other than a list of
 /// strings where its line reads them; and `members` that are absent or no list of strings where one
 /// digests line stands.
-pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, Error> {
-    if let Some(at) = lines.iter().position(|line| line.to_str().is_none()) {
+pub fn judge_fleet_scenarios(row: &Value, printed: &[Printed<'_>]) -> Result<Vec<Text>, Error> {
+    let mut every = printed.iter().flat_map(|(_, lines)| lines.iter());
+    if let Some(at) = every.position(|line| line.to_str().is_none()) {
         return Err(Error::Fault(Text::from(format!(
             "the judge cannot read line {}: it holds a lone surrogate",
             at + 1
         ))));
     }
     let judged = judged_table(row)?;
+    let swept = lines_of(printed, SWEEP);
     let mut reasons = Vec::new();
     let (mut legal, mut unread) = (0usize, 0usize);
     let mut hostile: BTreeMap<(String, u32), usize> = BTreeMap::new();
     let mut reaching: BTreeMap<&str, u64> = BTreeMap::new();
     let start = Text::from(FLEET_SCENARIO_LINE);
-    for line in lines.iter().filter(|line| line.starts_with(&start)) {
+    for line in swept.clone().filter(|line| line.starts_with(&start)) {
         let line = line.to_str().expect("each line passed the surrogate check");
         let Some(found) = FLEET_SCENARIO.captures(line) else {
             unread += 1;
@@ -284,26 +311,102 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
             "{unread} scenario lines are outside the run line's form"
         )));
     }
-    let count = closing_line(lines, FLEET_SCENARIO_COUNT, &mut reasons);
+    let count = closing_line(swept.clone(), FLEET_SCENARIO_COUNT, &mut reasons);
     if let Some(totals) = count.and_then(|line| {
-        let line = line.to_str().expect("each line passed the surrogate check");
         FLEET_SCENARIO_TOTALS
-            .captures(line)
+            .captures(scalar(line))
             .map(|found| [1, 2, 3, 4].map(|at| digits(&found[at])))
     }) {
         count_reasons(row, totals, legal, &hostile, &mut reasons)?;
     }
-    if let Some(line) = closing_line(lines, FLEET_SITUATIONS, &mut reasons) {
+    if let Some(line) = closing_line(swept.clone(), FLEET_SITUATIONS, &mut reasons) {
         situation_reasons(line, &reaching, &mut reasons);
     }
-    digest_reasons(row, lines, &mut reasons)?;
+    digest_reasons(row, swept, lines_of(printed, DIGEST_CASE), &mut reasons)?;
+    misplaced_reasons(printed, &mut reasons);
     Ok(reasons)
 }
 
+/// `lines_of` gives the lines that the test `case` printed, in the order of `printed`.
+fn lines_of<'a>(
+    printed: &'a [Printed<'a>],
+    case: &'static str,
+) -> impl Iterator<Item = &'a Text> + Clone {
+    printed
+        .iter()
+        .filter(move |(test, _)| **test == case)
+        .flat_map(|(_, lines)| lines.iter())
+}
+
+/// `scalar` reads a line that passed the judge's surrogate check.
+fn scalar(line: &Text) -> &str {
+    line.to_str().expect("each line passed the surrogate check")
+}
+
+/// `printer` names the test of the row that prints `line`, a line the judge reads: [`DIGEST_CASE`]
+/// for a digest row with no label, and [`SWEEP`] for every other line.
+pub(super) fn printer(line: &Text) -> &'static str {
+    if line.as_bytes().starts_with(FLEET_DIGEST_ROW.as_bytes()) {
+        DIGEST_CASE
+    } else {
+        SWEEP
+    }
+}
+
+/// `read_by_the_judge` holds for a line of a kind the judge reads: a scenario line, a count line, a
+/// situations line, a digest row with or without a label, and a digests line.
+fn read_by_the_judge(line: &str) -> bool {
+    const STARTS: [&str; 5] = [
+        FLEET_SCENARIO_LINE,
+        FLEET_SCENARIO_COUNT,
+        FLEET_SITUATIONS,
+        FLEET_DIGEST_ROW,
+        FLEET_PROCESS_ROW,
+    ];
+    STARTS.iter().any(|start| line.starts_with(start)) || FLEET_DIGESTS.is_match(line)
+}
+
+/// `misplaced_reasons` adds, for each test of `printed` in its order and for each of [`SWEEP`] and
+/// [`DIGEST_CASE`] other than that test, the reason that the test prints lines the other prints: the
+/// count of the test's lines that the judge reads and that [`printer`] gives to the other. Such a line
+/// counts in no other rule of the judge.
+fn misplaced_reasons(printed: &[Printed<'_>], reasons: &mut Vec<Text>) {
+    let mut tests: Vec<&Text> = Vec::new();
+    for (test, _) in printed {
+        if !tests.contains(test) {
+            tests.push(test);
+        }
+    }
+    for test in tests {
+        for owner in [SWEEP, DIGEST_CASE] {
+            if *test == owner {
+                continue;
+            }
+            let own = printed.iter().filter(|(name, _)| *name == test);
+            let lines = own
+                .flat_map(|(_, lines)| lines.iter())
+                .filter(|line| read_by_the_judge(scalar(line)) && printer(line) == owner)
+                .count();
+            if lines > 0 {
+                reasons.push(text!(
+                    test,
+                    " prints ",
+                    lines.to_string(),
+                    " lines that ",
+                    owner,
+                    " prints"
+                ));
+            }
+        }
+    }
+}
+
 /// `digest_reasons` adds the reasons the digest rows disagree with the row where one digests line
-/// stands; several digests lines give one reason and none gives none. The rows are the lines that start
-/// as a digest row: the lane's own process prints a row with no label, and each of the two fresh
-/// processes prints its rows under its label. A line that starts as a digest row and does not hold the
+/// stands among `swept`, the sweep's lines; several digests lines give one reason and none gives none.
+/// The rows are the lines that start as a digest row in the output of the test that prints them: the
+/// lane's own process prints a row with no label, which counts among `own`, the digest case's lines,
+/// and each of the two fresh processes prints its rows under its label, which count among `swept`. A
+/// line that starts as such a digest row and does not hold the
 /// row's form to its end, its value among it, is a row outside the form: it is counted, and it is
 /// neither held as a process's row nor compared. For the root the digests line names, the lane's process
 /// and each of the two fresh processes report one row for each scenario the row's `members` name and
@@ -322,12 +425,14 @@ pub fn judge_fleet_scenarios(row: &Value, lines: &[Text]) -> Result<Vec<Text>, E
 /// and, as for a hostile run line, where the lane's process holds one digest row of a scenario the
 /// members name: for a `hostile` table that is absent or no object, and for the scenario's entry where
 /// it is neither an object nor null or lacks `credit`.
-fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Result<(), Error> {
-    fn scalar(line: &Text) -> &str {
-        line.to_str().expect("each line passed the surrogate check")
-    }
-    let mut closing = lines
-        .iter()
+fn digest_reasons<'a>(
+    row: &Value,
+    swept: impl Iterator<Item = &'a Text> + Clone,
+    own: impl Iterator<Item = &'a Text>,
+    reasons: &mut Vec<Text>,
+) -> Result<(), Error> {
+    let mut closing = swept
+        .clone()
         .filter_map(|line| FLEET_DIGESTS.captures(scalar(line)));
     let Some(found) = closing.next() else {
         return Ok(());
@@ -363,8 +468,11 @@ fn digest_reasons(row: &Value, lines: &[Text], reasons: &mut Vec<Text>) -> Resul
     let mut strays: BTreeMap<Option<u32>, usize> = BTreeMap::new();
     let mut others: BTreeMap<u32, usize> = BTreeMap::new();
     let mut outside = 0usize;
-    for line in lines.iter().map(scalar) {
-        if !line.starts_with(FLEET_DIGEST_ROW) && !line.starts_with(FLEET_PROCESS_ROW) {
+    let rows = swept
+        .map(|line| (scalar(line), FLEET_PROCESS_ROW))
+        .chain(own.map(|line| (scalar(line), FLEET_DIGEST_ROW)));
+    for (line, start) in rows {
+        if !line.starts_with(start) {
             continue;
         }
         let Some(found) = FLEET_DIGEST.captures(line) else {
