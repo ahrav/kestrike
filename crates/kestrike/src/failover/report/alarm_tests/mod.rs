@@ -21,11 +21,11 @@
 //! boot and sequence. Every other firing names none. For run conditions, the evaluator also applies
 //! `missing` when a writer's record omits an entry or zone part. A `guard` filter on a hold flag
 //! (`zones.flags.warm-up`, `zones.flags.zone-host`, `zones.flags.operator`) holds every record it matches. A `guard`
-//! filter that states `known` in the place of `in` sets aside every record
+//! filter that states `known` in the place of `in`, which a `delta` row alone may hold, sets aside every record
 //! whose count it finds known, 0 among them, so a row can stand aside for the row that reads that count. A record
-//! set aside is no held one to a `delta` row: the row reads its own count there as on any record, so the count's
-//! reset identity keeps its highest reading, and takes the record as a report with no rise, which ends a latch as
-//! an omitted entry does and fires nothing (`Rule::aside`). Among the
+//! set aside is no held one: the row reads its own count there as on any record, so the count's reset identity
+//! keeps its highest reading, and takes the record as a report with no rise, which ends a latch as an omitted entry
+//! does and fires nothing (`Rule::aside`). Among the
 //! records a guard filter on a source-completeness flag (`zones.flags.reports`, `zones.flags.instances`,
 //! `zones.flags.volumes`, `zones.flags.store`) matches, the evaluator holds those that fail the row's condition,
 //! holds under `again` 0 those whose count is at most the run's last one (`Rule::above_last`), and evaluates the
@@ -611,8 +611,9 @@ fn structural(row: &Value, name: &str, level: bool) -> bool {
 
 /// Refuses a `where` or `guard` that is not a list of filters, each an object of exactly a contract `field` and the
 /// labels or flag values `in` it. A guard filter may hold `known` true in the place of `in` and names a number
-/// then. A field at or below a nested array, and an entry or zone field on a row whose signal reads another
-/// series, also trigger a refusal.
+/// then, on a `delta` row alone: the evaluator takes a record set aside so as a report with no rise, which no
+/// other condition reads. A field at or below a nested array, and an entry or zone field on a row whose signal
+/// reads another series, also trigger a refusal.
 fn validate_filters(
     row: &Value,
     contract: &Contract,
@@ -659,6 +660,8 @@ fn validate_filters(
                 refuse(out, id, "known holds true alone".into());
             } else if contract.kind(field) != Some(Kind::Number) {
                 refuse(out, id, format!("known on {field}, which is no number"));
+            } else if row["condition"]["op"] != "delta" {
+                refuse(out, id, "known on a row that is no delta".into());
             }
         }
     }
@@ -3192,6 +3195,14 @@ fn each_planted_row_fails_validation() {
             &|c| {
                 let at = row_at(c, "read-failed-byte");
                 c["rows"][at]["guard"][0]["field"] = "entries.serving".into();
+            },
+        ),
+        (
+            "suffix-flush-lag",
+            "known on a row that is no delta",
+            &|c| {
+                let at = row_at(c, "suffix-flush-lag");
+                c["rows"][at]["guard"] = json!([{"field": "entries.read_failed", "known": true}]);
             },
         ),
         (
