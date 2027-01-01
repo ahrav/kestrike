@@ -3,7 +3,8 @@
 //! still past the number of `owner-report-stale`, behind a tenure that recorded no cause, behind one that
 //! recorded a cause, and with a suffix block that waits across the stop; and a device that stalls in each of two
 //! forms, one that ends no command and one that fails each Report with a status that neither aborts nor deposes,
-//! with a block that waits when the stall starts and with a read sent once the device answers again.
+//! with a block that waits when the stall starts and with a read sent once the device answers again; and a
+//! tenure that took an exit request and resumed it in place ahead of a stall.
 //!
 //! C takes the shard over and serves it under the production serving duties with a link, as the parent module's
 //! sixth history does. The tenure's serving window is 10 s, the largest a configuration of the tree holds, its
@@ -32,9 +33,10 @@
 //! histories date to a status falls in a deployment on the first report sealed from such a status.
 
 use super::*;
-use crate::failover::report::{Backlog, Refusal};
+use crate::failover::report::{Backlog, Exit, ExitOperation, ExitStatus, Refusal, Resume};
 use crate::failover::serving::State;
 use crate::host::duties::STATUS_US;
+use crate::net::owner::DrainStage;
 use crate::storage::device::DeviceStatus;
 
 const STALE: &str = "owner-report-stale";
@@ -813,4 +815,78 @@ fn a_block_that_waits_across_a_stop_tickets_late_and_spends_its_tenure_s_ticket(
         listed(&driver.fired(&shipped)),
         [UNANSWERED, STALE, CLOSED, CLOSED, LAG]
     );
+}
+
+/// An exit request that a tenure received, drained for and resumed in place ends no tenure, and the page of a
+/// later stall fires on an entry that still carries it. The tenure takes the request by the calls its serving
+/// duties make for one (`Owner::exit_received`, `Owner::drain`, `Owner::resume`): the duties of these histories
+/// hold no request key, so no request reaches the owner through their intake. The statuses behind the three
+/// calls read `received`, `draining` and `resumed-deadline` in turn, each under the serving state `serving`, one
+/// tenure, no withdrawal and no refusal. The device then stalls past the row's number, in each form: every
+/// stalled status reads `serving`, that tenure, no withdrawal and the resumed request, the page fires one status
+/// period behind its number as it does for a tenure that took no request, and the tenure serves on once the
+/// device answers, with the request still on its entry. Rejects a tracker that forgets a request once it
+/// resumed, under which a request on a later entry would show a tenure's end, and a resume that withdraws its
+/// tenure.
+#[test]
+fn a_resumed_exit_request_ends_no_tenure_and_stands_on_the_entry_that_a_later_stall_pages_on() {
+    let shipped = catalog();
+    let number = number();
+    let operation = ExitOperation::new([0x5A; 16]).expect("a nonzero operation");
+    let of = |status| Some(Exit { operation, status });
+    let resumed = of(ExitStatus::Resumed(Resume::Deadline));
+    for stall in [Stall::Silent, Stall::Failing] {
+        let (driver, (taken, sealed_ahead, stalled, behind)) = tenure(4, |tenure| {
+            tenure.status();
+            tenure.serving.owner.exit_received(operation);
+            let received = tenure.status();
+            let now = tenure.serving.now.get();
+            tenure.serving.owner.drain(DrainStage::Fills, now);
+            let draining = tenure.status();
+            let reopened = tenure.serving.owner.resume(Resume::Deadline);
+            assert!(reopened, "{stall:?}: the resume reopens admission");
+            let resumed = tenure.status();
+            let sealed_ahead = tenure.driver.sealed.len();
+            tenure.set_stall(Some(stall));
+            let stalled = tenure.statuses(number / STATUS_US + PAST);
+            tenure.set_stall(None);
+            let behind = (tenure.statuses(4).into_iter()).find(|entry| entry.refusal.is_none());
+            let behind = behind.expect("a status with no refusal");
+            ([received, draining, resumed], sealed_ahead, stalled, behind)
+        });
+        let served = taken[0].tenure;
+        assert!(served.is_some(), "{stall:?}: an activated tenure");
+        let statuses = [ExitStatus::Received, ExitStatus::Draining];
+        for (entry, status) in taken
+            .iter()
+            .zip(statuses.map(of).into_iter().chain([resumed]))
+        {
+            let read = (entry.serving, entry.tenure, entry.withdrawal);
+            assert_eq!(read, (Some(State::Serving), served, None), "{stall:?}");
+            assert_eq!((entry.refusal, entry.exit), (None, status), "{stall:?}");
+        }
+        for (at, entry) in stalled.iter().enumerate() {
+            let age = (at as u64 + 1) * STATUS_US;
+            let kept = (entry.serving, entry.tenure, entry.withdrawal, entry.exit);
+            let serving = (Some(State::Serving), served, None, resumed);
+            assert_eq!(kept, serving, "{stall:?}: status {at}");
+            assert_eq!(entry.report_age_us, Some(age), "{stall:?}: status {at}");
+        }
+        let last = stalled.last().expect("a status of the stall");
+        assert_eq!(last.refusal, Some(stall.refusal()), "{stall:?}");
+        let held: &[&'static str] = match stall {
+            Stall::Silent => &[UNANSWERED],
+            Stall::Failing => &[],
+        };
+        let with = |rows: &[&'static str]| [held, rows].concat();
+        let through = sealed_ahead + (number / STATUS_US) as usize;
+        let fired = |reports| fired_over(&shipped, &driver, reports);
+        assert_eq!(fired(through), with(&[CLOSED]), "{stall:?}");
+        let paged = with(&[STALE, CLOSED]);
+        assert_eq!(fired(through + 1), paged, "{stall:?}");
+        assert_eq!(listed(&driver.fired(&shipped)), paged, "{stall:?}");
+        let again = (behind.serving, behind.tenure, behind.refusal, behind.exit);
+        let serving = (Some(State::Serving), served, None, resumed);
+        assert_eq!(again, serving, "{stall:?}: the device answers again");
+    }
 }
