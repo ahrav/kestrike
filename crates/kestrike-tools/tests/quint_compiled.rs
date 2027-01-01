@@ -5,7 +5,6 @@
 //! the lane's run does.
 
 use std::fs;
-use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -251,53 +250,6 @@ fn a_relative_quint_home_or_quint_path_is_refused_ahead_of_each_start() {
         let refusal = format!("{TOOL}: {reason}\n");
         assert_eq!((output.status.code(), &*said), (Some(1), &*refusal));
     }
-}
-
-/// A child that cannot be given the file for its output does not start, and the line names that file. The
-/// limit on descriptors rises by one a run until a run passes. Under one of these limits the tool opens the
-/// file and has none left for the child's copy; under each other one it ends ahead of that or behind it, and
-/// never by a text that no child wrote. A descriptor that the tool inherits counts as well, so the case fixes
-/// no limit: the test process opens its own files close-on-exec, and what its caller left open stays open.
-#[test]
-fn a_child_with_no_copy_of_its_output_file_is_no_start_and_the_line_names_the_file() {
-    let mut lines = Vec::new();
-    for limit in 4..1024 {
-        let limited = |tool: &mut Command| {
-            // SAFETY: the hook calls `setrlimit` alone, which a forked child can call before `execve`.
-            unsafe {
-                tool.pre_exec(move || {
-                    let most = libc::rlimit {
-                        rlim_cur: limit,
-                        rlim_max: limit,
-                    };
-                    match libc::setrlimit(libc::RLIMIT_NOFILE, &raw const most) {
-                        0 => Ok(()),
-                        _ => Err(std::io::Error::last_os_error()),
-                    }
-                });
-            }
-        };
-        let (code, err, _) = started(
-            |tool, bin| {
-                limited(tool);
-                tool.arg(bin.join("quint"))
-            },
-            |_| (),
-        );
-        assert!(
-            code == Some(0) || err.contains("Too many open files"),
-            "{limit}: {code:?} {err}"
-        );
-        if code == Some(0) {
-            break;
-        }
-        lines.push(err);
-    }
-    let uncopied = "/bin/quint did not start: MADE/suffixClosed/quint.txt: Too many open files (os error 24)\n";
-    assert!(
-        lines.iter().any(|line| line.ends_with(uncopied)),
-        "{lines:#?}"
-    );
 }
 
 /// The committed copy differs from the jar's module in one line that the tool expects. A module with no such

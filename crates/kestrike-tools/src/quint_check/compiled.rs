@@ -5,7 +5,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::os::fd::AsFd;
 use std::os::unix::ffi::OsStrExt;
@@ -19,6 +19,10 @@ use crate::fixtures::args::{Options, Parsed, parse};
 use crate::judge_quint::declared_version;
 use crate::process::{self, Overlong};
 use crate::stream::emit;
+
+#[cfg(test)]
+#[path = "compiled_tests.rs"]
+mod tests;
 
 const TOOL: &str = "quint-check compiled";
 const ABOUT: &str =
@@ -122,9 +126,15 @@ fn compare(top: &Path, options: &Options, mut differs: impl FnMut(String)) -> Re
 }
 
 /// `start` runs `program` in `made` with its standard output into the new file `printed`, and waits for it.
-/// Each candidate of the search of `PATH` takes a copy of the file's descriptor: a copy that fails ends the
-/// start ahead of the child, with the file's path.
-fn start(program: &OsStr, args: &[OsString], made: &Path, printed: &Path) -> Result<(), String> {
+/// Each candidate of the search of `PATH` takes a copy of the file's descriptor, by `copied`: a copy that fails
+/// ends the start ahead of the child, with the file's path.
+fn start(
+    program: &OsStr,
+    args: &[OsString],
+    made: &Path,
+    printed: &Path,
+    copied: impl Fn(&File) -> io::Result<File>,
+) -> Result<(), String> {
     let file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -135,7 +145,7 @@ fn start(program: &OsStr, args: &[OsString], made: &Path, printed: &Path) -> Res
     let unstarted = |error: &dyn Display| named(format!("did not start: {error}"));
     process::refuse_ignored_sigchld().map_err(|error| unstarted(&error))?;
     let mut set = |command: &mut Command| {
-        let copy = file.try_clone();
+        let copy = copied(&file);
         let copy = copy.map_err(|error| io::Error::new(error.kind(), at(printed, error)))?;
         command.args(args).current_dir(made).stdout(copy);
         Ok(())
@@ -154,7 +164,13 @@ fn start(program: &OsStr, args: &[OsString], made: &Path, printed: &Path) -> Res
 fn extended(jar: &Path, made: &Path) -> Result<(), String> {
     let mut args: Vec<OsString> = vec!["--extract".into(), "--file".into(), jar.into()];
     args.extend(EXTENDED.map(|name| format!("{LIBRARY}/{name}").into()));
-    start("jar".as_ref(), &args, made, &made.join("jar.txt"))?;
+    start(
+        "jar".as_ref(),
+        &args,
+        made,
+        &made.join("jar.txt"),
+        File::try_clone,
+    )?;
     for name in EXTENDED {
         let taken = made.join(LIBRARY).join(name);
         let mut module = String::from_utf8(read(&taken)?).map_err(|error| at(&taken, error))?;
@@ -205,7 +221,7 @@ fn compiled(quint: &OsStr, source: &Path, text: &Text, made: &Path) -> Result<()
         text.file.into(),
     ]);
     let printed = made.join("quint.txt");
-    start(quint, &args, made, &printed)?;
+    start(quint, &args, made, &printed, File::try_clone)?;
     clean_apalache(made)?;
     let output = String::from_utf8(read(&printed)?).map_err(|error| at(&printed, error))?;
     let module = module(&output, text.main)

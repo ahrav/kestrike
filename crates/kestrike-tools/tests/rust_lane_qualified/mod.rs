@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 
 use kestrike_tools::json::Value;
 use kestrike_tools::text::Text;
+use rustix::fs::{Access, AtFlags, CWD, accessat};
 
 use self::fixture::{Fixture, Output, witness_lines};
 use crate::restart::executable;
@@ -307,17 +308,19 @@ fn the_long_run_lane_refuses_a_home_no_search_path_entry_can_hold_ahead_of_its_f
 
 /// A search path passes over a file that its user cannot execute, so another `node` behind the pinned
 /// one would start the pinned Quint. The mode keeps an execute bit, as the comparison of the installed
-/// tree asks, and denies it to the file's owner.
+/// tree asks, and denies it to the file's owner. A process that may pass over modes, as root mostly may,
+/// executes the file all the same, and the case holds nothing there.
 #[test]
 fn the_long_run_lane_refuses_a_pinned_node_that_it_cannot_execute() {
-    if rustix::process::geteuid().is_root() {
-        eprintln!("skipped: uid 0 executes a file of mode 0610");
-        return;
-    }
     let fixture = Fixture::new("long-run");
     let tree = fixture.quint.as_ref().expect("the lane's Quint tree");
+    let node = tree.join("node/bin/node");
     let mode = std::os::unix::fs::PermissionsExt::from_mode(0o610);
-    std::fs::set_permissions(tree.join("node/bin/node"), mode).expect("the pinned node's mode");
+    std::fs::set_permissions(&node, mode).expect("the pinned node's mode");
+    if accessat(CWD, &node, Access::EXEC_OK, AtFlags::EACCESS).is_ok() {
+        eprintln!("skipped: this process executes a file of mode 0610 that it owns");
+        return;
+    }
     executable(
         &fixture.lane.bin().join("node"),
         "#!/bin/bash\necho another\n",

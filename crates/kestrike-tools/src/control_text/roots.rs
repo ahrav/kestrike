@@ -298,7 +298,8 @@ fn unlined(mut text: String) -> String {
 }
 
 /// The source `text` of the file at `path` as the readers mask it: [`unlined`], in a file
-/// whose literals the mask opens where the compiler does and whose head is source.
+/// whose literals the mask opens where the compiler does and whose head is source. The caller has
+/// taken the file's byte order mark, so a text that still opens with [`MARK`] opens with no block.
 ///
 /// # Errors
 ///
@@ -306,7 +307,7 @@ fn unlined(mut text: String) -> String {
 /// frontmatter block opens, by [`frontmatter`]: the compiler reads that block as metadata and
 /// no mask does. The second error holds the words of [`Reason::Frontmatter`].
 pub(crate) fn lexed(text: String, path: &Path) -> Result<String, PathError> {
-    if frontmatter(&text).is_some() {
+    if !text.starts_with(MARK) && frontmatter(&text).is_some() {
         let error = io::Error::new(io::ErrorKind::InvalidData, Reason::Frontmatter.to_string());
         return Err(PathError::new(path, error));
     }

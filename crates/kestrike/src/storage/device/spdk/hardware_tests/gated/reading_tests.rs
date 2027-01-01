@@ -5406,6 +5406,8 @@ const ADMISSION_ROLE: &str = "KESTRIKE_GATED_ADMISSION_ROLE";
 const ADMISSION_STATE: &str = "KESTRIKE_GATED_ADMISSION_STATE";
 /// The variable that names the mark a child of [`ADMISSION_CASE`] leaves of its bind step.
 const ADMISSION_MARK: &str = "KESTRIKE_GATED_ADMISSION_MARK";
+/// The variable that holds the process id of the case that starts a child of [`ADMISSION_CASE`].
+const ADMISSION_PARENT: &str = "KESTRIKE_GATED_ADMISSION_PARENT";
 /// The name of the file whose lock is the state directory's admission, as a refusal names it.
 const ADMISSION: &str = "cell-node.lock";
 /// What a denial of the admission states where another holder has it, and no other denial of the take.
@@ -5555,9 +5557,10 @@ fn admission_child(dir: &Path) {
     if role == "earlier" {
         // The case can wait long ahead of its next start, so this process stays with no bound of its own. The case ends
         // it, by its word or by the drop of its handle, which kills it where the case unwinds ahead of the word. The end
-        // of the case's process ends it too.
-        let (case, exit) = (parent_id(), marks.join(format!("exit.{name}")));
-        while !exit.exists() && parent_id() == case {
+        // of the case's process ends it too: the case hands its own id down, so its end is seen also where it came ahead
+        // of this process's first look.
+        let (case, exit) = (var(ADMISSION_PARENT), marks.join(format!("exit.{name}")));
+        while !exit.exists() && parent_id().to_string() == case {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -5598,12 +5601,14 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
         tenured(&state, 1);
         started(&state, 2);
     }
+    let parent = std::process::id().to_string();
     let spawned = |role: &str, state: &str, name: &str| {
         let env = [
             (ADMISSION_DIR, dir.as_os_str()),
             (ADMISSION_ROLE, OsStr::new(role)),
             (ADMISSION_STATE, OsStr::new(state)),
             (ADMISSION_MARK, OsStr::new(name)),
+            (ADMISSION_PARENT, OsStr::new(&parent)),
         ];
         crate::exact_child::ExactChild::spawn(ADMISSION_CASE, &env).unwrap()
     };
@@ -5645,9 +5650,16 @@ fn a_retry_start_does_not_enter_the_binder_beside_an_earlier_start_s_reader_that
         .expect("the earlier start's report");
 
     let (lifecycle, entered, reads, why) = start("retry", "state", "retry");
-    let stat = std::fs::read_to_string(format!("/proc/{}/stat", earlier.id())).unwrap();
-    let ended = stat.rsplit(')').next().unwrap().starts_with(" Z");
-    assert!(!ended, "the earlier start ended beside the retry: {stat}");
+    // SAFETY: `info` is storage for the one record that the call writes, and zero is a value of each of its fields. The
+    // handle `earlier` keeps the child unreaped, so the id is the child's own, and `WNOWAIT` leaves its end to `finish`.
+    let ended = unsafe {
+        let mut info: libc::siginfo_t = std::mem::zeroed();
+        let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+        let asked = libc::waitid(libc::P_PID, earlier.id(), &raw mut info, flags);
+        assert_eq!(asked, 0, "{}", io::Error::last_os_error());
+        info.si_pid() != 0
+    };
+    assert!(!ended, "the earlier start ended beside the retry");
     assert!(lifecycle, "the earlier start gave the lifecycle lock up");
     assert_eq!(
         (entered, reads),

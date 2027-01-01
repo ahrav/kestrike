@@ -648,7 +648,8 @@ fn a_text_with_an_r_that_touches_the_token_ahead_of_a_quote_is_refused() {
 /// The compiler reads a block that `---` opens at the head of a file as metadata, also behind an
 /// interpreter line and behind blank lines, so a reader that handed the block on would take it for
 /// source. A `---` inside a comment or a literal opens no block, at the head of a line too, and
-/// such a file is read.
+/// neither does one behind a second byte order mark, since the file's own is off the text by then.
+/// Such a file is read.
 #[test]
 fn a_file_that_a_frontmatter_block_opens_is_refused_with_its_path() {
     use super::lexed;
@@ -670,6 +671,7 @@ fn a_file_that_a_frontmatter_block_opens_is_refused_with_its_path() {
         "/*\n---\n*/\nfn main() {}\n",
         "// a rule\n// ---\nfn main() {}\n",
         "const RULE: &str = \"\n---\n\";\n",
+        "\u{feff}---\n---\n",
     ] {
         assert_eq!(lexed(text.to_owned(), path).expect(text), text);
     }

@@ -6208,7 +6208,7 @@ as Quint wrote them, and nobody edits them. A change of `suffix.qnt` or
 `attempt.qnt` makes them again:
 
 ```sh
-bash scripts/tool.sh quint-check compiled --quint "$(command -v quint)" --output DIR
+bash scripts/tool.sh quint-check compiled --quint "$(realpath -s "$(command -v quint)")" --output DIR
 ```
 
 The command needs the programs that [the cases](#cases) need, a JDK whose `jar` is
