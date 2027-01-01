@@ -1531,30 +1531,31 @@ fn stands(trusted: Trusted, state_dir: &Path) -> io::Result<bool> {
     Ok(spelled.is_dir() && end.metadata().map_err(unread)?.is_dir())
 }
 
+/// Admits `state_dir` where a directory stands there, and makes nothing. The call reads the kind of the
+/// entry its walk judged and ended at, and the kind of the entry the kernel resolves the spelling to
+/// ([`stands`]): an entry of another kind at either is refused as its creation would be.
 pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
-    private_to(Trusted::read(owner)?, state_dir)?;
-    match fs::metadata(state_dir) {
-        Ok(found) if found.is_dir() => Ok(()),
-        Ok(_) => {
+    match stands(Trusted::read(owner)?, state_dir)? {
+        true => Ok(()),
+        false => {
             let fault = StateDirFault::Create(io::ErrorKind::AlreadyExists.into());
-            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
-        }
-        Err(error) => {
-            let fault = StateDirFault::Unexamined(PathFault::Unread, error);
             Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
         }
     }
 }
 
+/// Makes the last component of `state_dir` where it is missing, and no level above it: the parent passes
+/// [`private_state_dir`], and the call makes the component as an entry of the directory that walk ended at
+/// and holds ([`Trusted::made`]), whatever the parent's path names by then. The call closes as
+/// [`prepare_state_dir`] does ([`stands`]).
 pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
     let trusted = Trusted::read(owner)?;
     let above = match state_dir.parent() {
         Some(above) if above.as_os_str().is_empty() => Path::new("."),
         Some(above) => above,
         None => state_dir,
     };
-    private_to(trusted, above)?;
+    let (_, above) = trusted.judged(above).map_err(level_refused)?;
     if let Err(error) = examined(fs::symlink_metadata(state_dir))
         && error.kind() != io::ErrorKind::NotFound
     {
@@ -1564,29 +1565,16 @@ pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
             error,
         )));
     }
-    let made = match fs::DirBuilder::new().mode(0o700).create(state_dir) {
-        Ok(()) => named(state_dir),
-        Err(_) if state_dir.is_dir() => Ok(()),
-        Err(error) => Err(error),
-    };
-    if let Err(error) = made {
-        let fault = StateDirFault::Create(error);
-        return Err(StateDirRefusal::new(state_dir.to_owned(), fault).into());
+    if let Some(name) = made_name(state_dir) {
+        trusted.made(&above, name, state_dir)?;
     }
-    private_to(trusted, state_dir)
-}
-
-/// `named` syncs the parent of `made`, a directory its caller created, so that a power cut keeps the name ahead
-/// of the first record in it. Where the sync fails it removes the empty directory, and the next call creates
-/// and syncs it again.
-fn named(made: &Path) -> io::Result<()> {
-    Mappings::sync_directory_of(made).inspect_err(|_| {
-        let _ = fs::remove_dir(made);
-    })
-}
-
-fn private_to(trusted: Trusted, path: &Path) -> io::Result<()> {
-    trusted.canonical(path).map(drop).map_err(level_refused)
+    match stands(trusted, state_dir)? {
+        true => Ok(()),
+        false => {
+            let fault = StateDirFault::Create(io::Error::from_raw_os_error(libc::EEXIST));
+            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
+        }
+    }
 }
 
 fn level_refused(refused: Untrusted) -> io::Error {
