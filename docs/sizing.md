@@ -321,8 +321,18 @@ checkpoint pass met it, and a get behind that pass leaves nothing that the next
 owner reads. The eviction of a full volume also begins again at the oldest object.
 So behind each restart, a planned one as well, a full owner on `nvme` or `ebs`
 can evict objects that readers came back to, and their next gets miss. A planned
-restart loses no object by itself, and the order that the gets had made returns as
-they come again. Plan for more misses at each owner behind a roll of a zone.
+restart loses no object by itself where the host's clock read trusted at the
+object's put, and the order that the gets had made returns as they come again. Plan
+for more misses at each owner behind a roll of a zone.
+
+An object that was put while the clock read untrusted is served as any other until the
+tenure ends, and the next start leaves it out. On a host that never ran a clock daemon
+that is every object, so each start there begins with none. A start with no trusted
+clock over a volume that holds one object put under a trusted one is held until the
+clock reads trusted, and then keeps the objects that were put under a trusted one. The
+owner counts the puts under an untrusted clock in `entries.absent_pairs` of its report,
+and step 12 of [the activation runbook](runbooks/failover/RB-activation.md) holds a
+host back until its clock reads trusted.
 
 Inside a group of puts of about one age, one in a thousand of the objects at
 rest, a warm start orders the objects by their places on the volume. What the
