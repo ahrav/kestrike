@@ -1040,6 +1040,7 @@ fn ended_with_its_starter(
 ///
 /// A kernel that gives no domain to read has none to change, and the check then holds.
 fn an_exec_keeps_the_domain() {
+    crate::exact_child::child_only();
     let text = |bytes: &[u8]| {
         let text = String::from_utf8_lossy(bytes);
         text.trim_matches(['\0', '\n']).to_owned()
@@ -1451,7 +1452,7 @@ fn asked_of(
     std::os::unix::fs::symlink("/bin/sh", &program).unwrap();
     let stop = AtomicBool::new(false);
     let asked = RefCell::new(Vec::new());
-    let words = |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, status: RawFd| {
+    let words = |incarnation: Incarnation, ended: Option<Ended>, unsettled: bool, sink: RawFd| {
         let mut asked = asked.borrow_mut();
         let act = acts[asked.len()];
         if asked.len() == gone {
@@ -1469,7 +1470,7 @@ fn asked_of(
         let second = ranges.get(1).copied();
         let ahead = if second.is_some() { 5 } else { 0 };
         let run = Incarnation::new(incarnation.get() + ahead).unwrap();
-        let own = self::status(run, Phase::Serving, ended);
+        let own = status(run, Phase::Serving, ended);
         let serving = Status {
             tenure: Some(named),
             volume: second.unwrap_or(own.volume),
@@ -1485,8 +1486,8 @@ fn asked_of(
         .unwrap();
         let dir = stage.dir.as_os_str().to_owned();
         let words = ["-c", STUB, "stub"].map(OsString::from).into_iter();
-        let status = status.to_string();
-        let own = [incarnation.as_str(), word(ended), act, status.as_str()];
+        let sink = sink.to_string();
+        let own = [incarnation.as_str(), word(ended), act, sink.as_str()];
         words.chain([dir]).chain(own.map(OsString::from)).collect()
     };
     let mut err = Vec::new();
