@@ -2305,7 +2305,11 @@ impl std::io::Write for Counted<'_> {
 /// The samples text that a run of the fixture's tape by the fixture's plan had written at its `flushes`-th
 /// flush, and no text at none, over the scripted driver named for `case` and under a clock of which no read
 /// falls: read `n` returns `from_us` and `n` milliseconds. A case whose clock falls behind that flush reads
-/// the same clock up to it, so its run had written these bytes there.
+/// the same clock up to it, so its run had written these bytes there. The text at the second flush is held
+/// here by [`parts`] and [`readings`] as well, which read it apart from the bytes of any run: it holds one
+/// part, named `open`, and two readings, that part's `open` and its `close`. A writer that named the open
+/// part otherwise, or left it out, writes the same bytes in both runs of a case that compares with this
+/// text, and fails here.
 fn written(case: &str, flushes: usize, from_us: u64) -> String {
     /// A sink that notes the length of its text at each flush.
     struct Marked {
@@ -2332,7 +2336,17 @@ fn written(case: &str, flushes: usize, from_us: u64) -> String {
     };
     ran((&mut disk, &arena), &plan(), 300_000, &clock, &mut out).unwrap();
     out.text.truncate(out.ends[flushes]);
-    String::from_utf8(out.text).unwrap()
+    let text = String::from_utf8(out.text).unwrap();
+    if flushes == 2 {
+        let named: Vec<String> = parts(&text).into_iter().map(|part| part.name).collect();
+        let read: Vec<serde_json::Value> = readings(&text)
+            .iter()
+            .map(|page| page["page"].clone())
+            .collect();
+        assert_eq!(named, ["open"], "the parts at the second flush");
+        assert_eq!(read, ["open", "close"], "the readings at the second flush");
+    }
+    text
 }
 
 /// Runs the fixture's tape by the fixture's plan over the scripted driver named for `case`, under a clock that
@@ -2570,12 +2584,13 @@ fn a_command_that_does_not_complete_behind_a_fallen_clock_ends_the_case_at_a_cou
 
 /// SPAN: the count of picks behind a fall starts anew at each pick that returns a completion, and the drain
 /// reads no clock. Two reads start on a rate part's first turn, and the clock falls at its second, far
-/// below its old mark. The first read completes behind 600 picks that return nothing and the second behind
-/// 600 more: 1,200 in all, above the 1,024 in a row at which the part ends the case, and no 1,024 of them
-/// in a row. The part ends with both complete, 1,203 picks behind its begin, parked behind each of the
-/// 1,200 that returned nothing, and it read its clock six times: at its begin, at its first turn, at the
-/// two starts, at the turn that fell and at its end. A drain that counted every pick that returned nothing
-/// would end the case at the 1,024th of them.
+/// below its old mark. The first read completes behind 600 picks of the drain that return nothing and the
+/// second behind 600 more: 1,200 in all, above the 1,024 in a row at which the part ends the case, and no
+/// 1,024 of them in a row. The part ends with both complete, 1,203 picks behind its begin. Of them 1,201
+/// returned nothing: one ahead of the fall, the pick of the first turn's ordinary poll, which makes no
+/// park, and the 1,200 behind it, each with a park. The part read its clock six times: at its begin, at
+/// its first turn, at the two starts, at the turn that fell and at its end. A drain that counted every
+/// pick that returned nothing would end the case at the 1,024th of them.
 #[test]
 fn the_count_of_picks_behind_a_fallen_clock_starts_anew_at_each_completion() {
     let (arena, mut disk) = scripted("sunk-anew", 256 << 10);
@@ -2725,8 +2740,10 @@ fn a_held_read_is_submitted_no_more_behind_a_fallen_clock() {
 /// the first turn that waits for it falls, far below its old mark. That turn makes no pick of its own: the
 /// drain picks the held read's completion, which counts at the read's submit and no later, and the part
 /// read its clock four times: at the held read's submit, at its begin, at its end and at the turn that
-/// fell. A wait that judged the fall ahead of its turn's read alone would pick by that turn, read the clock
-/// a fifth time behind the pick and count the completion at the held read.
+/// fell. A wait that judged the fall ahead of its turn's read alone would pick by that turn and read the
+/// clock a fifth time, behind the pick. The completion would still count at the read's submit, since a
+/// pick whose own read fell ends what it returned untimed: it would count at the held value of that fifth
+/// read only where the pick's own guard were gone as well.
 #[test]
 fn a_wait_whose_turn_s_read_fell_picks_by_no_clock() {
     let (arena, mut disk) = scripted("sunk-settle", 256 << 10);
@@ -2833,13 +2850,14 @@ fn a_fall_is_told_ahead_of_a_failed_write_of_the_prefill() {
     assert_eq!((submitted().len(), reads.get()), (1, 2));
 }
 
-/// SPAN and PAGE: the fall is told ahead of a device lost at a reading. The driver's poll of the admin
-/// queue for the open part's open reading fails, so the driver loses its device inside the first service
-/// call of that reading's wait, and the clock read behind that call falls, far below its old mark. The
-/// wait ends at that read and the reading finds the device lost. The run ends with the fall's sentence at
-/// the part `open`, one clock read from the fall on, with the failed poll taken, the prefill's writes
-/// submitted and no other command, and the samples are the header's line and no byte more. A run that told
-/// the reading's result first would end with the refusal of a device lost behind that reading.
+/// SPAN and PAGE: the fall is told ahead of a device lost at a reading. The driver's first poll of the
+/// admin queue for the open part's open reading fails. The first service call of that reading's wait
+/// submits the page command with no poll of that queue, so the driver loses its device inside the second service
+/// call, and the clock read behind that call falls, far below its old mark. The wait ends at that read
+/// and the reading finds the device lost. The run ends with the fall's sentence at the part `open`, one
+/// clock read from the fall on, with the failed poll taken, the prefill's writes submitted and no other
+/// data command, and the samples are the header's line and no byte more. A run that told the reading's
+/// result first would end with the refusal of a device lost behind that reading.
 #[test]
 fn a_fall_is_told_ahead_of_a_device_lost_at_a_reading() {
     let (arena, mut disk) = scripted("sunk-lost", 256 << 10);
@@ -2881,12 +2899,14 @@ fn a_fall_is_told_ahead_of_a_device_lost_at_a_reading() {
     assert_eq!(flushes.get(), 1);
 }
 
-/// SPAN: the count of picks and the park stand behind a fall alone. Under a clock of which no read fell, a
-/// part whose one read completes behind 30,000 picks that return nothing, far above the 1,024 at which a
-/// part behind a fall ends the case, runs to its end with the row complete, 30,001 milliseconds behind its
-/// start by its clock and inside its minute, and the rig made no park.
+/// SPAN: the count of picks stands behind a fall alone, and the drain's park with it. Under a clock of
+/// which no read fell, a part whose one read completes behind 30,000 picks that return nothing, far above
+/// the 1,024 at which a part behind a fall ends the case, runs to its end with the row complete, 30,001
+/// milliseconds behind its start by its clock and inside its minute, and the drain made no park: the rig
+/// counts the parks of its drain, and the count stands at none. A park made anywhere else, in the
+/// ordinary poll among them, is none the case sees.
 #[test]
-fn a_part_of_whose_clock_no_read_fell_counts_no_pick_and_never_parks() {
+fn a_part_of_whose_clock_no_read_fell_counts_no_pick_and_the_drain_makes_no_park() {
     let (arena, mut disk) = scripted("unparked", 256 << 10);
     let mut rig = rigged(&mut disk, &arena, 8);
     SCRIPT.with_borrow_mut(|script| script.finished.extend(std::iter::repeat_n(0, 30_000)));

@@ -62,10 +62,12 @@
 //!   At that count it ends the case as it does at the minute: by an unwind that the caller answers with the
 //!   process's abort, ahead of any new use of a buffer that an outstanding command still holds. A part of
 //!   whose clock no read fell counts no pick and parks behind none. The run ends with the name of the part
-//!   the read stood in or ahead of, behind the step the read stood in, with no command outstanding and none
-//!   of the part's rows written. It names the fall ahead of what that step itself ended with: a step that
-//!   met a read that fell ends early, so the prefill's refusal of a failed write, a reading's of a lost
-//!   device and a part's of a refused command each give way to the fall where one stands beside it.
+//!   the read stood in or ahead of, behind the step the read stood in, with no row's command and no held
+//!   read outstanding and none of the part's rows written. It names the fall ahead of what that step itself
+//!   ended with: a step that met a read that fell may have ended early, and its last read can fall behind
+//!   all of its work, as a rate part's end read can. The fall is told ahead of the step's result either
+//!   way, so the prefill's refusal of a failed write, a reading's of a lost device and a part's of a
+//!   refused command each give way to the fall where one stands beside it.
 //! - ROWS: a part holds at most 2^25 rows, the count the tool's reader takes of one part. The rows' storage is one
 //!   allocation of 16 bytes a row, at most 512 MiB, reserved and touched before the attach: room for the open
 //!   section's rows inside `steady_s`, for 300,000 rows a second of `saturation_s` up to the 2^25, and for one
@@ -1407,7 +1409,8 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// Writes the span once, untimed: a queue of longest commands at a time, each queue picked whole. SPAN: a
     /// prefill in which a clock read fell submits nothing from that read on and picks what it issued, as the
     /// [`drain`](Self::drain) does; the run ends at that fall. How much of the span then stands written is
-    /// not stated: a read that fell while the last queue was picked leaves the span written whole.
+    /// not stated: behind a read that fell while the last queue was picked, the span stands whole where
+    /// every write succeeded, and a write of that queue can have failed.
     ///
     /// # Errors
     ///
@@ -1931,8 +1934,9 @@ impl<C: Fn() -> u64> Clock for Rising<'_, C> {
 impl<C> Rising<'_, C> {
     /// SPAN: what a step of the run ends with: the fall's sentence at the part `name` where a read of
     /// this clock fell in the step or ahead of it, whatever the step itself returned, and else the step's
-    /// own result. The fall is told first: a step that met a read that fell ends early, and an error of
-    /// its own can come of that end.
+    /// own result. A step that met a read that fell may have ended early, and an error of its own can
+    /// come of that end; its last read can also fall behind all of its work, as a rate part's end read
+    /// can. The fall is told ahead of the step's result either way.
     fn judged<T>(&self, name: &str, step: Result<T, String>) -> Result<T, String> {
         match self.fell.get() {
             true => Err(format!("{FELL}, at the part {name} or ahead of it")),

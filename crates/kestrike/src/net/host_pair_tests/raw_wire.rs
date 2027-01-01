@@ -212,12 +212,15 @@
 //!   it: a read that stands below it, which a clock that only rises does not give, counts as that earlier
 //!   read, so no span and no part's time is counted from a later read to an earlier one. From the read that
 //!   fell on the pinger starts no exchange, sends none of its queued datagrams and ends no exchange as
-//!   complete, and the part or the ask that read stood in takes no further turn: the reads then stand still
-//!   for as long as the clock reads below its old mark, so no second of a loss, no minute of the open part
-//!   and no time of a rate part passes by them. A part ends there once, whichever of its reads fell, a
-//!   turn's, a start's, a receive's or its end read: with each exchange in flight ended as lost and a drain
-//!   of what the responder still sends, as the rule DRAIN states it. An ask ends with no answer, ahead of
-//!   its turn's receive. The run ends with the name of the part the read stood in or ahead of, behind that
+//!   complete: the part that read stood in does no further work of an exchange, and the ask it stood in
+//!   takes no further turn. The reads then stand still for as long as the clock reads below its old mark,
+//!   so no second of a loss, no minute of the open part and no time of a rate part passes by them. A part
+//!   ends there once, whichever of its reads fell, its begin read, a turn's, a start's, a receive's or its
+//!   end read: with each exchange in flight ended as lost and a drain of what the responder still sends, as
+//!   the rule DRAIN states it. Behind a begin read or a receive's read that fell, a part whose loop goes on
+//!   still makes the read at the head of its next turn: that read finds the fall, and the loop ends there.
+//!   A part whose begin read fell starts no exchange. An ask ends with no answer, ahead of its turn's
+//!   receive. The run ends with the name of the part the read stood in or ahead of, behind that
 //!   part or that ask, ahead of the part's own refusal and with none of the part's rows written: no row is
 //!   written `ok` with a span the clock did not
 //!   read. The slots, the batch headers and the rows'
@@ -1805,8 +1808,10 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// pinger's word or of other object bytes than its exchange's, and one of another length than its kind's
     /// and place's, each counted on the end under its reason as the rule DROPS states them. SPAN: a receive
     /// whose own clock read fell ends no exchange as complete and queues nothing: it ends each exchange in
-    /// flight as lost, as [`lose`](Self::lose) does, and drops its batch's datagrams as ones of no exchange
-    /// in flight.
+    /// flight as lost, as [`lose`](Self::lose) does, and drops each datagram of its batch. [`stated`] judges
+    /// each one first: a datagram the transport cut, one of another peer, one shorter than a header and one
+    /// of a slot the end holds none of is counted under its own reason, in the order of the rule DROPS, and a
+    /// datagram that passes those four tests is counted as one of no exchange in flight.
     ///
     /// # Panics
     ///
@@ -1822,7 +1827,8 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         }
         let end_us = clock.read();
         // SPAN: a batch whose own read fell completes no exchange: each exchange in flight ends as lost
-        // ahead of the batch's datagrams, which then are of no exchange in flight and are counted so.
+        // ahead of the batch's datagrams. A datagram that passes the four tests of `stated` then is of no
+        // exchange in flight and is counted so; one that fails a test is counted under that test's reason.
         if clock.fell() {
             self.lose(end_us);
         }
@@ -1981,11 +1987,11 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         }
     }
 
-    /// SPAN: the one end of a part in which a clock read fell, whichever read it was: a turn's, a start's,
-    /// a receive's or the part's own end read, `now_us`. Each exchange still in flight ends as lost at that
-    /// read, as [`lose`](Self::lose) ends it, and the pinger then drains what the responder still sends, as
-    /// the rule DRAIN states: by [`DRAIN_TURNS`] turns at the most and by no clock. The end keeps its
-    /// transport, its pool and its buffers through it.
+    /// SPAN: the one end of a part in which a clock read fell, whichever read it was: the part's begin read,
+    /// a turn's, a start's, a receive's or the part's own end read, `now_us`. Each exchange still in flight
+    /// ends as lost at that end read, as [`lose`](Self::lose) ends it, and the pinger then drains what the
+    /// responder still sends, as the rule DRAIN states: by [`DRAIN_TURNS`] turns at the most and by no
+    /// clock. The end keeps its transport, its pool and its buffers through it.
     ///
     /// # Panics
     ///
@@ -1998,10 +2004,13 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Runs the open part: row `i` of `rows` is sent at the first turn at or behind its intended send, the part's
     /// begin plus its offset, on which a slot and the transport take it, a key below `population` as a hit and
     /// any other as a fill. Returns the part's begin and end, with the rows in `self.rows` in the tape's order.
-    /// SPAN: a part in which a clock read fell takes no further turn: it leaves its loop at the turn's read
-    /// that finds the fall, and behind a start whose own read fell ahead of that turn's send of queued
-    /// datagrams and of its receive, and it ends once, behind its end read, as [`abandon`](Self::abandon)
-    /// ends it, with the rows still to come unsent. The run ends at that fall.
+    /// SPAN: a part in which a clock read fell does no further work of an exchange: it starts none, sends no
+    /// queued datagram and ends none as complete. It leaves its loop at the turn's read that finds the
+    /// fall, and behind a start whose own read fell ahead of that turn's send of queued datagrams and of its
+    /// receive. Behind a begin read or a receive's read that fell, a part with rows still to send makes the
+    /// read at the head of its next turn, which finds the fall: a part whose begin read fell starts no
+    /// exchange. The part ends once, behind its end read, as [`abandon`](Self::abandon) ends it, with the
+    /// rows still to come unsent. The run ends at that fall.
     ///
     /// # Errors
     ///
@@ -2070,8 +2079,11 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Returns the part's
     /// begin and end, with the rows in `self.rows` in the order they started. A part that fills the rows' storage
     /// starts no further exchange and returns once its last exchange ended, with the storage full. SPAN: a
-    /// part in which a clock read fell takes no further turn, whatever is left of its time, and ends once,
-    /// as the open part does and as [`abandon`](Self::abandon) ends it, and the run ends at that fall.
+    /// part in which a clock read fell does no further work of an exchange, whatever is left of its time:
+    /// it starts none, sends no queued datagram and ends none as complete. Behind a begin read or a
+    /// receive's read that fell it still makes the read at the head of its next turn, which finds the fall:
+    /// a part whose begin read fell starts no exchange. It ends once, as the open part does and as
+    /// [`abandon`](Self::abandon) ends it, and the run ends at that fall.
     fn closed(
         &mut self,
         section: &[Request],
@@ -2391,8 +2403,9 @@ fn run<'a, D: Datagrams<'a>>(
 }
 
 /// SPAN: a clock as the pinger reads it: its read, in microseconds, and whether a read of it fell. Behind a
-/// read that fell the pinger starts no exchange, sends no queued datagram and ends no exchange as complete,
-/// and a part and an ask take no further turn, since the reads their waits go on by then stand still.
+/// read that fell the pinger starts no exchange, sends no queued datagram and ends no exchange as complete:
+/// a part does no further work of an exchange and an ask takes no further turn, since the reads their
+/// waits go on by then stand still.
 trait Clock {
     /// The clock's read.
     fn read(&self) -> u64;

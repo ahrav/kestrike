@@ -860,15 +860,17 @@ fn a_plan_s_file_far_above_its_bound_is_refused_by_its_length_with_none_of_its_b
     cleared(&[&path], &[&dir]).unwrap();
 }
 
-/// INPUTS: the pinger holds its tape's file to the bound its plan gives, ahead of the room for the file's
-/// bytes. The fixture plan's population of four gives 1,879,048,857 bytes: the 341 of a tape's four fixed
-/// lines, four rows of 41 and of 40 bytes, and 33,554,432 open rows of 56. A file that reports one byte
-/// more, a sparse one whose length no block backs, is refused by that length through [`entered`], the one
-/// function the pinger's case reads its two files by, with the plan's file beside it: the refusal holds
-/// the bound in the loader's sentence, and fewer than 4,096 bytes stood live on the case's thread at the
-/// most, so the room of the file's length was not reserved. The case does not see a read of fewer bytes
-/// than that ahead of the refusal. A loader that took a tape whole would reserve that room, read the file
-/// through and refuse its text behind that, as no tape.
+/// INPUTS: the pinger holds its tape's file to the bound its plan gives. The fixture plan's population of
+/// four gives 1,879,048,857 bytes: the 341 of a tape's four fixed lines, four rows of 41 and of 40 bytes,
+/// and 33,554,432 open rows of 56. A file that reports one byte more, a sparse one whose length no block
+/// backs, is refused by that length through [`entered`], the one function the pinger's case reads its two
+/// files by, with the plan's file beside it. The case holds two things: the refusal word for word, with
+/// the bound in the loader's sentence, and a peak of the bytes live on the case's thread that stands
+/// fewer than 4,096 bytes above the bytes live ahead of the call. The peak is the whole call's, the
+/// plan's load included, so the case sees no allocation of the tape's loader by itself, and it sees no
+/// read: it shows that the room of the file's length was not reserved, and not that the loader took no
+/// room or read no byte ahead of the refusal. A loader that took a tape whole would reserve that room,
+/// read the file through and refuse its text behind that, as no tape.
 #[test]
 fn a_tape_s_file_above_the_bound_of_its_plan_is_refused_with_no_room_taken_for_its_bytes() {
     let dir = scratch("raw-wire-tape-bound");
@@ -4509,8 +4511,11 @@ fn a_fall_at_a_part_s_last_reads_ends_through_the_part_s_cleanup() {
 /// a minute and more behind the first, and the read at that turn's start of the row falls, far below its
 /// old mark: the start offers the transport nothing. The run ends with the fall's sentence at the part
 /// `open`, with the header alone written, one offer made to the transport and six clock reads: the begin,
-/// two turns, two starts and the part's end. A run that told the part's own result first would end with
-/// the refusal of a row not taken for a minute, which the fallen start made up.
+/// two turns, two starts and the part's end. The part leaves its loop behind the fallen start, ahead of
+/// its test of the idle minute, and returns no refusal. A run would end with the refusal of a row not
+/// taken for a minute, which the fallen start made up, where two things stood together: a part whose
+/// fallen start did not end the turn ahead of that test, and a run that told the part's own result ahead
+/// of the fall.
 #[test]
 fn a_fall_is_told_ahead_of_the_open_part_s_own_refusal() {
     let ((mut pinger, _responder), probes) = ends();
