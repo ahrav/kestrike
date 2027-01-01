@@ -137,6 +137,19 @@ impl Stood {
         let end = self.marks.get(period).copied().unwrap_or(self.calls.len());
         &self.calls[self.marks[period - 1]..end]
     }
+
+    fn took(self) -> Took {
+        let part = &self.recovery;
+        Took {
+            exit: self.exit,
+            tenure: self.tenure,
+            class: self.class,
+            cause: self.cause,
+            device: self.device,
+            writes: writes(&self.calls),
+            recovery: (part.kind, part.outcome, part.check, part.next),
+        }
+    }
 }
 
 /// One view period's script: its number, the stop flag, and the nomination to deliver in it.
@@ -5884,17 +5897,41 @@ pub(super) fn takes_over(
         clock: clock.as_ref().map(|clock| clock as &dyn ServingClock),
         ..standby(identity.host, (identity.local)(), registry, &now)
     };
-    let stood = stood(store, &run, &mut |_, _| Some(witness), &no_persist);
-    let part = &stood.recovery;
-    Took {
-        exit: stood.exit,
-        tenure: stood.tenure,
-        class: stood.class,
-        cause: stood.cause,
-        device: stood.device,
-        writes: writes(&stood.calls),
-        recovery: (part.kind, part.outcome, part.check, part.next),
-    }
+    stood(store, &run, &mut |_, _| Some(witness), &no_persist).took()
+}
+
+/// One production wait of the host of `identity` over `store` and `registry` on the seconds of a case. It publishes
+/// to the cell of `link`, takes its nominations from the inbox there, and reads its clock from `now`, which `second`
+/// moves. `second` runs once in each view period, ahead of the period's role read, and answers whether the wait
+/// stops there. The fencer's connect, behind a takeover's acknowledged compare-and-swap, returns the attach error
+/// `refused` where one is given. Beside what the wait left come the nominations that its own calls of
+/// [`Signals::nominations`] returned, in order: one that the wait never asks for stays in the inbox and is not
+/// among them.
+pub(super) fn waits_on(
+    (store, registry): (&Shared, &Control),
+    identity: super::recover_tests::Identity,
+    refused: Option<crate::storage::SpdkAttachError>,
+    (link, now): (&super::Link, &Cell<u64>),
+    second: &mut dyn FnMut() -> bool,
+) -> (Took, Vec<Revalidated>) {
+    let handed = RefCell::new(Vec::new());
+    let nominations = |_| {
+        let witness = link.inbox.nomination();
+        handed.borrow_mut().extend(witness);
+        witness
+    };
+    let run = Standby {
+        refused,
+        link: Some(link),
+        sends: Some(&nominations),
+        ..standby(identity.host, (identity.local)(), registry, now)
+    };
+    let mut script = |_, stop: &AtomicBool| {
+        stop.store(second(), Ordering::Release);
+        None
+    };
+    let took = stood(store, &run, &mut script, &no_persist).took();
+    (took, handed.take())
 }
 
 /// What C's wait published, each status at the second its agent takes it, and the second of the wait's end with its

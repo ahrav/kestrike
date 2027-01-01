@@ -25,6 +25,9 @@ use crate::host::standby_tests::{Took, takes_over, waits};
 use crate::storage::HolderRefusal;
 use crate::storage::device::sim::Captured;
 
+#[path = "incarnation_take_back_seconds_tests.rs"]
+mod seconds;
+
 /// What a shard record says of its tenure: the owner, the standby and the attempts.
 type Road = (Host, Option<Host>, u32);
 
@@ -82,7 +85,7 @@ fn hands_over(volume: (Shared, Media)) -> ((Exit, Option<ExitStatus>), Named) {
         registry: left.registry,
         media: Some(left.media),
         standby: true,
-        unenrolled: false,
+        other: None,
         unformatted: None,
     };
     let named = Named {
@@ -387,25 +390,35 @@ fn conflict() -> DeviceStatus {
 struct Begins {
     /// The run it publishes as.
     run: Run,
+    /// Whether a takeover write of an earlier run could still account for a role change that it reads.
+    unsettled: bool,
     /// The exit label of the volume's last end.
     ended: Label,
+    /// The exit that the first serving turn with an entry returns, in the place of the stop.
+    exit: Option<Exit>,
     /// The attach error the connect returns in the driver's place.
     refused: Option<SpdkAttachError>,
     /// Runs in the connect, behind a restart's first record reads and ahead of its bump.
     connecting: Box<dyn FnMut()>,
     /// Runs at each reading of the turn clock.
     reading: Reading<'static>,
+    /// Runs at each view period of a wait, behind the take of the status cell there.
+    parking: Box<dyn FnMut()>,
 }
 
 impl Begins {
-    /// The first run behind the production wait, which is run 7 ([`waits`]), or behind a hold the run next to it.
+    /// The first run behind the production wait, which is run 7 ([`waits`]), or behind a hold the run next to it. It
+    /// starts unsettled.
     fn under(ended: Label) -> Self {
         Self {
             run: run(if ended == Label::Held { 9 } else { 8 }),
+            unsettled: true,
             ended,
+            exit: None,
             refused: None,
             connecting: Box::new(|| {}),
             reading: Box::new(|_, _, _| {}),
+            parking: Box::new(|| {}),
         }
     }
 }
@@ -415,14 +428,19 @@ impl Begins {
 /// a wait at its second view period. The cell is read at each reading of the turn clock, at each view period and
 /// behind the run.
 ///
-/// It starts unsettled, as its supervisor starts it: C's wait is the first run of C's supervisor, A's runs follow
-/// A's takeover, and no run here follows one that served.
+/// It starts unsettled or settled as `begins` says. Each run of this file's own cases starts unsettled, as its
+/// supervisor starts it: C's wait is the first run of C's supervisor, A's runs follow A's takeover, and none follows
+/// one that served. Each run of A on the timelines of [`seconds`] starts settled, and there one follows a tenure that
+/// served.
 fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     let (link, taken) = (Link::default(), RefCell::new(Vec::new()));
     let take = || (taken.borrow_mut()).extend(std::iter::from_fn(|| link.status.take()));
     let (before, logged) = (shard_now(&world.store), commands(&world.registry).len());
-    let mut reading = begins.reading;
-    let mut park = take;
+    let (mut reading, mut parking) = (begins.reading, begins.parking);
+    let mut park = || {
+        take();
+        parking();
+    };
     let drive = Drive {
         holder: match world.standby {
             true => c_holder(),
@@ -430,7 +448,8 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
         },
         entered: true,
         run: begins.run,
-        unsettled: true,
+        unsettled: begins.unsettled,
+        exit: begins.exit,
         ended: Some(begins.ended),
         refused: begins.refused,
         connecting: begins.connecting,
@@ -443,9 +462,20 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
     };
     let ran = incarnation(world, &link, drive);
     take();
+    ends_of(world, (before, logged), ran, taken.take())
+}
+
+/// How the incarnation `ran` over `world` ended, with the statuses it published, all of them through its link.
+/// `before` is the shard record ahead of it, `logged` the count of commands the table had logged by then, and
+/// `statuses` what its cell gave.
+fn ends_of(
+    world: &World,
+    (before, logged): (ShardRecord, usize),
+    ran: Ran,
+    statuses: Vec<Status>,
+) -> (Ends, Vec<Status>) {
     let ending = ran.ending.expect("an incarnation ends");
     assert_eq!(ending.unpublished, None, "the link took each status");
-    let statuses = taken.take();
     let part = ran.status.recovery(0);
     let record = shard_now(&world.store);
     let named = |record: &ShardRecord| Some((record.checkpoint?, record.cut));
@@ -494,15 +524,15 @@ impl Feed {
     }
 }
 
-/// What the agent of C's host read and sealed over one timeline.
+/// What an agent read and sealed over one timeline.
 #[derive(Debug, PartialEq)]
 struct Sealed {
     /// The seconds of the sealed reports.
     at: Vec<u64>,
     /// One mark a report, by the shard's entry in it: `s` in phase `Standby`, `h` in phase `Held`, `b` in another
     /// phase with no tenure, of a process that began again and has not served, `o` in phase `Serving` with the
-    /// owner's role at the tenure that the synced record gives C, `?` in any other with a tenure, and `.` where the
-    /// report holds no entry.
+    /// owner's role at the tenure that the synced record gives the agent's host, `?` in any other with a tenure, and
+    /// `.` where the report holds no entry.
     marks: String,
     /// One figure a report: the count of the gauge producer-missing, and `-` where it reads unavailable.
     missing: String,
@@ -534,9 +564,8 @@ impl Sealed {
 
 /// The production agent of C's host over `seconds` seconds of a schedule: one turn a second, which is the product's
 /// status period, and one report each ten, a writer period that the case sets. Each turn syncs the record that
-/// `records` lists from the latest second at or before it and takes the statuses of `feed` at its second. Each
-/// sealed report goes through the production reader and, as its contract view, to the reference evaluator of the
-/// alarm catalog.
+/// `records` lists from the latest second at or before it and takes the statuses of `feed` at its second. The
+/// reports are read as [`reported`] reads them.
 fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
     let own = c_host();
     let placement = [own, a_host(), b_host(), host(22)].map(|host| (host, Partition(1)));
@@ -549,8 +578,8 @@ fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
         reporting(own, 10 * STATUS_US),
     )
     .expect("an agent");
-    let (mut reader, mut inputs) = (Reader::default(), Vec::new());
     let mut sealed = Sealed::quiet("", "", None);
+    let mut reports = Vec::new();
     for second in 1..=seconds {
         let now = second * STATUS_US;
         let listed = records.iter().rfind(|(from, _)| *from <= second);
@@ -574,9 +603,43 @@ fn seals(records: &[(u64, ShardRecord)], feed: &Feed, seconds: u64) -> Sealed {
         if !agent.healthy(now) {
             sealed.unhealthy.push(second);
         }
-        let Some(bytes) = out.report else {
-            continue;
-        };
+        reports.extend(out.report.map(|bytes| (second, *record, bytes)));
+    }
+    let Reports {
+        at,
+        marks,
+        missing,
+        owned,
+        fired,
+    } = reported(own, reports);
+    Sealed {
+        at,
+        marks,
+        missing,
+        owned,
+        fired,
+        ..sealed
+    }
+}
+
+/// What the sealed reports of one host say: the fields of [`Sealed`] that no turn of its agent gives.
+#[derive(Debug, Default, PartialEq)]
+struct Reports {
+    at: Vec<u64>,
+    marks: String,
+    missing: String,
+    owned: Option<u64>,
+    fired: (usize, Option<u64>),
+}
+
+/// The reading of the sealed reports of the host `own`, each given with its second and the record synced there. Each
+/// report goes through the production reader and, as its contract view, to the reference evaluator of the alarm
+/// catalog.
+fn reported(own: Host, reports: Vec<(u64, ShardRecord, Vec<u8>)>) -> Reports {
+    let (mut reader, mut inputs) = (Reader::default(), Vec::new());
+    let mut sealed = Reports::default();
+    for (second, record, bytes) in reports {
+        let now = second * STATUS_US;
         let report = reader.accept(&bytes, reader_key).expect("a sealed report");
         let entry = report.entries.iter().find(|entry| entry.shard == shard());
         let tenure = (record.generation, epoch(record.attempts));
