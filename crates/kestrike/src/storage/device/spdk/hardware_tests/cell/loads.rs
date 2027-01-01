@@ -46,23 +46,64 @@ pub(super) fn clock() -> Option<u64> {
     crate::storage::os::clock_ticks(libc::CLOCK_MONOTONIC)
 }
 
+/// The clock that an owner of the cell keeps its requests' deadlines and waits and its volume's renewals by: the host's
+/// boot clock. The owner of a seated test thread keeps the scene's clock instead, so a thread of the scene that gets no
+/// processor holds the owner's waits as it holds the load's.
+pub(super) fn boot_clock() -> Box<dyn crate::storage::ServingClock> {
+    #[cfg(test)]
+    if let Some(scene) = turns::boot() {
+        return Box::new(scene);
+    }
+    Box::new(crate::storage::BootClock::default())
+}
+
 #[cfg(test)]
 pub(super) mod turns {
     use std::cell::RefCell;
     use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     const READS: u32 = 8;
     const LOOK: Duration = Duration::from_millis(1);
     const IDLE_NS: u64 = 500_000;
     const CLOSE_NS: u64 = 3_000;
     const FINE_NS: u64 = 200;
+    /// The seat of the thread that began the scene, on which each of its owners runs.
+    const OWNER: usize = 0;
+    /// The most of one gap between two looks of the owner that counts as looked through.
+    const GAP: Duration = Duration::from_millis(16);
+    /// The host's time at which a planted stand is over with too few looks of the owner.
+    const STANDS: Duration = Duration::from_secs(60);
 
     struct Clock {
         now: u64,
         step_ns: u64,
         idle_until: u64,
         reads: Vec<Option<u32>>,
+        /// A planted stand, by the host's time that the owner has to look through while it lasts.
+        stands: Option<Duration>,
+        stood: Option<Stood>,
+    }
+
+    /// The stand of a peer's thread, which began at `begun`: the host's time that the owner looked at its clock through,
+    /// and its last look while the stand lasts. `met` is none until the stand ends, and then whether the owner had looked
+    /// through `stretch` ahead of [`STANDS`].
+    struct Stood {
+        stretch: Duration,
+        begun: Instant,
+        through: Duration,
+        last: Option<Instant>,
+        met: Option<bool>,
+    }
+
+    impl Stood {
+        /// Ends the stand at the host's time `now` where the stretch is met or the time is over, the time first.
+        fn judged(&mut self, now: Instant) {
+            let (over, met) = (now - self.begun >= STANDS, self.through >= self.stretch);
+            if over || met {
+                self.met.get_or_insert(!over);
+            }
+        }
     }
 
     #[derive(Clone)]
@@ -96,6 +137,14 @@ pub(super) mod turns {
         fn read(&self) -> u64 {
             let mut clock = self.turns.clock();
             let now = clock.now;
+            if self.at == OWNER
+                && let Some(stood) = clock.stood.as_mut().filter(|stood| stood.met.is_none())
+            {
+                let look = Instant::now();
+                let gap = stood.last.replace(look).map(|last| look - last);
+                stood.through += gap.unwrap_or_default().min(GAP);
+                stood.judged(look);
+            }
             if clock.reads[self.at] >= Some(READS) {
                 let moved = &self.turns.0.1;
                 let waited = moved.wait_timeout_while(clock, LOOK, |clock| clock.now == now);
@@ -139,6 +188,8 @@ pub(super) mod turns {
             step_ns,
             idle_until: 0,
             reads: Vec::new(),
+            stands: None,
+            stood: None,
         };
         hold(Some(
             Turns(Arc::new((Mutex::new(clock), Condvar::new()))).seat(),
@@ -163,8 +214,70 @@ pub(super) mod turns {
         SEAT.with_borrow(|seat| seat.as_ref().map(Seat::read))
     }
 
+    /// Plants one stand for the scene of the calling thread. The next of its peers' threads that holds a get's whole
+    /// answer, and has yet to send its receipt, stands still until the scene's owner has looked at its clock through
+    /// `stretch` of the host's time.
+    pub(in super::super) fn plant(stretch: Duration) {
+        SEAT.with_borrow(|seat| {
+            let seat = seat.as_ref().expect("a scene");
+            seat.turns.clock().stands = Some(stretch);
+        });
+    }
+
+    /// The host's time that the owner of the calling thread's scene looked at its clock through while the planted stand
+    /// lasted, a gap between two looks counted up to [`GAP`], and whether that was the planted stretch ahead of
+    /// [`STANDS`]. `None` where no peer's thread stood.
+    pub(in super::super) fn stood() -> Option<(Duration, bool)> {
+        SEAT.with_borrow(|seat| {
+            let seat = seat.as_ref().expect("a scene");
+            let clock = seat.turns.clock();
+            (clock.stood.as_ref()).map(|stood| (stood.through, stood.met == Some(true)))
+        })
+    }
+
+    /// Takes the planted stand of the calling thread's scene, if one is left, and ends it by what the owner did, or at
+    /// [`STANDS`].
+    pub(in super::super) fn stand() {
+        let turns = SEAT.with_borrow(|seat| seat.as_ref().map(|seat| seat.turns.clone()));
+        let Some(turns) = turns else {
+            return;
+        };
+        let Some(stretch) = turns.clock().stands.take() else {
+            return;
+        };
+        turns.clock().stood = Some(Stood {
+            stretch,
+            begun: Instant::now(),
+            through: Duration::ZERO,
+            last: None,
+            met: None,
+        });
+        let lasts = || {
+            let mut clock = turns.clock();
+            let stood = clock.stood.as_mut().expect("the stand");
+            stood.judged(Instant::now());
+            stood.met.is_none()
+        };
+        while lasts() {
+            std::thread::sleep(LOOK);
+        }
+    }
+
     pub(in super::super) fn seated() -> bool {
         SEAT.with_borrow(Option::is_some)
+    }
+
+    /// The scene's clock in microseconds, by readings that do not move it.
+    pub(in super::super) struct Boot(Turns);
+
+    impl crate::storage::ServingClock for Boot {
+        fn now_us(&self) -> Option<u64> {
+            Some(self.0.clock().now / 1_000)
+        }
+    }
+
+    pub(in super::super) fn boot() -> Option<Boot> {
+        SEAT.with_borrow(|seat| seat.as_ref().map(|seat| Boot(seat.turns.clone())))
     }
 
     pub(in super::super) fn now() -> Option<u64> {

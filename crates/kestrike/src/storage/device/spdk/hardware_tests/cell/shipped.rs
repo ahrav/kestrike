@@ -74,7 +74,7 @@ use crate::storage::store::{
     Client, FileLog, Item, Key, Outcome, Store, Unavailable, Watermark, WatermarkLog, Write,
 };
 use crate::storage::{
-    AttachShape, AuthorityRefusal, Basis, BootClock, BufferArena, CaptureError, CpuSet, Disk, EngineBudget,
+    AttachShape, AuthorityRefusal, Basis, BufferArena, CaptureError, CpuSet, Disk, EngineBudget,
     FormatId, HeadSlots, LinuxPlatform, PhysicalClock, Platform, PoolKind, QuiesceStatus,
     ReportCounts, ReservationLimits, ServingClock, Shaped, SpdkAttachError, SpdkConfig, Storage,
 };
@@ -1547,7 +1547,7 @@ where
     let calls = Calls::default();
     let (mut listing, mut refusals_of_fresh) = (listed(0, &Calls::default()), Refusals::default());
     let mut recovery = RecoveryStatus::NO_ATTEMPT;
-    let mut boot = BootClock::default();
+    let mut boot = super::loads::boot_clock();
     let last = Cell::new(0_u64);
     let now_us = || {
         let read = boot.now_us().or_else(|| {
@@ -1580,7 +1580,7 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (Lines::default(), Lines::default(), Lines::default());
     let time = Source::host();
-    let hosted = Hosted::read_at_once(clocks()?, platform, Box::new(BootClock::default()), *budget);
+    let hosted = Hosted::read_at_once(clocks()?, platform, super::loads::boot_clock(), *budget);
     let sessions = serde_json::json!({
         "request_slots": caps.request_slots,
         "peer_requests": caps.peer_requests,
@@ -1623,7 +1623,7 @@ where
             clock: fencing,
             single,
         },
-        clock: Box::new(BootClock::default()),
+        clock: super::loads::boot_clock(),
         recovery: &mut recovery,
         attachment: Attachment {
             storage,
@@ -2488,7 +2488,7 @@ fn driven(
     };
     let (lived, mut drive) = {
         let view = plan.view(&arena);
-        let fencing = BootClock::default();
+        let fencing = super::loads::boot_clock();
         let device = RefCell::new(Drive::<Spdk> {
             host,
             lock,
@@ -2527,7 +2527,7 @@ fn driven(
                 storage: &storage,
                 arena: &arena,
                 view: &view,
-                fencing: &fencing,
+                fencing: &*fencing,
                 budget: &mut budget,
                 device: &device,
                 transport,

@@ -44,7 +44,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::facts_for;
 use crate::storage::{
-    AttachFacts, AttachShape, BootClock, BufferArena, CpuSet, Disk, LinuxPlatform, QueueGrant,
+    AttachFacts, AttachShape, BufferArena, CpuSet, Disk, LinuxPlatform, QueueGrant,
     ReservationLimits, ServingClock, SpdkAttachError,
 };
 
@@ -212,9 +212,7 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Shared<'x, 'c> {
     }
 
     fn turn(&mut self, ticks_ns: u64) {
-        if self.control.live.load(Ordering::Acquire) {
-            super::loads::clock();
-        }
+        super::loads::clock();
         let phase = self.control.phase.load(Ordering::Acquire);
         if let Some(control) = self.sim.control() {
             let at = (phase, ticks_ns);
@@ -244,7 +242,7 @@ impl<'a, 'x, 'c> Device<'a, TestPlatform> for Shared<'x, 'c> {
 /// driver, so a reading serves the simulated volume.
 struct Stepping<'d, 'x, 'c> {
     device: &'d RefCell<Shared<'x, 'c>>,
-    clock: BootClock,
+    clock: Box<dyn ServingClock>,
 }
 
 impl ServingClock for Stepping<'_, '_, '_> {
@@ -394,7 +392,7 @@ pub(super) fn lived_keeping(
     });
     let fencing = Stepping {
         device: &device,
-        clock: BootClock::default(),
+        clock: super::loads::boot_clock(),
     };
     let (card, far, wires) = Card::laid(plan);
     let moved = || card.moved();

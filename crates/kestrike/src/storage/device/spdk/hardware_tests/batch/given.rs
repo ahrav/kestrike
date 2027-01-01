@@ -154,14 +154,23 @@ host with no IOMMU needs cma=0 with no numa_cma= on its kernel's command line an
 the run refuses another ahead of its environment, with a reason that starts with registration: Frames:.
 Exit 0: the batch ran whole, both lines were printed, every teardown step ended, the volume was released inside the
 limit and the record cell-batch.<run>.<cycle> was published in the state directory. Exit 1: a refusal or a cut
-behind the inputs, with no record published; a publication that fails is said and removes the file it installed
-and no other: a file that stood at the record's name ahead of it, or that another writer put there, stays.
+behind the inputs, with no record published. A publication that fails is said. Where it fails ahead of its rename,
+the entry at the record's name stays as it is. Where it fails behind it, the rename has replaced any file that stood
+there, and the command tries to remove the file it wrote, if that still stands at the name, and unlinks no other
+file that it sees there.
 In two cases that record can stand all the same, and the checker then reads it: where its removal fails, which is
-said, and where the unlock of the written file fails behind its rename, which leaves the command no file to remove
-it by. A removal that fails at its unlink leaves the file at the record's name with .PID.aside behind it, PID being
-the command's process number: the checker does not read it there, and only a later run of the same run, cycle and
-process number clears it.
-Exit 2: this text, with no act on the device. A refusal of the inputs leaves nothing. Behind the state
+said, and where another process puts a further link of the file back at the record's name during the removal, which
+is not seen and not said. A removal that fails at its unlink can leave the file at the record's name with .PID.aside
+behind it, PID being the command's process number, and so can a command that is killed ahead of that unlink: the
+checker does not read it there. Where the admission of a later run of the
+same run, cycle and process number reaches that name and an entry still stands there, the run is refused with exit 2
+and the entry named, ahead
+of the bind and behind the locks, the probe of the volume and the identity record: it can be another writer's only
+file. Leave it where it is until you know who
+wrote it and that nobody uses it: neither what it holds nor that no process has it open shows that. Where it has to
+go out of the way, move it to a name of its own while no writer of the directory runs.
+Exit 2: this text, with no bind and no counted work on the device, whose probe can have run. A refusal of the inputs
+leaves nothing. Behind the state
 directory's creation the command takes the directory's lifecycle lock, cell-lifecycle.lock, without waiting, as
 the cell's measure command does, and keeps it until its tenure holds the owner lock, or until it has handed the
 device back where no tenure does. While a start, a fill, a check, a stop or a measure command of the state
@@ -170,7 +179,7 @@ directory, of the admission or of an input walked again against the admitted dir
 directory made with its lock files and its identity record, and leaves cell-record, cell-samples and the record
 of an earlier run of this run and cycle as they stood: the checker then still reads that earlier record. So
 does a retirement of that earlier record that is refused ahead of its unlink, as at an entry that is no regular
-file. Two refusals with exit 2 leave that earlier record gone, and the checker then reads none. One is a
+file or beside an entry at the name aside. Two refusals with exit 2 leave that earlier record gone, and the checker then reads none. One is a
 retirement that fails behind its unlink, at the directory's sync. The other stands under KESTRIKE_CELL_STATE
 behind that retirement and behind the removal of cell-record and cell-samples, with no run made: the admitted
 directory does not open or is not read, or its entry at cell-identity, cell-identity.tmp, cell-record or

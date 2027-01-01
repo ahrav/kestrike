@@ -807,6 +807,43 @@ fn a_thread_outside_a_scene_reads_the_host_s_monotonic_clock() {
     assert!(stamped() < beside[0], "the thread of the scene reads the scene's clock");
 }
 
+/// A peer's thread that gets no processor between a get's whole answer and its receipt leaves the owner with no receipt
+/// for longer than the owner sends that answer again. The owner of a scene keeps the scene's clock, which stands with that
+/// thread, so it ends no get that its client counts as a hit, and the order runs whole. The peer's thread stands until the
+/// owner has looked at its clock through a stretch of the host's time. That stretch is longer than all tries of one answer
+/// where the owner polls without a break. A pause inside a turn can count for less.
+#[test]
+fn the_owner_of_a_scene_ends_no_get_whose_client_stands_still_ahead_of_its_receipt() {
+    // 50 tries and the end behind the last, each due at most 16 ms behind the one ahead of it and met at a look at most
+    // one gap later.
+    const TRIES: std::time::Duration = std::time::Duration::from_millis(51 * 32);
+    for kind in [DeviceKind::Nvme, DeviceKind::Ebs] {
+        let _turns = turns::begin(STEP_NS);
+        turns::plant(TRIES);
+        let _supplied = crate::storage::device::assume_supplies(kind);
+        let (_, _, read) = ordered(kind, false);
+        let stood = turns::stood();
+        assert!(
+            stood.is_some_and(|(_, met)| met),
+            "premise: {kind:?}: the owner looked at its clock through {TRIES:?} of the host's time beside a peer's thread \
+             that stood: {stood:?}"
+        );
+        // A red shows that the two counts of a phase differ. It does not say how the get ended.
+        let lives = &read.records;
+        let phases = lives.iter().filter_map(|life| life["phases"].as_array()).flatten();
+        let members = ["phase", "failed", "turned_away", "refused", "owner_refused"];
+        let apart: Vec<_> = phases
+            .filter(|phase| phase["turned_away"]["client"] != phase["turned_away"]["owner"])
+            .map(|phase| members.map(|member| format!("{member}: {}", phase[member])))
+            .collect();
+        assert_eq!(
+            lives.last().unwrap()["failed"],
+            Value::Null,
+            "{kind:?}: the phases in which the owner counts other refusals than the client: {apart:#?} in {lives:?}"
+        );
+    }
+}
+
 #[test]
 fn the_sealed_order_runs_whole_on_a_simulated_nvme_drive() {
     plays_whole(DeviceKind::Nvme);

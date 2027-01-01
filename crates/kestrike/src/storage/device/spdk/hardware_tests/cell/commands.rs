@@ -146,11 +146,13 @@ pub(crate) enum Put {
     First,
 }
 
+/// `put` writes the record `name` of `dir` in the form `form` and leaves the file that it installed with the
+/// `state::Attempt` of its caller, so a cleanup of that call finds the file of its own write.
 pub(crate) fn put(dir: &Path, name: &str, bytes: &[u8], form: Put) -> std::io::Result<()> {
-    match form {
-        Put::Replacing => state::publish(dir, name, bytes),
-        Put::First => state::lodged_first(dir, name, bytes),
-    }
+    state::reported(match form {
+        Put::Replacing => state::published(dir, name, bytes),
+        Put::First => state::first_published(dir, name, bytes),
+    })
 }
 
 pub(crate) fn closed(why: &str, usage: &str) -> String {
@@ -1615,8 +1617,8 @@ fn confirmed(
 /// `published` calls `publish` once with `line`. If `publish` fails, `published` returns the original error whatever
 /// the recovery does, and appends any recovery diagnostics to `notes`. If `state::replaced` or
 /// `state::foreign_staging` matches the `line` error, `published` preserves the other writer's entry at `name` or at
-/// its staging name. After any other `line` error, `published` attempts cleanup at `name` through
-/// `state::remove_read`, then links `spare` at `name` only if `name` is vacant.
+/// its staging name. After any other `line` error, `published` removes the file that this call's write installed at
+/// `name`, by its identity (`state::Attempt`), and then links `spare` at `name` only if `name` is vacant.
 /// `Unpublished::foreign` is true when the recovery leaves another writer's entry at `name` or at the removal's
 /// aside name.
 pub(crate) fn published(
@@ -1626,6 +1628,7 @@ pub(crate) fn published(
     publish: Publish<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), Unpublished> {
+    let attempt = state::Attempt::begin(dir, name);
     let Err(error) = publish(dir, name, line.as_bytes(), Put::First) else {
         return Ok(());
     };
@@ -1644,9 +1647,7 @@ pub(crate) fn published(
         ));
         return Err(kept(error));
     }
-    let own = |bytes: &[u8]| bytes == line.as_bytes();
-    let spared = state::remove_read(dir, name, state::TEXT_LIMIT, own)
-        .and_then(|_| state::lodged(dir, name, spare.as_bytes()));
+    let spared = (attempt.withdrawn()).and_then(|()| state::lodged(dir, name, spare.as_bytes()));
     let foreign = match &spared {
         Ok(spared) => !spared,
         Err(error) => {
@@ -3130,18 +3131,23 @@ pub(crate) fn ready_confirmed(
     let name = ready_name(ordinal);
     let pending = super::units::pending_ready_record(base, ordinal, workload_sha256);
     let line = ready_record(base, ordinal, workload_sha256);
+    // The attempt stays open over the final write as well, so that write's file reaches no attempt of a caller's.
+    let attempt = state::Attempt::begin(within, &name);
     if let Err(error) = publish(within, &name, pending.as_bytes(), Put::Replacing) {
         if withdrew(&error) {
             notes.push(UNWRITTEN.to_owned());
             return false;
         }
-        // A failed `publish` can leave another writer's entry at `name`.
-        let claimed = |bytes: &[u8]| bytes == pending.as_bytes() || bytes == line.as_bytes();
-        let limit = pending.len().max(line.len());
-        let removed = state::remove_read(within, &name, limit, claimed);
+        // The failed `publish` can have installed its file at `name`, which leaves it. An entry of another writer or of an
+        // earlier call stays, whatever its bytes.
+        let removed = attempt.withdrawn();
         notes.push(format!("the ready record: {:?}", error.kind()));
-        if let Err(kept) = removed {
-            notes.push(format!("the ready record's removal: {:?}", kept.kind()));
+        match removed {
+            Ok(()) => {}
+            Err(kept) if state::replaced(&kept) => {
+                notes.push(format!("{name} holds another writer's entry, which stays"));
+            }
+            Err(kept) => notes.push(format!("the ready record's removal: {:?}", kept.kind())),
         }
         return false;
     }

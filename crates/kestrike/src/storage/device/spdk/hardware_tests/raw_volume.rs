@@ -219,6 +219,7 @@ use sha2::{Digest, Sha256};
 
 use super::super::connect;
 use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, unanswered, unread};
+use super::cell::state;
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
@@ -2081,21 +2082,26 @@ fn created(path: &Path) -> std::io::Result<std::fs::File> {
 /// is a hard link, which fails where an entry stands at `samples`. `removed` removes an entry, as
 /// [`std::fs::remove_file`] does, and `synced` syncs the directory, as [`std::fs::File::sync_all`] does. The
 /// final name stands from the link on, while those two steps can still fail. Where the second name's removal
-/// fails with the entry still there, the file stands under that name: the final name is removed again and the
-/// directory synced once more, and the refusal says whether both were done. Where the second name is gone,
+/// fails and that name is seen to hold `file`, the run's samples file, the final name is taken back by
+/// [`withdrawn`], and the refusal says what became of it. Another file that took the final name meanwhile stays
+/// there. Where the second name is not seen to hold `file`, the final name can be its last one and is not withdrawn. Where the
+/// second name is gone,
 /// by the removal or because the removal finds no entry, as behind another process that removed it, the
-/// final name is the file's one name: it is kept, so a run that passed does not lose its samples, and where
-/// the sync then fails the refusal says that the name stands with its directory not synced. A case that is
+/// final name can be the file's one name: it is not withdrawn, so a run that passed does not lose its samples, and where
+/// the sync then fails the refusal says so. A case that is
 /// stopped behind the link leaves the file at `samples`.
+///
+/// Limits: the link is made from the name `second`. A file that another process puts there ahead of the link takes the
+/// final name in the run's place, and the step reports no failure. And the look at `second` is of its instant: a
+/// process that takes that name between the look and the withdrawal can leave the file with no name.
 ///
 /// # Errors
 ///
 /// A directory that is not opened and a link that is not made, each with no entry made at `samples`. A
-/// removal that fails behind the link, with what became of the final name: removed again with the
-/// directory synced, or possibly still there, with the error of the step that did not take it back. A sync
-/// that fails behind the removal, with the file at `samples` alone.
+/// removal that fails behind the link, with what became of the final name. A sync
+/// that fails behind the second name's removal, with the final name not withdrawn.
 fn named(
-    second: &Path,
+    (second, file): (&Path, &std::fs::File),
     samples: &Path,
     removed: impl Fn(&Path) -> std::io::Result<()>,
     synced: impl Fn(&std::fs::File) -> std::io::Result<()>,
@@ -2110,40 +2116,79 @@ fn named(
         removal => removal,
     };
     let Err(error) = removal else {
-        // The final name is the file's one name from here on: a sync that fails leaves it standing.
+        // The final name can be the file's one name from here on, so a sync that fails does not withdraw it.
         return synced(&directory).map_err(|unsynced| {
             format!(
-                "the samples file's final name is not settled: {unsynced}; the file stands under that \
-                 name alone, and its directory is not synced"
+                "the samples file's final name is not settled: the second name is gone, the final name was \
+                 not withdrawn, and the sync of the directory failed: {unsynced}"
             )
         });
     };
-    // The link stands beside the second name, whose removal failed: the final name is taken back, and the
-    // refusal says whether it was.
-    let undone = removed(samples).and_then(|()| synced(&directory));
-    Err(match undone {
-        Ok(()) => format!(
-            "the samples file's final name is not settled: {error}; the name is removed again and its \
-             directory synced"
+    let unsettled =
+        |left: &str| format!("the samples file's final name is not settled: {error}; {left}");
+    if state::installed(second, file).is_err() {
+        let synced = match synced(&directory) {
+            Ok(()) => "its directory is synced".to_owned(),
+            Err(unsynced) => format!("its directory is not synced: {unsynced}"),
+        };
+        return Err(unsettled(&format!(
+            "the final name was not withdrawn, since the second name was not seen to hold the file, and {synced}"
+        )));
+    }
+    // The link stands beside the second name, which holds the file as well. A removal syncs the directory itself.
+    Err(match withdrawn(samples, file) {
+        Ok(true) => unsettled("the name is removed again and its directory synced"),
+        Ok(false) => match synced(&directory) {
+            Ok(()) => unsettled(
+                "that name had gone already, its directory is synced, and the file keeps its second name",
+            ),
+            Err(unsynced) => unsettled(&format!(
+                "that name had gone already, and the sync of the directory failed: {unsynced}"
+            )),
+        },
+        Err(kept) if state::replaced(&kept) => unsettled(
+            "another file stands at that name and stays, and the samples file keeps its second name",
         ),
-        Err(kept) => format!(
-            "the samples file's final name is not settled: {error}; the name may still stand, since its \
-             removal is not settled either: {kept}"
-        ),
+        Err(kept) => unsettled(&format!(
+            "the name may still stand, since its removal is not settled either: {kept}"
+        )),
     })
 }
 
-/// The case's last act. Where `passed`, the case's verdict behind every check of it, is `Ok`, the samples
-/// file at `second` takes its final name `samples`, as [`named`] gives it. Where the verdict is a refusal,
+/// Removes the entry at `samples` where it is `file`, by the cell's removal of a held file and under the limit
+/// that its doc states, syncs the directory behind it and returns whether it removed one. Another file there stays,
+/// with the error that `state::replaced` reads true for. The removal goes by a name of the file's inode and this
+/// process, whose length does not grow with that of the final name. It ends in [`PENDING`] twice, which neither a
+/// samples file's final name nor its second one can in a directory that takes note of case.
+fn withdrawn(samples: &Path, file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::unix::fs::MetadataExt;
+    let name = samples.file_name().and_then(std::ffi::OsStr::to_str);
+    let name = name.ok_or(std::io::ErrorKind::InvalidInput)?;
+    let way = format!(
+        ".raw-samples.{}.{}{PENDING}{PENDING}",
+        file.metadata()?.ino(),
+        std::process::id()
+    );
+    state::unlinked_by_way(samples.parent().unwrap_or(samples), (name, way), file)
+}
+
+/// The case's last act. Where `passed`, the case's verdict behind every check of it, is `Ok`, it holds the samples
+/// file, which stands at `second` and takes its final name `samples`, as [`named`] gives it. Where the verdict is
+/// a refusal,
 /// nothing is touched: the file keeps its second name and no entry is made at `samples`.
 ///
 /// # Errors
 ///
 /// The verdict's refusal, and what [`named`] refuses.
-fn concluded(passed: Result<(), String>, second: &Path, samples: &Path) -> Result<(), String> {
-    passed?;
+fn concluded(
+    passed: Result<std::fs::File, String>,
+    second: &Path,
+    samples: &Path,
+) -> Result<(), String> {
+    let file = passed?;
     let removed = |entry: &Path| std::fs::remove_file(entry);
-    named(second, samples, removed, std::fs::File::sync_all)
+    let synced = std::fs::File::sync_all;
+    named((second, &file), samples, removed, synced)
 }
 
 /// The samples file behind a buffer. A flush hands the buffered bytes to the file and returns once the file's
@@ -2188,6 +2233,8 @@ fn durable(facts: Option<&AttachFacts>) -> Result<(), String> {
 /// page, and a page request can still stand with the driver at the return, left by a reading that did not
 /// return, came out of sequence or found the device lost, and kept until an accepted detach, as for [`run`].
 ///
+/// It returns the samples file, open, so the case's last act tells it from any other file.
+///
 /// # Errors
 ///
 /// What [`durable`], [`Shape::of`] and [`Arm::fits`] refuse, each ahead of the file's creation, a samples file
@@ -2205,7 +2252,7 @@ unsafe fn timed<D: Disk>(
     rows: Vec<Stamp>,
     second: &Path,
     clock: &impl Fn() -> u64,
-) -> Result<(), String> {
+) -> Result<std::fs::File, String> {
     durable(disk.attach_facts())?;
     let shape = Shape::of(plan, tape, disk.geometry())?;
     arm.fits(&shape, disk.geometry().queue_depth)?;
@@ -2217,8 +2264,10 @@ unsafe fn timed<D: Disk>(
     unsafe { run((disk, pages), arena, shape, inputs, rows, clock, &mut out) }?;
     // The run's last flush settled every byte and the file's length; this sync also settles the metadata a sync
     // of the data may leave, once, behind the last timed part.
-    let synced = out.0.get_ref().sync_all();
-    synced.map_err(|error| format!("the samples file is not synced: {error}"))
+    let unsynced = |error: std::io::Error| format!("the samples file is not synced: {error}");
+    let file = (out.0.into_inner()).map_err(|error| unsynced(error.into_error()))?;
+    file.sync_all().map_err(unsynced)?;
+    Ok(file)
 }
 
 /// What the case reads, checks and reserves ahead of the attach, apart from the samples path: the plan, the tape
@@ -2432,7 +2481,7 @@ fn the_raw_volume_is_timed() {
     stopped(disk, registration, PATIENCE).unwrap_or_else(|reason| panic!("{reason}"));
     // The verdict: the run ended whole, the stop and the teardown passed, and the case's last line is written.
     // The file takes its final name behind all of them, and a refusal of that step fails the case as well.
-    let passed = ended.map(|()| eprintln!("observe: raw-volume samples written"));
+    let passed = ended.inspect(|_| eprintln!("observe: raw-volume samples written"));
     concluded(passed, &second, samples).unwrap_or_else(|reason| panic!("{reason}"));
 }
 

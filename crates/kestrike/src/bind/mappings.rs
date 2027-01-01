@@ -985,6 +985,9 @@ thread_local! {
     /// A case sets `MODE_KEPT` for the next private write on this thread: the change of its unnamed staging
     /// file's mode returns success and changes nothing, as on a file system that takes no mode.
     pub(crate) static MODE_KEPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// A case scripts the errno of the next unlock behind a rename of `write_kept_answered` on this thread: the unlock
+    /// fails with it ahead of the call, so the file keeps its lock.
+    pub(crate) static UNLOCK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
     /// A case scripts the errno of the next look at the staging name that the cleanup behind a refused
     /// publication makes on this thread: the look fails with it ahead of the call.
     pub(crate) static CLEANUP_LOOK_ERRNO: std::cell::Cell<Option<i32>> = const { std::cell::Cell::new(None) };
@@ -1899,7 +1902,9 @@ impl Mappings {
     /// Otherwise a failed open or sync of the directory gives the error that carries [`Unsynced`], and
     /// [`Unlooked`] where the look failed too. Where the look failed and the sync passed, the inner result is
     /// the look's own error, `NotFound` for an absent name included, which carries neither cause. The look says
-    /// what it read at the record's name at that moment, and not what the name holds when the call returns.
+    /// what it read at the record's name at that moment, and not what the name holds when the call returns. The
+    /// unlock of the written file follows its rename, so an unlock that fails hands the file back as well, with its
+    /// error behind each of those. The file's lock then stands until the caller closes it.
     #[cfg(any(test, feature = "measure"))]
     pub(crate) fn write_kept_answered(
         path: &Path,
@@ -1910,17 +1915,26 @@ impl Mappings {
         check_record_name(name)?;
         let directory = HeldDirectory::open(parent)?;
         let removed = Self::cleared(&directory, name, parent)?;
-        let written = Self::installed_in(
+        let written = Self::published_in(
             &directory,
             name,
             bytes,
             false,
             None,
+            HeldDirectory::rename,
             &mut RecordStep::Create,
         )
         .map(|file| {
+            #[cfg(not(test))]
+            let refused = None;
+            #[cfg(test)]
+            let refused = UNLOCK_ERRNO.take();
+            let unlocked = match refused {
+                Some(errno) => Err(io::Error::from_raw_os_error(errno)),
+                None => file.unlock(),
+            };
             let installed = directory.links(name, &file);
-            (file, Self::settled(directory, installed))
+            (file, Self::settled(directory, installed).and(unlocked))
         });
         if let Some(removed) = removed {
             told(removed.located(parent, "").to_string());

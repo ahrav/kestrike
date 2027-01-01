@@ -16,8 +16,8 @@ use super::super::cell::owner::Opened;
 use super::super::cell::tools::sha256_of;
 use super::commands_tests::killed;
 use super::hold::{
-    Header, HoldAt, Journal, PENDING, PIECE, Recording, STRANDED, TRIP, Trip, WRITES, Writes,
-    pending, standing,
+    Header, HoldAt, Journal, PENDING, PIECE, PUBLISHED, Recording, STRANDED, TRIP, Trip, WRITES,
+    Writes, pending, standing,
 };
 use super::instant::Instant;
 use super::owner::Inside;
@@ -2769,36 +2769,70 @@ fn the_look_for_a_mark_moved_aside_is_counted_and_bounded_as_a_scan_of_the_cell_
 /// The withdrawal of a trip record acts on the file its hold published, and on no other. Behind a
 /// publish that returned, the removal's unlink of the mark it moved aside fails, and another writer's
 /// file has taken the mark's name: the owner does not park, and withdraws. Where another writer's file
-/// has taken the trip record's name as well, that file stays as it was, and no step of a removal is
+/// has taken the trip record's name as well, at the publish's return or at the mark's unlink, that file stays as it
+/// was, and no step of a removal is
 /// reached for it. Where the name still holds the published file, the withdrawal cuts it to no byte
 /// ahead of the removal: with the removal's unlink failed behind the step that moved the file from its
 /// name, the file stands at the name it was moved to with no byte, and no entry stands at the record's
-/// name.
+/// name. So it does where the record's name takes no open for a write from the publish's return on: the withdrawal has
+/// the file from the publish, and opens no name to find it.
 #[test]
 fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Taken {
+        AtThePublish,
+        AtTheMark,
+        Never,
+        /// Never, and the published file takes no further open for a write but by an account that no mode holds.
+        NeverAndClosed,
+    }
     let arena = arena();
     let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
     let memory = buffer.range(UNIT as u32).unwrap();
     let (eio, unlink) = (Scripted::Errno(libc::EIO), RecordStep::Unlink);
     let other = b"another writer's\n";
-    for foreign in [true, false] {
+    let inode = |path: &Path| std::fs::symlink_metadata(path).unwrap().ino();
+    for taken in [
+        Taken::AtThePublish,
+        Taken::AtTheMark,
+        Taken::Never,
+        Taken::NeverAndClosed,
+    ] {
         let mut case = holding(Instant::ActivationWrite);
         let dir = case.scratch.path().to_path_buf();
         let (trip, mark) = (dir.join(TRIP), dir.join(PENDING));
-        let placed = Cell::new(false);
+        let planted = std::rc::Rc::new(Cell::new(None));
+        let take = || {
+            let (side, trip, planted) = (dir.join("side"), trip.clone(), planted.clone());
+            move || {
+                std::fs::write(&side, other).unwrap();
+                std::fs::rename(&side, &trip).unwrap();
+                planted.set(Some(inode(&trip)));
+            }
+        };
+        match taken {
+            Taken::AtThePublish => PUBLISHED.set(Some(Box::new(take()))),
+            Taken::NeverAndClosed => {
+                let (trip, closed) = (trip.clone(), std::fs::Permissions::from_mode(0o400));
+                PUBLISHED.set(Some(Box::new(move || {
+                    std::fs::set_permissions(trip, closed).unwrap();
+                })));
+            }
+            Taken::AtTheMark | Taken::Never => {}
+        }
+        let (placed, at_mark) = (Cell::new(false), take());
         // The unlinks are the removal's of the mark it moved aside and the withdrawal's of the trip
         // record's file it moved aside.
         SCRIPT.set(Some(Script {
             outcomes: vec![(unlink, eio), (unlink, eio)],
             reached: Vec::new(),
             observe: Box::new(move |step| {
-                // At the removal's unlink the mark has left its name, which another writer's file
-                // takes; in the first row another writer's file takes the trip record's name too.
+                // At the removal's unlink the mark has left its name, which another writer's file takes.
                 if step == unlink && !placed.replace(true) {
                     std::fs::write(&mark, other).unwrap();
-                    if foreign {
-                        std::fs::remove_file(&trip).unwrap();
-                        std::fs::write(&trip, other).unwrap();
+                    if taken == Taken::AtTheMark {
+                        at_mark();
                     }
                 }
             }),
@@ -2806,18 +2840,15 @@ fn a_withdrawal_acts_on_the_file_its_hold_published_and_on_no_other_writer_s() {
         // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer, declared ahead of the driver, stands until the stop the row proves.
         let kept = unsafe { case.held.submit_write(token(1), units(8, 1), memory) };
         let reached = SCRIPT.take().expect("the script this case set").reached;
-        assert!(kept.is_err(), "foreign {foreign}: the write is kept");
-        assert_eq!(
-            case.stands(),
-            (true, false, 0),
-            "foreign {foreign}: no park"
-        );
+        assert!(kept.is_err(), "{taken:?}: the write is kept");
+        assert_eq!(case.stands(), (true, false, 0), "{taken:?}: no park");
         assert_eq!(std::fs::read(dir.join(PENDING)).unwrap(), other);
         let unlinks = reached.iter().filter(|(step, _)| *step == unlink);
-        let entry = std::fs::symlink_metadata(dir.join(TRIP)).map_err(|error| error.kind());
-        if foreign {
-            let stays = std::fs::read(dir.join(TRIP)).unwrap();
-            assert_eq!(stays, other, "the other writer's file stays as it was");
+        let entry = std::fs::symlink_metadata(&trip).map_err(|error| error.kind());
+        if matches!(taken, Taken::AtThePublish | Taken::AtTheMark) {
+            let stays = std::fs::read(&trip).unwrap();
+            assert_eq!(stays, other, "{taken:?}: the other writer's file");
+            assert_eq!(Some(inode(&trip)), planted.get(), "{taken:?}");
             assert_eq!(unlinks.count(), 1, "no removal of that file: {reached:?}");
         } else {
             assert_eq!(unlinks.count(), 2, "premise: {reached:?}");
@@ -3563,7 +3594,7 @@ const STRANDED_CASE: &str = "storage::device::spdk::hardware_tests::gated::hold_
 /// A hold of the wrapper then meets the first row in a child of the case, whose error stream holds the
 /// owner's lines: the hold's line stands, the record is latched, no park is called, the whole trip
 /// record stands at its name beside the mark of the pending publish, which no reader takes, and the
-/// owner says once, by the record's name, that it must be removed ahead of the next start. The child
+/// owner says once, by the record's name, that both entries stay until it is known who wrote each. The child
 /// holds the cell's deferral of an owner's lines open around the hold, as the cell's owner does around
 /// its tenure, and writes a line of its own ahead of that deferral's end: the owner's notice stands
 /// ahead of that line, written while the deferral was open, and the line that tells the cleanup's
@@ -3656,14 +3687,14 @@ fn a_trip_record_not_proven_gone_behind_a_failed_publish_is_named_for_removal() 
         .filter(|line| line.contains(STRANDED))
         .collect();
     let [said] = named.as_slice() else {
-        panic!("the owner names the record for removal once: {stderr:?}");
+        panic!("the owner names the record once: {stderr:?}");
     };
     assert!(
         said.starts_with("cell: cell-trip did not publish: "),
         "{said}"
     );
-    let remove = "remove cell-trip from the state directory ahead of the next start";
-    assert!(said.ends_with(remove), "{said}");
+    let whose = "leave both entries as they are until it is known who wrote each";
+    assert!(said.ends_with(whose), "{said}");
     let steps = "the cut of the entry at the record's name gave Err(InvalidInput) and the removal of \
                  the name Err(";
     assert!(stderr.iter().any(|line| line.contains(steps)), "{stderr:?}");
