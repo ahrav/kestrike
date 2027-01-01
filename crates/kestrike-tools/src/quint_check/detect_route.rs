@@ -532,6 +532,11 @@ fn mutants() -> Result<Vec<Case>, Refusal> {
         detect("declared-vote-masks-gray", "GrayNominationHasSecondClass",
             [owned(&PROBED), vec![nominate("declaredVotes: true, grayVotes: true, second: false")]].concat(),
             &[(GRAY_RULE, &gray_masked)]),
+        detect("repeated-number-merges-health", "DuplicateChangesNothing",
+            owned(&["beat(1, 1, false)", "beat(1, 1, true)"]), &[("if (seq <= p.seq) p else", "if (seq < p.seq) p else")]),
+        detect("gap-counts-an-empty-window", "GapUnobserved", owned(&["closeWindow(false, false)"]), &[(
+            "if (not(observed)) { ...p, seen: false,", "if (not(observed)) { ...p, empty: empty, seen: false,",
+        )]),
         detect("stalled-resets-gray", "GrayPreserved", gray(&["beat(5, 1, true)"]), &[(
             "else { ...p, seq: seq, seen: true, affirmed: p.affirmed or healthy, empty: 0,",
             r#"else { ...p, seq: seq, seen: true, affirmed: p.affirmed or healthy, empty: 0, kind: "Alive","#,

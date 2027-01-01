@@ -114,6 +114,27 @@ const PROJECTIONS: &[Row] = &[
                     ("C::complete, S::publishPass,", "C::complete, S::publish,"),
                 ],
             ),
+            (
+                "pass-published-at-completion-loses-a-saved-entry",
+                "CheckpointRecovered",
+                "witnessSavedKept",
+                &[
+                    (
+                        "C::start, S::startPass, idOf' = idOf",
+                        "C::start, keepS, idOf' = idOf",
+                    ),
+                    ("C::complete, S::publishPass,", "C::complete, S::publish,"),
+                ],
+            ),
+            (
+                "remove-without-its-record",
+                "LiveAgrees",
+                "witnessSavedExcluded",
+                &[(
+                    "joint(\"remove\"), C::remove(s), S::evict(r), keepGhost",
+                    "joint(\"remove\"), C::remove(s), keepS, keepGhost",
+                )],
+            ),
         ],
     },
     Row {
@@ -187,6 +208,15 @@ const PROJECTIONS: &[Row] = &[
                 &[("P::cover(r.k - 1)", "keepP")],
             ),
             (
+                "acknowledgment-drops-as-expiry",
+                "AcksAgree",
+                "witnessAckedExcludedRetained",
+                &[(
+                    "P::drop(r.k - 1, \"invalidate\")",
+                    "P::drop(r.k - 1, \"expire\")",
+                )],
+            ),
+            (
                 "cover-at-submission",
                 "ExclusionCovered",
                 "witnessFailedCasRetained",
@@ -224,6 +254,15 @@ const PROJECTIONS: &[Row] = &[
             (
                 "floor-at-capture",
                 "ReachableHistoryIntact",
+                "witnessReuseAfterSettle",
+                &[(
+                    "P::capture(1), keepS, took' = took,",
+                    "P::capture(1), S::publish(S::log.head), took' = took,",
+                )],
+            ),
+            (
+                "floor-at-capture-passes-a-reachable-cut",
+                "FloorBelowReachable",
                 "witnessReuseAfterSettle",
                 &[(
                     "P::capture(1), keepS, took' = took,",
@@ -351,6 +390,36 @@ const PROJECTIONS: &[Row] = &[
                 &[(
                     "not(C::covered(C::cov.get(away.srv), k + 1, 1)), joint,",
                     "joint,",
+                )],
+            ),
+            (
+                "invalidate-keeps-the-entry",
+                "NoCoveredBytesOnceAdopted",
+                "witnessLateReply",
+                &[(
+                    "C::invalidate(P::st.ten, 1, 1),\n    P::tick(\"invalidate\"), P::st' = { ...P::st, live: P::st.live.set(0, 0) },",
+                    "C::invalidate(P::st.ten, 1, 1),\n    P::tick(\"invalidate\"), P::st' = P::st,",
+                )],
+            ),
+            (
+                "refused-write-observed",
+                "ObservedIsAdopted",
+                "witnessLateReply",
+                &[(
+                    "all { due(r), joined, C::replyId(i),",
+                    concat!(
+                        "all { due(r), joint, keepRecord, away' = away, C::replyId(i), ",
+                        "observed' = if (r.kind == \"cover\") observed.union(Set((r.t, r.k, r.v))) else observed,"
+                    ),
+                )],
+            ),
+            (
+                "moved-record-spends-the-requests",
+                "RequestsSuffice",
+                "witnessLateReply",
+                &[(
+                    "C::nextId' = C::nextId,",
+                    "C::nextId' = if (base > 0) C::REQUESTS + 1 else C::nextId,",
                 )],
             ),
         ],

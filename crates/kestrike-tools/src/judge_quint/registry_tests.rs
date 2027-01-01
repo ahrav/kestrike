@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 438] = [
+static CITED: [(&str, &str, &str); 453] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2770,6 +2770,81 @@ static CITED: [(&str, &str, &str); 438] = [
         "shared-page-answered-ahead-of-its-write-model",
         "tails-control-stop-counts-no-answered-object",
         "violation StopCountsItsLosses",
+    ),
+    (
+        "join-capture-cut-durable-suffix-model",
+        "join-capture-suffix-mutant-pass-published-at-completion-loses-a-saved-entry",
+        "violation CheckpointRecovered",
+    ),
+    (
+        "join-capture-cut-durable-suffix-model",
+        "join-capture-suffix-mutant-remove-without-its-record",
+        "violation LiveAgrees",
+    ),
+    (
+        "join-coverage-ack-recovered-membership-model",
+        "join-coverage-preserve-mutant-acknowledgment-drops-as-expiry",
+        "violation AcksAgree",
+    ),
+    (
+        "join-named-slots-settled-floor-reuse-model",
+        "join-prefix-saturation-mutant-floor-at-capture-passes-a-reachable-cut",
+        "violation FloorBelowReachable",
+    ),
+    (
+        "join-acknowledged-invalidation-through-replacement-model",
+        "join-coverage-replacement-mutant-invalidate-keeps-the-entry",
+        "violation NoCoveredBytesOnceAdopted",
+    ),
+    (
+        "join-acknowledged-invalidation-through-replacement-model",
+        "join-coverage-replacement-mutant-refused-write-observed",
+        "violation ObservedIsAdopted",
+    ),
+    (
+        "capture-snapshot-model",
+        "capture-mutant-SideBounded",
+        "violation SideBounded",
+    ),
+    (
+        "detect-route-finite-models",
+        "detect-mutant-repeated-number-merges-health",
+        "violation DuplicateChangesNothing",
+    ),
+    (
+        "detect-route-finite-models",
+        "detect-mutant-gap-counts-an-empty-window",
+        "violation GapUnobserved",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-refused-step-drops-the-reservation",
+        "violation StepKeepsReservation",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-second-reserve-ignores-the-flag",
+        "violation SecondUseIsSettled",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-write-takes-the-named-slot",
+        "violation WriteMissesNamed",
+    ),
+    (
+        "suffix-ring-model",
+        "suffix-mutant-stray-keeps-the-ring-over-a-pending-write",
+        "violation AttemptsApart",
+    ),
+    (
+        "suffix-stale-attempt-reused-unit-model",
+        "suffix-attempt-mutant-abort-loses-the-unit",
+        "violation OneHolder",
+    ),
+    (
+        "loss-unfenced-generation-model",
+        "loss-unfenced-mutant-fence-adopts-no-entry",
+        "violation ackedCovered",
     ),
 ];
 

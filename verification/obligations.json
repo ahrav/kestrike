@@ -8256,6 +8256,10 @@
         {
           "test": "capture-mutant-LoadRetains-other-id",
           "violation": "violation LoadRetains"
+        },
+        {
+          "test": "capture-mutant-SideBounded",
+          "violation": "violation SideBounded"
         }
       ],
       "reference": "quint/capture.qnt at the BOUND crates/kestrike-tools/src/quint_check/capture.rs states, with each run's BOUND its recipe length; the mutants are text replacements of the model's copy in crates/kestrike-tools/src/quint_check/capture.rs"
@@ -11615,6 +11619,14 @@
         {
           "test": "route-mutant-ready-on-bound-keeps-binder",
           "violation": "violation WithdrawalOrdered"
+        },
+        {
+          "test": "detect-mutant-repeated-number-merges-health",
+          "violation": "violation DuplicateChangesNothing"
+        },
+        {
+          "test": "detect-mutant-gap-counts-an-empty-window",
+          "violation": "violation GapUnobserved"
         }
       ],
       "reference": "quint/detect.qnt and quint/route.qnt; explicit legal witness schedules and planted controls"
@@ -18464,6 +18476,14 @@
         {
           "test": "join-coverage-replacement-mutant-displaced-fill-ignores-coverage",
           "violation": "violation NoCoveredBytes"
+        },
+        {
+          "test": "join-coverage-replacement-mutant-invalidate-keeps-the-entry",
+          "violation": "violation NoCoveredBytesOnceAdopted"
+        },
+        {
+          "test": "join-coverage-replacement-mutant-refused-write-observed",
+          "violation": "violation ObservedIsAdopted"
         }
       ],
       "reference": "quint/joins.qnt module coverageReplacement, instances of quint/coverage.qnt at TENURES 3 with FENCED_FIRST and REQUESTS 13 and of quint/preserve.qnt, with the prefix crates/kestrike-tools/src/quint_check/join.rs declares; the steps stand for Owner::hold_invalidation, Owner::cover_end and Owner::publish_fill of net/owner.rs, Fencing::fence_pages, cover_begin and cover_end of storage/cache/coverage.rs, superseded of failover/flip.rs with Client::supersede of storage/store/client.rs, decide_under and warm_gate_under of storage/recovery/root.rs and convert of storage/volume/warm.rs (RETAINED-OR-REFUSED), read at the change that adds the module. PREMISES: the store applies a page write or a record write exactly at its version, tells the truth in each reply it gives and never rolls a page back; a completed write stays on its disk (DURABLE); the attach of a disk ends every device command of the tenure that ran from it, whose page writes need no disk and go on, and a restart on one disk follows the end of the process before it; the two disks carry different format identifiers and disk 2 is blank ahead of its enrollment; and a later tenure's session is above every earlier one's, across the generation write as well, which three places of the code give together: next_generation of failover/flip.rs raises the generation by one, Session::activate of storage/recovery/session.rs builds a session from an acknowledged bump alone with the generation above the attempt (NO-REISSUE), and Client::supersede of storage/store/client.rs writes on the version that it read. LIMITS: of I1 the case holds the clause on acknowledged invalidations alone; one key is invalidated, at one version on a page of its own, so version intervals, hulls, saturation and a size rejection stay with the coverage model and the Rust tests of storage/cache/coverage.rs; I2 is open in this record for a tenure that was displaced ahead of the acknowledgment, which can answer a GET of the covered version from disk 1 inside its window: for a disk that one host reaches the wait of a new generation carries that history, overlap-W-H3 and overlap-W-H4 check the order of that tenure's last hit and its successor's first acknowledgment under their premises on the two hosts' clocks, a-new-generation-waits-out-the-displaced-owner checks the wait, and neither record claims I2; no history of three tenures has disk 2 enrolled, disk 1 refused and a later tenure that serves; a tenure crashes only while it serves, so none crashes between its two page fences or ahead of its open; a tenure that has not opened disk 1 at the generation write takes no further step, and the history with the generation write behind its open stands for one that goes on to serve; the enrollment's two roots and its pending label are one step with the open; the generation write is one step with its decider's read and the next tenure's bump, so no second writer stands on that read and the version condition of the write is outside the model, which the Rust case the_successor_write_commits_once_over_its_read_and_keeps_every_coverage_page holds with its control negative_control_a_successor_write_without_its_version_condition; that one step also hides the refusal of a kept label by the shard record's codec, which a_successor_write_that_keeps_the_label_is_refused_before_any_write_request holds; a successor that takes its coverage from a page that it read and did not fence has no control here, and coverage-mutant-fence-on-read and the case coverage_oracles_and_mutations of sim/coverage_tests.rs hold it; device landings, barriers, eviction, expiry, damage and the suffix journal are outside the joint scheduler. The case is an exhaustive search of this instance, no inductive or refinement proof, and maps no step to the code by a check; the Rust histories of single-reach-invalidation-holds-across-generation and single-reach-replacements-check-the-old-owner-and-the-old-device run the code"
@@ -18492,6 +18512,14 @@
         {
           "test": "join-capture-suffix-mutant-pass-published-at-completion",
           "violation": "violation CutIsCapture"
+        },
+        {
+          "test": "join-capture-suffix-mutant-pass-published-at-completion-loses-a-saved-entry",
+          "violation": "violation CheckpointRecovered"
+        },
+        {
+          "test": "join-capture-suffix-mutant-remove-without-its-record",
+          "violation": "violation LiveAgrees"
         }
       ],
       "reference": "quint/joins.qnt module captureSuffix, instances of quint/capture.qnt and quint/suffix.qnt at UNCERTIFIED 4, with the prefix and the reduction CAP = 1 that crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; a passing case covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof; capture slot s is suffix key s + 1 over units 1 and 2, split records and damage stay with the suffix model's own cases, and the capture model's crash and load are unused; retention of S rests on END and the lineage-fence premises provider-contract-handoff holds, so this record credits no unconditional P4 or R2 retention, which preserve-p4-retention-proposed holds"
@@ -18610,6 +18638,10 @@
         {
           "test": "join-coverage-preserve-mutant-cover-at-submission",
           "violation": "violation ExclusionCovered"
+        },
+        {
+          "test": "join-coverage-preserve-mutant-acknowledgment-drops-as-expiry",
+          "violation": "violation AcksAgree"
         }
       ],
       "reference": "quint/joins.qnt module coveragePreserve, instances of quint/coverage.qnt at TENURES 2 with FENCED_FIRST and quint/preserve.qnt, with the prefix crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; class: bounded check, from the root of five steps to BOUND = 19 joint steps, over two keys of which key 0 alone is invalidated; a passing join-coverage-preserve-safety covers every joint schedule from the prefix up to the bound and is no inductive or refinement proof, and it is no evidence that production conforms to the model; three widths stay outside it: a run issues at most four page writes behind the prefix, the successor's page fences among them; a repeated INVALIDATE that coverage answers with no store request is no joint step; and no page is ever saturated here, so CoveredExcluded meets coverage by an exact entry alone and says nothing of a recovery under a saturated page; this join holds the exclusion of a committed, unacknowledged INVALIDATE, and the preservation model alone, which commits and acknowledges an invalidation in one step, does not state it: in every state of preserve-safety covered equals acked, and excludedAt or eligibleIn without covered passes that search; BY HAND, each over a copy of the safety case's texts with one edit, and none a registered case: excludedAt without covered fails CoveredExcluded and preservation's NoResurrection at a recovery of 17 steps, and eligibleIn without covered fails preservation's LossIsFaultLocal at one of 18; the control join-coverage-preserve-mutant-cover-at-submission, whose INVALIDATE takes P::cover at the submission of its page write, fails ExclusionCovered at a recovery of 16 steps that leaves out an entry which no fenced page covers, and by hand with the former conjunct over acked alone that edit passes the whole search, so the half of ExclusionCovered that reads covered is the part of safety that rejects this omission on that history; acked is a subset of covered in every state of this search, where the commit covers an entry ahead of its acknowledgment, so drop's own write of covered is redundant here; in standalone preservation it keeps acked within covered and changes no verdict of safety; preservation key k is coverage key k + 1 at version 1 on page k, a second takeover, attempt landings, barriers, eviction, expiry, rollback, damage, size rejection and the saturated rewrite are outside the joint scheduler and stay with each model's own cases; an entry leaves preservation's live set at its acknowledgment while coverage evicts it at submission; retention of S rests on END and the lineage-fence premises provider-contract-handoff holds, so this record credits no unconditional P4 or R2 retention"
@@ -18704,6 +18736,10 @@
         {
           "test": "join-prefix-saturation-mutant-floor-at-capture",
           "violation": "violation ReachableHistoryIntact"
+        },
+        {
+          "test": "join-prefix-saturation-mutant-floor-at-capture-passes-a-reachable-cut",
+          "violation": "violation FloorBelowReachable"
         }
       ],
       "reference": "quint/joins.qnt module prefixSaturation, instances of quint/prefix.qnt and quint/saturation.qnt, as crates/kestrike-tools/src/quint_check/join.rs declares and quint-check projection_cases expands; a passing case covers every joint schedule up to the bound and is no inductive or parameterized proof: saturation-inductive-log and saturation-inductive-slots check finite typed domains and establish no closure for arbitrary slot counts, region sizes or LSNs; the join couples saturation's floor to prefix's shrinking success, the premise saturation's publish takes as given, and leaves saturation's slot part at its initial value; the log's ring turns from the tenure's start and the join takes no stray, so it holds a turning log beside prefix's Publishes and no log that a bad end stopped; captures carry one entry, and payload, row and journal-block quarantine with barrier-gated reuse and one owner per recovered unit stay with preserve-barrier-gated-reuse-model and suffix OneOwner"
@@ -21046,9 +21082,13 @@
         {
           "test": "loss-overtaken-mutant-seal-ignores-version",
           "violation": "violation OwnerAboveSeal"
+        },
+        {
+          "test": "loss-unfenced-mutant-fence-adopts-no-entry",
+          "violation": "violation ackedCovered"
         }
       ],
-      "reference": "quint/unfenced.qnt at the roots and bounds crates/kestrike-tools/src/quint_check/loss_unfenced.rs states, which holds each mutation's text replacements (seventeen), the statement it must violate and the root whose search must find the violation; quint/README.md states the finite instance and its abstractions; step-skips-seal is the step without its page write and breaks ServesOwnVolume in six steps behind the first owner's read of page 0; a seal whose page read falls between a withdrawal's page write and the spare's retirement commits, ahead of that retirement or behind it, and stands over a record with no spare, which the model admits and the next attempt's spare ends; the witness of that flip holds only behind the next attempt's naming, and the witness of the move only behind a step that read it; the step stands in failover/loss.rs (unfenced), failover/reconcile.rs (Reconciler::unfenced_exit, Reconciler::seal, and Reconciler::latch for the hold) and failover/zone_loop/replace.rs, and no build runs it: the zone configuration holds no release, the receipt writer's limit stands below the format the step writes, and the store's table policy denies the reconciler a coverage page write; the end by loss is the road of a loop with no release and stands in lost_alone (failover/zone_loop/plan.rs), conclude (failover/zone_loop/replace.rs), Reconciler::end_exit and Reconciler::sealed; loss-unfenced-trace-correspondence replays the two directed runs against the seal and the flip; the counts in verification/quint/expected.json were read under Quint 0.33.0 and Apalache 0.62.1 with aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1, an identity the lane's judge does not credit; quint/overtaken.qnt at the instances crates/kestrike-tools/src/quint_check/loss_overtaken.rs states, two of its three controls being instances with one rule off and the third a text replacement; the guard stands in Reconciler::seal, loss::unfenced and ShardRecords::exit, and the designation's rule in Reconciler::designate, which reads page 0 through serving"
+      "reference": "quint/unfenced.qnt at the roots and bounds crates/kestrike-tools/src/quint_check/loss_unfenced.rs states, which holds each mutation's text replacements (eighteen), the statement it must violate and the root whose search must find the violation; quint/README.md states the finite instance and its abstractions; step-skips-seal is the step without its page write and breaks ServesOwnVolume in six steps behind the first owner's read of page 0; a seal whose page read falls between a withdrawal's page write and the spare's retirement commits, ahead of that retirement or behind it, and stands over a record with no spare, which the model admits and the next attempt's spare ends; the witness of that flip holds only behind the next attempt's naming, and the witness of the move only behind a step that read it; the step stands in failover/loss.rs (unfenced), failover/reconcile.rs (Reconciler::unfenced_exit, Reconciler::seal, and Reconciler::latch for the hold) and failover/zone_loop/replace.rs, and no build runs it: the zone configuration holds no release, the receipt writer's limit stands below the format the step writes, and the store's table policy denies the reconciler a coverage page write; the end by loss is the road of a loop with no release and stands in lost_alone (failover/zone_loop/plan.rs), conclude (failover/zone_loop/replace.rs), Reconciler::end_exit and Reconciler::sealed; loss-unfenced-trace-correspondence replays the two directed runs against the seal and the flip; the counts in verification/quint/expected.json were read under Quint 0.33.0 and Apalache 0.62.1 with aarch64 builds of Node.js v24.22.3 and Temurin 21.0.12.1, an identity the lane's judge does not credit; quint/overtaken.qnt at the instances crates/kestrike-tools/src/quint_check/loss_overtaken.rs states, two of its three controls being instances with one rule off and the third a text replacement; the guard stands in Reconciler::seal, loss::unfenced and ShardRecords::exit, and the designation's rule in Reconciler::designate, which reads page 0 through serving"
     },
     {
       "id": "loss-unfenced-trace-correspondence",
@@ -27636,6 +27676,18 @@
         {
           "test": "saturation-mutant-stray-leaves-the-flag",
           "violation": "violation SlotInductive"
+        },
+        {
+          "test": "saturation-mutant-refused-step-drops-the-reservation",
+          "violation": "violation StepKeepsReservation"
+        },
+        {
+          "test": "saturation-mutant-second-reserve-ignores-the-flag",
+          "violation": "violation SecondUseIsSettled"
+        },
+        {
+          "test": "saturation-mutant-write-takes-the-named-slot",
+          "violation": "violation WriteMissesNamed"
         }
       ],
       "reference": "quint/saturation.qnt at the constants crates/kestrike-tools/src/quint_check/saturation.rs states: BOUND 8 from the initial state and BOUND 1 for each inductive case and mutant, over LSNs 0 to 5; the inductive cases enumerate one part's typed states with the other part at its initial value, which covers the conjunction because every action reads and writes one part, the two halves of the takeover and of stray included; each start action draws a field from a set that the fields ahead of it bound by a conjunct of the part's invariant; the takeover assumes END for its fence, as the preservation model does; the counts abstract the appender, the possibly-named set and the store record, and no refinement maps them to the Rust code: saturation-trace-correspondence compares them with that code along four committed traces and no other schedule, and the workspace record recovery-history-saturation-witnesses checks the bounds of that code; the log part takes a settled Publish's floor rise as given, and the Rust rule settled_floor with its test an_unknown_publish_keeps_the_floor_unsettled checks its coupling to the slot settlement; the log inductive case draws head, durable prefix and reserved end over 0 to 7, every value the model reaches, and checks that a step stays in that typed domain; the recorded reserved end stays within the capacity, min(floor, start) + J, which reserve_suffix enforces by refusing a suffix ending past it over the read record's floor; the acknowledged success of a later own chain write settles the set as PossiblyNamed::succeeded does, with no Publish recorded and unsent, as the Rust client sends each write it records before the next; a Publish is recorded in the set before it is sent, as PossiblyNamed::submit records it, only a recorded unsent Publish may be abandoned, as PossiblyNamed::abandon requires, and the store applies any sent Publish in its in-flight set whatever the owner's set holds, which a commit empties under the exact-version CAS and a settling success requires empty, so the AbandonUnknown defect breaks SlotInductive; the model's left rule frees an unexposed slot that leaves the set where the Rust set quarantines it unless it is the slot named at the tenure's start, and the Rust set takes a quarantined slot again under the same flag; turns and reuses stand for the one mark that SuffixLog::strayed and PossiblyNamed::stray set, posted for the base of SuffixLog::covered, again for the quarantined member of UnitTerms, and the start's move for raises of checkpoint::publish; the model has no step for the code's retry of a failed unit in a slot's first use, the queue of one block holds no command of several blocks, and the join with the prefix model takes no stray"
@@ -35008,9 +35060,13 @@
         {
           "test": "suffix-mutant-room-over-a-pending-block",
           "violation": "violation HistoryNotReused"
+        },
+        {
+          "test": "suffix-mutant-stray-keeps-the-ring-over-a-pending-write",
+          "violation": "violation AttemptsApart"
         }
       ],
-      "reference": "quint/suffix.qnt at the BOUND crates/kestrike-tools/src/quint_check/suffix.rs states, 21 for the search and each run's recipe length for a run. The free scheduler step holds no turnOn, so every other case of the family states a tenure that writes each unit once, which is the rule of a volume that a second host can reach. No case searches the ring from the initial state, and the search behind the root is seven steps deep: an earlier text of the model raised an ended ring's capacity at an answered publication, the search reached that rise and no violation, and the run endedRingRaisesNothing with its mutant holds the rule now. The rule on the room is the one of SuffixLog::covered and SuffixLog::exhausted in storage/recovery/suffix.rs; the model gives the room at a completion and the code at its next call of covered. The model has no checkpoint slots, so the second stage of a slot stands in single-reach-tenure-takes-its-journal-and-slots-again alone. Each mutant removes one gate of a second use, or the premise under it, and a late landing then replaces a block at or above the cut. The run lateWriteOverATurnedRegion states a return that NoLateReturn allows, since the successor between the two takeovers recorded no suffix and appended no record. In two runs by hand the successor publishes behind the landing, once with a suffix of its own recorded behind that publish, and the next takeover does not load the entry."
+      "reference": "quint/suffix.qnt at the BOUND crates/kestrike-tools/src/quint_check/suffix.rs states, 21 for the search and each run's recipe length for a run. The free scheduler step holds no turnOn, so every other case of the family states a tenure that writes each unit once, which is the rule of a volume that a second host can reach. No case searches the ring from the initial state, and the search behind the root is seven steps deep: an earlier text of the model raised an ended ring's capacity at an answered publication, the search reached that rise and no violation, and the run endedRingRaisesNothing with its mutant holds the rule now. The rule on the room is the one of SuffixLog::covered and SuffixLog::exhausted in storage/recovery/suffix.rs; the model gives the room at a completion and the code at its next call of covered. The model has no checkpoint slots, so the second stage of a slot stands in single-reach-tenure-takes-its-journal-and-slots-again alone. Each mutant removes one gate of a second use, or the premise under it. A late landing then replaces a block at or above the cut, but for stray-keeps-the-ring-over-a-pending-write, which ends ahead of it: block 4 is pending on the unit that the open stray write of block 0 can still land on. The run lateWriteOverATurnedRegion states a return that NoLateReturn allows, since the successor between the two takeovers recorded no suffix and appended no record. In two runs by hand the successor publishes behind the landing, once with a suffix of its own recorded behind that publish, and the next takeover does not load the entry."
     },
     {
       "id": "suffix-stale-attempt-reused-unit-model",
@@ -35076,6 +35132,10 @@
         {
           "test": "suffix-attempt-mutant-publish-asks-the-other-member",
           "violation": "violation PublishedBehindItsRun"
+        },
+        {
+          "test": "suffix-attempt-mutant-abort-loses-the-unit",
+          "violation": "violation OneHolder"
         }
       ],
       "reference": "quint/attempt.qnt module attempt over the first module of quint/suffix.qnt, with the cases that crates/kestrike-tools/src/quint_check/suffix_attempt.rs declares; the rules are read from the code: storage/volume/write.rs installs the right ahead of the driver's call and end_member releases it at the last terminal, join_at counts a member and its right at the join, flush_open_runs submits a run once, apply_run and end_run give one ending to every member through end_member, and Ending::of reads a short write as a device failure, which fails each member, storage/publication.rs publish refuses a fill with a write outstanding, storage/writable.rs ends a fill by a rollback or by an abandonment that service returns, storage/release.rs Walk::visit returns a slot at zero rights alone, and at a record's position once the durable prefix covers it, storage/reserve.rs return_extent and return_last assert zero rights once more in every build, storage/volume/tick.rs checks the header and each chunk of the arrived buffer and hands off the verified chunks of that buffer, and storage/volume/warm.rs installs entries from the records without a read of their payload; the code's own histories are the records held-write-extent-refuses-reservation, for the write right, and stale-attempt-on-a-reused-extent-serves-no-byte, for a landed header, and the tests storage::volume::write_tests::a_stale_payload_attempt_on_an_extent_reused_under_its_key_ends_the_read_at_the_first_chunk_it_landed_on and storage::sequence_write_tests::a_stale_header_landed_on_a_later_extent_ends_the_read_behind_the_extents_ahead_of_it"

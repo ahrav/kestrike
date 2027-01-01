@@ -6,9 +6,12 @@ use std::fs;
 use std::path::{Component, Path};
 use std::sync::LazyLock;
 
+use regex::Regex;
+
 use super::case_tests::{array, count, object, text, texts};
 use super::dispatch::{ORDER, family_names};
 use super::*;
+use crate::classes;
 use crate::json::{self, Object, Value};
 use crate::paths::tests::Scratch;
 
@@ -41,7 +44,7 @@ pub(crate) fn born() -> Vec<Born> {
 pub(super) struct Added {
     pub(super) family: String,
     pub(super) name: String,
-    /// `after` names a case in the same family, either from the recording or from an earlier
+    /// `after` names a case in the same family, either from the recording or from another
     /// `added_cases.json` row.
     pub(super) after: String,
 }
@@ -366,4 +369,243 @@ fn the_pin_rejects_a_changed_outcome_a_missing_case_and_a_case_of_a_named_owner(
     check(&missing, &own).unwrap_err();
     check(pin, &["capture", "join", "route"]).unwrap_err();
     check(pin, &["capture", "join", "session"]).unwrap_err();
+}
+
+/// The values at the top of the modules of `code`, each name with its definition as words parted by one blank.
+/// It reads the one form that every model here has: `val` or `temporal` two blanks deep, with its `=` on that line,
+/// and each further line four blanks deep or more. A blank line ends no definition.
+fn values(code: &str) -> BTreeMap<&str, String> {
+    let mut held: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut open = None;
+    for line in code.lines() {
+        let declared = ["  val ", "  temporal "]
+            .iter()
+            .find_map(|head| line.strip_prefix(head))
+            .and_then(|rest| rest.split_once('='));
+        if let Some((name, body)) = declared {
+            let name = name.split(':').next().unwrap().trim();
+            held.insert(name, body.split_whitespace().collect());
+            open = Some(name);
+        } else if line.starts_with("    ") || line.trim().is_empty() {
+            let body = open.and_then(|name| held.get_mut(name));
+            body.into_iter()
+                .for_each(|body| body.extend(line.split_whitespace()));
+        } else {
+            open = None;
+        }
+    }
+    let joined = held.into_iter();
+    joined.map(|(name, body)| (name, body.join(" "))).collect()
+}
+
+/// `other_forms` gives the line of each `val` or `temporal` of `code` with a capital first letter that stands in another
+/// form than [`values`] reads, or under a name that an earlier line of `code` declares. A `pure val` is no clause.
+fn other_forms(code: &str) -> Vec<String> {
+    static CLAUSE: LazyLock<Regex> =
+        LazyLock::new(|| classes::compiled(r"(\bpure\s+)?\b(val|temporal)\s+([A-Z][0-9A-Za-z_]*)"));
+    let mut seen = BTreeSet::new();
+    let mut found = Vec::new();
+    for clause in CLAUSE.captures_iter(code) {
+        if clause.get(1).is_some() {
+            continue;
+        }
+        let at = clause.get(0).unwrap().start();
+        let start = code[..at].rfind('\n').map_or(0, |feed| feed + 1);
+        let (kind, name) = (&clause[2], clause.get(3).unwrap().as_str());
+        let form = format!("  {kind} {name} =");
+        let number = code[..at].matches('\n').count() + 1;
+        if !code[start..].starts_with(&form) {
+            found.push(format!("{number}: write `{form} ...`, with no type"));
+        } else if !seen.insert(name) {
+            found.push(format!("{number}: {name} is declared a second time"));
+        }
+    }
+    found
+}
+
+/// `unbroken` names each clause of the model's `code` that no case shows to fail. A clause is a value with a capital
+/// first letter. `broken` holds the names that a case violates: a clause needs its own there or, where its
+/// definition is names joined by `and`, each of theirs. A name of another module, as `L::Kept`, needs its own
+/// last part there, and its definition is looked for nowhere.
+fn unbroken(code: &str, broken: &BTreeSet<&str>) -> Vec<String> {
+    fn shown(
+        name: &str,
+        values: &BTreeMap<&str, String>,
+        broken: &BTreeSet<&str>,
+        above: &[&str],
+    ) -> bool {
+        if let Some((_, last)) = name.rsplit_once("::") {
+            return broken.contains(last);
+        }
+        let named = |part: &str| {
+            let plain = |c: char| c.is_alphanumeric() || "_:".contains(c);
+            !part.is_empty() && part.chars().all(plain)
+        };
+        let joins = |body: &String| {
+            let above = [above, &[name]].concat();
+            let mut parts = body.split(" and ");
+            parts.all(|part| named(part) && shown(part, values, broken, &above))
+        };
+        broken.contains(name) || !above.contains(&name) && values.get(name).is_some_and(joins)
+    }
+    let values = values(code);
+    let clauses = values
+        .keys()
+        .filter(|name| name.starts_with(char::is_uppercase));
+    let missing = clauses.filter(|name| !shown(name, &values, broken, &[]));
+    missing.map(|name| (*name).to_owned()).collect()
+}
+
+/// `violated` gives, by family, the names that a TLC search of `cases` expects to be violated. A case of another
+/// command searches nothing, whatever it declares.
+fn violated(cases: &[Case]) -> BTreeMap<&str, BTreeSet<&str>> {
+    let mut broken: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    let searches = cases.iter().map(Case::fields);
+    let searches =
+        searches.filter(|f| f.command == Command::Tlc && f.expected == Expected::Violation);
+    for f in searches {
+        let names = f.invariant.iter().chain(&f.temporal).map(String::as_str);
+        broken.entry(&f.family).or_default().extend(names);
+    }
+    broken
+}
+
+/// A case violates a clause where its invariant or its temporal property has the clause's name and its family reads
+/// the clause's model. A name that models of two families share therefore counts for each of them apart, and one that
+/// two models of one family share counts once.
+#[test]
+fn each_clause_of_a_model_has_a_case_that_violates_it_or_joins_values_that_have_one() {
+    let cases = DISPATCH.cases(&source()).unwrap();
+    let broken = violated(&cases);
+    let models: BTreeSet<&String> = READ.values().flatten().collect();
+    let (mut missing, mut odd) = (Vec::new(), Vec::new());
+    for model in models {
+        let readers = READ.iter().filter(|(_, read)| read.contains(model));
+        let names = readers.filter_map(|(family, _)| broken.get(family.as_str()));
+        let names = names.flatten().copied().collect();
+        let code = forms::quint_code(&fs::read_to_string(source().join(model)).unwrap());
+        odd.extend(
+            other_forms(&code)
+                .into_iter()
+                .map(|line| format!("{model}:{line}")),
+        );
+        let clauses = unbroken(&code, &names).into_iter();
+        missing.extend(clauses.map(|clause| format!("{model}: {clause}")));
+    }
+    assert_eq!(odd, Vec::<String>::new(), "this check reads no such clause");
+    assert_eq!(
+        missing,
+        Vec::<String>::new(),
+        "no case violates these clauses; one that joins others passes where each has a case, written `a and b`"
+    );
+}
+
+#[test]
+fn a_clause_that_no_case_violates_is_named_and_one_that_joins_violated_values_is_not() {
+    let model = "module made {\n  val Kept = a == b\n  /// What it says.\n  val low = true\n  \
+                 val Joined = other::Kept\n    and low\n  temporal Ends = always(a)\n  \
+                 val Spread =\n    a == b and\n      b == c\n  val Pair =\n    Kept and low\n  \
+                 def Helper(x: int): bool = x > 0\n}\n";
+    let names = |broken: &[&str]| unbroken(model, &broken.iter().copied().collect());
+    assert_eq!(names(&[]), ["Ends", "Joined", "Kept", "Pair", "Spread"]);
+    assert_eq!(names(&["Kept", "Ends", "Spread"]), ["Joined", "Pair"]);
+    assert_eq!(
+        names(&["low", "Ends", "Spread"]),
+        ["Joined", "Kept", "Pair"]
+    );
+    assert_eq!(names(&["Joined"]), ["Ends", "Kept", "Pair", "Spread"]);
+    assert_eq!(names(&["Kept", "low", "Ends", "Spread"]), [""; 0]);
+}
+
+/// Each row is a model's text, the names that its family's cases violate and the clauses that the check names.
+#[test]
+fn a_clause_takes_no_evidence_from_a_comment_another_module_or_a_part_of_its_text() {
+    let rows: [(&str, &str, &[&str], &[&str]); 6] = [
+        (
+            "a name in a comment is no clause",
+            "  val Kept = a\n  /*\n  val Phantom = false\n  */\n",
+            &["Kept"],
+            &[],
+        ),
+        (
+            "a copy in a comment is not the clause's definition",
+            "  val Kept = a\n  val Fresh = b <= 3\n  /*\n  val Fresh = Kept\n  */\n",
+            &["Kept"],
+            &["Fresh"],
+        ),
+        (
+            "a definition goes on behind a blank line",
+            "  val Kept = a\n  val More = Kept\n\n    and b <= 3\n",
+            &["Kept"],
+            &["More"],
+        ),
+        (
+            "a name of another module is not the one of this file",
+            "  val low = b\n  val Kept = low\n  val Pair = L::Kept and low\n",
+            &["low"],
+            &["Pair"],
+        ),
+        (
+            "a clause that joins another module's of its own name",
+            "  val low = b\n  val HostLoss = L::HostLoss and low\n",
+            &["low"],
+            &["HostLoss"],
+        ),
+        (
+            "a join in the other form is refused",
+            "  val low = b\n  val Kept = and { low, low }\n",
+            &["low"],
+            &["Kept"],
+        ),
+    ];
+    for (what, model, broken, named) in rows {
+        let code = forms::quint_code(model);
+        let broken = broken.iter().copied().collect();
+        assert_eq!(unbroken(&code, &broken), named, "{what}");
+        assert_eq!(other_forms(&code), Vec::<String>::new(), "{what}");
+    }
+}
+
+#[test]
+fn a_clause_in_a_form_that_the_check_does_not_read_is_named_with_its_line() {
+    let rows = [
+        ("  val Split: bool\n    = a <= 3\n", "  val Split ="),
+        ("  val Split\n    = a <= 3\n", "  val Split ="),
+        ("    val Deep = a <= 3\n", "  val Deep ="),
+        ("val Flat = a <= 3\n", "  val Flat ="),
+        ("  val Free: Set[int] = st.free\n", "  val Free ="),
+        (
+            "  val low = a   temporal Beside = b\n",
+            "  temporal Beside =",
+        ),
+    ];
+    for (text, form) in rows {
+        let code = format!("module made {{\n{text}}}\n");
+        assert_eq!(
+            other_forms(&code),
+            [format!("2: write `{form} ...`, with no type")],
+            "{text}"
+        );
+    }
+    let twice = "module a {\n  val Kept = a\n}\nmodule b {\n  val Kept = b\n}\n";
+    assert_eq!(other_forms(twice), ["5: Kept is declared a second time"]);
+    assert_eq!(
+        other_forms("  pure val LIMIT: int = 3\n"),
+        Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_case_that_searches_nothing_shows_no_clause() {
+    let declared = |command| {
+        let mut f = CaseFields::new("capture-odd");
+        f.family = "capture".into();
+        f.invariant = Some("Kept".into());
+        f.expected = Expected::Violation;
+        f.command = command;
+        Case::try_from(f).unwrap()
+    };
+    let search = [declared(Command::Tlc)];
+    assert_eq!(violated(&search)["capture"], BTreeSet::from(["Kept"]));
+    assert!(violated(&[declared(Command::Typecheck)]).is_empty());
 }

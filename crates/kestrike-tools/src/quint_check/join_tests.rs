@@ -46,7 +46,7 @@ fn holds(name: &str) -> bool {
 fn every_case_gives_the_recorded_fields_argv_and_texts_while_their_models_are_recorded() {
     let mut cases = vec![forms::typecheck("join").unwrap()];
     cases.extend((FAMILY.module.cases)(None).unwrap());
-    assert_eq!(cases.len(), 53);
+    assert_eq!(cases.len(), 60);
     cases.retain(|case| !names_tests::added(&case.fields().name));
     assert_eq!(cases.len(), 26);
     holds_recording(&FAMILY, &cases, &RECORDED, holds);
@@ -56,7 +56,7 @@ type Replaced = Option<(&'static str, &'static str)>;
 
 /// Each row gives an added mutant of `coverage-preserve` as its name, its property, its replacement and the SHA-256
 /// of its `case.qnt`.
-const ADDED: [(&str, &str, Replaced, &str); 3] = [
+const ADDED: [(&str, &str, Replaced, &str); 4] = [
     (
         "join-coverage-preserve-mutant-acknowledged-entry-stays-live",
         "InvalidationNotReinstated",
@@ -84,6 +84,15 @@ const ADDED: [(&str, &str, Replaced, &str); 3] = [
         )),
         "c990e1f62e7291e43823bc9808b1fa4a47c017007e4983f4088cb928ce9ed952",
     ),
+    (
+        "join-coverage-preserve-mutant-acknowledgment-drops-as-expiry",
+        "AcksAgree",
+        Some((
+            "P::drop(r.k - 1, \"invalidate\")",
+            "P::drop(r.k - 1, \"expire\")",
+        )),
+        "ae856765cd5b02f65c8ef399a4b1e1ba91bfaebe8f82ae65346ede301e2dfc9f",
+    ),
 ];
 
 #[test]
@@ -100,7 +109,7 @@ fn each_added_mutant_holds_the_recorded_search_of_its_projection_under_its_own_r
 
 /// Each row gives a case of `coverage-replacement` as its name, its invariant or witness, its replacement and the
 /// SHA-256 of its `case.qnt`.
-const REPLACEMENT: [(&str, &str, Replaced, &str); 14] = [
+const REPLACEMENT: [(&str, &str, Replaced, &str); 17] = [
     (
         "safety",
         "safety",
@@ -202,6 +211,39 @@ const REPLACEMENT: [(&str, &str, Replaced, &str); 14] = [
             "joint,",
         )),
         "86edf5db92a2c406daedf6a5037cf8006bfb67de737cb308b0e553e26f1012ff",
+    ),
+    (
+        "mutant-invalidate-keeps-the-entry",
+        "NoCoveredBytesOnceAdopted",
+        Some((
+            concat!(
+                "C::invalidate(P::st.ten, 1, 1),\n    P::tick(\"invalidate\"), ",
+                "P::st' = { ...P::st, live: P::st.live.set(0, 0) },"
+            ),
+            "C::invalidate(P::st.ten, 1, 1),\n    P::tick(\"invalidate\"), P::st' = P::st,",
+        )),
+        "cb288c847876d4d58384ccadf952a931ec3164495771bbd388b59018ce20bad2",
+    ),
+    (
+        "mutant-refused-write-observed",
+        "ObservedIsAdopted",
+        Some((
+            "all { due(r), joined, C::replyId(i),",
+            concat!(
+                "all { due(r), joint, keepRecord, away' = away, C::replyId(i), ",
+                "observed' = if (r.kind == \"cover\") observed.union(Set((r.t, r.k, r.v))) else observed,"
+            ),
+        )),
+        "706ca6fd5d160fc98abc43ea6e93c7221129abc7fe0a1ed0c5b69c091b6a3aa0",
+    ),
+    (
+        "mutant-moved-record-spends-the-requests",
+        "RequestsSuffice",
+        Some((
+            "C::nextId' = C::nextId,",
+            "C::nextId' = if (base > 0) C::REQUESTS + 1 else C::nextId,",
+        )),
+        "ac4b839658f5062a22975e33fcc9e11328c403ec713028fa02c6640bfa201336",
     ),
 ];
 
@@ -834,7 +876,7 @@ fn repeats(join: &[Case], others: &[Case]) -> Option<String> {
 }
 
 #[test]
-fn no_join_mutant_repeats_a_registered_mutant() {
+fn no_join_mutant_repeats_a_mutant_of_another_family() {
     let cases = DISPATCH.cases(&source()).unwrap();
     let (join, others): (Vec<Case>, Vec<Case>) =
         cases.into_iter().partition(|c| c.fields().family == "join");
@@ -844,7 +886,7 @@ fn no_join_mutant_repeats_a_registered_mutant() {
             .filter(|c| !c.fields().mutations.is_empty())
             .count()
     };
-    assert_eq!(mutated(&join), 18);
+    assert_eq!(mutated(&join), 25);
     assert!(mutated(&others) > 0);
     assert_eq!(repeats(&join, &others), None);
     let twin = join

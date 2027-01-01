@@ -5,7 +5,7 @@ use super::super::super::DISPATCH;
 use super::*;
 use crate::python::hexdigest;
 
-const PINNED: [[&str; 3]; 56] = [
+const PINNED: [[&str; 3]; 57] = [
     [
         "loss-unfenced-typecheck",
         "44dfc61c69f36216c6994cdcbbf4acbcb8b8ed289aecc7ee3a5b690816ecb041",
@@ -280,6 +280,11 @@ const PINNED: [[&str; 3]; 56] = [
         "loss-unfenced-mutant-end-displaces-served-volume",
         "00fb05f0d30f5af5e04a4626e110444b8fedb67e27f55e31fc1b3dcc5366a6b1",
         "085df30d697e77e10b48047db1dbb2a8ca8358878f81cf2877823d7aa22a5358",
+    ],
+    [
+        "loss-unfenced-mutant-fence-adopts-no-entry",
+        "e7adde8cbc0243d2ecf4aa65606c7299da4038a95ddee132f0375d12d1e0679a",
+        "b9d2cfd561ace1bc862ccb9093eb970c1b6773da48d16617619b287f5154a8e2",
     ],
     [
         "loss-unfenced-mutant-step-skips-seal-replaces-fenced",
