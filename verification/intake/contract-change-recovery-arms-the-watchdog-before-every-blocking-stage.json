@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-recovery-arms-the-watchdog-before-every-blocking-stage",
+  "kind": "contract-change",
+  "changed": "The invariant of recovery-arms-the-watchdog-before-every-blocking-stage in verification/obligations.json changes in two clauses. The clause on the buffers read \"loses the link and releases nothing the stall saw held;\" and reads \"loses the link and, once it expired, reconciles no quarantined chain itself: the buffers held at the stall stay held, except where the stalled stop ends proven, in which the stall-to-exit comparison reads the one stop in place of the buffers;\": the mock device's proven stop returns its chains before the owner can read the deadline, and the case of a stall at each stage asserts its one stop on that row. The clause on a watchdog that cannot arm read \"a watchdog that cannot arm refuses the recovery before any device call;\" and reads \"a watchdog that cannot arm refuses the recovery behind the service call on the port and before the device call of any recovery stage;\": the case counts that one service call.",
+  "property_action": {
+    "action": "none",
+    "reason": "The cases count calls, stages and custody; the mock completes chains. No property, judgment, control or expected outcome changes."
+  }
+}
