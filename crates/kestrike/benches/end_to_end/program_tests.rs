@@ -1909,15 +1909,17 @@ fn missing_a_read_back() -> Double {
 }
 
 /// The program's body over `double` in `room`, for a run of `word` whose client's stop ends
-/// as `stops` says: what the body returned, and `None` where it unwound, and its two streams.
-fn reported(
+/// as `stops` says, with `out` and `err` as its two streams: what the body returned, and
+/// `None` where it unwound.
+fn bodied(
     room: &Path,
     double: Double,
     word: &str,
     stops: Stops,
-) -> (Option<Behind>, Watched, Watched) {
+    out: &mut dyn io::Write,
+    err: &mut dyn io::Write,
+) -> Option<Behind> {
     let words = worded(room, word);
-    let (mut out, mut err) = (Watched::over(&double), Watched::over(&double));
     let client = Ending { double, stops };
     let body = || {
         run(
@@ -1926,11 +1928,23 @@ fn reported(
             || Ok(true),
             || Ok(()),
             |_| Ok(client),
-            &mut out,
-            &mut err,
+            out,
+            err,
         )
     };
-    let ended = catch_unwind(AssertUnwindSafe(body)).ok();
+    catch_unwind(AssertUnwindSafe(body)).ok()
+}
+
+/// The program's body as [`bodied`] runs it, over two streams that record their first write:
+/// what the body returned, and the two streams.
+fn reported(
+    room: &Path,
+    double: Double,
+    word: &str,
+    stops: Stops,
+) -> (Option<Behind>, Watched, Watched) {
+    let (mut out, mut err) = (Watched::over(&double), Watched::over(&double));
+    let ended = bodied(room, double, word, stops, &mut out, &mut err);
     (ended, out, err)
 }
 
@@ -2042,6 +2056,46 @@ fn the_client_is_stopped_ahead_of_every_byte_of_the_run_s_lines_and_of_its_sente
         let streams = [left("out"), left("err"), left("first")];
         assert_eq!(streams, [BEGAN, MISSED, first], "{row}");
     }
+}
+
+/// The child of the case below: the program's body under `load` over [`missing_a_read_back`]
+/// in `room`, whose client's stop reports no release, with [`Shut`] as its output. It leaves
+/// the bytes of the body's error stream in the file `err`, and ends at status 3 where the
+/// body stays behind the sentence of a stop that returned on a containment's notice, and at
+/// status 4 otherwise.
+fn refused(room: &Path) -> ! {
+    let (double, mut err) = (missing_a_read_back(), Vec::new());
+    let ended = bodied(room, double, "load", Stops::Unreleased, &mut Shut, &mut err);
+    fs::write(room.join("err"), &err).expect("the sentence's file");
+    let notice = "the hosted client's stop returned on a containment's notice: ";
+    match ended {
+        Some(Behind::Stays(why)) if why.starts_with(notice) => std::process::exit(3),
+        _ => std::process::exit(4),
+    }
+}
+
+/// A CONTAINED CLIENT KEEPS ITS PROCESS, the report behind a stop whose report holds no
+/// release: an output that refuses the run's lines changes nothing of what comes behind
+/// them. The case is a child, started as the children of the case above are: the body of a
+/// `load` run whose read-back of key 8 misses, over a client whose stop reports no release
+/// and an output that takes no byte. The error stream holds the run's own sentence and no
+/// other byte, and the body returns the stay behind the sentence of a containment's notice.
+///
+/// A body that gave such a run the end of a line that is not written whole leaves
+/// `a line is not written whole: shut` on the error stream in the place of the run's
+/// sentence. One that stopped at the refused write leaves the error stream empty.
+#[test]
+fn behind_a_stop_with_no_release_an_output_that_refuses_the_lines_keeps_the_run_s_sentence() {
+    const CASE: &str =
+        "behind_a_stop_with_no_release_an_output_that_refuses_the_lines_keeps_the_run_s_sentence";
+    if let Some(room) = std::env::var_os(ROOM) {
+        refused(Path::new(&room));
+    }
+    let dir = scratch("refused");
+    let ended = again(CASE, &["--default-signal=XFSZ"], "", &dir.0);
+    let left = |name: &str| fs::read_to_string(dir.0.join(name)).unwrap_or_default();
+    assert_eq!(ended, (Some(3), None), "{}", left("stdout"));
+    assert_eq!(left("err"), MISSED);
 }
 
 /// The ignored arm of the case below, in a process that was started with `SIGCHLD` ignored,

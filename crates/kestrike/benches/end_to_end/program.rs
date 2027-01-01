@@ -235,7 +235,14 @@
 //!   no attempt where that call is refused: the sentence's write does not end the process.
 //!   Behind such a stop the run's report stands ahead of that sentence under the same rule:
 //!   [`run`] makes the library's call ahead of the report's first byte, and writes no byte
-//!   of it where that call is refused.
+//!   of it where that call is refused. It attempts the run's lines once and the run's
+//!   sentence once and drops the result of each, since the process gives no exit status:
+//!   every byte it writes there was formed ahead of the stop's call, the sentence's line
+//!   among them, and no text is formed for a write that is refused, so nothing is formed
+//!   between the runtime's notice and the park, and a refused write changes neither the
+//!   sentence nor the stay. The report stands ahead of the containment's sentence, so an
+//!   output that takes no byte holds the program ahead of that sentence, with the process
+//!   kept.
 //! - NO KEY IN A CORE FILE: ahead of its first read of the settings file, which holds the
 //!   credential, the program sets both limits of the process's core file to one byte through
 //!   the library's `soak::core_bounded`. A hard limit of zero that the process may not raise
@@ -497,7 +504,8 @@ pub(super) fn started<R>(
 /// session as ACTIVATION FIRST holds it, creates the samples file and drives the tape through an
 /// adapter. Returns the run's lines for the output, of which it writes no byte, and the run's
 /// exit status with its sentence: the caller writes both behind the client's stop, as
-/// [`printed`] and [`closed`] write them. The adapter asks `children`, where the run
+/// [`printed`] and [`closed`] write them, or attempts both once, as [`attempted`] does, where
+/// that stop's report holds no release. The adapter asks `children`, where the run
 /// has them, for the volume's page at the two bounds of the saturation's span; they end with
 /// the adapter, as this call returns, at every end of it. A STOP SIGNAL REACHES THE CLIENT'S
 /// STOP: a signal that asks the program to stop ends the wait at its next pass and the
@@ -597,6 +605,18 @@ pub(super) fn printed(lines: &str, ended: Ended, out: &mut dyn Write) -> Ended {
     }
 }
 
+/// One attempt at the report of a run behind a stop whose report holds no release, where the
+/// process gives no exit status: `lines`, the run's lines, on `out`, and `said`, the line of
+/// the run's sentence, on `err`. Every byte of both was formed ahead of the call of that
+/// stop. The result of each attempt is dropped and no text is formed here: a write that is
+/// refused changes neither the attempt behind it nor what the caller does next.
+fn attempted(lines: &str, said: Option<&str>, out: &mut dyn Write, err: &mut dyn Write) {
+    let _ = out.write_all(lines.as_bytes()).and_then(|()| out.flush());
+    if let Some(said) = said {
+        let _ = err.write_all(said.as_bytes()).and_then(|()| err.flush());
+    }
+}
+
 /// Writes a run's sentence on `err` and gives its exit status: the run's own, and 1 in the
 /// place of 0 where `err` does not take the sentence whole, since a stop that nobody can read
 /// is no status 0.
@@ -652,8 +672,9 @@ pub(super) fn behind(client: Result<(&StopReport, u8), &StartError>) -> Behind {
 }
 
 /// Keeps the process for good behind one attempt at `why` on `err`: it parks the calling
-/// thread as the guard's arm does. The sentence is a constant, so nothing is formed between
-/// the runtime's notice and the park.
+/// thread as the guard's arm does. The sentence is a constant, and behind a stop whose report
+/// holds no release [`run`] writes only bytes that were formed ahead of that stop's call, so
+/// nothing is formed between the runtime's notice and the park.
 fn stay(why: &str, err: &mut dyn Write) -> ! {
     // A write that starts at or past the file size limit raises a signal whose action ends
     // the process, and the hold with it. The library's call sets the signals of a refused
@@ -704,8 +725,12 @@ impl Running for Runtime {
 /// stream that takes no byte holds a program whose client is stopped. Behind a stop whose
 /// report holds a release the report is written as [`printed`] and [`closed`] write it, and
 /// the status is theirs. Behind a stop whose report holds none, A CONTAINED CLIENT KEEPS ITS
-/// PROCESS: the report is written only behind the library's call that sets the three signals
-/// of a refused write ignored, and not at all where that call is refused. Where the stop
+/// PROCESS: the report is attempted only behind the library's call that sets the three
+/// signals of a refused write ignored, and not at all where that call is refused. The attempt
+/// is [`attempted`]'s, the run's lines once and the run's sentence once, each of bytes that
+/// were formed ahead of the stop's call, the sentence's line among them. The result of
+/// each is dropped, since the process gives no exit status: no text is formed for a write
+/// that is refused, and the stay follows whatever the streams took. Where the stop
 /// unwinds, the program parks behind the unwind with no exit status, so the report is written
 /// under the same rule, behind that call or not at all, and the unwind then goes on from
 /// this call.
@@ -762,6 +787,10 @@ pub(super) fn run<R: Running, G>(
         }
     };
     let (lines, ended) = ran(running.handle(), &order, children);
+    // A CONTAINED CLIENT KEEPS ITS PROCESS: the line of the run's sentence is formed here,
+    // ahead of the client's stop, so nothing is formed behind a stop whose report holds no
+    // release.
+    let said = ended.1.as_ref().map(|said| format!("{NAME}: {said}\n"));
     // THE STOP STANDS AHEAD OF THE REPORT: a stop that unwinds leaves the report unwritten,
     // so this frame writes it and hands the unwind on. The program parks behind that unwind,
     // and a write that starts at or past the file size limit raises a signal whose action
@@ -779,11 +808,17 @@ pub(super) fn run<R: Running, G>(
     // A CONTAINED CLIENT KEEPS ITS PROCESS: behind a report with no release, a write that
     // starts at or past the file size limit raises a signal whose action ends the process,
     // and the hold with it. The library's call sets the signals of a refused write ignored
-    // first; where the kernel refuses that call, the report is not attempted.
-    let unwritten = report.release.is_none() && kestrike::native::ignore_write_signals().is_err();
-    let status = match unwritten {
-        true => ended.0,
-        false => closed(printed(&lines, ended, out), err),
+    // first; where the kernel refuses that call, the report is not attempted. The process
+    // gives no exit status there, so the report is one attempt at the lines and one at the
+    // sentence, of bytes formed ahead of the stop, and the result of neither is read.
+    let status = match report.release {
+        None => {
+            if kestrike::native::ignore_write_signals().is_ok() {
+                attempted(&lines, said.as_deref(), out, err);
+            }
+            ended.0
+        }
+        Some(_) => closed(printed(&lines, ended, out), err),
     };
     behind(Ok((&report, status)))
 }
