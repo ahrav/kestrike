@@ -169,7 +169,7 @@ impl Drop for Exposing {
     }
 }
 
-/// Arms both of this thread's recorders until the returned guard drops: the record of the fragments' bytes that the gets' steps take from their engines, which [`take_exposed`] reads, and, through [`mark`], the marks of the gets whose steps take a fragment, which [`take_handed`] reads.
+/// Arms this thread's two recorders until the returned guard drops: the record of the fragments' bytes that the gets' steps take from their engines, which [`take_exposed`] reads, and, through [`mark`], the marks of the gets whose steps take a fragment, which [`take_handed`] reads.
 #[cfg(test)]
 pub(super) fn expose() -> Exposing {
     EXPOSED.set(Some(Vec::new()));
@@ -181,6 +181,12 @@ pub(super) fn expose() -> Exposing {
 pub(super) fn mark() -> Exposing {
     HANDED.set(Some(Vec::new()));
     Exposing
+}
+
+/// Whether this thread holds the mark of a get whose step took a fragment from its engine and whose mark no case has taken; `false` too where no case asked for the marks.
+#[cfg(test)]
+pub(super) fn handed_any() -> bool {
+    HANDED.with_borrow(|marks| marks.as_ref().is_some_and(|marks| !marks.is_empty()))
 }
 
 /// Takes this thread's mark of the get whose buffer `terminal` holds: whether a step of the get took a fragment from its engine, `false` too where no case asked for the marks. A case takes it while the get's terminal still holds the buffer, as it takes the get's record.
@@ -1071,6 +1077,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     #[cfg(test)]
     pub(super) fn client_of_mut(&mut self, endpoint: usize) -> &mut Client<'m, Port<'m, D>> {
         &mut self.clients[endpoint]
+    }
+
+    /// The outcome an engine gave the get of operation `id`, as the get's step read it from the engine's terminal, ahead of the driver's own terminal, which names `Failed` and `Incomplete` alike. `None` for a get whose step read no terminal of an engine, as one the driver ended at its deadline, by the caller's cancel or where no endpoint of its slot admitted it, for a put and an invalidate, and for an operation the table holds no more. The outcome stands with its operation, under the operation's entry and generation, so a case reads it ahead of its take of the operation's terminal, whatever buffer the operation holds.
+    #[cfg(test)]
+    pub(super) fn engine_outcome(&self, id: OperationId) -> Option<super::fetch::Outcome> {
+        (self.operations.get(id.entry, id.generation)).and_then(Operation::decided)
     }
 
     /// Whether the terminal of operation `id` stands, written and taken by no call, for a case's premise.

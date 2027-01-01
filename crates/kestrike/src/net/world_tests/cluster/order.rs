@@ -102,7 +102,10 @@ impl Order {
             | Plant::Misread
             | Plant::Unremoved
             | Plant::LeakedUnit
-            | Plant::Uncounted => return false,
+            | Plant::Uncounted
+            | Plant::FailedBehind
+            | Plant::KeptSlot
+            | Plant::KeptLease => return false,
         };
         let before = self.before_report.is_some_and(|latest| issued <= latest);
         if client == 1 {

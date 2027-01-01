@@ -40,33 +40,51 @@
 //! operation is issued, or, when the profile sustains its faults, once the
 //! outcome of every GET and upload it issued was also collected; an
 //! invalidate it issued through a driver can end behind the heal. The healthy
-//! phase that follows turns the faults off, drains every outstanding
-//! operation, then probes every owner: client 0 publishes a fresh version
+//! phase that follows turns the faults off and drains every outstanding
+//! operation: it waits until the outcome of every GET and upload was
+//! collected, the terminal of every invalidate a driver accepted was
+//! collected, no owner holds an active or draining request and no link
+//! holds a device reference. It then probes every owner: client 0
+//! publishes a fresh version
 //! of a key the owner holds and the other client must read exactly that
 //! version. An owner whose storage stopped its fills behind a failed write
 //! refuses that upload with `StoragePressure`, and the other client's read
 //! must then end complete or with `Missing`. A
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, and its driver retires an ended request in a turn of
-//! its own. So once the owner's links hold none, a source slot or an upload
-//! that stands with every request retired fails the judgment at once, and
-//! behind the wait of [`RETIRE_WAIT_US`] that an unretired request gets for
-//! those turns, no unretired request, source slot
-//! or upload may remain. A probe that fails three times, or a healed
-//! owner that keeps finished work's resources, ends the run unsuccessful.
+//! its own. The judgment of a probed owner asks each driver whether every
+//! collected GET and upload left its table, and asks the engines themselves:
+//! each client's engine at that owner for a live request and a receive
+//! reservation, and client 0's for an upload and a source slot. An entry
+//! that left a driver's table says nothing of a slot its engine holds. So
+//! once the owner's links hold no reference, an engine's request or
+//! reservation, a source slot or an upload that stands with every request
+//! retired fails the judgment at once, and behind the wait of
+//! [`RETIRE_WAIT_US`] that an unretired request gets for those turns, no
+//! unretired request and none of those may remain. A probe that fails three
+//! times, or a healed owner that keeps finished work's resources, ends the
+//! run unsuccessful.
 //!
 //! The drivers send each key's operations to the owner their key function
 //! names, which is the owner the checker's contract names; the wrong-owner
 //! control gives them a function that sends key 0's to the next owner. The
-//! checker takes the owner that served an operation from the driver's
-//! report of the endpoint whose reply decided it. Every uploaded object's
+//! checker takes the owner that decided an operation from the driver's
+//! report of the endpoint whose reply decided it. A read whose terminal
+//! names no such endpoint is judged under the endpoint whose engine
+//! handed it bytes, or, with neither, under the partition that tracks it.
+//! A publication or an
+//! acknowledged INVALIDATE that another owner than the contract names for
+//! its key decided, or whose terminal names no owner of the run, fails the
+//! routing rule where its terminal is collected, and raises no floor and
+//! earns no count. Every uploaded object's
 //! bytes name its key, version and
 //! the owner it was sent to, and the checker matches each completed GET
 //! against the uploads it recorded. A complete GET whose bytes are not
 //! exactly one upload of its key at its uploaded length, an incomplete GET
 //! whose exposed bytes are not a prefix of one such upload, a read of an
-//! upload its owner reported as not published, a key served from an owner
-//! the contract does not name, or a version older than the newest
+//! upload its owner reported as not published, a complete read of a key
+//! served from an owner the contract does not name, or a version older
+//! than the newest
 //! publication collected or read before the GET was issued, or one an
 //! invalidation completed before the GET was issued removed, is a
 //! violation. So are an incomplete GET that exposed no bytes; an owner
@@ -95,11 +113,26 @@
 //! stale read, and every pending outcome report still finds its upload.
 //!
 //! A GET with outcome `Missing`, `Pressure` or `Failed` exposes zero bytes.
-//! A driver's terminal carries a complete object alone, so the bytes an
-//! engine handed a GET that did not complete are read from the driver's
-//! test record of the fragments its own step took, and the checker judges
-//! them as it judges an engine's: [`fetched`] gives the outcome the engine
-//! classifies such a GET under.
+//! A driver's terminal carries a complete object alone and names `Failed`
+//! and `Incomplete` alike, so the checker takes two things from the
+//! driver in test builds, each kept apart from the other where the
+//! driver's own step makes it: the outcome the engine gave the GET, which
+//! stands with the GET's operation as the step read it ahead of the
+//! terminal, and the bytes of the fragments the step took, which the
+//! driver's test record holds. It judges a GET whose terminal an engine's
+//! outcome supplied under that outcome against those bytes. A GET whose
+//! terminal the driver wrote with no outcome of an engine, at its
+//! deadline, by the caller's cancel or where no endpoint of its slot
+//! admitted it, is named the driver's ([`Ended::Driver`]): the checker
+//! makes no outcome up for it, and holds the bytes its steps took, if
+//! any, to a prefix of one upload the GET could read. The bytes the
+//! checker judges have these two sources: a complete GET's are its
+//! terminal's, and every other GET's are the record of the fragments its
+//! steps took. Where the driver's mark says a step took a fragment of a
+//! GET that did not end complete and the record holds no entry of it, the
+//! read fails as an incomplete GET that exposed none. A turn's
+//! observation has no variant for such a GET and keeps the layout
+//! [`laid_out`] states; the checker reads no outcome of the observation.
 //!
 //! In a profile with versioned sessions each owner holds a fenced
 //! coverage over a store of its own. An upload names its cache version,
@@ -108,10 +141,12 @@
 //! the owner removes the key's object when it first holds the frame's
 //! entry, a cover event writes the coverage page, and the owner then sends
 //! INVALIDATED.
-//! The turn of client 0's driver that receives it raises the key's floor past those
-//! versions, so a GET issued later that returns one of them is a stale
-//! read. It also marks each upload of the key to that owner up to those
-//! versions as covered. The owner's index that binds one binds a version
+//! Where the owner that acknowledged is the one the key's contract
+//! names, the turn of client 0's driver that receives the acknowledgment
+//! raises the key's floor past those versions, so a GET issued later that
+//! returns one of them is a stale read, and marks each upload of the key
+//! to that owner up to those versions as covered. Another owner's
+//! acknowledgment does neither: it is the routing rule's violation. The owner's index that binds one binds a version
 //! an acknowledged invalidation covered. The binding is judged when the
 //! acknowledgment arrives, when an upload's publication is collected and
 //! at each stopped boundary, while the checker carries the upload. An
@@ -174,7 +209,7 @@ use super::{
     Geometry, LINK_TURN_US, STAGES, TTL_MS, WAIT_US, WorldKind, check_turn_limits, poll_owner,
     ticks, upload_code,
 };
-use clients::{Clients, Decided, Handle, Logical};
+use clients::{Clients, Decided, Handle, Logical, Released};
 
 pub(crate) mod causes;
 mod clients;
@@ -190,7 +225,7 @@ mod tests;
 /// its profile's recorded runs were judged under, and rises where a change
 /// moves one of those; any other change of what the harness judges, or of
 /// what one turn's record holds at the same draws, leaves it.
-pub(crate) const GENERATOR: u8 = 5;
+pub(crate) const GENERATOR: u8 = 6;
 
 /// The most owners a cluster profile admits.
 pub(crate) const MAX_OWNERS: u8 = 4;
@@ -310,6 +345,25 @@ pub(crate) enum Plant {
     Depth2,
     /// [`Plant::Depth1`] under the depth 3 orders.
     Depth3,
+    /// Once the plant is armed, the terminal an engine gives a GET that
+    /// ended incomplete reads `Failed` with its status where the driver's
+    /// step reads it, ahead of the driver's record of the engine's outcome
+    /// and of the driver's own terminal: an engine that reports a failure
+    /// behind a fragment it handed out.
+    FailedBehind,
+    /// At the first read a partition collects once the plant is armed, the
+    /// reading client's engine of that partition's owner keeps a decided
+    /// GET request that no entry of its driver's table holds and nothing
+    /// retires: the slot of a driver that releases a get's entry and keeps
+    /// the engine's request.
+    KeptSlot,
+    /// At the first complete read a partition collects from its own owner
+    /// once the plant is armed, the reading client's engine of that owner
+    /// is asked for the read's key again, under the driver. The plant
+    /// takes that GET's first fragment, cancels the GET and, once the
+    /// engine sent its CANCEL, retires its request, and keeps the
+    /// fragment's lease: a receive reservation that no live request holds.
+    KeptLease,
 }
 
 /// One device's faults, each the percentage of its write commands or of
@@ -423,7 +477,8 @@ pub(crate) struct Shape {
     /// right behind its submit sends its INVALIDATE under the phase's
     /// faults unless the driver defers it or ends it unsent, and the phase
     /// can heal ahead of a deferred INVALIDATE and ahead of the
-    /// invalidate's end.
+    /// invalidate's end. The healthy phase behind the heal holds its
+    /// probes until the terminal of each tracked invalidate was collected.
     pub(crate) sustained: bool,
     /// Transmit references return after a drawn delay during a fault
     /// phase.
@@ -584,7 +639,7 @@ const PRESSURE: Shape = Shape {
 ///
 /// Several owners' whole extents fall at one world time, 31 fragments
 /// sent and 31 read each, and a driver's turn moves as many of them as
-/// its transport takes. Under `GENERATOR` 5 and the supervisor's default
+/// its transport takes. Under `GENERATOR` 6 and the supervisor's default
 /// turn limits (`turns` 20,000, `same_time` 400, `no_progress` 5,000),
 /// each of the roots 1 to 500 ends done, and none fails.
 const EXTENT: Shape = Shape {
@@ -852,7 +907,7 @@ pub(crate) const DECLARED: [ActionKind; 6] = [
 ];
 
 /// The controller's selection site.
-const SITE: Site = Site {
+pub(crate) const SITE: Site = Site {
     domain: Domain::Workload,
     actor: 0,
     site: 1,
@@ -1187,7 +1242,8 @@ const _: () = assert!(
 /// What a run reached, for its minima and its coverage event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reached {
-    /// Generated uploads whose collected outcome was published.
+    /// Generated uploads whose collected outcome was a publication by the
+    /// owner their key's contract names.
     pub(crate) published: u64,
     /// Generated GETs that read one upload exactly and passed every check.
     pub(crate) hits: u64,
@@ -1198,7 +1254,8 @@ pub(crate) struct Reached {
     /// out or was cancelled, or it ended after a partial transfer.
     pub(crate) refused: u64,
     /// Invalidations that removed a bound object, and under versioned
-    /// sessions the invalidates client 0's driver ended acknowledged.
+    /// sessions the invalidates client 0's driver ended acknowledged by
+    /// the owner their key's contract names.
     pub(crate) invalidated: u64,
     /// Cancels of an undecided GET.
     pub(crate) cancelled: u64,
@@ -1235,11 +1292,12 @@ struct Checker {
     windows: u32,
     /// The plant is armed: its windows closed.
     planted: bool,
-    /// The owner at which client 0's engine holds the request the leak
-    /// plant left unretired.
+    /// The owner at which an engine holds the request the leak plant or
+    /// the kept-slot plant left unretired.
     leaked: Option<u8>,
     /// The plant did what a rule forbids: an owner the contract does not
-    /// name completed a GET of key 0, a completed GET's bytes were swapped
+    /// name completed a GET of key 0, decided a publication of it or
+    /// acknowledged an INVALIDATE of it, a completed GET's bytes were swapped
     /// for a version below its floor or had a byte changed, a healed probe
     /// judged the resources of the owner in [`Self::leaked`], a bound
     /// object's byte changed, a key's ended version counter refused an
@@ -1325,6 +1383,11 @@ pub(crate) fn coverage_event(topology: Topology, reached: &Reached) -> Event {
     }
 }
 
+/// The rule a run breaks where an owner the routing contract does not name
+/// for a key decides an operation of that key: a complete GET it served, a
+/// publication, or an INVALIDATE it acknowledged.
+const ROUTING: &str = "a key was served from an owner its routing contract does not name";
+
 /// The rule an owner breaks by reporting a version an invalidation removed
 /// from its index as not published.
 const REMOVED_UNPUBLISHED: &str =
@@ -1343,6 +1406,22 @@ const COVERED_REBOUND: &str = "an owner binds a version an acknowledged invalida
 impl Checker {
     fn route(&self, key: u8) -> u8 {
         key % self.owners
+    }
+
+    /// Whether `endpoint`, which the terminal of a publication or of an
+    /// acknowledgment of `key` names as the endpoint whose reply decided
+    /// it, is the owner the routing contract names for the key: the
+    /// terminal names an endpoint, and its number, unnarrowed, is that
+    /// owner's. A terminal that names no endpoint, one that names a number
+    /// no owner has and another owner's decision are each the routing
+    /// rule's violation, recorded here, where the decision is collected:
+    /// it moves no floor and earns no count.
+    fn routed(&self, key: u8, endpoint: Option<u32>) -> bool {
+        let routed = endpoint == Some(u32::from(self.route(key)));
+        if !routed {
+            self.violation(rule!(ROUTING));
+        }
+        routed
     }
 
     /// The version the next upload of `key` takes, or `None` once the key's
@@ -1491,12 +1570,16 @@ impl Checker {
         }
     }
 
-    /// `owner` acknowledged an INVALIDATE of `key` over every version up
-    /// to `newest`: it removed the key's object when it first held the
+    /// The endpoint `endpoint`, as the invalidate's terminal names it,
+    /// acknowledged an INVALIDATE of `key` over every version up to
+    /// `newest`. Where [`routed`](Self::routed) refuses that endpoint, the
+    /// acknowledgment is the routing rule's violation and changes nothing
+    /// more; `false` then. The contract's owner
+    /// removed the key's object when it first held the
     /// request's entry, and its coverage refuses a later fill of those
     /// versions, so a GET issued from now on may return none of them and
     /// that owner's index may bind none. Each upload of the key to
-    /// `owner` up to `newest` is marked covered, which
+    /// that owner up to `newest` is marked covered, which
     /// [`binding_rule`](Self::binding_rule) reads while the checker
     /// carries the upload: right after this call, for the binding the
     /// index holds when the acknowledgment arrives, then when an upload's
@@ -1504,7 +1587,11 @@ impl Checker {
     /// admitted before the INVALIDATE that publishes after it is one of
     /// them. A binding that comes and goes between those points is not
     /// observed.
-    fn acknowledged(&mut self, key: u8, newest: u32, owner: u8) {
+    fn acknowledged(&mut self, key: u8, newest: u32, endpoint: Option<u32>) -> bool {
+        if !self.routed(key, endpoint) {
+            return false;
+        }
+        let owner = self.route(key);
         let state = &mut self.keys[usize::from(key)];
         for (_, upload) in state.uploads.range_mut(..=newest) {
             upload.covered |= upload.owner == owner;
@@ -1520,6 +1607,7 @@ impl Checker {
             }
         }
         self.reached.invalidated += 1;
+        true
     }
 
     /// An invalidation completed and reported no removal; `bound` is
@@ -1654,10 +1742,11 @@ impl Checker {
     }
 
     /// Judges a decided GET, and keeps what it read exactly as `last`.
-    fn decided(&mut self, get: Judged, outcome: Fetched, bytes: &[u8]) {
-        let answered = matches!(outcome, Fetched::Complete | Fetched::Missing);
+    fn decided(&mut self, get: Judged, ended: impl Into<Ended>, bytes: &[u8]) {
+        let ended = ended.into();
+        let answered = matches!(ended, Ended::Engine(Fetched::Complete | Fetched::Missing));
         self.last = self
-            .judged(get, outcome, bytes)
+            .judged(get, ended, bytes)
             .map(|version| (get.owner, get.key, version));
         self.answered = answered;
     }
@@ -1709,8 +1798,12 @@ impl Checker {
 
     /// The version a complete GET read when every check passes. A GET that
     /// passes raises its key's floor to the version it read, for GETs
-    /// issued later.
-    fn judged(&mut self, get: Judged, outcome: Fetched, bytes: &[u8]) -> Option<u32> {
+    /// issued later. A GET an engine decided is held to the engine's own
+    /// outcome: `Incomplete` exposed bytes, and `Missing`, `Pressure` and
+    /// `Failed` exposed none. A GET its driver ended alone has no outcome
+    /// of an engine, and the bytes an engine handed it, if any, are held
+    /// to what an incomplete GET's are.
+    fn judged(&mut self, get: Judged, ended: Ended, bytes: &[u8]) -> Option<u32> {
         let Judged {
             client,
             owner,
@@ -1718,13 +1811,18 @@ impl Checker {
             floor,
             probe,
         } = get;
-        match outcome {
-            Fetched::Complete => {}
-            Fetched::Incomplete(_) if bytes.is_empty() => {
+        use Ended::{Driver, Engine};
+        match ended {
+            Engine(Fetched::Complete) => {}
+            Engine(Fetched::Incomplete(_)) if bytes.is_empty() => {
                 self.foreign(rule!("an incomplete GET exposed no bytes"));
                 return None;
             }
-            Fetched::Incomplete(_) if !self.prefix_of_one(key, bytes) => {
+            Driver if bytes.is_empty() => {
+                self.reached.refused += u64::from(!probe);
+                return None;
+            }
+            Engine(Fetched::Incomplete(_)) | Driver if !self.prefix_of_one(key, bytes) => {
                 // The bytes are a prefix of an object of a version a window
                 // cut retired, which the whole history reads as one the GET
                 // could not read.
@@ -1749,13 +1847,15 @@ impl Checker {
                 }
                 return None;
             }
-            Fetched::Incomplete(_) if self.readable(get, bytes).next().is_none() => {
+            Engine(Fetched::Incomplete(_)) | Driver
+                if self.readable(get, bytes).next().is_none() =>
+            {
                 self.violation(rule!(
                     "an incomplete GET exposed bytes of a version or owner it could not read"
                 ));
                 return None;
             }
-            Fetched::Incomplete(_) => {
+            Engine(Fetched::Incomplete(_)) | Driver => {
                 self.reached.refused += u64::from(!probe);
                 // When one upload the GET could read starts with the
                 // prefix, as every prefix holding the object header does,
@@ -1769,17 +1869,19 @@ impl Checker {
                 }
                 return None;
             }
-            Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_) if !bytes.is_empty() => {
+            Engine(Fetched::Missing | Fetched::Pressure(_) | Fetched::Failed(_))
+                if !bytes.is_empty() =>
+            {
                 self.foreign(rule!(
                     "a GET exposed bytes under an outcome that hands none out"
                 ));
                 return None;
             }
-            Fetched::Missing => {
+            Engine(Fetched::Missing) => {
                 self.reached.misses += u64::from(!probe);
                 return None;
             }
-            Fetched::Pressure(_) | Fetched::Failed(_) => {
+            Engine(Fetched::Pressure(_) | Fetched::Failed(_)) => {
                 self.reached.refused += u64::from(!probe);
                 return None;
             }
@@ -1808,9 +1910,7 @@ impl Checker {
             return None;
         }
         if upload.owner != self.route(key) || upload.owner != owner {
-            self.violation(rule!(
-                "a key was served from an owner its routing contract does not name"
-            ));
+            self.violation(rule!(ROUTING));
             return None;
         }
         if version < floor {
@@ -1830,6 +1930,26 @@ impl Checker {
             self.reached.cross += 1;
         }
         Some(version)
+    }
+}
+
+/// How a GET ended, as the checker judges it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ended {
+    /// An engine decided the GET: the outcome the engine gave it, as its
+    /// driver read it ahead of the driver's own terminal.
+    Engine(Fetched),
+    /// The driver alone ended the GET: at its deadline, by the caller's
+    /// cancel, where no endpoint of its slot admitted it, or by refusing
+    /// for its manifest an object an engine completed. No engine gave the
+    /// GET this ending, and the checker names no outcome of an engine for
+    /// it.
+    Driver,
+}
+
+impl From<Fetched> for Ended {
+    fn from(outcome: Fetched) -> Self {
+        Self::Engine(outcome)
     }
 }
 
@@ -1874,25 +1994,56 @@ struct Put {
     probe: bool,
 }
 
-/// The outcome the engine classifies a GET under whose driver ended it
-/// `outcome` with `status`, `exposed` being whether an engine handed the
-/// GET a fragment: the engine's own classifier over the terminal's status,
-/// and over the status the engine gives its wait, a cancel and a refused
-/// admission where the driver's deadline, the caller's cancel or the
-/// router ended the GET with none. So a GET that failed behind exposed
-/// bytes reads `Incomplete`, as the engine decides it, whatever the
-/// driver's terminal calls it.
-fn fetched(outcome: Outcome, status: Option<Status>, exposed: bool) -> Fetched {
-    match (outcome, status) {
-        (Outcome::Complete, _) => Fetched::Complete,
-        (Outcome::Missing, _) => Fetched::Missing,
-        (Outcome::Pressure | Outcome::Failed, Some(status)) => Fetched::of(status, exposed),
-        (Outcome::Expired, _) => Fetched::of(Status::TimedOut, exposed),
-        (Outcome::Cancelled, _) => Fetched::of(Status::Cancelled, exposed),
-        (Outcome::OwnerUnavailable, _) => Fetched::of(Status::OwnerUnavailable, false),
-        // A driver ends a get in no other way: the rest are a put's and an invalidate's endings, the stop's, which a hosted handle writes, and a refused or failed get, which carries the engine's status.
-        (outcome, status) => unreachable!("a get ended {outcome:?} with status {status:?}"),
+/// How the GET whose driver wrote `terminal` ended, `engine` being the
+/// outcome an engine gave it, by the driver's record of what its step read
+/// from the engine ahead of the terminal. A terminal that folds an
+/// engine's outcome is judged under that outcome: `Complete` and `Missing`
+/// under their own, `Pressure` under the engine's `Pressure` of its
+/// status, and `Failed` under the engine's `Failed` or `Incomplete` of its
+/// status, which the terminal does not tell apart. The driver alone ended
+/// every other GET: one with the terminal `Expired`, `Cancelled` or
+/// `OwnerUnavailable`, which no outcome of an engine supplied, and one an
+/// engine completed that the driver failed for its manifest.
+fn ended(terminal: &Terminal, engine: Option<Fetched>) -> Ended {
+    match (terminal.outcome, terminal.status, engine) {
+        (Outcome::Complete, None, Some(Fetched::Complete)) => Ended::Engine(Fetched::Complete),
+        (Outcome::Missing, None, Some(Fetched::Missing)) => Ended::Engine(Fetched::Missing),
+        (Outcome::Pressure, Some(status), Some(Fetched::Pressure(given))) if given == status => {
+            Ended::Engine(Fetched::Pressure(given))
+        }
+        (
+            Outcome::Failed,
+            Some(status),
+            Some(engine @ (Fetched::Failed(given) | Fetched::Incomplete(given))),
+        ) if given == status => Ended::Engine(engine),
+        (Outcome::Failed, Some(Status::IntegrityError), Some(Fetched::Complete))
+        | (Outcome::Expired | Outcome::Cancelled | Outcome::OwnerUnavailable, None, None) => {
+            Ended::Driver
+        }
+        // A driver ends a get in no other way: the rest are a put's and an invalidate's endings, the stop's, which a hosted handle writes, and a terminal that is no fold of the outcome its step read.
+        (outcome, status, engine) => unreachable!(
+            "a get ended {outcome:?} with status {status:?} under the engine's {engine:?}"
+        ),
     }
+}
+
+/// The outcome a turn's observation names for a collected GET. For a GET
+/// an engine decided it is the engine's own. The observation has no
+/// variant for a GET its driver ended alone, and the record keeps the
+/// layout its bundles hold for one: the engine's classifier over the
+/// terminal's status, or, where the terminal carries none, over the status
+/// the engine gives its wait, a cancel and a refused admission, `exposed`
+/// being whether an engine handed the GET a fragment. The checker reads
+/// nothing of that layout.
+fn laid_out(terminal: &Terminal, ended: Ended, exposed: bool) -> Fetched {
+    let status = match (ended, terminal.outcome, terminal.status) {
+        (Ended::Engine(outcome), _, _) => return outcome,
+        (Ended::Driver, _, Some(status)) => status,
+        (Ended::Driver, Outcome::Expired, None) => Status::TimedOut,
+        (Ended::Driver, Outcome::Cancelled, None) => Status::Cancelled,
+        (Ended::Driver, _, None) => Status::OwnerUnavailable,
+    };
+    Fetched::of(status, exposed)
 }
 
 /// The outcome an upload's terminal reports, as the engine names it: a put
@@ -1985,7 +2136,8 @@ struct Part<'s, 'm> {
     /// The invalidates client 0's driver accepted whose terminal is yet to
     /// be collected, oldest first. Each leaves the list when its terminal
     /// is collected, acknowledged or not; [`Part::take_acknowledgments`]
-    /// names the endings.
+    /// names the endings. A healthy phase holds its probes while the list
+    /// holds one.
     invalidating: Vec<Invalidating>,
     /// Under the unremoved plant, the key and newest version of each
     /// invalidate client 0's driver ended acknowledged, in the order their
@@ -2064,13 +2216,17 @@ trait Cell {
     fn active(&self, client: usize) -> bool;
     fn pending(&self, client: usize) -> usize;
     fn uploading(&self) -> bool;
-    /// No GET or upload is outstanding, and the owner holds no active or
-    /// draining request: a healthy phase probes a quiesced owner.
+    /// No GET or upload is outstanding, no invalidate a driver accepted
+    /// waits for the collection of its terminal, and the owner holds no
+    /// active or draining request: a healthy phase probes a quiesced owner.
     fn idle(&self) -> bool;
     /// Drops each collected operation whose engine request its driver has
     /// retired; whether none remains.
     fn retired(&mut self) -> bool;
-    /// No source slot holds a piece and no upload is live.
+    /// No collected operation waits for its driver to retire its engine
+    /// request, no engine of a client at this owner holds a live request
+    /// or a receive reservation, no source slot holds a piece and no
+    /// upload is live.
     fn reclaimed(&self) -> bool;
     /// Takes a decided probe upload's outcome.
     fn take_probe(&mut self) -> Option<UploadOutcome>;
@@ -2275,9 +2431,25 @@ impl<'s, 'm> Part<'s, 'm> {
         APPLIED
     }
 
+    /// Whether the wrong-owner plant acted in the decision of `key` whose
+    /// terminal names `endpoint`. The plant is the drivers' key function,
+    /// and it acted where an endpoint other than the slot [`key_number`]
+    /// names among the run's owners decided. The mark reads nothing of the
+    /// checker, so a judgment that took such a decision would leave the
+    /// run's end [`UNSEEN`], and not that of a plant with no effect.
+    fn diverted(&self, plant: Plant, key: u8, endpoint: Option<u32>) -> bool {
+        let owners = self.clients.borrow().owners();
+        plant == Plant::WrongOwner
+            && endpoint.is_some_and(|endpoint| endpoint != key_number(&key_bytes(key), owners))
+    }
+
     /// Collects the terminal of each tracked invalidate that has one, and
     /// reports each acknowledged one to `checker` under the owner whose
-    /// INVALIDATED decided it, the endpoint its terminal names, and fails
+    /// INVALIDATED decided it, the endpoint its terminal names. An
+    /// acknowledgment by another owner than the routing contract names for
+    /// the key, or one whose terminal names no owner of the run, fails the
+    /// routing rule there and ends the report. For the
+    /// contract's owner the call fails
     /// this partition's index when [`Checker::binding_rule`] refuses the
     /// version it binds the key to, as it does a version that invalidate
     /// named while the checker carries its upload; an index read that
@@ -2305,10 +2477,17 @@ impl<'s, 'm> Part<'s, 'm> {
             if terminal.outcome != Outcome::Acknowledged {
                 continue;
             }
-            let owner = terminal
-                .endpoint
-                .map_or(self.cell, |endpoint| endpoint as u8);
-            checker.acknowledged(sent.key, sent.newest, owner);
+            // The wrong-owner plant's mark is its own, made ahead of the
+            // judgment and apart from it.
+            checker.acted |= self.diverted(plant, sent.key, terminal.endpoint);
+            // An owner the contract does not name for the key acknowledged,
+            // or the terminal names no owner: the routing rule fails here,
+            // and the acknowledgment raises no floor, covers nothing and is
+            // judged against no index.
+            if !checker.acknowledged(sent.key, sent.newest, terminal.endpoint) {
+                continue;
+            }
+            let owner = checker.route(sent.key);
             // The owner removed the key's object before it acknowledged,
             // so its index binds none of the versions the INVALIDATE
             // named. The binding is judged as a stopped boundary judges
@@ -2393,16 +2572,24 @@ impl<'s, 'm> Part<'s, 'm> {
         })
     }
 
-    /// Collects the terminal of GET `at` of `client` and judges it. The
-    /// checker reads a complete object from the terminal, and for a GET
-    /// that did not complete the bytes an engine handed it, from the
-    /// driver's record of its own takes; whether an engine handed it any
-    /// is read from the driver's mark of a get whose step took a fragment,
-    /// which stands whether or not the record of the bytes was armed. The
-    /// buffer the terminal returns says nothing of it: a driver lends an
-    /// engine the buffer for the fragments that arrive, in any order, and
-    /// clears what it lent where the get fails, though no step took a
-    /// fragment. The owner that served the GET is the endpoint whose reply
+    /// Collects the terminal of GET `at` of `client` and judges it, under
+    /// the outcome an engine gave it or as one its driver ended alone, as
+    /// [`ended`] reads the terminal beside the driver's record of the
+    /// engine's outcome. The checker reads a complete object from the
+    /// terminal, and for a GET that did not complete the bytes an engine
+    /// handed it, from the driver's record of its own takes. The driver's
+    /// mark of a get whose step took a fragment, which stands whether or
+    /// not the record of the bytes was armed, lays out the turn's
+    /// observation of a GET its driver ended alone and enters one
+    /// judgment: a GET that did not end complete, whose mark says a step
+    /// took a fragment while the record holds no entry of it, fails as an
+    /// incomplete GET that exposed no bytes. The mark names no outcome
+    /// and checks no prefix.
+    /// The buffer the terminal returns says nothing of the bytes handed: a
+    /// driver lends an engine the buffer for the fragments that arrive, in
+    /// any order, and clears what it lent where the get fails, though no
+    /// step took a fragment. The owner that served the GET is the endpoint
+    /// whose reply
     /// decided it, as the terminal names it; with none, the endpoint whose
     /// engine handed it bytes; and with neither, a GET that no reply
     /// decided and that exposed no byte, this partition's owner, which the
@@ -2410,7 +2597,14 @@ impl<'s, 'm> Part<'s, 'm> {
     /// the driver observed no deciding reply, never that the owner sent
     /// none: a reply can have arrived and lost to what ended the GET, its
     /// deadline among them.
-    fn read(&mut self, client: usize, at: usize, checker: &mut Checker, plant: Plant) -> u64 {
+    fn read(
+        &mut self,
+        client: usize,
+        at: usize,
+        now: u64,
+        checker: &mut Checker,
+        plant: Plant,
+    ) -> u64 {
         let id = self.gets[client][at].id;
         let Some(decided) = self.clients.borrow_mut().collect(client, id) else {
             return REFUSED;
@@ -2419,24 +2613,57 @@ impl<'s, 'm> Part<'s, 'm> {
             terminal,
             handed,
             exposed,
+            engine,
         } = decided;
         let get = self.gets[client].remove(at);
         self.retiring[client].push(id);
+        // The kept-slot plant acts once, at the first read collected behind
+        // its arming, at the engine that served the read.
+        if plant == Plant::KeptSlot
+            && checker.planted
+            && checker.leaked.is_none()
+            && (self.clients.borrow_mut()).keep(client, self.cell, key_bytes(get.key), now)
+        {
+            checker.leaked = Some(self.cell);
+        }
+        // The armed plant acted once an engine's `Incomplete` read
+        // `Failed` where a driver's step took it, which the plant itself
+        // counts from its arming.
+        checker.acted |= plant == Plant::FailedBehind
+            && checker.planted
+            && crate::net::driver_tests::failed_behind_count() > 0;
+        let ended = ended(&terminal, engine);
         let handing = exposed.as_ref().map(|exposed| exposed.endpoint as u8);
         let owner = (terminal.endpoint.map(|endpoint| endpoint as u8))
             .or(handing)
             .unwrap_or(self.cell);
-        let (ended, status) = (terminal.outcome, terminal.status);
-        let complete = ended == Outcome::Complete;
-        let (outcome, mut bytes) = if complete {
-            (Fetched::Complete, terminal.bytes().to_vec())
+        let complete = terminal.outcome == Outcome::Complete;
+        // The kept-lease plant asks once, behind its arming, for the key of
+        // a complete read its own owner served, at the engine that read it.
+        if plant == Plant::KeptLease
+            && checker.planted
+            && checker.leaked.is_none()
+            && complete
+            && owner == self.cell
+            && (self.clients.borrow_mut()).ask(client, self.cell, key_bytes(get.key), now)
+        {
+            checker.leaked = Some(self.cell);
+        }
+        // A get that did not end complete is judged on the bytes its steps
+        // took. Where the driver's mark says a step took a fragment and the
+        // record holds no entry of it, the evidence is lost, and the read
+        // fails as an incomplete GET that exposed none does, whatever ended
+        // it: the mark alone names no outcome and checks no prefix.
+        let lost = !complete && handed && exposed.is_none();
+        let mut bytes = if complete {
+            terminal.bytes().to_vec()
         } else {
-            let bytes = exposed.map_or_else(Vec::new, |exposed| exposed.bytes);
-            (fetched(ended, status, handed), bytes)
+            exposed.map_or_else(Vec::new, |exposed| exposed.bytes)
         };
         let logical = u16::try_from(client).expect("a client index");
+        let observed = laid_out(&terminal, ended, handed);
         self.collected
-            .add(Collected::Get(logical, owner.into(), outcome));
+            .add(Collected::Get(logical, owner.into(), observed));
         let judged = Judged {
             client,
             owner,
@@ -2483,16 +2710,25 @@ impl<'s, 'm> Part<'s, 'm> {
         if (selected || plant == Plant::Misread && complete) && misread(&mut bytes) {
             checker.acted = true;
         }
-        checker.decided(judged, outcome, &bytes);
+        if lost {
+            checker.foreign(rule!("an incomplete GET exposed no bytes"));
+            return APPLIED;
+        }
+        checker.decided(judged, ended, &bytes);
         APPLIED
     }
 
     /// Collects the terminal of the partition's upload and reports its
-    /// outcome to `checker` under the owner whose reply decided it, the
-    /// endpoint its terminal names, or this partition's owner where no
-    /// reply did. Under the armed leak plant the collection also plants
+    /// outcome to `checker`. The turn's record names the owner whose reply
+    /// decided it, the endpoint its terminal names, or this partition's
+    /// owner where no reply did. A publication is judged under the
+    /// endpoint its terminal names alone: one that another owner than the
+    /// routing contract names for the key decided, or whose terminal names
+    /// no owner of the run, fails the routing rule here, raises no floor,
+    /// earns no count and is judged against no index.
+    /// Under the armed leak plant the collection also plants
     /// the leak at client 0's engine of this owner.
-    fn collect_put(&mut self, now: u64, checker: &mut Checker) -> u64 {
+    fn collect_put(&mut self, now: u64, checker: &mut Checker, plant: Plant) -> u64 {
         let Some(put) = self.put.as_mut() else {
             return REFUSED;
         };
@@ -2511,7 +2747,13 @@ impl<'s, 'm> Part<'s, 'm> {
             self.leak = false;
             checker.leaked = Some(self.cell);
         }
+        let published = outcome == UploadOutcome::Published;
+        // The wrong-owner plant's mark is its own, made ahead of the
+        // judgment and apart from it.
+        checker.acted |= published && self.diverted(plant, key, terminal.endpoint);
+        let routed = !published || checker.routed(key, terminal.endpoint);
         match outcome {
+            UploadOutcome::Published if !routed => {}
             UploadOutcome::Published => {
                 checker.published(key, version, probe);
                 checker.order.published(key, version, self.accepted_gets);
@@ -2722,8 +2964,8 @@ impl Cell for Part<'_, '_> {
                 self.service_due = (now + super::super::owner::MAINTAIN_REST_US).max(self.resting);
                 (self.stand.control.driver_calls() - calls) as u64
             }
-            READ => self.read(client, arg as usize, checker, plant),
-            OUTCOME => self.collect_put(now, checker),
+            READ => self.read(client, arg as usize, now, checker, plant),
+            OUTCOME => self.collect_put(now, checker, plant),
             code => unreachable!("cell event code {code}"),
         }
     }
@@ -2889,6 +3131,7 @@ impl Cell for Part<'_, '_> {
         let census = self.stand.owner.census();
         self.gets.iter().all(Vec::is_empty)
             && self.put.is_none()
+            && self.invalidating.is_empty()
             && census.active + census.draining == 0
     }
 
@@ -3218,6 +3461,9 @@ struct Cluster<'c> {
     /// found its links clear of device references with a decided request
     /// unretired, while a driver named a turn; `None` outside such a wait.
     clear_at: Option<u64>,
+    /// The drivers' planted defect of [`Plant::FailedBehind`], once the
+    /// plant is armed, taken out again where the world drops.
+    failing: Option<crate::net::driver_tests::Planted>,
 }
 
 impl Cluster<'_> {
@@ -3322,12 +3568,17 @@ impl Cluster<'_> {
 
     /// Arms the profile's plant once `plant_after` windows closed: under
     /// the leak plant, owner 0's next collected upload plants an upload at
-    /// client 0's engine that nothing retires.
+    /// client 0's engine that nothing retires, and under the plant of an
+    /// engine that fails behind a fragment, the drivers' steps read each
+    /// engine's `Incomplete` as `Failed` from here on.
     fn arm(&mut self) {
         if !self.checker.planted && self.checker.windows >= self.shape.plant_after {
             self.checker.planted = true;
             if self.shape.plant == Plant::Leak {
                 self.cells[0].leak();
+            }
+            if self.shape.plant == Plant::FailedBehind {
+                self.failing = Some(crate::net::driver_tests::fail_behind());
             }
         }
     }
@@ -3571,7 +3822,9 @@ impl Cluster<'_> {
 
     /// Moves the phase on once its condition holds: a fault phase whose
     /// budget is spent heals, a sustained one once the outcomes of its GETs
-    /// and uploads were also collected, a healthy phase whose operations all decided
+    /// and uploads were also collected, a healthy phase whose GETs and
+    /// uploads all decided, whose tracked invalidates all have their
+    /// terminals collected, whose owners hold no request
     /// and whose links hold no device reference probes its first owner, a
     /// decided probe upload is read or retried, a decided probe read passes
     /// to the next owner once its owner's requests are retired and its
@@ -3579,8 +3832,9 @@ impl Cluster<'_> {
     /// the next fault phase or to its end; a rest whose time came begins
     /// the next fault phase. A probe read whose owner kept work waits while
     /// the owner's links hold
-    /// a device reference. Behind the last returned reference an owner that
-    /// holds a source slot or an upload with every request retired ends the
+    /// a device reference. Behind the last returned reference an owner
+    /// whose engines hold a request, a receive reservation, a source slot
+    /// or an upload with every request retired ends the
     /// run unsuccessful at once: no turn of a driver frees what no request
     /// of its table holds. An owner with an unretired request waits,
     /// while a driver names a turn, for that driver to retire the request.
@@ -3667,10 +3921,10 @@ impl Cluster<'_> {
                     // own, so behind the last returned reference the
                     // judgment of an unretired request waits
                     // `RETIRE_WAIT_US` for the turns a driver names, and
-                    // no longer. A source slot or an upload that stands
-                    // with every request retired is held by no request of
-                    // a driver's table, so no turn frees it and it waits
-                    // for none.
+                    // no longer. An engine's request or reservation, a
+                    // source slot or an upload that stands with every
+                    // request retired is held by no request of a driver's
+                    // table, so no turn frees it and it waits for none.
                     if unretired && turning {
                         let clear = *self.clear_at.get_or_insert(now);
                         if now - clear < RETIRE_WAIT_US {
@@ -4008,6 +4262,13 @@ pub(crate) struct Ran {
     /// controller skips; the rest of `report.skipped_us`, the clock's whole
     /// advance from the world's start, is phase time.
     pub(crate) rested_us: u64,
+    /// Whether the run ended in a healthy phase's drain: its links sound
+    /// again and no probe issued.
+    pub(crate) draining: bool,
+    /// What the engine of the kept-lease plant held around the drop of the
+    /// plant's lease, where the plant held the lease of a retired request
+    /// when the run ended.
+    pub(crate) kept: Option<Released>,
 }
 
 /// Truncated datagrams links delivered toward owners, and those the owners
@@ -4318,6 +4579,7 @@ pub(crate) fn run(
                 rested_us: 0,
                 resume_at: 0,
                 clear_at: None,
+                failing: None,
             };
             world.arm();
             world.enter_faulted();
@@ -4400,6 +4662,8 @@ pub(crate) fn run(
                 windows: world.checker.windows,
                 retained: world.checker.keys.clone(),
                 rested_us: world.rested_us,
+                draining: matches!(world.phase, Phase::Draining),
+                kept: world.clients.release_kept(),
             });
         },
     );
