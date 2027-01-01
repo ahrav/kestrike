@@ -322,7 +322,12 @@ Pull requests and pushes to `main` run, in dependency order:
    of another package it places nothing, and one whose command the check does
    not read is refused; the entry of 2026-12-21 on `select-tests check` in
    `docs/DECISIONS.md` gives examples of the commands the check reads, what
-   it reads as no path, and its limits. The path of a documentation step is
+   it reads as no path, and its limits. Two decisions of 2027-01-01 replace
+   limits of that entry: the one on
+   [a lane line and a declaration](../decisions/2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+   and the one on
+   [a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md).
+   The path of a documentation step is
    left unread as such where it stands behind `--doc` on a line that is
    `step`, a name, `deadline`, a limit, then `cargo`, `cargo "+$NAME"` or
    `"${NAME[@]}"`, where the script assigns the array once as a Cargo command up
@@ -336,7 +341,9 @@ Pull requests and pushes to `main` run, in dependency order:
    refused until its writer extends the form in `documented`
    of `crates/kestrike-tools/src/selector/check.rs`, whose comment and
    [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
-   state that form, the one of a list's entry and their limits. The check reads
+   state that form, the one of a list's entry and their limits. The first of
+   the two decisions of 2027-01-01 replaces the limit on an array in the
+   command's place. The check reads
    the script as it is written: it sees no path that Bash builds by an expansion,
    as `{host,storage}::`.
    `crates/kestrike/src/lib.rs` states how, and the case
@@ -5850,7 +5857,10 @@ refuses one whose command it does not read, as the entry of 2026-12-21 on
 commands it reads, what it reads as no path, and its limits, with the two
 readings of a documentation case replaced by the
 [decision](../decisions/2026-12-31-1159-documentation-path-by-the-step-form.md)
-of 2026-12-31,
+of 2026-12-31, and limits of both replaced by the decisions of 2027-01-01 on
+[a lane line and a declaration](../decisions/2027-01-01-0130-selector-reads-what-the-lane-reads.md)
+and on
+[a Cargo test command](../decisions/2027-01-01-0335-selector-reads-a-command-as-cargo-runs-it.md),
 and requires in
 the inventory's entries of `storage_unit`, `failover_unit`, `net_unit` and `cell_unit`
 each test of that target a `workspace` record cites; the pre-push hook
