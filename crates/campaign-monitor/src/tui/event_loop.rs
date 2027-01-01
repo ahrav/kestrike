@@ -234,7 +234,7 @@ fn start(
         Glyphs::Unicode
     };
     let theme = Theme::resolve(ColorDepth::detect(options.color), glyphs);
-    let mut app = App::new(options.source.describe(), interval);
+    let mut app = App::new(&options.source, interval);
     let ui = Ui {
         theme,
         keymap: Keymap::default_map(),

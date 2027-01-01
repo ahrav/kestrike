@@ -32,6 +32,7 @@ use crate::outcome::Outcome;
 use crate::poll::Fetch;
 use crate::signals::{Severity, Signal};
 use crate::snapshot::{FailureGroup, FindingRow, Job};
+use crate::source::Source;
 use focus::Back;
 use nav::Mark;
 use search::Edit;
@@ -41,6 +42,8 @@ use search::Edit;
 /// is the lowercased Jobs query `listed` was matched against.
 pub struct App {
     pub(crate) source: String,
+    /// Whether the source is a saved snapshot.
+    saved: bool,
     pub(crate) interval: Duration,
     pub(crate) derived: Option<Arc<Derived>>,
     pub(crate) listed: Vec<usize>,
@@ -98,9 +101,10 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(source: String, interval: Duration) -> Self {
+    pub fn new(source: &Source, interval: Duration) -> Self {
         Self {
-            source,
+            source: source.describe(),
+            saved: matches!(source, Source::File(_)),
             interval,
             derived: None,
             listed: Vec::new(),

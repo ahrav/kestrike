@@ -1,8 +1,9 @@
 //! How a poller result reaches the screen: a snapshot swaps in whole, and
-//! the shown age counts from the moment its fetch returned.
+//! the shown age counts from the moment its fetch returned, or for a saved
+//! snapshot from its observation where that is longer ago.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{App, Mark, Tab};
 use crate::poll::{Fetch, poll_wait};
@@ -73,9 +74,14 @@ impl App {
     /// it is stale. The monotonic clock stops while the machine sleeps and
     /// the wall clock can step, so the time since the snapshot's fetch
     /// returned takes the larger reading. Adding that fetch's own duration
-    /// bounds how long before receipt the source took the snapshot. The
-    /// next snapshot is due one poll wait and one more fetch, both sized by
-    /// the latest fetch, after this one returned, plus 5 s of slack, and
+    /// bounds how long before receipt the source took the snapshot. Nothing
+    /// bounds that for a saved snapshot, so its age is at least this host's
+    /// clock less its observation time, and an old file is stale at once. A
+    /// live source can run on a host whose clock differs, so there the
+    /// observation time does not count.
+    ///
+    /// The next snapshot is due one poll wait and one more fetch, both sized
+    /// by the latest fetch, after this one returned, plus 5 s of slack, and
     /// never sooner than two intervals; `due` carries the same own-fetch
     /// term as the age, so both count from the moment the shown fetch
     /// returned.
@@ -105,16 +111,19 @@ impl App {
     }
 
     pub(super) fn age_and_due(&self, now: Instant) -> Option<(u64, u64)> {
-        let (_, fetched) = (self.derived.as_ref()?, self.fetched_at?);
+        let (derived, fetched) = (self.derived.as_ref()?, self.fetched_at?);
         let latest = self.fetch_ms.unwrap_or(0);
         let own = self.snapshot_fetch_ms.unwrap_or(0);
-        let wall = self
-            .fetched_wall
-            .and_then(|then| SystemTime::now().duration_since(then).ok())
-            .map_or(0, millis);
+        let since = |then| SystemTime::now().duration_since(then).map_or(0, millis);
+        let observed = if self.saved {
+            since(UNIX_EPOCH).saturating_sub(derived.snapshot.observed_ms)
+        } else {
+            0
+        };
         let age = millis(now.saturating_duration_since(fetched))
-            .max(wall)
-            .saturating_add(own);
+            .max(self.fetched_wall.map_or(0, since))
+            .saturating_add(own)
+            .max(observed);
         let wait = millis(poll_wait(self.interval, Duration::from_millis(latest)));
         let due = wait
             .saturating_add(latest)

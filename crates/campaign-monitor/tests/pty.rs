@@ -36,6 +36,30 @@ fn startup_then_2_shows_signals_and_q_exits_cleanly() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// The saved snapshot was observed on 1 January 1970, so its age counts days
+/// at the first frame that shows it. Rejects an age that counts from the read
+/// of the file.
+#[test]
+fn a_saved_snapshot_reads_as_old_as_its_observation_at_the_first_frame() {
+    let (mut h, path) = monitor("saved-age", &[]);
+    h.wait_until("the first snapshot", |s| s.contains("settled by outcome"));
+    let screen = h.parser.screen().contents();
+    let header = screen.lines().next().unwrap();
+    let age = header
+        .split_once("snapshot ")
+        .and_then(|(_, rest)| rest.split_once(" old"))
+        .map(|(age, _)| age)
+        .unwrap_or_else(|| panic!("no age in the header: {header}"));
+    let days: u64 = age
+        .split_once('d')
+        .and_then(|(days, _)| days.parse().ok())
+        .unwrap_or_else(|| panic!("the age counts no days: {header}"));
+    assert!(days > 20_000, "{header}");
+    h.send(b"q");
+    assert!(h.wait_exit().success());
+    std::fs::remove_file(path).unwrap();
+}
+
 #[test]
 fn sigterm_restores_the_terminal() {
     let (mut h, path) = monitor("sigterm", &[]);

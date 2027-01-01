@@ -32,8 +32,10 @@ campaign-monitor --file snap.json
 defaults to `campaign` on `PATH`. The monitor polls every 15 seconds
 (`--interval`), and waits at least four times the last fetch between
 polls. The header shows the snapshot age and turns `STALE` when the next
-snapshot is overdue. Below 60x16 the monitor shows only the severity
-counts and the worst signal.
+snapshot is overdue. The age counts from the fetch. For a saved snapshot it
+counts from the observation where that is longer ago, so an old file reads
+as old, and `STALE`, at the first frame. Below 60x16 the monitor shows only
+the severity counts and the worst signal.
 
 `campaign-monitor --help` lists every option. Useful ones:
 

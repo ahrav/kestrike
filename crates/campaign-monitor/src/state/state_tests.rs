@@ -25,8 +25,12 @@ pub(crate) struct Monitor {
 
 impl Monitor {
     pub(crate) fn new() -> Self {
+        let source = crate::source::Source::Command {
+            program: "test".into(),
+            args: Vec::new(),
+        };
         Self {
-            app: App::new("test".into(), Duration::from_secs(15)),
+            app: App::new(&source, Duration::from_secs(15)),
             history: History::in_memory(),
         }
     }
