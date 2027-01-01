@@ -277,6 +277,66 @@ fn differing(next: &HostEntry, held: &HostEntry) -> Vec<&'static str> {
     differs.map(|(name, _)| *name).collect()
 }
 
+/// Gives a row of `named` in `held` the number under which `next` alone lists that row's values, as a row whose
+/// number was typed over. A row stays where `next` keeps its values under `named` or under an earlier number, so
+/// equal rows give one number at most, and the last row of `named` stays.
+fn retype<T: Copy + PartialEq, N: Copy + PartialEq>(
+    held: &mut [T],
+    next: &[T],
+    named: N,
+    number: fn(&mut T) -> &mut N,
+) {
+    let of = |mut row: T| *number(&mut row);
+    let own = next.iter().copied().filter(|row| of(*row) == named);
+    let mut kept: Vec<T> = own.collect();
+    for row in next {
+        let mut typed = *row;
+        *number(&mut typed) = named;
+        let known = held.iter().any(|held| of(*held) == of(*row));
+        let last = !(held.iter()).any(|held| of(*held) == named && *held != typed);
+        let place = held.iter_mut().find(|held| **held == typed);
+        if let (false, false, false, Some(place)) = (known, last, kept.contains(&typed), place) {
+            *place = *row;
+            kept.push(typed);
+        }
+    }
+}
+
+/// Lists each row of `named` whose number was typed over under the number that `next` gives it.
+pub(crate) fn renumber(rows: &mut Rows, (next, _): &Keyed, named: Option<Named>) {
+    if let Some(Named::Host(host)) = named {
+        retype(&mut rows.hosts, next.hosts(), host, |row| &mut row.host);
+    }
+    if let Some(Named::Shard(shard)) = named {
+        retype(&mut rows.shards, next.shards(), shard, |row| &mut row.shard);
+    }
+}
+
+/// The phrase of a candidate that [`unkept`] passes and that lists fewer rows than the file, which then listed a
+/// number more than once. It names each row that the candidate leaves out.
+pub(crate) fn short((next, _): &Keyed, rows: &Rows) -> Option<String> {
+    let words = |hosts: &[HostEntry], shards: &[ShardEntry]| -> Vec<String> {
+        let hosts = hosts.iter().map(|row| {
+            let (host, instance) = (row.host.get(), row.instance.as_str());
+            format!("host {host} with instance {instance}")
+        });
+        let shards = (shards.iter())
+            .map(|row| format!("shard {} with {}", row.shard.get(), values(row.layout)));
+        hosts.chain(shards).collect()
+    };
+    let held = words(&rows.hosts, &rows.shards);
+    let next = words(next.hosts(), next.shards());
+    let lacks = |(at, row): &(usize, &String)| !next.contains(row) || held[..*at].contains(row);
+    let lost = held.iter().enumerate().filter(lacks);
+    let lost: Vec<String> = lost.map(|(_, row)| format!("a row of {row}")).collect();
+    let (has, had, lost) = (next.len(), held.len(), lost.join(" and "));
+    (has < had).then(|| {
+        format!(
+            "the candidate has {has} rows of hosts and shards where the failing file has {had}, and leaves out {lost}"
+        )
+    })
+}
+
 pub(crate) fn unkept(next: &Keyed, rows: &Rows, named: Option<Named>) -> Vec<Unkept> {
     let host = match named {
         Some(Named::Host(host)) => Some(host),

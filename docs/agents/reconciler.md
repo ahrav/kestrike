@@ -479,19 +479,29 @@ configuration, and no command ends by that signal.
   lists twice among them. Every listed host but the one that the file's
   error names keeps its row, which is its instance, zone, partition, color
   and state, and keeps its report key and its request key. The candidate
-  lists no host beside those, apart from the host that the error names.
+  lists no host beside those, apart from the host that the error names and
+  one whose number was typed over.
   Every shard that the failing file lists stays listed, one that it lists
   twice among them, every shard but the one that the error names keeps its
-  layout, and the candidate lists no further shard. `zone_hold` stays as it
+  layout, and the candidate lists no further shard but one whose number was
+  typed over. Where the file's rows of the number that the error names
+  differ, the candidate may list each such row beyond the first under a
+  further number, with every other value as it stands, and a further host
+  keeps the keys that the file gives its number. Equal rows count as one,
+  since nothing tells a row typed over from a copy. `zone_hold` stays as it
   is, and so does `host_roles_max` where the error does not name it.
   The refusal names each host, shard and value with what changed:
   ``refused: under `--uncompared` a candidate keeps every host and every shard that directory file <path> lists, with its row and its keys, and the file's `zone_hold` and `host_roles_max`, and changes only what the file's error names; it changes the instance of host 11; the error reads: refused: DuplicateInstance(Host(13)): host 13 names the instance of a lower-numbered host``,
   with `it leaves out host 13` for a host whose row is gone and
   `it adds host 14` for a further one, `it leaves out shard 2`,
   `it changes the units of shard 1` and `it changes zone_hold`. So the
-  instance that the error's host shares goes to no other host, and no host
-  and no shard leaves the listing: the loop gives a shard that its
-  directory leaves out no row, no takeover and no alarm. The rows of
+  instance that the error's host shares goes to no other host, and no
+  number of a host or a shard leaves the listing: the loop gives a shard
+  that its directory leaves out no row, no takeover and no alarm. A
+  candidate that lists fewer rows than the failing file passes, and its
+  listing ends with both counts and each row that is gone, as
+  `the candidate has 4 rows of hosts and shards where the failing file has 5, and leaves out a row of shard 1 with units 128, slots 3, slot_units 3, entries 64`.
+  The rows of
   `disks` are compared with nothing here, so hold them to the file as
   found by the printed listing. A failing file whose format, shape or values do not read, and one
   that fails a check of the file itself, is compared with nothing.

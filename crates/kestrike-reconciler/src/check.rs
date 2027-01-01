@@ -501,12 +501,14 @@ pub(crate) fn judge(
         (None, None) => (configured, Change::First(change::listing(&next)), None),
         (None, Some(Err(error))) if words.uncompared => {
             let fails = error.to_string();
-            if let Some(rows) = &rows {
+            let mut listing = change::listing(&next);
+            if let Some(mut rows) = rows {
                 let named = match &error {
                     Unread::File(DirectoryError::Refused(refusal)) => directory::named(refusal),
                     Unread::File(_) | Unread::Zone { .. } => None,
                 };
-                let unkept = change::unkept(&next, rows, named);
+                change::renumber(&mut rows, &next, named);
+                let unkept = change::unkept(&next, &rows, named);
                 if !unkept.is_empty() {
                     return Err(Refused::Unkept {
                         compared: configured,
@@ -514,8 +516,8 @@ pub(crate) fn judge(
                         unkept,
                     });
                 }
+                listing.extend(change::short(&next, &rows));
             }
-            let listing = change::listing(&next);
             (configured, Change::Uncompared { fails, listing }, None)
         }
         (None, Some(Err(error))) => return Err(Refused::Uncompared(configured, error)),

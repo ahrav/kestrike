@@ -1045,6 +1045,170 @@ fn under_uncompared_a_candidate_keeps_each_shard_and_the_zone_s_two_values() {
     assert_eq!(unkept(&further.unwrap_err()), both);
 }
 
+/// A file whose row of shard 2 was typed as a second row of shard 1, and one whose row of host 13 was typed as a
+/// second row of host 12. Each repair gives the row its own number back and changes nothing else.
+#[test]
+fn under_uncompared_a_repair_gives_back_the_number_that_a_mistyped_row_lost() {
+    let scratch = Scratch::new("check-uncompared-mistyped");
+    let config = scratch.config(|_| {});
+    let sound = |d: &mut Value, version: u64| {
+        third_host(d);
+        d["version"] = json!(version);
+        d["shards"][1]["layout"]["units"] = json!(128);
+    };
+    let (shard, host) = (
+        |d: &mut Value| d["shards"][1]["shard"] = json!(1),
+        |d: &mut Value| d["hosts"][2]["host"] = json!(12),
+    );
+    let typed: [(&str, Edit<'_>); 2] = [
+        ("DuplicateShard(Shard(1))", &shard),
+        ("DuplicateHost(Host(12))", &host),
+    ];
+    let mut refused = Vec::new();
+    for (error, mistype) in typed {
+        scratch.directory(|d| {
+            sound(d, 6);
+            mistype(d);
+        });
+        let next = candidate(&scratch, |d| sound(d, 7));
+        match super::check(&config, &next, &UNCOMPARED) {
+            Ok(checked) => assert!(
+                matches!(&checked.change, Change::Uncompared { fails, .. } if fails.contains(error)),
+                "{checked}"
+            ),
+            Err(refusal) => refused.push(refusal.to_string()),
+        }
+    }
+    assert!(refused.is_empty(), "{refused:#?}");
+}
+
+/// The failing file's rows of one doubled number are spelled by their `units`, and each candidate by the shards it
+/// lists with theirs. A further shard passes only for a row of shard 1 that no other shard of the candidate has,
+/// and a candidate with fewer rows than the file names each row it leaves out.
+#[test]
+fn under_uncompared_each_row_of_a_doubled_shard_stands_for_one_shard_and_a_lost_row_is_named() {
+    let scratch = Scratch::new("check-uncompared-doubled");
+    let config = scratch.config(|_| {});
+    let shards = |d: &mut Value, version: u64, rows: &[(u32, u64)]| {
+        let row = |&(shard, units): &(u32, u64)| {
+            let layout = json!({ "units": units, "slots": 3, "slot_units": 3, "entries": 64 });
+            json!({ "shard": shard, "layout": layout })
+        };
+        d["version"] = json!(version);
+        d["shards"] = rows.iter().map(row).collect();
+    };
+    let adds = |shard| Err(vec![Unkept::ShardAdded(Shard::new(shard).unwrap())]);
+    let short = |has: u32, had: u32, lost: &[(u32, u64)]| {
+        let row = |(shard, units): &(u32, u64)| {
+            format!("a row of shard {shard} with units {units}, slots 3, slot_units 3, entries 64")
+        };
+        let lost: Vec<String> = lost.iter().map(row).collect();
+        Ok(Some(format!(
+            "the candidate has {has} rows of hosts and shards where the failing file has {had}, and leaves out {}",
+            lost.join(" and ")
+        )))
+    };
+    type Listed<'a> = &'a [(u32, u64)];
+    type Judged = Result<Option<String>, Vec<Unkept>>;
+    let two: Listed<'_> = &[(1, 64), (1, 128), (5, 256)];
+    let three: Listed<'_> = &[(1, 64), (1, 128), (1, 256)];
+    let equal: Listed<'_> = &[(1, 64), (1, 64)];
+    let beside: Listed<'_> = &[(1, 64), (1, 128), (5, 128)];
+    let again: Listed<'_> = &[(1, 64), (1, 64), (1, 128)];
+    let rows: [(Listed<'_>, Listed<'_>, Judged); 18] = [
+        (two, &[(1, 64), (2, 128), (5, 256)], Ok(None)),
+        (two, &[(1, 128), (2, 64), (5, 256)], Ok(None)),
+        (two, &[(1, 99), (2, 64), (5, 256)], Ok(None)),
+        (two, &[(1, 64), (2, 99), (5, 256)], adds(2)),
+        (two, &[(1, 64), (2, 256), (5, 256)], adds(2)),
+        (two, &[(1, 64), (2, 64), (5, 256)], adds(2)),
+        (two, &[(1, 64), (2, 128), (3, 128), (5, 256)], adds(3)),
+        (two, &[(1, 99), (2, 64), (3, 128), (5, 256)], adds(3)),
+        (two, &[(1, 64), (5, 256)], short(4, 5, &[(1, 128)])),
+        (three, &[(1, 128), (2, 64), (3, 256)], Ok(None)),
+        (three, &[(1, 64), (2, 256)], short(4, 5, &[(1, 128)])),
+        (
+            three,
+            &[(1, 99)],
+            short(3, 5, &[(1, 64), (1, 128), (1, 256)]),
+        ),
+        (equal, &[(1, 64), (2, 64)], adds(2)),
+        (equal, &[(1, 99), (2, 64)], adds(2)),
+        (equal, &[(1, 64)], short(3, 4, &[(1, 64)])),
+        (beside, &[(1, 64), (5, 128)], short(4, 5, &[(1, 128)])),
+        (again, &[(1, 128), (2, 64)], short(4, 5, &[(1, 64)])),
+        (again, &[(1, 128), (2, 64), (3, 64)], adds(3)),
+    ];
+    let mut wrong = Vec::new();
+    for (failing, listed, wanted) in rows {
+        scratch.directory(|d| shards(d, 6, failing));
+        let next = candidate(&scratch, |d| shards(d, 7, listed));
+        let judged = match super::check(&config, &next, &UNCOMPARED) {
+            Ok(checked) => {
+                let line = checked.to_string();
+                let Change::Uncompared { listing, .. } = checked.change else {
+                    panic!("{line}");
+                };
+                let last = listing.last().cloned();
+                let last = last.filter(|phrase| phrase.starts_with("the candidate has"));
+                assert!(last.iter().all(|phrase| line.ends_with(phrase)), "{line}");
+                Ok(last)
+            }
+            Err(Refused::Unkept { unkept, .. }) => Err(unkept),
+            Err(other) => panic!("{failing:?} {listed:?}: {other}"),
+        };
+        if judged != wanted {
+            wrong.push(format!("{failing:?} {listed:?}: {judged:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+/// The row of host 13 was typed as a second row of host 12, with its key rows under 13. The repair keeps every value
+/// of that row and both keys, and one that leaves the host out names it.
+#[test]
+fn under_uncompared_a_host_whose_number_was_typed_over_comes_back_with_its_row_and_its_keys() {
+    let scratch = Scratch::new("check-uncompared-doubled-host");
+    let config = scratch.config(|_| {});
+    scratch.directory(|d| {
+        third_host(d);
+        d["version"] = json!(6);
+        d["hosts"][2]["host"] = json!(12);
+    });
+    let fix = |edit: &dyn Fn(&mut Value)| {
+        let next = candidate(&scratch, |d| {
+            third_host(d);
+            d["version"] = json!(7);
+            edit(d);
+        });
+        super::check(&config, &next, &UNCOMPARED)
+    };
+    let host = Host::new(13).unwrap();
+    let added = [Unkept::Added(host)];
+    let keyed = |list| [Unkept::Changed(host, vec![list])];
+    let values = [
+        ("instance", json!("i-0000000000000000e")),
+        ("partition", json!(4)),
+        ("color", json!(1)),
+        ("state", json!("draining")),
+    ];
+    for (field, value) in values {
+        let refused = fix(&|d| d["hosts"][2][field] = value.clone()).unwrap_err();
+        assert_eq!(unkept(&refused), added, "{field}");
+    }
+    for (list, name) in [
+        ("report_keys", "report key"),
+        ("request_keys", "request key"),
+    ] {
+        let refused = fix(&|d| d[list][2]["key"] = json!(NEW_KEY)).unwrap_err();
+        assert_eq!(unkept(&refused), keyed(name), "{list}");
+    }
+    let lost = fix(&|d| without(d, 13)).unwrap().to_string();
+    let phrase = "; the candidate has 4 rows of hosts and shards where the failing file has 5, and leaves out a row \
+                  of host 12 with instance i-0000000000000000d";
+    assert!(lost.ends_with(phrase), "{lost}");
+}
+
 #[test]
 fn a_repair_at_or_below_the_version_of_the_file_it_replaces_is_refused_under_both_words() {
     let scratch = Scratch::new("check-repair-version");
