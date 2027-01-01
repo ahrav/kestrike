@@ -595,6 +595,12 @@ fn a_report_basis_bring_up_under_a_closed_authority_ends_held_at_the_next_turn()
             if turned != Rising::Initializing {
                 break;
             }
+            assert!(
+                owner.readiness().initializing() && control.outstanding() > 0,
+                "a turn of the closed authority waits for commands at the device alone: {:?} with {} out",
+                owner.readiness(),
+                control.outstanding()
+            );
             turned = stepped(&gate, &mut owner, &mut now);
         }
         assert_eq!(
