@@ -32,7 +32,8 @@ pub struct Sizing {
     pub placed_bytes: u64,
     /// The most objects of `placed_bytes` at rest.
     pub rest: u64,
-    /// The most objects over which two capture passes leave the region room for all that the owner can seal.
+    /// The most objects over which two capture passes leave the region room for all that the owner can seal: the region
+    /// that a start lays out for that many keys, or the one of a volume that stands.
     pub carried: u64,
     /// The blocks a second that two passes over `keys_max` objects leave room for, and the most that the owner seals.
     pub blocks: (u64, u64),
@@ -191,17 +192,30 @@ impl Sizing {
             short_open_writes: plan.short_open_writes(),
             blocks,
             uploads,
-            carried: most_carried(config.clone(), mapped, plan),
+            carried: most_carried(config.clone(), mapped, plan, stands),
         })
     }
 }
 
-/// [`Sizing::carried`], by the pass and the rate that a start counts for other values of `keys_max`.
-fn most_carried(mut config: Config, mapped: Option<&NvmeBinding>, mut plan: Plan) -> u64 {
+/// [`Sizing::carried`], by the region, the pass and the rate that a start counts for other values of `keys_max`. A start
+/// lays out the next longer region at a count that the shorter one does not carry, so the count has one edge.
+fn most_carried(
+    mut config: Config,
+    mapped: Option<&NvmeBinding>,
+    mut plan: Plan,
+    stands: bool,
+) -> u64 {
     let mut most = 0;
     for bit in (0..u32::BITS).rev() {
         config.keys_max = most | 1 << bit;
         plan.region.1 = AskedRegion::of(&config, mapped);
+        plan.region.0.most = plan.region.1.region;
+        let laid = match stands {
+            true => Some(plan.layout),
+            false => Plan::laid(&config, plan.region.0),
+        };
+        let Some(layout) = laid else { continue };
+        plan.layout = layout;
         if plan.region_blocks_a_second() >= plan.region.1.sealed {
             most = config.keys_max;
         }
