@@ -146,10 +146,10 @@ fn play(case: Narrow, slots: u64) -> Seen {
 /// slots: with the room of a bound at one time, in pieces of a frame, and in 12 pieces where nothing has to
 /// go in one write; from each slot of the bound on; and with a third more. A host asks where it heard
 /// nothing for a bound, and back where it is asked. The case checks for 6 to 21 asks sent in 240 slots. In
-/// these plays, whose frames have no body, a frame at once goes within three bounds; the text of the module
-/// says where the observed limit was four. The answer comes two slots behind the ask, and the next ask is
-/// made a bound later and gone two bounds behind that, so there are six at least. Each host has an offer
-/// that came back while an ask waited and is given up. It changes none of that.
+/// these plays, whose frames have no body, a frame at once goes within three bounds. The answer comes
+/// two slots behind the ask, and the next ask is made a bound later and gone two bounds behind that,
+/// so there are six at least. Each host has an offer that came back while an ask waited and is given
+/// up. It changes none of that.
 #[test]
 fn room_for_one_of_each_in_a_bound_carries_all_three() {
     for (room, frames) in [(ROOM, 3), (ROOM + 47, 4)] {
