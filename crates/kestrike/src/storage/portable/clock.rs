@@ -66,11 +66,11 @@ pub enum Untrusted {
     MarkerUnavailable,
     /// The hypervisor's disruption marker differs from the one the source recorded.
     MarkerMismatch,
-    /// A boot-time offset bracket has shown a suspend, and the snapshot shows no write at or after the provider's floor: its `as_of` is earlier than the floor, or it is the snapshot that a reading last found ahead of the clock. The cause dates no write: it says that a suspend was detected and that the snapshot's freshness is not shown.
+    /// A boot-time offset bracket has shown a suspend, and the snapshot shows no write at or after the provider's floor: its `as_of` is earlier than the floor, or it is the snapshot that a reading last found ahead of the clock or the one whose judgment last set the floor. The cause dates no write: it says that a suspend was detected and that the snapshot's freshness is not shown.
     Suspended,
     /// Every attempt failed and no consistent snapshot was ever read.
     NoSnapshot,
-    /// The snapshot shows no write at or after the provider's floor: its `as_of` is earlier than the floor, or it is the snapshot that a reading last found ahead of the clock.
+    /// The snapshot shows no write at or after the provider's floor: its `as_of` is earlier than the floor, or it is the snapshot that a reading last found ahead of the clock or the one whose judgment last set the floor.
     NoWriterUpdate,
     /// Every suspend bracket was wider than the provider's validated limit, or a clock read failed.
     UnboundedBracket,
