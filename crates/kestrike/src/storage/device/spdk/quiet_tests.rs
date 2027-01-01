@@ -839,6 +839,19 @@ fn registers_that_read_all_zeroes_are_refused_at_the_capabilities_with_nothing_w
     assert_eq!(left.log, ORDER[..5]);
 }
 
+/// Step 5: a capabilities' low word that reads a timeout and no queue size is no controller's either. The word is `0x0100_0000`, a timeout field of 1 over a queue size of zero, beside the configuration and the status of a killed owner's controller: a proof that judged the queue size under a mask that took in the timeout's bits would read the word for a controller's, go on to the configuration and write the disable. The proof ends at the capabilities, ahead of its read of the configuration.
+#[test]
+fn a_capabilities_low_word_with_a_timeout_and_no_queue_size_is_refused_ahead_of_the_configuration()
+{
+    let scene = Scene {
+        capabilities: 0x0100_0000,
+        ..Scene::killed()
+    };
+    let why = "the capabilities' low word reads no queue size";
+    let left = refuses(scene, (Step::Registers, why), &[]);
+    assert_eq!(left.log, ORDER[..5]);
+}
+
 /// Step 6, the first wait: an enabled controller whose ready never sets is refused when the wait has taken its count of reads, 1,000 reads 10 ms apart on the scripted clock, with nothing written.
 #[test]
 fn a_ready_that_never_sets_is_refused_at_the_wait_s_count_with_nothing_written() {
