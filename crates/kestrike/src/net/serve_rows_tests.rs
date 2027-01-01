@@ -14,7 +14,7 @@ use crate::storage::owner_fixture::{Device, arena, storage_reading_ahead_by};
 use crate::storage::{EngineBudget, EngineBudgetExceeded, MAX_READ_AHEAD};
 
 use super::{
-    Answer, GetOutcome, Manifest, ReplyBound, ServeConfig, ServeCore, Terminal, WireRequest,
+    Answer, GetOutcome, Manifest, Out, ReplyBound, ServeConfig, ServeCore, Terminal, WireRequest,
 };
 
 type Chunk = Box<[u8]>;
@@ -595,7 +595,7 @@ fn negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_
     a_ring_queues_one_live_answer_for_a_request_behind_every_poll();
 }
 
-/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages, and that count is held to the row's own figures: the lesser of the peer's tokens and, for a shaped core, of the fragments whose bytes a full bucket holds. Each frame the run offers its send is held to the body: it is the DATA fragment of its place in the run, at that fragment's offset, of that fragment's length and with that fragment's bytes. The body marks each fragment with its ordinal, the short last one too, so no two fragments hold the same bytes. A handoff that gave a staged fragment another fragment's frame, the one ahead of a short last fragment in that fragment's place among them, fails at the frame's index or its length; one that kept a frame's header and length and took its bytes from another place of the body, the start of the one retained chunk among them, fails at the frame's bytes. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of the bytes that those frames handed over, the link's and the header's with each payload's as the send read it. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over three bodies. The first two end in a fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second with room left, so those of its shaped rows that have a token for each fragment stage the short one, and those among them whose send takes fewer leave it to the refund. The sixteen frames of the third sum to the bucket's size to the byte, fifteen of 8,426 bytes and one of 4,682, so a shaped row with a token for each stages the last frame on a bucket that holds its bytes and none more: a shaper that asked for a byte beyond a frame's own leaves that frame for a refill and fails the row.
+/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages, and that count is held to the row's own figures: the lesser of the peer's tokens and, for a shaped core, of the fragments whose bytes a full bucket holds. Each frame the run offers its send is held to the body, in the poll that stages the run and in the later poll that offers again what the send left: it goes to the peer of the GET, it is the DATA fragment of its ordinal in the body, at that fragment's offset, of that fragment's length and with that fragment's bytes. The body marks each fragment with its ordinal, the short last one too, so no two fragments hold the same bytes. A handoff that gave a staged fragment another fragment's frame, the one ahead of a short last fragment in that fragment's place among them, fails at the frame's index or its length; one that kept a frame's header and length and took its bytes from another place of the body, the start of the one retained chunk among them, fails at the frame's bytes; and one that counted an offset from the start of its batch fails at the frames offered again. The buckets behind the send are stated from the frames that left and by no refund: the pacer of the GET's peer holds its burst less a token for each of them, the other peer's pacer holds its whole burst, and the shaper stands as the one the core began with behind one charge of the bytes that those frames handed over, the link's and the header's with each payload's as the send read it. Each row runs once for each of the core's two peers, so a refund that went to the first peer's pacer whichever peer the frame was for fails the second peer's rows whose send left a staged frame. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over four bodies. The first two end in a fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second with room left, so those of its shaped rows that have a token for each fragment stage the short one, and those among them whose send takes fewer leave it to the refund. The sixteen frames of the third sum to the bucket's size to the byte, fifteen of 8,426 bytes and one of 4,682, so a shaped row with a token for each stages the last frame on a bucket that holds its bytes and none more: a shaper that asked for a byte beyond a frame's own leaves that frame for a refill and fails the row. The fourth body is one byte longer, so its last frame asks 4,683 bytes of a bucket that holds 4,682 behind the fifteen: no shaped row stages it, and a shaper that let a frame overdraw the bucket by a byte fails the row at the count of fifteen, which the frames' sizes give and no shaper.
 #[test]
 fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at_the_refused_one() {
     assert_eq!(
@@ -621,9 +621,14 @@ fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at
         charged_rows(exact) > 0,
         "a shaped row whose sixteen frames use the bucket to the byte stages the last of them"
     );
+    assert_eq!(
+        charged_rows(exact + 1),
+        0,
+        "no shaped row stages a sixteenth frame that asks one byte more than the bucket holds behind fifteen"
+    );
 }
 
-/// The rows of the case above over a body of `body` bytes, whose last fragment is a short one. Returns how many shaped rows staged that last fragment and left it to the refund.
+/// The rows of the case above over a body of `body` bytes, whose last fragment is a short one, each row for each of the core's two peers. Returns how many shaped rows staged that last fragment and left it to the refund.
 fn charged_rows(body: u32) -> usize {
     let now = Shaper::CONTROL_US;
     let count = body.div_ceil(FRAGMENT_LEN);
@@ -649,7 +654,7 @@ fn charged_rows(body: u32) -> usize {
         body_len: body,
     };
     let mut short = 0;
-    for shaped in [false, true] {
+    for (shaped, peer) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
         for tokens in 1..=u64::from(count) + 1 {
             for sent in [0, 1, 7, 8, 9, 13, usize::MAX] {
                 let config = ServeConfig {
@@ -669,7 +674,11 @@ fn charged_rows(body: u32) -> usize {
                 }
                 let mut pacer = Pacer::new(config.rate_per_sec, tokens, now);
                 let unspent = shaper;
-                let GetOutcome::Read { id, .. } = core.get(session(64), &get(1, 1, 64), now) else {
+                let reader = Admitted {
+                    peer: PeerId(peer),
+                    ..session(64)
+                };
+                let GetOutcome::Read { id, .. } = core.get(reader, &get(1, 1, 64), now) else {
                     panic!("premise: the GET starts a read");
                 };
                 core.read_started(id);
@@ -679,33 +688,15 @@ fn charged_rows(body: u32) -> usize {
                     let len = (body - index * FRAGMENT_LEN).min(FRAGMENT_LEN);
                     (FRAME_OVERHEAD + HEADER_LEN) as u64 + u64::from(len)
                 };
-                let case =
-                    format!("{count} fragments, shaped {shaped}, {tokens} tokens, {sent} sent");
+                let case = format!(
+                    "{count} fragments, shaped {shaped}, peer {peer}, {tokens} tokens, {sent} sent"
+                );
                 // The bytes each offered frame hands over, in the order the send reads them: the link's and the header's with the payload's.
                 let mut offered = Vec::new();
                 let taken = core.poll(now, BATCH as usize, |frames| {
                     for frame in frames {
                         let place = offered.len() as u32;
-                        let start = (place * FRAGMENT_LEN) as usize;
-                        let end = (start + FRAGMENT_LEN as usize).min(stored.len());
-                        let fragment = &stored[start..end];
-                        let carried: usize = frame.payload.iter().map(|piece| piece.len()).sum();
-                        assert_eq!(
-                            (
-                                frame.header.kind,
-                                frame.header.index,
-                                frame.header.offset,
-                                frame.header.datagram_len as usize,
-                                carried
-                            ),
-                            (Kind::Data, place, start as u64, fragment.len(), fragment.len()),
-                            "{case}: frame {place} of the run is the DATA fragment of its place, at its offset, and its header and its payload have that fragment's length"
-                        );
-                        assert!(
-                            frame.payload.iter().flat_map(|piece| piece.bytes()).eq(fragment),
-                            "{case}: frame {place} of the run carries its fragment's bytes"
-                        );
-                        offered.push((FRAME_OVERHEAD + HEADER_LEN + carried) as u64);
+                        offered.push(handed_over(&frame, reader.peer, place, &stored, &case));
                     }
                     offered.len().min(sent)
                 });
@@ -731,34 +722,80 @@ fn charged_rows(body: u32) -> usize {
                 );
                 short += usize::from(shaped && staged == count as usize && taken < staged);
                 let egress: u64 = offered[..taken].iter().sum();
+                let full = tokens * 1_000_000;
                 assert_eq!(
-                    core.serve.pacers[0].parts(),
                     (
-                        config.rate_per_sec,
-                        tokens * 1_000_000,
-                        (tokens - taken as u64) * 1_000_000,
-                        now
+                        core.serve.pacers[usize::from(peer)].parts(),
+                        core.serve.pacers[usize::from(1 - peer)].parts()
                     ),
-                    "{case}: the pacer's rate, its burst and its tokens in millionths, and the time of its last refill"
+                    (
+                        (
+                            config.rate_per_sec,
+                            full,
+                            (tokens - taken as u64) * 1_000_000,
+                            now
+                        ),
+                        (config.rate_per_sec, full, full, now)
+                    ),
+                    "{case}: each pacer's rate, its burst and its tokens in millionths, and the time of its last refill, the GET's peer's first and then the other peer's, which stays full"
                 );
                 let mut charged = unspent;
                 assert!(charged.take(now, egress), "{case}");
                 assert_eq!(core.serve.shaper, charged, "{case}");
                 core.check_indexes();
-                // A bucket full again admits the rest from the first fragment that did not leave.
+                // A bucket full again admits the rest from the first fragment that did not leave, and each frame it offers again is its fragment of the body.
                 let later = now + Shaper::CONTROL_US;
-                let mut next = None;
+                let mut again = taken as u32;
                 core.poll(later, BATCH as usize, |frames| {
-                    next = frames.next().map(|frame| frame.header.index);
+                    for frame in frames {
+                        handed_over(&frame, reader.peer, again, &stored, &case);
+                        again += 1;
+                    }
                     0
                 });
                 assert_eq!(
-                    next,
-                    (taken < count as usize).then_some(taken as u32),
-                    "{case}"
+                    again > taken as u32,
+                    taken < count as usize,
+                    "{case}: the later poll offers again from the first fragment that did not leave, where one is left"
                 );
             }
         }
     }
     short
+}
+
+/// Holds `frame`, the offer of fragment `ordinal` of the body `stored` to `peer`, to that fragment: it goes to that peer, it is the DATA frame of that index, at that fragment's offset, its header and its payload pieces have that fragment's length, and the pieces carry that fragment's bytes. Returns the bytes the frame hands over: the link's and the header's with its payload's.
+fn handed_over(frame: &Out<'_, '_>, peer: PeerId, ordinal: u32, stored: &[u8], case: &str) -> u64 {
+    let start = (ordinal * FRAGMENT_LEN) as usize;
+    let end = (start + FRAGMENT_LEN as usize).min(stored.len());
+    let fragment = &stored[start..end];
+    let carried: usize = frame.payload.iter().map(|piece| piece.len()).sum();
+    assert_eq!(
+        (
+            frame.peer,
+            frame.header.kind,
+            frame.header.index,
+            frame.header.offset,
+            frame.header.datagram_len as usize,
+            carried
+        ),
+        (
+            peer,
+            Kind::Data,
+            ordinal,
+            start as u64,
+            fragment.len(),
+            fragment.len()
+        ),
+        "{case}: the frame offered for fragment {ordinal} goes to the GET's peer and is the DATA frame of that fragment, at its offset, and its header and its payload have that fragment's length"
+    );
+    assert!(
+        frame
+            .payload
+            .iter()
+            .flat_map(|piece| piece.bytes())
+            .eq(fragment),
+        "{case}: the frame offered for fragment {ordinal} carries that fragment's bytes"
+    );
+    (FRAME_OVERHEAD + HEADER_LEN + carried) as u64
 }
