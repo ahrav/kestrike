@@ -171,6 +171,12 @@ fn placed(directory: &HeldDirectory, name: &str, bytes: &[u8]) -> io::Result<()>
     }
 }
 
+/// Whether `name` is a request's or an answer's name in the exchange's directory, by what it opens with: the
+/// entries an owner's side removes at its start, staging entries of either among them (NOTHING-OLDER).
+pub(crate) fn exchanged(name: &[u8]) -> bool {
+    name.starts_with(REQUEST.as_bytes()) || name.starts_with(ANSWER.as_bytes())
+}
+
 /// One side's hold on the exchange's directory, with the user its files are held to.
 #[derive(Debug)]
 pub struct Exchange {
@@ -212,9 +218,6 @@ impl Exchange {
             _ => {}
         }
         let begun = Self::held(state)?;
-        let exchanged = |name: &[u8]| {
-            name.starts_with(REQUEST.as_bytes()) || name.starts_with(ANSWER.as_bytes())
-        };
         for name in begun.directory.names_where(exchanged)? {
             match begun.directory.unlink(&name) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
