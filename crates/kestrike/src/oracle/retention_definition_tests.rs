@@ -266,12 +266,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 6_674,
+        histories: 6_702,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 228,
+        other_key_rule: 229,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -352,6 +352,14 @@ const NAMED: &[Named] = &[
     ("A1w? A2? 0<A m@5 (1B3?~@1 T<0 )1", LOST, 3),
     ("A1? 0<A m@5 (1B3?~@1 T<0 )1", LOST, 2),
     ("A3? 0<A (1hA@9 x3-5? (2A5?~@5 )1 T<0 )2 m@3", LOST, 2),
+    // The other key's sample has the first invalidation ahead of the plain attempt and the
+    // witnessed one past its deadline. So the plain one landed, and the last invalidation
+    // may have covered it. The account's word on it stands in `retention_order_tests`.
+    (
+        "(1x* (2A2?@7 )1 C1?@5 )2 A3w?<5 0<A x2? T<0",
+        PASS,
+        0,
+    ),
     // A use of a live-only entry beside an attempt of the activated tenure, which
     // the capture refuses.
     ("A1w? 0<A T<0 A2?<5 hA@7", LIVE_ONLY, 5),
@@ -913,11 +921,11 @@ fn the_account_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Accounts {
-        histories: 2_096,
+        histories: 2_118,
         parted: 0,
-        bound: 519,
+        bound: 540,
         bound_parted: 0,
-        told: 5_314,
+        told: 5_336,
         told_parted: 0,
     };
     assert_eq!(accounts, registered);

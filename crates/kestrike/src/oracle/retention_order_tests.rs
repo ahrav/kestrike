@@ -177,6 +177,8 @@ fn the_account_reads_each_member_from_the_orders_of_its_key() {
         ("(1x* B1? (2A2? )1 )2 hB 0<A x2 T<0", members(0)),
         // Another key's sample orders the two as the hit does.
         ("(1x* (2A2?@7 )1 C1?@5 )2 0<A x2? T<0", unknown(6)),
+        // The same with a witnessed attempt that the sample puts past its deadline.
+        ("(1x* (2A2?@7 )1 C1?@5 )2 A3w?<5 0<A x2? T<0", unknown(7)),
         // That sample can also put the one landing without the witness past its
         // deadline, and the entry is live-only.
         ("C1?@5 A2?<5 A3w? 0<A x2? T<0", members(0)),
