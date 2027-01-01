@@ -2,7 +2,8 @@
 //! the engine client's session to a real owner, with no device of that host bound to a user-space
 //! driver. Its four entry points are ignored by default and run by hand on the client host, as any
 //! user that can read the carried files: `fill` writes the keys of the exercise's text and reads one
-//! back, `write` keeps writing to the owner until its first PUT that is not published, `check`
+//! back, `write` keeps writing to the owner until its first PUT that is not confirmed published,
+//! `check`
 //! reads the keys back and prints the `RESULT` line, and `read` asks for the keys in turn across a
 //! kill of the owner's serving child and writes no key. Each body is a function over the transport
 //! and a pump, and the plain cases below run the same bodies against made owners on the loopback,
@@ -84,14 +85,19 @@
 //! parent's passes, it filled a key, that key read back exact, and one such datagram or more left.
 //! A load whose objects hold two fragments, 16,384 bytes or more, sends one in every PUT. A fill
 //! that a stop ended ahead of its first PUT filled no key and read none back: its closing line says
-//! so and ends in `status=fail`. `write` runs the same load with no wait behind its
-//! last pass, prints each pass at its end with the time, and ends at its first PUT that is not
-//! published. Its closing line names that PUT's key, generation and outcome and two times of UTC by
-//! this host's clock, in microseconds: the end of the last turn of its last published PUT, and its own
-//! reading behind the PUT that was not published. It passes where one PUT or more was published. Both
-//! run under the parent's handler of `SIGTERM`, which ends a load in order. `check` reads the keys at
-//! the one owner and passes where it printed its result, as the parent's does. It runs under that
-//! handler as well and reads no flag, so a `SIGTERM` ends nothing there.
+//! so and ends in `status=fail`. `write` runs the same load with no wait behind its last pass,
+//! prints each pass at its end with the time, and ends at its first PUT that is not confirmed
+//! published: one that its client did not see published. The owner may hold such a PUT published
+//! all the same where its answer was lost, so no line calls it not published. The closing line
+//! names that PUT's key, generation and outcome and two times of UTC by this host's clock, in
+//! microseconds: the end of the last turn of its last PUT that was confirmed published, and its own
+//! reading behind the PUT that was not. It passes where one PUT or more was confirmed published,
+//! with one error apart: a PUT that ended published with another count of fragments supplied than
+//! its object has is a broken publication, which the closing line names as one and which fails the
+//! writer, also behind a confirmed PUT. Both run under the parent's handler of `SIGTERM`, which ends
+//! a load in order. `check` reads the keys at the one owner and passes where it printed its result,
+//! as the parent's does. It runs under that handler as well and reads no flag, so a `SIGTERM` ends
+//! nothing there.
 //!
 //! `read` opens its session as the others do and asks for the load's keys in turn, one GET at a time,
 //! the next behind the end of the last, and sends no PUT. Behind a GET that ended with no answer, an
@@ -751,9 +757,9 @@ fn filled<'m>(
 }
 
 /// The body of `write` over `transport`: the parent's load with no wait behind its last pass, each
-/// pass told at its end with the time, to the load's first PUT that is not published. The closing
-/// words name that PUT as the parent's load does, with this host's clock behind it, and the end of
-/// the last turn of the last PUT that was published. It passes where one PUT or more was published.
+/// pass told at its end with the time, to the load's end, with the closing words and the verdict of
+/// [`write_end`]: they hold this host's clock behind the load and the end of the last turn of the
+/// last PUT that was confirmed published.
 fn written<'m>(
     who: Who,
     (view, releases, sources): Memory<'m>,
@@ -781,7 +787,8 @@ fn written<'m>(
         }
     };
     // The load reads its request right ahead of each PUT and once behind its last pass: from its
-    // second reading on, the PUT ahead of the reading ended published, in the pump's last turn.
+    // second reading on, the PUT ahead of the reading ended published at its client, in the pump's
+    // last turn.
     let (readings, published) = (Cell::new(0u64), Cell::new(None));
     let read = || {
         if readings.replace(readings.get() + 1) > 0 {
@@ -797,31 +804,54 @@ fn written<'m>(
              {at}"
         ));
     };
-    let ended = loaded(&mut client, &mut pump, load, (wait_us, 0), read, told);
-    let (behind, signal) = (utc_micros(SystemTime::now()), signal());
-    let last = published
-        .get()
-        .map_or_else(|| "none".to_owned(), utc_micros);
-    let words = match &ended {
-        Err(line) => format!(
-            "write: ended at its first PUT that was not published: {}; its last published PUT \
-             ended at {last}; the PUT that was not published ended at {behind}",
-            line.strip_prefix("fill: ").unwrap_or(line)
-        ),
-        Ok(_) => {
-            let words = load_words(&ended, signal).replacen("fill:", "write:", 1);
-            format!("{words}; its last published PUT ended at {last}")
-        }
-    };
+    let ended = loaded_shown(&mut client, &mut pump, load, (wait_us, 0), read, told);
+    let (words, passed) = write_end(&ended, signal(), (published.get(), SystemTime::now()));
     let (report, transport) = client.close(pump.now_us());
     say(format!("close {report:?}"));
     let ended = format!("{words}; the session is closed");
-    let passed = published.get().is_some();
     Run {
         transport,
         ended,
         passed,
     }
+}
+
+/// The closing words of a writer whose load ended as `ended`, and whether it passes. `signal` names
+/// the stop that was asked for, `last` is the end of the last turn of the last PUT that the client
+/// saw published, and `behind` this host's clock behind the load. An error of the load is told by
+/// what it shows ([`Unpublished`]). A PUT that the client did not see published is one that was not
+/// confirmed published: the owner may hold it published where its answer was lost, so no word calls
+/// it not published. A PUT that ended published with other fragments than its object's is a broken
+/// publication. The writer passes where one PUT or more was confirmed published and the load's
+/// error, where it has one, shows no broken publication.
+fn write_end(
+    ended: &Result<Ended, (Unpublished, String)>,
+    signal: &str,
+    (last, behind): (Option<SystemTime>, SystemTime),
+) -> (String, bool) {
+    let confirmed = last.map_or_else(|| "none".to_owned(), utc_micros);
+    let confirmed = format!("its last confirmed published PUT ended at {confirmed}");
+    let words = match ended {
+        Err((shows, line)) => {
+            let put = match shows {
+                Unpublished::Unconfirmed => "PUT that was not confirmed published",
+                Unpublished::Broken => "PUT whose publication is broken",
+            };
+            let (line, behind) = (
+                line.strip_prefix("fill: ").unwrap_or(line),
+                utc_micros(behind),
+            );
+            format!(
+                "write: ended at its first {put}: {line}; {confirmed}; the {put} ended at {behind}"
+            )
+        }
+        Ok(ended) => {
+            let words = load_words(&Ok(*ended), signal).replacen("fill:", "write:", 1);
+            format!("{words}; {confirmed}")
+        }
+    };
+    let broken = matches!(ended, Err((Unpublished::Broken, _)));
+    (words, last.is_some() && !broken)
 }
 
 /// The body of `check` over `transport`: the parent's check of `load` at the one owner, with the
@@ -1310,7 +1340,8 @@ fn fill() {
 }
 
 /// Keeps writing the keys of the parent's text to the owner at `KESTRIKE_PEER` through a kernel UDP
-/// socket, to its first PUT that is not published (the module's text states the words and the lines).
+/// socket, to its first PUT that is not confirmed published (the module's text states the words and
+/// the lines).
 #[test]
 #[ignore = "needs a real owner: the client host's data address and base port named by KESTRIKE_OBSERVER, the serving owner's by KESTRIKE_PEER, the lab owner's key file named by KESTRIKE_PRINCIPAL_KEYS and the KESTRIKE_EXERCISE_* values of the module's text"]
 fn write() {
@@ -1891,16 +1922,17 @@ fn a_wrong_key_opens_no_session_and_no_line_holds_the_key() {
 
 /// The owner's first peer holds no PUT grant. Its writer ends at its first PUT, and its closing line
 /// names that PUT's key and generation and the status the owner turned it down with, says that no PUT
-/// was published, and fails. A line that gave the outcome's class alone would hold no status word.
+/// was confirmed published, and fails. A line that gave the outcome's class alone would hold no
+/// status word.
 #[test]
 fn a_principal_with_no_put_grant_is_turned_down_with_its_status_word() {
     made(0, &Cell::new(false), |who, memory, transport, pump, _| {
         let load = (&load_of(2, 2), SIM_WAIT_US);
         let run = written(who, memory, transport, pump, load, never(), &mut |_| ());
         let (line, passed) = run.closed();
-        let opens = "write: ended at its first PUT that was not published: key 2 generation 7: \
-                     Failed(PermissionDenied); its last published PUT ended at none; the PUT \
-                     that was not published ended at ";
+        let opens = "write: ended at its first PUT that was not confirmed published: key 2 \
+                     generation 7: Failed(PermissionDenied); its last confirmed published PUT \
+                     ended at none; the PUT that was not confirmed published ended at ";
         let none = "; the session is closed; the socket is \
                     closed; ";
         assert!(
@@ -1957,16 +1989,16 @@ fn behind<'l>(line: &'l str, ahead: &str) -> &'l str {
 }
 
 /// A writer of three passes over two keys, against an owner that hears nothing from the load's fourth
-/// reading on. Three PUTs are published and the fourth, key 3 of the second pass, is not: the writer
-/// tells the first pass alone, ends at that PUT with its key, generation and outcome, and passes. Its
-/// two times are dates of UTC in microseconds; a line in whole seconds has another form. The time of
-/// the last published PUT stands at or behind the end of the pump's turn in which that PUT returned,
-/// which the fixture keeps, and at or ahead of the clock at the load's next reading; the time of the
-/// PUT that was not published stands behind that reading. A writer that stamped ahead of its turn,
-/// one that kept its first published PUT's time, and one that read the end ahead of the PUT that
-/// fails each break that order. The
-/// conversion is held to four instants worked with the calendar by hand: the epoch's first, the two
-/// sides of a leap day, a last second of a year, and the microseconds beside each.
+/// reading on. Three PUTs are confirmed published and the fourth, key 3 of the second pass, is not:
+/// the writer tells the first pass alone, ends at that PUT with its key, generation and outcome, and
+/// passes. Its two times are dates of UTC in microseconds; a line in whole seconds has another form.
+/// The time of the last confirmed PUT stands at or behind the end of the pump's turn in which that
+/// PUT returned, which the fixture keeps, and at or ahead of the clock at the load's next reading;
+/// the time of the PUT that was not confirmed stands behind that reading. A writer that stamped
+/// ahead of its turn, one that kept its first confirmed PUT's time, and one that read the end ahead
+/// of the PUT that fails each break that order. The conversion is held to four instants worked with
+/// the calendar by hand: the epoch's first, the two sides of a leap day, a last second of a year,
+/// and the microseconds beside each.
 #[test]
 fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds() {
     let at = |seconds, micros: u32| {
@@ -2002,16 +2034,16 @@ fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds(
             say,
         );
         let (line, passed) = run.closed();
-        let opens = "write: ended at its first PUT that was not published: key 3 generation 8: \
-                     Unknown; its last published PUT ended at ";
+        let opens = "write: ended at its first PUT that was not confirmed published: key 3 \
+                     generation 8: Unknown; its last confirmed published PUT ended at ";
         assert!(passed && line.starts_with(opens), "{line}");
         let told = "write: pass 0 at generation 7 published whole, its last PUT ended at ";
         assert!(
             lines[0].starts_with(told) && lines[1].starts_with("close "),
             "{lines:?}"
         );
-        let ended = behind(&line, "the PUT that was not published ended at ");
-        let published = behind(&line, "its last published PUT ended at ");
+        let ended = behind(&line, "the PUT that was not confirmed published ended at ");
+        let published = behind(&line, "its last confirmed published PUT ended at ");
         for time in [ended, published, &lines[0][told.len()..]] {
             let form: String = time
                 .chars()
@@ -2631,4 +2663,89 @@ fn a_fill_that_is_stopped_ahead_of_its_first_put_fails() {
         let read = lines.iter().any(|line| line.contains("read back"));
         assert!(!read && full == 0, "{lines:?}");
     });
+}
+
+/// A writer of two passes over two keys whose owner's side sends, from the load's fourth reading on,
+/// every datagram of a PUT but its last: the owner takes the second pass's second PUT whole and
+/// publishes it, and its answer never comes. The writer's client does not know that PUT's outcome,
+/// and its closing line says that the PUT was not confirmed published, names the last PUT that was,
+/// and passes, since three PUTs were confirmed. A read through a new session then gives that key's
+/// object of that pass exact: the PUT stands. A line that called such a PUT not published would say
+/// more than its client knows, of an object that the owner serves.
+#[test]
+fn a_put_whose_answer_is_lost_is_told_as_not_confirmed_published_and_stands() {
+    made(
+        1,
+        &Cell::new(false),
+        |who, memory, transport, pump, held| {
+            let ((view, releases, sources), load) = (
+                memory,
+                Load {
+                    passes: 2,
+                    ..load_of(2, 2)
+                },
+            );
+            let (readings, sent) = (Cell::new(0), Cell::new(0));
+            let asked = || {
+                // The owners' side sent as many datagrams for the PUT behind the third reading as it
+                // sends for the next: all but the last of them come.
+                let (reading, now) = (readings.replace(readings.get() + 1), held.sent.get());
+                if reading == 3 {
+                    held.cap.set(Some(now + (now - sent.get()) - 1));
+                }
+                sent.set(now);
+                false
+            };
+            let (stop, memory) = ((asked, || "SIGTERM"), (view, releases, sources));
+            let waits = (&load, SIM_WAIT_US);
+            let run = written(who, memory, transport, pump, waits, stop, &mut |_| ());
+            let (passed, ended) = (run.passed, run.ended.clone());
+            let opens = "write: ended at its first PUT that was not confirmed published: key 3 \
+                     generation 8: Unknown; its last confirmed published PUT ended at ";
+            let unconfirmed = "; the PUT that was not confirmed published ended at ";
+            assert!(
+                passed && ended.starts_with(opens) && ended.contains(unconfirmed),
+                "{ended}"
+            );
+            assert!(!ended.contains("not published"), "{ended}");
+            held.cap.set(None);
+            let opened = carried_client(who, view, releases, Box::default(), run.transport, pump);
+            let mut client = opened.map_err(|(_, cause)| cause).expect("a session");
+            let second = Load {
+                generation: 8,
+                ..load
+            };
+            let read = super::read(&mut client, pump, &second, 3, SIM_WAIT_US);
+            assert_eq!(read, Read::Exact, "the PUT whose answer was lost");
+        },
+    );
+}
+
+/// A PUT that ended published with 2 of its object's 3 fragments supplied is a broken publication,
+/// by the value that the load's error holds and not by its words, and an outcome that is unknown is
+/// a PUT that is not confirmed. The writer's end over a broken publication names it as one, with
+/// both times, and fails although a PUT was confirmed ahead of it: a writer whose verdict read the
+/// confirmed PUT alone would pass a load that published a part of an object. The same end over a
+/// PUT that is not confirmed passes behind a confirmed PUT, as an interruption does, and fails
+/// where none was confirmed.
+#[test]
+fn a_broken_publication_fails_the_writer_behind_a_confirmed_put() {
+    let broken = "Published with 2 of 3 fragments supplied".to_owned();
+    let shown = put_shown(UploadOutcome::Published, 2, 3);
+    assert_eq!(shown, Err((Unpublished::Broken, broken.clone())));
+    let unknown = Err((Unpublished::Unconfirmed, "Unknown".to_owned()));
+    assert_eq!(put_shown(UploadOutcome::Unknown, 3, 3), unknown);
+    assert_eq!(put_shown(UploadOutcome::Published, 3, 3), Ok(()));
+    let at = |seconds| std::time::UNIX_EPOCH + Duration::new(seconds, 0);
+    let line = |words: &str| format!("fill: key 3 generation 8: {words}");
+    let ended = Err((Unpublished::Broken, line(&broken)));
+    let (words, passed) = write_end(&ended, "SIGTERM", (Some(at(7)), at(9)));
+    let names = "write: ended at its first PUT whose publication is broken: key 3 generation 8: \
+                 Published with 2 of 3 fragments supplied; its last confirmed published PUT ended \
+                 at 1970-01-01T00:00:07.000000Z; the PUT whose publication is broken ended at \
+                 1970-01-01T00:00:09.000000Z";
+    assert_eq!((words.as_str(), passed), (names, false));
+    let ended = Err((Unpublished::Unconfirmed, line("Unknown")));
+    assert!(write_end(&ended, "SIGTERM", (Some(at(7)), at(9))).1);
+    assert!(!write_end(&ended, "SIGTERM", (None, at(9))).1);
 }
