@@ -357,8 +357,8 @@ pub(super) fn written(stream: &mut dyn Write, bytes: &[u8], code: u8) -> io::Res
 /// directories and ignores `SIGXFSZ` for observer writes. The observer timeout bounds the lock wait.
 /// A role whose receipt's path a reader of its line `receipt: <path>` would not get back whole
 /// is refused as such a preparation error: a line end or bytes that are no UTF-8 in the resolved
-/// artifacts path, in `--run-id`, in `GITHUB_RUN_ID` or `GITHUB_RUN_ATTEMPT` of the environment,
-/// or in the name of the profile or of the role.
+/// artifacts path, in `--run-id`, or in `GITHUB_RUN_ID` or `GITHUB_RUN_ATTEMPT` of the
+/// environment, or a line end in the name of the profile or of the role.
 /// Behind a successful preparation `run` records SIGTERM and SIGINT into its interrupt, refuses an
 /// ignored SIGCHLD, marks each inherited descriptor above 2 close-on-exec, and runs the role with the
 /// rows `registry` returns for the manifest's `profiles`; an `Err` of `registry` is the role's first

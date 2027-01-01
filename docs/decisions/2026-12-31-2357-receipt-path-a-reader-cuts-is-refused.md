@@ -7,7 +7,8 @@ or bytes that are no UTF-8 (`announceable` of
 `crates/kestrike-tools/src/hardware_run/entry.rs`). The inputs are
 those of which the run directory's path is made: the resolved artifacts
 path, `--run-id`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` of the
-role's environment, and the names of the profile and the role.
+role's environment, and the names of the profile and the role, each
+refused for such a code point alone.
 
 Reason: a role ends by writing `receipt: ` and the bytes of
 `<run directory>/receipt.json` to its standard error, and two readers
@@ -100,8 +101,15 @@ What the check does not cover:
 - What else stands in a role's output. The sweep takes the first line
   that begins `receipt: ` and the controller the last, whatever wrote
   it.
-- A sweep's own start. The sweep applies no check of these characters
-  ahead of its first role; each role it starts refuses its own inputs.
+- A sweep's own start. Ahead of its first role the sweep refuses the
+  ten code points and bytes that are no UTF-8 in `GITHUB_RUN_ID` and
+  `GITHUB_RUN_ATTEMPT`, and only where it builds its episode's name
+  from the two, which it does where `KESTRIKE_EPISODE` is unset or
+  empty and `GITHUB_RUN_ID` is not: it holds that name to ASCII
+  letters, digits, `.`, `_` and `-` (`admit` of
+  `crates/kestrike-tools/src/hardware_run/sweep.rs`). It reads the
+  artifacts path for none of them. Each role it starts refuses its own
+  inputs.
 - The line `artifact: <path>` of the test runs outside the hardware
   lane, and the fault controller's own `receipt: ` line.
 
