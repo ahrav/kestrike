@@ -5496,7 +5496,7 @@ terminal ended are lost the same way, durable as they were:
 | `TransferKeepsRecord` | In the phases `sealed` and `transferred` the record's cut, checkpoint and chain, and whether it names a checkpoint, are as the stop of all mutations left them, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end can rise in that interval, is no part of it. The property holds of the schedules of `drainStep`: `landAsked`, which that scheduler leaves out, writes the record in `sealed` where a Publish stands asked and not landed at the stop. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. `certify-moves-sealed-cut` breaks it at the certify behind the stop. |
 | `DrainLossAccountsDamage` | It speaks behind a host loss that ended a drain phase (`fillsStopped`, `published` or `sealed`), until the tenure that opens behind that loss acts in `serving`. The ghost `drainLoss` holds the phase, the cut, the head and the certified end at the loss. On members: where the loss ended `sealed` with the certified end at the head, a warm load that is not refused recovers exactly the live set at the loss. On damage: behind a loss in any drain phase a warm load ends in `refused` exactly when it reports damage, and a `fallBack`, which drops the whole record, has a fault on a block from the cut at the loss up to, and not including, the head that the loss left. `drain-loss-with-open-block` breaks the clause on members, and `drain-loss-drop-without-damage` and `drain-loss-drop-behind-older-damage` the clause on damage. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 276 cases, twelve of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 277 cases, thirteen of them
 over the second module, `suffixClosed`, and twenty-six over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
@@ -6037,6 +6037,7 @@ not seen still counts as not durable, although a load could read it.
 | `closed-mutant-capture-starts-behind-the-drain` | A capture that starts behind the drain publishes a checkpoint without the drained entry, and the recovery loses it, which breaks `DrainedEntryRetained` in 8 steps. |
 | `closed-gate-unread-writes-nothing` | With the reading under the pool's gate left out, `ClosedReleaseUnclaimed` still holds in all 5,813,994 states up to 10 steps: the grant refuses. |
 | `closed-grant-unread-writes-nothing` | With the reading at the grant left out, `ClosedReleaseUnclaimed` still holds in all 5,824,807 states up to 10 steps: the write refuses. |
+| `closed-replay` | Two committed traces are made again byte for byte and [replay against the storage](#replay-of-two-returns-under-a-closed-admission). |
 
 The controls of `take` and of `grant` leave one reading out each, and the control of
 the write leaves out two. So a defect at one reading alone lets a claim hold a unit it
@@ -6058,16 +6059,19 @@ zero rights, behind its own removal's block, where the code may hold it for a
 later one. For a joined run the one reading at `write` stands for two of the code's,
 at the receive and at the submission. Each reading, the close and the return are
 single steps, so no memory ordering is checked.
-Slot rights, leases, grace and the planned exit's actions are absent. No trace
-ties the module to the code: the records `return-under-closed-admission-recovers-intact` and
+Slot rights, leases, grace and the planned exit's actions are absent. Two committed
+traces tie the return under a closed admission to the code
+([their replay](#replay-of-two-returns-under-a-closed-admission)). No trace ties a claim, a
+placement or a pass in flight at the close to it: the records `return-under-closed-admission-recovers-intact` and
 `placement-behind-a-close-writes-no-returned-unit` hold the code's histories.
 
 A case over `suffix` takes the text of that module alone, the file up to the line
 that closes it, and so do the digests of its replay traces. Changing the body of
 `suffixClosed` while keeping its opening line therefore moves no copy, digest or
-pinned count of the first module. The traces of capture with suffix and those of a
-pass to its Publish's settlement pin the whole file, so
-a change to `suffixClosed` changes the `suffix_sha256` they must record.
+pinned count of the first module. The traces of capture with suffix, those of a
+pass to its Publish's settlement and the two traces of `suffixClosed` itself pin the
+whole file, so a change to `suffixClosed` changes the digest they must record:
+`suffix_sha256` for the joins' traces and `model_sha256` for the two.
 
 ### Stale attempt at a reused unit
 
@@ -6676,6 +6680,64 @@ are read. A driver that writes no
 transfer fails `handoffCutExact` at state 14 on the record's owner and standby,
 and one that hands the reader the suffix as certified to its start fails
 `handoffCutDamageReported` at state 16 on the damage.
+
+### Replay of two returns under a closed admission
+
+`crates/kestrike/src/storage/closed_replay_fixtures/` holds two traces of the
+unchanged `suffixClosed`, eight steps each from the initial state, with one key
+on payload unit 1:
+
+| Trace | Steps |
+|---|---|
+| `witnessClosedReleaseRecovered` | `fill`, `seal`, `complete`, `evict`, `close`, `service`, `lose`, `recover` |
+| `witnessDrainedReleaseRecovered` | `fill`, `seal`, `complete`, `close`, `drain`, `service`, `lose`, `recover` |
+
+In each the storage returns the entry's slot at step 6 ahead of any durable
+record of the removal, the host is lost, and the load of step 8 gives the entry
+back with its bytes. In the first an eviction recorded the removal in a block
+that is not durable. In the second the close's drain recorded none. Each trace
+carries its recipe, its seed, its step count, the two bounds that the module
+binds and the SHA-256 of the whole of `suffix.qnt`. `suffix_closed_fixtures`
+writes them.
+
+`crates/kestrike/src/storage/closed_replay_tests.rs` drives one heap `Storage`
+through them over the world of
+[the replay of capture with suffix](#the-replay-of-capture-with-suffix). The
+table in the head of that file names the calls of each step. Two steps are
+several calls. A `service` is one certification of the readers' grace and then
+`Storage::service` until the slot returns. A `drain` is `Storage::close_service`
+under an allowance that grows by one step a call, until a call removes the
+mapping. The same call under a larger allowance goes on to the slot service and
+can return the slot inside the drain, so the driver refuses a drain that ran it.
+
+Beside the suffix model's variables, the replay compares the module's own six at
+every state:
+
+| Variable | Compared with |
+|---|---|
+| `closed` | `Storage::is_closed` |
+| `retired` | the retired slots: the entry's unit and id, and the block that the slot's position word names, -1 for `NO_RECORD` |
+| `returned` | each slot that a `service` returned at a position outside the durable prefix, with the id of the fill whose record the medium held there then; the allocator's free runs cover the extents of these entries alone |
+| `drained` | each entry whose slot the drain took out of the resident ones |
+| `claim`, `proof` | their initial values, which no step of the two runs moves |
+
+Behind the loss no storage serves, and the replay holds `closed` to false and
+`retired` to none.
+
+The return rests on the close. The calls of the `service` made ahead of the close
+return no slot and leave the state as it stands, and a driver that leaves the close
+out fails at state 6 with `release returned no slot`. In both runs the certified
+end is 0 ahead of the loss, so an open admission returns nothing on either bound,
+the durable prefix or the certified end. Another key's record on the returned
+extent fails at state 8 on the record's bytes, and one edit of each of the six
+variables fails at the edited state.
+
+The `suffix-closed-replay` case makes both traces again, requires each to equal its
+committed fixture byte for byte and replays them. Its result and its receipt state
+under `trace_bounds` the module's `BOUND` of 12 and `UNCERTIFIED` of 4, and the
+eight steps driven of each. The replay is a simulation result for these two
+schedules and no other. It shows nothing of a claim or a placement behind the
+close, of a pass in flight at it, of a takeover or of memory order.
 
 ## Saturation model
 

@@ -251,7 +251,7 @@ impl Dispatch {
     }
 
     /// The member of a case's result and of its receipt that states what the case ran under, with its name:
-    /// `constants`, the case's [`Dispatch::stated_constants`]. The suffix replay, the saturation replay and a replay of
+    /// `constants`, the case's [`Dispatch::stated_constants`]. The two suffix replays, the saturation replay and a replay of
     /// the joins report each trace's bounds in `trace_bounds`. The fixture declaration supplies those bounds.
     ///
     /// # Errors

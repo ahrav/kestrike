@@ -754,16 +754,17 @@ A model file can hold a second module behind its first, as `quint/suffix.qnt` ho
 `opening_end` of `crates/kestrike-tools/src/quint_check/forms.rs` gives the end of the first one: behind the
 first line that is `}` where a later line opens with `module `, and the file's end where none does. The
 text up to there is the copy that every case over the first module takes and that a join typecheck or search takes of each
-source, and it is what the replay traces' `model_sha256` and the recordings' pins digest. The writer
+source, and it is what the replay traces' `model_sha256` and the recordings' pins digest, but for the two traces of the
+second module, whose `model_sha256` is the whole file's. The writer
 `suffix_fixtures` puts that text into a new directory under `TMPDIR`, hands it to the shared trace
 writer as the model and removes the directory. An edit confined to the second module that leaves its column-zero `module `
 opening recognizable does not move those first-module copies or digests. The cases over the second module copy the
-whole file. The two readers of a model's credited properties (`crates/kestrike-tools/src/judge_quint/properties.rs`
+whole file, and `suffix_closed_fixtures` lays it whole beside each of its two traces' case texts. The two readers of a model's credited properties (`crates/kestrike-tools/src/judge_quint/properties.rs`
 and `crates/kestrike-tools/src/verify_receipts/models.rs`) take a copy of either extent as the file's own,
 and they look a property up over the whole file, so no value of the second module takes the name of one of
 the first. `quint/joins.qnt` is read apart from this: its typecheck and its three replays copy the whole file, and each other case
 one projection. A trace of the joins pins `joins.qnt` and the source models of its projection by their whole files, so a
-change of the second module of `quint/suffix.qnt` moves each trace of capture with suffix and of a pass's publication too. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
+change of the second module of `quint/suffix.qnt` moves each trace of capture with suffix, of a pass's publication and of that module too. The suffix family also lists the cases over `quint/attempt.qnt`. Each takes that file
 whole beside the first module of `quint/suffix.qnt`, and the two readers of credited properties, which
 look a family's properties up in the file of the family's name, credit none of its own.
 
