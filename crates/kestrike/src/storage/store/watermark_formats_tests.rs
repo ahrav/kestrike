@@ -3493,10 +3493,10 @@ fn a_reload_refuses_the_file_it_keeps_at_another_length_and_replaces_the_file_it
 /// The sweep holds the log it wrote back to the count of bytes it wrote, behind the sync and behind its second
 /// look at the log's name. Forty marks in seventy slots are 4,544 bytes in the log's format 2 and 9,088 in the
 /// converted stage's format 3. A log lengthened behind the sweep's read or at the file's sync, or cut inside the
-/// look at its name, behind that look's pin, does not load, and the stage is kept under the line for such a log. A
-/// log cut behind the read has its bytes back with the write-back, so the stage goes. The stage beside a log that
-/// lost its name as well is kept under the name's own line. A whole watermark of one slot more that another writer
-/// puts into the log loads, and the stage is kept beside it as well.
+/// look at its name, behind that look's pin, does not load, and the stage is kept under a line that names the length
+/// and no load. A log cut behind the read has its bytes back with the write-back, so the stage goes. The stage
+/// beside a log that lost its name as well is kept under the name's own line. A whole watermark of one slot more
+/// that another writer puts into the log loads, and the stage is kept beside it under the same line.
 #[test]
 fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_write_back() {
     use std::io::ErrorKind::{InvalidData, NotFound};
@@ -3516,19 +3516,20 @@ fn the_sweep_keeps_a_marked_stage_beside_a_log_of_another_length_behind_its_writ
              {found}"
         )]
     };
-    let unloaded = || kept(format!("does not load: {}", Resized::Behind));
+    let found = "does not show the length that the sweep wrote back";
+    let resized = || kept(format!("{found}: {}", Resized::Behind));
     let absent = std::io::Error::from_raw_os_error(libc::ENOENT);
     let renamed = kept(format!(
         "names another file behind the write-back: {absent}"
     ));
     let (whole, short) = (Ok(true), Err(InvalidData));
     let rows = [
-        ("behind the read", 4_608, unloaded(), whole, short),
+        ("behind the read", 4_608, resized(), whole, short),
         ("behind the read", 4_543, Vec::new(), Err(NotFound), whole),
-        ("at the sync", 4_608, unloaded(), whole, short),
+        ("at the sync", 4_608, resized(), whole, short),
         ("at the sync, renamed", 4_608, renamed, whole, Err(NotFound)),
-        ("at the sync, whole", 4_608, unloaded(), whole, whole),
-        ("inside the last look", 4_543, unloaded(), whole, short),
+        ("at the sync, whole", 4_608, resized(), whole, whole),
+        ("inside the last look", 4_543, resized(), whole, short),
     ];
     let mut seen = Vec::new();
     for &(case, length, ..) in &rows {

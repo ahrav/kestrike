@@ -54,21 +54,23 @@ behind the reload's syncs: the start exits 4 with `invalid data: the
 watermark file has another length than its table behind the sync`, where
 it ran on until an in-place raise refused the file, or the next start
 did where the file did not load. The sweep keeps and reports a stage
-where the log's length differs behind its write-back's sync, in its
-words for a log that does not load, as it keeps one where the log's name
-changed. A last name that goes between a look at the name behind a sync
-and the function's sample answers `NotFound` there as well, where a
-raise passed. A file whose bytes or length another writer changes
-between the reload's read and its exchange refuses nothing: by the entry
-of 2026-12-26 in [Decisions](../DECISIONS.md) that opens "A reload of
-the watermark log publishes the log's file again", the reload replaces
-that file: one of format 3 with a copy of the bytes it read and one of
-format 2 with the marks it read, in format 3, as the entry of 2026-12-28
-under "Failover rollout" that opens "The store client's watermark log is
-written in format 3" has it. The soak's open and the reconciler's still
-read the refusal as a known state of the log. The line of a raise
-refused on the length keeps its opening, `the watermark did not record:
-invalid data`, and gains the cause's words.
+where the log's length differs behind its write-back's sync, as it keeps
+one where the log's name changed. Its line says that the log does not
+show the length that the sweep wrote back, and nothing of a load, since
+a whole watermark of another length loads. A last name that goes between
+a look at the name behind a sync and the function's sample answers
+`NotFound` there as well, where a raise passed. A file whose bytes or
+length another writer changes between the reload's read and its exchange
+refuses nothing: by the entry of 2026-12-26 in
+[Decisions](../DECISIONS.md) that opens "A reload of the watermark log
+publishes the log's file again", the reload replaces that file: one of
+format 3 with a copy of the bytes it read and one of format 2 with the
+marks it read, in format 3, as the entry of 2026-12-28 under "Failover
+rollout" that opens "The store client's watermark log is written in
+format 3" has it. The soak's open and the reconciler's still read the
+refusal as a known state of the log. The line of a raise refused on the
+length keeps its opening, `the watermark did not record: invalid data`,
+and gains the cause's words.
 
 Limits: each look is one look at the length alone, so bytes that change
 at the same length pass it, and the next look or the next load judges
