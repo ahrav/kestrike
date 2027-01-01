@@ -411,10 +411,10 @@ blocked for an x86-64 host that lacks a condition of its Pass.
     its last, so this wait passes `RESTART_GRACE_US`: the agent reads the process silent, and the host's
     standby may be nominated. The supervisor's policy names no such wait; the change that ships a supervisor
     names it and accepts that effect, as this step asks of each wait that passes the grace. A held end is outside the bound: the agent reads the
-    process held from its final status, or from the exit label `held` that its successor's statuses carry,
-    until a successor serves; the final status of a bring-up held on a `collided` or `metadata-failed` load
-    takes no status row, so the agent counts that end as held for host health only if it keeps a successor row
-    carrying the inherited `held` label and the row's phase is not `Serving`.
+    process held from its final status only if it keeps that status as the volume's current row, or from a successor row it keeps with the exit label `held` in a phase other than `Serving`. Host health tests the row the agent keeps now. A row that does not read held ends the held reading; this can happen before a successor serves. A row whose own entry reads `suspend` for withdrawal inherits the held reading of the row it replaced for the same shard and volume.
+    Without such a held row it does not read held. For a final held status recognized by `Agent::diagnostic` (a restart refused at a named check, or a `lineage` refusal at `recorded-holder`; the unknown and unsent bump shapes are excluded), the agent keeps the volume's row if it is of that incarnation. Otherwise it writes a `Starting` row, labelled `held` if the volume already had a latch and unlabelled otherwise.
+    A final status of a bring-up held on a `collided` or `metadata-failed` load that matches the held-load form in [RB-hold-device](RB-hold-device.md) step D1 writes no row.
+    Host health still uses the row kept for the role, or the role's wait for a status if it has no row.
     A role that the last sync names with this host as owner and a standby on another host, and for which the
     agent's table holds no status, has a span of its own under the same 60 s, which the agent keeps by shard and
     volume while the role stays so named (`unreported`, set in `Agent::sync` and `Agent::receive`). The span

@@ -26,12 +26,12 @@
 //!
 //! # Several owners
 //!
-//! The driver holds one unchanged engine client for each endpoint. Each statement above on the client, the owner, the peer and the session holds for each endpoint by itself: its session, its generation, its policy record, its count of accepted datagrams, and the request fields its client counts.
+//! The driver holds one engine client for each endpoint, to which its build declares the shard of the endpoint's slot. Each statement above on the client, the owner, the peer and the session holds for each endpoint by itself: its session, its generation, its policy record, its count of accepted datagrams, and the request fields its client counts.
 //!
 //! - The hub (`hub`) makes the turn's one receive on the transport and files each datagram for the endpoint the transport attributed it to; a datagram of no configured endpoint reaches no client and is counted in [`Counters::strangers`]. Each client sees its endpoint as its peer 0, and the hub holds no received lease behind a turn.
 //! - During an endpoint’s poll, the driver lends the engine a range from the destination buffer of the pending GET named by the DATA frame.
 //! - The router (`router`) offers a waiting operation to the endpoints of its slot in the configured order: to the next one only behind an endpoint that refused it with nothing sent, for no session, for no route or, where it is an invalidate, for its client's spent request numbers, or that holds its slot's fault. Nothing sent is the transport's word, and the router's module states what that leaves open for an INVALIDATE. Behind the slot's last endpoint the operation ends `OwnerUnavailable`; no frame of it reaches an endpoint of another slot. Only a get or a put that no engine admitted, refused or passed over for a fault at the place where it waited for the engine's room, revisits an earlier endpoint of its slot that now holds the slot's route, by one offer in the turn of that refusal, as the router's module states; no admitted operation is walked again and no INVALIDATE is moved back. An operation the engine admitted stays with its endpoint, so a put a send call was offered a frame of is never sent to a second endpoint: where its endpoint's session ends it, it ends `Unknown`, as possibly published.
-//! - READY is a check: an endpoint whose activating READY names another shard than its slot declares holds the slot's fault until its next activating READY and is offered no request; the slot serves through an endpoint whose READY named the declared shard, and ends its requests `OwnerUnavailable` where none serves. The check runs on every activating READY of an endpoint, the first included. An operation that passes a faulted endpoint over shows its policy an unrouted refusal, so the driver opens a session with it anew one opening time later and the fault ends once an owner of the declared shard answers there. The build holds a place of the shard route table for each declared shard, so the READY of an owner of the declared shard finds its shard's place whatever shards the endpoint announced before.
+//! - READY is a check: an endpoint whose activating READY names another shard than its slot declares holds the slot's fault until its next activating READY and is offered no request; the slot serves through an endpoint whose READY named the declared shard, and ends its requests `OwnerUnavailable` where none serves. The check runs on every activating READY of an endpoint, the first included. An operation that passes a faulted endpoint over shows its policy an unrouted refusal, so the driver opens a session with it anew one opening time later and the fault ends once an owner of the declared shard answers there. Each client holds its slot's declared shard, so the READY of another shard, the responses of its session and the ownership frames of another shard reach no route: an endpoint raises the route of its own slot's shard alone, and the owner that another slot declares keeps its route whatever this endpoint announces. The build holds a place of the shard route table for each declared shard, so the READY of an owner of the declared shard finds its shard's place whatever a client that no driver built hands the shared table.
 //! - A takeover inside a slot is a route change: a standby's READY at a higher tenure raises the shared shard route, the former owner's client then refuses the slot's next request with nothing sent, and the router offers it to the standby. Where the serving endpoint of a slot of several endpoints leaves instead, the slot begins standby recovery, as the router's module states. When the policy record of an endpoint whose generation was seen holding the slot's route, or that still holds it, leaves up with no fault of its own, and no other endpoint of the slot reads up and holds the route, each other endpoint of the slot that reads up is shown an unrouted refusal, which takes it down for one opening time, one under the slot's fault and one with no active session among them, and the records of the slot's other endpoints start their backoff anew, once. Until an endpoint of the slot reads up and holds the route, each endpoint that an activating READY brings up without the route is shown the refusal again, so the driver opens a session with it one opening time later, with no request to trigger it. So a standby that takes no unusable READY, and no CHALLENGE to an earlier opening's last HELLO, meanwhile is opened within one opening time of the serving endpoint's leaving, whether its openings had failed or its record read up, and one opening time behind each READY of its that the slot cannot use, a READY to an earlier opening that it takes ahead of its hastened one among them. A recovery begins at such a leaving alone, whatever took the record from up: a refused offer, a get its session ended, a silence deadline or a rekey's commit. Idleness begins none, and neither does the leaving of an endpoint whose generation was not seen holding the route and that does not hold it, of a deposed endpoint that answers at a lower tenure or of a faulted one, which resets no one; a slot of one endpoint begins none.
 //! - A configured set is fixed at the build. A successor that no slot lists is reached by no request: the slot's requests end `OwnerUnavailable` while the route stands above its listed endpoints' tenures.
 //!
@@ -279,6 +279,9 @@ pub struct Driver<'m, D> {
     deferral_reads: u64,
     #[cfg(test)]
     questions: u64,
+    /// The frames the endpoints' polls counted as unrouted so far, [`PollReport::unrouted`] summed over every turn, for a case to hold a frame its client dropped at the shard routes.
+    #[cfg(test)]
+    unrouted: u64,
     late_results: u64,
     failed_polls: u64,
     last_failure: Option<Option<i32>>,
@@ -336,7 +339,7 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     ///
     /// `Entries` for a table of no entry, `Clients` for no client, more clients than a peer index names or another count of boards and sources in `memory`, `Slots` as [`slots_stand`] judges the slots over the clients, `Batch` for a client batch above the 64 INVALIDATED frames the engine keeps between two turns, `BackoffCeiling` and `SilenceFloor` as the policy's two values stand against each client's timing, `Boxes` for fetch boxes that together pass the receive view's data capacity, `Routes` for a shard route table of fewer routes than [`routes_needed`], `Budget` when the table's bytes, the hub's, what the driver holds of each endpoint or a request table's do not fit, `Client` as [`Client::initialize`] refuses a client, the first in endpoint order, a fetch or an upload retry interval under one microsecond among its refusals, as the client's `Config` naming the interval's field, `Nonce` for a fill that handed two clients one nonce, and last `Routes` for a table whose vacant places do not take the declared shards that have none; `budget` and `memory.routes` are unchanged on every error, `nonce` runs only where a client's own checks reach it, a nonce drawn for a build that is then refused reached no owner, since no client polls inside the build, and a refused build drops `transport`: a client that refuses hands back its port of the hub, and the build drops that port and the hub, which holds `transport`.
     ///
-    /// The build holds a place of `memory.routes` for each slot's declared shard, all of them or none, as its last refusal, ahead of its first turn, so the frames of other shards share the spare places and a declared shard's READY finds its own. A client takes a frame only in a turn, so no frame reaches the table between a client's build and the claim. A held place holds no route and stays for the table's life, and a later build over the same table finds it held.
+    /// The build holds a place of `memory.routes` for each slot's declared shard, all of them or none, as its last refusal, ahead of its first turn, so the frames of other shards, which a client that no driver built can hand the shared table, share the spare places and a declared shard's READY finds its own. The build hands each client its slot's declared shard (`Client::declare`), so the driver's own clients hand the table the frames of their slots' shards alone. A client takes a frame only in a turn, so no frame reaches the table between a client's build and the claim. A held place holds no route and stays for the table's life, and a later build over the same table finds it held.
     pub fn new(
         config: DriverConfig<'_>,
         memory: DriverMemory<'m>,
@@ -419,6 +422,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 return Err(DriverError::Nonce);
             }
         }
+        // EACH CLIENT HOLDS ITS SLOT'S SHARD: the slot list stands, so each endpoint is listed once and names a client. A client takes a frame only in a turn, so none reaches a client ahead of its declaration.
+        for slot in config.slots {
+            for &endpoint in slot.endpoints {
+                clients[endpoint as usize].declare(slot.shard);
+            }
+        }
         // A PLACE FOR EACH DECLARED SHARD, ALL OR NONE: the build's last refusal, so a refused build leaves the table as it leaves the budget. A client takes a frame only in a turn, so no frame takes a place for another shard ahead of the claim.
         if !(memory.routes).hold(config.slots.iter().map(|slot| slot.shard)) {
             return Err(DriverError::Routes);
@@ -445,6 +454,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             deferral_reads: 0,
             #[cfg(test)]
             questions: 0,
+            #[cfg(test)]
+            unrouted: 0,
             late_results: 0,
             failed_polls: 0,
             last_failure: None,
@@ -538,6 +549,8 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
             gets,
             occupied,
             stepped,
+            #[cfg(test)]
+            unrouted,
             ..
         } = self;
         for at in 0..clients.len() {
@@ -548,6 +561,10 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
                 endpoint: at,
             };
             let report = clients[at].poll_into(now_us, &mut entries);
+            #[cfg(test)]
+            {
+                *unrouted += u64::from(report.unrouted);
+            }
             #[cfg(test)]
             let handed = !planted(Plant::TouchedUnread) && !planted(Plant::RestedUndrained);
             #[cfg(not(test))]
@@ -1030,6 +1047,12 @@ impl<'m, D: Datagrams<'m>> Driver<'m, D> {
     #[cfg(test)]
     pub(super) fn questions(&self) -> u64 {
         self.questions
+    }
+
+    /// The frames the endpoints' polls counted as unrouted so far.
+    #[cfg(test)]
+    pub(super) fn unrouted(&self) -> u64 {
+        self.unrouted
     }
 
     /// The engine client of endpoint 0, for a test's reading of its session and its requests.

@@ -1428,6 +1428,10 @@ fn three_words(limit: usize) -> Storage<TestPlatform> {
 }
 
 fn map_bits(storage: &Storage<TestPlatform>) -> Vec<u64> {
+    assert!(
+        storage.is_live(),
+        "a live storage whose root mapping holds the parked-credit bits"
+    );
     storage
         .parked()
         .iter()
@@ -1436,6 +1440,10 @@ fn map_bits(storage: &Storage<TestPlatform>) -> Vec<u64> {
 }
 
 fn sweep_counts(storage: &Storage<TestPlatform>) -> Vec<u64> {
+    assert!(
+        storage.is_live(),
+        "a live storage whose root mapping holds the parked-credit sweep counts"
+    );
     storage
         .parked()
         .iter()

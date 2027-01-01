@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 136 |
+| Revision | 137 |
 | Status | DRAFT |
 | Outcome | The volume stays active and retained, nothing is provisioned on host or impairment evidence, a provider case is open for an impaired volume, and the hold ends by the event the code names, or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation. A rise of a serving owner's unanswered device commands is read, routed and recorded. |
 | Applies to / excludes | A restart held at a device step (DEVICE-FAILURE-HOLD), a refusal of the restart's lineage arm, a full registrant table, and an active volume EC2 reports impaired, alone or beside other impaired volumes of its zone: an impaired volume is retained and gets no replacement receipt (`loss::decide`). Also an owner's start that the mark of the boot refuses, which ends with status 10 ([a start that the mark of the boot refuses](#a-start-that-the-mark-of-the-boot-refuses)), and a serving owner whose device held a command with no answer for 30 s or longer ([a device command that the device held with no answer](#a-device-command-that-the-device-held-with-no-answer)). Excludes a volume EC2 reports lost: the device route's row `volume-lost`, and [RB-correlated-hold](RB-correlated-hold.md) where another volume of the zone reads impaired or lost beside it, which holds the lost volume's replacement. |
@@ -35,8 +35,10 @@ decision retains it, and a rule of its own (`loss::single_reach`) replaces its d
 Alarm `hold-device`: a restart refused at a device check (`driver`, `ready`, `host-id`, `first-report`,
 `not-holding`, `preempt`, `second-report`, `not-sole`, `unobserved`, `geometry-mismatch`) and holds (`next = hold`). The hold requests
 no flip, retains the volume and ends by one of these events: a rerun after the fault cleared, the named standby's
-takeover (the host's health bit reads false while the restart holds and the record names a standby on another
-host), the fresh-host attach to the retained volume, or a replacement on control-plane evidence of actual volume
+takeover (the host's health bit reads false if the agent's last accepted sync names this host owner of the shard with
+this volume active and a standby on another host, the role has no takeover mark, and the agent counts the status it
+kept for the role as held or silent), the fresh-host attach to the retained volume, or a replacement on control-plane
+evidence of actual volume
 loss (`failover/restart.rs`, DEVICE-FAILURE-HOLD). On a shard whose record states single reach, a `driver` hold is an
 attach error of the single-reach sequence, which step D1 reads. Outside the crate's test build and a lab build of the measuring program no sequence reaches
 the device acceptance record, so no hold stands on that record's refusal.
@@ -66,8 +68,8 @@ the device acceptance record, so no hold stands on that record's refusal.
   report seals in that gap, which a report period
   longer than the gap allows, and none leaves the entry out, every report carries it and the page fires once, so a missing repeat page
   does not show recovery. A sync that supports the latch no longer and an agent restart end the entry too, and so does, on a lab host, a `reset` or another cut that leaves the supervisor's record file shorter than its supervisor's own appends left it ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)), so a
-  report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: where the record names a standby on another host, the bit reads false
-  from the next incarnation's `Starting` status, or once the ended process is silent past the restart grace.
+  report without the entry shows neither a rerun nor a cleared fault. The entry moves no health bit: the Expected
+  invariant states what does.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume ([reading a store record](README.md#reading-a-store-record)). For the blocker: the shard of the row,
   the owner host and active volume its shard record names, and each host that holds. The planner raises the blocker
@@ -80,15 +82,23 @@ the device acceptance record, so no hold stands on that record's refusal.
   and is not a recorded holder's entry, a `recorded-holder` withdrawal or a held check `recorded-holder` or
   `unfenced` of another kind than `lineage` (`recorded_holder`), which raises `RecordedHolderHold` in its place, while a held check
   `recorded-holder` of kind `lineage` is a device hold and raises this blocker, not one of an `unheld` or
-  `unverified` withdrawal or of a recovery check `unheld`, which raises none, and not the diagnostic entry of an
+  `unverified` withdrawal or of a recovery check `unheld` (no entry with either withdrawal or that check raises
+  `DeviceFailureHold` through `device_hold`), and not the diagnostic entry of an
   unknown bump, which reads `RestartHeld` while its host reads live, nor the diagnostic entry of an unsent bump, nor
   an entry that reads `entries.metadata` `collided` or `metadata-failed` with no `entries.load_refusal` and otherwise
   matches the final entry of a bring-up held on such a load (`entries.phase` held, owner role, activated tenure,
   `entries.ended` held, zero served, retention present, no load cause, a recovery whose `entries.recovery.outcome` is
   `completed` or `null` and whose `entries.recovery.check`, `entries.recovery.next` and `entries.recovery.store` are
-  all `null`, all remaining fields as in an unobserved entry for this shard and volume but `entries.ended_exit`,
-  which can name the exit of an earlier process), which raises no
-  `DeviceFailureHold`. For every other host the planner reads any entry of the host's last accepted report for the
+  all `null`, and the field checks below), which raises no `DeviceFailureHold`. For this shard and volume, do not test
+  `entries.ended_exit`, `entries.recovery.kind`, `entries.recovery.attempts` or `entries.recovery.age_us` for this
+  match. Compare the remaining fields not specified above with an unobserved entry. Require `false` for
+  `entries.withheld`, `entries.quarantine`, `entries.flip`, `entries.spent` and `entries.captures.side_list`. Require
+  `unavailable` for `entries.enumeration`, `entries.watermark`, `entries.attaches`, `entries.invalidations`,
+  `entries.suffix.blocks`, `entries.recovery_io.peak`, `entries.holdings.free_units` and every gauge in
+  `entries.pressure` and `entries.coverage`. The remaining optional values must be `null`, including
+  `entries.clock_class`. A field such as `entries.checkpoint` is null as a whole; in `entries.times`, `entries.store`,
+  `entries.put_refusals` and `entries.get_refusals`, check each member for `null`. For every other host the planner
+  reads any entry of the host's last accepted report for the
   shard and active volume that is a device hold, at whatever tenure, but a sealed refusal of a restart whose check is
   `bump`, `coverage` or `confirm`, a step of the store: the `host` of a row in state `Enrolling` (`enroll`), and on a row in
   state `NoCandidate` a host with a live attach or a pinned, fence-marked ended attach in the active volume's record
@@ -193,8 +203,9 @@ the device acceptance record, so no hold stands on that record's refusal.
   meets and where the entry goes. On this tree no output routes, and the entry goes to that section's escalation:
   retain the volume, open no provider case for it, and escalate to `{escalation_owner}` with the entry.
   Any other check outside the
-  ten above, such as `bump` with a store label or `coverage`, names no device step: the planner prints this blocker
-  for every held entry but a recorded holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
+  ten above, such as `bump` with a store label or `coverage`, names no device step: the shard's row can name another
+  blocker instead of `DeviceFailureHold`. The planner's test for a device hold matches every held entry but a recorded
+  holder's, one of an `unheld` or `unverified` withdrawal, one whose recovery
   check reads `unheld` and the diagnostic entry of an unknown or unsent bump, and one that reads `entries.metadata`
   `collided`
   or `metadata-failed` with no `entries.load_refusal` and otherwise matches the final held-load form in the Target
@@ -210,12 +221,12 @@ the device acceptance record, so no hold stands on that record's refusal.
   An `entries.withdrawal` label names a withdrawal as the hold's cause, and the next incarnation's restart judges the
   holder: follow [a held owner on a live host](RB-blocker.md#a-held-owner-on-a-live-host), take that restart's check
   through RB-blocker step 3, and open no provider case by step D2 for it. With none of them, go on to step D2.
-- **Expected invariant:** the shard record names the same `(g, owner)`; where the record names a standby on
-  another host, `health` reads `unhealthy` from the next incarnation's `Starting` status or once the ended
-  process is silent past the restart grace, as the Precondition states, and can read healthy ahead of both,
-  except where the owner's entry matches the
-  final held-load form in the Target proof: in that case `health` reads as the paragraph on the health bit in
-  [RB-blocker](RB-blocker.md#a-volume-whose-stored-format-this-build-refuses) states.
+- **Expected invariant:** the shard record names the same `(g, owner)`. `health` reads `unhealthy` exactly while a role
+  of the host, this one or another, meets three conditions: the agent's last accepted sync names the host owner of
+  the shard with that volume active and a standby on another host; the role has no takeover mark; and the agent reads
+  it [held, silent or unreported](RB-blocker.md#the-health-bit-of-a-host), by the status it kept for the role, as the
+  next incarnation's `Starting` status labelled held, or, with none kept, by a wait past the restart grace. The final
+  held-load form in the Target proof replaces no kept status.
 - **Timeout:** none.
 - **Deviation:** the blocker's hold is on a host other than the owner. The owner's entry can raise a device hold
   only in phase held; whether it reads held, withdrawn or parked, follow the Action's route for that phase.
@@ -979,7 +990,9 @@ volume of the zone holds that volume's replacement (CORRELATED-HOLD, `failover/l
 - **Target proof:** the owner entry of the active volume.
 - **Action:** in a report of the owner's host read the shard's entry of the active volume, whatever tenure it names
   and also where it names none, as a parked fresh acquisition's does: `entries.read_defects`, `entries.flip`,
-  `entries.recovery`, `entries.ended` and `entries.metadata`. For the decision whether the owner serves take
+  `entries.recovery`, `entries.ended` and `entries.metadata`. Where
+  `entries.metadata` reads `collided` or `metadata-failed`, also read `entries.retention` and every other field that
+  the final held-load form in step D1's Target proof names. For the decision whether the owner serves take
   [the serving check](README.md#the-serving-check), which alone asks for the record's tenure.
 - **Expected invariant:** the owner passes the check, or its entry reads a hold; it does not retire the volume on impairment evidence alone.
 - **Timeout:** none.
