@@ -1,4 +1,4 @@
-# 2027-01-01. A takeover and a restart's lineage arm complete only on a successor of the record their own write committed, and a fence refuses a page count below the pages the store holds.
+# 2027-01-01. A takeover and a restart's lineage arm complete only on a successor of the record their own write committed, and a fence refuses a page count below a page that a tenure fenced.
 
 A takeover and a same-host restart write the shard record, run device
 steps, read the record once more and complete on what that read returns.
@@ -28,8 +28,9 @@ given below `crates/kestrike/src/`; a bare file name stands under its
    rule reads as the failed read it is, with `StoreError::Successor` of the
    rule. Both hold with the own tenure and no flip.
 3. The page count stands, outside the shard record, in the shard's own page
-   keys: `Fencing::fenced` reads the key one past the record's count and
-   withdraws where the store holds a page there. No record's format moves.
+   keys: behind its last page write `Fencing::fenced` reads the key one
+   past the record's count and withdraws where the store holds a page there
+   that a tenure fenced. No record's format moves.
 4. The fresh path's confirmation takes its comparison in a follow of its
    own. The page count is closed for it here, by decision 3.
 5. `Fencing::fenced` keeps its interface.
@@ -146,7 +147,8 @@ pair, as Report #2 showed it. `Takeover::next` gives the same-host restart
 
 - for a lowered page count, a record it has no earlier count for. It passes
   its record steps, finds its own pair holding, bumps, preempts itself and
-  reaches its fence, which refuses the count by decision 3:
+  reaches its fence, which fences the pages below the count and then
+  refuses the count by decision 3:
   `Check::Coverage` of `FenceRefused::Fence(Withdraw::Malformed)` at the
   page one past the count, a hold with the bumped tenure and no flip
   (`restart.rs:872`, `restart.rs:465`). The host parks it with the damaged
@@ -197,16 +199,42 @@ places the tree has:
   (`client.rs:1465`). The store's writes are a create and an exact-version
   write and no delete
   (`crates/kestrike/src/storage/store/contract.rs:67`), a flip keeps `B`
-  (`flip.rs:96`), and no other writer creates a page. So for the life of a
-  shard the store holds a page at each index below `B` and none at `B`.
+  (`flip.rs:96`), and no other writer creates a page. A shard made in one
+  creation therefore holds a page at each index below `B` and none at `B`.
+  Two histories of the creation leave more. A creation under a higher
+  count that was cut ahead of its shard record leaves its pages, and the
+  act run whole again under a lower count, on another volume as the
+  runbook has it, finds them empty at their first version and passes them
+  (`client.rs:1473`); and a creation under a higher count that loses its
+  record's create to one under a lower count has made its pages first,
+  since the record is written last (`reconcile.rs:1439`). Each leaves, past
+  the count of a rightful record, pages that are empty at their first
+  version: no tenure fences a page at or past its record's count
+  (`storage/cache/coverage.rs:2315`), and no other writer writes a page.
+  A page below a shard's true count is another matter once the shard has
+  lived. A tenure hands its coverage out only with every page fenced
+  (`storage/cache/coverage.rs:2475`) and sends the write that acknowledges
+  an INVALIDATE only behind that (`storage/cache/coverage.rs:2950`), each
+  fence is a write of the page under the tenure's session
+  (`storage/cache/coverage.rs:2844`), and the store has no delete. So on a
+  shard where any invalidation was ever acknowledged, every page below the
+  true count stands above its first version, with a fence.
   The fence already refuses a count above the pages: a page it reads
   absent withdraws it (`storage/cache/coverage.rs:2564`) and the host parks
   (`host/recover.rs:2230`). The cure gives it the other side:
   `Fencing::fenced` reads the key at index `pages` and withdraws
-  `Malformed` at that page where the store holds one. Every tenure sizes
+  `Malformed` at that page where the store holds a page there that is not
+  the empty page at its first version. It passes an absent key and the
+  empty page at its first version, by the one judgment the client makes of
+  a page that a creation finds (`client.rs:1496`), which both then call.
+  That closes the fault's first input whole: a count lowered below a page
+  that a tenure fenced is refused. One thing is passed on purpose: a count
+  lowered on a shard that no tenure ever fenced, where no acknowledged
+  invalidation exists to lose. Every tenure sizes
   its coverage in that function and nowhere else (`restart.rs:621`,
-  `fresh.rs:880`, `single_reach.rs:708`), so no later read adopts a
-  lowered count. A standing deployment holds the pages today. No format
+  `fresh.rs:880`, `single_reach.rs:708`), so no later read sizes a coverage
+  from a count lowered below a fenced page. A standing deployment holds
+  the pages today. No format
   moves, no writer is added, and the refusal takes a check, a label, a
   park and a runbook section that stand.
   Its price: no sequence's first step reads the pages, so the check stands
@@ -214,6 +242,10 @@ places the tree has:
   device steps before it parks, and a takeover over a record lowered ahead
   of its first read deposes a fenced predecessor before it refuses. And it
   adds a store read, which is named below.
+  At the largest count a record's field holds, 65,535, the key one past it
+  is the page key's last index (`storage/store/contract.rs:30`), so the
+  fence asks it as it asks any other; a creation admits no count near it
+  (`client.rs:747`).
 - **The volume record.** Every sequence's first step reads it, and its
   successor rule keeps the layout (`records.rs:1884`), so a count beside
   the layout could be judged with no new read. It holds no count today,
@@ -249,13 +281,35 @@ reading and no more.
 decisions 1 and 2 adds no read, no write and no device command: it judges
 two values the sequence holds, in the takeover and in the restart's
 lineage arm alone. The fence's check adds one store read to each call of
-`Fencing::fenced`, of a key the store holds no record under, sent ahead of
-the fence's first pass. A read that returns no value is asked again at the
-fence's own wait, at most as often as the fence has rounds, and then
-leaves the page unresolved. Every start that reaches its fence runs it,
+`Fencing::fenced` that fenced every page: of the key one past the count,
+sent behind the fence's last page write, on the success path alone. It is
+the client's read of a page that a creation finds, so it raises no
+watermark mark and writes no log. A read that returns no value is asked
+again at the fence's own wait, at most as often as the fence has rounds,
+and then leaves the page unresolved.
+
+The read stands behind the last page write for three reasons. The
+coverage leaves `Fencing::fenced` only with its `Ok`, so a count refused
+there is adopted by nobody. The fence's own requests keep their order, so
+a standing case that scripts a fence still shows what it showed. And the
+cases that do move are few enough to name: a case that counts or lists
+the store requests of a whole start takes one more read, and changes no
+assertion of what it shows. The price of the place: the pages below a
+lowered count carry the refused tenure's fence, which a later tenure's
+fence carries forward as it carries any predecessor's. While the refused
+tenure is parked, a deposed predecessor that still runs can commit a
+coverage write on a page at or above the lowered count, whose version the
+refused tenure did not move; the next tenure's fence reads that page and
+carries the entry. That is no more than such a predecessor can do today
+on every page between a successor's write of the shard record and its
+fence of the page.
+
+Every start that reaches its fence runs the read,
 the restart of a measured warm recovery among them, so this is a diff that
 adds a read to a recovery, and it lands as `AGENTS.md` rules for one under
-"What gets committed": on a before-and-after pair of the restart rows.
+"What gets committed": on a before-and-after pair of the restart rows
+with the frame's receipt. That pair is owed and is not made by this
+change, which runs no device; the change waits for it at its landing.
 No figure stands in this record.
 
 ## 5. The fresh path's confirmation
@@ -278,7 +332,8 @@ another reach, which the fresh Confirm writes back as it read it.
 `Fencing::fenced` takes the store client and a plain shard record
 (`storage/cache/coverage.rs:2335`) and keeps that interface. The cure does
 not carry the committed count to the fence. The fence asks the store,
-through the client it is given, whether the record's count is the shard's,
+through the client it is given, whether a page that a tenure fenced
+stands past the record's count,
 and that answer holds for whichever record a caller hands it, and on a
 rerun, where no committed count older than the first read exists. A count
 carried beside the record would be a parameter that three callers forward
@@ -290,7 +345,7 @@ A takeover and a restart's lineage arm fence the pages and read the warm
 source only of a shard record that `ShardRecord::succeeds` admits, with
 the standby set aside, as a successor of the record their own acknowledged
 write committed, and a tenure sizes its coverage only from a page count
-that the shard's page keys in the store bear out.
+past which the store holds no page that a tenure fenced.
 
 The first half is stated under LAST-READ-JUDGED in the module texts of
 `takeover.rs` and `restart.rs`, which name what the last read holds today.
@@ -311,6 +366,12 @@ read's judgment of the layout and the cap keeps its invariant, since
 - **The runbook's gloss of the store class `successor`**
   (`docs/runbooks/failover/RB-blocker.md`, line 942), which names a write
   alone. No label moves here, so the runbook keeps its revision.
+- **A page count raised from outside.** Over empty pages that a cut
+  creation left, a raised count finds a page at each index below it, so
+  the fence's standing guard of an absent page does not see it, and the
+  keys then fall on other pages than the ones that hold their
+  invalidations. The fault this record repairs is the lowered count, and
+  this change does not cure the raised one.
 
 Declined: a comparison of versions, which turns down each write-back of an
 equal value; a comparison against the first read in the place of the
