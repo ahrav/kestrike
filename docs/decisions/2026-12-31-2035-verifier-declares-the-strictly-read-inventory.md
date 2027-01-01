@@ -4,8 +4,14 @@
 hands its strict parse of `scripts/test-inventory.json` to the selector.
 `read_committed` of `crates/kestrike-tools/src/selector/inventory.rs` takes
 that document, checks its form and returns it, and opens the registry and
-the catalog alone. The lanes, the declaration and every judgment take that
-one document. The catalog's records already come from their strict parse.
+the catalog alone. The lanes of that checkout and its declaration, and each
+judgment that reads them there, take that one document. The catalog's
+records already come from their strict parse.
+
+The credit of a lane and its second judgment still read the inventory once
+more, for the files of the lane's evidence alone (`lane_evidence`, as
+`command.rs` of that directory calls it): an inventory written again behind
+the strict read can give that list other files than the checkout's lanes.
 
 This adds to the entry of 2026-12-15 in [Decisions](../DECISIONS.md) that
 opens "The test selector's declaration and the receipt verifier's contract
@@ -20,5 +26,6 @@ between was declared though the strict read never saw it, and the selector's
 parser keeps the last of a repeated member, which the strict read refuses.
 
 No verdict on a checkout that stands still changes, and the errors keep
-their order. The inventory is parsed twice and no longer three times: the
-first read, whose faults stand ahead of the catalog's, stays apart.
+their order. `Checkout::read` parses the inventory twice and no longer three
+times: the first read, whose faults stand ahead of the catalog's, stays
+apart, and its value names no lane.
