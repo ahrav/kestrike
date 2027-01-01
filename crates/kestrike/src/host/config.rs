@@ -63,9 +63,10 @@ use crate::storage::{REPORT_SERVICE_US, ReservationLimits, ReservationLimitsErro
 pub const DEVICE_REPORT_PERIOD_FLOOR_US: u64 = 2 * REPORT_SERVICE_US;
 
 /// The least Report deadline and the least preempt deadline the loader takes, in microseconds. A standby that has
-/// not served uses both for the first time behind the store write that names it the shard's owner. A command that
-/// outlives its deadline there refuses the takeover, and each rerun reads the same file, so a deadline the device
-/// cannot meet leaves the shard with no server.
+/// not served sends its first command under either one behind the store write that names it the shard's owner. The
+/// fencer times a command from its first clock reading behind a poll, and refuses the takeover where the command is
+/// still open at the poll behind the first reading past the deadline. Each rerun gives its commands the same time,
+/// so the shard has no server while they stay open that long.
 pub const RESERVATION_DEADLINE_FLOOR_US: u64 = 100_000;
 
 /// The most bytes a configuration file or a principal key file holds.
