@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-two-single-reach-long-run-records-say-what-a-seed-determines",
+  "kind": "contract-change",
+  "changed": "The invariants of single-reach-power-cuts-restart-on-a-durable-prefix-of-the-ledger and of single-reach-replacements-depose-the-old-owner-and-refuse-the-old-device no longer say that a seed replays its choices, its cuts and its printed lines. They say that the seed initializes the driver's choices and does not determine the enrolled format ID and the owners' boot nonces, which each run draws from the host's entropy. The first invariant also says that the workspace case pins the identity of seed 1 in a run whose caller never maintains the storage, so a run of the record can read another identity for that seed.",
+  "property_action": {
+    "action": "none",
+    "reason": "These edits qualify the seed's role and the scope of the existing workspace seed-1 identity pin; they add no property to judge. The tests, planted defects, seed lists and judged marks of both records stay unchanged."
+  }
+}
