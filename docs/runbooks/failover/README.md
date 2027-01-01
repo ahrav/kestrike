@@ -954,21 +954,21 @@ same grace; neither a later `Starting` status nor a later refused one starts
 it again. So behind a child whose statuses are all refused the entry of a
 child before it stands in a report for 60 s at most, counted from the first of
 them, and for as long as no later child publishes or writes a status and the
-supervisor reads no cut of its record file, it stands in each. Those 60 s
-bound the latch of a held status. A last status kept for a store alarm or a
-store withdrawal, and a kept status that waited behind one, can stand in their
-one report past that time. The volume has no entry where no held status stands
-for it, its last status is stale or carries no entry, as a child's first
-`Starting` status does, and the agent keeps no status of the volume for one
-more report. It keeps two for that: the last status of a tenure, where a later
-status replaced its row while a count of refused capture starts, failed reads,
-failed writes or unanswered commands stood above what a report had carried, or
-while the tenure's store alarm or its withdrawal for a store regression stood
-in no report, and the final status of a start that ended held short of
-service. A report carries at most one such entry for a volume. Of those that
-the agent keeps at the seal, a last status with a store alarm or a withdrawal
-for a store regression goes ahead of a last status kept for its counts alone,
-and a final status waits behind either. So
+supervisor reads no cut of its record file, it stands in each. Apart from a
+kept store alarm, the volume has no entry where no held status stands for it,
+its last status is stale or carries no entry, as a child's first `Starting`
+status does, and the agent keeps no status of the volume for one more report.
+It keeps two for that: the last status of a tenure, where a later status
+replaced its row while a count of refused capture starts, failed reads, failed
+writes or unanswered commands stood above what a report had carried, and the
+final status of a start that ended held short of service. In a report that
+would then hold no entry of the volume, or only the phase and exit label of a
+start that began again, the agent can give the store alarm that an ended
+tenure left in no report. That entry reads phase `withdrawn`, with the ended
+tenure, its serving state, its mark and, where it had one, a withdrawal for a
+store regression, and with no role and no other reading, so it says nothing of
+the running child. It waits while an entry with a reading of the volume goes
+in each report. So
 neither an entry, nor its absence, nor a quiet alarm shows that the running
 child's statuses are accepted. The supervisor says one line on its error
 stream for each child's first status that it refuses for its link version,
