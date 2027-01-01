@@ -10,8 +10,9 @@
 #![cfg(target_os = "linux")]
 
 use std::ffi::OsStr;
+use std::fmt::{self, Display};
 use std::fs::{self, DirBuilder, File};
-use std::io::{self, BufRead, Read, Write};
+use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
 use std::panic::{self, AssertUnwindSafe};
@@ -155,11 +156,13 @@ fn stopped(command: Command, ready: &Path, reason: &str) -> Run {
 }
 
 /// Where `ready` is `Some`, the first poll that finds that file sends the shell one `TERM`.
+/// A wait that fails formats `reason` at that poll, so a `reason` that reads a file of the case
+/// shows what the file holds by then.
 fn watched(
     mut command: Command,
     streams: Streams,
     limit: Duration,
-    reason: &str,
+    reason: &(impl Display + ?Sized),
     mut ready: Option<&Path>,
 ) -> Run {
     let (out, err) = match streams {
@@ -206,7 +209,12 @@ fn watched(
 /// `settled` returns `sample`, a poll's reading, where `elapsed`, measured after that reading, is
 /// under `limit`, and panics with `reason` otherwise. A poll that calls it accepts an event only
 /// when it observes the event inside the bound.
-fn settled<T>(sample: Option<T>, elapsed: Duration, limit: Duration, reason: &str) -> Option<T> {
+fn settled<T>(
+    sample: Option<T>,
+    elapsed: Duration,
+    limit: Duration,
+    reason: &(impl Display + ?Sized),
+) -> Option<T> {
     assert!(elapsed < limit, "{reason}: the wait passed {limit:?}");
     sample
 }
@@ -946,14 +954,20 @@ fn a_limit_in_another_form_than_the_tool_s_starts_no_command() {
     assert!(!mark.exists(), "the command ran");
 }
 
-/// The line that the command of the grace case writes to its standard error when the tool's
-/// `TERM` reaches it.
-const TERMED: &str = "the command took its TERM";
-
-/// The command's `TERM` trap writes [`TERMED`] to the pipe the case reads, so that line shows
-/// that the tool passed the limit and that the grace has begun. The tool gives the write of its
-/// limit line one second and goes on to its stop, so the lines ahead of [`TERMED`] hold that
-/// line or no line of the tool's.
+/// The command's `TERM` trap creates `termed` and returns to the command's loop, so the command
+/// runs on to the tool's `KILL` and ends by no clock of its own: the lane's stop meets the same
+/// state at any moment of the tool's grace. A run so lasts that grace of thirty seconds. A
+/// command that left at a sign of the stop would leave by itself, and the case would pass a tool
+/// that drops its group at the lane's `TERM`.
+///
+/// The call of `deadline` writes to the file `said`, which so takes the lines of the tool and of
+/// the stop handler, and the command writes to `/dev/null`. Neither holds a pipe of the shell, so
+/// [`watched`] returns at the shell's exit and the look for the lane's processes follows at once:
+/// a lane that leaves ahead of its tool leaves the tool and the command to that look. The tool
+/// gives the write of its limit line one second and goes on to its stop, so `said` holds that
+/// line or nothing. One reading of the clock ahead of the shell's start bounds, by [`HANG`], the
+/// wait for `termed` and the wait for the shell's end, and a wait that fails shows what `said`
+/// holds by then.
 #[test]
 fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_the_lane() {
     if crate::rust_lane::tool::host().is_none() {
@@ -961,52 +975,41 @@ fn a_stop_inside_the_grace_of_a_command_past_its_limit_leaves_no_process_behind_
     }
     let lane = Lane::new();
     let bodies = cut(&lane_script(), &["on_signal", "deadline"]);
+    let (termed, said) = (lane.path("termed"), lane.path("said"));
+    let command = format!(
+        "exec > /dev/null 2>&1; trap ': > {}' TERM; while :; do sleep 0.1; done",
+        quoted_path(&termed)
+    );
     let text = format!(
-        "{}deadline 1 bash -c 'trap \"echo {TERMED} >&2; sleep 3; exit 0\" TERM; \
-         while :; do sleep 0.1; done'\n",
-        prelude(&lane, &bodies)
+        "{}deadline 1 bash -c {} > {} 2>&1\n",
+        prelude(&lane, &bodies),
+        quoted(&command),
+        quoted_path(&said)
     );
-    let mut command = bash(&lane, &text);
-    command.stdout(Stdio::null()).stderr(Stdio::piped());
-    let mut shell = started(&mut command);
-    let stderr = shell
-        .0
-        .stderr
-        .take()
-        .expect("the shell's standard error is a pipe");
-    let mut lines = io::BufReader::new(stderr).lines();
-    let mut ahead = Vec::new();
-    loop {
-        let line = lines
-            .next()
-            .unwrap_or_else(|| panic!("the command wrote no line at its TERM: {ahead:?}"));
-        let line = line.expect("the line reads");
-        if line == TERMED {
-            break;
-        }
-        ahead.push(line);
-    }
-    let said: Vec<&str> = ahead
-        .iter()
-        .map(String::as_str)
-        .filter(|line| line.starts_with("deadline: "))
-        .collect();
-    assert!(
-        said.is_empty() || said == ["deadline: bash passed 1; stopping it"],
-        "{ahead:?}"
+    let reason = fmt::from_fn(|formatter| {
+        let written = fs::read_to_string(&said);
+        write!(
+            formatter,
+            "the stopped shell, with `said` read as {written:?}"
+        )
+    });
+    let ran = watched(
+        bash(&lane, &text),
+        Streams::Piped,
+        HANG,
+        &reason,
+        Some(&termed),
     );
-    thread::sleep(Duration::from_millis(500));
-    signal(shell.0.id(), libc::SIGTERM);
-    let begun = Instant::now();
-    let status = loop {
-        let ended = shell.0.try_wait().expect("the shell is waited for");
-        if let Some(status) = settled(ended, begun.elapsed(), HANG, "the stopped shell") {
-            break status;
-        }
-        thread::sleep(LOOK);
-    };
     assert_eq!(tracked(&lane), Vec::new(), "a process outlived the lane");
-    assert_eq!(status.code(), Some(143));
+    assert_eq!(
+        (ran.code, ran.stdout.as_str(), ran.stderr.as_str()),
+        (Some(143), "", "")
+    );
+    let written = lane.read("said");
+    assert!(
+        ["", "deadline: bash passed 1; stopping it\n"].contains(&written.as_str()),
+        "{written:?}"
+    );
     assert_eq!(lane.read("exit.txt"), "143\n");
 }
 
