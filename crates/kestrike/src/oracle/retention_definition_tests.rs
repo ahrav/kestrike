@@ -9,16 +9,16 @@ use super::action::ActionKind;
 use super::checker::check;
 use super::golden::{J, K};
 use super::history::History;
-use super::ids::OpId;
 use super::obligation::Obligation;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
-    COVERED_END, COVERED_HIT, COVERED_RESTORE, Fault, LIVE_ONLY, LOST, STALE, UNCAPTURED,
+    COVERED_END, COVERED_HIT, COVERED_RESTORE, Fault, LIVE_ONLY, LOST, REVOKED, STALE, UNCAPTURED,
     definition,
 };
 use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
 use super::verdict::{Verdict, Violation};
+use std::collections::HashSet;
 
 /// The definition's word on both keys: the first key that fails gives the fault.
 fn defined(rows: &[Row]) -> Option<Fault> {
@@ -33,123 +33,144 @@ fn violation(history: &History) -> Option<Violation> {
     }
 }
 
-/// How the check's word stands against the definition's.
+/// How the check's words stand against the definition's: how many histories are of
+/// each kind. A history on which the check gives the definition's word, text and
+/// row, in each storage order is counted in `histories` alone.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct Counts {
     histories: usize,
-    /// Histories that the check passes in some storage order and the definition
-    /// fails, and the other way round.
+    /// Histories that the check passes and the definition fails, and the other way
+    /// round.
     wrong_passes: usize,
     wrong_failures: usize,
-    /// Histories that both fail by two rules, the check by one of the retained
-    /// sets, and by one rule at two rows.
+    /// Histories that both fail, the check by another of the rules on a retained
+    /// set, by the same one at another row, and by another rule or row of the key
+    /// model, which the check asks first.
     other_rule: usize,
     other_row: usize,
+    other_key_rule: usize,
+    /// Histories that the check passes in one storage order and fails in another,
+    /// which count as nothing else, and those that it fails by two rules or at two
+    /// rows in two of the orders.
+    orders_part: usize,
+    orders_differ: usize,
 }
 
 impl Counts {
-    /// Counts `steps`, stored in each of the four orders.
-    fn take(&mut self, steps: &[Step]) {
-        let Some(rows) = rows(steps) else { return };
+    /// Counts the history of `rows`, stored in each of the four orders.
+    fn take(&mut self, rows: &[Row]) {
         self.histories += 1;
-        let due = defined(&rows);
-        let (mut passes, mut rule, mut row) = (false, false, false);
-        for history in four_orders(&rows) {
-            let Some(said) = violation(&history) else {
-                passes = true;
-                continue;
-            };
-            let Some(due) = due else {
-                self.wrong_failures += 1;
-                return;
-            };
-            // The check asks the key model ahead of the retained sets, and stops at
-            // its first failure.
-            if said.obligation == Obligation::Restart {
-                rule |= said.rule.text() != due.text;
-                row |= said.rule.text() == due.text && said.op != due.op;
-            }
+        let said: Vec<_> = four_orders(rows).iter().map(violation).collect();
+        let failures: Vec<&Violation> = said.iter().flatten().collect();
+        if ![0, said.len()].contains(&failures.len()) {
+            self.orders_part += 1;
+            return;
         }
-        self.wrong_passes += usize::from(passes && due.is_some());
-        self.other_rule += usize::from(rule && !passes);
-        self.other_row += usize::from(row && !rule && !passes);
+        self.orders_differ += usize::from(said.iter().any(|word| *word != said[0]));
+        let Some(due) = defined(rows) else {
+            self.wrong_failures += usize::from(!failures.is_empty());
+            return;
+        };
+        let kept = |said: &&&Violation| said.obligation == Obligation::Restart;
+        let (sets, model): (Vec<&Violation>, Vec<_>) = failures.iter().partition(kept);
+        let text = |said: &&Violation| said.rule.text() != due.text;
+        if failures.is_empty() {
+            self.wrong_passes += 1;
+        } else if sets.iter().any(text) {
+            self.other_rule += 1;
+        } else if sets.iter().any(|said| said.op != due.op) {
+            self.other_row += 1;
+        } else if model.iter().any(|said| text(said) || said.op != due.op) {
+            self.other_key_rule += 1;
+        }
     }
 }
 
-/// The history stored as recorded and with its operations backward, and both with
-/// the release of each lookup ahead of the lookup.
+/// The rows stored as they were recorded and backward, and both with each lookup
+/// and its release the other way round. Recorded, an operation that is open across
+/// another has its rows apart: a fill ahead of the other one, its publication behind.
 fn four_orders(rows: &[Row]) -> Vec<History> {
-    let mut operations: Vec<Vec<Row>> = Vec::new();
-    for row in rows {
-        match operations.iter_mut().find(|rows| rows[0].op == row.op) {
-            Some(operation) => operation.push(row.clone()),
-            None => operations.push(vec![row.clone()]),
+    let mut released_first = rows.to_vec();
+    for at in 1..rows.len() {
+        if rows[at - 1].kind == ActionKind::Lookup && rows[at].op == rows[at - 1].op {
+            released_first.swap(at - 1, at);
         }
     }
-    let mut histories = Vec::new();
-    for _ in 0..2 {
-        histories.push(stored(operations.iter().flatten()));
-        operations.reverse();
-        histories.push(stored(operations.iter().flatten()));
-        operations.reverse();
-        for operation in &mut operations {
-            if operation[0].kind == ActionKind::Lookup {
-                operation.reverse();
-            }
-        }
-    }
-    histories
+    ([rows, &released_first].into_iter())
+        .flat_map(|rows| [stored(rows), stored(rows.iter().rev())])
+        .collect()
 }
 
-/// The number of the step, from one, that records `op`.
-fn step_of(steps: &[Step], op: OpId) -> usize {
-    let records =
-        |at: &usize| rows(&steps[..*at]).is_some_and(|rows| rows.iter().any(|row| row.op == op));
+/// The number of the step, from one, that records the row of `fault`.
+fn step_of(steps: &[Step], fault: Fault) -> usize {
+    let breaks = |row: &Row| (row.op, row.kind) == (fault.op, fault.kind);
+    let records = |at: &usize| rows(&steps[..*at]).is_some_and(|rows| rows.iter().any(breaks));
     (1..=steps.len()).find(records).unwrap_or(0)
 }
 
-/// Holds the definition's word and its row on each of `named`, and whether the
-/// check passes and fails with it, in each of the four storage orders.
-fn hold(named: &[Named]) {
-    for &(history, due, at, agrees) in named {
+/// Holds the definition's word and its row on each of `named`, and how the check's
+/// stands against it. Returns how many of them both fail by two texts or rows.
+fn hold(named: &[Named]) -> usize {
+    let mut other = 0;
+    for &(history, due, at, stands) in named {
         let steps = steps(history);
         assert_eq!(line(&steps), history);
         let rows = rows(&steps).expect(history);
         let fault = defined(&rows);
-        let said = fault.map_or((PASS, 0), |fault| (fault.text, step_of(&steps, fault.op)));
+        let said = fault.map_or((PASS, 0), |fault| (fault.text, step_of(&steps, fault)));
         assert_eq!(said, (due, at), "{history}");
-        for stored in four_orders(&rows) {
-            assert_eq!(
-                violation(&stored).is_none() == (due == PASS),
-                agrees,
-                "the check on {history}"
-            );
-        }
+        let mut counts = Counts::default();
+        counts.take(&rows);
+        let parts = counts.wrong_passes + counts.wrong_failures + counts.orders_part;
+        let others = counts.other_rule + counts.other_row + counts.other_key_rule;
+        let found = match (parts, others) {
+            (0, 0) => SAME,
+            (0, _) => OTHER,
+            _ => PARTS,
+        };
+        assert_eq!(found, stands, "the check on {history}: {counts:?}");
+        other += others;
     }
+    other
 }
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    hold(NAMED);
+    assert_eq!(hold(NAMED), 16);
 }
 
 #[test]
 fn a_label_acknowledged_behind_its_own_capture_fails_at_the_capture() {
-    hold(&ACKNOWLEDGED_BEHIND_ITS_CAPTURE);
+    assert_eq!(hold(&ACKNOWLEDGED_BEHIND_ITS_CAPTURE), 0);
 }
 
 #[test]
 fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
     let mut counts = Counts::default();
+    let mut met = HashSet::new();
     for &(history, ..) in NAMED.iter().chain(&ACKNOWLEDGED_BEHIND_ITS_CAPTURE) {
-        each_edit(&steps(history), &mut |edited| counts.take(edited));
+        let steps = steps(history);
+        let whole = rows(&steps);
+        each_edit(&steps, &mut |edited| {
+            // An edit that changes no row is none, and two edits that give one
+            // history count once.
+            let edited = rows(edited).filter(|rows| whole.as_ref() != Some(rows));
+            if let Some(rows) = edited
+                && met.insert(format!("{rows:?}"))
+            {
+                counts.take(&rows);
+            }
+        });
     }
     let registered = Counts {
-        histories: 4_625,
-        wrong_passes: 1_260,
-        wrong_failures: 322,
-        other_rule: 322,
+        histories: 4_430,
+        wrong_passes: 1_220,
+        wrong_failures: 305,
+        other_rule: 299,
         other_row: 87,
+        other_key_rule: 143,
+        orders_part: 0,
+        orders_differ: 41,
     };
     assert_eq!(counts, registered);
 }
@@ -157,25 +178,37 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
 #[test]
 fn the_check_against_the_definition_over_every_history_of_four_operations() {
     let mut counts = Counts::default();
-    each(4, &mut |steps| counts.take(steps));
+    each(4, &mut |steps| counts.take(&rows(steps).expect("a script")));
     let registered = Counts {
         histories: 56_992,
         wrong_passes: 2_329,
         wrong_failures: 1_338,
         other_rule: 95,
         other_row: 210,
+        other_key_rule: 1_725,
+        orders_part: 0,
+        orders_differ: 732,
     };
     assert_eq!(counts, registered);
 }
 
 const PASS: &str = "pass";
-/// The check gives the definition's word, or the other one.
-const SAME: bool = true;
-const PARTS: bool = false;
+/// The check gives the definition's word, text and row, in each storage order;
+/// both fail, by two texts or at two rows; or one passes what the other fails.
+const SAME: Stands = Stands::Same;
+const OTHER: Stands = Stands::Other;
+const PARTS: Stands = Stands::Parts;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    Same,
+    Other,
+    Parts,
+}
 
 /// A history with the rule that it breaks, the step that breaks it, from one, and
-/// whether the check passes and fails with the definition.
-type Named = (&'static str, &'static str, usize, bool);
+/// how the check's word stands against the definition's.
+type Named = (&'static str, &'static str, usize, Stands);
 
 /// Each breaks the recorder's rule: a label is acknowledged behind its own
 /// capture, so no order gives both the acknowledgment and the capture a landing.
@@ -196,7 +229,7 @@ const NAMED: &[Named] = &[
     ("A1? hA A2? 0<A x1 T<0", PASS, 0, PARTS),
     ("A1? A2? 0<A x1? x2? hA T<0", LOST, 3, PARTS),
     ("B1? hB A2? 0<A B3? T<0", LOST, 4, PARTS),
-    ("A1? 0<A x1? T<0 T<0 x1 A2? hA", COVERED_HIT, 8, SAME),
+    ("A1? 0<A x1? T<0 T<0 x1 A2? hA", COVERED_HIT, 8, OTHER),
     ("A1? x1 A2? 0<A x2? hA T<0", LOST, 4, PARTS),
     ("B1<50 fA x1-2? pA2w? nxB 0<A T<0", LOST, 6, PARTS),
     ("A1w? hA A2? 0<A x1-2 T<0", PASS, 0, SAME),
@@ -214,6 +247,8 @@ const NAMED: &[Named] = &[
     ("A1w? A2? 0<A (1hA@6 x2? m@5 )1 T<0", LOST, 3, PARTS),
     ("A1w? A2? 0<A T<0 (1x2 rA )1", PASS, 0, SAME),
     ("(1x* B1? (2A2? )1 )2 hB x2? 0<A T<0", PASS, 0, SAME),
+    // The publication fails and not the fill, though the two are one operation.
+    ("fA x* pA1", REVOKED, 3, SAME),
     // A sample that fits one tenure's clock alone.
     ("A1w? 0<A fA (1pA2?~@5 T<0 )1 0'm@3", PASS, 0, PARTS),
     ("A1w? 0<A fA (1pA2?~@5 T<0 )1 0'm@3 rA", LIVE_ONLY, 8, PARTS),
@@ -289,7 +324,7 @@ const NAMED: &[Named] = &[
     ("B2w? A3? 0<A 0<B T<0 B4? x3? hB", LIVE_ONLY, 8, PARTS),
     ("(1A1 (2B2 )1 )2 0<A 0<B T<0", LOST, 6, PARTS),
     ("(1A1 (2B2 )1 )2 0<A 0<B x* T<0", PASS, 0, SAME),
-    ("B8? A1? 0<A 0<B B9? T<0", LOST, 3, SAME),
+    ("B8? A1? 0<A 0<B B9? T<0", LOST, 3, OTHER),
     ("B8? A1? hB 0<A B9? T<0", LOST, 4, PARTS),
     ("B8? A1? (1B9? 0<A 0<B )1 T<0", LOST, 5, SAME),
     ("B8? A1? B9? 0<A 0<B T<0 rB hB", PASS, 0, SAME),
@@ -312,24 +347,24 @@ const NAMED: &[Named] = &[
     ("A1? A5? 0<A T<0 x1 A2? rA", PASS, 0, SAME),
     ("A1? 0<A A5? x1 T<0 rA", COVERED_RESTORE, 6, PARTS),
     ("A1? 0<A A5? T<0 x1 rA", COVERED_RESTORE, 6, PARTS),
-    ("A1? 0<A T<0 x1 A5? T<0 rA", COVERED_RESTORE, 7, SAME),
-    ("A1? 0<A x1 B3 A5? T<0 hA", COVERED_HIT, 7, SAME),
-    ("A1? 0<A B3 A5? x1 T<0 hA", COVERED_HIT, 7, SAME),
+    ("A1? 0<A T<0 x1 A5? T<0 rA", COVERED_RESTORE, 7, OTHER),
+    ("A1? 0<A x1 B3 A5? T<0 hA", COVERED_HIT, 7, OTHER),
+    ("A1? 0<A B3 A5? x1 T<0 hA", COVERED_HIT, 7, OTHER),
     ("A1? 0<A x1 uA A5? T<0 hA", COVERED_HIT, 7, PARTS),
     ("A1? 0<A x1 B3 A5? T<0 hA x*", COVERED_HIT, 7, PARTS),
-    ("A1? 0<A T<0 x1 B3 A5? T<0 hA", COVERED_HIT, 8, SAME),
-    ("A1? 0<A x1 A5? T<0 hA", COVERED_HIT, 6, SAME),
+    ("A1? 0<A T<0 x1 B3 A5? T<0 hA", COVERED_HIT, 8, OTHER),
+    ("A1? 0<A x1 A5? T<0 hA", COVERED_HIT, 6, OTHER),
     ("A3? 0<A A5? x3? T<0 eA", STALE, 2, SAME),
-    ("A3? 0<A A5? x3 T<0 eA", COVERED_END, 6, SAME),
+    ("A3? 0<A A5? x3 T<0 eA", COVERED_END, 6, OTHER),
     ("A3? 0<A A5w? x3? T<0 eA", STALE, 2, PARTS),
     ("A3? 0<A A5w? x3 T<0 eA", COVERED_END, 6, PARTS),
     ("A3? 0<A T<0 A5? x3? T<0 eA", LOST, 2, SAME),
     ("A1? 0<A x1 A5 T<0 rA", PASS, 0, SAME),
     ("A3? 0<A x3? A5? T<0 eA", STALE, 2, SAME),
-    ("A3? 0<A x3 A5? T<0 eA", COVERED_END, 6, SAME),
+    ("A3? 0<A x3 A5? T<0 eA", COVERED_END, 6, OTHER),
     ("A3? 0<A x3? T<0 A5? eA", STALE, 2, SAME),
-    ("A3? 0<A x3 T<0 A5? eA", COVERED_END, 6, SAME),
-    ("A3? 0<A (1x* A5? )1 T<0 eA", COVERED_END, 7, SAME),
+    ("A3? 0<A x3 T<0 A5? eA", COVERED_END, 6, OTHER),
+    ("A3? 0<A (1x* A5? )1 T<0 eA", COVERED_END, 7, OTHER),
     ("A3? 0<A x3-5? A7? T<0 eA", STALE, 2, SAME),
     ("A3? 0<A (1hA x3? )1 A5? T<0 eA", STALE, 2, SAME),
     ("A3? 0<A (1x3? hA )1 A5? T<0 eA", STALE, 2, SAME),
@@ -337,7 +372,7 @@ const NAMED: &[Named] = &[
     ("A3? 0<A A5w? A7? x7 x3-5? T<0 eA", STALE, 2, PARTS),
     ("A3? 0<A x3? A5? T<0 eA x5", STALE, 2, PARTS),
     ("A3? C1 0<A 0<C x3 A5w? T<0 fB (1eA rC pB6! )1", COVERED_END, 9, PARTS),
-    ("A3? C1 0<A 0<C x3 A5? T<0 fB (1eA rC pB6! )1", COVERED_END, 9, SAME),
+    ("A3? C1 0<A 0<C x3 A5? T<0 fB (1eA rC pB6! )1", COVERED_END, 9, OTHER),
     ("A3? C1 0<A 0<C x3 A5w? T<0 rC eA", COVERED_END, 9, PARTS),
     ("A3? C1 0<A 0<C x3 A5w? T<0 (1eA rC )1", COVERED_END, 8, PARTS),
     // Two takeovers, and one, whose rows need one joint order.
@@ -347,11 +382,11 @@ const NAMED: &[Named] = &[
     ("A3? 0<A T<0 A5? x3-4? rA B4? 1<A 1<B eB T<1 nxB", PASS, 0, SAME),
     ("A3? 0<A T<0 B2w? B4? x3-4? 1<B T<1 rB", LIVE_ONLY, 9, PARTS),
     ("A3? 0<A T<0 B4? x3-4? 1<B T<1 rB", LOST, 2, SAME),
-    ("A3? B2? 0<A 0<B T<0 A5? x2-3? rA T<0 nxB", LOST, 4, SAME),
+    ("A3? B2? 0<A 0<B T<0 A5? x2-3? rA T<0 nxB", LOST, 4, OTHER),
     // The cover takes B's landing out ahead of its capture, and a capture proves a
     // landing and no more. B's end then only reports.
     ("A3? 0<A T<0 A5? x3-4? B4w? 1<A 1<B T<1 nxB", PASS, 0, PARTS),
-    ("A3? B2? 0<A 0<B T<0 A5? x2-3? nxB T<0 rA", LOST, 4, SAME),
+    ("A3? B2? 0<A 0<B T<0 A5? x2-3? nxB T<0 rA", LOST, 4, OTHER),
     ("B1 A3? 0<A 0<B x3 A5w? T<0 rB T<0 rB eA", COVERED_END, 11, PARTS),
     ("B1 A3? 0<A 0<B x3 A5w? T<0 rB eA", COVERED_END, 9, PARTS),
     ("B1 A3? 0<A 0<B x3 A5w? T<0 eA rB T<0 rB eA", COVERED_END, 8, PARTS),
@@ -370,8 +405,8 @@ const NAMED: &[Named] = &[
     ("A3? 0<A x3 A5w? T<0 A7? hA", COVERED_HIT, 7, PARTS),
     ("A3? 0<A x3 A5w? T<0 A7? 1<A T<1 rA", COVERED_RESTORE, 9, PARTS),
     ("A3? 0<A x3? A5w? T<0 hA", LOST, 2, PARTS),
-    ("A3? 0<A x3 A5w? T<0 1<A T<1 rA", COVERED_RESTORE, 8, SAME),
-    ("A3? 0<A x3 A5w? T<0 T<0 hA", COVERED_HIT, 7, SAME),
+    ("A3? 0<A x3 A5w? T<0 1<A T<1 rA", COVERED_RESTORE, 8, OTHER),
+    ("A3? 0<A x3 A5w? T<0 T<0 hA", COVERED_HIT, 7, OTHER),
     // A label that is attempted again behind its own landing.
     ("A3? hA B4 A5? 0<A T<0", PASS, 0, PARTS),
     ("A3w B4 A5? 0<A T<0 rA", LIVE_ONLY, 6, SAME),

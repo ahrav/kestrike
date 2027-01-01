@@ -91,13 +91,14 @@ const SECOND_END: &str = "a removal selected a label already removed";
 const FILL_CURRENT: &str = "an eviction while a fill is current";
 const EARLY_EXPIRY: &str = "expiry removed a label before its deadline";
 const EARLY_END: &str = "a visibility end by expiry before the deadline";
-const REVOKED: &str = "a fill revoked by an invalidation or a tenure change published";
+pub(super) const REVOKED: &str = "a fill revoked by an invalidation or a tenure change published";
 const UNFILLED: &str = "a publication without an acknowledged fill";
 const TWICE: &str = "a publication label was published twice";
 const LATE_PUBLICATION: &str = "a publication at or past its deadline";
 const NO_ORDER: &str = "no legal order of the key's operations";
 
-/// A rule that an order breaks at `op`. `at` places it: the ordinal at which
+/// A rule that an order breaks at the row of `op` and `kind`, since a fill and its
+/// publication are rows of one operation. `at` places it: the ordinal at which
 /// the history shows it, the activation's for a lost entry, then the number of
 /// the check among the operation's own, then a lost entry's capture. `own` holds
 /// for a rule of the key model, which says nothing of a recovery. `lost` names
@@ -106,6 +107,7 @@ const NO_ORDER: &str = "no legal order of the key's operations";
 pub(super) struct Fault {
     pub(super) text: &'static str,
     pub(super) op: OpId,
+    pub(super) kind: ActionKind,
     own: bool,
     at: (u32, u8, u32),
     lost: Option<(Label, Option<usize>)>,
@@ -212,6 +214,7 @@ impl State {
         self.faults.extend(broken.map(|(text, check)| Fault {
             text,
             op: unit.row.op,
+            kind: unit.row.kind,
             own: ![LIVE_ONLY, UNCAPTURED].contains(&text),
             at: (unit.row.responded.map_or(0, |at| at.0), check, 0),
             lost: None,
@@ -523,6 +526,7 @@ impl<'r> Judge<'r> {
             let fault = Fault {
                 text: if refused { STALE } else { LOST },
                 op: held.op,
+                kind: ActionKind::Captured,
                 own: false,
                 at: (
                     self.started[state.tenure].at,
@@ -760,10 +764,11 @@ impl Tally {
     /// The first fault of the order that gets furthest, among the orders that keep
     /// each rule of the key model where there is one. `None` where the orders bear
     /// the history out.
-    fn answer(self, first: OpId) -> Option<Fault> {
+    fn answer(self, (op, kind): (OpId, ActionKind)) -> Option<Fault> {
         let none = Fault {
             text: NO_ORDER,
-            op: first,
+            op,
+            kind,
             own: true,
             at: (0, 0, 0),
             lost: None,
@@ -785,5 +790,6 @@ pub(super) fn definition(rows: &[Row], key: KeyId) -> Option<Fault> {
     let mut tally = Tally::default();
     let mut placed = vec![None; judge.units.len()];
     judge.place(&mut placed, &State::default(), &mut tally);
-    tally.answer(rows.first().map_or(OpId(0), |row| row.op))
+    let first = rows.first().map(|row| (row.op, row.kind));
+    tally.answer(first.unwrap_or((OpId(0), ActionKind::Restart)))
 }
