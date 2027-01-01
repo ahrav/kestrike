@@ -709,12 +709,12 @@ fn a_bound_states_the_polling_thread_s_cpu_time_from_one_read_of_its_clock() {
 /// A phase in which no turn is counted states no longest turn, never a zero, and its closing
 /// bound takes one snapshot: the read-back's two bounds stand next to each other.
 ///
-/// A closing bound whose first snapshot counts a turn that has not returned takes a further
-/// snapshot, which states the turn's length once it has returned: 8 here, above the 6 of the
+/// In this case the first snapshot of the saturation's closing bound counts a
+/// turn that has not returned, and the bound takes one further snapshot, which
+/// states the turn's length once it has returned: 8 here, above the 6 of the
 /// turn ahead of it. An adapter that took the first snapshot's word states no longest turn,
 /// and one that opened a span at a closing bound loses the turn. Where the turn does not
-/// return within the bound's wait, the answer states the last snapshot's count, no longest
-/// turn and no zero.
+/// return within the bound's wait, the answer states no longest turn and no zero.
 #[test]
 fn a_closing_bound_states_the_longest_turn_counted_in_its_own_phase() {
     let (mut adapter, double) = rig(2, 8);
