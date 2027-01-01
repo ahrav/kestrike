@@ -2938,7 +2938,8 @@ every reach:
   region holds 8,192 blocks or more. These
   are fills of a full store, each of one extent and each with an eviction of its
   own; a block of fills into free slots holds more of them. Each lost fill is a
-  cached object that the next start reads missing. An acknowledged INVALIDATE is not among them: its coverage
+  cached object that the next start reads missing, or, where it replaced a version that no INVALIDATE named, one that
+  it can serve in that older version. An acknowledged INVALIDATE is not among them: its coverage
   write commits in the store ahead of its acknowledgment, and the
   successor's fenced coverage leaves the version out. A PUT that finds the
   queue short of a record of the widest body waits ahead of its grant, as
