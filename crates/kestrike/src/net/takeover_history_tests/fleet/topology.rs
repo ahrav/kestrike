@@ -359,7 +359,8 @@ impl Shape {
     ///
     /// On `small`, `tiny`, `az` or `trio`, whose tables hold one row a shard, when the shape names more shards than
     /// the layout places, at an index past the layout's last. `large` reads its table of eight rows once a zone and
-    /// does not panic there: such an index gets a placement in a zone past the layout's two.
+    /// does not panic there: such an index gets a placement in a zone past the layout's two. Under [`Knobs::wide`]
+    /// `large` reads one row a shard and panics as those four do.
     pub(crate) fn seeded(&self, i: usize) -> Option<Placement> {
         self.placing.counts()?;
         if i >= self.shards as usize {

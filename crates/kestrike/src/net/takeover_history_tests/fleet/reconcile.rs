@@ -59,7 +59,7 @@ pub(crate) const RESTART_ROUNDS: u64 = 6;
 pub(crate) const REPAIR_SETTLE_ROUNDS: u64 = 600;
 /// The rounds a loop incarnation runs before the settle phase starts.
 pub(crate) const AGE_ROUNDS: u64 = 2 * 3 * REPORT_ROUNDS;
-/// The ticks of zone host hold after which the exhausted-attach case's operator retires the lost hosts.
+/// The ticks of zone host hold after which the operator retires lost hosts (`Fleet::retire_lost`).
 pub(crate) const RETIRE_TICKS: u32 = 20;
 /// The report periods of the loops' silence window.
 pub(crate) const SILENT_PERIODS: u32 = 3;
