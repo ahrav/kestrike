@@ -452,8 +452,9 @@ nine commands that holds seven beyond its current one. The inverted invariants i
 full receipt with a write held, an unproven stop holding its commands, a conflicting duplicate, a late write of the
 revoked serial beside its successor, a cancel with two reads out, a loss
 after an accepted submit, a header-only publication, a publication that the client
-learns with no READY, a held fragment behind the admission, a held one of a revoked
-upload and of one past its deadline, a CANCEL behind an unanswered end that finds the
+learns with no READY, also behind its own CANCEL, one with no READY whose RESULT
+comes behind the client's unanswered end, a held fragment behind the admission, a held
+one of a revoked upload and of one past its deadline, a CANCEL behind an unanswered end that finds the
 upload published, and, seven ahead, a
 read with eight commands outstanding and a complete read. Mutation cases
 publish a missing range, credit a duplicate, let a later differing copy
