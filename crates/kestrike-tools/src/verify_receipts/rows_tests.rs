@@ -354,7 +354,7 @@ fn a_disagreement_without_both_sources_is_refused() {
     assert_eq!(
         gaps(&format!(r#"{{{cited}, "holds": " ", "corrected": 12}}"#)),
         [
-            "holds, when present, states the owner's answer",
+            "holds, when present, states the decision",
             "holds and no corrected that reads true"
         ]
     );
@@ -362,7 +362,7 @@ fn a_disagreement_without_both_sources_is_refused() {
         gaps(&format!(
             r#"{{{cited}, "holds": ["x"], "corrected": true}}"#
         )),
-        ["holds, when present, states the owner's answer"]
+        ["holds, when present, states the decision"]
     );
     assert_eq!(
         gaps(&format!(r#"{{{cited}, "corrected": true}}"#)),
@@ -406,11 +406,11 @@ fn an_exclusion_that_does_not_cover_its_rows_is_refused() {
             "covers 'absent', which is no escape row naming waiver",
             "covers 7, which is no escape row naming waiver",
             "covers 'theirs', which is no escape row naming waiver",
-            "approval, when present, cites the owner's approval"
+            "approval, when present, cites the approval"
         ]
     );
     assert_eq!(
         gaps(r#"{"id": "waiver", "reason": "why", "covers": ["mine"], "approval": null}"#),
-        ["approval, when present, cites the owner's approval"]
+        ["approval, when present, cites the approval"]
     );
 }

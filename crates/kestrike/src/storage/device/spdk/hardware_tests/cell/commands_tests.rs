@@ -82,14 +82,36 @@ impl Units for Fake {
     }
 }
 
-/// `launch_data` sets the two variables `start` gives its owner beside the starter's own: the ordinal 1 and the
-/// SHA-256 of `workload`, the bytes `start` chose the owner by.
+/// Sets the fixture's ordinal to 1 and records the SHA-256 digests of the workload and the test executable.
+/// Each call hashes its own workload. All fixtures in this process run the same executable.
+///
+/// # Panics
+///
+/// Panics if the first read of the test executable fails.
 pub(crate) fn launch_data(vars: &mut HashMap<String, String>, workload: &[u8]) {
+    static IMAGE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
     vars.insert("KESTRIKE_CELL_ORDINAL".to_owned(), "1".to_owned());
     let chosen = super::tools::sha256_of(workload);
     vars.insert("KESTRIKE_CELL_WORKLOAD_SHA256".to_owned(), chosen);
+    let image =
+        IMAGE.get_or_init(|| super::tools::built().expect("the test executable is readable"));
+    vars.insert("KESTRIKE_CELL_IMAGE_SHA256".to_owned(), image.clone());
+}
+
+#[test]
+fn launch_data_pairs_each_workload_with_the_running_test_executable() {
     let image = super::tools::built().unwrap();
-    vars.insert("KESTRIKE_CELL_IMAGE_SHA256".to_owned(), image);
+    let mut vars = HashMap::new();
+    for workload in [b"first".as_slice(), b"second"] {
+        launch_data(&mut vars, workload);
+        assert_eq!(vars["KESTRIKE_CELL_ORDINAL"], "1");
+        assert_eq!(vars["KESTRIKE_CELL_IMAGE_SHA256"], image);
+        assert_eq!(
+            vars["KESTRIKE_CELL_WORKLOAD_SHA256"],
+            super::tools::sha256_of(workload)
+        );
+    }
 }
 
 fn vars(state: &std::path::Path) -> HashMap<String, String> {

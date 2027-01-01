@@ -88,6 +88,9 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt;
+use std::path::Path;
 use std::rc::Rc;
 
 use itf::Value;
@@ -1330,18 +1333,74 @@ fn a_bootstrap_step_naming_another_peer_is_a_code_defect() {
     replay.bootstrap_frame(1, &hello);
 }
 
+/// The Quint runner sets `SPEC` for its case `connect-replay` to the absolute path of the `replay.qnt` it staged, with
+/// the staged `session.qnt` beside it, and records the digests of those two files.
+const SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
+
+/// The instance that both batches of the generated replay read, from the value of [`SPEC`]. With no value it is the
+/// checkout's `quint/replay.qnt`. The instance imports `./session` from beside itself, so a value names a pair.
+///
+/// # Errors
+///
+/// The error names the path where the value is no UTF-8 text, which Quint Connect's configuration needs, and where the
+/// named file or the `session.qnt` beside it is no file. A value never falls back to the checkout.
+fn replay_spec(given: Option<OsString>) -> Result<String, String> {
+    let Some(given) = given else {
+        return Ok(concat!(env!("CARGO_MANIFEST_DIR"), "/../../quint/replay.qnt").into());
+    };
+    let spec = given
+        .into_string()
+        .map_err(|given| format!("{SPEC} names {given:?}, which is no UTF-8 text"))?;
+    let instance = Path::new(&spec);
+    for file in [instance, &instance.with_file_name("session.qnt")] {
+        if !file.is_file() {
+            return Err(format!("{SPEC} needs {}, which is no file", file.display()));
+        }
+    }
+    Ok(spec)
+}
+
+/// A given pair is the spec as it stands, each missing half of a pair and a value outside UTF-8 fail with the path,
+/// and no value gives the checkout's file. A choice that falls back to the checkout at a missing file fails here.
+#[test]
+fn the_generated_replay_reads_the_given_pair_or_fails_and_the_checkout_s_file_by_default() {
+    let checkout = concat!(env!("CARGO_MANIFEST_DIR"), "/../../quint/replay.qnt");
+    assert_eq!(replay_spec(None).as_deref(), Ok(checkout));
+    assert!(Path::new(checkout).is_file());
+
+    let dir = crate::scratch::own_dir(&std::env::temp_dir(), "q1-replay-spec", 0o700);
+    let (instance, model) = (dir.join("replay.qnt"), dir.join("session.qnt"));
+    let given = || replay_spec(Some(instance.clone().into()));
+    let lacks = |file: &Path| Err(format!("{SPEC} needs {}, which is no file", file.display()));
+    std::fs::write(&model, "").unwrap();
+    assert_eq!(given(), lacks(&instance));
+    std::fs::write(&instance, "").unwrap();
+    assert_eq!(given().as_deref(), Ok(instance.to_str().unwrap()));
+    std::fs::remove_file(&model).unwrap();
+    assert_eq!(given(), lacks(&model));
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let foreign = OsString::from_vec(b"/pair\xff/replay.qnt".to_vec());
+    let refused = replay_spec(Some(foreign)).unwrap_err();
+    assert!(refused.contains(r"/pair\xFF/replay.qnt"), "{refused}");
+}
+
+/// Quint Connect generates two batches of traces from one spec, [`replay_spec`] of the variable [`SPEC`], and each
+/// trace replays. The Quint lane's runner sets the variable to its staged pair, so the digests of its record are of the
+/// text that Quint read. A direct run with the variable unset reads the checkout's file; one with it set by hand reads
+/// the file it names. A direct run writes no record.
 #[test]
 #[ignore = "generated Q1 traces; the quint lane runs it with Quint on PATH"]
 fn connect_replays_generated_q1_traces() {
     let counts: Rc<RefCell<Counts>> = Rc::default();
-    let spec = concat!(env!("CARGO_MANIFEST_DIR"), "/../../quint/replay.qnt");
+    let spec = replay_spec(std::env::var_os(SPEC)).unwrap_or_else(|refusal| panic!("{refusal}"));
     // 50 traces of `step`, then 10 of the reopen recipe, which `step`'s random traces never reach.
     let batches = [(None, 50), (Some("openThenReopen"), 10)];
     for (step, samples) in batches {
         let config = quint_connect::runner::Config {
             test_name: "connect_replays_generated_q1_traces".into(),
             gen_config: quint_connect::runner::RunConfig {
-                spec: spec.into(),
+                spec: spec.clone(),
                 main: Some("replay".into()),
                 init: None,
                 step: step.map(Into::into),

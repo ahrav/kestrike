@@ -284,6 +284,18 @@ fn the_listed_cases_run_once_with_the_body_required_and_the_lines_behind_the_run
         .read("calls")
         .expect("the stand-in cargo recorded its call");
     assert_eq!(calls.lines().collect::<Vec<_>>(), words);
+    // `program` declares `STABLE_CARGO` for the case, so this holds nothing of the lane script's
+    // own declaration of it.
+    let quoted = format!(
+        "the command's words behind `cargo`, `+$STABLE {}`, the listed names and `--show-output`",
+        before[1..].join(" ")
+    );
+    let guide = fs::read_to_string(top().join("docs/agents/tools.md")).expect("the guide reads");
+    assert_eq!(
+        guide.matches(&quoted).count(),
+        1,
+        "the tools guide holds once: {quoted}"
+    );
 }
 
 #[test]

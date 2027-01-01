@@ -990,6 +990,17 @@ fn each_file_opens_once_in_the_runner_s_order() {
     let (found, opened) = made.opened(&shared);
     assert_eq!(found, "u: fixture model, recipe or bounds drifted");
     assert_eq!(opened, [all[0], all[2], "fixtures/u.itf.json"]);
+    // `b.qnt` is a source of `t`, pinned whole, and the model of `u`, pinned by its first module.
+    let pinned = [vec![made.traces[0].clone()], vec![made.traces[1].clone()]];
+    let [beside, alone] = pinned.map(|traces| Declaration::new("", "k", traces).unwrap());
+    let beside = beside.beside(&[Source {
+        file: "b.qnt",
+        member: "b_sha256",
+    }]);
+    let pinned = [beside.traces(), alone.traces()].concat();
+    let (found, opened) = made.opened(&pinned);
+    assert_eq!(found, "t: fixture model, recipe or bounds drifted");
+    assert_eq!(opened, all);
     let twice = [made.traces[0].clone(), made.traces[0].clone()];
     assert_eq!(made.opened(&twice), ("t: declared twice".into(), vec![]));
     let trace = made.fixtures().join("t.itf.json");
@@ -1015,6 +1026,13 @@ fn each_file_opens_once_in_the_runner_s_order() {
     let (found, opened) = made.opened(&made.traces);
     assert!(found.starts_with(&format!("t{MALFORMED}")), "{found}");
     assert_eq!(opened, all);
+    let source = made.scratch.0.join("quint/b.qnt");
+    fs::remove_file(&source).unwrap();
+    fs::remove_dir(&u).unwrap();
+    let (found, opened) = made.opened(beside.traces());
+    let head = format!("{} cannot be read: ", source.display());
+    assert!(found.starts_with(&head), "{found}");
+    assert_eq!(opened, all[..2]);
     let made = Made::new(&state("the declared traces"));
     let renamed = made.fixtures().join("v.itf.json");
     fs::rename(made.fixtures().join("u.itf.json"), renamed).unwrap();

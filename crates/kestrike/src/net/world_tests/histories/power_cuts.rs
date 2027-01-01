@@ -61,24 +61,24 @@ use super::warm_loads::{
 };
 use super::*;
 
-const SEALED: &str = "the volume's metadata area is sealed";
+pub(super) const SEALED: &str = "the volume's metadata area is sealed";
 const INVALIDATED: &str = "an INVALIDATE of key 1 acknowledged";
-const SECOND_STARTED: &str = "a second capture pass started";
-const OTHER_SLOT: &str = "the second pass staged outside the named slot";
+pub(super) const SECOND_STARTED: &str = "a second capture pass started";
+pub(super) const OTHER_SLOT: &str = "the second pass staged outside the named slot";
 const FIRST_NAMED: &str = "the record still names the first checkpoint";
 const WHOLE_LOAD: &str = "the load of the first checkpoint left no unit failed or unread";
 const CAPTURED: &str = "the device capture held every event";
 const COVERED: &str = "the successor's coverage excludes key 1";
-const NAMED: &str = "the cut caught the named write before it executed";
+pub(super) const NAMED: &str = "the cut caught the named write before it executed";
 const SECOND_IN_FLIGHT: &str = "the second pass was in flight at the cut";
 const UNPUBLISHED: &str = "the publish refused the stage the cut caught";
 const ATTACHED: &str = "the attach between the incarnations began";
 const BUMPED: &str = "the bump before the attach activated a session";
 const SUFFIX_BLOCK: &str = "the caught write lies at the suffix's first block";
 const CARRIES_3: &str = "the caught write carries key 3's record";
-const ONLY_WAITING: &str = "the cut changed only writes that waited";
-const DROPPED: &str = "the cut left no command on the device";
-const HONEST: &str = "the cut was tagged honest";
+pub(super) const ONLY_WAITING: &str = "the cut changed only writes that waited";
+pub(super) const DROPPED: &str = "the cut left no command on the device";
+pub(super) const HONEST: &str = "the cut was tagged honest";
 const LYING: &str = "the cut was tagged lying";
 const SINCE_ARM: &str = "the hidden cut changed only writes since the arm";
 const ACKED_CHANGED: &str = "the cut changed a sector of an acknowledged write";
@@ -151,7 +151,7 @@ fn cuts<'w>(world: &'w mut Mixed<'_, '_, '_>) -> &'w mut Cuts {
     world.history.cuts.get_or_insert_with(Box::default)
 }
 
-fn arm_sealed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn arm_sealed(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     MIXED.set(false);
     IMAGE.set(None);
     TORN_JUDGED.set(None);
@@ -188,7 +188,7 @@ fn stored_record(world: &mut Mixed<'_, '_, '_>) -> ShardRecord {
     stored(&warm_state(world).records).1
 }
 
-fn start_second(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn start_second(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     cuts(world).first = stored_record(world).checkpoint;
     match start_pass(world, now) {
         0 => 0,
@@ -315,6 +315,11 @@ fn image(cut: &Caught) -> &'static str {
     IMAGE_TORN
 }
 
+/// Whether the block that the thread's last cut named reads neither its old nor its new image whole.
+pub(in super::super) fn cut_was_torn() -> bool {
+    IMAGE.get() == Some(IMAGE_TORN)
+}
+
 fn record_cut(world: &mut Mixed<'_, '_, '_>, cut: Option<&Caught>) -> u64 {
     let Some(cut) = cut else {
         return premised(world, false, NAMED);
@@ -350,7 +355,7 @@ fn waited(world: &mut Mixed<'_, '_, '_>) -> u64 {
     premised(world, false, NAMED)
 }
 
-fn cut_unit(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
+pub(super) fn cut_unit(world: &mut Mixed<'_, '_, '_>, now: u64) -> u64 {
     cut_unit_stage(world, now, Offer::Staged)
 }
 
@@ -1338,7 +1343,7 @@ const JUDGED: &[Obligation] = &[Obligation::Restart];
 
 pub(super) const CHECKS: [(&str, Obligation); 1] = [(REFUSED, Obligation::Restart)];
 
-const fn sealed(
+pub(super) const fn sealed(
     name: &'static str,
     script: &'static [Step],
     witnesses: &'static [&'static str],

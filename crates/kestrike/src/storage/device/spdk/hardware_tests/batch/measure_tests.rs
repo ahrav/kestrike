@@ -967,7 +967,7 @@ fn a_volume_of_the_admitted_serial_passes_the_probe_and_is_claimed_for_the_run()
     assert_eq!(left.others, [IDENTITY], "the identity record alone");
 }
 
-/// An unset admitted serial and the empty word are refused by the variable's name, ahead of the probe. Unset, the variable is refused as each needed variable is. The empty word is refused by a rule of its own and not left to the comparison, which would pass it: over a node whose serial reads empty, a run whose admitted serial is the empty word, which `given` hands out for no caller, is not refused by the comparison.
+/// An unset admitted serial and the empty word are refused by the variable's name, ahead of the probe. Unset, the variable is refused as each needed variable is. The empty word is refused by a rule of its own and not left to the comparison, which would pass it: over a node whose serial reads empty, a run whose admitted serial is the empty word, which `given` hands out for no caller, passes the comparison and is refused by the step directly behind it, the resolution of that serial to its controller.
 #[test]
 fn an_unset_admitted_serial_and_the_empty_word_are_refused_by_the_variable_s_name() {
     let unset = given(&naming(SERIAL).without("ADMITTED_SERIAL").var(), pair());
@@ -983,11 +983,11 @@ fn an_unset_admitted_serial_and_the_empty_word_are_refused_by_the_variable_s_nam
         ..given
     };
     let left = admitted_over(&inputs, &blank, "");
-    let compared = "KESTRIKE_CELL_ADMITTED_SERIAL names another";
-    let refusal = left.refusal.unwrap_or_default();
-    assert!(
-        !refusal.ends_with(compared),
-        "premise: the comparison passes the empty word: {refusal}"
+    let behind = "KESTRIKE_CELL_DEVICE: the controller: VolumeId";
+    assert_eq!(
+        left.refusal.as_deref(),
+        Some(behind),
+        "premise: the comparison passes the empty word, and the resolution behind it refuses"
     );
 }
 

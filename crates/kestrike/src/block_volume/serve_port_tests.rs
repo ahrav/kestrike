@@ -1,11 +1,13 @@
 //! Hand-framed requests and replies at the local caller boundary.
 
+use std::io::ErrorKind::{Interrupted, WouldBlock};
 use std::io::{self, Read};
 
-use super::{CallId, Code, Descriptor, Export, Op, PortError, Reply, Requests};
+use super::{Attachment, CallId, Code, Descriptor, Export, Op, PortError, Reply, Requests};
 use crate::instrument::allocations;
 
-const WRITE: [u8; 36] = [
+const WRITE: [u8; 40] = [
+    1, 0, 0, 0, // version
     17, 0, 0, 0, 0, 0, 0, 0, // attachment
     1, 0, 0, 0, 0, 0, 0, 0, // serial
     7, 0, 0, 0, // tag
@@ -17,8 +19,9 @@ const DATA: [u8; 32] = [
     17, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 16, 0,
     0,
 ];
+const NAME: Attachment = Attachment(17);
 const HELD: CallId = CallId {
-    attachment: 17,
+    attachment: NAME,
     serial: 1,
     tag: 7,
 };
@@ -30,7 +33,7 @@ fn bank(n: usize) -> Box<[u8]> {
 
 #[test]
 fn split_write_reaches_one_call_in_blocks() {
-    let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+    let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
     assert!(requests.next(&mut &WRITE[..12]).unwrap().is_none());
     assert!(requests.next(&mut &WRITE[12..]).unwrap().is_none());
     assert!(requests.next(&mut &STAMP[..2813]).unwrap().is_none());
@@ -39,10 +42,24 @@ fn split_write_reaches_one_call_in_blocks() {
     let req = call.request;
     assert_eq!((req.lba(), req.bytes(), req.op()), (1, 4096, Op::Write));
     assert_eq!(req.id(), HELD);
-    assert_eq!(req.descriptor.op_flags, 0x2001);
     assert_eq!(call.body, STAMP);
     assert!(last.is_empty());
     assert!(matches!(requests.next(&mut &WRITE[..]), Err(PortError::Stale(id)) if id == req.id()));
+}
+
+#[test]
+fn another_version_is_refused_at_its_own_word() {
+    for version in [0_u32, 2, 0x0100_0001] {
+        let word = version.to_le_bytes();
+        let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
+        assert!(requests.next(&mut &word[..3]).unwrap().is_none());
+        // The rest of its header may never come, since another version's can be shorter. The refusal
+        // stands also behind the bytes of a whole header.
+        for input in [&word[3..], &WRITE[4..], &STAMP] {
+            let refused = requests.next(&mut &input[..]);
+            assert!(matches!(refused, Err(PortError::Version(found)) if found == version));
+        }
+    }
 }
 
 #[test]
@@ -50,7 +67,7 @@ fn reply_preserves_attachment_serial_and_tag() {
     for (other, byte, value, reason) in [
         (
             CallId {
-                attachment: 18,
+                attachment: Attachment(18),
                 ..HELD
             },
             0,
@@ -83,22 +100,23 @@ fn reply_preserves_attachment_serial_and_tag() {
 #[test]
 fn bad_request_headers_refuse_before_body() {
     for (offset, bytes, reason) in [
-        (20, &[4][..], "unknown operation"),
-        (20, &[2][..], "flush with length"),
-        (24, &[7][..], "unaligned length"),
-        (24, &[8, 1][..], "33 blocks"),
-        (24, &[0][..], "empty write"),
-        (28, &[9][..], "unaligned start"),
-        (28, &[0, 1][..], "start at export end"),
+        (24, &[4][..], "unknown operation"),
+        (24, &[2][..], "flush with length"),
+        (28, &[7][..], "unaligned length"),
+        (28, &[8, 1][..], "33 blocks"),
+        (28, &[0][..], "empty write"),
+        (32, &[9][..], "unaligned start"),
+        (32, &[0, 2][..], "start at export end"),
         (
-            28,
+            32,
             &[248, 255, 255, 255, 255, 255, 255, 255][..],
             "sector sum wraps",
         ),
     ] {
         let mut head = WRITE;
         head[offset..offset + bytes.len()].copy_from_slice(bytes);
-        let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+        // The export has room for 33 blocks, so their number alone refuses them.
+        let mut requests = Requests::open(Export::new(NAME, 64).unwrap(), bank(131_072)).unwrap();
         assert!(
             matches!(requests.next(&mut &head[..]), Err(PortError::Shape(id)) if id.tag == 7),
             "{reason}"
@@ -109,19 +127,19 @@ fn bad_request_headers_refuse_before_body() {
         );
     }
     let mut head = WRITE;
-    head[28] = 248;
-    let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+    head[32] = 248;
+    let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
     assert!(requests.next(&mut &head[..]).unwrap().is_none());
     let call = requests.next(&mut &STAMP[..]).unwrap().unwrap();
     assert_eq!(call.request.lba(), 31);
-    head[8] = 2;
-    head[24] = 16;
+    head[12] = 2;
+    head[28] = 16;
     assert!(
         matches!(requests.next(&mut &head[..]), Err(PortError::Shape(id)) if id.serial == 2 && id.tag == 7),
         "range starts inside and ends beyond the export"
     );
 
-    let export = Export::new(17, (1 << 52) - 1).unwrap();
+    let export = Export::new(NAME, (1 << 52) - 1).unwrap();
     assert!(matches!(
         export.request(
             HELD,
@@ -134,15 +152,15 @@ fn bad_request_headers_refuse_before_body() {
         Err(PortError::Shape(_))
     ));
     let mut old = WRITE;
-    old[0] = 16;
-    let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+    old[4] = 16;
+    let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
     assert!(
-        matches!(requests.next(&mut &old[..]), Err(PortError::Stale(id)) if id.attachment == 16)
+        matches!(requests.next(&mut &old[..]), Err(PortError::Stale(id)) if id.attachment == Attachment(16))
     );
-    let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+    let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
     let mut read = WRITE;
-    read[8] = 2;
-    read[20..22].fill(0);
+    read[12] = 2;
+    read[24..26].fill(0);
     assert!(requests.next(&mut &read[..]).unwrap().is_some());
     assert!(matches!(requests.next(&mut &WRITE[..]), Err(PortError::Stale(id)) if id.serial == 1));
 }
@@ -157,34 +175,33 @@ fn flush_and_zero_ranges_have_no_write_body() {
         (0x8005, 8, 8, Op::WriteZeroes, 1),
     ] {
         let mut head = WRITE;
-        head[20..24].copy_from_slice(&flags.to_le_bytes());
-        head[24] = sectors;
-        head[28..].copy_from_slice(&start.to_le_bytes());
-        let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+        head[24..28].copy_from_slice(&flags.to_le_bytes());
+        head[28] = sectors;
+        head[32..].copy_from_slice(&start.to_le_bytes());
+        let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
         let call = requests.next(&mut &head[..]).unwrap().unwrap();
         assert_eq!((call.request.op(), call.request.lba()), (expected, lba));
-        assert_eq!(call.request.descriptor.op_flags, flags);
         assert!(call.body.is_empty());
     }
 }
 
 #[test]
 fn work_and_space_stop_at_one_maximum_frame() {
-    let export = Export::new(17, 32).unwrap();
+    let export = Export::new(NAME, 32).unwrap();
     assert!(matches!(
         Requests::open(export, bank(131_071)),
         Err(PortError::Space)
     ));
     let mut requests = Requests::open(export, bank(131_072)).unwrap();
     let mut stream = WRITE.to_vec();
-    stream[24..28].copy_from_slice(&[0, 1, 0, 0]);
-    stream[28] = 0;
+    stream[28..32].copy_from_slice(&[0, 1, 0, 0]);
+    stream[32] = 0;
     stream.extend_from_slice(&[0x54; 131_072]);
     stream.extend_from_slice(&WRITE);
     let mut bytes = stream.as_slice();
     let before = allocations();
     assert!(requests.next(&mut bytes).unwrap().is_none());
-    assert_eq!(bytes.len(), 131_072 + 36, "one header turn");
+    assert_eq!(bytes.len(), 131_072 + 40, "one header turn");
     let call = requests.next(&mut bytes).unwrap().unwrap();
     assert_eq!(bytes, WRITE, "one body turn leaves the next frame alone");
     assert_eq!((call.request.lba(), call.request.bytes()), (0, 131_072));
@@ -194,7 +211,7 @@ fn work_and_space_stop_at_one_maximum_frame() {
 
 #[test]
 fn a_short_write_body_is_not_a_call() {
-    let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+    let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
     assert!(requests.next(&mut &WRITE[..]).unwrap().is_none());
     assert!(
         requests.next(&mut &STAMP[..4095]).unwrap().is_none(),
@@ -205,20 +222,45 @@ fn a_short_write_body_is_not_a_call() {
     );
 }
 
+/// A stream whose every read ends with this error.
+struct Refuses(io::ErrorKind);
+impl Read for Refuses {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(self.0.into())
+    }
+}
+
 #[test]
 fn an_interrupted_read_is_neither_progress_nor_an_end() {
-    struct Signal;
-    impl Read for Signal {
-        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-            Err(io::ErrorKind::Interrupted.into())
-        }
-    }
-    let mut requests = Requests::open(Export::new(17, 32).unwrap(), bank(131_072)).unwrap();
+    let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
     assert!(requests.next(&mut &WRITE[..12]).unwrap().is_none());
-    assert!(requests.next(&mut Signal).unwrap().is_none());
+    assert!(requests.next(&mut Refuses(Interrupted)).unwrap().is_none());
     assert!(requests.next(&mut &WRITE[12..]).unwrap().is_none());
-    assert!(requests.next(&mut Signal).unwrap().is_none());
+    assert!(requests.next(&mut Refuses(Interrupted)).unwrap().is_none());
     assert_eq!(requests.next(&mut &STAMP[..]).unwrap().unwrap().body, STAMP);
+}
+
+#[test]
+fn a_read_that_would_block_keeps_the_held_prefix() {
+    let waits = |requests: &mut Requests| match requests.next(&mut Refuses(WouldBlock)) {
+        Err(PortError::Stream(e)) => e.kind() == WouldBlock,
+        _ => false,
+    };
+    let mut requests = Requests::open(Export::new(NAME, 32).unwrap(), bank(131_072)).unwrap();
+    assert!(requests.next(&mut &WRITE[..12]).unwrap().is_none());
+    assert!(waits(&mut requests), "within a header");
+    assert!(requests.next(&mut &WRITE[12..]).unwrap().is_none());
+    assert!(requests.next(&mut &STAMP[..2813]).unwrap().is_none());
+    assert!(waits(&mut requests), "within a body");
+    let mut tail = STAMP[2813..].to_vec();
+    let mut next = WRITE;
+    next[12] = 2; // the next call's serial
+    tail.extend_from_slice(&next);
+    let mut left = tail.as_slice();
+    let call = requests.next(&mut left).unwrap().unwrap();
+    assert_eq!(left, next, "a body turn leaves the next frame alone");
+    assert_eq!((call.request.id(), call.request.lba()), (HELD, 1));
+    assert_eq!(call.body, STAMP);
 }
 
 #[test]
@@ -269,12 +311,12 @@ fn reply_words_distinguish_damage_from_done_and_short_from_loss() {
 #[test]
 fn wide_fields_keep_their_high_halves() {
     let mut head = WRITE;
-    head[4] = 1; // attachment 2^32 + 17
-    head[12] = 1; // serial 2^32 + 1
-    head[19] = 1; // tag 2^24 + 7
-    head[32] = 1; // start sector 2^32 + 8
+    head[8] = 1; // attachment 2^32 + 17
+    head[16] = 1; // serial 2^32 + 1
+    head[23] = 1; // tag 2^24 + 7
+    head[36] = 1; // start sector 2^32 + 8
     let id = CallId {
-        attachment: 4_294_967_313,
+        attachment: Attachment(4_294_967_313),
         serial: 4_294_967_297,
         tag: 16_777_223,
     };
@@ -290,8 +332,8 @@ fn wide_fields_keep_their_high_halves() {
         transferred: Some(4096),
         loss: false,
     };
-    assert_eq!(end.header()[..20], head[..20]);
+    assert_eq!(end.header()[..20], head[4..24]);
     for (attachment, blocks) in [(0, 32), (17, 0), (17, 1 << 52)] {
-        assert!(Export::new(attachment, blocks).is_none());
+        assert!(Export::new(Attachment(attachment), blocks).is_none());
     }
 }
