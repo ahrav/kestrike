@@ -1080,7 +1080,8 @@ Pull requests and pushes to `main` run, in dependency order:
 4. Three shallow qualified lanes: `campaigns` and `search` after the
    workspace on the same registration, and `fuzz-smoke` after preflight.
    `campaigns` and `search` set two of the five profile values that the
-   workspace exports, so Cargo builds again each unit whose profile differs.
+   workspace exports, so Cargo builds a unit again where no fresh artifact of
+   its profile stands.
 
 Receipt self-tests run at most 8 cases at once, capped by the CPUs in the
 runner's affinity mask. A CPU-time quota leaves that mask and the count as
@@ -2821,14 +2822,13 @@ when the step's test selection or the nightly pin changes.
   can hold neither, so it compares the entry again behind each lock that it
   takes. It waits 3,600 seconds for a lock and then fails with the lock's path.
   A lane that gets its lock late can still meet the limit of its hosted step,
-  which ends the run: that limit counts the wait. All of this goes by the real
-  path of the cache, and the lane refuses an output directory that overlaps it.
+  which ends the run: that limit counts the wait.
   The lane first
   fails where the cache entry's name is not 12 lowercase
   hexadecimal digits of each of the five declared digests, or where the declared
   Apalache version gives no one directory name. The fetch needs no credential;
-  a failure behind a comparison that did not pass keeps the comparison's own
-  message where it gave one. A
+  a failure behind a comparison that did not pass keeps the last line that the
+  comparison printed, where it printed one. A
   process that takes no such lock and rewrites the cache behind a comparison is
   outside it; the
   identity step digests the trees once more ahead of the models, and the judge
@@ -2889,8 +2889,9 @@ when the step's test selection or the nightly pin changes.
   it takes the minutes of a host that two shards share for those of a host of
   its own, and no shard of this registry has run on 16 cores. A registry with
   more cases passes the deadline on that host by the same reckoning. The
-  registry held 4,072 cases on 1 January 2027, so a shard runs on a host of 64
-  cores.
+  estimate is of the 3,870 cases, and the registry held 4,072 on 1 January
+  2027: for a run on a host of your own, take one of 64 cores. A hosted shard
+  runs on the host that its workflow names.
   The original deadline was about twice the 186 minutes the 508 cases of
   that measurement took with eight workers on a
   128-core AMD EPYC 9R14 workstation. Cases added since are outside that

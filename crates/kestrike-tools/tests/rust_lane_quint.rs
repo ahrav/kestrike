@@ -1,7 +1,8 @@
 #![cfg(target_os = "linux")]
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::io::ErrorKind;
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -566,9 +567,13 @@ fn calls(lane: &Lane) -> String {
     lane.read("calls")
 }
 
-/// The calls so far of a lane that runs. [`calls`] refuses a file that grows under its read.
-fn called(lane: &Lane) -> String {
-    fs::read_to_string(lane.path("calls")).unwrap_or_default()
+/// What a running lane has written to `path` so far, and nothing ahead of its first write. [`calls`] refuses a file
+/// that grows under its read.
+fn so_far(path: &Path) -> String {
+    match fs::read_to_string(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        text => text.unwrap_or_else(|error| panic!("{}: {error}", path.display())),
+    }
 }
 
 fn shown(step: &Run) -> String {
@@ -767,6 +772,11 @@ impl Kept {
         options.open(lock).expect("the lock's file opens")
     }
 
+    /// The lock's file as a lane leaves it, which this opens and does not make.
+    fn standing(&self) -> fs::File {
+        fs::File::open(self.lock()).expect("the lock's file stands")
+    }
+
     /// Has the lane's `flock` record its words in `calls`, run `ahead` and give up at `seconds` in the place of the
     /// hour.
     fn waits(&self, seconds: u32, ahead: &str) {
@@ -808,7 +818,7 @@ fn a_quint_lane_waits_for_another_lane_s_install_and_fetches_nothing() {
         let held = kept.held();
         held.lock().expect("the case holds the exclusive lock");
         let running = kept.lane.start(kept.command("quinttools"));
-        assert!(reached(|| !absent(&waiter)), "the lane asks");
+        assert!(reached(|| so_far(&waiter).ends_with('\n')), "the lane asks");
         if ends {
             kept.install();
             held.unlock().expect("the other lane ends");
@@ -834,7 +844,8 @@ fn a_quint_lane_compares_the_entry_behind_its_wait_for_another_lane() {
     let held = kept.held();
     held.lock().expect("the case holds the exclusive lock");
     let running = kept.lane.start(kept.command("quinttools"));
-    assert!(reached(|| called(&kept.lane) == SHARED), "the lane asks");
+    let record = kept.lane.path("calls");
+    assert!(reached(|| so_far(&record) == SHARED), "the lane asks");
     plant(&kept.entry.join("jdk"), "bin/java", true);
     held.unlock().expect("the other lane ends");
     let (status, stdout, stderr) = running.wait(LIMIT);
@@ -864,7 +875,8 @@ fn a_quint_lane_removes_no_entry_that_another_lane_holds() {
         held.lock_shared().expect("the case holds the shared lock");
         let running = kept.lane.start(kept.command("quinttools"));
         let asked = [SHARED, EXCLUSIVE].concat();
-        assert!(reached(|| called(&kept.lane) == asked), "the lane asks");
+        let record = kept.lane.path("calls");
+        assert!(reached(|| so_far(&record) == asked), "the lane asks");
         if other != "stays" {
             kept.install();
             held.unlock().expect("the other lane ends");
@@ -904,7 +916,8 @@ fn a_quint_lane_removes_no_entry_that_another_lane_holds() {
 /// A lane holds the exclusive lock while it installs and the shared one while it runs the tools, behind an install and
 /// behind a comparison that passed, and the lock is gone with the lane. Each stand-in tool asks for the lock that the
 /// lane's own has to refuse: a shared one in the install, and an exclusive one in the run. A lane that drops its lock
-/// ahead of the run, or that installs under the shared lock, leaves it free.
+/// ahead of the run, or that installs under the shared lock, leaves it free. The file is the one that stood ahead of
+/// the lane, since a lane that removes it or lays another leaves two lanes with a lock each.
 #[test]
 fn a_quint_lane_holds_its_lock_through_its_install_and_through_its_run() {
     for (planted, tools) in [(None, 4), (Some("none"), 3)] {
@@ -913,11 +926,15 @@ fn a_quint_lane_holds_its_lock_through_its_install_and_through_its_run() {
         executable(&kept.lane.bin().join("tar"), UNPACKED);
         let mut command = kept.command("quint");
         command.env("STUB_ENTRY_LOCK", kept.lock());
+        let ahead = kept.held();
         let step = kept.lane.run(command);
         let starts = kept.starts().expect("a stand-in tool started");
         let asked: Vec<&str> = starts.lines().step_by(2).collect();
         assert_eq!(asked, vec!["held"; tools], "{starts}{}", shown(&step));
-        let lock = kept.held();
+        let lock = kept.standing();
+        let file = |file: &fs::File| file.metadata().map(|data| (data.dev(), data.ino()));
+        let (now, ahead) = (file(&lock), file(&ahead));
+        assert_eq!(now.expect("its metadata"), ahead.expect("its metadata"));
         lock.try_lock().expect("the lane's lock ends with the lane");
     }
 }
@@ -942,7 +959,7 @@ fn a_quint_lane_holds_the_shared_lock_while_its_runner_runs() {
             reached(|| marker.exists()),
             "{planted:?}: the runner starts"
         );
-        let lock = kept.held();
+        let lock = kept.standing();
         lock.try_lock_shared().expect("another lane runs beside it");
         lock.unlock().expect("that lane ends");
         let installs = lock.try_lock();
@@ -1014,41 +1031,6 @@ fn a_quint_lane_that_cannot_lock_its_cache_entry_ends_with_nothing_fetched() {
             _ => format!("{named} is a link or no regular file\n"),
         };
         assert!(failure.starts_with(&reason), "{lacks}: {failure}");
-    }
-}
-
-/// A lane removes `quint` under its evidence ahead of the tools. Where that directory and the tools' cache overlap, by
-/// their real paths, the lane ends with both as they stood. The first run has the cache below the output, through a
-/// link, and the second the output in the cache.
-#[test]
-fn a_quint_lane_whose_output_overlaps_the_tools_cache_removes_neither() {
-    for below in [true, false] {
-        let kept = cached(Some("none"), "none");
-        let home = kept.lane.path("home");
-        let cache = kept.entry.parent().expect("the cache");
-        let mut command = kept.command("quint");
-        let output = if below {
-            let output = kept.lane.path("evidence/quint");
-            directory(&output, 0o700);
-            fs::rename(&home, output.join("home")).expect("the home moves");
-            symlink(output.join("home"), &home).expect("the link to it is made");
-            output
-        } else {
-            command.env("EVIDENCE", cache);
-            written(&cache.join("quint/kept"), "kept\n");
-            cache.join("quint")
-        };
-        let step = kept.lane.run(command);
-        assert_eq!(step.code, Some(1), "{below}: {}", shown(&step));
-        let failure = read(&output.with_file_name("failure.txt"));
-        let reason = format!(
-            "the output {}, which the lane removes, and",
-            output.display()
-        );
-        assert!(failure.starts_with(&reason), "{below}: {failure}");
-        let java = kept.entry.join("jdk/bin/java");
-        assert!(java.is_file(), "{below}: the entry");
-        assert!(below || output.join("kept").is_file(), "the output");
     }
 }
 
