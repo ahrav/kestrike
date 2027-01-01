@@ -461,7 +461,7 @@ fn finish_within(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let (child, handle) =
-        started(command, LIMIT).unwrap_or_else(|error| panic!("the call does not start: {error}"));
+        started(command).unwrap_or_else(|error| panic!("the call does not start: {error}"));
     let group = child.id();
     let handle = held(handle, "");
     // The standard child waits and kills by its number, so the helper keeps the handle and the
@@ -969,7 +969,8 @@ fn opens_no_process_by_its_number() {
     // SAFETY: `gettid` has no precondition.
     let own = u32::try_from(unsafe { libc::gettid() }).expect("a thread's id is positive");
     let (tell, told) = std::sync::mpsc::channel();
-    drop(hearing(libc::SYS_pidfd_open, move |_, named, thread| {
+    drop(hearing(&[libc::SYS_pidfd_open], move |_, notice| {
+        let (named, thread) = (notice.data.args[0], notice.pid);
         if thread == own
             && let Ok(id) = u32::try_from(named)
         {
@@ -1243,8 +1244,8 @@ fn waits_through_the_handle() {
 /// a call of the row's thread by a process's number.
 fn waits_name_the_handle() {
     let (tell, told) = std::sync::mpsc::channel();
-    drop(hearing(libc::SYS_waitid, move |_, kind, thread| {
-        let _ = tell.send((kind, thread));
+    drop(hearing(&[libc::SYS_waitid], move |_, notice| {
+        let _ = tell.send((notice.data.args[0], notice.pid));
         continued()
     }));
     let mut command = Command::new(bash());
@@ -1959,7 +1960,8 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
 fn a_leader_is_read_by_the_thread_that_started_it_alone() {
     let (tell, told) = std::sync::mpsc::channel();
     let case = thread::spawn(move || {
-        drop(hearing(libc::SYS_pidfd_open, move |_, named, thread| {
+        drop(hearing(&[libc::SYS_pidfd_open], move |_, notice| {
+            let (named, thread) = (notice.data.args[0], notice.pid);
             let _ = tell.send((named, thread));
             continued()
         }));
@@ -1981,7 +1983,7 @@ fn read_by_its_own_thread() -> u32 {
         .env_clear()
         .env("PATH", PATH_TAIL)
         .stdin(Stdio::null());
-    let (child, handle) = started(command, LIMIT).expect("the sleeper starts");
+    let (child, handle) = started(command).expect("the sleeper starts");
     let id = child.id();
     // The standard child kills and waits by its number, so the case keeps its two pins alone.
     drop(child);
