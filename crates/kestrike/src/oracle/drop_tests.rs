@@ -556,10 +556,11 @@ fn a_kept_cut_counts_a_twice_captured_entry_once() {
 }
 
 /// An unserved entry that a kept cut captured in two rows is excused only where damage excuses each of its rows.
-/// `CUT` captures `(K, A)` on row units 0 and 2, damage lands on one of the two, and `T1` restores the entry and
-/// misses its key. No damage row names the other row's units, so the entry reads as never served, whichever row is
-/// the whole one. A judgment that excuses an entry by any one of its rows excuses it in both histories, one that asks
-/// its first row alone excuses it with damage on unit 0, and one that asks its last row alone with damage on unit 2.
+/// `CUT` captures `(K, A)` on row units 0 and 2, `T1` restores the entry, damage lands on one of the two units behind
+/// the restore, which so retires nothing, and `T1` misses the key. No damage row names the other row's units, so the
+/// entry reads as never served, whichever row is the whole one. A judgment that excuses an entry by any one of its
+/// rows excuses it in both histories, one that asks its first row alone excuses it with damage on unit 0, and one that
+/// asks its last row alone with damage on unit 2.
 #[test]
 fn an_unserved_entry_with_one_capture_row_on_whole_units_is_not_excused() {
     for damaged in [0, 2] {
@@ -567,9 +568,9 @@ fn an_unserved_entry_with_one_capture_row_on_whole_units_is_not_excused() {
         s.publish(K, A, BODY);
         s.captured(RECOVERED, (K, A), CUT, (0, 1));
         s.captured(RECOVERED, (K, A), CUT, (2, 1));
-        s.damaged(RECOVERED, Some(damaged));
         s.activate(RECOVERED, Some(T1), Some(CUT));
         s.restore(K, A, CUT);
+        s.damaged(RECOVERED, Some(damaged));
         s.lookup(K, MISSING, None);
         let verdict = preserved(&s.finish()).expect_err("an unserved entry on a whole unit");
         assert_eq!(

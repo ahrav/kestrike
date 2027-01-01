@@ -41,7 +41,8 @@
 //! cut. The leg applies it once for a unit, since a load reads a unit whole or fails it whole. A restore of an
 //! entry that the cut captured on another unit, as another label of the object may be, shows nothing of the
 //! unit. A restore from another cut read a unit of that cut's own checkpoint, and an entry that the cut captured on
-//! two units leaves open which of them the restore read: neither shows the unit whole.
+//! two units leaves open which of them the restore read: neither shows the unit whole. The oracle judges an entry and
+//! no unit, so it takes the restore of such an entry for a read of one of the two and judges the captures together.
 //!
 //! The leg reads the `Captured` rows by their place in the history. For a restore whose tenure has no `Activate`
 //! row ahead of it, it takes the rows ahead of the `Restore` row. The oracle passes no history with such a restore,

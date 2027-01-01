@@ -1545,6 +1545,9 @@ enum UnitStep {
     Served,
     /// The same, with the lookup open while the tenure restores the entry from the cut.
     ServedAcrossRestore(CutId),
+    /// The same, and the restore is followed by a second hit, invoked and answered inside the lookup and released with
+    /// no delivery. The samples are the second hit's and the lookup's.
+    ServedBehindASecondHit(CutId, [u64; 2]),
     /// The current tenure's hit of the entry with a complete delivery, inside its open restore of the entry from the
     /// cut.
     ServedInsideRestore(CutId),
@@ -1558,19 +1561,23 @@ enum UnitStep {
 /// those rows stands on a unit whose damage nothing retired, and it reads lost otherwise.
 ///
 /// A restore from the judged cut that began behind the damage reads the row unit that the cut's captures ahead of the
-/// restoring tenure's activation name. A complete delivery whose lookup began behind the damage reads the payload
-/// unit of the restored copy, of the tenure's own copy, or of either: the restored copy can have answered where the
-/// restore began ahead of the answer, and the own copy where no restore had answered by the lookup's invocation. A row
-/// unit is a unit of its cut's checkpoint, so another cut's restore reads another unit, and captures on two units
-/// leave open which one was read.
+/// restoring tenure's activation name. Where they name two, it read one of them, and the captures are judged together:
+/// the entry is lost where the excuse of one is false whichever it read. A complete delivery whose lookup comes
+/// behind the damage reads the payload unit of the restored copy, of the tenure's own copy, or of either: the restored
+/// copy can have answered unless the lookup comes before the restore, and the own copy unless it comes after. A row
+/// unit is a unit of its cut's checkpoint, so another cut's restore reads another unit, and captures on two payload
+/// units leave open which one was read.
 ///
-/// The controls stand last: each read is of the damaged unit alone, so the damage is retired and the entry reads lost.
+/// The controls stand last. Each has a read that retires the excuse of at least one capture, so the entry reads lost.
 /// Each names a rule that doubts too much and excuses the loss. The first rejects a rule that reads captures up to the
 /// restore, or with no bound: the tenure's activation is the bound. The second rejects one that asks for a restore in
 /// the publishing tenure, the third one that takes a refused attempt for a source of the answer, and the fourth one
 /// that lets the row unit's lack of a witness stand where the payload unit has the same number and was read. The fifth
 /// rejects one that takes a restore behind the answer for one ahead of it, and the sixth one that reads the captures
-/// behind that restore for the own copy. The seventh rejects one that finds a doubt in every open restore.
+/// behind that restore for the own copy. The seventh rejects one that finds a doubt in every open restore, and the
+/// eighth one that judges each of an entry's two captures by itself. The ninth rejects one that lets the excuse of one
+/// capture stand for another on its row unit, and the tenth one that orders a lookup by its interval alone: its sample
+/// puts it behind the second hit, which the restore precedes.
 #[test]
 fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
     use super::preservation::preserved;
@@ -1612,7 +1619,7 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             excused(),
         ),
         (
-            "a restore from a cut that captured the entry on two row units",
+            "a restore from a cut that captured the entry on two row units, one of them damaged behind it",
             &[
                 Captured(cut, (0, 1)),
                 Captured(cut, (2, 1)),
@@ -1621,6 +1628,18 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Restored(cut),
                 Served,
                 Damaged(2),
+            ],
+            excused(),
+        ),
+        (
+            "a restore from a cut that captured the entry on two row units, one of them on a damaged payload unit",
+            &[
+                Captured(cut, (0, 1)),
+                Captured(cut, (2, 3)),
+                Damaged(1),
+                Damaged(2),
+                Activated(cut),
+                Restored(cut),
             ],
             excused(),
         ),
@@ -1685,6 +1704,16 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 Damaged(1),
                 Activated(cut),
                 ServedAcrossRestore(cut),
+            ],
+            excused(),
+        ),
+        (
+            "the same, with a second hit of an equal sample behind the restore",
+            &[
+                Captured(cut, (0, 1)),
+                Damaged(1),
+                Activated(cut),
+                ServedBehindASecondHit(cut, [1, 1]),
             ],
             excused(),
         ),
@@ -1783,6 +1812,41 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
             ],
             lost(),
         ),
+        (
+            "control: a restore from a cut that captured the entry on two row units, both damaged ahead of it",
+            &[
+                Captured(cut, (0, 1)),
+                Captured(cut, (2, 1)),
+                Damaged(0),
+                Damaged(2),
+                Activated(cut),
+                Restored(cut),
+                Served,
+            ],
+            lost(),
+        ),
+        (
+            "control: a restore from a row unit that the cut captured again behind the damage on the payload unit",
+            &[
+                Captured(cut, (0, 1)),
+                Activated(cut),
+                Damaged(1),
+                Captured(cut, (0, 1)),
+                Damaged(0),
+                Restored(cut),
+            ],
+            lost(),
+        ),
+        (
+            "control: a delivery whose lookup was open at the restore, with a second hit of a lower sample behind it",
+            &[
+                Captured(cut, (0, 1)),
+                Damaged(1),
+                Activated(cut),
+                ServedBehindASecondHit(cut, [1, 2]),
+            ],
+            lost(),
+        ),
     ];
     let whole = |s: &mut Script, op| {
         s.deliver(op, K, A, BODY, Outcome::Complete, bytes(K, A, BODY));
@@ -1816,6 +1880,15 @@ fn damage_is_retired_only_by_evidence_that_binds_the_damaged_unit() {
                 ServedAcrossRestore(cut) => {
                     let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
                     s.restore(K, A, cut);
+                    let op = s.end_lookup(lookup, HIT, Some(A));
+                    whole(&mut s, op);
+                }
+                ServedBehindASecondHit(cut, [between, answered]) => {
+                    let lookup = s.begin_lookup(K, ClockSample::Seconds(answered));
+                    s.restore(K, A, cut);
+                    let second = s.begin_lookup(K, ClockSample::Seconds(between));
+                    let second = s.end_lookup(second, HIT, Some(A));
+                    s.release_key(second, K);
                     let op = s.end_lookup(lookup, HIT, Some(A));
                     whole(&mut s, op);
                 }
