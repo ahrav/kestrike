@@ -169,6 +169,28 @@ impl Case {
         case
     }
 
+    /// A case whose repository tracks, beside its source, the manifest of one crate,
+    /// `crates/kestrike-aws/Cargo.toml`, and stands at its one commit, which each program of
+    /// the state directory that states a commit states in the place of [`COMMIT`].
+    fn with_crate(label: &str) -> Self {
+        let case = Self::uncommitted(label);
+        fs::create_dir_all(case.path("top/crates/kestrike-aws")).expect("the crate's root is made");
+        let manifest = "crates/kestrike-aws/Cargo.toml";
+        case.write(
+            &format!("top/{manifest}"),
+            "[package]\nname = \"kestrike-aws\"\n",
+        );
+        case.git(&["add", manifest]);
+        case.git(&["commit", "-q", "-m", "the source of a build"]);
+        let head = case.git(&["rev-parse", "--verify", "HEAD"]);
+        let head = head.trim_end();
+        for name in NAMES.into_iter().filter(|name| *name != "kestrike-owner") {
+            case.rewrite(name, COMMIT, head);
+        }
+        case.write("state/revision", head);
+        case
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.0.0.join(name)
     }
@@ -494,6 +516,69 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         );
         assert_eq!(case.record(), None);
     }
+}
+
+/// A checkout in which an untracked `build.rs` stands beside a manifest that the index tracks is
+/// refused, ahead of any build and with no directory made: Cargo compiles and runs a `build.rs`
+/// that it finds at the root of a crate whose manifest names no build script, and Git's status of
+/// the tracked files passes over the file. It is refused as well where Git ignores the file, here
+/// by the repository's own list of excluded names, and behind the builds where the file arrives
+/// while Cargo runs, which the stand-in's step of its first build lays. A writer that read the
+/// tracked files alone would write a record for each of the three, of a build whose script no
+/// commit holds. The premises hold the cases to the point: the repository of these cases, whose
+/// one commit tracks the manifest, gives a record with no such file, also where an untracked
+/// `build.rs` stands in a directory with no manifest, which is no crate's root; and Git lists the
+/// file as untracked in the one case and as ignored in the other.
+#[test]
+fn an_untracked_build_script_beside_a_tracked_manifest_is_refused_ahead_of_the_build_and_behind_it()
+{
+    let script = "crates/kestrike-aws/build.rs";
+    let laid = format!("top/{script}");
+    let sound = Case::with_crate("crate");
+    fs::create_dir(sound.path("top/notes")).expect("a directory with no manifest is made");
+    sound.write("top/notes/build.rs", "fn main() {}\n");
+    let (status, _, errors) = sound.written();
+    assert_eq!((status, errors.as_str()), (Some(0), ""), "premise: the run");
+    assert!(sound.record().is_some(), "premise: a record is written");
+    let line = "refused: an untracked build.rs stands beside a tracked Cargo.toml of the checkout, \
+                where Cargo takes a build.rs as the build script of a crate whose manifest names \
+                none";
+    let untracked = Case::with_crate("script");
+    untracked.write(&laid, "fn main() {}\n");
+    let listed = untracked.git(&["status", "--porcelain", "--ignored"]);
+    assert_eq!(
+        listed,
+        format!("?? {script}\n"),
+        "premise: an untracked file"
+    );
+    assert_eq!(untracked.written(), refused(&[line]));
+    let ignored = Case::with_crate("ignored");
+    ignored.write(&laid, "fn main() {}\n");
+    fs::create_dir(ignored.path("top/.git/info")).expect("the directory of the list is made");
+    ignored.write("top/.git/info/exclude", "build.rs\n");
+    let listed = ignored.git(&["status", "--porcelain", "--ignored"]);
+    assert_eq!(listed, format!("!! {script}\n"), "premise: an ignored file");
+    assert_eq!(ignored.written(), refused(&[line]));
+    for case in [&untracked, &ignored] {
+        assert_eq!(case.words(), configuration_read());
+        assert!(!case.path("built").exists(), "no directory is made");
+    }
+    let arriving = Case::with_crate("arriving");
+    arriving.write(
+        "state/during",
+        &format!("printf 'fn main() {{}}\\n' > {script}\n"),
+    );
+    let behind = "refused: an untracked build.rs stands beside a tracked Cargo.toml of the checkout \
+                  behind the build, where Cargo takes a build.rs as the build script of a crate \
+                  whose manifest names none";
+    assert_eq!(arriving.written(), refused(&[behind]));
+    assert!(arriving.path(&laid).is_file(), "premise: the step ran");
+    assert_eq!(
+        arriving.words().map(|words| words.len()),
+        Some(4),
+        "three builds ran"
+    );
+    assert_eq!(arriving.record(), None);
 }
 
 /// An output that is not the one file this build compiled for its program, at the build's

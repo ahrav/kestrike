@@ -1,6 +1,7 @@
 //! The tool's words and its end: `write`, and the help. `write` refuses, in this order, the
 //! command line, the directory's path, an ignored SIGCHLD, an environment or a Cargo
-//! configuration that shapes a build, and the checkout. Then it makes the directory, builds and
+//! configuration that shapes a build, and the checkout, an untracked `build.rs` beside a
+//! tracked manifest among its causes. Then it makes the directory, builds and
 //! takes each output with its digest, reads the checkout again, starts the outputs for their
 //! prints, and writes the record last.
 
@@ -37,7 +38,13 @@ write runs these steps in the checkout the tool is started for:
      run assigns both itself.
   3. It reads the checkout's commit and whether a tracked file differs from it, by the two
      reads the help of kestrike-bind gives for a build command, in the checkout's top with
-     GIT_DIR=.git and no other variable whose name opens with GIT_.
+     GIT_DIR=.git and no other variable whose name opens with GIT_. Where none differs it
+     reads, by git ls-files for the index and by the file system, whether a build.rs that
+     the index does not track stands beside a Cargo.toml that the index tracks: Cargo runs
+     a build.rs that it finds at the root of a crate whose manifest names no build script,
+     and the read of the tracked files lists no untracked file. A build.rs that Git ignores
+     is such a file. The read parses no manifest: it refuses such a file beside a manifest
+     that names another build script as well.
   4. It makes DIRECTORY with mode 0700 and starts, for each of the three packages,
        cargo build --locked --release --message-format=json -p PACKAGE --bin PROGRAM ...
      with DIRECTORY as the target directory and as the build directory and the commit as
@@ -45,7 +52,7 @@ write runs these steps in the checkout the tool is started for:
      features of its own package's default build.
   5. It takes, for each program, the one executable that Cargo's messages name as compiled by
      this build, inside DIRECTORY, and computes its SHA-256.
-  6. It makes both reads of the checkout again.
+  6. It makes the reads of step 3 again.
   7. It starts each output but the owner's by its path, with an empty environment and no
      standard input: with --version, which answers at status 0 with the program's name and
      the commit first, and with format-set, which prints a set at status 0 under the digest
@@ -69,7 +76,8 @@ its own, and the record states none as the owner's.
 
 Exit 0: the record is written. Exit 1, with one line that opens with refused: on standard
 output for each cause, and no record: the checkout has no commit, a tracked file differs from
-the commit ahead of the builds or behind them, or the commit moved; Cargo's messages name no
+the commit ahead of the builds or behind them, an untracked build.rs stands beside a tracked
+Cargo.toml ahead of the builds or behind them, or the commit moved; Cargo's messages name no
 executable, or several, that this build compiled for a program, or one outside DIRECTORY; an
 output is not read whole, or two have one digest; an output does not answer --version with
 the commit, or prints no set under its own digest, or other rows than the first; or the
@@ -77,12 +85,12 @@ owner's output answers format-set otherwise than a default build, as a lab build
 Exit 2 with one line on standard error: other words than the two forms above, with this
 text; a refused DIRECTORY, an ignored SIGCHLD, an environment or a configuration that shapes
 the build; a Git or a Cargo that does not start or fails, where the line gives its status and
-no byte of its output; a DIRECTORY that is not made; or a record that is not written and
-synced. Of the ends of step 3's first read, the one that Git gives for a branch with no
-commit, status 1 and no output, is the refusal of exit 1; every other end without a commit's
-name is Git's failure, over a .git that is no repository as by a signal. Where standard
-output or standard error refuses a line, the exit status is 120 in the place of the status
-above.
+no byte of its output; a build.rs beside a tracked Cargo.toml whose entry is not read; a
+DIRECTORY that is not made; or a record that is not written and synced. Of the ends of step
+3's first read, the one that Git gives for a branch with no commit, status 1 and no output,
+is the refusal of exit 1; every other end without a commit's name is Git's failure, over a
+.git that is no repository as by a signal. Where standard output or standard error refuses a
+line, the exit status is 120 in the place of the status above.
 
 A record shows what this run did on this host. It does not show:
   - who wrote it. The record holds no signature: a file of this form can be written by hand,
@@ -171,6 +179,14 @@ fn write(
                 "refused: a tracked file of the checkout differs from the commit {commit}"
             )]));
         }
+        Source::Scripted(_) => {
+            return Ok(Err(vec![
+                "refused: an untracked build.rs stands beside a tracked Cargo.toml of the \
+                 checkout, where Cargo takes a build.rs as the build script of a crate whose \
+                 manifest names none"
+                    .to_owned(),
+            ]));
+        }
     };
     let made = DirBuilder::new().mode(0o700).create(directory);
     made.map_err(|error| format!("the directory {} is not made: {error}", directory.display()))?;
@@ -181,9 +197,17 @@ fn write(
             "refused: a tracked file of the checkout differs from the commit {commit} behind the \
              build"
         )),
-        Source::Commit(behind) | Source::Differing(behind) => Some(format!(
-            "refused: the checkout's commit moved from {commit} to {behind} during the build"
-        )),
+        Source::Scripted(behind) if behind == commit => Some(
+            "refused: an untracked build.rs stands beside a tracked Cargo.toml of the checkout \
+             behind the build, where Cargo takes a build.rs as the build script of a crate whose \
+             manifest names none"
+                .to_owned(),
+        ),
+        Source::Commit(behind) | Source::Differing(behind) | Source::Scripted(behind) => {
+            Some(format!(
+                "refused: the checkout's commit moved from {commit} to {behind} during the build"
+            ))
+        }
         Source::Uncommitted => Some(format!(
             "refused: the checkout's commit moved from {commit} to none during the build"
         )),

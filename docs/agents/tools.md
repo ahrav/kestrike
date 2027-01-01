@@ -6954,7 +6954,15 @@ and takes the time and the memory of one.
 
 The run reads the checkout's commit and whether a tracked file differs from it, ahead of the builds and
 behind them, with `GIT_DIR=.git` and no other variable whose name opens with `GIT_`, and gives the commit
-to each build as `KESTRIKE_SOURCE_REVISION`. It takes each output from Cargo's messages: the one
+to each build as `KESTRIKE_SOURCE_REVISION`. At both reads it also refuses a checkout in which a
+`build.rs` that the index does not track stands beside a `Cargo.toml` that the index tracks, one that
+Git ignores among them: Cargo compiles and runs a `build.rs` that it finds at the root of a package
+whose manifest names no build script, as the manifests of `kestrike-aws` and `kestrike-reconciler`
+name none, and the read of the tracked files lists no untracked file. The read parses no manifest,
+so it refuses such a file beside each tracked `Cargo.toml`. The refusal's line names no
+path, and `git status --porcelain --ignored` lists the file;
+`docs/decisions/2027-01-01-1820-build-record-refuses-an-untracked-build-script.md` holds the decision.
+It takes each output from Cargo's messages: the one
 executable of the program's bin target whose message reads `fresh` false, inside `DIRECTORY`. It
 computes the output's SHA-256, starts the output by its path with an empty environment and no standard
 input, once with `--version` and once with `format-set`, and takes a print only at status 0 under the
@@ -7001,7 +7009,7 @@ line. The checkout holds no file of a script: each case writes the scripts from 
 directory of its own.
 
 The tool's directory `crates/kestrike-tools/src/tools/build_record/` holds the words, the help and the
-order of the checks (`command.rs`), the two reads of the checkout (`checkout.rs`), the builds and the
+order of the checks (`command.rs`), the reads of the checkout (`checkout.rs`), the builds and the
 outputs (`outputs.rs`), the starts of the outputs and the form of a print (`prints.rs`) and the record's
 text and its write (`record.rs`). The unit case of `record_tests.rs` holds the order of the write's two
 syncs: it gives the write a value of the host stop layer's `Files` that notes what stands in the

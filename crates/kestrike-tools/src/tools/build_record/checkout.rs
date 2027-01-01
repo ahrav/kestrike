@@ -1,25 +1,42 @@
-//! The two reads of the checkout that give a build its revision, as the binder's help states
-//! them for a build command: the commit, and whether a tracked file differs from it. Git runs
+//! The reads of the checkout that give a build its revision. Two are those the binder's help
+//! states for a build command: the commit, and whether a tracked file differs from it. Git runs
 //! in the checkout's top with `GIT_DIR=.git` and no other variable whose name opens with
 //! `GIT_`, so the reads are of the checkout's own repository and index, and the status read
 //! compares the index with the commit as the repository stores it, whatever a replacement ref
 //! names in that commit's place. The status read passes over an entry that the index marks
 //! assume-unchanged or skip-worktree, as Git's status does.
+//!
+//! UNTRACKED-SCRIPT: the status read lists no untracked file, and Cargo compiles and runs a
+//! `build.rs` that it finds at the root of a package whose manifest names no build script. So a
+//! third read refuses a checkout in which an entry that the index does not track stands at the
+//! `build.rs` beside a `Cargo.toml` that the index tracks. It asks the index for the two names
+//! and the file system for the entry, and no ignore rule, so a file that Git ignores is refused
+//! as one it lists as untracked. A directory whose manifest the index does not track is no
+//! crate's root to this read.
 
+use std::collections::HashSet;
+use std::ffi::OsStr;
+use std::fs;
+use std::io;
+use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Output, Stdio};
 
 use crate::environ::Environ;
 use crate::git::spawned;
 
-/// What the two reads found of a checkout.
+/// What the reads found of a checkout.
 pub(super) enum Source {
-    /// The commit's full name, where no tracked file differs from it.
+    /// The commit's full name, where no tracked file differs from it and no untracked
+    /// `build.rs` stands beside a tracked manifest.
     Commit(String),
     /// The checked-out branch has no commit.
     Uncommitted,
     /// A tracked file differs from the commit of this name.
     Differing(String),
+    /// No tracked file differs from the commit of this name, and an untracked `build.rs`
+    /// stands beside a tracked manifest (UNTRACKED-SCRIPT).
+    Scripted(String),
 }
 
 /// Whether `text` is a commit's full name: 40 or 64 lowercase hexadecimal digits.
@@ -51,18 +68,54 @@ fn git(environ: &Environ, top: &Path, words: &[&str]) -> Result<Output, String> 
     ended.map_err(|error| format!("git's end is not read: {error}"))
 }
 
-/// The commit of the checkout at `top` and whether its tracked files are that commit's, by
-/// `git rev-parse --verify --quiet HEAD` and by `git status --porcelain --untracked-files=no`
-/// with replacement refs and optional locks off. Under `--quiet` Git ends the first read at
+/// Whether an entry that the index does not track stands at the `build.rs` beside a
+/// `Cargo.toml` that the index tracks, in the checkout at `top` (UNTRACKED-SCRIPT). The index
+/// is read by `git ls-files -z` with the two names as glob pathspecs, and each such entry by
+/// its own metadata, a link not followed.
+///
+/// # Errors
+///
+/// The sentences of [`git`], one with Git's status for a listing that ends otherwise than at
+/// status 0, and one for an entry whose metadata is not read, with no byte of a path.
+fn scripted(environ: &Environ, top: &Path) -> Result<bool, String> {
+    let names = [":(glob)**/Cargo.toml", ":(glob)**/build.rs"];
+    let listed = git(environ, top, &["ls-files", "-z", "--", names[0], names[1]])?;
+    if !listed.status.success() {
+        return Err(format!("git ls-files ended with {}", listed.status));
+    }
+    let tracked: HashSet<&[u8]> = listed.stdout.split(|byte| *byte == 0).collect();
+    for manifest in &tracked {
+        let Some(root) = manifest.strip_suffix(b"Cargo.toml") else {
+            continue;
+        };
+        let script = [root, b"build.rs"].concat();
+        if tracked.contains(script.as_slice()) {
+            continue;
+        }
+        match fs::symlink_metadata(top.join(OsStr::from_bytes(&script))) {
+            Ok(_) => return Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("a crate's build.rs is not read: {error}")),
+        }
+    }
+    Ok(false)
+}
+
+/// The commit of the checkout at `top`, whether its tracked files are that commit's, and
+/// whether an untracked `build.rs` stands beside a tracked manifest, by
+/// `git rev-parse --verify --quiet HEAD`, by `git status --porcelain --untracked-files=no`
+/// with replacement refs and optional locks off, and by [`scripted`], which is asked only
+/// where no tracked file differs. Under `--quiet` Git ends the first read at
 /// status 1 with no output for a branch that has no commit, and that one end is
 /// [`Source::Uncommitted`]: a `.git` that is no repository ends it at status 128, and that
 /// end, a signal's and every other are Git's failure.
 ///
 /// # Errors
 ///
-/// The sentences of [`git`]; one with Git's status for a first read that ends otherwise than
-/// at status 0 or at status 1 with no output; one for a first read that ends at status 0 with
-/// no commit's name; and one for a status read that ends otherwise than at status 0.
+/// The sentences of [`git`] and of [`scripted`]; one with Git's status for a first read that
+/// ends otherwise than at status 0 or at status 1 with no output; one for a first read that
+/// ends at status 0 with no commit's name; and one for a status read that ends otherwise than
+/// at status 0.
 pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
     let named = git(environ, top, &["rev-parse", "--verify", "--quiet", "HEAD"])?;
     match named.status.code() {
@@ -93,8 +146,11 @@ pub(super) fn read(environ: &Environ, top: &Path) -> Result<Source, String> {
     if !changed.status.success() {
         return Err(format!("git status ended with {}", changed.status));
     }
-    Ok(match changed.stdout.is_empty() {
-        true => Source::Commit(commit.to_owned()),
-        false => Source::Differing(commit.to_owned()),
+    if !changed.stdout.is_empty() {
+        return Ok(Source::Differing(commit.to_owned()));
+    }
+    Ok(match scripted(environ, top)? {
+        true => Source::Scripted(commit.to_owned()),
+        false => Source::Commit(commit.to_owned()),
     })
 }
