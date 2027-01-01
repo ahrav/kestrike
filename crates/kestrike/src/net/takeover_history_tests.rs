@@ -219,6 +219,21 @@ enum Left {
     Removed { frozen: u64 },
 }
 
+/// One fill that a tenure published while its suffix log's admission was open, as its publication left it.
+#[derive(Debug, Clone, Copy)]
+struct Journaled {
+    tenure: Tenure,
+    n: u8,
+    /// The label and the version that the fill published.
+    label: Label,
+    version: u64,
+    /// The LSN of the block that holds the last byte of the fill's record (`SuffixLog::last_block` read behind the
+    /// publication).
+    lsn: u64,
+    /// The payload unit of the fill's slot, read behind the publication.
+    unit: u32,
+}
+
 /// One recorded event of a shard's history.
 enum Event {
     /// An acknowledged publication of an object's label, before the host loss or in a successor's tenure.
@@ -717,10 +732,8 @@ struct World {
     page_entries: BTreeMap<u16, BTreeSet<CoverageEntry>>,
     stale_reads: Vec<usize>,
     objects: Vec<Object>,
-    /// Each fill a tenure published while its suffix log's admission was open: the tenure, the object and the LSN
-    /// of the block that holds the last byte of the fill's record (`SuffixLog::last_block` read behind the
-    /// publication), in publication order.
-    journaled: Vec<(Tenure, u8, u64)>,
+    /// Each fill a tenure published while its suffix log's admission was open, in publication order ([`Journaled`]).
+    journaled: Vec<Journaled>,
     /// The version of each label's publication, from outside the rows that name it: a seeded object's from its
     /// checkpoint entry ([`World::assemble`]) and a tenure's from the fill that it published (`Serving::stream`).
     /// `None` stands for a label that two publications gave two versions. A label that a scripted history publishes
@@ -1830,29 +1843,45 @@ impl World {
     }
 
     fn join_unit(&mut self, n: u8, unit: u32, cut: CutId) {
+        self.join_label((n, first(n), 0), unit, cut);
+    }
+
+    /// Joins `label` of object `n`, published at `version`, to the retained set of `cut` on payload unit `unit`: the
+    /// object's first label on that unit as its row and payload, a later label as the object's later one.
+    fn join_label(&mut self, (n, label, version): (u8, Label, u64), unit: u32, cut: CutId) {
         let object = self.objects.iter_mut().find(|object| object.n == n);
-        object.expect("premise: the published fill").units = Some((unit, unit));
+        let object = object.expect("premise: the published fill");
+        match label == first(n) {
+            true => object.units = Some((unit, unit)),
+            false => object.later = Some((label, unit)),
+        }
         self.events.push(Event::Captured {
             n,
-            label: first(n),
+            label,
             units: (unit, unit),
             cut,
-            version: 0,
+            version,
         });
     }
 
     /// Each fill that `serving`'s tenure published through its suffix log and holds resident
-    /// ([`World::journaled`]), with the LSN of its record's last block and its payload unit.
-    fn journaled_fills(&self, serving: &Serving<'_>) -> Vec<(u8, u64, u32)> {
-        let own = (self.journaled.iter()).filter(|(tenure, ..)| *tenure == serving.tenure);
-        own.filter_map(|&(_, n, lsn)| Some((n, lsn, Self::fill_unit(serving, n)?)))
-            .collect()
+    /// ([`World::journaled`]), on the payload unit that the tenure holds it on.
+    fn journaled_fills(&self, serving: &Serving<'_>) -> Vec<Journaled> {
+        let own = (self.journaled.iter()).filter(|fill| fill.tenure == serving.tenure);
+        own.filter_map(|&fill| {
+            let unit = Self::fill_unit(serving, fill.n)?;
+            Some(Journaled { unit, ..fill })
+        })
+        .collect()
     }
 
     /// Joins each fill of `fills` ([`World::journaled_fills`]) whose record lies below `durable`, the durable
     /// prefix of the publishing tenure's suffix log, to the retained set of the cut whose checkpoint the shard
-    /// record names: loading that checkpoint replays the fill's block.
-    fn join_durable(&mut self, fills: &[(u8, u64, u32)], durable: u64) {
+    /// record names: loading that checkpoint replays the fill's block. The fill joins under the label and the
+    /// version of its own publication. It is left out only where the cut already holds that label on the fill's
+    /// payload unit, as where the checkpoint captured the fill or a boundary joined it: another capture of the
+    /// object, of an earlier label or on another unit, does not stand for this fill.
+    fn join_durable(&mut self, fills: &[Journaled], durable: u64) {
         let named = self.checkpoint_named();
         let recorded = named.and_then(|named| self.cuts.iter().find(|(of, _)| *of == named));
         let Some(&(_, cut)) = recorded else {
@@ -1864,10 +1893,19 @@ impl World {
         if self.events[from..].iter().any(damaged) {
             return;
         }
-        for &(n, _, unit) in fills.iter().filter(|(_, lsn, _)| *lsn < durable) {
-            let held = |event: &Event| matches!(event, Event::Captured { n: of, cut: under, .. } if (*of, *under) == (n, cut));
+        for fill in fills.iter().filter(|fill| fill.lsn < durable) {
+            let held = |event: &Event| match event {
+                Event::Captured {
+                    n,
+                    label,
+                    units,
+                    cut: under,
+                    ..
+                } => (*n, *label, units.1, *under) == (fill.n, fill.label, fill.unit, cut),
+                _ => false,
+            };
             if !self.events.iter().any(held) {
-                self.join_unit(n, unit, cut);
+                self.join_label((fill.n, fill.label, fill.version), fill.unit, cut);
             }
         }
     }
@@ -2415,6 +2453,65 @@ fn a_tenure_that_read_every_object_before_a_damage_row_passes_the_premise() {
     (world.events).extend((1..=4).map(|n| missed(n, tenure)));
     world.events.push(Event::Damaged { unit: 7 });
     world.damage_outside_reads();
+}
+
+/// The crash's join takes a fill's label and version from the fill's own publication, and an earlier capture of the
+/// object does not stand for the fill. Object 1 is seeded and captured at version 0. C acknowledges an INVALIDATE of
+/// its key, publishes a later label of it at version 1 through its journal, and crashes under the seeded cut. The
+/// join captures the later label, so D owes it: D's restore and hit of it pass with one member, and D's miss fails
+/// as a loss. A join that asks only whether the cut holds a capture of the object finds the seeded one and writes
+/// nothing, and D's loss of the later label passes with no member.
+#[test]
+fn a_crash_joins_a_fill_of_a_later_label_beside_the_seeded_capture_of_its_object() {
+    let (c, d) = (Tenure { g: 3, a: 10 }, Tenure { g: 3, a: 12 });
+    let (later, unit) = (Label(101), 777);
+    let judged = |restored: bool| {
+        let mut world = World::new(4, false);
+        let cut = Some(CUT);
+        world.events.push(Event::Activate { tenure: c, cut });
+        let tenure = Some(c);
+        world.events.push(Event::Invalidate { n: 1, tenure });
+        let label = later;
+        world.events.push(Event::Publish {
+            n: 1,
+            label,
+            tenure,
+        });
+        let fill = Journaled {
+            tenure: c,
+            n: 1,
+            label,
+            version: 1,
+            lsn: 0,
+            unit,
+        };
+        world.join_durable(&[fill], 1);
+        world.events.push(Event::Activate { tenure: d, cut });
+        if !restored {
+            world.events.push(missed(1, d));
+            return world.judged_group(&[1]);
+        }
+        world.events.push(Event::Restore {
+            n: 1,
+            label,
+            tenure: d,
+            cut: CUT,
+        });
+        world.events.push(Event::Read {
+            n: 1,
+            tenure: d,
+            high_water: Some(d),
+            answer: Answer::Hit(label, content(1, label)),
+        });
+        world.judged_group(&[1])
+    };
+    let accounts = judged(true).unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let [_, successor] = accounts.as_slice() else {
+        panic!("one account for C and one for D: {accounts:?}");
+    };
+    assert_eq!((successor.members, successor.served), (1, 1));
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(violated(judged(false)), (Obligation::Restart, lost));
 }
 
 /// The grouped judgment's premise refuses a tenure that reads one object and then meets a damage row: the objects it
@@ -3789,7 +3886,16 @@ impl<'w> Serving<'w> {
         let tenure = Some(self.tenure);
         let journal = (self.storage).with_suffix(|log| log.is_open().then(|| log.last_block()));
         if let Ok(Some(lsn)) = journal {
-            world.journaled.push((self.tenure, n, lsn));
+            let unit = World::fill_unit(self, n);
+            let unit = unit.expect("premise: a published fill is resident behind its publication");
+            world.journaled.push(Journaled {
+                tenure: self.tenure,
+                n,
+                label,
+                version,
+                lsn,
+                unit,
+            });
         }
         world.events.push(Event::Publish { n, label, tenure });
         world.members.borrow_mut().set(self.tenure, n, true);
