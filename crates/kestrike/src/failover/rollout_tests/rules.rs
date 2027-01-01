@@ -6728,9 +6728,17 @@ fn a_rebuild_refuses_a_retry_that_drops_the_checkpoint_reading_of_its_parent() {
         }
         let mut held = Gate::new(bounds());
         held.rebuild([parent], [], None, world.now_us).unwrap();
-        let mut successor = Gate::new(bounds());
-        let taken = successor.rebuild([dropped], [], held.handover(), world.now_us);
-        assert_eq!(taken, refused, "a row that repeats none of the record");
+        // Beside a record, a row that repeats none of its rows is refused, a retry that kept its parent's reading too.
+        let unlisted = Err(RebuildError::Conflict(retry.id));
+        for (offered, expected) in [(dropped, refused), (row(true, retry), unlisted)] {
+            let mut successor = Gate::new(bounds());
+            let taken = successor.rebuild([offered], [], held.handover(), world.now_us);
+            let saved = offered.saved;
+            assert_eq!(
+                taken, expected,
+                "a retry that reads {saved}, which repeats no row of the record"
+            );
+        }
         // A gate that took the record with an empty log compares a later log's retry with the parent it holds.
         for (again, expected) in [(dropped, refused), (row(true, retry), Ok(()))] {
             let mut heir = Gate::new(bounds());
