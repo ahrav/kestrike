@@ -2432,6 +2432,8 @@ enum Writer {
     Apart,
     /// The file goes to the mark's name and is unlinked there behind the pin of the next look.
     Lost,
+    /// As [`Writer::Lost`], and the directory's sync is scripted to fail.
+    LostUnsynced,
     /// The file goes to the mark's name, and another writer's mark of the running boot is renamed over it
     /// there behind the pin of the next look.
     Replaced,
@@ -2469,7 +2471,9 @@ fn beside_at(first: usize, lift: bool, writer: Writer) -> Beside {
         other.as_ref().map(|other| other.inode),
     );
     let script: &[_] = match writer {
-        Writer::Unsynced => &[(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))],
+        Writer::Unsynced | Writer::LostUnsynced => {
+            &[(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))]
+        }
         _ => &[],
     };
     let mut seen = 0_usize;
@@ -2482,13 +2486,18 @@ fn beside_at(first: usize, lift: bool, writer: Writer) -> Beside {
             (Some(1), Writer::Other) => fs::rename(side.as_ref().unwrap(), &mark).unwrap(),
             (
                 Some(1),
-                Writer::ToMark | Writer::Apart | Writer::Lost | Writer::Replaced | Writer::Held,
+                Writer::ToMark
+                | Writer::Apart
+                | Writer::Lost
+                | Writer::LostUnsynced
+                | Writer::Replaced
+                | Writer::Held,
             ) => {
                 fs::rename(&kept, &mark).unwrap();
                 let (mark, side) = (mark.clone(), side.clone());
                 match writer {
                     Writer::Apart => MOUNTED.set(Some((7, 3))),
-                    Writer::Lost => {
+                    Writer::Lost | Writer::LostUnsynced => {
                         PINNED.set(Some(Box::new(move || fs::remove_file(&mark).unwrap())));
                     }
                     Writer::Replaced => {
@@ -2651,7 +2660,9 @@ fn a_removal_whose_file_has_no_link_left_at_either_name_is_made_behind_the_sync(
 /// comparison's scripted answer of two mount IDs over the file put back there: the look's words are the
 /// refusal, and the file stands at the mark's name. The file is put back there and unlinked behind that
 /// look's pin: the look finds it with no link left, the look that follows finds a name that links nothing,
-/// and the removal counts as made behind the directory's sync. Each row holds that its scripted answer was
+/// and the removal counts as made behind the directory's sync. Where that sync is scripted to fail, the
+/// removal answers with the sync's error alone, behind the same steps and with no entry left: one that
+/// drops a failed sync behind those looks answers `ok`. Each row holds that its scripted answer was
 /// spent. A removal that takes a failed look, or another file, for a name that links nothing answers `ok`
 /// or the words of a file elsewhere, and one that takes its own file with no link left for a mark that
 /// stands refuses over a name that links nothing.
@@ -2674,6 +2685,8 @@ fn a_look_at_the_mark_s_name_behind_a_file_that_left_tells_what_it_read() {
     );
     let unsettled = "look: the file this process laid or read has no link left, and its name still \
                      resolves to it";
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let unsynced = format!("{MARK}: directory sync: {full}");
     for lift in [true, false] {
         let seen = beside(lift, Writer::Replaced);
         assert_eq!(seen.said, left_line(displaced), "lift: {lift}");
@@ -2720,16 +2733,21 @@ fn a_look_at_the_mark_s_name_behind_a_file_that_left_tells_what_it_read() {
         let stands = [(MARK.to_owned(), seen.own.0, seen.own.1.clone())];
         assert_eq!(seen.state.entries(), stands, "lift: {lift}");
 
-        let seen = beside(lift, Writer::Lost);
-        assert_eq!(seen.said, "ok", "lift: {lift}");
-        let behind = [
-            RecordStep::Probe,
-            RecordStep::DirectoryOpen,
-            RecordStep::DirectorySync,
-        ];
-        let steps = [&LOOKS[..], &behind[..]].concat();
-        assert_eq!((seen.steps, seen.spent), (steps, true), "lift: {lift}");
-        assert_eq!(seen.state.entries(), [], "lift: {lift}");
+        for (writer, ends) in [
+            (Writer::Lost, "ok"),
+            (Writer::LostUnsynced, unsynced.as_str()),
+        ] {
+            let seen = beside(lift, writer);
+            assert_eq!(seen.said, ends, "lift: {lift}");
+            let behind = [
+                RecordStep::Probe,
+                RecordStep::DirectoryOpen,
+                RecordStep::DirectorySync,
+            ];
+            let steps = [&LOOKS[..], &behind[..]].concat();
+            assert_eq!((seen.steps, seen.spent), (steps, true), "lift: {lift}");
+            assert_eq!(seen.state.entries(), [], "lift: {lift}");
+        }
     }
 }
 

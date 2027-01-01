@@ -123,8 +123,11 @@
 //! the two renames; a process that ends between them, or a return that fails, leaves the entry at the
 //! process's name, where an admission judges it; an entry that stands at the process's name refuses the
 //! removal; the comparison at the process's name is one lookup, and the unlink and the return each take that
-//! name by another, so the removal rests on no other writer moving or replacing the entry at its process's
-//! name between them, or mounting a file over it there. The look of this module's removal reads the file's
+//! name by another. So the unlink rests on no other writer replacing the entry at its process's name between
+//! the comparison and its call, or mounting a file over it there; a move of the entry away from that name
+//! it tells, since it then finds nothing there (LEFT-THE-NAME). The return rests on no other writer moving
+//! or replacing the entry at that name between the comparison and its call, or mounting a file over it
+//! there. The look of this module's removal reads the file's
 //! link count, which the cell's look does not: it sees the loss of the file's last link ahead of that read,
 //! and neither a replacement behind it nor the loss of the name of a file that another link holds. The windows of a
 //! removal that end in its unlink, and the one of the lay's look (CREATE-ONLY), are limits of the design: an
@@ -156,8 +159,8 @@
 //! nothing either, the removal reads the link count of its file. A count of 0 shows the file gone from every
 //! name, and the kernel links no such file again, so the removal counts as made behind the directory's sync,
 //! as the looks of the lost link count it. A count above 0 does not count as made: the removal unlinked
-//! nothing, and its file has a link under a name that the removal's steps do not show, from which a writer
-//! can bring it to either name, so the removal cannot tell the mark gone from the directory. It refuses in
+//! nothing, and its file has a link under some name, which the removal's steps do not show,
+//! so the removal cannot tell the mark gone from the directory. It refuses in
 //! words that say so, with no directory sync, and the next admission judges what stands at each name then.
 //! The rule: behind its own rename a removal reports itself made only where its unlink of the process's
 //! name was made, or where it read that its file has no link left.
@@ -524,7 +527,7 @@ fn settled(directory: &HeldDirectory, entry: &OsStr, file: &File) -> Result<(), 
 /// removal makes no return and tells what its look at the mark's name reads. Where that name links
 /// nothing either, it reads its file's link count, which is no look at a name. A count of 0 cannot rise
 /// again, since the kernel links no file again whose link count fell to 0: the file is gone from every
-/// name, and the removal counts as made behind the directory's sync. A link under a third name is a link,
+/// name, and the removal counts as made behind the directory's sync. A link under any name is a link,
 /// so a count above 0 says that the file stands under some name and nothing of which, and the removal does
 /// not count as made.
 ///
