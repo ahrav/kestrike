@@ -61,18 +61,38 @@
 //! this host's clock, in microseconds: the end of the last turn of its last published PUT, and its own
 //! reading behind the PUT that was not published. It passes where one PUT or more was published. Both
 //! run under the parent's handler of `SIGTERM`, which ends a load in order. `check` reads the keys at
-//! the one owner and passes where it printed its result, as the parent's does.
+//! the one owner and passes where it printed its result, as the parent's does. It runs under that
+//! handler as well and reads no flag, so a `SIGTERM` ends nothing there.
 //!
 //! Each entry point's last line says what ended, that the socket is closed, and the socket's counts:
 //! datagrams sent, full datagrams sent whole, answers taken and those by source port, datagrams from
 //! other sources by source, answers cut short, the errors of a send and of a receive by kind, and the
 //! socket's receive room. The room is asked of the kernel for a window of whole fragments for each
 //! request slot of the client's session caps, and a kernel that gives less refuses the start.
+//! The line ends in `status=pass` or `status=fail`: for `fill` and `write` the word is the case's own
+//! end, and for `check` it is the result's `ok`, while the case passes where it printed its result.
+//!
+//! What the lines leave unsaid. A panic in one of the parent's helpers, as that of a read with no
+//! outcome inside the patience, loses the last line and the counts, and in `check` the `RESULT` line.
+//! `write`'s passing word does not tell an owner that is gone from a PUT that the owner turned down:
+//! a run's reader holds the outcome's word of the closing line. `answers taken` counts each datagram
+//! from the owner's address and ports, those that the client then drops among them. A datagram that
+//! the kernel drops for want of receive room is counted nowhere. An observer's address of `0.0.0.0`
+//! binds every address of the host. A datagram above a narrower hop than the kernel knows of counts
+//! as sent whole and is lost on the path.
 //!
 //! What a run of the supervised owner's exercise through the observer does not show: "The remote
 //! observer used the engine client over kernel UDP; the supervised lab owner served over its native
 //! ENA and io2 path. This row shows restart service, permits cache misses after restart, and does not
 //! show a hosted client reconnecting or a standby taking over."
+//!
+//! Beside that sentence: every datagram of the observer leaves from one source port, where a hosted
+//! endpoint sends from eight, so the owner's receive is shown on one flow. The writer's keys are never
+//! read back, and the one record of its acknowledged PUTs is its own lines. `check` gives `ok` where
+//! every key misses behind a warm or a cold open. No code here holds that a restart happened, and the
+//! `TENURE` line decides nothing. That the owner served over its native path rests on the run's
+//! setup. The first hit's time runs over the kernel's path with no bring-up, and compares with no
+//! time of the hosted client's row.
 
 use std::cell::Cell;
 use std::io::ErrorKind;
@@ -522,14 +542,15 @@ fn load_words(ended: &Result<Ended, String>, signal: &str) -> String {
 /// The body of `fill` over `transport`: the parent's load, then one read of the key it filled last,
 /// the line of the full datagrams that one send took whole and the line of the answers' sources. It
 /// passes where the load ended as the parent's passes, that key read back exact, and a load that
-/// filled a key sent one full datagram or more.
+/// filled a key sent one full datagram or more. `signal` names the stop that was asked for, read
+/// behind the load's end as the parent reads it.
 fn filled<'m>(
     who: Who,
     (view, releases, sources): Memory<'m>,
     transport: Observer,
     pump: &mut impl Pump<'m, Observer>,
     (load, waits): (&Load, (u64, u64)),
-    (asked, signal): (impl Fn() -> bool, &str),
+    (asked, signal): (impl Fn() -> bool, impl Fn() -> &'static str),
     say: &mut dyn FnMut(String),
 ) -> Run {
     let mut client = match carried_client(who, view, releases, sources, transport, pump) {
@@ -546,6 +567,7 @@ fn filled<'m>(
     };
     let mut whole = 0u32;
     let ended = loaded(&mut client, pump, load, waits, asked, |_, _| whole += 1);
+    let mut words = load_words(&ended, signal());
     say(format!("fill: passes published whole: {whole}"));
     // The key the load filled last, at the generation that PUT left it at.
     let last = match &ended {
@@ -580,14 +602,13 @@ fn filled<'m>(
     say(format!("close {report:?}"));
     let sent_full = last.is_none() || full > 0;
     let passed = ended.is_ok() && exact != Some(false) && sent_full;
-    let short = match sent_full {
-        true => "",
-        false => "; no full datagram left: no object of the load holds a whole fragment",
-    };
-    let ended = format!(
-        "{}{short}; the session is closed",
-        load_words(&ended, signal)
-    );
+    if exact == Some(false) {
+        words.push_str("; the key it filled last did not read back exact");
+    }
+    if !sent_full {
+        words.push_str("; no full datagram left: no object of the load holds a whole fragment");
+    }
+    let ended = format!("{words}; the session is closed");
     Run {
         transport,
         ended,
@@ -605,7 +626,7 @@ fn written<'m>(
     transport: Observer,
     pump: &mut impl Pump<'m, Observer>,
     (load, wait_us): (&Load, u64),
-    (asked, signal): (impl Fn() -> bool, &str),
+    (asked, signal): (impl Fn() -> bool, impl Fn() -> &'static str),
     say: &mut dyn FnMut(String),
 ) -> Run {
     let turned = Cell::new(None);
@@ -643,14 +664,14 @@ fn written<'m>(
         ));
     };
     let ended = loaded(&mut client, &mut pump, load, (wait_us, 0), read, told);
-    let behind = utc_micros(SystemTime::now());
+    let (behind, signal) = (utc_micros(SystemTime::now()), signal());
     let last = published
         .get()
         .map_or_else(|| "none".to_owned(), utc_micros);
     let words = match &ended {
         Err(line) => format!(
             "write: ended at its first PUT that was not published: {}; its last published PUT \
-             ended at {last}; that PUT ended at {behind}",
+             ended at {last}; the PUT that was not published ended at {behind}",
             line.strip_prefix("fill: ").unwrap_or(line)
         ),
         Ok(_) => {
@@ -671,8 +692,8 @@ fn written<'m>(
 
 /// The body of `check` over `transport`: the parent's check of `load` at the one owner, with the
 /// carried open line `line`. Gives the run, what the check found and the tenure of the session that
-/// answered. The run passes where it gave a result, as the parent's does: the value of `ok` fails no
-/// case.
+/// answered. A line that is no accepted open asks for no session and sends nothing. The run's status
+/// is the result's `ok`, from that one value; the case's own pass is the parent's rule.
 fn checked_over<'m>(
     who: Who,
     (view, releases, _): Memory<'m>,
@@ -682,12 +703,12 @@ fn checked_over<'m>(
     line: Option<&OpenLine>,
     say: &mut dyn FnMut(String),
 ) -> (Run, Checked, Option<(u64, u32)>) {
-    let passed = true;
     let open = match accepted(line) {
         Ok(open) => open,
         Err(found) => {
             let ended = "check: the carried open line decided, and no session was asked for";
             let ended = ended.to_owned();
+            let passed = found.ok;
             let run = Run {
                 transport,
                 ended,
@@ -700,12 +721,13 @@ fn checked_over<'m>(
         Ok(client) => client,
         Err((transport, cause)) => {
             let (transport, ended) = (*transport, format!("check: {}", unopened(cause)));
+            let found = Checked::failed(Some(open.0.open()), "session", None);
+            let passed = found.ok;
             let run = Run {
                 transport,
                 ended,
                 passed,
             };
-            let found = Checked::failed(Some(open.0.open()), "session", None);
             return (run, found, None);
         }
     };
@@ -720,6 +742,7 @@ fn checked_over<'m>(
     let (report, transport) = client.close(pump.now_us());
     say(format!("close {report:?}"));
     let ended = "check: the session is closed".to_owned();
+    let passed = found.ok;
     let run = Run {
         transport,
         ended,
@@ -744,6 +767,31 @@ fn tenures(
     json!({ "ahead": text(of(ahead)), "carried": text(of(carried)), "answered": text(answered) })
 }
 
+/// The open lines a check is given, by the words that name their files, whose paths `file` gives:
+/// that of `KESTRIKE_OPEN_LINE`, the serving owner's, and that of `KESTRIKE_OPEN_LINE_AHEAD`, from
+/// ahead of a kill. `None` for a word that is unset, and `Some(None)` for a file that holds no line.
+fn open_lines(file: &dyn Fn(&str) -> Option<std::path::PathBuf>) -> [Option<Option<OpenLine>>; 2] {
+    let words = ["KESTRIKE_OPEN_LINE", "KESTRIKE_OPEN_LINE_AHEAD"];
+    words.map(|word| file(word).map(|path| open_line_at(&path)))
+}
+
+/// The bytes `check` writes to standard output in one write: the parent's `RESULT` line of `found`
+/// and, where an open line from ahead of a kill was named, the `TENURE` line behind it.
+fn check_lines(
+    found: &Checked,
+    [carried, ahead]: &[Option<Option<OpenLine>>; 2],
+    answered: Option<(u64, u32)>,
+) -> Vec<u8> {
+    let mut lines = Vec::new();
+    printed(&mut lines, found).expect("a write to memory");
+    if let Some(ahead) = ahead {
+        let carried = carried.as_ref().and_then(Option::as_ref);
+        let tenures = tenures(ahead.as_ref(), carried, answered);
+        lines.extend(format!("\nTENURE {tenures}\n").into_bytes());
+    }
+    lines
+}
+
 /// Writes the last line of `run` and fails the case where the run did not pass.
 fn ended(run: Run) {
     let (line, passed) = run.closed();
@@ -766,7 +814,7 @@ fn fill() {
     eprintln!("fill: {load:?}");
     let ran = under_the_handler(|| {
         over_heap(|memory| {
-            let (waits, stop) = ((WAIT_US, SETTLE_US), (Serving::requested, Serving::asked()));
+            let (waits, stop) = ((WAIT_US, SETTLE_US), (Serving::requested, Serving::asked));
             let say = &mut |line| eprintln!("{line}");
             let pump = &mut Wall::new();
             filled(who, memory, transport, pump, (&load, waits), stop, say)
@@ -785,7 +833,7 @@ fn write() {
     eprintln!("write: {load:?}");
     let ran = under_the_handler(|| {
         over_heap(|memory| {
-            let stop = (Serving::requested, Serving::asked());
+            let stop = (Serving::requested, Serving::asked);
             let say = &mut |line| eprintln!("{line}");
             let pump = &mut Wall::new();
             written(who, memory, transport, pump, (&load, WAIT_US), stop, say)
@@ -802,32 +850,29 @@ fn check() {
     let begun = Instant::now();
     let load = read_load(&word).unwrap_or_else(|refused| turned_down(refused));
     let who = carried(client_index());
-    let carried = |name: &str| std::env::var_os(name).map(std::path::PathBuf::from);
-    let file = carried("KESTRIKE_OPEN_LINE").expect("set KESTRIKE_OPEN_LINE; see the module docs");
-    let line = open_line_at(&file);
-    let ahead = carried("KESTRIKE_OPEN_LINE_AHEAD").map(|file| open_line_at(&file));
+    let lines = open_lines(&|word| std::env::var_os(word).map(std::path::PathBuf::from));
+    let line = (lines[0].as_ref()).expect("set KESTRIKE_OPEN_LINE; see the module docs");
     let transport = started(&word).unwrap_or_else(|refused| turned_down(refused));
     eprintln!("check: {load:?}");
     let mut pump = Wall {
         start: begun,
         corpus: Corpus::new(),
     };
-    let (run, found, answered) = over_heap(|memory| {
-        let say = &mut |line| eprintln!("{line}");
-        let load = (&load, WAIT_US);
-        checked_over(who, memory, transport, &mut pump, load, line.as_ref(), say)
+    // The handler stands across the check as across the parent's, which reads no flag.
+    let ran = under_the_handler(|| {
+        over_heap(|memory| {
+            let say = &mut |line| eprintln!("{line}");
+            let load = (&load, WAIT_US);
+            checked_over(who, memory, transport, &mut pump, load, line.as_ref(), say)
+        })
     });
+    let (run, found, answered) = ran.unwrap_or_else(|unwound| std::panic::resume_unwind(unwound));
     // One write holds the result's line and the tenures'.
-    let mut lines = Vec::new();
-    printed(&mut lines, &found).expect("a write to memory");
-    if let Some(ahead) = &ahead {
-        let tenures = tenures(ahead.as_ref(), line.as_ref(), answered);
-        lines.extend(format!("\nTENURE {tenures}\n").into_bytes());
-    }
+    let lines = check_lines(&found, &lines, answered);
     let mut out = std::io::stdout();
     (out.write_all(&lines).and_then(|()| out.flush()))
         .expect("standard output takes the RESULT line");
-    ended(run);
+    eprintln!("{}", run.closed().0);
 }
 
 /// The microseconds one turn of a case's pump moves its clock.
@@ -867,8 +912,7 @@ struct Eight {
     next: usize,
     room: Vec<u8>,
     drawn: u64,
-    /// The datagrams of [`FULL`] bytes that arrived, each as one datagram.
-    full: Rc<Cell<u64>>,
+    held: Rc<Held>,
 }
 
 impl<'a> Datagrams<'a> for Eight {
@@ -887,7 +931,7 @@ impl<'a> Datagrams<'a> for Eight {
                 break;
             };
             self.drawn += 1;
-            self.full.set(self.full.get() + u64::from(len == FULL));
+            (self.held.full).set(self.held.full.get() + u64::from(len == FULL));
             lease.buffer_mut()[..len].copy_from_slice(&self.room[..len]);
             lease.set_len(len);
             let peer = (source == SocketAddr::V4(self.client)).then_some(self.peer);
@@ -898,6 +942,7 @@ impl<'a> Datagrams<'a> for Eight {
             (into[count], meta[count]) = (Some(lease), whole);
             count += 1;
         }
+        self.held.drawn.set(self.drawn);
         Ok(count)
     }
 
@@ -921,17 +966,25 @@ impl<'a> Datagrams<'a> for Eight {
             sent.expect("the loopback takes the datagram");
             self.next += 1;
         }
+        self.held.sent.set(self.next as u64);
         Ok(batch.len())
     }
 }
 
 /// The pump of a case: each turn polls the client and then, unless `deaf` is set, ticks the made
-/// owner's disk and polls the owner, and moves the clock by [`STEP_US`].
+/// owner's disk and polls the owner, and moves the clock by [`STEP_US`]. The clock stands while a
+/// datagram that one side sent is not yet drawn by the other, so that no case's outcome rests on how
+/// soon the loopback hands a datagram over: a turn that finds one on its way is the same instant
+/// once more. A deaf owner draws nothing and holds no clock, and a datagram that never comes holds
+/// it for `1 << 20` turns and no longer. Each turn's end leaves this host's clock in [`Held`].
 struct Looped<'o, 's, 'a, 'r> {
     owner: &'o mut Owner<'s, 'a, 'r, TestPlatform, SimDisk, Eight>,
     control: &'o SimControl,
     deaf: &'o Cell<bool>,
+    held: Rc<Held>,
     turn: u64,
+    /// The turns in a row that found a datagram on its way.
+    stood: u32,
 }
 
 impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
@@ -946,7 +999,13 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
             self.control.tick(64);
             self.owner.poll(now);
         }
-        self.turn += 1;
+        let (socket, held) = (client.transport(), &self.held);
+        let met = (socket.counts.sent, socket.rx_drawn()) == (held.drawn.get(), held.sent.get());
+        self.stood = if met { 0 } else { self.stood.saturating_add(1) };
+        if met || self.deaf.get() || self.stood >= 1 << 20 {
+            self.turn += 1;
+        }
+        held.turned.set(Some(SystemTime::now()));
     }
 
     fn idle(&mut self, quiet_us: u64) {
@@ -954,18 +1013,26 @@ impl<'m> Pump<'m, Observer> for Looped<'_, '_, '_, '_> {
     }
 }
 
-/// What a case's body gets of [`made`]: the count of datagrams of [`FULL`] bytes that reached the
-/// owner, each as one datagram.
-type Whole<'c> = &'c Cell<u64>;
+/// What a case shares with the made owner's side and with its pump: this host's clock at the end of
+/// the pump's last turn, and the side's counts of datagrams drawn, of datagrams sent, and of
+/// datagrams drawn at [`FULL`] bytes, each as one datagram.
+#[derive(Default)]
+struct Held {
+    turned: Cell<Option<SystemTime>>,
+    drawn: Cell<u64>,
+    sent: Cell<u64>,
+    full: Cell<u64>,
+}
 
 /// Runs `body` against a made owner on the loopback, as the client at `peer` of the owner's two peers,
 /// of which the second alone holds the PUT grant. The owner is the engine's, over a heap volume, and
 /// its side sends from eight source ports ([`Eight`]). The body gets that peer's principal and key, a
-/// client's memory, the observer's transport and the pump that turns client and owner.
+/// client's memory, the observer's transport, the pump that turns client and owner, and what it
+/// shares with both ([`Held`]).
 fn made<T>(
     peer: usize,
     deaf: &Cell<bool>,
-    body: impl for<'m> FnOnce(Who, Memory<'m>, Observer, &mut Looped<'_, '_, '_, '_>, Whole<'_>) -> T,
+    body: impl for<'m> FnOnce(Who, Memory<'m>, Observer, &mut Looped<'_, '_, '_, '_>, &Held) -> T,
 ) -> T {
     let storage = heap_storage_with_metadata_on(SIM_PAYLOAD, BODY_CAP, PUT_METADATA);
     let buffers = arena_on(TestPlatform::heap(4096), 16, 8);
@@ -981,7 +1048,7 @@ fn made<T>(
     let (ports, near) = (row(FLOWS as u16), row(1).remove(0));
     let (client, owner_at) = (at(&near), at(&ports[0]));
     ports[0].set_nonblocking(true).unwrap();
-    let full = Rc::new(Cell::new(0));
+    let held = Rc::new(Held::default());
     let eight = Eight {
         ports,
         client,
@@ -989,7 +1056,7 @@ fn made<T>(
         next: 0,
         room: vec![0; 1 << 16],
         drawn: 0,
-        full: Rc::clone(&full),
+        held: Rc::clone(&held),
     };
     let keys = Keys {
         principals: &PRINCIPALS,
@@ -1004,12 +1071,14 @@ fn made<T>(
         owner: &mut owner,
         control: &control,
         deaf,
+        held: Rc::clone(&held),
         turn: 0,
+        stood: 0,
     };
     let transport = Observer::over(near, owner_at, PEER).unwrap();
     let entry = entries()[peer];
     let who = (entry.principal, entry.key.try_into().unwrap());
-    over_heap(|memory| body(who, memory, transport, &mut pump, &full))
+    over_heap(|memory| body(who, memory, transport, &mut pump, &held))
 }
 
 /// OWNER'S-SOURCES. Four datagrams reach the socket, in this order: from the owner's base port, from
@@ -1017,7 +1086,8 @@ fn made<T>(
 /// The first two are handed to the client as the owner's, whole, and counted under their ports. The
 /// other two are handed to no slot and counted each under its source, and all four count as drawn. A
 /// transport that took an answer by its address alone would hand the third in, and one that took the
-/// base port alone would not hand the second. An answer of 20,000 bytes, longer than a lease, is
+/// base port alone would not hand the second. The printed whence names the owner's address, each
+/// port with its answers, and each other source. An answer of 20,000 bytes, longer than a lease, is
 /// handed in as cut short and counted so: a transport that read each answer as whole would count
 /// none. A datagram of 65,536 bytes, which no UDP send takes, fails its send by the kernel's error,
 /// which the counts keep by its number, and counts as no datagram sent.
@@ -1068,6 +1138,12 @@ fn an_answer_is_taken_from_the_owner_s_eight_ports_and_every_other_source_is_cou
     ];
     assert_eq!(transport.counts.others, others, "the other sources");
     assert_eq!((transport.rx_drawn(), transport.counts.foreign()), (4, 2));
+    let (port, last) = (base.port(), base.port() + seventh as u16);
+    let whence = format!(
+        "answers taken: 2 from 127.0.0.1 by source port: {port}=1,{last}=1; datagrams from other \
+         sources: 2, by source: {eighth}=1,127.0.0.2:{port}=1"
+    );
+    assert_eq!(transport.counts.sources(base), whence, "the printed whence");
     owners[0].send_to(&[7; 20_000], own).unwrap();
     for _ in 0..1 << 20 {
         if transport.rx_drawn() == 5 {
@@ -1095,23 +1171,27 @@ fn an_answer_is_taken_from_the_owner_s_eight_ports_and_every_other_source_is_cou
 }
 
 /// The stop request of a case that asks for none, with the signal's name the closing words would use.
-fn never() -> (impl Fn() -> bool, &'static str) {
-    (|| false, "SIGTERM")
+fn never() -> (impl Fn() -> bool, impl Fn() -> &'static str) {
+    (|| false, || "SIGTERM")
 }
 
-/// A fill of one key and one pass, the form its words give, as the owner's second peer. Over an
-/// object of five whole fragments, four or more of its PUT's datagrams are full ones, 8,400 bytes, and
-/// the made owner received each as one datagram of that length: a send that laid the header and the
-/// payload into two datagrams would give the owner none of that length. Behind the load's wait the key
-/// reads back exact through answers from each of the owner's eight source ports, which a receive room
-/// shorter than a datagram would cut, and the fill passes with its closing line. Over an object of
-/// half a fragment the key reads back exact as well, no full datagram leaves, and the fill says so
-/// and fails: a fill that passed there would show nothing of a full payload.
+/// A fill by its words, as the owner's second peer. Two keys in two passes of objects of five whole
+/// fragments: four or more datagrams of its PUTs are full ones, 8,400 bytes, and the made owner drew
+/// each as one datagram of that length, where a send that laid the header and the payload into two
+/// datagrams would give the owner none. Behind the load's wait the fill reads back the last key at
+/// the last pass's generation, exact, through answers from each of the owner's eight source ports,
+/// which a receive room shorter than a datagram would cut; a fill that read the first key or the
+/// first pass's generation would name another line. It passes with its closing line. The same fill
+/// against an owner that goes deaf at the reading behind the last pass gets no answer to that read,
+/// says so and fails: a fill that did not hold its read-back would pass. One key in one pass, half a
+/// fragment long, is a form the words take: it reads back exact, no full datagram leaves, and the
+/// fill says so and fails, since a pass there would show nothing of a full payload.
 #[test]
 fn a_full_payload_leaves_in_one_datagram_and_a_body_of_many_fragments_reads_back_exact() {
-    let fill = |bytes: &'static str| {
+    let fill = |keys: &'static str, bytes: &'static str, deaf_at: Option<u32>| {
         let words = [
-            ("KEYS", "1"),
+            ("KEYS", keys),
+            ("PASSES", keys),
             ("FIRST_KEY", "5"),
             ("BYTES", bytes),
             ("GENERATION", "7"),
@@ -1121,35 +1201,45 @@ fn a_full_payload_leaves_in_one_datagram_and_a_body_of_many_fragments_reads_back
             let held = words.iter().find(|(word, _)| named == Some(*word));
             held.map(|(_, value)| (*value).to_owned())
         };
-        let load = Load::of(&word).expect("the words of one key and one pass");
-        made(
-            1,
-            &Cell::new(false),
-            |who, memory, transport, pump, whole| {
-                let mut lines = Vec::new();
-                let waits = (&load, (SIM_WAIT_US, SIM_SETTLE_US));
-                let say = &mut |line| lines.push(line);
-                let run = filled(who, memory, transport, pump, waits, never(), say);
-                let (counts, whole) = (run.transport.counts.clone(), whole.get());
-                lines.push(run.closed().0);
-                (lines, counts, whole)
-            },
-        )
+        let load = Load::of(&word).expect("the words of a load");
+        let deaf = Cell::new(false);
+        made(1, &deaf, |who, memory, transport, pump, held| {
+            let (mut lines, readings) = (Vec::new(), Cell::new(0));
+            let asked = || {
+                deaf.set(deaf.get() || Some(readings.replace(readings.get() + 1)) == deaf_at);
+                false
+            };
+            let waits = (&load, (SIM_WAIT_US, SIM_SETTLE_US));
+            let say = &mut |line| lines.push(line);
+            let stop = (asked, || "SIGTERM");
+            let run = filled(who, memory, transport, pump, waits, stop, say);
+            let (counts, whole) = (run.transport.counts.clone(), held.full.get());
+            lines.push(run.closed().0);
+            (lines, counts, whole)
+        })
     };
-    let read_back = "fill: key 5 at generation 7 read back: Exact";
-    let (lines, counts, whole) = fill("40960");
+    let last_key = "fill: key 6 at generation 8 read back: Exact";
+    let (lines, counts, whole) = fill("2", "40960", None);
     assert!(counts.full >= 4, "full datagrams sent: {}", counts.full);
     assert_eq!(whole, counts.full, "each reached the owner as one");
     let from_each = counts.taken.iter().all(|taken| *taken > 0);
     assert!(from_each, "answers by source port: {:?}", counts.taken);
-    assert_eq!(lines[..2], ["fill: passes published whole: 1", read_back]);
+    assert_eq!(lines[..2], ["fill: passes published whole: 2", last_key]);
     let opens = "fill: every pass published; the session is closed; the socket is closed; ";
     let last = &lines[5];
     assert!(
         last.starts_with(opens) && last.ends_with("; status=pass"),
         "{last}"
     );
-    let (lines, counts, _) = fill("4096");
+    // The load's fifth reading is its first behind the last of its four PUTs.
+    let (lines, ..) = fill("2", "40960", Some(4));
+    let unanswered = "fill: key 6 at generation 8 read back: Other(\"Failed(OwnerUnavailable)\")";
+    let opens = "fill: every pass published; the key it filled last did not read back exact; the \
+                 session is closed; the socket is closed; ";
+    let fails = lines[5].starts_with(opens) && lines[5].ends_with("; status=fail");
+    assert!(lines[1] == unanswered && fails, "{lines:?}");
+    let (lines, counts, _) = fill("1", "4096", None);
+    let read_back = "fill: key 5 at generation 7 read back: Exact";
     assert_eq!((counts.full, lines[1].as_str()), (0, read_back));
     let opens = "fill: every pass published; no full datagram left: no object of the load holds a \
                  whole fragment; the session is closed; the socket is closed; ";
@@ -1161,8 +1251,9 @@ fn a_full_payload_leaves_in_one_datagram_and_a_body_of_many_fragments_reads_back
 }
 
 /// A fill under a key that is not the principal's opens no session: it fails with the closing line of
-/// a fill that opened none, and neither that line nor any other holds the key, in hexadecimal or as a
-/// list of numbers. A line that printed the carried pair would hold it.
+/// a fill that opened none, and neither that line nor any other holds the key, in hexadecimal, as a
+/// list of numbers or as a list of hexadecimal bytes. A line that printed the carried pair would hold
+/// it.
 #[test]
 fn a_wrong_key_opens_no_session_and_no_line_holds_the_key() {
     made(
@@ -1178,7 +1269,7 @@ fn a_wrong_key_opens_no_session_and_no_line_holds_the_key() {
             let opens = "fill: no session opened; the socket is closed; counts: ";
             assert!(!passed && line.starts_with(opens), "{line}");
             lines.push(line);
-            for held in ["a5a5", "A5A5", "165, 165"] {
+            for held in ["a5a5", "A5A5", "165, 165", "a5, a5", "A5, A5"] {
                 let holds = lines.iter().any(|line| line.contains(held));
                 assert!(!holds, "no line holds {held}: {lines:?}");
             }
@@ -1196,8 +1287,8 @@ fn a_principal_with_no_put_grant_is_turned_down_with_its_status_word() {
         let run = written(who, memory, transport, pump, load, never(), &mut |_| ());
         let (line, passed) = run.closed();
         let opens = "write: ended at its first PUT that was not published: key 2 generation 7: \
-                     Failed(PermissionDenied); its last published PUT ended at none; that PUT \
-                     ended at ";
+                     Failed(PermissionDenied); its last published PUT ended at none; the PUT \
+                     that was not published ended at ";
         let none = "; the session is closed; the socket is \
                     closed; ";
         assert!(
@@ -1240,8 +1331,12 @@ fn behind<'l>(line: &'l str, ahead: &str) -> &'l str {
 /// A writer of three passes over two keys, against an owner that hears nothing from the load's fourth
 /// reading on. Three PUTs are published and the fourth, key 3 of the second pass, is not: the writer
 /// tells the first pass alone, ends at that PUT with its key, generation and outcome, and passes. Its
-/// two times are dates of UTC in microseconds, in order, and both lie inside the case's own readings
-/// of the clock ahead of the writer and behind it; a line in whole seconds has another form. The
+/// two times are dates of UTC in microseconds; a line in whole seconds has another form. The time of
+/// the last published PUT stands at or behind the end of the pump's turn in which that PUT returned,
+/// which the fixture keeps, and at or ahead of the clock at the load's next reading; the time of the
+/// PUT that was not published stands behind that reading. A writer that stamped ahead of its turn,
+/// one that kept its first published PUT's time, and one that read the end ahead of the PUT that
+/// fails each break that order. The
 /// conversion is held to four instants worked with the calendar by hand: the epoch's first, the two
 /// sides of a leap day, a last second of a year, and the microseconds beside each.
 #[test]
@@ -1254,19 +1349,21 @@ fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds(
     assert_eq!(at(951_782_400, 1), "2000-02-29T00:00:00.000001Z");
     assert_eq!(at(4_102_444_799, 123), "2099-12-31T23:59:59.000123Z");
     let deaf = Cell::new(false);
-    made(1, &deaf, |who, memory, transport, pump, _| {
+    made(1, &deaf, |who, memory, transport, pump, held| {
         let load = Load {
             passes: 3,
             ..load_of(2, 2)
         };
-        let (readings, mut lines) = (Cell::new(0), Vec::new());
+        let (readings, fourth, mut lines) = (Cell::new(0), Cell::new(None), Vec::new());
         let asked = || {
             deaf.set(readings.replace(readings.get() + 1) == 3);
+            if deaf.get() {
+                fourth.set(Some((held.turned.get(), SystemTime::now())));
+            }
             false
         };
-        let stop = (asked, "SIGTERM");
+        let stop = (asked, || "SIGTERM");
         let say = &mut |line| lines.push(line);
-        let ahead = utc_micros(SystemTime::now());
         let run = written(
             who,
             memory,
@@ -1276,7 +1373,6 @@ fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds(
             stop,
             say,
         );
-        let after = utc_micros(SystemTime::now());
         let (line, passed) = run.closed();
         let opens = "write: ended at its first PUT that was not published: key 3 generation 8: \
                      Unknown; its last published PUT ended at ";
@@ -1286,7 +1382,7 @@ fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds(
             lines[0].starts_with(told) && lines[1].starts_with("close "),
             "{lines:?}"
         );
-        let ended = behind(&line, "that PUT ended at ");
+        let ended = behind(&line, "the PUT that was not published ended at ");
         let published = behind(&line, "its last published PUT ended at ");
         for time in [ended, published, &lines[0][told.len()..]] {
             let form: String = time
@@ -1295,61 +1391,102 @@ fn the_writer_ends_at_its_first_unpublished_put_with_both_times_in_microseconds(
                 .collect();
             assert_eq!(form, "dddd-dd-ddTdd:dd:dd.ddddddZ", "{time}");
         }
-        let ordered = [ahead.as_str(), published, ended, after.as_str()];
-        assert!(ordered.is_sorted(), "{ordered:?}");
+        let (turned, read) = fourth.get().expect("the load's fourth reading");
+        let (turned, read) = (utc_micros(turned.expect("a turn")), utc_micros(read));
+        let order = [turned.as_str(), published, read.as_str()];
+        assert!(order.is_sorted(), "the published PUT's time: {order:?}");
+        assert!(read.as_str() < ended, "the end's time: {read} and {ended}");
     });
 }
 
-/// A check behind a fill, at the one owner. Under the carried line of the owner's own tenure it reads
-/// both keys exact and gives the parent's result, and the session that answered has that tenure.
-/// Under a carried line of a later tenure it fails `check:open-line`, and the tenure that answered is
-/// still the session's own. The `TENURE` object gives the three tenures each in its own member, and
-/// `null` for a line that is no accepted open and for no session: one that gave the carried tenure as
-/// the one that answered would print the later tenure twice.
+/// A check behind a fill, at the one owner, under three sets of carried lines. Under the line of the
+/// owner's own tenure it reads both keys exact, gives the parent's result and the passing word, and
+/// with no line named from ahead of a kill it writes no `TENURE` line. Under a line that is turned
+/// down it asks for no session and sends no datagram: a check that opened one would send. Under the
+/// two files that the words name, the serving owner's line at a later tenure and the line from
+/// ahead of a kill, it fails `check:open-line`, and its bytes hold each tenure in its own member:
+/// one that read the two files in each other's places, or that gave the carried tenure as the one
+/// that answered, would write other bytes. Its last line there ends in the failing word, which a
+/// status that did not follow the result's `ok` would not.
 #[test]
 fn the_check_gives_the_parent_s_result_and_each_tenure_in_its_own_member() {
+    let dir = crate::scratch::own_dir(&crate::bind::fixture::temp_base(), "observer-check", 0o700);
+    let (warm, ahead) = (
+        line_of("opened warm", (1, 4)),
+        line_of("opened fresh", (1, 0)),
+    );
+    std::fs::write(dir.join("KESTRIKE_OPEN_LINE"), warm).unwrap();
+    std::fs::write(dir.join("KESTRIKE_OPEN_LINE_AHEAD"), ahead).unwrap();
+    let later = open_lines(&|word| Some(dir.join(word)));
+    std::fs::remove_dir_all(&dir).unwrap();
+    let own = [Some(Some(OpenLine::Accepted(Opened::Fresh, (1, 2)))), None];
+    let refused = [
+        Some(Some(OpenLine::Refused("fenced".to_owned()))),
+        Some(None),
+    ];
+    let bytes = |open: &str, reason: &str, tenures: &str| {
+        format!(
+            "\nRESULT {{\"first_hit_ms\":null,\"format_version\":null,\"ok\":false,\"open\":\
+             \"{open}\",\"reason_code\":\"{reason}\",\"refill_s\":null}}\n\nTENURE {tenures}\n"
+        )
+    };
+    let unread = bytes(
+        "refused",
+        "fenced",
+        r#"{"ahead":null,"answered":null,"carried":null}"#,
+    );
+    let each = r#"{"ahead":"1.0","answered":"1.2","carried":"1.4"}"#;
+    let rows = [
+        (&own, Some((1, 2)), "opened fresh", None),
+        (&refused, None, "fenced", Some(unread)),
+        (
+            &later,
+            Some((1, 2)),
+            "check:open-line",
+            Some(bytes("warm", "check:open-line", each)),
+        ),
+    ];
+    let deaf = Cell::new(false);
     made(
         1,
-        &Cell::new(false),
+        &deaf,
         |who, (view, releases, sources), transport, pump, _| {
             let load = load_of(0, 2);
             let waits = (&load, (SIM_WAIT_US, 0));
             let memory = (view, releases, sources);
             let filled = filled(who, memory, transport, pump, waits, never(), &mut |_| ());
             assert!(filled.passed, "{}", filled.ended);
-            let (own, later) = ((1, 2), (1, 4));
-            let mut transport = Some(filled.transport);
-            for (carried, ok, reason) in [
-                (own, true, "opened fresh"),
-                (later, false, "check:open-line"),
-            ] {
-                let opened = if ok { Opened::Fresh } else { Opened::Warm };
-                let line = OpenLine::Accepted(opened, carried);
+            let mut last = Some(filled);
+            for (lines, session, reason, told) in rows {
+                let socket = last.take().expect("the run ahead").transport;
+                let sent = socket.counts.sent;
+                let line = lines[0].as_ref().and_then(Option::as_ref);
                 let (memory, load) = ((view, releases, Box::default()), (&load, SIM_WAIT_US));
-                let socket = transport.take().expect("the socket of the session ahead");
-                let found = checked_over(who, memory, socket, pump, load, Some(&line), &mut |_| ());
+                let found = checked_over(who, memory, socket, pump, load, line, &mut |_| ());
                 let (run, found, answered) = found;
-                assert_eq!((found.ok, found.reason_code.as_str()), (ok, reason));
                 assert_eq!(
-                    answered,
-                    Some(own),
-                    "the tenure of the session that answered"
+                    (found.ok, found.reason_code.as_str()),
+                    (told.is_none(), reason)
                 );
-                let ahead = OpenLine::Accepted(Opened::Fresh, (1, 0));
-                let told = tenures(Some(&ahead), Some(&line), answered);
-                let carried = format!("{}.{}", carried.0, carried.1);
+                assert_eq!(answered, session, "the tenure of the session that answered");
+                let left = run.transport.counts.sent > sent;
+                assert_eq!(left, session.is_some(), "a datagram left: {reason}");
                 assert_eq!(
-                    told,
-                    json!({ "ahead": "1.0", "carried": carried, "answered": "1.2" })
+                    run.passed, found.ok,
+                    "the status follows the result: {reason}"
                 );
-                assert_eq!(run.ended, "check: the session is closed");
-                transport = Some(run.transport);
+                let written = String::from_utf8(check_lines(&found, lines, answered)).unwrap();
+                match told {
+                    Some(told) => assert_eq!(written, told),
+                    None => assert!(!written.contains("TENURE"), "{written}"),
+                }
+                last = Some(run);
             }
-            let refused = OpenLine::Refused("fenced".to_owned());
-            let unread = tenures(Some(&refused), None, None);
-            assert_eq!(
-                unread,
-                json!({ "ahead": null, "carried": null, "answered": null })
+            let (line, _) = last.expect("the last run").closed();
+            let opens = "check: the session is closed; the socket is closed; counts: ";
+            assert!(
+                line.starts_with(opens) && line.ends_with("; status=fail"),
+                "{line}"
             );
         },
     );

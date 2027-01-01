@@ -28,11 +28,21 @@ and check, over another implementation of the datagram seam.
 run through the socket shows the owner's side: its native receive and
 transmit path, its storage and its service behind a restart. It shows
 nothing of the hosted client: not the client's transport over a bound
-interface, its bring-up and its port's proven stop, and not a hosted
-client that reconnects behind an owner's restart. The cases of
+interface, its bring-up, the card's receive path on the client host
+and its port's proven stop of DMA, and not a hosted client that
+reconnects behind an owner's restart. The cases of
 `exercise.rs` show those and keep every byte. The module text of
 `observer.rs` holds the sentence that states this beside a result of
 such a run.
+
+**The kernel socket that the test tree already holds.** `Udp` of
+`crates/kestrike/src/storage/device/spdk/hardware_tests/gated/cut/wire.rs`
+is a datagram transport over one nonblocking UDP socket, for the cut's
+gated cases. It names its one peer by one socket address, so it takes
+no answer from the seven ports above an owner's base port, and it sets
+no path-MTU mode, asks no receive room and counts nothing by source.
+The two stay apart in this change: one transport for both would change
+the cut's gated cases.
 
 **No product path reaches it.** The file is test code, compiled under
 `cfg(test)` alone into the library's test target. Beside it the change
