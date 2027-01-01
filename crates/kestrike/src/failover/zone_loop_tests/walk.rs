@@ -17,11 +17,14 @@ use crate::failover::zone_loop::directory::{Directory, HostProjection};
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, UNCOUNTED};
 use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
 use crate::host::HostGate;
-use crate::host::agent::tests::{boot_of, directory, keys, planted, reader_key, reporting, slices};
+use crate::host::agent::tests::{
+    boot_of, directory, keys, last_sync, planted, reader_key, reporting, slices,
+};
 use crate::host::agent::{Agent, HostSample, Inputs, RESTART_GRACE_US, Synced};
 use crate::host::link::tests::run;
 use crate::host::link::{Inbound, Status};
 use crate::host::time_namespace::Source;
+use crate::net::ownership::ShardGeneration;
 
 use super::actuate::{Cell, take_over};
 use super::moves::{BOUND, Row, enrolls, row, zone};
@@ -107,6 +110,10 @@ struct Read {
     standby: Option<Host>,
 }
 
+/// A run of syncs that one agent accepted over one reading of the record: the times of its first and last sync, with
+/// the generation and the attempts that the record read.
+type SyncRun = (u64, u64, (ShardGeneration, u32));
+
 struct Walk {
     cell: Cell,
     agents: Vec<Agent>,
@@ -130,8 +137,8 @@ struct Walk {
     nominated: Vec<(u64, Host, bool)>,
     named: Vec<Host>,
     moves: Vec<Move>,
-    /// Each record the turns handed the agents, by its target, with the time of the first turn that handed it.
-    synced: Vec<(u64, Target)>,
+    /// The runs of syncs of each host's agent.
+    synced: Vec<Vec<SyncRun>>,
     reads: Vec<Read>,
     parts: Vec<ZonePart>,
 }
@@ -186,7 +193,7 @@ impl Walk {
             nominated: Vec::new(),
             named: Vec::new(),
             moves: Vec::new(),
-            synced: Vec::new(),
+            synced: vec![Vec::new(); HOSTS as usize],
             reads: Vec::new(),
             parts: Vec::new(),
             cell,
@@ -255,10 +262,6 @@ impl Walk {
         let now = self.now;
         let statuses = self.published();
         let records = [self.cell.shard(1)];
-        let read = Target::of(&records[0]);
-        if self.synced.last().is_none_or(|&(_, last)| last != read) {
-            self.synced.push((now, read));
-        }
         let mut next = vec![Mail::default(); HOSTS as usize];
         let mut nominations: Vec<(Host, VolumeId, Revalidated, bool)> = Vec::new();
         for (at, agent) in self.agents.iter_mut().enumerate() {
@@ -290,6 +293,12 @@ impl Walk {
                 attempts: &[],
             };
             let out = agent.turn(now, inputs);
+            if let Some((accepted, read)) = last_sync(agent, records[0].shard) {
+                match self.synced[at].last_mut() {
+                    Some((_, last, held)) if *held == read => *last = accepted,
+                    _ => self.synced[at].push((accepted, accepted, read)),
+                }
+            }
             if let Some(report) = &out.report {
                 let read = Reader::default().accept(report, reader_key).unwrap();
                 self.sealed[at].clone_from(&read.entries);
@@ -494,9 +503,9 @@ const LOAD: u64 = 120 * S;
 
 /// Runs `walk`, whose successor's first load lasts `LOAD`, through one move and the hour behind it. The shard
 /// moves once, the loop names the successor a standby inside that load and holds one counted move from the
-/// successor's first short start on, and the successor's host reads healthy throughout. Returns the walk, the
-/// successor and the move.
-fn kept_through_a_first_load(walk: Walk) -> (Walk, Host, Move) {
+/// successor's first short start on, and the successor's host reads healthy throughout. Returns the walk and the
+/// move.
+fn kept_through_a_first_load(walk: Walk) -> (Walk, Move) {
     let Moved1 {
         mut walk,
         first,
@@ -529,7 +538,7 @@ fn kept_through_a_first_load(walk: Walk) -> (Walk, Host, Move) {
     }
     assert_eq!(walk.fell[index(second)], None);
     assert_eq!(fired_on_parts("moved-unserved", &walk.parts), 1);
-    (walk, second, one)
+    (walk, one)
 }
 
 #[test]
@@ -541,7 +550,8 @@ fn a_successor_whose_first_load_outlasts_the_loop_s_ticks_keeps_the_shard_beside
 /// One takeover beside a loop and agents that `Walk` builds once and never starts again. The record is raised
 /// once more in the turn of the takeover's write, so the successor's agent, which synced the first owner's
 /// record in that turn, reads its host as owner for the first time one turn later and two attempts above its
-/// nomination. That gap between its two syncs, `TURN`, is an input of the case.
+/// nomination. That gap between its two syncs, `TURN`, is an input of the case, read from the syncs that each
+/// agent accepted.
 #[test]
 fn a_successor_whose_agent_first_reads_its_takeover_behind_a_bump_keeps_the_shard_beside_its_named_standby()
  {
@@ -549,17 +559,15 @@ fn a_successor_whose_agent_first_reads_its_takeover_behind_a_bump_keeps_the_shar
         bumps: true,
         ..Walk::new(LOAD)
     };
-    let (start, aimed) = (bumped.now, Target::of(&bumped.cell.shard(1)));
-    let (walk, second, one) = kept_through_a_first_load(bumped);
-    let gained = Target {
-        owner: second,
-        attempts: aimed.attempts + 2,
-        ..aimed
-    };
+    let (start, aimed) = (bumped.now, bumped.cell.shard(1));
+    let (walk, one) = kept_through_a_first_load(bumped);
+    let read = |raises| (aimed.generation, aimed.attempts + raises);
+    let ended = walk.now - TURN;
+    let synced = vec![(start, one.at, read(0)), (one.at + TURN, ended, read(2))];
     assert_eq!(
         walk.synced,
-        [(start, aimed), (one.at + TURN, gained)],
-        "the agents read the takeover behind the bump alone"
+        vec![synced; HOSTS as usize],
+        "each agent reads the takeover behind the bump alone, one turn behind its last read ahead of it"
     );
 }
 

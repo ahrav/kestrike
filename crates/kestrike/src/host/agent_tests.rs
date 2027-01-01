@@ -6122,6 +6122,14 @@ pub(crate) fn row_of(agent: &Agent, volume: VolumeId) -> Option<(Run, Phase)> {
         .map(|kept| (kept.status.run(), kept.status.phase))
 }
 
+/// The time of the last sync that `agent` accepted, with the generation and the attempts its record of `shard`
+/// read.
+pub(crate) fn last_sync(agent: &Agent, shard: Shard) -> Option<(u64, (ShardGeneration, u32))> {
+    let synced = agent.synced.as_ref()?;
+    let &(_, generation, attempts, _) = synced.iter().find(|listed| listed.0 == shard)?;
+    Some((agent.gaps.counted_from?, (generation, attempts)))
+}
+
 /// A predecessor's final held status delivered after a successor that reuses its process id started and served:
 /// `Err` names the first effect of the late status on the successor's row, latch or health bit.
 fn late_final_over_a_reused_pid() -> Result<(), String> {
