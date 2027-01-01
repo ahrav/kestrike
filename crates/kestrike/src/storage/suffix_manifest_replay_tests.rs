@@ -1,7 +1,7 @@
 use super::*;
 use crate::failover::planned::machine::{
-    Certified, Deadline, Input, Planned, Position, Published, State as Stage, Step as Effect, Then,
-    Transferred, Writes, tests,
+    Certified, Deadline, Input, Limits, Planned, Position, Published, State as Stage,
+    Step as Effect, Then, Transferred, Writes, tests,
 };
 use crate::failover::planned::request::Kind as Request;
 use crate::failover::reconcile::StandbyGate;
@@ -421,6 +421,14 @@ impl Drain {
             Deadline::new(2 * u64::from(DEADLINE)).unwrap(),
         )
         .map_err(|error| format!("request: {error:?}"))?;
+        // The target runs the owner's configuration, and its pair states so.
+        let own = crate::storage::warm_sim::stated(&manifest.storage);
+        let limits = Limits {
+            own,
+            host: target,
+            stated: own,
+        };
+        expect(plan.step(Input::Limits(Some(limits))), Effect::Wait)?;
         expect(
             plan.step(Input::Record(*manifest.read.value())),
             Effect::StopFills,
