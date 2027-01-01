@@ -2927,10 +2927,12 @@ fn a_reread_below_the_known_version_answers_the_form_check_first() {
 /// under the tenure's own fence that reads saturated and holds an entry (row one), or a page under a later tenure's
 /// fence that is valid in every other respect (row two). Each differs from the known page at its version, and the
 /// tenure refuses the first as malformed and answers the second with the newer fence: a compare with the known page
-/// that stood ahead of the fence and the form would answer a store regression for both. The road is the one behind a
+/// that stood ahead of the fence and the form would answer a store regression for both. Row three holds the fence
+/// ahead of the form: the page of row one under the later tenure's fence answers the newer fence, and a form check
+/// that stood first would name it malformed, or show nothing of the later tenure. The road is the one behind a
 /// size rejection, since a write on the version the store holds passes its condition, and a client with no mark of
-/// the page carries it. As evidence the first page shows nothing, its refusal being the step's, and the second shows
-/// the newer fence.
+/// the page carries it. As evidence the first page shows nothing, its refusal being the step's, and the other two
+/// show the newer fence.
 #[test]
 fn a_reread_at_the_known_version_answers_the_newer_fence_and_the_form_check_first() {
     let (own, fence) = (earlier().get(), later().get());
@@ -2939,6 +2941,12 @@ fn a_reread_at_the_known_version_answers_the_newer_fence_and_the_form_check_firs
     for (row, planted, answer, shown) in [
         ("malformed", saturated_with_an_entry(own), malformed, None),
         ("newer fence", with_an_entry(fence), newer, Some(newer)),
+        (
+            "malformed under a newer fence",
+            saturated_with_an_entry(fence),
+            newer,
+            Some(newer),
+        ),
     ] {
         let store = seeded();
         let (fencing, lost) = fenced_over_a_lost_write(&store);
