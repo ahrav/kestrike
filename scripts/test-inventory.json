@@ -4046,6 +4046,7 @@
             "failover::zone_loop::tests::unserved_page::a_zone_whose_every_host_is_silent_beside_a_running_instance_runs_no_clock",
             "failover::zone_loop::tests::unserved_page::a_shard_whose_volume_record_does_not_read_pages_at_the_bound_once_its_owner_s_host_is_gone",
             "failover::zone_loop::tests::unserved_page::a_shard_whose_owner_s_last_report_is_refused_pages_at_the_bound_once_its_host_is_gone",
+            "failover::zone_loop::tests::unserved_page::an_owner_refused_beside_an_impaired_instance_pages_at_the_bound_behind_the_dwell_and_the_silence",
             "failover::zone_loop::tests::unserved_page::a_retired_host_whose_instance_has_ended_pages_at_the_bound_where_its_report_s_read_fails",
             "failover::zone_loop::tests::unserved_page::a_retired_owner_that_can_still_serve_pages_nobody_where_its_service_is_unread",
             "failover::zone_loop::tests::unserved_page::a_shard_whose_fence_and_service_pass_their_bounds_on_one_tick_pages_for_each",

@@ -1058,6 +1058,38 @@ fn a_shard_whose_owner_s_last_report_is_refused_pages_at_the_bound_once_its_host
     fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
 }
 
+/// The loop refuses each report of the owner, whose instance runs with its status checks impaired. Each row gives the
+/// tick of the first impaired listing, that of the first refused report and that of the clock's first count: the checks
+/// then read impaired for 180 s, and the last report that the loop accepted is older than 60 s.
+#[test]
+fn an_owner_refused_beside_an_impaired_instance_pages_at_the_bound_behind_the_dwell_and_the_silence()
+ {
+    use crate::failover::zone_loop::evidence::StatusCheck;
+    for (impaired, refused, first) in [(20, 0, 38), (0, 20, 26)] {
+        let mut cell = served_cell(1);
+        let owner = cell.shard(1).owner;
+        let mut parts = Vec::new();
+        for at in 0..=first + BOUND_TICKS {
+            if at == impaired {
+                let own = crate::failover::sim::instance(owner.get());
+                let mut listed = cell.fixture.world.instances.iter_mut();
+                let listed = listed.find(|listed| listed.instance == own).unwrap();
+                listed.instance_check = StatusCheck::Impaired;
+            }
+            publish(&mut cell, |_, _| Vec::new());
+            if at >= refused {
+                cell.fixture.world.reports.get_mut(&owner).unwrap()[5] += 1;
+            }
+            let tick = acted(&mut cell);
+            let counts = clock(&tick).is_some();
+            assert_eq!(counts, at >= first, "impaired from {impaired}, tick {at}");
+            parts.push(tick.part);
+        }
+        assert_eq!(cell.shard(1).owner, owner);
+        fires_first_at(UNSERVED, &parts, first + BOUND_TICKS);
+    }
+}
+
 /// The owner's instance has ended and every read of its report fails. A directory that retires the host proves its loss
 /// by itself; the loss of an active host needs reads that answer.
 #[test]
