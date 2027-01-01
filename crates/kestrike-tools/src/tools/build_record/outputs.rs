@@ -7,9 +7,10 @@
 
 use std::ffi::OsStr;
 use std::fs::OpenOptions;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Component, Path, PathBuf};
+use std::process;
 
 use super::PACKAGES;
 use crate::environ::Environ;
@@ -27,13 +28,28 @@ pub(super) struct Output {
     pub(super) digest: String,
 }
 
+/// Writes what Cargo said in `built` to a new file at `path`, of mode 0600: its standard error
+/// and then its standard output, which holds the compiler's errors as JSON messages.
+fn keep(path: &Path, built: &process::Output) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    let mut file = options
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(&built.stderr)?;
+    file.write_all(&built.stdout)
+}
+
 /// Cargo's JSON messages of the release build of `programs` of `package` into `directory` at
 /// the revision `commit`.
 ///
 /// # Errors
 ///
 /// The sentences of a Cargo that does not start, and one for a build that ends otherwise than
-/// at status 0, with Cargo's status and no byte of its output.
+/// at status 0, with Cargo's status and no byte of its output. That sentence names the file
+/// `cargo-PACKAGE.txt` of `directory`, in which [`keep`] left the output, or the error for which
+/// it did not.
 fn messages(
     environ: &Environ,
     top: &Path,
@@ -53,9 +69,13 @@ fn messages(
         cargo.env("KESTRIKE_SOURCE_REVISION", commit);
     })?;
     if !built.status.success() {
+        let path = directory.join(format!("cargo-{package}.txt"));
+        let place = match keep(&path, &built) {
+            Ok(()) => format!("in {}", path.display()),
+            Err(error) => format!("not written to {}: {error}", path.display()),
+        };
         return Err(format!(
-            "the build of {package} failed: cargo build ended with {}, and cargo build --locked \
-             --release -p {package} prints its diagnostics",
+            "the build of {package} failed: cargo build ended with {}, and what Cargo said is {place}",
             built.status
         ));
     }

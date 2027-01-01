@@ -377,6 +377,46 @@ fn each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins() {
     }
 }
 
+/// A build that Cargo ends with an error leaves what Cargo said, and the line names the place. The
+/// stand-in prints one text on each of its streams and ends 101 in the first build. The run ends
+/// 2 with one line that holds neither text, and writes no record; the directory holds one file
+/// with both texts, of a mode that gives no access to others, and the line names its path. A
+/// writer that dropped the two streams would leave the person a status and no cause. Where an
+/// entry stands at the file's name the line gives the error of the file's making in the place of
+/// the path's word, and that entry stands as it stood.
+#[test]
+fn a_failed_build_keeps_what_cargo_said_in_its_directory_and_the_line_names_the_file() {
+    let message =
+        "{\"reason\":\"compiler-message\",\"message\":{\"rendered\":\"the compiler s cause\"}}";
+    let fails =
+        format!("printf '%s\\n' '{message}'\nprintf 'cargo s own sentence\\n' >&2\nexit 101\n");
+    let case = Case::new("failed");
+    case.write("state/during", &fails);
+    let kept = case.text("built/cargo-kestrike.txt");
+    let ended = "the build of kestrike failed: cargo build ended with exit status: 101, and what \
+                 Cargo said is";
+    assert_eq!(case.written(), fault(&format!("{ended} in {kept}")));
+    let said = fs::read_to_string(&kept).expect("the file of the failed build reads");
+    for text in [message, "cargo s own sentence"] {
+        assert!(said.contains(text), "{text:?} is kept: {said:?}");
+    }
+    let mode = fs::metadata(&kept).expect("the file stands").permissions();
+    assert_eq!(mode.mode() & 0o077, 0, "no access for others");
+    assert_eq!(
+        case.words().map(|words| words.len()),
+        Some(2),
+        "one build ran"
+    );
+    assert_eq!(case.record(), None);
+    let taken = Case::new("taken");
+    let stands = format!("mkdir \"$directory/cargo-kestrike.txt\"\n{fails}");
+    taken.write("state/during", &stands);
+    let kept = taken.text("built/cargo-kestrike.txt");
+    let unkept = format!("{ended} not written to {kept}: File exists (os error 17)");
+    assert_eq!(taken.written(), fault(&unkept));
+    assert!(Path::new(&kept).is_dir(), "the entry stands as it stood");
+}
+
 /// A failed write of the record's text leaves no entry of the record's name. The run stands under
 /// a file size limit of four blocks of the shell's `ulimit -f`, 2,048 bytes or 4,096, which
 /// each file the stand-in lays is shorter than and the record is longer than, so the write of

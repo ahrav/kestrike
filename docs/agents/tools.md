@@ -6974,7 +6974,10 @@ removed, and the directory is synced behind the removal, so the record's name st
 whole write; the help states what a failed write can leave.
 No line of the tool holds a byte that Cargo, Git or an output printed, apart from a commit's name and
 from the lines of the screen of a shaped build, which name the variables and the entries of Cargo's
-configuration that it refuses.
+configuration that it refuses. Where Cargo ends a build with an error the run ends at exit 2, and what
+Cargo said stands in `DIRECTORY/cargo-PACKAGE.txt`, a new file of mode 0600 that the line names: its
+standard error and then its messages. Look for the cause there: a second build in another directory can
+pass where the directory's own file system was the cause.
 
 `kestrike-inspect formats built --record FILE [--laid FILE]... [--printed FILE]...` reads the record.
 It refuses a record that is not of the form whole, one that gives `because=it-prints-none` to another

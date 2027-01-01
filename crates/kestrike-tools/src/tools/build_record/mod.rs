@@ -21,7 +21,9 @@
 //!   word; the record gives it the inspector's print under both digests and says so.
 //! - NO BYTE OF CARGO'S OUTPUT: no line of the tool holds a byte that Cargo, Git or an output
 //!   printed, apart from a commit's name and from the lines of the screen of a shaped build,
-//!   which name the variables and the entries of Cargo's configuration that it refuses.
+//!   which name the variables and the entries of Cargo's configuration that it refuses. What
+//!   Cargo said of a build that failed stands in a file of the run's directory, which its user
+//!   alone can read, and the line names the file.
 
 pub const NAME: &str = "build-record";
 

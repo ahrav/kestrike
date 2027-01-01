@@ -110,7 +110,12 @@ A record shows what this run did on this host. It does not show:
   - a process of the same user that changes DIRECTORY during the run.
   - what an output does. A set is what the output printed about itself under its own digest.
 The run waits for Cargo and for each output it starts and sets no limit of its own: an output
-that hangs holds the run. A run that ends at status 1, or at status 2 ahead of step 8, leaves
+that hangs holds the run. A build that Cargo ends with an error leaves what Cargo said in
+DIRECTORY/cargo-PACKAGE.txt, a new file of mode 0600: its standard error and then its
+messages, in which the compiler's errors stand as JSON. The line names that file, or the
+error for which it is not written, as on a full disk. What a build script printed can stand
+in it, so read it ahead of handing it on. A run that ends at status 1, or at status 2 ahead
+of step 8, leaves
 DIRECTORY, where it was made, with what Cargo built and no record. The name build-record
 stands only behind a whole write: step 8 syncs build-record.writing ahead of the link and
 DIRECTORY behind the removal, so behind a run that ended 0 the record and its name are
