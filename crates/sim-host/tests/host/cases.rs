@@ -7959,8 +7959,9 @@ const UNDER_SHELLOPTS: &str = "SIM_HOST_UNDER_SHELLOPTS";
 /// launcher hands on and the path of the link it starts both hold one.
 ///
 /// No directory that the case puts on the host's `PATH` ahead of the
-/// caller's own holds a `campaign`, and the host's environment holds no
-/// `SHELLOPTS` for the launcher's shell to read. The shell that writes the
+/// caller's own holds a `campaign`, and a host that [`Case::command`]
+/// builds starts with no `SHELLOPTS` for the launcher's shell to read; a
+/// host a case starts otherwise starts no launcher. The shell that writes the
 /// launcher starts without it as well: the case passes once more in a run
 /// of this executable that inherits an exported `noexec`, under which a
 /// Bash as `sh` runs no command it reads.

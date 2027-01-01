@@ -5,7 +5,8 @@ The runner of the `host` test target of `sim-host`
 for each thread that `RUST_TEST_THREADS` names: thirty-two where the
 variable is absent or no number, and eight where it is zero. A positive
 `--test-threads` word stands as given, and the runner refuses a zero.
-The lane script, the tool `peak-rss` and their texts stay as they are.
+The lane script and the tool `peak-rss` stay as they are, and the lane's
+command is unchanged.
 
 Reason: a case starts the real `sim-host` and then sleeps through the
 stints and gaps it plays, in whole seconds. The lane's variable states
@@ -26,16 +27,23 @@ processes whose peak memory the lane bounds for four threads.
 The count lands behind a change to what a case stores as `campaign`. A
 build's `campaign` was the test executable's own bytes, which the host
 fetches, digests and installs and the publisher stores, once for each
-build of each case. It is now a launcher: four lines of shell that
-replace their shell by the fake `campaign` and hand on the path they
-were started under. With the executable's bytes behind each build, more
-cases side by side would bring more of those writes to one volume at
-once.
+build of each case. It is now a launcher unless a case names another
+program: four lines of shell that replace their shell by the fake
+`campaign` and hand on the path they were started under. With the
+executable's bytes behind each build, more cases side by side would
+bring more of those writes to one volume at once. Two programs stay
+longer than the launcher, each in one place: one case publishes the
+test executable itself, so that a native program of several digest
+chunks is published, fetched and started once a run, and one helper's
+second `campaign` of a build is the launcher with a mark ahead of its
+`exec` and a comment of more than two megabytes behind it.
 
-The launcher is bytes that a case writes, inside the test target
-(`launcher` of `crates/sim-host/tests/host/fake.rs`). It is no tracked
-script of the tree and no tool: a test of the crate holds its text and
-writes it. It is a shell line and no built program for
+The launcher is test data: bytes that a case writes into its own
+directory, inside the test target (`launcher` of
+`crates/sim-host/tests/host/fake.rs`). It is a generated file of the
+fixture, no tracked script of the tree, no helper and no tool: a test
+of the crate holds its text and writes it. It is a shell line and no
+built program for
 two reasons. The fake's code stands in the test executable, so a
 launcher of either kind ends by starting that executable. And Cargo
 gives a test target the path of a binary of its own package only, so a
@@ -46,5 +54,10 @@ system `tar`; the launcher needs `/bin/sh` beside it.
 
 The case's link to the fake `campaign` stands outside the directory that
 a case puts on `PATH`, so a case adds no `campaign` to `PATH`, as before
-the launcher. The caller's own `PATH` follows that directory in the
-host's, and the cases do not read it.
+the launcher. The host's `PATH` is that directory ahead of the caller's
+own, which the harness reads and hands on; the shell that writes the
+launcher finds `sh`, `cat` and `chmod` through the caller's. No case
+checks whether the caller's own `PATH` holds a `campaign`. A host that
+starts another build's `campaign` reaches the same fake, so the cases
+in which two builds run compare the program the fake logs with the
+whole path of the build's own `campaign`.

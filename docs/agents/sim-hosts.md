@@ -2890,11 +2890,19 @@ drives the `sim-host` binary against fake `campaign`, `aws`, `git` and
 loopback metadata service and a directory tree in place of the cgroup.
 Each fake is the target's own executable, started under the fake's name.
 A case links `aws`, `git` and `cargo` into a directory on its `PATH`. A
-build's `campaign` is a launcher: a shell script of four lines that the
-case writes, which replaces its shell by the fake `campaign` and hands
-on the path it was started under. A store, a fetch and an install of a
-build's `campaign` so carry those few bytes, and the fake runs in the
-process that `sim-host` started.
+build's `campaign` is a launcher unless a case names another program: a
+shell script of four lines that the case writes, which replaces its
+shell by the fake `campaign` and hands on the path it was started under.
+A store, a fetch and an install of such a `campaign` carry those few
+bytes, and the fake runs in the process that `sim-host` started. Two
+programs are longer on purpose. The build that
+`a_published_build_is_fetched_and_swept` publishes is the target's own
+executable under the name `campaign`, a native program of megabytes, so
+one case publishes, fetches, digests and starts a program that is no
+text and fills several of the chunks a digest reads. The second
+`campaign` that one helper stores for a build named again is the
+launcher with a mark set ahead of its `exec` and a comment of more than
+two megabytes behind it.
 The target has no libtest harness, and its runner states how many cases
 it holds side by side at the most: eight for each thread that
 `RUST_TEST_THREADS` names, thirty-two where the variable is absent or no

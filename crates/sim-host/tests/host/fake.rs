@@ -1,8 +1,9 @@
 //! The fake `campaign`, `aws`, `git` and `cargo` of the host cases. Each
 //! reads its case's control files, logs each call as a JSON line, and
 //! keeps the bucket as a directory tree. A case puts `aws`, `git` and
-//! `cargo` on `PATH`; a build's `campaign` is [`launcher`]'s program,
-//! which starts the fake `campaign` at the case's [`CAMPAIGN`].
+//! `cargo` on `PATH`; a build's `campaign` is [`launcher`]'s program where
+//! a case names no other, which starts the fake `campaign` at the case's
+//! [`CAMPAIGN`].
 
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
@@ -23,7 +24,10 @@ pub const NAMES: [&str; 4] = ["campaign", "aws", "git", "cargo"];
 pub const CAMPAIGN: &str = "fake/campaign";
 
 /// Names, to the fake that [`launcher`]'s program started, the path that
-/// program was started under: the `campaign` of one build's tree.
+/// program was started under: the `campaign` of one build's tree. A fake
+/// `campaign` that no launcher started reads the variable as its start's
+/// environment holds it, so it logs no program only where that
+/// environment holds none.
 const LAUNCHED: &str = "SIM_HOST_LAUNCHED";
 
 /// Names, to the fake that a program of [`marked_launcher`] started, the
@@ -31,14 +35,17 @@ const LAUNCHED: &str = "SIM_HOST_LAUNCHED";
 const MARK: &str = "SIM_HOST_MARK";
 
 /// The bytes of the program a case stores, installs and builds as
-/// `campaign`: a script that replaces its shell by the link [`CAMPAIGN`]
-/// of the case [`CASE`] names, with the words it was given and its own
-/// path in [`LAUNCHED`]. The fake so runs in the process the host
-/// started, and each store, fetch, digest and install of a build's
-/// `campaign` carries these few bytes where this executable's would
-/// write megabytes to the volume for each build of each case. The
-/// variables of the start reach the fake through the shell, which sets
-/// [`LAUNCHED`] and may set its own, as `PWD`.
+/// `campaign` where it names no other: a script that replaces its shell
+/// by the link [`CAMPAIGN`] of the case [`CASE`] names, with the words it
+/// was given and its own path in [`LAUNCHED`]. The fake so runs in the
+/// process the host started, and a store, fetch, digest and install of
+/// such a `campaign` carries these few bytes where this executable's
+/// would write megabytes to the volume for each build of each case. Two
+/// programs are longer on purpose: [`marked_launcher`]'s with a case's
+/// comment behind it, and this executable itself where the fake `cargo`
+/// finds the control `cargo.native`. The variables of the start reach
+/// the fake through the shell, which sets [`LAUNCHED`] and may set its
+/// own, as `PWD`.
 pub fn launcher() -> &'static [u8] {
     static BYTES: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     BYTES
