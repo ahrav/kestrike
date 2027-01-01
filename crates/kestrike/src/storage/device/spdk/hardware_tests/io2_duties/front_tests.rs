@@ -18,7 +18,7 @@ use super::front::{Front, Tape, answered};
 use super::host_form;
 use super::sizing::{Plan, Stated};
 use crate::net::link::Net;
-use crate::net::{Header, Kind, Status};
+use crate::net::{Header, KIND_AT, Kind, Status};
 
 /// The load of each plan that `mixed` sizes, and so the flights of a front of that plan.
 const LOAD: u32 = 8;
@@ -183,6 +183,19 @@ impl Wired {
         self.most = self.most.max(self.standing.len());
     }
 
+    /// Drops each ACK that stands toward the owner while as many requests stand as the front of these cases keeps, none has
+    /// ended, and the owner has yet to take one of them up. An object of more fragments than a get's window has no end at the
+    /// owner without an ACK, and the client sends each ACK again. So the first of eight such objects ends behind a part of
+    /// each, also where the device of a busy host gives one of them back long ahead of the others. An owner that took up one
+    /// get behind the end of another would never send that end.
+    fn gathers(&self, net: &RefCell<Net<'_>>) {
+        let (stand, taken) = (self.standing.len(), self.taken.len());
+        if stand == FLIGHTS && self.answered.is_empty() && taken < FLIGHTS {
+            let heard = |datagram: &[u8]| datagram[KIND_AT] != Kind::Ack as u8;
+            net.borrow_mut().retain(1, heard);
+        }
+    }
+
     /// Holds `sample`, which a turn hands over, to the one frame that ended its request: a frame that stood in the link
     /// ahead of this call of the watch and of no earlier one, stands there no more, is of the kind that the outcome asks
     /// for, and gave no sample yet. The request is the one of the sample's operation and key ([`behind`](Self::behind)), and
@@ -251,6 +264,12 @@ struct Played {
 }
 
 /// Loads the first `population` of the keys that `mixed(keys)` sizes, through a front, and plays the stretches of `tape`
+/// behind it in turn, as [`played_over`] does over the plan of those keys.
+fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Played {
+    played_over(&planned(&mixed(keys)), flights, population, tape)
+}
+
+/// Loads the first `population` of the keys of `plan`, through a front, and plays the stretches of `tape`
 /// behind it in turn, each through a front of its own that is limited to `flights` flights. Each stretch is checked ahead
 /// of the tenure, and its begin is read directly ahead of the front that it arms. It plays until the owner's report has
 /// named two new checkpoints of the tenure since the tape began and a get has hit a key that the tape filled, or no stretch
@@ -267,9 +286,8 @@ struct Played {
 /// sample is handed over behind the duties' turn: the client's batch is the owner's, so it receives in a poll all that the
 /// owner sends in one, and the call ahead of the duties' turn reads all that the owner sent. And where that call is the
 /// first to see a new checkpoint, which the duties' turn alone hands the owner's report, so it did not stand ahead of it.
-fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Played {
-    let sized = mixed(keys);
-    let mut classes = sized.0.classes.clone();
+fn played_over(plan: &Plan, flights: u32, population: u64, tape: &[Vec<Row>]) -> Played {
+    let mut classes = plan.shape().classes.clone();
     classes.push(OTHER.1);
     let objects = Objects {
         seed: SEED,
@@ -279,8 +297,7 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
     // part in what any other case reads.
     let mut load: Vec<Row> = (0..population).map(fill).collect();
     load.sort_by_key(|row| row.request.class == 3);
-    let plan = planned(&sized);
-    let mut front = Front::load(&load, objects, &plan);
+    let mut front = Front::load(&load, objects, plan);
     let checked = tape.iter().map(|rows| Tape::checked(rows).unwrap());
     let checked: Vec<Tape<'_>> = checked.collect();
     let (clock, mut rest) = (Ticking::default(), checked.into_iter());
@@ -290,7 +307,7 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
         checkpoints: 0,
         wired: Default::default(),
     };
-    watched_over(&plan, &mut |_| {}, &mut |turn| {
+    watched_over(plan, &mut |_| {}, &mut |turn| {
         let mut client = turn.client.borrow_mut();
         let named = turn.checkpoint();
         let named = named.filter(|named| named.session == turn.session);
@@ -342,6 +359,7 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
             }
         };
         wired.behind(&net, &(before_us + 1..=clock.last_us.get()));
+        wired.gathers(&net);
         if !ended {
             return false;
         }
@@ -373,7 +391,7 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
             return true;
         };
         let begin_us = client.read(&mut || clock.read(received())).unwrap();
-        let armed = Front::tape((rows, begin_us), objects, &plan, &mut client).unwrap();
+        let armed = Front::tape((rows, begin_us), objects, plan, &mut client).unwrap();
         front = armed.limited(flights);
         left.stretches.push(Stretch {
             begin_us,
@@ -1025,11 +1043,18 @@ fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_ag
 /// authority for each. The load starts its fills of one fragment last for that, since an owner that takes such a fill ahead
 /// of its READY sends no authority for it. A pressure error to a get fails the case, and all nine gets hit in the end. One
 /// to a fill of the load does not: the load sends that fill again. The case says nothing of a wait inside the owner.
+///
+/// The device of a busy host can give one object back long ahead of the others, and the owner would then send that one whole
+/// with no part of another on the link. So the case's plan gives a get a window of 16 fragments at the most, where an object
+/// has 30, and the client's ACKs are lost until a part of each of the eight was sent ([`Wired::gathers`]).
 #[test]
 fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sample() {
     let keys = (0..36).filter(|key| request(Op::Get, *key).class == 2);
     let rows: Vec<Row> = keys.map(|key| get(0, key)).collect();
-    let left = played(LOAD, (36, 36), std::slice::from_ref(&rows));
+    let mut plan = planned(&mixed(36));
+    let window = &mut plan.host.owner.caps.window;
+    *window = 16.min(*window);
+    let left = played_over(&plan, LOAD, 36, std::slice::from_ref(&rows));
     let Stretch {
         begin_us, samples, ..
     } = &left.stretches[0];
