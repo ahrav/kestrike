@@ -5771,7 +5771,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             memory.slots.withhold(shard, withheld);
         }
         let window = (self.bounds.fresh_us(), now_us);
-        (memory.unserved).survey(&observation, &self.reports, starting, window);
+        let held = (starting, !memory.own);
+        (memory.unserved).survey(&observation, &self.reports, held, window);
         let mut shards = Vec::with_capacity(plan.shards.len());
         for shard in &plan.shards {
             let protected = shard.protected || shard.state == ShardState::Initial;

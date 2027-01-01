@@ -66,11 +66,14 @@ impl Clocks {
         }
     }
 
+    /// `warming` leaves every clock as it stands. `foreign` says that no survey has yet tied the store table to this
+    /// zone's directory: the host that the directory lists under an owner's number can then be another host than the
+    /// owner, so a survey that did not read the owner's report counts nothing for it.
     pub(super) fn survey(
         &mut self,
         observation: &Observation,
         reports: &ReportMemory,
-        warming: bool,
+        (warming, foreign): (bool, bool),
         (fresh_us, now_us): (u64, u64),
     ) {
         let fresh = |host: Host| {
@@ -87,8 +90,9 @@ impl Clocks {
         };
         let reported = view.hosts.iter().any(|held| fresh(held.entry.host));
         let gone = |host: Host| {
+            let own = !foreign || reports.read_at(host, now_us);
             let mut hosts = view.hosts.iter().filter(|held| held.entry.host == host);
-            !fresh(host) && hosts.any(|held| held.verdict == HostEvidence::Lost && held.down)
+            own && !fresh(host) && hosts.any(|held| held.verdict == HostEvidence::Lost && held.down)
         };
         for held in &view.shards {
             let Some(owner) = held.owner else {

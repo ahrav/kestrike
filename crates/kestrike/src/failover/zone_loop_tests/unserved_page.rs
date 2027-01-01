@@ -1123,6 +1123,52 @@ fn a_retired_host_whose_instance_has_ended_pages_at_the_bound_where_its_report_s
     }
 }
 
+/// Every read of a host's report fails, as in a service with no source of host reports. The directories ahead of `LISTED`
+/// list no host, so that source reads complete there. Those behind it list the host under the owner's number, whose
+/// instance has ended, as retired. The shard's live attach entry names that instance, or one that no directory of the
+/// zone lists, as in the table of another fleet. Over that table the loop's hold stays on, and the clock runs there only
+/// once the owner's report reads.
+#[test]
+fn with_no_report_source_only_a_retired_owner_of_the_zone_s_own_table_runs_a_clock() {
+    const LISTED: usize = 5;
+    for foreign in [false, true] {
+        let mut cell = Cell::new(6, 1);
+        let owner = cell.shard(1).owner;
+        let bound = if foreign { 900 } else { owner.get() };
+        plant_volume(&cell, 1, |held| {
+            let attach = held.events.last_mut().unwrap();
+            attach.instance = Some(crate::failover::sim::instance(bound));
+        });
+        cell.fixture.world.faults.reports = (1..=cell.fixture.hosts).map(host).collect();
+        cell.lose(owner.get());
+        let listing = cell.fixture.listing.as_mut().unwrap();
+        let mut hosts = std::mem::take(&mut listing.hosts);
+        for at in 0..LISTED + 10 {
+            if at == LISTED {
+                let listing = cell.fixture.listing.as_mut().unwrap();
+                listing.hosts = std::mem::take(&mut hosts);
+                cell.list(owner, DirectoryState::Retired);
+            }
+            let tick = acted(&mut cell);
+            let listed = at >= LISTED;
+            let read = (clock(&tick).is_some(), tick.part.flags.warm_up);
+            let expected = (listed && !foreign, foreign || !listed);
+            assert_eq!(read, expected, "foreign {foreign}, tick {at}");
+        }
+        if foreign {
+            // The reports read from here on, and the owner's names a start of the shard that serves nobody.
+            cell.fixture.world.faults.reports.clear();
+            cell.silent.clear();
+            for at in 0..5 {
+                let tick = ticked(&mut cell, &[1]);
+                let counted = clock(&tick).map(|held| held.counted_us);
+                assert_eq!(counted, Some(at * 10 * S), "read tick {at}");
+                assert!(tick.part.flags.warm_up, "read tick {at}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_retired_owner_that_can_still_serve_pages_nobody_where_its_service_is_unread() {
     for (silent, ended) in [(true, false), (false, false), (false, true)] {
