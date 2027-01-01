@@ -137,3 +137,26 @@ programs are built. In those hours no claim rests on the old receipts, and no ru
 byte-for-byte match of the check's output with the known one identifies a known failure. It supplies no missing evidence.
 
 This answer ends if a line of one of the diffs changes, or if this change has not landed by 2027-01-03, 12:00 UTC.
+
+## What came late, added on 2027-01-01 behind the answer
+
+The guide asks for this note on a branch of the repository ahead of the commit that makes a
+receipt stale. That did not happen here. Until the landing named below, the note and its
+answer stood in the campaign's own clones alone.
+
+| UTC | What |
+| --- | --- |
+| 2026-12-31, 16:38:10 | `4fa7dbd9110` is written, the first of the two commits that make the receipts stale |
+| 2027-01-01, 00:15:14 | This note is written |
+| 2027-01-01, 14:19:10 | `aa960f38fff` is written, the second of the two |
+| 2027-01-01, 14:53:03 | The note says what has moved since, and the head lead answers it |
+| 2027-01-01, 22:05:37 | Both commits come to `main` with the landing `4eb62e68ecd2`, and from then on the 34 receipts read `stale-receipt` there |
+
+So the note is late in two ways: one of the two commits is older than the note, and no push of
+the note stood ahead of the landing. The guide accepts a note written after its commit for
+three notes of November and for no later one, so this one departs from the guide. What the rule
+guards held all the same: the answer stood seven hours ahead of the landing, no pair has left
+the tree, and no run of this contract has been started since. `chaos/READINESS.md` was
+rendered ahead of the landing, and nobody may lean on it until this change is on `main`. The
+note and its answer go to a branch of the repository ahead of the first run that replaces a
+receipt, over `e307226434cf`, the last commit of `main` on which the receipts read fresh.
