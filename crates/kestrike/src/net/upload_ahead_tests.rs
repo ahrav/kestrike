@@ -72,6 +72,23 @@ impl Bench<'_, '_> {
         self.requests.upload(self.id).unwrap().wire()
     }
 
+    /// The kinds of the control frames that one poll at `now_us` stages with room for `budget`. The poll tells the core nothing of what a send call did with them.
+    fn offered(&mut self, now_us: u64, budget: usize) -> Vec<Kind> {
+        let mut kinds = Vec::new();
+        self.core.poll(self.requests, now_us, budget, |_, header| {
+            kinds.push(header.kind);
+            true
+        });
+        kinds
+    }
+
+    /// Tells the core that a send call carried the upload's staged control frame and whether the transport took it, as the client's send batch tells it of each such frame.
+    fn carried(&mut self, taken: bool) {
+        let wire = self.wire();
+        self.core
+            .handed(self.requests, (SESSION.peer, wire), true, taken);
+    }
+
     fn lengths(&mut self) -> Result<(), PrepareRefused> {
         self.core.prepare(self.requests, self.id, 0, LEN, TTL_MS)
     }
@@ -181,6 +198,49 @@ fn a_round_with_room_for_one_frame_sends_begin_and_the_next_sends_prepare() {
         assert_eq!(bench.round(0, 1).0, [PREPARE_AHEAD]);
         assert_eq!(bench.round(0, 1).0, []);
     });
+}
+
+/// A cancelled upload stages one PUT CANCEL each time it is due, also where its BEGIN led a PREPARE. An upload whose lengths are given ahead of its AUTHORITY stages its BEGIN and its PREPARE in one poll, the BEGIN ahead, and a pair that the transport left untaken or that a retry makes due leaves in that order again. A cancel leaves the upload one frame, its PUT CANCEL. In the first row a send call carries the pair and the transport takes neither frame; the upload is then cancelled, and a poll with room for eight frames stages one CANCEL. The second row is the same with room for one frame: the first poll stages the CANCEL, which the transport takes, and the second poll stages nothing. In the third row the transport takes the pair, and the upload is cancelled: one poll stages the CANCEL, the poll one microsecond ahead of the retry time stages nothing, and the poll behind the tick at the retry time stages the CANCEL once more.
+///
+/// The case rejects a core that stages a second frame behind a CANCEL as it does behind a BEGIN that leads its PREPARE. That core stages two CANCELs in the first row, one in each poll of the second, and two at the retry of the third.
+#[test]
+fn a_cancelled_upload_whose_begin_led_its_prepare_stages_one_cancel_each_time_it_is_due() {
+    // What each poll behind the cancel staged, a poll being its time and its room. The transport takes both frames of the pair or neither, and each frame behind the cancel.
+    let cancelled = |taken: bool, polls: &[(u64, usize)]| {
+        let mut staged = Vec::new();
+        bench(1, |mut bench| {
+            assert_eq!(bench.lengths(), Ok(()));
+            assert_eq!(
+                bench.offered(0, 8),
+                [Kind::PutBegin, Kind::PutPrepare],
+                "premise: the BEGIN leads its PREPARE"
+            );
+            bench.carried(taken);
+            bench.carried(taken);
+            bench.core.cancel(bench.requests, bench.id);
+            for &(now_us, room) in polls {
+                bench.core.tick(bench.requests, now_us, &0);
+                let kinds = bench.offered(now_us, room);
+                kinds.iter().for_each(|_| bench.carried(true));
+                staged.push(kinds);
+            }
+        });
+        staged
+    };
+    let cancel = || vec![Kind::PutCancel];
+    assert_eq!(
+        [
+            cancelled(false, &[(0, 8)]),
+            cancelled(false, &[(0, 1), (0, 1)]),
+            cancelled(true, &[(0, 8), (RETRY_US - 1, 8), (RETRY_US, 8)]),
+        ],
+        [
+            vec![cancel()],
+            vec![cancel(), vec![]],
+            vec![cancel(), vec![], cancel()],
+        ],
+        "an untaken pair and room for eight, an untaken pair and room for one, a taken pair and the retry"
+    );
 }
 
 #[test]

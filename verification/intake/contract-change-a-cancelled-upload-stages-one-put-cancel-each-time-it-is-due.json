@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-a-cancelled-upload-stages-one-put-cancel-each-time-it-is-due",
+  "kind": "contract-change",
+  "changed": "One item that two rows of verification/models/links.json cite changed, send_marked of crates/kestrike/src/net/upload.rs: the row CBegin of tla/Lifecycle.tla and the row URetry of tla/Identity.tla cite it. send_marked stages a second frame behind the first only for an upload that is not cancelled, the PREPARE behind a BEGIN that leads it. A cancelled upload stages its one frame, the PUT CANCEL, once each time it is due, where an upload cancelled in the phase Ahead staged the CANCEL twice: behind a pair of BEGIN and PREPARE that a send call had left untaken, in one poll with room for both or in two polls with room for one each, and at each retry of the CANCEL. Each row keeps its pairing and its note, and the item's digest is recorded again in both. net::upload_ahead_tests::a_cancelled_upload_whose_begin_led_its_prepare_stages_one_cancel_each_time_it_is_due holds the change.",
+  "property_action": {
+    "action": "none",
+    "reason": "The model's cancel, CCancel of tla/Lifecycle.tla, sends one CANCEL message for a handed upload, and the messages of the model are a set: a repeat of a message that stands is no step. The second PUT CANCEL that the code staged was such a repeat, so staging the CANCEL once takes no step away from CCancel, and none from CBegin or from URetry of tla/Identity.tla, which sends a frame only while the set lacks it. For an upload that is not cancelled send_marked stages what it staged before, the frame that Upload::frame builds and the PREPARE behind a BEGIN that leads."
+  }
+}

@@ -172,7 +172,7 @@
       "model": "tla/Lifecycle.tla", "kind": "action", "name": "CBegin",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub fn put(", "digest": "df9453cb99a322c9419dca3cd84dc27013c3fb9e74791d586cbf6056bfbdf7fc"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "d01076d95f61005acde1b224e5a84477e5894b34a883fa5e33ceda48d1d40ea5"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "60a92c1560f8b45d44d0f8d06ebe4afb2d24edff61578a48953030b0856e4b87"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "pub(super) fn handed(", "digest": "a5524e7b436bed7619f0b9446a6f7656725b09aebd2f715c4d3e00713c5db0a0"}
       ],
       "note": "`UploadCore::put` admits the upload in `Begin` with its PUT BEGIN due, and `send_marked` stages the frame `Upload::frame` builds. `handed` sets `handed` once a transport send call reached the frame, whether or not the transport took it, the model's `c.handed`, and marks a frame the transport did not take due again."
@@ -744,7 +744,7 @@
       "model": "tla/Identity.tla", "kind": "action", "name": "URetry",
       "anchors": [
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn scan(", "digest": "1e5a6b9e535987bed13eb8131f5d377f9542bf26fab3c1ab31714608745ae76f"},
-        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "d01076d95f61005acde1b224e5a84477e5894b34a883fa5e33ceda48d1d40ea5"},
+        {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn send_marked(", "digest": "60a92c1560f8b45d44d0f8d06ebe4afb2d24edff61578a48953030b0856e4b87"},
         {"path": "crates/kestrike/src/net/upload.rs", "quote": "fn frame(&self, now_us: u64) -> Header", "digest": "498e749d8d3660a2dd468232b4927974f2a13128d2918245dc17f7ae63ef6f24"}
       ],
       "note": "`scan` makes a frame due again at its retry timer and `send_marked` resends the frame `frame` builds, the model's `RETRY`; a retry of an unanswered BEGIN resends the fragments of its window behind it, under the same identity. The code's `prepare` refuses a changed shape, so the model's `RETRY2` (another shape, under `Mismatch`) stands for a frame no correct client sends, and its `DATA` of an ended upload (under `StaleData`) for a fragment the transport delivers late. The model also retries an upload whose outcome is `Unknown`, where `scan` resends only an undecided upload; a frame sent before the upload decided can still reach the owner after it. The PUT CANCEL the client sends for the kept identity of an upload its resends ended (`send_left` of `net/fetch.rs`) is a frame of an `Unknown` upload too, which the code also sends behind the upload's abandon and retirement, where the model's retry stops at the abandon."
