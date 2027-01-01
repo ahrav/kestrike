@@ -1164,7 +1164,7 @@ pub(super) const CLEARS_NOTHING: &str = "this line clears no release and no bind
 
 /// A refusal of an inventory, the claim's or the bring-up's, as the kind of its state and the text behind the file's path. The check of the running host names one of three states. The file was written on another instance: it reads as the mappings' own sentence of it, with the sentence on the program that writes the file. The boot identity the record names differs from the one the host reads now: it reads as the mappings' own sentence of it, with [`CLEARS_NOTHING`] and no word of the binder. Or the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. The claim names a fourth state, which a record of mappings format 5 adds: the record states the mark of the function it bound, the inode number of that function's directory under `/sys/bus/pci/devices`, and the function at the recorded address does not show that mark: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read. It reads as a sentence of its own, with the way on as `docs/client-host.md` states it, a reboot and a bind behind it, and no word that a bind writes the file: no bind follows on this boot. Any other refusal keeps the check's own form. The client program reads a start's refusal of another instance's or another boot's file by this text.
 pub(super) fn unheld(error: &DataplaneError) -> (MappingsKind, String) {
-    match error {
+    let (kind, sentence) = match error {
         DataplaneError::Inventory("instance") => (
             MappingsKind::NotCurrent,
             format!("{}; {BIND_WRITES}", MappingsError::Instance),
@@ -1176,7 +1176,13 @@ pub(super) fn unheld(error: &DataplaneError) -> (MappingsKind, String) {
         DataplaneError::Inventory("host") => (MappingsKind::HostUnread, "the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot".to_owned()),
         DataplaneError::Inventory("function") => (MappingsKind::OtherFunction, "the record states the inode number of the bound function's directory under /sys/bus/pci/devices, and the function at the recorded address does not show it: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read; the way on is a reboot and a bind behind it, since this start bars every release and bind on this boot".to_owned()),
         other => (MappingsKind::Claim, format!("{other:?}")),
-    }
+    };
+    #[cfg(test)]
+    let kind = match planted(Plant::EveryInventoryNotCurrent) {
+        true => MappingsKind::NotCurrent,
+        false => kind,
+    };
+    (kind, sentence)
 }
 
 /// The kind of a refusal by the mark of the boot, at its name, where a removal set it aside or in a directory above: `Marked` where a standing mark refuses the start, which a reboot ends, and `MarkStep` where a step on the mark or its lay failed, which the start may be tried again behind.
@@ -2059,6 +2065,8 @@ pub(crate) enum Plant {
     RekeyTorn,
     /// The shell's supervisor asks the rig's supervisor with no containment told: no request is ended and no caller woken.
     OmitsTheWake,
+    /// Each refusal of an inventory, the claim's and the bring-up's, names the kind of a record that is not current, whatever state it met.
+    EveryInventoryNotCurrent,
 }
 
 #[cfg(test)]
