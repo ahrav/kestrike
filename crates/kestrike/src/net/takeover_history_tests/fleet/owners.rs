@@ -224,14 +224,15 @@ fn read_unit(disk: &mut SimDisk, control: &SimControl, unit: u32) {
     assert!(ended, "the read ended");
 }
 
-/// The captured submits of one write of device unit `unit` and of one read of it behind that write.
-pub(super) fn written_and_read(unit: u32) -> [Captured; 2] {
+/// The captured submits of one write of device unit `unit` and, behind it, of one read of the unit's first `read`
+/// bytes.
+pub(super) fn written_and_read(unit: u32, read: u32) -> [Captured; 2] {
     const LEN: u32 = IO_UNIT as u32;
-    let device = DeviceRange::new(u64::from(unit) * u64::from(LEN), LEN).expect("a whole unit");
-    [Operation::Write, Operation::Read].map(|operation| Captured::Submitted {
+    let start = u64::from(unit) * u64::from(LEN);
+    [(Operation::Write, LEN), (Operation::Read, read)].map(|(operation, len)| Captured::Submitted {
         token: CommandToken::from_raw(u64::MAX),
         operation,
-        device,
+        device: DeviceRange::new(start, len).expect("whole blocks of the unit"),
         host: 0,
         ordinal: 0,
     })

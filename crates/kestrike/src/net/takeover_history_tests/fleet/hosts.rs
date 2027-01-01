@@ -7269,8 +7269,11 @@ impl<'c> Fleet<'c> {
         let (peak_bytes, saturated) = (recovery.io_peak_bytes, recovery.io_saturated_windows);
         let share = share_of(serving.storage);
         let mut capture = serving.control.capture();
-        if let Some((unit, true)) = self.cells[at].stray_read {
-            (capture.events).splice(0..0, super::owners::written_and_read(unit));
+        if let Some((unit, true)) = self.cells[at].stray_read
+            && after_loss
+        {
+            let pair = super::owners::written_and_read(unit, crate::storage::IO_UNIT as u32);
+            capture.events.splice(0..0, pair);
         }
         let (mut read_bytes, pass_bytes, slot_reads) = super::device_reads(capture);
         if after_loss

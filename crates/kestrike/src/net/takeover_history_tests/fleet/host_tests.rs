@@ -243,9 +243,9 @@ pub(super) fn a_host_lost_in_several_roles_hands_its_shards_to_their_named_stand
 /// capture that overflowed tells nothing and fails too.
 ///
 /// A read that one earlier write of the attach covers whole is left out of those units, as a read-back of the taker's
-/// own capture pass, and the check holds it to that: such reads are none, or one read of each unit, in order, of the
-/// checkpoint that the taker's tenure captured and a later version of the record names. Any further read behind a
-/// write fails, also one of a unit of that capture.
+/// own capture pass, and the check holds it to that: such reads are none, or one read of each unit, whole and in
+/// order, of the checkpoint that the taker's tenure captured and a later version of the record names. Any further
+/// read behind a write fails, also one of a unit of that capture.
 fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
     use crate::failover::records::{FIRST_SLOT_UNIT, NamedCheckpoint};
     let units = |checkpoint: NamedCheckpoint| {
@@ -270,11 +270,13 @@ fn each_takeover_s_load_reads_its_named_checkpoint_alone(report: &Report) {
             shard.get()
         );
         let back = back.expect("a capture that holds every read");
+        let whole = last.pass_bytes == back.len() as u64 * crate::storage::IO_UNIT as u64;
         assert!(
-            back.is_empty() || back.iter().copied().eq(units(own)),
+            whole && (back.is_empty() || back.iter().copied().eq(units(own))),
             "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard {}: \
-             units {back:?}",
-            shard.get()
+             units {back:?}, {} bytes",
+            shard.get(),
+            last.pass_bytes
         );
     }
 }
@@ -304,6 +306,29 @@ fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_fails_the_check_
 fn control_a_takeover_whose_device_reads_a_unit_of_another_slot_behind_a_write_fails_the_check_of_its_reads()
  {
     a_host_loss_whose_taker_s_device_reads_a_unit_of_another_slot(true);
+}
+
+/// The read-back of a part of each unit: the passing host loss on root 1, in whose report the two whole reads of
+/// s1's read-back stand replaced by what [`device_reads`](super::device_reads) tells of one read of a sector in each
+/// of the same units. The units are alike, since a read touches the whole unit it reads a part of, and the check
+/// fails on the bytes alone.
+#[test]
+#[should_panic(
+    expected = "a takeover's reads behind a write that covers them read its own capture back, each unit once: shard 2: units [12, 13], 1024 bytes"
+)]
+fn control_a_read_back_of_one_sector_of_each_unit_fails_the_check_of_a_takeover_s_reads() {
+    let mut report = passing(&Config::host_loss(1));
+    let row = &mut report.shards[1];
+    let (_, back) = (row.slot_reads.last_mut().and_then(Option::as_mut)).expect("a whole capture");
+    let pairs = (back.iter()).flat_map(|&unit| super::owners::written_and_read(unit, 512));
+    let events = pairs.collect();
+    let (_, bytes, reads) = super::device_reads(Capture {
+        events,
+        ..Capture::default()
+    });
+    *back = reads.expect("a whole capture").1;
+    row.recoveries.last_mut().expect("a takeover").pass_bytes = bytes;
+    each_takeover_s_load_reads_its_named_checkpoint_alone(&report);
 }
 
 /// The host loss on root 1 with the stray read of both controls, behind a write of the unit where `behind_write` says

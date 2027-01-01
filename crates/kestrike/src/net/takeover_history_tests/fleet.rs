@@ -3046,8 +3046,9 @@ struct Cell {
     /// A control's read of one device unit, and whether a write of the unit stands ahead of it. Without the write,
     /// each device double built for a process of the cell reads the unit once where it is built, ahead of every
     /// command of that process (`owners::device`). With it, no double issues either command: `activate` stops a warm
-    /// attach whose double accepted a write, so the two stand ahead of every command in the capture that
-    /// [`Fleet::recovered`] reads (`owners::written_and_read`) and in no other. A seeded cell holds none.
+    /// attach whose double accepted a write. The two then stand ahead of every command in the capture that
+    /// [`Fleet::recovered`] reads of a recovery behind a crash or a loss (`owners::written_and_read`), and in no
+    /// other capture. A seeded cell holds none.
     stray_read: Option<(u32, bool)>,
     /// Each entry pairs a sweep's tenure with an eligible object that the sweep's exact count excludes.
     unserved: Vec<(Tenure, u8)>,
