@@ -629,10 +629,14 @@ fn record_refuses_an_install_with_one_further_define_changed_and_names_both_dige
     tree.record_refuses(&third, &stood, &recorded, &changed);
 }
 
-/// Where an include root gives no prefix, `record` compares the digest of the raw bytes: it takes an
-/// install whose raw digest the record holds although the record names another prefix. That holds
+/// Where an include root gives no prefix, `record` compares the digest of the raw bytes. That holds
 /// for an install whose metadata names its include root through a link, another path than its
-/// prefix and `/include`, and for a record whose include root does not end in `/include`.
+/// prefix and `/include`, and for a record whose include root does not end in `/include`. At each
+/// of the two layouts `record` takes the install where the record holds the digest of its raw
+/// bytes, although the record names another prefix, and leaves the install's lineage behind the
+/// record's three lines. It turns the install down where the record holds the digest of other
+/// headers, names both digests and leaves the record as it stood. For the linked install the other
+/// headers are its own with its prefix replaced by the record's.
 #[test]
 fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
     let scratch = case_scratch();
@@ -649,19 +653,14 @@ fn record_compares_the_raw_digest_where_an_include_root_gives_no_prefix() {
         "premise: the install's prefix replaced by the record's gives another digest than its raw bytes"
     );
 
-    tree.write_record(&first.join("include"), &raw);
-    let ran = tree.install_sh(&["record", shown(&odd)]);
-    assert!(
-        ran.status.success(),
-        "record refuses the install whose include root gives no prefix: {}",
-        said(&ran)
-    );
+    let stood = tree.write_record(&first.join("include"), &raw);
+    tree.record_takes(&odd, &stood);
+    let stood = tree.write_record(&first.join("include"), &plain);
+    tree.record_refuses(&odd, &stood, &plain, &raw);
 
-    tree.write_record(&scratch.0.join("elsewhere/headers"), &plain);
-    let ran = tree.install_sh(&["record", shown(&first)]);
-    assert!(
-        ran.status.success(),
-        "record refuses an install against the record whose include root gives no prefix: {}",
-        said(&ran)
-    );
+    let elsewhere = scratch.0.join("elsewhere/headers");
+    let stood = tree.write_record(&elsewhere, &plain);
+    tree.record_takes(&first, &stood);
+    let stood = tree.write_record(&elsewhere, &raw);
+    tree.record_refuses(&first, &stood, &raw, &plain);
 }
