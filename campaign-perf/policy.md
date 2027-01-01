@@ -25,9 +25,12 @@ provisional numbers".
 
 ## ebs-hit-path
 
-**What the next enrollment reads.** At its own base commit, on the declared host class, the
-next enrollment reads three things of the measuring binary `kestrike-measure` that
-`check build` publishes:
+**What the next enrollment reads.** The committed calibration record
+`campaign-perf/controls/ebs-hit-path.calibration.json` and the committed audit
+`campaign-perf/audit/ebs-hit-path.json` are of older sources than this tree's, and the
+freeze stage refuses the unit until it is enrolled anew. At its own base commit, on the
+declared host class, the next enrollment reads three things of the measuring binary
+`kestrike-measure` that `check build` publishes:
 
 - The mean run of `busy_ns_per_hit` and its noise, from the runs of the calibration's
   null sessions.
@@ -37,7 +40,7 @@ next enrollment reads three things of the measuring binary `kestrike-measure` th
 - The generator's share of the saturation, `generator.share_ppm` of each run's
   `cell-record`, against the bound of 250,000 below.
 
-**What the audit answers to.** The audit of the harness states these three matters as
+**What the audit answers to.** The next enrollment's audit states these three matters as
 they stand here:
 
 - What `WORK` covers. For the load, the saturation and the refill the digest holds each
