@@ -25,12 +25,12 @@ use super::super::crash::Timing;
 use super::super::crash_tests::{Cycle, Device, fill, tagged, tenure_over, untouched};
 use super::super::instants::{line, recorded};
 use super::super::owner_tests::{Doubled, shape};
-use super::block::{Block, Differs, Tag};
+use super::block::{Block, Differs, Start, Tag};
 use super::commands::{WALKED, overwrite, pending, readback, waited};
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
     CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, armed, asks, digest, free, lacking,
-    own, passed, picked, roomy, turn, turned, unit,
+    own, passed, picked, roomy, start_in, started_as, turn, turned, unit,
 };
 use super::form::Form;
 use super::form::{EXTENTS, UNIT};
@@ -44,7 +44,7 @@ use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::volume_fixture::{attached, config_for};
 use crate::storage::{BufferArena, CommandToken, DeviceStatus, Disk, QuiesceStatus};
 
-fn blocks(tag: Tag, session: u64, first: u64) -> [Vec<u8>; EXTENTS] {
+fn blocks(tag: Tag, (session, start): (u64, Start), first: u64) -> [Vec<u8>; EXTENTS] {
     std::array::from_fn(|extent| {
         let extent = extent as u64;
         let sequence = first + extent;
@@ -53,6 +53,7 @@ fn blocks(tag: Tag, session: u64, first: u64) -> [Vec<u8>; EXTENTS] {
             session,
             extent,
             sequence,
+            start,
         }
         .bytes()
     })
@@ -109,13 +110,13 @@ fn kinds(inner: &Handle, from: usize) -> Vec<(&'static str, u64)> {
     taken.map(|(_, kind, start, ..)| (*kind, *start)).collect()
 }
 
-fn taken(inner: &Handle) -> usize {
+pub(super) fn taken(inner: &Handle) -> usize {
     inner.0.borrow().taken.len()
 }
 
 /// `lands` ends each of the disk's commands since `from` with success and has the disk go on. It returns the count of
 /// the commands that were taken by then.
-fn lands(disk: &mut Recorder<'_, Handle>, inner: &Handle, from: usize) -> usize {
+pub(super) fn lands(disk: &mut Recorder<'_, Handle>, inner: &Handle, from: usize) -> usize {
     let until = taken(inner);
     for token in inner.own(from) {
         inner.ends(token, LANDED);
@@ -180,7 +181,7 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     let starts = STARTS;
     assert_eq!(kinds(begun), starts.map(|start| ("write", start)));
     let first = begun as u64 + 1;
-    let verified = blocks(Tag::Verified, SESSION, first);
+    let verified = blocks(Tag::Verified, (SESSION, start_in(dir)), first);
     let stands = |at: usize| inner.0.borrow().medium[&starts[at]].clone();
     assert_eq!([0, 1, 2, 3].map(stands), verified);
     let ended = record("pending").unwrap()["ended"].clone();
@@ -188,8 +189,8 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
         (&ended["submitted"], &ended["outstanding"]),
         (&json!(begun), &json!(0))
     );
-    // Extent 0 loses its last byte, extent 1's write fails, extent 2's read fails and extent 3 stands whole.
-    inner.0.borrow_mut().medium.get_mut(&starts[0]).unwrap()[UNIT - 1] ^= 1;
+    // Extent 0 loses one byte, extent 1's write fails, extent 2's read fails and extent 3 stands whole.
+    inner.0.borrow_mut().medium.get_mut(&starts[0]).unwrap()[UNIT - 33] ^= 1;
     let written = begun + EXTENTS;
     inner.ends(tokens[1], DeviceStatus::Nvme(0x280 << 1));
     for at in [0, 2, 3] {
@@ -223,14 +224,14 @@ fn a_check_waits_for_the_stream_s_end_and_holds_each_extent_to_its_verified_bloc
     let at_us = overwrote.as_object_mut().unwrap().remove("at_us").unwrap();
     assert_eq!(at_us, json!(judged_us), "the reading behind the last read");
     let mut expected = of(3);
-    // The last byte is the high byte of the block's sequence number.
+    // The changed byte is the high one of the sequence number in the block's last word, 33 bytes ahead of its end.
     let torn = sequence(0) | 1 << 56;
     expected["extents"] = json!([
         row(
             0,
             (&whole, landed.clone()),
             false,
-            differs(4095, Some("verified"), Some(torn))
+            differs(4063, Some("verified"), Some(torn))
         ),
         row(
             1,
@@ -265,11 +266,11 @@ fn a_readback_holds_each_extent_to_the_overwrite_s_block() {
     let mut disk = serving(inner.clone(), &setup, (&arena, &Kept::default()));
     overwritten(&mut disk, &inner, &setup.state, 1);
     let at_us = stated(&setup, "overwrite").unwrap()["at_us"].as_u64();
-    let late = blocks(Tag::Pending, SESSION, 1)[3].clone();
+    let late = blocks(Tag::Pending, (SESSION, start_in(&setup.state)), 1)[3].clone();
     let from = taken(&inner);
     {
         let mut bare = inner.0.borrow_mut();
-        bare.medium.get_mut(&STARTS[0]).unwrap()[UNIT - 1] ^= 1;
+        bare.medium.get_mut(&STARTS[0]).unwrap()[UNIT - 33] ^= 1;
         bare.medium.insert(STARTS[3], late);
     }
     asks(&setup.state, 2, REREAD);
@@ -289,9 +290,9 @@ fn a_readback_holds_each_extent_to_the_overwrite_s_block() {
     let row = |at: usize, read: Value, differs: Value| json!({"range": ranges()[at], "read": read, "equal": at == 2, "differs": differs});
     let differs = |offset: u64, tag: &str, sequence: u64| json!({"offset": offset, "tag": tag, "session": SESSION, "sequence": sequence});
     let landed = json!({"nvme": 0});
-    // The last byte of the first block is the high byte of its sequence number, 1.
+    // The changed byte is the high one of the sequence number, 1, in the block's last word, 33 bytes ahead of its end.
     let extents = [
-        row(0, landed.clone(), differs(4095, "verified", 1 | 1 << 56)),
+        row(0, landed.clone(), differs(4063, "verified", 1 | 1 << 56)),
         row(1, json!({"kernel": -5}), Value::Null),
         row(2, landed.clone(), Value::Null),
         row(3, landed, differs(0, "pending", 4)),
@@ -369,7 +370,7 @@ fn an_ask_for_a_readback_beside_a_stream_leaves_the_stream_running_and_reads_not
     let stands = |at: usize| inner.0.borrow().medium[&STARTS[at]].clone();
     assert_eq!(
         [0, 1, 2, 3].map(stands),
-        blocks(Tag::Pending, SESSION, first)
+        blocks(Tag::Pending, (SESSION, start_in(dir)), first)
     );
     asks(dir, 3, REREAD);
     turned(&mut disk, 8);
@@ -771,7 +772,7 @@ fn a_check_whose_submit_unwound_takes_the_terminal_of_that_command_ahead_of_a_fu
         assert_eq!(taken(&inner), from + 1);
         if act == Act::Overwrite {
             // The double unwinds ahead of its copy, so the case lays the block that the driver took.
-            let block = blocks(Tag::Verified, SESSION, 5)[0].clone();
+            let block = blocks(Tag::Verified, (SESSION, start_in(dir)), 5)[0].clone();
             inner.0.borrow_mut().medium.insert(STARTS[0], block);
         }
         asks(dir, 3, further);
@@ -931,7 +932,7 @@ fn overwrite_and_readback_print_the_records_of_a_tenure_that_ended_its_own_strea
     let reread = printed(2, "READBACK", "readback");
     let session = cycle.ledger().lines[0].session;
     let first = written["extents"][0]["sequence"].as_u64().unwrap();
-    let verified = blocks(Tag::Verified, session, first);
+    let verified = blocks(Tag::Verified, (session, start_in(cycle.dir())), first);
     assert_eq!([0, 1, 2, 3].map(|extent| unit(&rig, extent)), verified);
     for (record, ask) in [(&written, 2), (&reread, 3)] {
         assert_eq!(
@@ -1000,7 +1001,7 @@ fn a_former_s_held_write_that_lands_behind_the_overwrite_fails_the_readback_and_
         }
         // What each held write of the former carries: the stream's first four sequence numbers.
         let former_session = cycle.ledger().lines[0].session;
-        let held = blocks(Tag::Pending, former_session, 1);
+        let held = blocks(Tag::Pending, (former_session, start_in(cycle.dir())), 1);
         let fresh = shape().arena(TestPlatform::heap(4096));
         let mut rig = rebooted(&rig, &fresh);
         rig.grant = Some(12);
@@ -1152,35 +1153,44 @@ impl Played {
     }
 }
 
+/// What a read states whose first byte is another than the block's, in a word with no tag.
+pub(super) const OTHER: Differs = Differs {
+    offset: 0,
+    tag: None,
+    session: None,
+    sequence: None,
+};
+
 /// The rows of a check over the four named extents, each read whole and all equal but `unequal`.
 fn rows(unequal: Option<usize>) -> [Reread; EXTENTS] {
     [0, 1, 2, 3].map(|at: usize| Reread {
         range: [STARTS[at], STARTS[at] + 4096],
         read: Some(Raw::Nvme(0)),
         equal: unequal != Some(at),
-        differs: None,
+        differs: (unequal == Some(at)).then_some(OTHER),
     })
 }
 
 /// The row of the extent `at` whose verified block, of the session `session` and an overwrite whose first block has the
 /// sequence number 5, `read` read back.
-fn written(session: u64, (at, read): (usize, Reread)) -> Written {
+fn written(of: &Of, (at, read): (usize, Reread)) -> Written {
     let sequence = 5 + at as u64;
     Written {
         sequence,
-        sha256: named(session, at, sequence),
+        sha256: named(of, at, sequence),
         write: Some(Raw::Kernel(4096)),
         read,
     }
 }
 
 /// The digest of the verified block of the extent `at`.
-fn named(session: u64, at: usize, sequence: u64) -> String {
+fn named(of: &Of, at: usize, sequence: u64) -> String {
     let block = Block {
         tag: Tag::Verified,
-        session,
+        session: of.session,
         extent: at as u64,
         sequence,
+        start: started_as(&of.started),
     };
     sha256_of(&block.bytes())
 }
@@ -1188,7 +1198,7 @@ fn named(session: u64, at: usize, sequence: u64) -> String {
 /// `record` with the digests of the session that it states.
 pub(super) fn restated(mut record: Overwrite) -> Overwrite {
     for (at, row) in record.extents.iter_mut().enumerate() {
-        row.sha256 = named(record.of.session, at, row.sequence);
+        row.sha256 = named(&record.of, at, row.sequence);
     }
     record
 }
@@ -1197,9 +1207,21 @@ fn overwrite_of(of: Of, unequal: Option<usize>) -> String {
     line(&verified_of(of, unequal))
 }
 
+/// The record `text` of an overwrite or of a readback with the read of its second extent never tried.
+pub(super) fn untried(text: &str) -> Option<String> {
+    let row = |row: &mut Reread| (row.read, row.equal, row.differs) = (None, false, None);
+    if let Ok(mut record) = serde_json::from_str::<Overwrite>(text) {
+        row(&mut record.extents[1].read);
+        return Some(line(&record));
+    }
+    let mut record: Readback = serde_json::from_str(text).unwrap();
+    row(&mut record.extents[1]);
+    Some(line(&record))
+}
+
 fn verified_of(of: Of, unequal: Option<usize>) -> Overwrite {
     let mut at = 0..;
-    let extents = rows(unequal).map(|read| written(of.session, (at.next().unwrap(), read)));
+    let extents = rows(unequal).map(|read| written(&of, (at.next().unwrap(), read)));
     let at_us = AT_US;
     Overwrite { of, at_us, extents }
 }
@@ -1229,6 +1251,7 @@ fn stream_of(of: Of) -> String {
         together: true,
         ended: None,
         store_files: None,
+        ledger: None,
     })
 }
 
@@ -1237,7 +1260,9 @@ fn refused() -> Answered {
     ((1, String::new()), None, AT_US)
 }
 
-/// Each command exits 1 with its line where one extent reads unequal and 0 where none does. The readback asks only
+/// Each command exits 1 with its line where one extent reads unequal and 0 where none does. A record whose read of an
+/// extent was never tried, with each command that was tried whole, is no result: exit 1 with no line, and the record
+/// stands. The readback asks only
 /// once its wait has passed behind the overwrite of the tenure that serves, and with no such overwrite it asks
 /// for nothing and prints no line. Behind a record of an unequal extent both commands ask for nothing and print no
 /// line, so no later answer takes that record's place. An ask is numbered above each record that stands, also where the
@@ -1253,6 +1278,14 @@ fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_
         })
     };
     assert_eq!(back(0, None), refused(), "no overwrite stands");
+    let ((exit, out), asks, _) = played.over(|of| {
+        let text = untried(&overwrite_of(of, None)).unwrap();
+        played.lays("overwrite", &text);
+    });
+    let given = (exit, out.as_str(), asks.is_some());
+    assert_eq!(given, (1, "", true), "a read that was never tried");
+    assert_eq!([over(None), back(0, None)], [refused(), refused()]);
+    played.gone("overwrite");
     for unequal in [Some(3), None] {
         let ((exit, out), ..) = over(unequal);
         assert_eq!(exit, i32::from(unequal.is_some()), "{out}");
@@ -1288,7 +1321,8 @@ fn each_check_s_exit_follows_its_reads_and_the_readback_waits_behind_the_tenure_
 }
 
 /// A record is evidence only where it states each of the four named extents once, in their order, and no row reads
-/// equal beside a transfer that failed or a byte that differs. An overwrite's row names its verified block by the digest
+/// equal beside a transfer that failed or a byte that differs, or states another byte beside no whole read or outside the
+/// extent. An overwrite's row names its verified block by the digest
 /// that its session, extent and sequence number give, the four numbers stand one behind the other, and no block has the
 /// number 0: a row that an earlier overwrite of the same extent left is none of this one's. Another record is no answer
 /// and no base for a further check: the command exits 1 with no line, and a standing one stays. Each row changes one valid
@@ -1310,12 +1344,6 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
         change(&mut all[1]);
         all
     };
-    let differs = Differs {
-        offset: 0,
-        tag: None,
-        session: None,
-        sequence: None,
-    };
     let whole = || rows(None).to_vec();
     let first = rows(None)[0].clone();
     let listed = [
@@ -1327,19 +1355,35 @@ fn a_record_that_does_not_state_four_whole_reads_of_the_named_extents_is_no_answ
         changed(&|row| row.read = None).to_vec(),
         changed(&|row| row.read = Some(Raw::Nvme(0x80 << 1))).to_vec(),
         changed(&|row| row.read = Some(Raw::Kernel(512))).to_vec(),
-        changed(&|row| row.differs = Some(differs)).to_vec(),
+        changed(&|row| row.differs = Some(OTHER)).to_vec(),
+        changed(&|row| (row.read, row.equal, row.differs) = (None, false, Some(OTHER))).to_vec(),
+        changed(&|row| {
+            (row.read, row.equal) = (Some(Raw::Kernel(512)), false);
+            row.differs = Some(OTHER);
+        })
+        .to_vec(),
+        changed(&|row| {
+            (row.equal, row.differs) = (
+                false,
+                Some(Differs {
+                    offset: 4096,
+                    ..OTHER
+                }),
+            );
+        })
+        .to_vec(),
     ];
-    let session = played.of(1).session;
+    let of = &played.of(1);
     let written_all = |rows: &[Reread]| -> Vec<Written> {
         let rows = rows.iter().cloned().enumerate();
-        rows.map(|row| written(session, row)).collect()
+        rows.map(|row| written(of, row)).collect()
     };
     let mut overwrites: Vec<_> = (listed.iter())
         .map(|rows| texts(written_all(rows)))
         .collect();
     type Change<'a> = &'a dyn Fn(&mut Vec<Written>);
     let numbered = |all: &mut Vec<Written>, at: usize, sequence: u64| {
-        (all[at].sequence, all[at].sha256) = (sequence, named(session, at, sequence));
+        (all[at].sequence, all[at].sha256) = (sequence, named(of, at, sequence));
     };
     let changes: [Change<'_>; 8] = [
         &|all| all[2].write = None,

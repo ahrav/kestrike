@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 188 |
+| Revision | 191 |
 | Status | DRAFT |
 | Outcome | The volume's NVMe controller is on `vfio-pci`, the mappings file of `{bind_state_dir}` records it, and no process held the volume's namespace open when the controller left the kernel's `nvme` driver. |
 | Applies to / excludes | A bind of a volume of kind `ebs` by `kestrike-bind --volume`, alone or with an ENI, on any host on which the volume's controller reports the PCI pair `1d0f:8061`, a hardware lane's host included. Under kind `ebs` the tool binds a controller of the EBS model on that pair and on no other, and refuses one on another pair with `identity: kind-pci`, whose item in step 3's Deviation gives the stop: a virtualized instance showed `1d0f:8061`, and one bare-metal instance showed `1d0f:0065` on its data volume and `1d0f:0061` on its root volume. The entry conditions read that pair ahead of the stop of every service that opens the volume's namespace. The command of step 3 carries neither `--kind` nor `--serial`, and the tool binds under kind `ebs` where `--kind` is absent (`DeviceRequest::stated` in `bind/kind.rs`). A bind of an instance's NVMe disk, kind `nvme`, takes both options and has a section of its own, [The bind of an instance's NVMe disk](#the-bind-of-an-instances-nvme-disk), apart from step 3. Excludes a bind of kind `hdd`, which takes those options, the ENI's own conditions, which `kestrike-bind --help` prints, beyond the act that step 3's Deviation gives for each of the ENI's refusals and the section on an ENI that the image's network service configures, and a release, whose procedure this runbook does not hold. The release of a host's build change across a mappings format step is item 6 of [RB-wave](RB-wave.md) step 9, made under the conditions of step 3's Rollback. One item of step 3's Deviation, the item on a kept staging entry, applies beyond a bind: it serves a line that ends `see RB-bind-volume step 3`, which `kestrike-bind` prints for a bind and for a release and which `kestrike-soak` and `kestrike-client` print as well. For a release, a `kestrike-soak` run, a client and a bind that this runbook excludes, that item holds its command alone, and none of step 1, step 2 or the bind of this runbook. Step 1's read of the volume's type and its Multi-Attach setting serves a bind of kind `hdd` of an EBS volume as well, with that kind's own line, and beside the stop that follows no other part of this runbook serves that bind. A custody notice that an owner printed behind a refused attach takes step 4's stop under each kind, `ebs`, `nvme` and `hdd`: leave the process and the bind as they are, run no release and escalate to `{escalation_owner}` with the owner's lines. Under `nvme` and `hdd` step 4 gives that stop alone, and no bind and no release of this runbook. Step U1 applies ahead of an upgrade of the binaries and holds no bind. The section The bind at boot serves a bind of each kind that the unit `crates/kestrike/kestrike-bind.service` makes again behind a reboot, by `kestrike-bind --earlier-boot`: it states the unit's install, its read-back, its ends and its removal, and it sends a line of a bind of kind `ebs` to step 3's Deviation; for a unit of kind `nvme` or `hdd` that ends `failed` it gives the escalation and no read or act of steps 1 to 3. The section A hold that RB-hold-device routed here serves a restart of the owner that holds behind a mappings record of another boot or instance or behind a controller off `vfio-pci`: for each it holds reads and an escalation, and it runs no bind and no release. |
@@ -983,7 +983,7 @@ What the read does not see:
 - **Deviation:** each line the tool prints, and each end with no line, has one item below.
   The first line of a `Lock(..)` and of a `Mappings(Io(..))` refusal carries a colon and the error's own text behind the code that its item quotes.
   The tool's exit status names the kind of its end, as its help states. Status `0`: the bind or the release
-  completed, or a release with no `--volume` found no mappings record, at its read under the state directory's lock or, in a
+  completed, or a release with neither `--volume` nor `--record` found no mappings record, at its read under the state directory's lock or, in a
   directory that holds no `bind.lock`, at its lookup of the record's name, where it takes no lock and makes no
   file, and printed
   `nothing to release: the state directory "<directory>" holds no mappings record` on standard output. That line
@@ -1542,7 +1542,7 @@ What the read does not see:
     seconds: the journal can hold that log whole, in part or not at all, and the park follows in each
     case, with its one attempt at that line. The client begins no line of the log past those two seconds;
     the one line the stream was taking then can stand behind the park's line or inside it. The second,
-    `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`,
+    `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`,
     is the line of a client that ended with no stop of its port proven and could not show its network
     function's bus mastering off and, read behind that, no request of the function's own pending.
     `kestrike-client` attempts its `end` record ahead of this park where its
@@ -2170,7 +2170,7 @@ What the read does not see:
     record stays, and the next bind in
     the directory without `--earlier-boot` refuses with `AlreadyBound`; where the removal
     failed behind the unlink the record is gone. Entry 1 of the item on `AlreadyBound` holds behind that
-    line, with no bind ahead of it: its read tells the two, and its one release ends a record that stays. Where the record is gone, start no bind of a device that the removed record named, from any state directory of `{bind_host}`, until a release of `{bind_state_dir}` with no `--volume` has exited 0: that release finds no record and syncs the directory, as this step's Rollback states behind `mappings failed` of a release. This item does not hold for a
+    line, with no bind ahead of it: its read tells the two, and its one release ends a record that stays. Where the record is gone, start no bind of a device that the removed record named, from any state directory of `{bind_host}`, until a release of `{bind_state_dir}` with neither `--volume` nor `--record` has exited 0: that release finds no record and syncs the directory, as this step's Rollback states behind `mappings failed` of a release. This item does not hold for a
     bind with `--earlier-boot`, which the unit of The bind at boot runs: What each end means there rules that
     run, by the `; device now` that its line holds. Where `<error>` reads
     `its holder kept it past the wait's bound of 180s`, the lock was held through the tool's one wait of 180
@@ -2326,8 +2326,9 @@ What the read does not see:
       `a kestrike-bind that writes format <n> and answers --version prints family=Mappings with writes=<n>-<n>`,
       and ends
       `a build from before that answer refuses --version with a usage line and exit status 2, and the binding's owner names the build that wrote a record`.
-      A release that names a volume with `--volume` is sent to the escalation: this build could not compare a
-      volume from the record whose format it refused, and its remedy names no build and no check of one.
+      A release that names a volume with `--volume`, or a record's identity with `--record`, is sent to the
+      escalation: this build could not compare what the command names with the record whose format it refused,
+      and its remedy names no build and no check of one.
       `kestrike-bind: Mappings(Version)` at the same requests: a record holds no `format=` line of a
       format this build reads and names no one other format, as a record with no such line, with several, or with
       another value. A record that holds a line of a format this build reads and a second `format=` line prints
@@ -2335,7 +2336,7 @@ What the read does not see:
       of another format as well. The tool moved no device, and the record stands. Where it took the owner
       lock of the record's directory, as a release of that directory does, it can have removed a staging
       entry there, with one line printed for each removal (Entry conditions): keep a listing of the directory with the output.
-      Make no release and no bind with this build over that record, and remove and edit no record. At a release without `--volume` and at a bind with `--earlier-boot` the remedy says so of step 9 of RB-wave: `this build did not write the record, and that step withholds a host whose installed build is not the writer: release nothing, install nothing and escalate with this output and a listing of the state directory to the owner of the host's bindings`. Behind
+      Make no release and no bind with this build over that record, and remove and edit no record. At a release with neither `--volume` nor `--record` and at a bind with `--earlier-boot` the remedy says so of step 9 of RB-wave: `this build did not write the record, and that step withholds a host whose installed build is not the writer: release nothing, install nothing and escalate with this output and a listing of the state directory to the owner of the host's bindings`. Behind
       `OtherVersion` the binding is another build's, and its release is the act of a build that reads the
       record's format: a host's build change across that step goes by [RB-wave](RB-wave.md) step 9, which states
       that release, the install, this step's bind and the hosts it withholds. Behind `Version`, and where
@@ -2499,18 +2500,19 @@ What the read does not see:
   it prints `mappings failed`, the unlink can have removed the record ahead of a directory open or sync that
   failed, and that item's escalation holds with no further release. Behind `mappings failed` of any release,
   start no bind of a device that the record named, from any state directory of `{bind_host}`, until a later
-  release of `{bind_state_dir}` with no `--volume`, run on the escalation's word, has exited 0: a release that
+  release of `{bind_state_dir}` with neither `--volume` nor `--record`, run on the escalation's word, has exited 0: a release that
   finds no record syncs the directory ahead of its answer and refuses with `Mappings(Io(...))` of kind `Other`
   where that sync fails, and until a sync has answered, a power cut can bring the removed record back beside
   another owner's record of the same device. Where `{bind_state_dir}` holds no mappings
-  record at the release's read, the command with no `--volume` prints
+  record at the release's read, the command with neither `--volume` nor `--record` prints
   `nothing to release: the state directory "<directory>" holds no mappings record` and exits 0: it restored no
   device and removed no record, the controller is where the last bind or release left it, and the directory named
   between the quotes is the one the command read, so compare it with `{bind_state_dir}` byte for byte and
   escalate to `{escalation_owner}` with the output where a release was owed. With `--volume` the command prints
   no such line there: it compared no volume, refuses with `kestrike-bind: Mappings(Io(...))` of kind `NotFound`
-  and exits 1, and its cause line names the directory it read, which the same compare and escalation take. A
-  release with `--volume` that is typed a second time behind one that removed the record ends at that
+  and exits 1, and its cause line names the directory it read, which the same compare and escalation take. No
+  command of this runbook gives `--record`; such a release refuses a directory that holds no record, as one with
+  `--volume` does. A release with `--volume` that is typed a second time behind one that removed the record ends at that
   refusal as well, so where the first run's line was lost it shows a directory that holds no record, and by
   itself no wrong directory. In a command that names an `--other-state-dir` the cause line names a second
   case, an `--other-state-dir` that names no directory, and the refusal then shows no removed record: behind
@@ -2584,7 +2586,7 @@ What the read does not see:
   park are read as the Deviation reads them. The first is
   `kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
   and the second is
-  `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the clear of its bus mastering did not read back; custody stays held until the host is contained`.
+  `kestrike: the client's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, which takes its bus mastering off and no request of its own pending; custody stays held until the host is contained`.
   Each line is a reason to keep custody. A line of a park, or an `end` record whose `held` names a
   stage, has the operator leave the holder alone and run no release; a `held` stage alone does not
   prove a park. Each line is best effort: it is written at most once and possibly not at all, even
@@ -3196,15 +3198,25 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   takes behind that poll and the judgment behind the last take. The poll is one whole poll and may dispatch:
   it gives a waiting read its command and submits what any poll submits. Behind it the soak takes the
   completions the device hands over, of any command, and checks what is verifiable of each read it took. The
-  takes release no submission: until it has judged, the soak gives no read its next command and advances no
-  fill, and a take reaps the device's completions through a pick that leaves each command written and not yet
-  released to the device as it stands, one the poll wrote among them. A take can write one kind of command: the
-  second read of a read that failed its check or, on the kinds `nvme` and `hdd`, that the device failed or cut
-  short. No take releases it: it waits, written, for the next whole poll. A take is
+  takes release no submission that waits: until it has judged, the soak gives no read its next command and
+  advances no fill, and a take reaps the device's completions through a pick that leaves each command the
+  driver accepted and has not yet released to the device unreleased, one the poll wrote among them. A take can
+  write one kind of command: the second read of a read that failed its check or, on the kinds `nvme` and
+  `hdd`, that the device failed or cut short. The shipped driver defers each command it accepts. On the kinds
+  `ebs` and `hdd` its submit writes the read to its queue, whose submission doorbell the driver's next
+  ordinary poll of that queue rings. On kind `nvme` it keeps the read, written to no queue, until a pick with
+  room or the driver's ring behind a fill's write puts it on its queue, where it waits for the same doorbell.
+  A take's pick rings no submission doorbell and a take advances no fill, so no take releases that read: it
+  waits, accepted and not released to the device, for a later whole poll. A driver that hands a command to
+  its device at the submit sends that read within the take, and its completion can come within the takes. A
+  take is
   idle where it takes no completion from the device, applies none and leaves no read it took waiting for its
   check. The taking has three exits: an idle take, a ledger with no read left to judge, and a bound. The
   bound: the soak makes at most one take more than the commands the volume held behind the poll, the
-  cancelled ones among them. A take spends one of that bound however many completions it takes, and a take
+  cancelled ones among them. Under a driver that defers, no other command can end within the takes. Under one
+  that does not, the second read can: the bound counts no command for it, and a take that takes its
+  completion and no other spends one of the bound as a take that ends no command does. A take spends one of
+  that bound however many completions it takes, and a take
   that takes only completions which end no command spends one and ends none: a completion of no command, one
   part of a read or a write that the driver itself split, whose end pushes nothing until the command's last
   part, and a completion that the library answers by writing its command again, which it does on no controller
@@ -3215,7 +3227,7 @@ exit status, which the receipt does not hold. A receipt that ends `passed` is a 
   judgment reads the clock behind the last take: a read that then has no verdict and has reached its 30
   seconds fails the run `Stalled`. A record that takes two commands ends `Stalled` there where its second
   command still waited for the soak to give it, and so do a read that waited for a free command and a read
-  whose command the poll wrote, which no take released. The read-back judges so at its patience and the close
+  whose command the poll wrote and the driver deferred. The read-back judges so at its patience and the close
   ahead of its cancels, a read of the workload that is still out as a read of the read-back. The receipt
   witnesses a verdict by the end of the deadline collection and no time of arrival: the soak holds no time at
   which a completion arrived, and a completion handed over while it takes is credited though it may have
