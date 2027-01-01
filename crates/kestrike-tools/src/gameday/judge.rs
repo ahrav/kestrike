@@ -10,11 +10,12 @@
 //! [`judge`] grades a rule `outside` where the package names the observation the rule needs outside its
 //! world. Under a met reach, and for a safety rule under any reach, the rule's evaluator gives the result,
 //! and a gap in the collections it reads turns any result but `disproven` into `unobserved`; a
-//! `disproven` becomes `unobserved` when any collection a `Span::Drain` rule reads starts late, or when
-//! `witness.jsonl` starts late for a `Said::Witness` rule. If `rule.standing` returns any findings,
+//! `disproven` becomes `unobserved` when any collection a `Span::Drain` rule reads starts late, when
+//! `witness.jsonl` starts late for a `Said::Witness` rule, or when a collection a `Span::Baseline` rule
+//! reads does not cover the baseline window whole. If `rule.standing` returns any findings,
 //! the result stays `disproven` with those findings as its detail. Under an
 //! unmet reach every other rule reads `unobserved`, and its evaluator runs only to show a guardrail its
-//! condition meets.
+//! condition meets, which a `Span::Baseline` rule shows only over a baseline window covered whole.
 //!
 //! The caller reads the catalog, the profiles and the evidence, and writes the record.
 
@@ -73,13 +74,15 @@ pub(crate) enum Span {
 /// `Policy` is what a [`Span`] asks of the collections a rule reads: a window that starts at the
 /// earlier start of the baseline and run windows (`two_windows`); the start of a shard's records for
 /// every file (`throughout`); for a file of the rule's own, the clock error before the stop where that
-/// precedes the window's start (`from_stop`); and the withdrawal of a contradiction over any
-/// collection that starts late (`late`).
+/// precedes the window's start (`from_stop`); the withdrawal of a contradiction over any
+/// collection that starts late (`late`); and its withdrawal over a collection that does not cover the
+/// baseline window whole (`whole_baseline`).
 struct Policy {
     two_windows: bool,
     throughout: bool,
     from_stop: bool,
     late: bool,
+    whole_baseline: bool,
 }
 
 impl Span {
@@ -95,6 +98,7 @@ impl Span {
             throughout,
             from_stop,
             late,
+            whole_baseline: matches!(self, Self::Baseline),
         }
     }
 }
@@ -358,10 +362,12 @@ fn earlier<'v>(first: &'v Value, second: &'v Value) -> &'v Value {
 /// but `disproven` turns `unobserved`, with the gaps as its detail, and so does a `disproven` that
 /// comes from a `Span::Drain` rule when any collection it reads starts late, or from a `Said::Witness`
 /// rule when `witness.jsonl` starts late. If `rule.standing` returns any findings for such a
-/// `disproven`, the result stays `disproven` with those findings as its detail.
+/// `disproven`, the result stays `disproven` with those findings as its detail. A `disproven` for which
+/// [`unverified`] gives a sentence turns `unobserved` too, with that sentence behind the gaps.
 ///
 /// Under an unmet reach every other rule reads `unobserved`, and its evaluator runs for [`Unmet::Any`],
-/// or for [`Unmet::Shown`] under a shown stop, to add its detail where its condition meets its guardrail.
+/// or for [`Unmet::Shown`] under a shown stop, to add its detail where its condition meets its guardrail
+/// and [`unverified`] gives no sentence.
 fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Grade {
     let p = seen.package();
     let outside = checked_object(checked_member(p, "outside"));
@@ -389,10 +395,10 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         let mut met = false;
         if runs {
             let (_, found, meets) = rule.grade(seen, facts);
-            if meets {
+            met = meets && unverified(seen, rule).is_none();
+            if met {
                 detail.extend(found);
             }
-            met = meets;
         }
         return (UNOBSERVED, detail, met);
     }
@@ -432,7 +438,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     }
     let coverage = checked_object(seen.file("coverage.json").expect("the layout requires it"));
     let (end, short) = (seen.end(), seen.short());
-    let (mut gaps, mut late) = (Vec::new(), false);
+    let (mut gaps, mut withdrawn) = (Vec::new(), false);
     for (rel, low) in &rels {
         let covered = coverage
             .get_text(rel)
@@ -441,7 +447,7 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         let starts_late = number(from) > low.exact();
         // The absence of a row alone contradicts standby-again, and the witness rules take a key's
         // first collected hit as its first: a collection that starts late can lack the row.
-        late |= starts_late && (policy.late || witness && *rel == "witness.jsonl");
+        withdrawn |= starts_late && (policy.late || witness && *rel == "witness.jsonl");
         if starts_late || short.get_text(rel).is_some() {
             gaps.push(said!(
                 "the collection of ",
@@ -481,7 +487,13 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
         .map(|end| seen.ending_at(end));
     let seen = cut.as_ref().unwrap_or(seen);
     let (word, detail, met) = rule.grade(seen, facts);
-    if (word == Word::Disproven && !late) || gaps.is_empty() {
+    if word == Word::Disproven
+        && let Some(sentence) = unverified(seen, rule)
+    {
+        withdrawn = true;
+        gaps.push(sentence);
+    }
+    if (word == Word::Disproven && !withdrawn) || gaps.is_empty() {
         return (Outcome::Rule(word), detail, met);
     }
     let standing = match rule.standing {
@@ -493,6 +505,53 @@ fn graded(seen: &Observed<'_>, facts: &Facts, rule: &Rule, reach: &Reach) -> Gra
     } else {
         (DISPROVEN, standing, met)
     }
+}
+
+/// A request that a collection lacks in the baseline window would raise the baseline's rate, so an excess
+/// over that rate shows no breach unless the collection covers the window whole. For a rule whose
+/// [`Policy`] asks for that, `unverified` names the part of the window that the first short collection
+/// of the rule covers.
+fn unverified(seen: &Observed<'_>, rule: &Rule) -> Option<Text> {
+    if !rule.evaluator.span.policy().whole_baseline {
+        return None;
+    }
+    let baseline = checked_member(seen.package(), "baseline");
+    let (start, end) = (
+        checked_field(baseline, "start"),
+        checked_field(baseline, "end"),
+    );
+    let coverage = checked_object(seen.file("coverage.json").expect("the layout requires it"));
+    rule.reads.iter().find_map(|rel| {
+        let covered = coverage
+            .get(rel)
+            .expect("the layout covers each collected file");
+        let (from, to) = (checked_field(covered, "from"), checked_field(covered, "to"));
+        if number(from) <= number(start) && number(to) >= number(end) {
+            return None;
+        }
+        let low = if number(from) > number(start) {
+            from
+        } else {
+            start
+        };
+        let high = earlier(end, to);
+        let part = if number(low) < number(high) {
+            said!(str_of(low), " to ", str_of(high))
+        } else {
+            Text::from("no part")
+        };
+        Some(said!(
+            "the collection of ",
+            *rel,
+            " covers ",
+            part,
+            " of the baseline window [",
+            str_of(start),
+            ", ",
+            str_of(end),
+            "), so the excess above the baseline's rate is unverified"
+        ))
+    })
 }
 
 /// For a staging day with a recorded stop, the watch mark covers the end of observation when its

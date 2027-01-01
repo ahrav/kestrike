@@ -6,14 +6,15 @@
 
 use std::collections::BTreeSet;
 
+use super::held_tests::stands_by_for_none;
 use crate::gameday::judge::RULES;
 use crate::gameday::order::time;
 use crate::gameday::package::number;
 use crate::gameday::test_support::{
     Edit, Fixture, Judging, Plant, Stale, aborted, at, clock_error, collected, control, controls,
     detail, edits, entry, field, field_mut, flood, guardrail, held, int, list_mut, names, object,
-    planted, receipt, replaced, restored, result, results, simulation, strings, text, unenrolled,
-    unwatched, update, witness_rows,
+    origin_rows, planted, receipt, replaced, restored, result, results, simulation, strings, text,
+    unenrolled, unwatched, update, witness_rows,
 };
 use crate::json::{Object, Value};
 use crate::python::str_of;
@@ -21,6 +22,11 @@ use crate::python::str_of;
 type Boxed = Box<dyn Fn(&mut Fixture)>;
 
 type Plants<'p> = Vec<Plant<'p>>;
+
+/// A rule's result, its guardrail, its `past_stop_condition` and its detail.
+type Entry = (Value, Value, Value, Vec<String>);
+
+const UNMET: &str = "the reach oracle is unmet, so the phase grades none of its clauses";
 
 const SAFETY: [&str; 5] = [
     "no-volume-created",
@@ -1169,6 +1175,152 @@ fn coverage_counts_every_file_and_a_short_span_leaves_its_rules_unobserved() {
         eprintln!("row: {name:?}");
         let record = judging.assert_pair(&planted(&[plant.as_ref()]), "COMPLETED", "INCONCLUSIVE");
         assert_eq!(results(&record, "unobserved"), *rules, "{name}");
+    }
+}
+
+/// The entry of `origin-load` as its result, its guardrail, its flag and its detail.
+fn origin_entry(judging: &Judging, plants: &[Plant<'_>]) -> Entry {
+    let (_, record) = judging.record(&planted(plants));
+    let entry = entry(&record, "origin-load");
+    (
+        field(entry, "result").clone(),
+        field(entry, "guardrail").clone(),
+        field(entry, "past_stop_condition").clone(),
+        detail(&record, "origin-load"),
+    )
+}
+
+fn origin_disproven(rate: &str) -> Entry {
+    let named = text(guardrail("origin-load"));
+    let past = Value::Bool(true);
+    (text("disproven"), named, past, vec![rate.to_owned()])
+}
+
+fn origin_unobserved(lines: &[&str]) -> Entry {
+    let lines = lines.iter().map(|line| (*line).to_owned()).collect();
+    (text("unobserved"), Value::Null, Value::Bool(false), lines)
+}
+
+/// A bound of 0.05 requests/s lies between 2 requests in 30 s over an empty baseline and the same 2 over a
+/// baseline of 2 requests in 100 s.
+fn low_bound(fixture: &mut Fixture) {
+    let budgets = field_mut(fixture.package(), "working_budgets");
+    update(budgets, &[("origin-load", float(0.05))]);
+}
+
+fn requested_at(stamps: &[f64]) -> impl Fn(&mut Fixture) + use<> {
+    let named = |at: &f64| (*at, format!("img/other-{at}"));
+    origin_rows(stamps.iter().map(named).collect())
+}
+
+/// A request that the origin log lacks in the baseline window lowers the baseline's rate, so an interval
+/// above the bound contradicts `origin-load` only over a baseline window collected whole.
+#[test]
+fn an_excess_over_a_baseline_collected_in_part_leaves_origin_load_unobserved() {
+    let judging = Judging::blocked_alone();
+    let both = requested_at(&[10.0, 11.0, 200.0, 201.0]);
+    let none_before = requested_at(&[200.0, 201.0]);
+    let one_after = requested_at(&[10.0, 11.0, 200.0]);
+    let from_50 = collected_from("origin.jsonl", int(50));
+    let from_70 = collected_from("origin.jsonl", int(70));
+    let short = "the collection of origin.jsonl spans [50, 400], short of [0, 400)";
+    let unverified = "the collection of origin.jsonl covers 50 to 100 of the baseline window [0, 100), so the \
+                      excess above the baseline's rate is unverified";
+    judging.assert_pair(&planted(&[&low_bound, &both]), "COMPLETED", "HELD");
+    let arms: [(&str, Plants<'_>, _); 5] = [
+        (
+            "collected from inside the baseline window, without its two requests",
+            vec![&low_bound, &both, &from_50],
+            origin_unobserved(&[short, unverified]),
+        ),
+        (
+            "collected whole, with no request in the baseline window",
+            vec![&low_bound, &none_before],
+            origin_disproven(
+                "[190, 220) holds 2 origin requests in 30 s against the baseline's 0 in 100 s",
+            ),
+        ),
+        (
+            "collected from inside the baseline window, with no interval above the bound",
+            vec![&low_bound, &one_after, &from_50],
+            origin_unobserved(&[short]),
+        ),
+        (
+            "collected from inside the baseline window under an unmet reach",
+            vec![&stands_by_for_none, &low_bound, &both, &from_50],
+            origin_unobserved(&[UNMET]),
+        ),
+        (
+            "collected from the baseline window's start, behind the run window's",
+            vec![
+                &run_from_before_the_baseline,
+                &low_bound,
+                &none_before,
+                &from_70,
+            ],
+            origin_disproven(
+                "[190, 220) holds 2 origin requests in 30 s against the baseline's 0 in 30 s",
+            ),
+        ),
+    ];
+    for (name, plants, expected) in &arms {
+        assert_eq!(origin_entry(&judging, plants), *expected, "{name}");
+    }
+}
+
+/// A collection covers the baseline window whole from a start at or before the window's to an end at or
+/// behind the window's. With no stop shown, `origin-load` reads its guardrail from the run window's start,
+/// here 40, ahead of the baseline window [70, 100).
+#[test]
+fn a_log_that_ends_inside_the_baseline_window_or_starts_behind_it_leaves_an_excess_unverified() {
+    let judging = Judging::blocked_alone();
+    let (before, after) = (requested_at(&[50.0, 51.0]), requested_at(&[200.0, 201.0]));
+    let unstopped = |fixture: &mut Fixture| {
+        fixture.drop_file("injection/stop.json");
+        fixture.drop_file("injection/stopped.json");
+    };
+    let rate = "[40, 70) holds 2 origin requests in 30 s against the baseline's 0 in 30 s";
+    let (to_99, to_100) = (
+        collected("origin.jsonl", "to", int(99)),
+        collected("origin.jsonl", "to", int(100)),
+    );
+    let load = text(guardrail("origin-load"));
+    let confirmed = (
+        text("unobserved"),
+        load,
+        Value::Bool(true),
+        vec![UNMET.to_owned(), rate.to_owned()],
+    );
+    let run_from_40: Plants<'_> = vec![
+        &run_from_before_the_baseline,
+        &unstopped,
+        &low_bound,
+        &before,
+    ];
+    let from_110 = collected_from("origin.jsonl", int(110));
+    let rows: [(&str, Plants<'_>, _); 3] = [
+        (
+            "to the baseline window's end",
+            [run_from_40.as_slice(), &[&to_100]].concat(),
+            confirmed,
+        ),
+        (
+            "to just inside the baseline window",
+            [run_from_40.as_slice(), &[&to_99]].concat(),
+            origin_unobserved(&[UNMET]),
+        ),
+        (
+            "from behind the baseline window",
+            vec![&low_bound, &after, &from_110],
+            origin_unobserved(&[
+                "the collection of origin.jsonl spans [110, 400], short of [0, 400)",
+                "the collection of origin.jsonl covers no part of the baseline window [0, 100), so the \
+                 excess above the baseline's rate is unverified",
+            ]),
+        ),
+    ];
+    for (name, plants, expected) in &rows {
+        assert_eq!(origin_entry(&judging, plants), *expected, "{name}");
     }
 }
 
