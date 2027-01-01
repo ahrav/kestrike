@@ -8984,15 +8984,18 @@ pull request that cites a mutation report, follow
   and incomplete records still require the result before the next merge
   that touches the package. If the case fails on a batch that excludes
   the change, or if the diagnosis proves wrong, stop publication and
-  investigate. The driver collects the result
-  even if the pull request closes. A run without a verdict leaves the
-  package on hold. A diagnostic run gives no landing credit.
+  investigate. The driver collects the result even if the pull request
+  closes. If the run ends without a result line or with any verdict other
+  than `reproduced` or `not reproduced`, keep the package on hold.
+  A diagnostic run gives no landing credit.
 
   Start the tool at the checkout's top. It records the tree in its working
   directory. Its record goes under `target/reproduce` there unless
   `--artifacts` names another. A start in a directory below the top ends as
   `rejected input: DIRECTORY is not the top level of its repository, TOP`
-  and makes no directory. On the pull request that failed, cite
+  and makes no directory. Cite the evidence on the pull request that caused
+  the failure. If the driver cannot identify one, cite it on the next pull
+  request that touches the package. Include
   the run's result line and, from its `artifact.json`, each of these members
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the
