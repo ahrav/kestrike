@@ -1895,7 +1895,8 @@ credit" only where it retained no receipt of the job for this attempt and, for t
 that lane no refused artifact. A receipt of another attempt is listed as one and retained for no lane.
 With a retained receipt or such an artifact the job has an ordinary entry and reads incomplete, since
 no event selects it. The workflow's barrier job is disabled and uploads no artifact, so today's runs
-read that lane pending, unless another job's refused artifact is given to it. Passing the enabled software
+read that lane pending, unless another job's receipt names that lane and is retained for this attempt,
+or another job's refused artifact is given to it. Passing the enabled software
 lanes does not establish AArch64 barrier or ISA qualification.
 Activation restores the job condition, moves `barriers` to `FAST_JOBS` and
 `isa-aarch64` to `HEAVY_JOBS`, and removes their `PENDING_JOBS` entries after
