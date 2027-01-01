@@ -232,3 +232,43 @@ fn each_architecture_takes_its_own_archives_and_no_other_is_taken_in_their_place
         assert!(asked(word, &lacking, "x86_64").is_ok(), "{word}");
     }
 }
+
+/// The TLC tools' JDK is the host's own as well: its URL, its sum and its part of the cache entry's name.
+/// The jar is one for both, and a third architecture ends ahead of a line.
+#[test]
+fn the_tlc_tools_take_the_jdk_of_the_host_s_own_architecture() {
+    let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let declared = top.join("verification/tlc/expected.json");
+    let asked = |word: &str, architecture: &str| {
+        let args = [OsString::from(word), declared.clone().into()];
+        answer_for(&args, OsStr::new("absent.json"), architecture)
+    };
+    let jar = "660e7b331afbf57249801377f8352d12d953c838bf94e1dedd6b4c42bc6766c8";
+    for (architecture, archive, sum) in [
+        (
+            "x86_64",
+            "jdk_x64_linux",
+            "ce79869e1307ed8ee1e2baa86a412b1eb5b75d10a01006d788a6f968bcfaee94",
+        ),
+        (
+            "aarch64",
+            "jdk_aarch64_linux",
+            "23e37e026f12f3e706f18938ff611db3032d075b09d0879a25d06718c773e223",
+        ),
+    ] {
+        let urls = asked("tlc-urls", architecture).expect("two URLs");
+        let java = urls.split(' ').next().expect("the JDK's URL");
+        let file = format!("/OpenJDK21U-{archive}_hotspot_21.0.12.1_1.tar.gz");
+        assert!(java.ends_with(&file), "{architecture}: {urls}");
+        let sums = format!("{sum} jdk.tar.gz\n{jar} tla2tools.jar\n");
+        assert_eq!(asked("tlc-digests", architecture), Ok(sums));
+        let entry = format!("{}-{}\n", &sum[..16], &jar[..16]);
+        assert_eq!(asked("tlc-prefix", architecture), Ok(entry));
+    }
+    for word in ["tlc-urls", "tlc-digests", "tlc-prefix"] {
+        let third =
+            "the pinned tools are declared for x86_64 and aarch64, and this host is riscv64";
+        let refused = asked(word, "riscv64");
+        assert_eq!(refused, Err(Stop::refused(third)), "{word}");
+    }
+}
