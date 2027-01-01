@@ -19,8 +19,8 @@ its file for the road through SPDK. No line of the tool changes.
 - **A limit that has to pass at an event.** Four cases need a limit to
   pass behind an event: fio has started, the point has finished, the
   overwrites have settled, a bind has begun. Five more, of the road
-  through SPDK, need fio's stand-in to stand ready for a signal ahead
-  of the limit. Each runs again behind an attempt that missed its
+  through SPDK, send fio's stand-in a signal at a limit or at a run's
+  own bound. Each runs again behind an attempt that missed its
   event, through the one helper `bounded`, which hands it a bound of
   10 s and doubles the bound behind each miss. What each case does with
   the bound, and what shows it the event, stands under "The cases"
@@ -50,30 +50,49 @@ inside is raised: it follows the event.
 A retry discards an attempt only on evidence that the attempt did not
 observe its event, and it reads that attempt's record before the
 discard. The room that grows from attempt to attempt is the room of the
-thing the case waits for.
+thing the case waits for. What each case holds, by hit and by miss:
 
-**What a case holds on every attempt,** the discarded ones among them:
-
-- the refusal is one of the sentences that a right tool gives where the
-  event stayed out, whole: the limit's sentence, alone or with the words
-  for a child that the command killed there, or one of the overwrites'
-  two sentences with the attempt's bound; a second cause behind it
-  fails the case;
-- the command ran as long as its limit, by a reading of the clock that
-  is taken on the command's own thread as it returns;
-- the record ends 1 with that refusal;
-- the limit's case: the thread has no child left, running or ended and
-  not reaped; a point that was not seen running left no rung;
-- the finished case: a point whose fio the command read to its end left
-  one start and its rung, and one whose fio it did not read left none;
-- the settled case: the record's third step is the overwrites,
-  unsettled, over their bound or more by the step's own seconds, with
-  no rung;
-- the bind's case: the binder's order holds no second bind.
-
-**What a case holds on the attempt it takes alone:** the exact sentence
-of its event, the window in which the command may return, the starts,
-the rung and its rate, the settled step.
+- **The limit's case.** Every attempt: the thread has no child left,
+  running or ended and not reaped, and a fio that was seen is ended and
+  reaped whichever thread started it. A miss, fio not seen running
+  ahead of the limit's end: the command ran as long as its limit by its
+  own thread's reading, the refusal is the limit's sentence whole,
+  alone or with the words for a child it killed, and the record ends 1
+  with it and holds no rung. A hit: the exact sentence, and the
+  command's return inside its seconds.
+- **The finished case.** A miss, no note of the clock ahead of the
+  limit's end: the hold of the limit's miss on the time, the refusal
+  and the record, and one start with its rung where the command read
+  the point's fio to its end, no rung where it did not. A hit: the
+  limit's sentence alone, one start, exit 1, one rung and its rate.
+- **The settled case.** A miss, fewer than eight starts: the refusal
+  is one of the overwrites' two sentences whole, with the attempt's
+  bound; the time from the second pass to the return reached that
+  bound; the record ends 1 with the refusal and no rung; its third
+  step is the overwrites, unsettled, over the bound or more by the
+  step's own seconds. A hit is a command that succeeds: it waits for no
+  limit and its record ends 0, with the settled step and the point.
+- **The bind's case.** Every attempt: the binder's order holds no
+  second bind. A miss, no bind's line ahead of the limit's end: the
+  hold of the limit's miss on the time, the refusal and the record. A
+  hit: the limit's sentence alone, one bind and its release, and a
+  record that ends 1 with that sentence.
+- **The four cases of a signal at the limit.** A miss is an attempt
+  whose stand-in of fio left no mark at all: no start, no `ready`, no
+  signal. The command ran as long as its limit, and its refusal is one
+  of three, whole: the limit's sentence alone or with a
+  `fio --version` it killed, where each bind was released and the
+  drive is the kernel's; or the limit's sentence with a fio that
+  SIGINT ended ahead of its first command, where the drive stays bound
+  with no release. The record ends 1 with the refusal and holds no
+  rung. A hit is every attempt whose stand-in came to its mark,
+  however late: the exact sentence, the one SIGINT in the stand-in's
+  own record, the drive's state, and no release where none is due.
+- **The case of a run's own bound** runs the seats directly and writes
+  no record. A miss is a run whose fio left no mark and ended by
+  SIGINT, with the run's own sentence for that and the one bind. A hit
+  is every run whose stand-in came to its mark: the cause, one SIGINT,
+  and the drive's release.
 
 ## The cases
 
@@ -93,7 +112,10 @@ the rung and its rate, the settled step.
   earliest end of that bound: 29 s, 19 s, then 9 s. The event is the
   process id that fio's stand-in writes, found whole by a thread of the
   case ahead of the limit's end, on the clock from which the command
-  counts that limit. Whether the thread has a child left is asked of
+  counts that limit. The look that finds the id opens a process
+  descriptor on it, and at the command's return the case asks through
+  that descriptor whether the fio it saw is a child that any thread of
+  the process has yet to reap. Whether the thread has a child left is asked of
   the kernel by a wait that reaps nothing, the form that other suites
   of the tools crate hold; one case holds that wait to its three
   answers.
@@ -131,21 +153,51 @@ the rung and its rate, the settled step.
   overstays, the run's own bound, the fio whose exit does not show the
   drive stopped, and the fio that a signal ends. bash drops a SIGINT
   that comes while it waits for a foreground command and no trap
-  stands, and the stand-in set its trap some lines into its run. Its
-  first command now traps SIGINT and counts it, and a behavior that
-  sets its own trap sends the counted signals to itself behind that
-  trap and behind its mark `ready`. So no signal is lost and none is
-  taken ahead of the mark. The event is the mark `ready`, found by a
-  thread of the case ahead of the limit's end or of the bound's; the
-  bound counts from inside the run, behind the instant the case reads.
+  stands, and the stand-in set its trap some lines into its run. A
+  case that waits for a signal now gives its cell a stand-in whose
+  first two commands set a count to zero, whatever the environment
+  holds, and trap SIGINT to count it; the stand-in of every other case
+  is as the base has it. The behavior starts its sleeper and writes
+  `ready` under that counting trap, then sets its own traps, and then
+  sends itself each signal that was counted. So a signal that comes at
+  any line behind the first two is taken once, by the behavior's own
+  trap, behind the mark, and an attempt whose stand-in came to its
+  mark is held as a hit however late the mark came. No deadline of the
+  case stands between the start and the mark. One case runs the two
+  counting commands and a handoff by bash alone, with a count in its
+  environment and a signal ahead of the handoff, and holds the
+  behavior's record to one signal. Above 40 s the binder
+  holds each bind until 40 s or less are left of the limit: fio's own
+  bound on this road is 42 s, and the command's limit is the cause of
+  a cut only where less than that is left as fio is granted its time.
+  Each of the five arms a guard ahead of its command that ends and
+  reaps, where the attempt ends or unwinds, every child that the
+  case's thread has left; the kernel names those children, and no file
+  that a child writes is read for it. One case holds that guard to an
+  unwind.
+- **A point that is taken, on the road through SPDK.** The command
+  counts fio's own 42 s from ahead of fio's start, so a start that
+  outlasts them cuts a run that no case asked to be cut. Eight cases
+  that expect their point to be taken run it through one helper, which
+  builds a new cell and runs the point once more, and no more, only
+  where the refusal is the command's sentence for that bound, whole,
+  the record ends 1 with it and holds no rung, and the stand-in's first
+  line was not found ahead of the bound's end. The end is the instant
+  that the command hands the fixture's clock for the run and 42 s. A
+  run that was cut though its stand-in had begun, any other refusal and
+  a second cut fail the case with what each attempt showed. The helper
+  covers those cases and leaves the tool's bound to the open issue on
+  the disk words' bounds that count a start.
 
 **What the attempts of one case go through.** `bounded` adds up the
-bounds that missed on the case's thread and starts the next bound only
-where that sum and the bound stay within 150 s: 10 s, 20 s, 40 s and
-80 s where each misses. Two cases pin that schedule with a closure that
+bounds that missed on the case's thread, over every row of the case,
+and starts a bound only where that sum and the bound about to be tried
+stay within 150 s: 10 s, 20 s, 40 s and 80 s where each misses in one
+row. Two cases pin that schedule with a closure that
 misses by script and waits for nothing: three misses and a hit, and a
-miss on every bound, which has to fail. The reason for the sum is the
-guard
+miss on every bound, which has to fail; each is one row, so neither
+shows the sum carried from one row to the next. The reason for the sum
+is the guard
 `the_cases_of_measure_raw_leave_the_standard_error_of_their_process_empty`:
 it runs every case of the module once more in one child, which it stops
 at 300 s, counted from the child's start and not from a case's. The sum
@@ -197,6 +249,34 @@ What still reads the host's clock, and stays as it is:
   holds them.
 - **The base's other cases under `bounded` on that road** still return
   from a missed attempt with no look at it.
+- **Cases of that road that no helper covers.** A case that expects a
+  refusal which fio's own run gives, and two whose point the helper
+  does not run
+  (`each_size_of_a_paced_point_polls_on_processors_of_its_own` and
+  `fio_loads_the_plugin_that_was_digested_wherever_its_path_leads_meanwhile`),
+  can still be cut by fio's own 42 s inside a start.
+
+What the cases do not show, and the open issue on these bounds holds:
+
+- **No case shows that a signal waited for its deadline.** On a hit
+  the stand-in's record holds the one SIGINT and not its time, so a
+  command that signals a second early passes on a prompt host.
+- **A point that finished can read as one that did not.** The finished
+  case takes the clock's note for its witness, and a return between
+  the point's capture and the clock's call leaves no note and no rung,
+  which is what a miss expects.
+- **The record of a hit and of a cut.** The limit's case reads the
+  record's exit and its empty rungs on a miss alone. The settled
+  case's miss takes any count of runs but five with the cut's
+  sentence, and holds the step's seconds at their printed precision.
+- **The binder's wait of the bind's case reads the kernel's uptime,**
+  another clock than the command's and one that counts a suspend.
+- **One sibling of the start instant,**
+  `a_start_is_read_at_the_spawn_and_one_behind_the_limit_reaches_no_drive`,
+  reads its instant of 601 s ahead of the command's start of 600 s, so
+  a wait of more than a second between the two lets the instant inside
+  the limit. It stands as the base holds it.
+- **The sum of `bounded` over two rows** is held by no scripted case.
 
 The first group waits for a start that does not fork the executable,
 which is a change to how the tool starts a child. The others do not go
