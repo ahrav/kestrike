@@ -231,10 +231,14 @@ fn judge_in(
         Ok(catalog) => catalog,
         Err(reason) => return Verdict::Inconclusive(reason),
     };
+    // A claim on a retained set rests on the facts that count, so the ledger is asked
+    // ahead of the orders. Its failure keeps its place behind those of the custody.
+    let ledger = judge_ledger(all, &mut activations);
+    let counted = ledger.as_deref().unwrap_or_default();
     // One order that bears out a key's retained sets is a legal order of its
     // operations, so the key search is asked where no such order stands.
     let retained = in_order(all.iter().copied().chain(ended.iter()));
-    let joined = Joined::of(&retained, log, joint, keep.is_some());
+    let joined = Joined::of(&retained, counted, log, joint, keep.is_some());
     let unjoined = |key, ops: &[&Row], constrain: ConstraintsOf<'_>| {
         if joined.bears_out(key) {
             return Ok(Ok(()));
@@ -248,7 +252,7 @@ fn judge_in(
     };
     let judged = judge_deliveries(&live, &catalog, geometry, &mut activations)
         .and_then(|()| judge_custody(&live, &mut activations, ends))
-        .and_then(|()| judge_ledger(all, &mut activations))
+        .and_then(|()| ledger)
         .and_then(|_| judge_retention(&retained, log, &joined, &mut activations));
     if let Some(keep) = keep {
         *keep = Some(joined);

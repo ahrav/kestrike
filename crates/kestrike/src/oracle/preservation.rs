@@ -204,7 +204,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             let observed = |fact| observed(&rows, &counted, &log, activation, entry, fact);
             let speaks = |at| !unanswered(&live, entry, at).is_empty();
             let bound_by = observed(DurableFact::Binding);
-            let excluded_by = observed(DurableFact::RecoveryExclusion);
+            let removed_by = removed(&rows, &counted, &live, &log, activation, entry);
             let mut forbids = facts(&rows, activation, entry, DurableFact::RecoveryExclusion);
             let named = |of: &&Member| (of.activation, of.capture) == (index, entry.responded);
             let of = joined.claims().find(named);
@@ -220,13 +220,14 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     rule: rule!(EXCLUSION_REVIVED),
                 }));
             }
-            if let Some(excluded) = excluded_by.filter(|_| speaks(activation.at)) {
-                let disputes = |bound: Observed| bound.fence >= excluded.fence && speaks(bound.at);
+            if let Some(removed) = removed_by {
+                let disputes = |bound: Observed| bound.fence >= removed.fence && speaks(bound.at);
                 if bound_by.is_some_and(disputes) {
                     unknown = unknown.or(doubt);
                 }
             } else if always
-                || bound_by.is_some_and(|read| bound(&rows, &live, &log, index, entry, read))
+                || bound_by
+                    .is_some_and(|read| bound(&rows, &counted, &live, &log, index, entry, read))
             {
                 members.push(entry);
             } else {
@@ -300,9 +301,28 @@ fn facts<'r>(
 /// and the fence that it was read behind, which is the first tenure activated behind
 /// the row.
 #[derive(Debug, Clone, Copy)]
-struct Observed {
+pub(super) struct Observed {
     at: Ordinal,
     fence: Tenure,
+}
+
+/// The observation that captured `entry` was removed ahead of `activation`: an
+/// exclusion of it that is evidence of the activation's load ([`observed`]), where an
+/// unanswered invalidation of the key was invoked ahead of the activation too. Such an
+/// entry is no member of the account, and the retention check asks a tenure that left
+/// it out for no restore of it, whatever versions the invalidation names: an owner
+/// removes an entry below the interval as well.
+pub(super) fn removed(
+    rows: &[&Row],
+    counted: &[&Row],
+    live: &[&Row],
+    log: &ActivationLog,
+    activation: &Activation,
+    entry: &Row,
+) -> Option<Observed> {
+    let fact = DurableFact::RecoveryExclusion;
+    observed(rows, counted, log, activation, entry, fact)
+        .filter(|_| !unanswered(live, entry, activation.at).is_empty())
 }
 
 /// The latest observation of `fact` on captured `entry` that is evidence of
@@ -358,6 +378,7 @@ fn unanswered<'r>(live: &[&'r Row], entry: &Row, at: Ordinal) -> Vec<&'r Row> {
 /// removed nothing and the entry stays owed.
 fn bound(
     rows: &[&Row],
+    counted: &[&Row],
     live: &[&Row],
     log: &ActivationLog,
     index: usize,
@@ -369,7 +390,7 @@ fn bound(
     if settled.is_empty() {
         return false;
     }
-    let known = refusing(rows, log, entry.key(), &|row| among(&settled, row));
+    let known = refusing(rows, counted, log, entry.key(), &|row| among(&settled, row));
     let held = |of: &Member| (of.activation, of.capture) == (index, entry.responded) && of.always;
     known.iter().any(held)
 }

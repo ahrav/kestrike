@@ -46,7 +46,10 @@
 //!   no order explains the entry. It is a member as well, since the cut holds it, and
 //!   no effect takes it out.
 //! - The tenure restores each member from the cut, unless recorded damage accounts
-//!   for its loss ([`damages`]). A member that the tenure evicts ahead of its first
+//!   for its loss ([`damages`]), or the rows record ahead of the activation that the
+//!   entry was removed ([`removed`]) and the tenure left it out: no row of it finds
+//!   the entry or ends it. Such a removal is no damage, and the capture keeps its
+//!   place in the order. A member that the tenure evicts ahead of its first
 //!   restore from the cut is a stale refusal standing in for a recorded eviction.
 //! - An entry whose landing carries the witness is live-only: its provider read
 //!   untrusted, so the publication stored no portable expiry and no load can honor
@@ -156,6 +159,7 @@ use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::key_model::expired;
 use super::obligation::Obligation;
 use super::outcome::{LoadCause, Outcome};
+use super::preservation::removed;
 use super::retention_order::{Claim, Dropped, Failure, Kept, Member, Orders, orders};
 use super::row::Row;
 use super::tenure::{Activation, ActivationLog};
@@ -619,12 +623,13 @@ impl Joined {
     /// claim's membership is read from every order of its key.
     pub(super) fn of(
         rows: &[&Row],
+        counted: &[&Row],
         log: &ActivationLog,
         budget: &mut SearchBudget,
         account: bool,
     ) -> Self {
         let drops = drops(rows, log);
-        let keys = each_key(rows, log, &drops, None, |orders| {
+        let keys = each_key(rows, counted, log, &drops, None, |orders| {
             orders.judge(budget, account)
         });
         Self { drops, keys }
@@ -689,12 +694,15 @@ fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
 /// account read, so a search of them stops nowhere that the account's did not.
 pub(super) fn refusing(
     rows: &[&Row],
+    counted: &[&Row],
     log: &ActivationLog,
     key: Option<KeyId>,
     refuses: &dyn Fn(&Row) -> bool,
 ) -> Vec<Member> {
     let drops = drops(rows, log);
-    let keys = each_key(rows, log, &drops, key, |orders| orders.refusing(refuses));
+    let keys = each_key(rows, counted, log, &drops, key, |orders| {
+        orders.refusing(refuses)
+    });
     Joined { drops, keys }.claims().copied().collect()
 }
 
@@ -735,6 +743,7 @@ fn judge_starts(
 /// started a tenure, which can use the entry of a live-only landing.
 fn each_key(
     rows: &[&Row],
+    counted: &[&Row],
     log: &ActivationLog,
     drops: &[(Activation, Ordinal)],
     of: Option<KeyId>,
@@ -814,7 +823,7 @@ fn each_key(
         answered
     });
     let restarts: Vec<Row> = restarts.collect();
-    let claims = claims(rows, log, drops);
+    let claims = claims(rows, counted, &live, log, drops);
     let drops = drops.iter().filter_map(|&(activation, at)| {
         Some(Dropped {
             tenure: activation.tenure,
@@ -868,6 +877,8 @@ fn each_key(
 /// captured ahead of it, and none where its own tenure dropped the cut.
 fn claims<'r>(
     rows: &[&'r Row],
+    counted: &[&Row],
+    live: &[&Row],
     log: &ActivationLog,
     drops: &[(Activation, Ordinal)],
 ) -> Vec<Claim<'r>> {
@@ -879,19 +890,31 @@ fn claims<'r>(
         };
         let captured = captured_in(rows, activation, cut);
         for &entry in &captured {
-            let restored = rows.iter().any(|row| {
-                row.kind == ActionKind::Restore
-                    && row.records_event()
+            let mut in_tenure = rows.iter().filter(|row| {
+                row.records_event()
                     && log.tag(row) == activation.tenure
-                    && row.cut == Some(cut)
-                    && row.key() == entry.key()
+                    && row.acquired_key() == entry.key()
                     && row.label == entry.label
+            });
+            let restored = (in_tenure.clone())
+                .any(|row| row.kind == ActionKind::Restore && row.cut == Some(cut));
+            // A removal accounts for an entry that the tenure left out. One that a lookup
+            // of the tenure found, or that ended there, was not left out.
+            let held = in_tenure.any(|row| {
+                matches!(
+                    row.kind,
+                    ActionKind::Lookup
+                        | ActionKind::Evict
+                        | ActionKind::Expire
+                        | ActionKind::VisibilityEnded
+                )
             });
             claims.push(Claim {
                 activation: index,
                 entry,
                 restored,
-                excused: excused(rows, log, activation, entry, &captured),
+                excused: (!held && removed(rows, counted, live, log, activation, entry).is_some())
+                    || excused(rows, log, activation, entry, &captured),
             });
         }
     }
