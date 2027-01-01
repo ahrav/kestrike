@@ -63,8 +63,10 @@ const HELP: &str = "usage: verify-receipts [options] {admit,receipt,credit,aggre
     from a package's files in the checkout and the admission reads them there, so an entry that\n\
     Git does not track, an ignored one among them, at or under crates/NAME/src,\n\
     crates/NAME/tests, crates/NAME/Cargo.toml or crates/NAME/build.rs, or at a name above\n\
-    them, is exit 2. So is an entry there that is named .git, leads to a directory by a link, or\n\
-    is no file, directory or link. So is a link of HEAD whose target is absolute, passes above\n\
+    them, is exit 2. The lane checks the names that Git lists; row also refuses a warning of\n\
+    Git's listing and, in its own checkout, an entry there that is named .git, leads to a\n\
+    directory by a link, or is no file, directory or link; an empty directory counts for\n\
+    neither. Exit 2 as well is a link of HEAD whose target is absolute, passes above\n\
     the top or names no regular file or directory of HEAD. An exact test is held to an ok\n\
     outcome in the lane's receipt and under the judge's own target in the lane's run, the\n\
     library's for lib; a target that HEAD's package does not hold, or whose test executable's\n\

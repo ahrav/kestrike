@@ -38,10 +38,18 @@ pub(super) fn checkout(lane: &Lane, name: &str) -> PathBuf {
     git(lane, &root, &["init", "-q", "-b", "main", "--template="]);
     fs::write(root.join("tracked.txt"), "tracked\n").expect("the tracked file is written");
     fs::write(root.join(".gitignore"), "evidence/\n").expect("the ignore rule is written");
+    git(lane, &root, &["add", "-A"]);
+    git(lane, &root, &["commit", "-q", "-m", "the lane's commit"]);
+    root
+}
+
+/// A repository by [`checkout`] with one package, which tracks a build script under a name of another case.
+fn packaged(lane: &Lane, name: &str) -> PathBuf {
+    let root = checkout(lane, name);
     fs::create_dir_all(root.join("crates/part")).expect("the package is made");
     fs::write(root.join("crates/part/Build.rs"), "").expect("the tracked file is written");
     git(lane, &root, &["add", "-A"]);
-    git(lane, &root, &["commit", "-q", "-m", "the lane's commit"]);
+    git(lane, &root, &["commit", "-q", "-m", "a package"]);
     root
 }
 
@@ -92,6 +100,30 @@ fn a_lane_in_a_checkout_at_one_commit_records_that_commit_and_passes_its_check()
         "{step:?}"
     );
     assert_eq!(record(&root), Some(format!("{head}\n")));
+}
+
+/// The listings that go by the repository's ignore rules take its own say of case, so a rule written in another
+/// case keeps a build cache out of them. A stale `.git` in a tracked package has Git list each file below the
+/// package, and the cache among them is no input.
+#[test]
+fn an_ignored_cache_passes_by_the_repository_s_own_case_and_beside_a_stale_mark_of_git() {
+    let lane = Lane::new();
+    for (name, stale) in [("folded-rule", false), ("stale-mark", true)] {
+        let root = packaged(&lane, name);
+        git(&lane, &root, &["config", "core.ignoreCase", "true"]);
+        made(&root.join(".git/info"));
+        fs::write(root.join(".git/info/exclude"), "TARGET/\n").expect("the rule");
+        fs::create_dir_all(root.join("crates/part/target")).expect("the cache");
+        fs::write(root.join("crates/part/target/made"), "").expect("the cache's file");
+        if stale {
+            fs::write(root.join("crates/part/.git"), "no repository\n").expect("the mark");
+        }
+        let head = git(&lane, &root, &["rev-parse", "HEAD"]);
+        let step = ran(&lane, &root, ":");
+        let shown = (step.code, step.stdout.as_str(), step.stderr.as_str());
+        assert_eq!(shown, (Some(0), "", ""), "{name}: {step:?}");
+        assert_eq!(record(&root), Some(format!("{head}\n")), "{name}");
+    }
 }
 
 #[test]
@@ -241,12 +273,16 @@ fn each_git_read_of_the_lane_s_commit_runs_under_a_deadline() {
     assert_eq!(record(&stalled), None);
 }
 
-/// The lane filters the listings of Git twice. A filter that fails has read nothing: the start writes no record, and
+/// The lane filters the listings of Git three times. A filter that fails has read nothing: the start writes no record, and
 /// the check fails the lane, as where Git itself fails.
 #[test]
 fn a_filter_of_the_listings_that_fails_is_no_clean_checkout() {
     let lane = Lane::new();
-    for (name, words) in [("entries", "*^H*"), ("settings", "*cargo*")] {
+    for (name, words) in [
+        ("entries", "*^H*"),
+        ("settings", "*cargo*"),
+        ("inputs", "*src*"),
+    ] {
         let why = "the checkout's status or index does not read";
         let broken =
             format!("grep() {{ [[ \"$*\" != {words} ]] || return 2; command grep \"$@\"; }}\n");
@@ -278,7 +314,7 @@ fn a_filter_of_the_listings_that_fails_is_no_clean_checkout() {
 fn no_listing_of_the_lane_s_commit_walks_a_build_cache() {
     const CACHE: u64 = 64;
     let lane = Lane::new();
-    let root = checkout(&lane, "cached");
+    let root = packaged(&lane, "cached");
     made(&root.join(".git/info"));
     fs::write(root.join(".git/info/exclude"), "target/\n").expect("the rule");
     for package in ["part", "gone"] {
@@ -382,15 +418,24 @@ fn a_start_that_is_no_checkout_at_one_commit_records_none() {
 }
 
 #[test]
-fn a_trace_of_git_on_standard_error_fails_no_check_of_an_unchanged_checkout() {
+fn a_trace_or_a_path_mode_of_git_from_the_caller_fails_no_check_of_an_unchanged_checkout() {
     let lane = Lane::new();
-    let root = checkout(&lane, "traced");
-    let head = git(&lane, &root, &["rev-parse", "HEAD"]);
-    let step = started(&lane, &root, &program(":"), &[("GIT_TRACE", "1")]);
-    assert_eq!((step.code, step.stdout.as_str()), (Some(0), ""), "{step:?}");
-    assert_eq!(record(&root), Some(format!("{head}\n")));
+    for (name, variable) in [
+        ("traced", "GIT_TRACE"),
+        ("globbed", "GIT_GLOB_PATHSPECS"),
+        ("folded", "GIT_ICASE_PATHSPECS"),
+    ] {
+        let root = checkout(&lane, name);
+        let head = git(&lane, &root, &["rev-parse", "HEAD"]);
+        let step = started(&lane, &root, &program(":"), &[(variable, "1")]);
+        let shown = (step.code, step.stdout.as_str());
+        assert_eq!(shown, (Some(0), ""), "{name}: {step:?}");
+        assert_eq!(record(&root), Some(format!("{head}\n")), "{name}");
+    }
 }
 
+/// The row `raw-byte` shows that a quoted name comes through the filter of the metadata files, and no more. The row
+/// `another-case` needs a file system that tells names apart by case, and holds nothing on another.
 #[test]
 fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check() {
     let lane = Lane::new();
@@ -427,18 +472,24 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
         ),
         (
             "beside-the-inputs",
-            "echo > crates/part/notes.rs",
+            "mkdir -p crates/part && echo > crates/part/notes.rs",
             "git ls-files marks an entry as other than a plain tracked file, ? crates/part/notes.rs",
         ),
         (
             "linked-package",
-            "mkdir -p .git/info && echo /crates/ > .git/info/exclude && ln -s part crates/linked",
+            "mkdir -p .git/info crates/part && echo /crates/ > .git/info/exclude && ln -s part crates/linked",
             "git ls-files marks an entry as other than a plain tracked file, ? crates/linked",
         ),
         (
             "own-repository",
             "mkdir -p .git/info && echo /crates/ > .git/info/exclude && git init -q crates/own",
             "git ls-files marks an entry as other than a plain tracked file, ? crates/own/",
+        ),
+        (
+            "repository-of-packages",
+            "mkdir -p .git/info crates/part/src && echo /crates/ > .git/info/exclude && git init -q crates \
+             && echo > crates/part/src/extra.rs",
+            "git ls-files marks an entry as other than a plain tracked file, ? crates/",
         ),
         (
             "another-case",
@@ -483,18 +534,25 @@ fn a_change_that_git_s_status_leaves_out_records_no_commit_and_fails_the_check()
             "git ls-files marks an entry as other than a plain tracked file, ? part/.cargo/",
         ),
     ] {
+        let fresh = |root: &str| match name {
+            "another-case" => packaged(&lane, root),
+            _ => checkout(&lane, root),
+        };
         let shown = |root: &Path| {
             let words = ["status", "--porcelain", "--untracked-files=no"];
             assert_eq!(git(&lane, root, &words), "", "{name}: Git's status alone");
         };
-        let hidden = checkout(&lane, name);
+        let hidden = fresh(name);
+        if name == "another-case" && hidden.join("crates/part/build.rs").exists() {
+            continue;
+        }
         let step = started(&lane, &hidden, &format!("{hide}\n{}", program(":")), &[]);
         assert_eq!((step.code, step.stdout.as_str()), (Some(0), ""), "{step:?}");
         assert!(step.stderr.ends_with(&format!(": {why}\n")), "{step:?}");
         assert_eq!(record(&hidden), None, "{name}");
         shown(&hidden);
 
-        let later = checkout(&lane, &format!("{name}-later"));
+        let later = fresh(&format!("{name}-later"));
         let started_on = git(&lane, &later, &["rev-parse", "HEAD"]);
         let step = ran(&lane, &later, hide);
         let reason = format!(
