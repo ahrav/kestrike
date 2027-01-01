@@ -1,6 +1,7 @@
 mod bound;
 mod ceiling;
 mod command;
+mod full;
 mod pairs;
 pub(super) mod rows;
 mod series;

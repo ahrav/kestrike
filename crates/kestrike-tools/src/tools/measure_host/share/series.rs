@@ -4,10 +4,13 @@ use crate::measure::input;
 use crate::measure::reader::{self, Value};
 use crate::measure::sha256;
 use crate::measure::workload::Workload;
+use crate::tools::measure_composed::member::split;
 
 const FILE_MAX_BYTES: u64 = 1 << 26;
 const FORM: u64 = 1;
 const BURST_LEAST_S: u64 = 5;
+/// The series' word for a volume that its owner filled and evicts from.
+pub(super) const FULL: &str = "full";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in super::super) enum Metric {
@@ -133,9 +136,19 @@ pub(super) struct Side {
     pub(super) first_us: u64,
 }
 
+/// `full` holds, in a series of the condition `FULL`, one entry for each owner: its record of a full side, or
+/// `None` where the series names none.
 pub(super) struct Cache {
     pub(super) side: Side,
     pub(super) busy: Vec<Doc>,
+    pub(super) full: Vec<Option<Doc>>,
+}
+
+/// The raw point over the span as the cache left it, read behind the cache side of the pair `pair`, counted
+/// from 1.
+pub(super) struct Left {
+    pub(super) record: Doc,
+    pub(super) pair: u64,
 }
 
 pub(super) struct Pair {
@@ -154,9 +167,12 @@ pub(super) struct Series {
     pub(super) commit: String,
     pub(super) executable: String,
     pub(super) workload: Workload,
+    /// The SHA-256 of the workload file's bytes, its composition member included.
+    pub(super) workload_sha256: String,
     pub(super) sizes: Workload,
     pub(super) sweeps: Vec<Doc>,
     pub(super) point: Option<Side>,
+    pub(super) left: Option<Left>,
     pub(super) set: u64,
     pub(super) pairs: Vec<Pair>,
 }
@@ -174,6 +190,7 @@ impl Series {
 struct Reader<'r> {
     dir: &'r Path,
     doc: Doc,
+    full: bool,
 }
 
 impl Reader<'_> {
@@ -214,9 +231,17 @@ impl Reader<'_> {
         }
     }
 
-    fn workload(&self, path: &str) -> Result<Workload, String> {
+    /// A `composed` file is read with its composition member cut, as `measure-composed` reads it.
+    fn workload(&self, path: &str, composed: bool) -> Result<(Workload, String), String> {
         let (name, bytes) = self.bytes(path)?;
-        Workload::read(&bytes).map_err(|refusal| format!("{name}: {refusal}"))
+        let digest = sha256::hex(&bytes);
+        let plain = match composed {
+            true => split(&bytes).map(|split| split.plain.into_bytes()),
+            false => Ok(bytes),
+        };
+        let plain = plain.map_err(|why| format!("{name}: {why}"))?;
+        let read = Workload::read(&plain).map_err(|refusal| format!("{name}: {refusal}"))?;
+        Ok((read, digest))
     }
 
     fn side(&self, path: &str, word: Option<&str>) -> Result<Option<Side>, String> {
@@ -224,7 +249,11 @@ impl Reader<'_> {
             return Ok(None);
         }
         let instants = ["conditioned_us", "released_us", "first_us"];
-        let more = if word.is_none() { &["busy"][..] } else { &[] };
+        let more = match (word, self.full) {
+            (Some(_), _) => &[][..],
+            (None, false) => &["busy"][..],
+            (None, true) => &["busy", FULL][..],
+        };
         let own = [&["record", "condition"], &instants[..], more].concat();
         self.doc.exactly(path, &own)?;
         let instant = |name: &str| self.doc.number(&format!("{path}.{name}"));
@@ -258,7 +287,34 @@ impl Reader<'_> {
         };
         let busy = (0..self.doc.count(&lines)?).map(line);
         let busy = busy.collect::<Result<_, String>>()?;
-        Ok(Some(Cache { side, busy }))
+        let owners = format!("{path}.{FULL}");
+        let owner = |at: usize| {
+            let place = format!("{owners}.{at}");
+            match self.doc.at(&place)? {
+                Value::Null => Ok(None),
+                _ => self.record(&place, None).map(Some),
+            }
+        };
+        let full = match self.full {
+            true => (0..self.doc.count(&owners)?).map(owner).collect(),
+            false => Ok(Vec::new()),
+        };
+        Ok(Some(Cache {
+            side,
+            busy,
+            full: full?,
+        }))
+    }
+
+    fn left(&self) -> Result<Option<Left>, String> {
+        if !self.full || *self.doc.at("left")? == Value::Null {
+            return Ok(None);
+        }
+        self.doc.exactly("left", &["record", "pair"])?;
+        Ok(Some(Left {
+            record: self.record("left.record", Some("point"))?,
+            pair: self.doc.number("left.pair")?,
+        }))
     }
 
     fn pair(&self, at: usize, metric: Metric) -> Result<Pair, String> {
@@ -299,8 +355,10 @@ impl Series {
             "ceiling",
             "pairs_set",
             "pairs",
+            "left",
         ];
-        doc.exactly("", &keys)?;
+        let full = doc.text("condition")? == FULL;
+        doc.exactly("", &keys[..keys.len() - usize::from(!full)])?;
         doc.exactly("build", &["commit", "executable_sha256"])?;
         doc.exactly("ceiling", &["sweeps", "point"])?;
         if doc.number("form")? != FORM {
@@ -321,11 +379,12 @@ impl Series {
             .1;
         let parent = path.parent().filter(|dir| !dir.as_os_str().is_empty());
         let dir = parent.unwrap_or(Path::new("."));
-        let reader = Reader { dir, doc };
+        let reader = Reader { dir, doc, full };
         let doc = &reader.doc;
         let sweeps = 0..doc.count("ceiling.sweeps")?;
         let sweeps = sweeps.map(|at| reader.record(&format!("ceiling.sweeps.{at}"), Some("sweep")));
         let pairs = (0..doc.count("pairs")?).map(|at| reader.pair(at, metric));
+        let (workload, workload_sha256) = reader.workload("workload", full)?;
         Ok(Series {
             name: name.to_owned(),
             sha256: doc.sha256.clone(),
@@ -335,10 +394,12 @@ impl Series {
             condition: doc.text("condition")?.to_owned(),
             commit: doc.text("build.commit")?.to_owned(),
             executable: doc.text("build.executable_sha256")?.to_owned(),
-            workload: reader.workload("workload")?,
-            sizes: reader.workload("sizes")?,
+            workload,
+            workload_sha256,
+            sizes: reader.workload("sizes", false)?.0,
             sweeps: sweeps.collect::<Result<_, _>>()?,
             point: reader.side("ceiling.point", Some("point"))?,
+            left: reader.left()?,
             set: doc.number("pairs_set")?,
             pairs: pairs.collect::<Result<_, _>>()?,
         })

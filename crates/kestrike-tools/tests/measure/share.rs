@@ -23,6 +23,8 @@ const LARGE: f64 = 2.0;
 const WRITES: f64 = 3.0;
 const SPREAD: [f64; 10] = [0.90, 0.92, 0.94, 0.91, 0.95, 0.93, 0.89, 0.96, 0.92, 0.94];
 
+mod full;
+
 type Edit = fn(&str, String) -> String;
 
 #[derive(Clone)]

@@ -1,7 +1,7 @@
 use super::super::record::or_null;
 use super::super::unit::{Refusal, listed};
 use super::bound::{Interval, mean};
-use super::pairs::{Judged, summed, unread};
+use super::pairs::{Judged, PAIRS_LEAST, summed, unread};
 use super::series::{Cache, Doc, Load, Metric, Series, Side};
 use crate::measure::tape::quoted;
 use crate::measure::workload::CONCURRENCY_MAX;
@@ -16,6 +16,7 @@ const ROUNDING: f64 = 1e-9;
 const PRINTED: f64 = 1e6;
 const NANOS: f64 = 1_000.0;
 const MICROS: f64 = 1_000_000.0;
+const PRESSED: &str = "missed, by pressure";
 
 #[derive(Clone, Copy, PartialEq)]
 enum Figure {
@@ -104,7 +105,11 @@ impl Judged {
 
     fn read(&self, figure: Figure, at: usize) -> Result<Option<Read>, String> {
         let (raw, cache) = self.sides(at);
-        let (raw, cache) = (&raw.record, &cache.side.record);
+        self.read_of(figure, &raw.record, &cache.side.record)
+    }
+
+    /// `read_of` holds the host's record `cache` against the raw point `raw`.
+    fn read_of(&self, figure: Figure, raw: &Doc, cache: &Doc) -> Result<Option<Read>, String> {
         let (phase, _) = self.series.phase();
         let (cache, [raw, slowest], intended) = match figure {
             Figure::Rate => {
@@ -294,10 +299,50 @@ fn decimal(value: Option<f64>) -> String {
     or_null(value.map(|value| format!("{value:.6}")))
 }
 
+/// The printed bound holds at 95 percent: an upper one is rounded up and a lower one down.
+fn printed(figure: Figure, held: Interval) -> f64 {
+    match figure {
+        Figure::Latency { .. } => ((held.high - ROUNDING) * PRINTED).ceil() / PRINTED,
+        Figure::Rate | Figure::Delivered => ((held.low + ROUNDING) * PRINTED).floor() / PRINTED,
+    }
+}
+
+impl Judged {
+    /// `left` returns the row's member of the left state for a series of the condition `full`: the cache
+    /// sides that ran whole over the one raw point of the span as the cache left it. Its bound takes
+    /// `PAIRS_LEAST` sides or more, and the member closes no state.
+    fn left(&self, figure: Figure) -> Result<Option<String>, Refusal> {
+        let Some(full) = &self.full else {
+            return Ok(None);
+        };
+        let raw = self.series.left.as_ref().map(|left| &left.record);
+        let raw = raw.filter(|_| matches!(full.left, Some(Ok(_))));
+        let Some(raw) = raw else {
+            return Ok(Some("null".to_owned()));
+        };
+        let caches = full.sound.iter();
+        let caches = caches.filter_map(|at| self.series.pairs[*at].cache.as_ref());
+        let reads = caches.map(|cache| self.read_of(figure, raw, &cache.side.record));
+        let reads = reads.collect::<Result<Vec<_>, _>>().map_err(unread)?;
+        let reads = reads.into_iter().collect::<Option<Vec<_>>>();
+        let Some(reads) = reads.filter(|reads| !reads.is_empty()) else {
+            return Ok(Some("null".to_owned()));
+        };
+        let ratios: Vec<f64> = reads.iter().map(|read| read.ratio).collect();
+        let bound = (ratios.len() >= PAIRS_LEAST).then(|| Interval::of(&ratios));
+        Ok(Some(members([
+            ("sides", ratios.len().to_string()),
+            ("ratio", decimal(Some(mean(&ratios)))),
+            ("bound", decimal(bound.map(|held| printed(figure, held)))),
+        ])))
+    }
+}
+
 impl Judged {
     fn barred(&self, figure: Figure) -> Result<Vec<String>, Refusal> {
+        let characterized = self.series.characterized(self.build.as_ref());
         if !matches!(figure, Figure::Latency { .. }) {
-            return Ok(Vec::new());
+            return Ok(characterized.into_iter().collect());
         }
         let road = self.ceiling.settings.get("road") == "kernel";
         let road = road.then(|| {
@@ -310,7 +355,7 @@ impl Judged {
         let short = short.map(|low| {
             format!("load not served: the bound of delivered is {low:.4}, under {SERVED}")
         });
-        Ok(road.into_iter().chain(short).collect())
+        Ok(characterized.into_iter().chain(road).chain(short).collect())
     }
 }
 
@@ -322,7 +367,13 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
     };
     let mut barred = judged.barred(figure)?;
     let stands = interval.filter(|_| barred.is_empty());
-    let word = |bar: f64| stands.map_or("no verdict", |held| state(figure, held, bar));
+    let pressed = judged.full.as_ref().and_then(|full| full.pressed.as_ref());
+    let pressed = pressed.filter(|_| matches!(figure, Figure::Latency { .. }));
+    let word = |bar: f64| match (stands, pressed) {
+        (None, _) => "no verdict",
+        (Some(_), Some(_)) => PRESSED,
+        (Some(held), None) => state(figure, held, bar),
+    };
     let states = bars.iter().map(|(name, bar)| {
         let of = if word(*bar) == "met" && judged.trial() {
             ", of a trial"
@@ -331,10 +382,8 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
         };
         (*name, quoted(&format!("{}{of}", word(*bar))))
     });
-    let bound = interval.map(|[held, _]| match figure {
-        Figure::Latency { .. } => ((held.high - ROUNDING) * PRINTED).ceil() / PRINTED,
-        Figure::Rate | Figure::Delivered => ((held.low + ROUNDING) * PRINTED).floor() / PRINTED,
-    });
+    let bound = interval.map(|[held, _]| printed(figure, held));
+    let left = judged.left(figure)?;
     let rates: Vec<f64> = reads.iter().map(|read| read.cache).collect();
     let rated = figure == Figure::Rate && !rates.is_empty();
     let share = rated.then(|| mean(&rates) / judged.ceiling.payload_per_s);
@@ -351,7 +400,7 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
         .then_some("a pair holds no request of this figure");
     barred.splice(..0, judged.unjudged.as_deref().or(empty).map(str::to_owned));
     let unjudged = (!barred.is_empty()).then(|| barred.join("; "));
-    Ok(members([
+    let own = [
         ("commit", quoted(&series.commit)),
         ("executable_sha256", quoted(&series.executable)),
         ("pairs", judged.whole.len().to_string()),
@@ -378,7 +427,10 @@ fn row(judged: &Judged, figure: Figure, limit: &str) -> Result<String, Refusal> 
         ("intended_ratio", decimal(intended.map(|held| mean(&held)))),
         ("journal", judged.stated("journal")),
         ("unjudged", or_null(unjudged.as_deref().map(quoted))),
-    ]))
+    ];
+    Ok(members(
+        own.into_iter().chain(left.map(|left| ("left", left))),
+    ))
 }
 
 pub(super) fn of(judged: &[Judged]) -> Result<Vec<String>, Refusal> {
@@ -429,7 +481,31 @@ pub(super) fn series(judged: &Judged) -> String {
         ])
     });
     let set = |name: &str| quoted(ceiling.settings.get(name));
-    members([
+    let filled = judged.full.as_ref().map(|full| {
+        let left = series.left.as_ref().zip(full.left.as_ref());
+        let left = left.map(|(left, read)| {
+            let rate = read.as_ref().ok().map(|rate| format!("{rate:.0}"));
+            let unread = read.as_ref().err().map(|why| quoted(why));
+            members([
+                ("pair", left.pair.to_string()),
+                ("record", quoted(&left.record.name)),
+                ("payload_bytes_per_s", or_null(rate)),
+                ("unread", or_null(unread)),
+            ])
+        });
+        let in_order = full.in_order.map(|[least, most]| {
+            members([
+                ("least_bytes_per_s", format!("{least:.0}")),
+                ("most_bytes_per_s", format!("{most:.0}")),
+            ])
+        });
+        [
+            ("left", or_null(left)),
+            ("in_order", or_null(in_order)),
+            ("pressure", or_null(full.pressed.as_deref().map(quoted))),
+        ]
+    });
+    let own = [
         ("sha256", quoted(&series.sha256)),
         ("metric", quoted(metric)),
         ("load", quoted(load)),
@@ -463,5 +539,6 @@ pub(super) fn series(judged: &Judged) -> String {
         ("pairs_set", series.set.to_string()),
         ("pairs", judged.whole.len().to_string()),
         ("voids", listed(voids)),
-    ])
+    ];
+    members(own.into_iter().chain(filled.into_iter().flatten()))
 }

@@ -3,11 +3,13 @@ use std::collections::HashMap;
 use super::super::figure::COUNTED_LEAST_US;
 use super::super::unit::{Refusal, refusal};
 use super::ceiling::{Ceiling, OPENED_US, idle, late, made_when_stated, split_as_settled};
-use super::series::{Cache, Doc, Load, Metric, Pair, Series, Side};
+use super::full::Full;
+use super::series::{Cache, Doc, FULL, Load, Metric, Pair, Series, Side};
 use super::settings::{self, Settings};
 use crate::measure::reader::Value;
 
-const PAIRS_LEAST: usize = 10;
+pub(super) const PAIRS_LEAST: usize = 10;
+const CONDITIONS: [&str; 3] = ["fresh", "preconditioned", FULL];
 const UNTRUSTED: &str = "segment-untrusted";
 const SOUND: [&str; 2] = ["segment", "scripted"];
 const RAW_BAND: [f64; 2] = [0.85, 1.15];
@@ -27,7 +29,7 @@ pub(super) struct Fault {
     pub(super) own: bool,
 }
 
-fn fault(word: &str, why: impl Into<String>, own: bool) -> Fault {
+pub(super) fn fault(word: &str, why: impl Into<String>, own: bool) -> Fault {
     Fault {
         word: word.to_owned(),
         why: why.into(),
@@ -42,6 +44,8 @@ pub(super) struct Judged {
     pub(super) whole: Vec<usize>,
     pub(super) voids: Vec<Void>,
     pub(super) unjudged: Option<String>,
+    /// What a series of the condition `full` holds beside its pairs, and `None` for another condition.
+    pub(super) full: Option<Full>,
 }
 
 pub(super) fn unread(why: String) -> Refusal {
@@ -53,21 +57,29 @@ pub(super) fn summed(doc: &Doc, list: &str, member: &str) -> Result<f64, String>
     items.sum()
 }
 
+/// `ended` says how a record's command ended where its exit is another than 0.
+pub(super) fn ended(record: &Doc) -> Result<Option<String>, String> {
+    let (exit, stated) = (record.number("exit")?, record.at("refusal")?);
+    let (name, refusal) = (&record.name, settings::shown(stated));
+    if exit != 0 {
+        return Ok(Some(format!("{name} ended with exit {exit}: {refusal}")));
+    }
+    match stated {
+        Value::Null => Ok(None),
+        _ => Err(format!("{name} reads exit 0 beside the refusal {refusal}")),
+    }
+}
+
 pub(super) fn cut(side: &Side) -> Result<Option<String>, String> {
     for record in [&side.condition, &side.record] {
-        let (exit, stated) = (record.number("exit")?, record.at("refusal")?);
-        let (name, refusal) = (&record.name, settings::shown(stated));
-        if exit != 0 {
-            return Ok(Some(format!("{name} ended with exit {exit}: {refusal}")));
-        }
-        if *stated != Value::Null {
-            return Err(format!("{name} reads exit 0 beside the refusal {refusal}"));
+        if let Some(why) = ended(record)? {
+            return Ok(Some(why));
         }
     }
     Ok(None)
 }
 
-fn extent(record: &Doc) -> Result<[u64; 2], String> {
+pub(super) fn extent(record: &Doc) -> Result<[u64; 2], String> {
     let [begin, end] = match record.at("extent") {
         Ok(_) => ["extent.begin_us", "extent.end_us"],
         Err(_) => ["phases.0.begin_us", "phases.2.end_us"],
@@ -105,7 +117,9 @@ impl Series {
         let mut records = HashMap::new();
         let ran = |side: &&Side| !matches!(cut(side), Ok(Some(_)));
         let sides = sides.flatten().chain(&self.point).filter(ran);
-        for record in sides.flat_map(|side| [&side.record, &side.condition]) {
+        let left = self.left.as_ref().map(|left| &left.record);
+        let named = sides.flat_map(|side| [&side.record, &side.condition]);
+        for record in named.chain(left) {
             if let Some(other) = records.insert(&record.sha256, &record.name) {
                 let why = format!("{} and {other} are one record of two sides", record.name);
                 return Err(refusal("doubled", why));
@@ -121,7 +135,7 @@ impl Series {
         }
     }
 
-    fn short(&self, doc: &Doc, ahead: &str) -> Result<Option<String>, String> {
+    pub(super) fn short(&self, doc: &Doc, ahead: &str) -> Result<Option<String>, String> {
         let short =
             self.load == Load::Saturation && *doc.at(&format!("{ahead}settled"))? == Value::Null;
         let why = || {
@@ -165,7 +179,12 @@ impl Series {
         }))
     }
 
-    fn cache_fault(&self, side: &Side, raw_ran: bool) -> Result<Option<Fault>, String> {
+    pub(super) fn cache_fault(
+        &self,
+        cache: &Cache,
+        raw_ran: bool,
+    ) -> Result<Option<Fault>, String> {
+        let side = &cache.side;
         let record = &side.record;
         if let Some(why) = cut(side)? {
             if side.condition.number("exit")? != 0 {
@@ -186,7 +205,7 @@ impl Series {
         }
         let late = off_time(side, extent(record)?[0]);
         if self.untrusted(side) {
-            let own = self.served_fault(record, raw_ran)?;
+            let own = self.served_fault(cache, raw_ran)?;
             let own = own.filter(|found| found.own);
             let why = "its clock lost a segment, and not each pair's did";
             let why = match &own {
@@ -197,7 +216,7 @@ impl Series {
         }
         match late {
             Some(why) => Ok(Some(fault("late", format!("the cache side: {why}"), true))),
-            None => self.served_fault(record, raw_ran),
+            None => self.served_fault(cache, raw_ran),
         }
     }
 
@@ -249,7 +268,10 @@ impl Series {
         Ok(())
     }
 
-    fn served_fault(&self, record: &Doc, raw_ran: bool) -> Result<Option<Fault>, String> {
+    /// On a full volume the host's count of refused requests holds those that pressure refused, so the
+    /// records of a full side decide there which refusals void the side.
+    fn served_fault(&self, cache: &Cache, raw_ran: bool) -> Result<Option<Fault>, String> {
+        let record = &cache.side.record;
         let (phase, _) = self.phase();
         let number = |name: &str| record.number(&format!("{phase}.{name}"));
         let (all, refused) = (number("requests.all")?, number("requests.refused")?);
@@ -257,7 +279,11 @@ impl Series {
         if all == 0 {
             return Err(format!("{} counts no request in {phase}", record.name));
         }
-        if (u128::from(refused) + u128::from(failed)) * 1_000 > u128::from(all) {
+        if self.full() {
+            if let Some(unfilled) = self.unfilled(cache)? {
+                return Ok(Some(unfilled));
+            }
+        } else if (u128::from(refused) + u128::from(failed)) * 1_000 > u128::from(all) {
             let why = format!("of {all} requests {refused} were refused and {failed} failed");
             return Ok(Some(fault("failed", why, true)));
         }
@@ -298,7 +324,7 @@ impl Series {
             None => Some(absent("raw", false)),
         };
         let cache = match &pair.cache {
-            Some(cache) => self.cache_fault(&cache.side, raw.is_none())?,
+            Some(cache) => self.cache_fault(cache, raw.is_none())?,
             None => {
                 let stopped = raw.as_ref().is_some_and(|fault| fault.word == "cut");
                 let own = pair.raw.is_some() && !(pair.raw_first && stopped);
@@ -371,10 +397,15 @@ impl Series {
             sides.push((raw, settings::raw(name("raw"), raw, self).map_err(unread)?));
             self.whole_run(&name("raw"), raw)?;
         }
-        if let Some(Cache { side: cache, .. }) = &pair.cache
-            && whole(cache).map_err(unread)?
+        if let Some(held) = &pair.cache
+            && whole(&held.side).map_err(unread)?
         {
-            let (ran, own) = (cache.record.text("workload_sha256"), self.workload.sha256());
+            let cache = &held.side;
+            if self.full() {
+                self.owned(&name("cache"), held)?;
+            }
+            let ran = cache.record.text("workload_sha256");
+            let (ran, own) = (ran, self.workload_sha256.as_str());
             let ran = ran.map_err(unread)?;
             if ran != own {
                 let of = name("cache");
@@ -474,10 +505,11 @@ impl Series {
     }
 
     pub(super) fn judged(self) -> Result<Judged, Refusal> {
-        if !["fresh", "preconditioned"].contains(&self.condition.as_str()) {
+        if !CONDITIONS.contains(&self.condition.as_str()) {
             let why = format!("no share is read under the condition {}", self.condition);
             return Err(refusal("condition", why));
         }
+        self.mixed_when_full()?;
         let (named, set) = (self.pairs.len(), self.set);
         if named < PAIRS_LEAST || named as u64 != set {
             let why = format!(
@@ -505,7 +537,9 @@ impl Series {
             let why = "every whole pair ran the same side first".to_owned();
             return Err(refusal("order", why));
         }
+        let full = self.filled(&whole, &ceiling)?;
         let unjudged = self.unjudged(&whole, &voids, &ceiling).map_err(unread)?;
+        let unjudged = unjudged.or_else(|| self.unrepeated(full.as_ref()));
         Ok(Judged {
             series: self,
             ceiling,
@@ -513,6 +547,7 @@ impl Series {
             whole,
             voids,
             unjudged,
+            full,
         })
     }
 

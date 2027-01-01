@@ -25,6 +25,10 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    pub(super) fn named(of: String, held: Vec<(&'static str, String)>) -> Settings {
+        Settings { of, held }
+    }
+
     pub(super) fn get(&self, name: &str) -> &str {
         let found = self.held.iter().find(|(held, _)| *held == name);
         found.map_or("unstated", |(_, value)| value)
@@ -190,7 +194,7 @@ pub(super) fn condition(of: String, record: &Doc, kind: &str) -> Result<Settings
 pub(super) fn declared(series: &Series) -> Settings {
     let of = "the series".to_owned();
     let held = vec![
-        ("condition", series.condition.clone()),
+        ("condition", series.drive_condition().to_owned()),
         ("sizes", sizes(&series.workload)),
     ];
     Settings { of, held }
@@ -278,7 +282,17 @@ pub(super) fn asked_burst(series: &Series, ceiling_per_s: f64) -> String {
 }
 
 pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, String> {
-    let record = &side.record;
+    let found = side.condition.text("condition.name")?;
+    point(of, &side.record, found, series)
+}
+
+/// `found` names the condition of a point that made none itself.
+pub(super) fn point(
+    of: String,
+    record: &Doc,
+    found: &str,
+    series: &Series,
+) -> Result<Settings, String> {
     let kind = series.workload.kind();
     if numbered(record, kind, "rungs")? != numbered(record, kind, "drives")? {
         return Err(format!("{} holds no one rung for each drive", record.name));
@@ -308,7 +322,7 @@ pub(super) fn raw(of: String, side: &Side, series: &Series) -> Result<Settings, 
     let mut held = machine(record, kind)?;
     let own = record.text("condition.name")?;
     let named = match own {
-        AS_FOUND => side.condition.text("condition.name")?.to_owned(),
+        AS_FOUND => found.to_owned(),
         own => format!("{own}, which the point made itself"),
     };
     held.extend([
@@ -358,15 +372,20 @@ fn planned(workload: &Workload, series: &Series, seed: u64) -> Result<String, St
     Ok(format!("{seconds} seconds"))
 }
 
-pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings, String> {
-    let (record, workload) = (&side.record, &series.workload);
-    let kind = workload.kind();
-    let named = drives((record, kind), "owners", |path| {
+/// `owned` names the drive of each owner of a host's record by its serial and the number of its node.
+pub(super) fn owned(record: &Doc, kind: &str) -> Result<Vec<String>, String> {
+    drives((record, kind), "owners", |path| {
         let node = record.text(&format!("{path}.namespace"))?;
         let number = namespace(node);
         let number = number.ok_or(format!("{} names the node {node}", record.name))?;
         Ok(format!(" namespace {number}"))
-    })?;
+    })
+}
+
+pub(super) fn cache(of: String, side: &Side, series: &Series) -> Result<Settings, String> {
+    let (record, workload) = (&side.record, &series.workload);
+    let kind = workload.kind();
+    let named = owned(record, kind)?;
     let (phase, word) = series.phase();
     let own = record.text(&format!("{phase}.phase"))?;
     let serials = |list: &str| drives((record, kind), list, |_| Ok(String::new()));

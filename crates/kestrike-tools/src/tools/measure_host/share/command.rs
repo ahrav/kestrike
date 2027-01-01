@@ -60,12 +60,31 @@ holds no judged saturation of the build. A mix never reads owner-thread. Paced r
 one_queue_bytes_per_s is the best rate of the slowest drive's climb on one queue. On nvme the cache writes a
 large object's second piece ahead of its first and the raw side writes in order, so a p99 of hits can differ
 by that alone.
+A series of the condition full is of the metric mixed, on a volume that its owner filled and evicts from. Its
+workload file ends with the composition member of measure-composed, its drive's condition is preconditioned,
+and each cache side names under full, beside the host's record, one record of measure-composed record for
+each owner, or null for an owner that left none, which voids the pair as absent. That record names the side: its drive by serial and
+namespace, boot, commit and executable, shape, span, seed and workload digest, with the words of its clock
+and journal. A record that lacks one of them, or that states another than the host's record of the side, is
+refused, and so is a seed that the workload file does not list. The series names under left the raw point
+over the span as the cache left it, read once behind the first cache side that ran whole and ahead of the
+next side's condition, with that pair's number, or null. Each row then holds left: the count of whole cache
+sides, their ratio to that one point and its bound from ten sides on. left closes no state. The series' entry
+states left, the least and the most payload rate of the raw sides in order, and pressure. Where the most of
+those raw sides gives more than 1.03 of the least the state is not repeatable: no verdict, with both rates.
+A cache side of another journal than open or another clock than segment reads characterization: its rows
+print their figures and both words, and give no verdict. Of a full side's phase the record counts requests,
+refused by cause and failed. The refusals by pressure, which are the causes that a phase of fills may count,
+void nothing, and a latency row reads missed, by pressure where they pass 1 in 1,000 of the requests of one
+whole cache side. The other refused and the failed requests void the side past 1 in 1,000. The two counts
+are held apart, each to its own share.
 A pair is void, by one word: absent, cut, late (a release other than 60 to 61 seconds behind the condition or
 a first request over 10 behind it), failed (more than 1 in 1,000 requests of the phase refused or failed),
 short (a side with under five seconds behind the burst, the cache's own fault where the raw side ran whole), idle (a drive under half of an even
 share, a phase that counts nothing, or a host whose steady had no get due while each owner was offered load), band
 (the raw side outside 0.85 to 1.15 of the ceiling or of the offered load), segment-untrusted (a clock that
-lost a segment in this pair, beside a whole side of the clock segment or scripted), or the word by which
+lost a segment in this pair, beside a whole side of the clock segment or scripted), evicted-nothing (on a
+full volume, an owner whose record counts no eviction in any phase), or the word by which
 measure-host judge refused the cache's
 side. No verdict stands under ten whole pairs, behind two pairs in which the cache's own side was at fault,
 as cache says of each void in the record, where a pair holds no request of the figure, and where the raw
@@ -78,9 +97,10 @@ A refusal prints one word and the reason, for unlike with both sides' settings:
   ceiling    a ceiling that is unsettled, absent or not of the series' drives, a sweep alone whose held rung
              states a load_ahead_s under the series' burst_s, a count that takes in the rung's own
              warm-up, or a point that was paced, late, too short or left a drive idle
-  condition  a condition other than fresh and preconditioned
+  condition  a condition other than fresh, preconditioned and full, or full beside another metric than mixed
   count      under ten pairs, or another count than was set ahead of the first run
-  order      instants against the stated order, or ten or more whole pairs of one order alone
+  order      instants against the stated order, ten or more whole pairs of one order alone, or a left point
+             that stands elsewhere than behind the first whole cache side and ahead of the next condition
   volatile   fills or mixed on a drive that does not report write through
   doubled    two series of one load and build, more than two builds, or one record named by two sides
 A figure is one line SHARE. Exit 0: the record and every line are written whole, whatever the states; with
