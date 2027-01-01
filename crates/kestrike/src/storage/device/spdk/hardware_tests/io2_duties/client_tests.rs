@@ -331,9 +331,11 @@ fn a_request_that_the_client_refuses_for_good_ends_at_its_deadline() {
 /// the owner leaves with no answer stand a microsecond ahead of 7 s behind their start and end failed in the turn that
 /// opens there. The wait is the most that a request stands, and no get's life: with a poll at each of its resends, which the
 /// case leaves out, a get that hears nothing ends behind the last of them. The product's client is given the resends of a
-/// fill's control frame for the same wait, one each 3 ms. It
-/// counts them in 32 bits, so the longest wait that a client is made for is one of 4,294,967,295 resends. A longer one is
-/// refused: a count cut to those bits would be 0 at 3 ms more, and each fill would end at its first resend.
+/// fill's control frame for the same wait, one each 3 ms, and none at the wait's end, where the deadline comes first. Over a
+/// wait of 9 ms with a poll at each of those instants the fill's BEGIN leaves three times, and the fill stands up to 9 ms.
+/// The client counts the resends in 32 bits, so the longest wait that it is made for is one of 4,294,967,295 resends and
+/// the 3 ms behind the last one. A longer one is refused: a count cut to those bits would be 0 there, and each fill would
+/// end at its first resend.
 #[test]
 fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
     const OTHER_US: u64 = 7_000_000;
@@ -344,36 +346,38 @@ fn a_request_is_held_to_the_longest_wait_of_its_own_owner_s_endpoint() {
         plan.host.owner.serve.max_wait_us = wait_us;
         config(&plan.host.owner, places).map(|configured| configured.upload.attempts)
     };
-    assert_eq!(resends(12_884_901_887_999), Ok(4_294_967_295));
-    let why = Cut::new("client: 12884901888000 us of resends of a fill");
-    assert_eq!(resends(12_884_901_888_000), Err(why));
+    assert_eq!(resends(12_884_901_888_000), Ok(4_294_967_295));
+    let why = Cut::new("client: 12884901888001 us of resends of a fill");
+    assert_eq!(resends(12_884_901_888_001), Err(why));
     assert_eq!(resends(OTHER_US), Ok(2_333));
     let objects = Objects {
         seed: SEED,
         classes: &shape.classes,
     };
-    watched_over(&plan, &mut |_| {}, &mut |turn| {
-        let client = &mut *turn.client.borrow_mut();
-        let (at, mut ends) = (now_us(), Vec::new());
-        let end = &mut |flight: Flight, outcome, _| {
-            ends.push((flight.request.op, outcome));
-            Ok(())
-        };
-        client.turn(&mut || Some(at), end).unwrap();
-        if !client.ready() {
-            return false;
-        }
-        let ops = [Op::Fill, Op::Get];
-        for op in ops {
-            client.start((at, at), request(op, 0), objects).unwrap();
-        }
-        for (behind_us, stand) in [(0, 2), (OTHER_US - 1, 2), (OTHER_US, 0)] {
-            client.turn(&mut || Some(at + behind_us), end).unwrap();
-            assert_eq!(client.in_flight(), stand, "{behind_us} us behind the start");
-        }
-        assert_eq!(ends, ops.map(|op| (op, Outcome::Error)));
-        true
-    });
+    let polls = [(0, 2), (OTHER_US - 1, 2), (OTHER_US, 0)];
+    let resent = [(0, 2), (3_000, 2), (6_000, 2), (8_999, 2), (9_000, 0)];
+    for (wait_us, polls, begins) in [(OTHER_US, &polls[..], 2), (9_000, &resent, 3)] {
+        plan.host.owner.serve.max_wait_us = wait_us;
+        standing_over(&plan, &mut |client, at, _| {
+            let mut ends = Vec::new();
+            let end = &mut |flight: Flight, outcome, _| {
+                ends.push((flight.request.op, outcome));
+                Ok(())
+            };
+            let ops = [Op::Fill, Op::Get];
+            for op in ops {
+                client.start((at, at), request(op, 0), objects).unwrap();
+            }
+            for &(behind_us, stand) in polls {
+                client.turn(&mut || Some(at + behind_us), end).unwrap();
+                assert_eq!(client.in_flight(), stand, "{behind_us} us behind the start");
+            }
+            assert_eq!(ends, ops.map(|op| (op, Outcome::Error)));
+            let sent = frames(&client.net, 1).into_iter();
+            let sent = sent.filter(|frame| frame.kind == Kind::PutBegin).count();
+            assert_eq!(sent, begins, "the BEGINs of {wait_us} us");
+        });
+    }
 }
 
 /// A client whose buffers pass what it can number is refused ahead of any arena. Each slot has 32 source buffers and as

@@ -79,7 +79,9 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 /// A get whose owner answers nothing is resent 30 times, behind a first wait of 3 ms that doubles to 24 ms, and then ends
 /// as failed. Those waits come to 693 ms where each poll is on time. A fill's control frame is resent each 3 ms up to the
 /// request's deadline, since the owner can hold a fill in silence until then, while the fill waits for a free run, a write
-/// command or a buffer. The owner of this tree can also answer a repeated PREPARE with its authority while it claims, places
+/// command or a buffer. Its resends are those that fall due ahead of the owner's longest wait, and none at its end, where
+/// the fill's deadline comes first.
+/// The owner of this tree can also answer a repeated PREPARE with its authority while it claims, places
 /// or primes the fill, and the count of the resends starts anew there. The start commit's owner answers one only once the
 /// fill is ready for its data. No outcome rests on such an answer. A resend falls due its whole wait behind the one ahead of
 /// it and once a poll at most, so a stall of the owner's thread spends one resend of a ladder in the poll behind it, and a
@@ -94,7 +96,7 @@ type Wire<'m> = Client<'m, LinkEnd<'m>>;
 pub(super) fn config(owner: &OwnerConfig, places: u32) -> Result<ClientConfig, Cut> {
     let (retry_us, window, wait_us) = (3_000, owner.caps.window, owner.serve.max_wait_us);
     let slots = owner.caps.slots.min(places.saturating_add(2));
-    let attempts = u32::try_from(wait_us / retry_us)
+    let attempts = u32::try_from(wait_us.saturating_sub(1) / retry_us)
         .map_err(|_| Cut::new(format!("client: {wait_us} us of resends of a fill")))?;
     let sources = slots
         .checked_mul(FRAGMENTS)
