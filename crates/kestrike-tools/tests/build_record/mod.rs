@@ -55,15 +55,22 @@ const NAMES: [&str; 7] = [
 /// program refuses every command line and states no revision.
 const COMMIT: &str = "4203e75750356301cee51d23affda72c71fe6414";
 
-/// The stand-in for Cargo. It notes the words of each start and answers the configuration read
-/// with an empty table. For a build it ends 101 where the revision or the build directory it
-/// is given is another than the case's; else it lays the programs that `--bin` names as the
+/// The stand-in for Cargo. It notes the words of each start and the toolchain that rustup would
+/// take from its environment, runs the case's one step `reading` at the configuration read and
+/// answers that read with an empty table. For a build it ends 101 where the revision it is given
+/// is no line of the state's `revision`, or the build directory is another than the target
+/// directory; else it lays the programs that `--bin` names as the
 /// case's state directory holds them, with the rows beside them, runs the case's one step
 /// `during`, and prints a library's artifact message and one for each named program.
 const CARGO: &str = r#"#!/bin/bash
 state=${0%/*}/../state
 printf '%s\n' "$*" >> "$state/words"
+printf '%s\n' "${RUSTUP_TOOLCHAIN-none}" >> "$state/toolchains"
 if [ "$1" = -Zunstable-options ]; then
+    if [ -e "$state/reading" ]; then
+        mv "$state/reading" "$state/read"
+        . "$state/read"
+    fi
     printf '{}\n'
     exit 0
 fi
@@ -75,7 +82,7 @@ while [ "$#" -gt 0 ]; do
     esac
     shift
 done
-[ "${KESTRIKE_SOURCE_REVISION-}" = "$(< "$state/revision")" ] || exit 101
+grep -qxF -e "${KESTRIKE_SOURCE_REVISION-none}" "$state/revision" || exit 101
 [ -n "$directory" ] && [ "${CARGO_BUILD_BUILD_DIR-}" = "$directory" ] || exit 101
 mkdir -p "$directory/release"
 cp "$state"/programs/rows* "$directory/release/"
@@ -104,6 +111,28 @@ for name in "${names[@]}"; do
 done
 printf '{"reason":"build-finished","success":true}\n'
 "#;
+
+/// The pin of the case's checkout: a workflow file with the one line that names a toolchain.
+const WORKFLOW: &str = "env:\n  STABLE: \"1.99.0\"\n";
+
+/// What the stand-in of a failed build prints, on standard error and on standard output.
+const OWN: &str = "cargo s own sentence ";
+const MESSAGE: &str = r#"{"reason":"compiler-message","message":{"rendered":"the cause"}}"#;
+
+/// A step of the stand-in that prints [`MESSAGE`] with a line feed and then [`OWN`], and ends the
+/// build with an error.
+const FAILS: &str = r#"printf '%s\n' '{"reason":"compiler-message","message":{"rendered":"the cause"}}'
+printf 'cargo s own sentence ' >&2
+exit 101
+"#;
+
+/// The sentence of a failed build of `package`, up to the words on what Cargo said.
+fn ended(package: &str) -> String {
+    format!(
+        "the build of {package} failed: cargo build ended with exit status: 101, and what Cargo \
+         said is"
+    )
+}
 
 /// The fixture's directory in the checkout.
 fn fixture() -> PathBuf {
@@ -141,13 +170,17 @@ fn fault(line: &str) -> Said {
 struct Case(Scratch);
 
 impl Case {
-    /// A case whose repository holds the one tracked file and no commit.
+    /// A case whose repository holds the one tracked file and no commit. The workflow file that
+    /// pins the toolchain stands beside it untracked, which no read of the checkout reports, so
+    /// the repository's commit stays the fixture's.
     fn uncommitted(label: &str) -> Self {
         let scratch = Scratch::within(scratch_root(), &format!("build-record-{label}"));
         let case = Self(scratch);
         for name in ["top", "bin", "state", "state/programs", "home"] {
             fs::create_dir(case.path(name)).expect("a directory of the case is made");
         }
+        fs::create_dir_all(case.path("top/.github/workflows")).expect("the directories are made");
+        case.write("top/.github/workflows/agent-checks.yml", WORKFLOW);
         for name in NAMES {
             let laid = case.path(&format!("state/programs/{name}"));
             executable_private(&laid, &programs::text(name));
@@ -215,13 +248,26 @@ impl Case {
     /// The tool's run for the repository with `words` behind its name, under the case's
     /// environment and `set`, with no standard input.
     fn said(&self, words: &[&str], set: &[(&str, &str)]) -> Said {
-        let mut tool = Command::new(BINARY);
+        self.ended(Command::new(BINARY), words, set)
+    }
+
+    /// What `tool`, a command that starts the tool with the words behind its own, leaves for
+    /// `words`.
+    fn ended(&self, mut tool: Command, words: &[&str], set: &[(&str, &str)]) -> Said {
         tool.arg(self.path("top")).arg("build-record").args(words);
         tool.env_clear().envs(self.environment());
         tool.envs(set.iter().copied()).stdin(Stdio::null());
         let done = tool.output().expect("the tool starts");
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
         (done.status.code(), text(&done.stdout), text(&done.stderr))
+    }
+
+    /// The run of [`Case::written`] under a file size limit of four blocks of the shell's
+    /// `ulimit -f`, 2,048 bytes or 4,096.
+    fn limited(&self) -> Said {
+        let mut shell = Command::new("/bin/sh");
+        shell.args(["-c", "ulimit -f 4 && exec \"$@\"", "sh", BINARY]);
+        self.ended(shell, &["write", "--directory", &self.text("built")], &[])
     }
 
     /// The run of `write --directory` with the path `built`.
@@ -238,11 +284,16 @@ impl Case {
         self.write(&path, &text.replacen(from, to, 1));
     }
 
-    /// The words of each start of the stand-in, one start a line, and none where it never
-    /// started.
-    fn words(&self) -> Option<Vec<String>> {
-        let noted = fs::read_to_string(self.path("state/words")).ok()?;
+    /// The lines that the stand-in noted in the file `name` of the state directory, one for each of
+    /// its starts, and none where it never started.
+    fn noted(&self, name: &str) -> Option<Vec<String>> {
+        let noted = fs::read_to_string(self.path(&format!("state/{name}"))).ok()?;
         Some(noted.lines().map(str::to_owned).collect())
+    }
+
+    /// The words of each start of the stand-in.
+    fn words(&self) -> Option<Vec<String>> {
+        self.noted("words")
     }
 
     /// The record's bytes, and none where the build's directory holds no record.
@@ -319,10 +370,117 @@ fn a_whole_run_writes_the_fixture_s_record_byte_for_byte_and_prints_its_digest_a
     assert_eq!(case.words(), Some(words.to_vec()));
 }
 
+/// Each start of Cargo, the configuration read and the three builds, is under the toolchain that
+/// the checkout's workflow pins, where the caller names none and where the caller names that one.
+/// A writer that left the choice to rustup would build a release with the host's default
+/// toolchain, and the stand-in would note `none`. A caller that names another toolchain is
+/// refused at exit 2 ahead of any start of Cargo, and so is a checkout whose workflow pins none
+/// or two: a writer that overrode the caller's choice in silence, or built with no pin, would
+/// start the stand-in.
+#[test]
+fn each_build_of_a_release_starts_under_the_toolchain_that_the_checkout_pins() {
+    for (pin, given) in [
+        ("1.99.0", None),
+        ("1.99.0", Some("1.99.0")),
+        ("1.97.2", None),
+    ] {
+        let case = Case::new("toolchain");
+        let workflow = WORKFLOW.replace("1.99.0", pin);
+        case.write("top/.github/workflows/agent-checks.yml", &workflow);
+        let set = given.map(|given| ("RUSTUP_TOOLCHAIN", given));
+        let words = ["write", "--directory", &case.text("built")];
+        let (status, _, err) = case.said(&words, set.as_slice());
+        assert_eq!((status, err.as_str()), (Some(0), ""), "{pin} {given:?}");
+        let under = case.noted("toolchains");
+        assert_eq!(under, Some(vec![pin.to_owned(); 4]), "{pin} {given:?}");
+    }
+    let workflow =
+        "the workflow .github/workflows/agent-checks.yml pins no single STABLE toolchain";
+    let other = "the environment sets RUSTUP_TOOLCHAIN to another toolchain than 1.99.0, which the \
+                 checkout pins";
+    for (label, text, set, line) in [
+        (
+            "other",
+            WORKFLOW,
+            Some(("RUSTUP_TOOLCHAIN", "stable")),
+            other,
+        ),
+        ("unpinned", "env:\n", None, workflow),
+        ("twice", &WORKFLOW.repeat(2), None, workflow),
+    ] {
+        let case = Case::new(label);
+        case.write("top/.github/workflows/agent-checks.yml", text);
+        let words = ["write", "--directory", &case.text("built")];
+        assert_eq!(case.said(&words, set.as_slice()), fault(line), "{label}");
+        assert_eq!(case.words(), None, "{label}: Cargo did not start");
+        assert!(
+            !case.path("built").exists(),
+            "{label}: no directory is made"
+        );
+    }
+}
+
+/// A build that Cargo ends with an error leaves what Cargo said, and the line names the place. The
+/// stand-in prints one text on each of its streams and ends 101. The run ends 2 with one line that
+/// holds neither text, and writes no record; the directory holds one file of exactly the two
+/// texts, standard error first, whose mode gives no access to others, and the line names its path.
+/// A writer that dropped the two streams would leave the person a status and no cause. The second
+/// run fails in the build of the second package, whose name the line and the file carry.
+#[test]
+fn a_failed_build_keeps_what_cargo_said_in_its_directory_and_the_line_names_the_file() {
+    for (package, later) in [("kestrike", false), ("kestrike-aws", true)] {
+        let case = Case::new(package);
+        case.write(if later { "state/later" } else { "state/during" }, FAILS);
+        if later {
+            case.write("state/during", "mv \"$state/later\" \"$state/during\"\n");
+        }
+        let kept = case.text(&format!("built/cargo-{package}.txt"));
+        let line = format!("{} in {kept}", ended(package));
+        assert_eq!(case.written(), fault(&line));
+        let said = fs::read_to_string(&kept).expect("the file of the failed build reads");
+        assert_eq!(said, format!("{OWN}{MESSAGE}\n"));
+        let mode = fs::metadata(&kept).expect("the file stands").permissions();
+        assert_eq!(mode.mode() & 0o177, 0, "no more than 0600");
+        let builds = case.words().map(|words| words.len() - 1);
+        assert_eq!(builds, Some(1 + usize::from(later)));
+        assert_eq!(case.record(), None);
+    }
+}
+
+/// Where what Cargo said is not kept, or not whole, the line says which. With an entry at the
+/// file's name nothing of it is touched. With a limit on a file's length, as on a full disk, the
+/// file holds what was written ahead of the error: a line that called it unwritten would keep the
+/// person from the part that stands.
+#[test]
+fn a_failed_build_whose_output_is_not_kept_whole_says_what_stands_at_the_file_s_name() {
+    let taken = Case::new("taken");
+    let stands = format!("mkdir \"$directory/cargo-kestrike.txt\"\n{FAILS}");
+    taken.write("state/during", &stands);
+    let kept = taken.text("built/cargo-kestrike.txt");
+    let line = format!(
+        "{} not kept: an entry stands at {kept}, of which nothing was touched",
+        ended("kestrike")
+    );
+    assert_eq!(taken.written(), fault(&line));
+    assert_eq!(listed(Path::new(&kept)), [] as [&str; 0]);
+    let limited = Case::new("part");
+    let long = format!("printf '{OWN}' >&2\nprintf '%06000d\\n' 0\nexit 101\n");
+    limited.write("state/during", &long);
+    let kept = limited.text("built/cargo-kestrike.txt");
+    let line = format!(
+        "{} not kept whole: the write to {kept} ended with File too large (os error 27), and the \
+         file can hold a part",
+        ended("kestrike")
+    );
+    assert_eq!(limited.limited(), fault(&line));
+    let part = fs::read_to_string(&kept).expect("the file of the failed build reads");
+    assert!(part.starts_with(&format!("{OWN}0000")), "{part:?}");
+    assert!(part.len() < 6000, "premise: the limit cut the file");
+}
+
 /// A failed write of the record's text leaves no entry of the record's name. The run stands under
-/// a file size limit of four blocks of the shell's `ulimit -f`, 2,048 bytes or 4,096, which
-/// each file the stand-in lays is shorter than and the record is longer than, so the write of
-/// the record's text is the one write that fails. The run ends 2 with the write's error, and
+/// a limit that each file the stand-in lays is shorter than and the record is longer than, so the
+/// write of the record's text is the one write that fails. The run ends 2 with the write's error, and
 /// the build's directory lists the stand-in's `release` and the name that the help gives the
 /// text's first file, `build-record.writing`, alone. A writer that wrote the text at the
 /// record's own name would leave a part of a record under that name.
@@ -334,19 +492,11 @@ fn a_write_of_the_record_that_fails_leaves_no_entry_of_the_record_s_name() {
         record.len() > 4096,
         "premise: the record is above the limit"
     );
-    let built = case.text("built");
-    let mut shell = Command::new("/bin/sh");
-    shell.args(["-c", "ulimit -f 4 && exec \"$@\"", "sh", BINARY]);
-    shell.arg(case.path("top")).arg("build-record");
-    shell.args(["write", "--directory", &built]);
-    shell.env_clear().envs(case.environment());
-    let done = shell.stdin(Stdio::null()).output().expect("sh starts");
-    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let line = format!(
-        "the record {built}/build-record is not written and synced: File too large (os error 27)"
+        "the record {}/build-record is not written and synced: File too large (os error 27)",
+        case.text("built")
     );
-    let said = (done.status.code(), text(&done.stdout), text(&done.stderr));
-    assert_eq!(said, fault(&line));
+    assert_eq!(case.limited(), fault(&line));
     assert_eq!(
         listed(&case.path("built")),
         ["build-record.writing", "release"]
@@ -430,21 +580,14 @@ fn a_print_that_differs_from_the_others_in_one_row_is_refused_and_no_record_is_w
     assert_eq!(case.record(), None);
 }
 
-/// The configuration read alone, the one start of the stand-in ahead of a build.
-fn configuration_read() -> Option<Vec<String>> {
-    Some(vec![
-        "-Zunstable-options config get --format json".to_owned(),
-    ])
-}
-
 /// A checkout whose tracked files are not those of one commit is refused: with no commit and
-/// with a tracked file that differs, ahead of any build and with no directory made; and with a
+/// with a tracked file that differs, ahead of any start of Cargo and with no directory made; and with a
 /// tracked file that changes while Cargo runs or a commit that moves while it runs, behind the
 /// builds and with no record written. The stand-in makes the two changes in its first build. A
 /// writer that read the checkout once, ahead of the build, would write a record for a source
 /// that is not the commit's. A `.git` that is no repository is no checkout without a commit:
 /// Git ends its first read there at status 128, where it ends at status 1 for a branch with no
-/// commit, and the run ends 2 with that status and no `refused:` line, ahead of any build. A
+/// commit, and the run ends 2 with that status and no `refused:` line, ahead of Cargo as well. A
 /// writer that read every failed first read as no commit would refuse that checkout at status
 /// 1.
 #[test]
@@ -458,7 +601,10 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
     differing.write("top/source", "another source\n");
     let differs =
         format!("refused: a tracked file of the checkout differs from the commit {COMMIT}");
-    assert_eq!(differing.written(), refused(&[&differs]));
+    assert_eq!(
+        differing.written(),
+        refused(&[&format!("{differs}: source")])
+    );
     let emptied = Case::new("emptied");
     fs::remove_dir_all(emptied.path("top/.git")).expect("the repository is removed");
     fs::create_dir(emptied.path("top/.git")).expect("an empty .git is made");
@@ -467,12 +613,12 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         fault("git rev-parse --verify --quiet HEAD ended with exit status: 128")
     );
     for case in [&bare, &differing, &emptied] {
-        assert_eq!(case.words(), configuration_read());
+        assert_eq!(case.words(), None, "Cargo did not start");
         assert!(!case.path("built").exists(), "no directory is made");
     }
     let changing = Case::new("changing");
     changing.write("state/during", "printf 'another source\\n' > source\n");
-    let behind = format!("{differs} behind the build");
+    let behind = format!("{differs} behind the build: source");
     assert_eq!(changing.written(), refused(&[&behind]));
     let moving = Case::new("moving");
     let commit = "printf 'a later source\\n' > source\ngit add source\ngit -c \
@@ -494,6 +640,66 @@ fn a_checkout_that_is_not_one_commit_s_tracked_files_is_refused_ahead_of_the_bui
         );
         assert_eq!(case.record(), None);
     }
+}
+
+/// A checkout that moves to another commit, with another pin, while the run reads Cargo's
+/// configuration is refused. The stand-in moves it, accepts either commit as a build's revision
+/// and lays programs that state the second one. A writer that read the pin ahead of its first
+/// read of the checkout would build with the first commit's toolchain and write a record of the
+/// second commit.
+#[test]
+fn a_checkout_that_moves_to_a_commit_of_another_pin_ahead_of_the_builds_is_refused() {
+    let case = Case::new("pins");
+    let commit = |pin: &str| {
+        let workflow = WORKFLOW.replace("1.99.0", pin);
+        case.write("top/.github/workflows/agent-checks.yml", &workflow);
+        case.git(&["add", ".github"]);
+        case.git(&["commit", "-q", "-m", pin]);
+        let named = case.git(&["rev-parse", "--verify", "HEAD"]);
+        named.trim_end().to_owned()
+    };
+    let (first, second) = (commit("1.99.0"), commit("1.97.2"));
+    case.git(&["checkout", "-q", &first]);
+    let moves = format!("git -C \"$state/../top\" checkout -q {second}\n");
+    case.write("state/reading", &moves);
+    case.write("state/revision", &format!("{first}\n{second}\n"));
+    for name in NAMES.into_iter().filter(|name| *name != "kestrike-owner") {
+        case.rewrite(name, COMMIT, &second);
+    }
+    let moved =
+        format!("refused: the checkout's commit moved from {first} to {second} during the build");
+    assert_eq!(case.written(), refused(&[&moved]));
+    assert_eq!(case.noted("toolchains"), Some(vec!["1.99.0".to_owned(); 4]));
+    assert_eq!(case.record(), None);
+}
+
+/// A checkout that differs from its commit in two tracked files is refused with the path of the
+/// first and the count of the others. The first is an install record of the native layer, to
+/// which the install's own last step adds two lines: a line that named no file would leave the
+/// person to guess at a change that he did not make. Its name holds a letter outside ASCII and a
+/// line feed, and Git's quoted spelling of both keeps the refusal on one line, also where the
+/// repository's configuration asks Git to leave the letter as it is.
+#[test]
+fn a_checkout_refused_for_tracked_files_that_differ_names_the_first_and_counts_the_others() {
+    let case = Case::new("install");
+    let record = "installs/a r\u{e9}cord\nof a host.txt";
+    fs::create_dir(case.path("top/installs")).expect("the directory is made");
+    case.write(&format!("top/{record}"), "Target: a host\n");
+    case.git(&["add", "installs"]);
+    case.git(&["commit", "-q", "-m", "an install record"]);
+    let commit = case.git(&["rev-parse", "--verify", "HEAD"]);
+    let lines = "Target: a host\nSource: a commit\nPatches: a digest\n";
+    case.write(&format!("top/{record}"), lines);
+    case.write("top/source", "another source\n");
+    case.git(&["config", "core.quotePath", "false"]);
+    let line = format!(
+        "refused: a tracked file of the checkout differs from the commit {}: \
+         \"installs/a r\\303\\251cord\\nof a host.txt\" and 1 more",
+        commit.trim_end()
+    );
+    assert_eq!(case.written(), refused(&[&line]));
+    assert_eq!(case.words(), None, "Cargo did not start");
+    assert!(!case.path("built").exists(), "no directory is made");
 }
 
 /// An output that is not the one file this build compiled for its program, at the build's

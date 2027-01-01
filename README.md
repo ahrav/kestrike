@@ -79,7 +79,13 @@ under `crates/spdk-sys/src/generated/installs/` holds the install's target and
 compile flags, which name its core, and the digest of its headers. Where such
 a record stands, the command ends by recording the install's lineage in it, a
 tracked file; where none does, the command exits 1 at that last step with the
-install already under `PREFIX`.
+install already under `PREFIX`. Put that file back ahead of a release build by
+`build-record write`, which refuses a checkout with a changed tracked file, and
+do not commit the change for a release: a build warns of a record without the
+two lines and takes it. The command of such a release build, for a directory
+that does not exist yet in one that does, is
+`bash scripts/tool.sh build-record write --directory "$HOME/release-run-01"`;
+the three below each build a part and write no record.
 
 ```sh
 cargo build --locked --release -p kestrike-c           # target/release/libkestrike_c.so
@@ -115,8 +121,9 @@ refusal's line as `REFUSAL` and the lab build's first line, up to the pair
 of digests that ends it, as `LAB`, and its head comment states when the
 program writes each.
 
-A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each command
-of this section, records no source revision, so each of the six programs of
+A build whose command gives no `KESTRIKE_SOURCE_REVISION`, as each `cargo`
+command of this section, records no source revision with that variable unset,
+so each of the six programs of
 the second command answers `--version` with the word `unrecorded` and a
 receipt of `kestrike-soak` holds that word as its `revision`:
 `crates/kestrike/help/kestrike-bind.md` gives the build command that records
@@ -138,7 +145,8 @@ built them. Run with no subcommand, `kestrike-measure` names its subcommands
 in one line on the error stream and exits 2.
 
 The commands above set no `KESTRIKE_SOURCE_REVISION`, the variable a build
-takes its source revision from. Run with `--version`, each of the six
+takes its source revision from. With that variable unset, and run with
+`--version`, each of the six
 programs of the second command then prints on standard output
 `<program> unrecorded` and one line for each format it declares for `--version`, names
 the variable on the error stream and exits 1. The text on `--version` in
