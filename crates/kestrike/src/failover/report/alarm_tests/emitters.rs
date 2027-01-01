@@ -1213,6 +1213,34 @@ fn the_status_builder_gives_the_status_rows() {
         ),
         controls::shard_blocked()
     );
+    // The age one shard gives on the second of two ticks over one memory, the second 10 s after the first.
+    let blocked_age = |state: ShardState| {
+        let mut memory = Memory::default();
+        let mut tick = |now_us: u64| {
+            Tick {
+                status: survey::zone(Some(0)),
+                hosts: owner(),
+                shards: vec![(
+                    survey::row(state, None, false),
+                    Some(survey::records(|_| {})),
+                )],
+                store,
+                memory: &mut memory,
+                now_us,
+            }
+            .part()
+            .blocked_oldest_us
+        };
+        tick(5);
+        tick(10_000_005)
+    };
+    assert_eq!(
+        twin(
+            blocked_age(ShardState::VolumeImpaired),
+            blocked_age(ShardState::Initial)
+        ),
+        controls::blocked_stuck()
+    );
     let unread = survey::row(
         ShardState::Unobserved(crate::failover::zone_loop::observe::Source::Directory),
         None,

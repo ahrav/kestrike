@@ -44,6 +44,13 @@
 //!   count from those times. The builder of the next tick is their one reader.
 //! - The [`Memory`] also keeps, per stale host and shard, the loop time of the last tick whose fresh report showed
 //!   its claim. The stale age ends at that time.
+//! - BLOCKED-RUN: the [`Memory`] keeps one run per blocked shard. A run begins at the first tick that reads the
+//!   shard in class `Blocked` and goes on through each later tick that reads it in another class than `Served` or
+//!   cannot read it. A served reading ends the run. Where the survey's state fixed the class of the run's last
+//!   blocked reading, a served reading ends it only on a tick whose volume listing is whole: a failed listing
+//!   leaves an impaired volume's health unjudged, and the shard then reads by its owner's entry. A tick that leaves
+//!   the shard out ends the run. [`ZonePart::blocked_oldest_us`] is taken over every run the tick keeps, ahead of
+//!   the cut of the exception rows.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -102,6 +109,14 @@ struct Claim {
     seen: u64,
 }
 
+/// BLOCKED-RUN: the loop time a shard's blocked run began, and whether the survey's state, rather than the owner's
+/// report, fixed the class of its last blocked reading.
+#[derive(Debug, Clone, Copy)]
+struct BlockedRun {
+    since: u64,
+    surveyed: bool,
+}
+
 /// What the loop keeps across ticks for its zone part.
 #[derive(Debug, Clone, Default)]
 pub struct Memory {
@@ -121,6 +136,8 @@ pub struct Memory {
     /// The run list the last tick replaced. The next builder empties it and fills it with its own runs, so a tick
     /// whose runs fit the list's capacity allocates nothing for them.
     spare: Vec<(Shard, u64)>,
+    /// BLOCKED-RUN: per shard, its standing blocked run.
+    blocked: BTreeMap<Shard, BlockedRun>,
     /// LOST-CARRIED: per shard, the active volume whose judgement last read lost.
     lost: BTreeMap<Shard, VolumeId>,
     /// EXHAUSTED-CARRIED: the shards the last tick counted under `Blocker::ReplacementExhausted`. A shard with an
@@ -247,6 +264,8 @@ pub struct Builder<'a> {
     /// Per shard of this tick's ENROLLING-PAST runs, the loop time its run began: ascending by shard, one entry a
     /// shard, as [`Memory`] keeps it.
     enrolling: Vec<(Shard, u64)>,
+    /// The runs the tick keeps. They replace [`Memory::blocked`] at the end of the tick.
+    blocked: BTreeMap<Shard, BlockedRun>,
     /// These entries replace [`Memory::lost`] at the end of the tick.
     lost: BTreeMap<Shard, VolumeId>,
     /// These shards replace [`Memory::exhausted`] at the end of the tick.
@@ -420,6 +439,7 @@ impl<'a> Builder<'a> {
             stale: BTreeMap::new(),
             unread_stale: BTreeMap::new(),
             enrolling,
+            blocked: BTreeMap::new(),
             lost: BTreeMap::new(),
             exhausted: BTreeSet::new(),
             errored: BTreeSet::new(),
@@ -535,6 +555,7 @@ impl<'a> Builder<'a> {
         let unread = matches!(status.state, ShardState::Unobserved(_));
         let exposed = standby == Standby::Enrolling && status.exposure_us.is_some();
         self.enrollment(status.shard, exposed, unread);
+        self.blocked_run(status, class);
         let excepted = ExceptionRow::admits(class, standby);
         let since = self.first_observed(status.shard, class, excepted, unread);
         if unread {
@@ -704,6 +725,23 @@ impl<'a> Builder<'a> {
         }
     }
 
+    /// BLOCKED-RUN for one shard that the tick counts in `class`. An unread shard counts as `Silent`, so its run goes
+    /// on.
+    fn blocked_run(&mut self, status: &ShardStatus, class: Class) {
+        let kept = self.memory.blocked.get(&status.shard).copied();
+        let run = match class {
+            Class::Blocked => Some(BlockedRun {
+                since: kept.map_or(self.clock.now_us, |run| run.since),
+                surveyed: status.state.class().is_some(),
+            }),
+            Class::Served => kept.filter(|run| run.surveyed && !self.part.flags.volumes),
+            _ => kept,
+        };
+        if let Some(run) = run {
+            self.blocked.insert(status.shard, run);
+        }
+    }
+
     /// The loop time `shard` was first observed in `class`, recorded for the next tick when the shard takes an
     /// exception row (`excepted`). A class the memory holds for the shard, from the last tick or from the last tick
     /// that read it, keeps its time; any other starts now. On a tick that could not read the shard (`unread`), the
@@ -847,8 +885,9 @@ impl<'a> Builder<'a> {
     }
 
     /// The tick's part: the exception rows oldest first, then by shard, at most [`MAX_ROWS`] with the rest counted
-    /// as omitted, and the stale entries observed stale for longer than the fresh window. The memory keeps this
-    /// tick's first-observed times, those of the shards the tick could not read, and drops the rest.
+    /// as omitted, the stale entries observed stale for longer than the fresh window, and the age of the oldest
+    /// blocked run. The memory keeps this tick's first-observed times, those of the shards the tick could not read,
+    /// and its blocked runs, and drops the rest.
     pub fn finish(mut self) -> ZonePart {
         let mut part = self.part;
         part.flags.volumes &= !(self.unlisted && self.uncounted);
@@ -871,6 +910,9 @@ impl<'a> Builder<'a> {
         });
         part.stale_serving = count;
         part.stale_oldest_us = oldest;
+        part.blocked_oldest_us = (self.blocked.values())
+            .map(|run| self.clock.now_us.saturating_sub(run.since))
+            .max();
         if self.pairs_limit > 0 {
             part.attaches.pairs = Members::Known {
                 used: self.pairs_used,
@@ -901,6 +943,7 @@ impl<'a> Builder<'a> {
         self.memory.since = self.since;
         self.memory.held = self.held;
         self.memory.stale = self.stale;
+        self.memory.blocked = self.blocked;
         self.memory.lost = self.lost;
         self.memory.exhausted = self.exhausted;
         self.memory.spare = std::mem::replace(&mut self.memory.enrolling, self.enrolling);

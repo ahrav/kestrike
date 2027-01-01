@@ -120,6 +120,7 @@ pub fn view(part: &ZonePart) -> Value {
         "classes": labelled(CLASSES, &part.classes),
         "stale_serving": part.stale_serving,
         "stale_oldest_us": part.stale_oldest_us,
+        "blocked_oldest_us": part.blocked_oldest_us,
         "standby": labelled(&STANDBYS[..part.standby.len()], &part.standby),
         "needs": counted(
             [Need::Standby, Need::Fresh].map(|need| (kebab(need), part.needs[need_at(need)])),

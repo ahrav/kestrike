@@ -98,6 +98,7 @@ pub(crate) fn sample(zone: u16, rows: usize) -> ZonePart {
         classes: core::array::from_fn(from(1)),
         stale_serving: 2,
         stale_oldest_us: Some(45_000_000),
+        blocked_oldest_us: Some(10_800_000_000),
         standby: core::array::from_fn(from(10)),
         needs: [3, 4],
         blockers: core::array::from_fn(from(20)),
@@ -263,6 +264,7 @@ pub(crate) fn part_view(p: &ZonePart) -> Value {
         "classes": named(t, "class", &p.classes),
         "stale_serving": p.stale_serving,
         "stale_oldest_us": p.stale_oldest_us,
+        "blocked_oldest_us": p.blocked_oldest_us,
         "standby": named(t, "standby.counts", &p.standby),
         "needs": named(t, "needs", &p.needs),
         "blockers": named(t, "blockers", &p.blockers),
@@ -341,6 +343,7 @@ fn cases() -> Vec<(&'static str, Vec<ZonePart>)> {
     quiet.census = Members::Unavailable;
     quiet.stale_serving = 0;
     quiet.stale_oldest_us = None;
+    quiet.blocked_oldest_us = None;
     quiet.unnamed_volumes = None;
     quiet.store.alarm = StoreAlarm::Clear;
     let mut held = quiet.clone();
@@ -514,6 +517,7 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
         (10, 640),
         (11, 640),
         (12, 648),
+        (13, 648),
     ] {
         let fixture = &contract["refusals"][format!("schema-{found}")];
         let bytes = unhex(fixture["bytes"].as_str().unwrap());
@@ -552,7 +556,7 @@ fn a_sealed_status_of_each_earlier_schema_refuses_by_schema() {
 }
 
 #[test]
-fn a_schema_12_reader_refuses_the_status_by_schema_and_a_schema_13_reader_reads_the_hold_alarm() {
+fn a_schema_13_reader_refuses_the_status_by_schema_and_a_schema_14_reader_reads_the_hold_alarm() {
     use crate::failover::rollout::{Reason, State};
     let mut part = sample(1, 3);
     part.events.alarms = [7, 9, 11];
@@ -561,9 +565,9 @@ fn a_schema_12_reader_refuses_the_status_by_schema_and_a_schema_13_reader_reads_
     part.gate_hold_alarm = HoldAlarm::Raised;
     let bytes = sealed(core::slice::from_ref(&part));
     let calls = std::cell::Cell::new(0);
-    let twelve = crate::failover::report::authenticated(
+    let thirteen = crate::failover::report::authenticated(
         &bytes,
-        (b"RSTS", (12, 12), b"ebs-recon-status"),
+        (b"RSTS", (13, 13), b"ebs-recon-status"),
         |_| Ok(()),
         |host| {
             calls.set(calls.get() + 1);
@@ -571,8 +575,8 @@ fn a_schema_12_reader_refuses_the_status_by_schema_and_a_schema_13_reader_reads_
         },
     );
     assert_eq!(
-        (twelve.err(), calls.get()),
-        (Some(ReportError::Schema { found: 13 }), 0)
+        (thirteen.err(), calls.get()),
+        (Some(ReportError::Schema { found: 14 }), 0)
     );
     let read = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(read.zones, [part]);
@@ -846,7 +850,7 @@ fn a_status_at_sixteen_zones_of_thirty_two_rows_round_trips_within_18_kib() {
         .seal(&zones, SEALED, 0)
         .expect("each budget member seals known or unavailable beside either state of the others");
     assert_eq!(bytes.len(), MAX_LEN);
-    assert_eq!(bytes.len(), 17_616);
+    assert_eq!(bytes.len(), 17_760);
     assert!(bytes.len() <= 18 * 1024, "STATUS-BOUNDED");
     let accepted = StatusReader::default().accept(&bytes, key_of).unwrap();
     assert_eq!(accepted.zones, zones);
@@ -927,7 +931,7 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
         edited(row + 5, STANDBYS.len() as u8),
         Err(ReportError::Flag)
     );
-    for found in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14] {
+    for found in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15] {
         let mut schema = bytes.clone();
         schema[5] = found;
         let mut oversized = schema.clone();
@@ -1208,10 +1212,12 @@ fn label_bytes_past_their_tables_and_unknown_schemas_refuse() {
 fn each_non_canonical_byte_refuses_with_its_rule() {
     let bytes = sealed(&[sample(1, 3)]);
     let part = 48;
-    // The stale age's flag, then the census pair's flag and value, then the pairs, the flagged count of unnamed
-    // volumes, the silent hosts and the budgets, each pair a flag byte, `used` and `limit`.
+    // The stale age's flag, the flag of the oldest blocked run's age, then the census pair's flag and value, then the
+    // pairs, the flagged count of unnamed volumes, the silent hosts and the budgets, each pair a flag byte, `used`
+    // and `limit`.
     let stale = part + 2 + 8 + 1 + 4 * CLASSES.len() + 4;
-    let census = stale + 9 + 4 * (STANDBYS.len() - 1) + 4 * 2 + 4 * BLOCKERS;
+    let oldest = stale + 9;
+    let census = oldest + 9 + 4 * (STANDBYS.len() - 1) + 4 * 2 + 4 * BLOCKERS;
     let pairs = census + 17 + 4 * 4;
     let unnamed = pairs + 17 + 4 * (super::part::CLOSED + RECEIPTS.len() + 4);
     let silent = unnamed + 9 + 4 * 4;
@@ -1244,8 +1250,20 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
     let fresh = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Fresh);
     let blocked = part + 2 + 8 + 1 + 4 * at_code(CLASSES, Class::Blocked);
     let lost = unnamed + 9 + 4 * verdict_at(HostEvidence::Lost);
-    let cases: [Edit<'_>; 43] = [
+    let cases: [Edit<'_>; 45] = [
         ("a flag byte of 2", &[(stale, 2)], 0, ReportError::Flag),
+        (
+            "a flag byte of 2 ahead of the oldest blocked run's age",
+            &[(oldest, 2)],
+            0,
+            ReportError::Flag,
+        ),
+        (
+            "a clear flag ahead of a nonzero age of the oldest blocked run",
+            &[(oldest, 0)],
+            0,
+            ReportError::Flag,
+        ),
         (
             "classes that sum to one shard more than the census bound",
             &[(fresh + 2, 0x0F), (fresh + 3, 0xEC)],
@@ -1559,7 +1577,7 @@ fn each_non_canonical_byte_refuses_with_its_rule() {
         "the count of shards enrolling past the stuck bound"
     );
     assert_eq!(
-        bytes[stale + 9 + 4..stale + 9 + 8],
+        bytes[oldest + 9 + 4..oldest + 9 + 8],
         11u32.to_be_bytes(),
         "the count of shards that read enrolling"
     );
@@ -1735,7 +1753,7 @@ fn each_gauge_bound_is_inclusive() {
         + 1
         + 4 * CLASSES.len()
         + 4
-        + 9
+        + 2 * 9
         + 4 * (STANDBYS.len() - 1)
         + 4 * 2
         + 4 * BLOCKERS;
@@ -1863,8 +1881,8 @@ fn the_gate_state_seals_only_beside_a_reason_it_can_carry() {
 }
 
 const TABLES: (u16, &str) = (
-    13,
-    "b4912232b3942335c757ecb5f63fddcad7482172f20bcb4667970fc84a3a1612",
+    14,
+    "f1f5f3c3c6e870cf768ae91c9ca80102b1f6a4985c612a84305c4057cc0d7bf7",
 );
 
 #[test]

@@ -2011,6 +2011,17 @@ fn a_second_volume_lost_behind_a_failed_listing_fires_volume_lost_again() {
 }
 
 /// The restarted `ZoneLoop` confirms the loss again while the volume remains in state `error`.
+/// Starts a new loop over the fixture's store and bounds, with an empty memory, as a restarted reconciler does.
+fn restart_loop(fixture: &mut Fixture) {
+    let recording = Recording {
+        inner: AsReconciler(fixture.store.clone()),
+        log: fixture.world.log.clone(),
+    };
+    let client = Client::open(recording, MemLog::default()).unwrap();
+    let bounds = fixture.zone.bounds.clone();
+    fixture.zone = crate::failover::zone_loop::ZoneLoop::new(Reconciler::new(client), bounds);
+}
+
 #[test]
 fn a_volume_that_stays_lost_across_a_restart_of_the_loop_fires_volume_lost_once_for_each_run() {
     use crate::failover::report::alarm_tests::controls::{Step, sealed};
@@ -2022,14 +2033,7 @@ fn a_volume_that_stays_lost_across_a_restart_of_the_loop_fires_volume_lost_once_
     let (mut steps, mut lost) = (Vec::new(), Vec::new());
     for run in 0..2 {
         if run == 1 {
-            let recording = Recording {
-                inner: AsReconciler(fixture.store.clone()),
-                log: fixture.world.log.clone(),
-            };
-            let client = Client::open(recording, MemLog::default()).unwrap();
-            let bounds = fixture.zone.bounds.clone();
-            fixture.zone =
-                crate::failover::zone_loop::ZoneLoop::new(Reconciler::new(client), bounds);
+            restart_loop(&mut fixture);
             steps.push(Step::StatusBoot(2));
         }
         for step in 0..6 {
@@ -2321,4 +2325,110 @@ fn the_tick_behind_a_standstill_reads_the_shard_volume_impaired_and_plans_no_rep
         "(the shard reads `VolumeImpaired`, replacements planned, volumes counted lost) on each tick; tick 4 \
          starts 25 s behind tick 3"
     );
+}
+
+/// The catalog row that reads the age of a zone's oldest blocked run.
+const BLOCKED_STUCK: &str = "blocked-stuck";
+
+/// BLOCKED-RUN over the loop's own ticks, for a block the survey reads. Shard 1's volume lists impaired, its owner's
+/// fresh reports hold a serving entry throughout, and one tick's volume listing fails. That tick leaves the volume's
+/// health unjudged and reads the shard `Served` by its owner's entry, and the run stands through it: the age counts
+/// from the first tick on every status and `blocked-stuck` fires once, on the first status that fills its window. A
+/// builder that ends the run at any served reading starts the age anew there and fires nothing over these statuses.
+/// A whole listing that shows the volume sound ends the run.
+#[test]
+fn an_impaired_volume_s_blocked_age_counts_through_a_failed_listing_and_tickets_once() {
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    use crate::failover::zone_loop::evidence::{ListedVolumeState, VolumeStatus};
+    let impaired = super::observe::condition(ListedVolumeState::InUse, VolumeStatus::Impaired);
+    let mut fixture = Fixture::new(3, 1);
+    fixture.owners_serve = true;
+    warm(&mut fixture, 12);
+    fixture.world.volume(volume(1), impaired);
+    let window = window_of(BLOCKED_STUCK);
+    let unlisted = window as u64 / 2;
+    let mut parts = Vec::new();
+    for step in 0..=window as u64 {
+        fixture.world.faults.volumes = step == unlisted;
+        let part = tick(&mut fixture, START + (200 + step * 10) * S).part;
+        let (read, listed) = match step == unlisted {
+            true => (Class::Served, false),
+            false => (Class::Blocked, true),
+        };
+        assert_eq!(
+            (class(&part, read), part.flags.volumes),
+            (1, listed),
+            "step {step}"
+        );
+        assert_eq!(part.blocked_oldest_us, Some(step * 10 * S), "step {step}");
+        parts.push(part);
+    }
+    assert_eq!(fired_on_parts(BLOCKED_STUCK, &parts[..window]), 0);
+    assert_eq!(fired_on_parts(BLOCKED_STUCK, &parts), 1);
+    fixture.world.volume(volume(1), super::observe::in_use());
+    let sound = tick(&mut fixture, START + 2_000 * S).part;
+    assert_eq!(class(&sound, Class::Served), 1);
+    assert_eq!(sound.blocked_oldest_us, None);
+}
+
+/// BLOCKED-RUN over the loop's own ticks, for an owner's hold. The owner's reports hold a held entry, and on three
+/// ticks, two inside the row's window and one behind its firing, a rerun shows in one of three ways: as the same
+/// hold, as no entry, which reads `Silent`, or as a recovering one. In each the age counts from the hold's first
+/// tick and `blocked-stuck` fires once over the standing hold. A builder that restarts the age at a change of class
+/// fires nothing over the last two. A restarted loop holds no run: it reads no age until it reads the hold, and then
+/// starts at zero.
+#[test]
+fn a_hold_s_blocked_age_counts_through_its_reruns_and_tickets_once_and_a_new_loop_starts_it_anew() {
+    use crate::failover::report::Phase;
+    use crate::failover::report::alarm_tests::{fired_on_parts, window_of};
+    let window = window_of(BLOCKED_STUCK);
+    for rerun in [Class::Blocked, Class::Silent, Class::Recovering] {
+        let mut fixture = Fixture::new(3, 1);
+        warm(&mut fixture, 12);
+        let mut client = Client::open(fixture.store.clone(), MemLog::default()).unwrap();
+        let key = Key::Shard(Shard::new(1).unwrap());
+        let read = *client.read::<ShardRecord>(key).unwrap().value();
+        let owner = read.owner.get();
+        let in_phase = |phase| VolumeEntry {
+            phase: Some(phase),
+            ..entry(volume(1).as_str(), 1, read.generation.get(), read.attempts)
+        };
+        let held = vec![in_phase(Phase::Held)];
+        let shown = match rerun {
+            Class::Silent => vec![],
+            Class::Recovering => vec![in_phase(Phase::Recovering)],
+            _ => held.clone(),
+        };
+        let read_at = |fixture: &mut Fixture, step: u64, entries: &[VolumeEntry]| {
+            for number in 1..=3 {
+                let own = if number == owner { entries } else { &[] };
+                fixture.publish(number, own);
+            }
+            let now_us = START + (200 + step * 10) * S;
+            let directory = Ok(fixture.directory());
+            let zone = &mut fixture.zone;
+            zone.tick(directory, &mut fixture.world, now_us).part
+        };
+        let mut parts = Vec::new();
+        for step in 0..=window as u64 + 30 {
+            let (entries, expected) = match step {
+                30 | 60 | 100 => (&shown, rerun),
+                _ => (&held, Class::Blocked),
+            };
+            let part = read_at(&mut fixture, step, entries);
+            assert_eq!(class(&part, expected), 1, "{rerun:?}, step {step}");
+            let age_us = Some(step * 10 * S);
+            assert_eq!(part.blocked_oldest_us, age_us, "{rerun:?}, step {step}");
+            parts.push(part);
+        }
+        assert_eq!(fired_on_parts(BLOCKED_STUCK, &parts[..window]), 0);
+        assert_eq!(fired_on_parts(BLOCKED_STUCK, &parts[..=window]), 1);
+        assert_eq!(fired_on_parts(BLOCKED_STUCK, &parts), 1, "{rerun:?}");
+        restart_loop(&mut fixture);
+        let ages = [200, 201, 202].map(|step| {
+            let part = read_at(&mut fixture, step, &held);
+            (class(&part, Class::Blocked), part.blocked_oldest_us)
+        });
+        assert_eq!(ages, [(0, None), (1, Some(0)), (1, Some(10 * S))]);
+    }
 }

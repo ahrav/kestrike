@@ -4814,7 +4814,7 @@ The files:
   run before it: behind a step back across a restart, and behind a clock
   that ran ahead through earlier runs and was set right. The stamp counts
   only from a file of the service's user with no group or other permission
-  and at most 17,616 bytes, the longest status, that verifies under the
+  and at most 17,760 bytes, the longest status, that verifies under the
   run's status key as a status of its `writer` in the schema the build
   seals. The first tick whose seal the floor raised prints, behind its
   publish,
@@ -4858,7 +4858,7 @@ The files:
   holds, `volume-lost` once a tick for one lost volume, and a row that
   counts more than one report fires only where that many statuses of its
   zone arrive with none of the other reconciler's between them. Two loops
-  that keep one `tick_us` publish in turn, and the catalog's 15 rows that
+  that keep one `tick_us` publish in turn, and the catalog's 17 rows that
   count more than one report then stay silent for both zones,
   `store-unread`, `shard-blocked`, `volumes-unread` and `warm-up-unended`
   among them. Where the two
@@ -4985,7 +4985,7 @@ delay.
 
 `status.sealed` starts with the four bytes `RSTS` and, in the two bytes
 behind them, its schema as a big-endian number:
-`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 13` for schema 13. A
+`od -An -tu1 -j4 -N2 <state>/status.sealed` prints `0 14` for schema 14. A
 build seals one schema, the `schema` of the
 `crates/kestrike/src/failover/report/status_contract.json` it ships, and a
 reader built for one schema accepts that schema alone: it refuses a status
@@ -4995,7 +4995,8 @@ the tag. The status line carries the same fields under every schema.
 writing build seals: a build of schema 7 or of a later one prints
 `part.owners_lost_unfenced` and `part.owners_lost_unfenced_replaced`, a
 build of schema 9 or of a later one prints `part.moved_unserved` as well, a build of
-schema 12 or of a later one prints `part.surveys_late` and `part.blockers["owner-retired"]` beside them, and a build of
+schema 12 or of a later one prints `part.surveys_late` and `part.blockers["owner-retired"]` beside them, a build of
+schema 14 prints `part.blocked_oldest_us` as well, and a build of
 schema 6 prints none of these. A document that lacks one of them was
 written by a build of an earlier schema, between an upgrade and the new
 run's first publish or behind a rollback, so a reader takes an absent
@@ -5003,7 +5004,7 @@ member as unread and never as zero. Builds of schemas 6 and 7 wrote
 `format` 7, later builds of schema 7 write `format` 8 and `format` 9, a
 build of schema 8 writes `format` 9, a build of schema 9 writes
 `format` 10, the first builds of schema 10 write `format` 11, later
-ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and the first builds of schema 12 write `format` 13 and later ones `format` 14, and a build of schema 13 writes `format` 14: the `format` of `status.json`
+ones `format` 12, the first builds of schema 11 write `format` 12 and later ones `format` 13, and the first builds of schema 12 write `format` 13 and later ones `format` 14, and a build of schema 13 writes `format` 14, as a build of schema 14 does: the `format` of `status.json`
 numbers the document's other members and does not step with the schema.
 From format 13 on the document names that schema as `status_schema`, the
 number its run prints on the `status_schema=<n>` line, on every tick, a
@@ -5169,6 +5170,7 @@ columns read this way:
 
 | Printed field | Fires when | In a row | Not while | Still counts beside | Only while | Row | One document shows | Document names | First act |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `.part.blocked_oldest_us` | > 0 | 90 | - | `.part.flags.store` false; `.part.flags.volumes` false | - | `blocked-stuck` (ticket) | the condition on this tick. The row needs 90 accepted statuses in a row that meet it: read 89 more documents one tick apart | the zone; `.part.blocked_oldest_us` is the age at the document's tick. `.shards[] \| select(.class == "Blocked") \| .shard` names the shards that read blocked on it, and a shard whose run stands can read another class there | RB-blocker step 1: record the ticket's series and time with the document's `format`, `zone`, `tick`, `observed_at_us` and `.part.blocked_oldest_us`. Take current Blocked rows as candidates. With an empty list, use the next-document and escalation branch; do not send a guessed shard to step 2. |
 | `.part.blockers["attach-closed"]` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `attach-closed` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "AttachClosed") \| {shard, closed}` | RB-attach-slots step 1: name the bound |
 | `.part.blockers["census-full"]` | > 0 | 1 | `.part.flags["warm-up"]` true | `.part.flags.store` false | - | `census-refused-full` (ticket) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands | `.shards[] \| select(.blocker == "CensusFull") \| .shard` | RB-census step 1: read the census |
 | `.part.blockers["quorum-unreachable"]` | > 0 | 1 | - | `.part.flags.store` false; `.part.flags.reports` false; `.part.flags.instances` false | - | `quorum-unreachable` (page) | the condition on this tick: the evaluator fires the row at one accepted status that meets it, where no firing stands, and again at each later one whose count is above the last one read. One document shows no rise | `.shards[] \| select(.blocker == "QuorumUnreachable") \| .shard` | RB-blocker.md, a lost owner whose standby cannot gather a quorum, step Q1: read the premise |

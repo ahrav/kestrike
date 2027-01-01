@@ -96,6 +96,12 @@
     "first_act": "RB-blocker step 1: find the blocked shard"
   },
   {
+    "id": "blocked-stuck",
+    "earlier_ticks": null,
+    "names": "the zone; `.part.blocked_oldest_us` is the age at the document's tick. `.shards[] | select(.class == \"Blocked\") | .shard` names the shards that read blocked on it, and a shard whose run stands can read another class there",
+    "first_act": "RB-blocker step 1: record the ticket's series and time with the document's `format`, `zone`, `tick`, `observed_at_us` and `.part.blocked_oldest_us`. Take current Blocked rows as candidates. With an empty list, use the next-document and escalation branch; do not send a guessed shard to step 2."
+  },
+  {
     "id": "shard-recovering",
     "earlier_ticks": null,
     "names": "`.shards[] | select(.class == \"Recovering\") | .shard`, or `.part.rows[] | select(.class == \"recovering\")`",

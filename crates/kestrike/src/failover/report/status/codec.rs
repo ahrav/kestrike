@@ -56,12 +56,13 @@ const COUNTS: usize = CLASSES.len()
     + 3
     + 2 * ALARMS.len()
     + 4;
-/// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age and the flagged count of unnamed
-/// volumes (9 each), six pairs of 17 bytes (the census, the pairs, the silent hosts and the three budgets), the store
-/// alarm (1), the deploy gate's state, reason and hold alarm (1 each) and the row count (1).
-pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 2 * 9 + 6 * 17 + 1 + 3 + 1;
+/// The zone (2), the tick (8), the flags (1), the counts, the flagged stale age, the flagged age of the oldest
+/// blocked run and the flagged count of unnamed volumes (9 each), six pairs of 17 bytes (the census, the pairs, the
+/// silent hosts and the three budgets), the store alarm (1), the deploy gate's state, reason and hold alarm (1 each)
+/// and the row count (1).
+pub(super) const PART_LEN: usize = 2 + 8 + 1 + 4 * COUNTS + 3 * 9 + 6 * 17 + 1 + 3 + 1;
 
-const _: () = assert!(PART_LEN == 648 && ROW_LEN == 14 && super::MAX_LEN == 17_616);
+const _: () = assert!(PART_LEN == 657 && ROW_LEN == 14 && super::MAX_LEN == 17_760);
 
 /// The key that authenticates one reconciler's statuses. It has no `Debug`, so no format string prints it. A key
 /// from [`StatusKey::derive`] lies in its own HMAC domain, so no host report key derived from the same secret
@@ -257,6 +258,7 @@ fn fields(part: &mut ZonePart, f: &mut impl Fields) -> Result<(), ReportError> {
     field(shards <= MAX_SLOTS as u64)?;
     f.count(&mut part.stale_serving)?;
     f.flagged(&mut part.stale_oldest_us)?;
+    f.flagged(&mut part.blocked_oldest_us)?;
     f.counts(&mut part.standby)?;
     f.counts(&mut part.needs)?;
     f.counts(&mut part.blockers)?;
@@ -612,7 +614,7 @@ pub(super) mod tests {
 
     /// `sealed_at` and `sealed_part` each refuse a status of another schema at the schema field, ahead of the
     /// key's lookup. The bytes are a sealed status whose schema field, the two bytes behind the magic, is set to
-    /// 12 and to 14, one below and one above the 13 this build seals. Each refuses as `Schema` with the number
+    /// 13 and to 15, one below and one above the 14 this build seals. Each refuses as `Schema` with the number
     /// found under the status's own writer and key, under a writer the lookup holds no key for and under another
     /// key. The sealed bytes themselves show the order: their lookup refuses the other writer as `Writer` and
     /// their tag refuses the other key as `Tag`, so a function that reached either check ahead of the schema
@@ -629,12 +631,12 @@ pub(super) mod tests {
         let sealed = fixed(writer, [0x3C; 16], key, period)
             .seal(core::slice::from_ref(&part), 1_750_000_000_000_000, 0)
             .unwrap();
-        assert_eq!(&sealed[..6], b"RSTS\x00\x0d");
+        assert_eq!(&sealed[..6], b"RSTS\x00\x0e");
         assert_eq!(key.sealed_at(writer, &sealed), Ok(1_750_000_000_000_000));
         assert_eq!(key.sealed_part(writer, Zone(1), &sealed), Ok(Some(part)));
         assert_eq!(key.sealed_at(other, &sealed), Err(ReportError::Writer));
         assert_eq!(forged.sealed_at(writer, &sealed), Err(ReportError::Tag));
-        for found in [12_u16, 14] {
+        for found in [13_u16, 15] {
             let mut bytes = sealed.clone();
             bytes[4..6].copy_from_slice(&found.to_be_bytes());
             for (host, key) in [(writer, key), (other, key), (writer, forged)] {

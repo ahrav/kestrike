@@ -546,6 +546,14 @@ pub(crate) fn shard_blocked() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
 
+/// The age of a zone's oldest blocked run one tick of 10 s behind its first, and the null of a zone with no run.
+pub(crate) fn blocked_stuck() -> Twin<Option<u64>> {
+    Twin {
+        fault: Some(10_000_000),
+        clean: None,
+    }
+}
+
 pub(crate) fn shard_recovering() -> Twin<u32> {
     Twin { fault: 1, clean: 0 }
 }
@@ -1081,7 +1089,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 114] = [
+    let rows: [(&'static str, Build); 115] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1407,6 +1415,12 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
             zones(span(row), |_, z| {
                 z.flags.volumes = true;
                 z.classes[slot(CLASSES, Class::Blocked)] = blocked
+            })
+        }),
+        ("blocked_stuck", |row, f| {
+            let age_us = blocked_stuck().pick(f);
+            zones(span(row), |_, z| {
+                (z.flags.volumes, z.blocked_oldest_us) = (true, age_us)
             })
         }),
         ("shard_recovering", |row, f| {

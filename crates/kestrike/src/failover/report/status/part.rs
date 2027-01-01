@@ -361,6 +361,9 @@ pub struct ZonePart {
     pub stale_serving: u32,
     /// The longest time any counted entry has been observed stale, `None` without one.
     pub stale_oldest_us: Option<u64>,
+    /// The longest time since a blocked run of a shard began, over every run the tick keeps (BLOCKED-RUN in
+    /// `status/build.rs`), a shard the rows leave out included: 0 on a run's first tick, and `None` with no run.
+    pub blocked_oldest_us: Option<u64>,
     /// Shards by standby state, in [`STANDBYS`] order, `Unneeded` left out.
     pub standby: [u32; STANDBYS.len() - 1],
     /// Shards by need, in [`need_at`] order.
@@ -422,6 +425,7 @@ impl ZonePart {
             classes: [0; CLASSES.len()],
             stale_serving: 0,
             stale_oldest_us: None,
+            blocked_oldest_us: None,
             standby: [0; STANDBYS.len() - 1],
             needs: [0; NEEDS],
             blockers: [0; BLOCKERS],

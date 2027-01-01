@@ -1887,6 +1887,128 @@ fn a_settled_tick_allocates_nothing_for_its_enrollment_runs() {
     assert_eq!(tick(&mut runs, past, open), (without, 8));
 }
 
+/// What one tick of [`blocked_ages`] feeds: its shards, and whether its volume listing was whole.
+type Ticked<'a> = (&'a [(ShardStatus, Option<ShardRecords>)], bool);
+
+/// The age of the zone's oldest blocked run on each of `ticks`, 100 µs apart over one memory, each under host 11's
+/// fresh report.
+fn blocked_ages(ticks: &[Ticked<'_>]) -> Vec<Option<u64>> {
+    let (mut memory, bounds, tally) = (Memory::default(), wide(), Tally::default());
+    let owner = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+    let mut ages = Vec::new();
+    for (at, &(shards, listed)) in (1..).zip(ticks) {
+        let mut zone = zone_status(shards.iter().map(|(row, _)| *row).collect());
+        zone.complete.volumes = listed;
+        let clock = Clock {
+            now_us: 100 * at,
+            fresh_us: FRESH_US,
+            stuck_us: STUCK_US,
+        };
+        let store = (Alarm::Clear, &tally);
+        let fed = [(&owner, false)];
+        let mut builder = Builder::new((Zone(1), &zone), fed, &mut memory, &bounds, store, clock);
+        for (row, records) in shards {
+            builder.shard(row, records.as_ref(), false);
+        }
+        ages.push(builder.finish().blocked_oldest_us);
+    }
+    ages
+}
+
+/// BLOCKED-RUN for one shard. A run begins at 0 on the first tick that reads the shard `Blocked`, and no other
+/// reading begins one. It counts through a later tick that reads another class than `Served` or cannot read the
+/// shard, and a tick that leaves the shard out ends it. A served reading ends a run whose last blocked reading came
+/// from the owner's entry on any tick, and one whose last blocked reading came from the survey's state, as an
+/// impaired volume's or a replacement's that no disk fits, only on a tick with a whole volume listing. A builder that
+/// restarts the age at a change of class, or that ends each run at any served reading or none at one, gives another
+/// row of ages.
+#[test]
+fn a_blocked_run_ends_at_a_served_reading_that_its_source_can_judge_and_at_no_other_class() {
+    type Fed = [(ShardStatus, Option<ShardRecords>); 1];
+    let read = |state: ShardState, entries: Vec<(Host, VolumeEntry)>| -> Fed {
+        [(row(1, state, None), Some(records(1, v3(), entries)))]
+    };
+    let owner =
+        |change: fn(&mut VolumeEntry)| read(ShardState::Protected, vec![owner_entry(1, change)]);
+    let held = owner(|e| e.phase = Some(Phase::Held));
+    let served = owner(|_| {});
+    let impaired = read(ShardState::VolumeImpaired, vec![owner_entry(1, |_| {})]);
+    let mut unfit = read(
+        ShardState::Replacing {
+            phase: crate::failover::loss::Phase::Open,
+        },
+        vec![],
+    );
+    unfit[0].0.blocker = Some(Blocker::NoEligibleHost);
+    let unread: Fed = [(
+        row(1, ShardState::Unobserved(Source::Directory), None),
+        None,
+    )];
+    let others = [
+        read(ShardState::Protected, vec![]),
+        owner(|e| (e.serving, e.phase) = (None, Some(Phase::Recovering))),
+        owner(|e| e.serving = Some(State::Withdrawn)),
+        read(ShardState::Initial, vec![]),
+        read(ShardState::ReplacementHeld, vec![]),
+        unread,
+    ];
+    let (stands, anew) = ([Some(0), Some(100), Some(200)], [Some(0), None, Some(0)]);
+    for other in &others {
+        assert_eq!(blocked_ages(&[(other, true)]), [None], "{other:?}");
+        for blocked in [&held, &impaired] {
+            let ages = blocked_ages(&[(blocked, true), (other, true), (blocked, true)]);
+            assert_eq!(ages, stands, "{other:?}");
+        }
+    }
+    assert_eq!(blocked_ages(&[(&served, true)]), [None]);
+    for (blocked, unlisted) in [(&held, anew), (&impaired, stands), (&unfit, stands)] {
+        let around =
+            |between: Ticked<'_>| blocked_ages(&[(blocked, true), between, (blocked, true)]);
+        assert_eq!(around((&served, false)), unlisted, "{blocked:?}");
+        assert_eq!(around((&served, true)), anew, "{blocked:?}");
+        assert_eq!(around((&[], true)), anew, "{blocked:?}");
+    }
+    let last = |first: &Fed, second: &Fed| {
+        blocked_ages(&[(first, true), (second, true), (&served, false)])[2]
+    };
+    assert_eq!(
+        last(&held, &impaired),
+        Some(200),
+        "the survey's reading last"
+    );
+    assert_eq!(last(&impaired, &held), None, "the owner's reading last");
+}
+
+/// BLOCKED-RUN over a zone: the age is the oldest run's over every shard, ahead of the cut of the exception rows.
+/// Shard 40 blocks first, beside 33 silent shards, and its rerun then reads `Recovering`, so its row's age restarts
+/// and the 32 rows leave it out while the zone's age counts its run. A second shard's later run leaves that age as
+/// it is, and the age falls to the second run's once shard 40 reads `Served`. An age taken over the listed rows, or
+/// the newest run's, reads otherwise.
+#[test]
+fn the_oldest_blocked_age_is_taken_over_every_shard_ahead_of_the_cut_of_the_rows() {
+    let owner = host_view(11, HostEvidence::Live, Some(reported(11, vec![])));
+    let entry = |number, change: fn(&mut VolumeEntry)| {
+        let records = records(number, v3(), vec![owner_entry(number, change)]);
+        (row(number, ShardState::Protected, None), Some(records))
+    };
+    let held = |number| entry(number, |e| e.phase = Some(Phase::Held));
+    let rerun = entry(40, |e| {
+        (e.serving, e.phase) = (None, Some(Phase::Recovering))
+    });
+    let (mut memory, hosts) = (Memory::default(), [owner]);
+    let mut tick = |now_us, more: Vec<(ShardStatus, Option<ShardRecords>)>| {
+        let shards = [silent_shards(1..=33), more].concat();
+        let part = build(&hosts, &shards, &mut memory, &wide(), now_us);
+        let listed = part.rows.iter().any(|row| row.shard == shard(40));
+        (part.blocked_oldest_us, listed, part.omitted)
+    };
+    assert_eq!(tick(100, vec![held(40)]), (Some(0), false, 2));
+    assert_eq!(tick(200, vec![rerun]), (Some(100), false, 2));
+    assert_eq!(tick(300, vec![held(40), held(41)]), (Some(200), false, 3));
+    let served = entry(40, |_| {});
+    assert_eq!(tick(400, vec![served, held(41)]), (Some(100), false, 2));
+}
+
 /// Each fed step result counts once under its label, a duplicate report and a retained volume count nothing, and
 /// the part carries the memory's counts.
 #[test]

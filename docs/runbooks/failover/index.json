@@ -830,6 +830,7 @@
     }
    ],
    "alarms": [
+    "blocked-stuck",
     "first-format-held",
     "fresh-refused",
     "metadata-unsupported",

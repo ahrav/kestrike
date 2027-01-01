@@ -257,13 +257,13 @@ fn with_two_hosts_a_fence_end_inside_the_transfer_leaves_the_shard_down_and_page
         }
         assert_eq!(handed.holder(), handed.former.1);
         assert_eq!(handed.cell.shard(1).standby, None);
-        let class = if reported {
-            "shard-blocked"
-        } else {
-            "shard-silent"
+        let classed: &[&str] = match reported {
+            true => &["shard-blocked", "blocked-stuck"],
+            false => &["shard-silent"],
         };
-        let ticket = |id: &str| (id.to_owned(), "ticket".to_owned());
-        let tickets = ["no-standby-past-target", "attach-closed", class].map(ticket);
+        let ticket = |id: &&str| ((*id).to_owned(), "ticket".to_owned());
+        let tickets = [&["no-standby-past-target", "attach-closed"], classed].concat();
+        let tickets: Vec<_> = tickets.iter().map(ticket).collect();
         let page = (UNSERVED.to_owned(), "page".to_owned());
         assert_eq!(fired_rows(&parts), [&tickets[..], &[page]].concat());
         fires_first_at(UNSERVED, &parts, BOUND_TICKS);

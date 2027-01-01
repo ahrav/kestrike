@@ -260,7 +260,7 @@ mod sealed {
             .map(|name| name.as_str().unwrap())
             .filter(|name| name.starts_with("zones.") && !name.starts_with("zones.rows."))
             .collect();
-        assert_eq!(names.len(), 189, "{names:?}");
+        assert_eq!(names.len(), 190, "{names:?}");
         for name in names {
             let (code, printed, errors) = ended(&sealed(&scratch, &config, &["--field", name]));
             assert_eq!((code, errors.as_str()), (Some(0), ""), "{name}");

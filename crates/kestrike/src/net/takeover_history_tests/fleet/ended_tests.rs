@@ -300,13 +300,16 @@ fn a_detached_owner_s_successor_parks_on_its_refusal_and_pages_where_its_registr
                 let ends = form.is_some();
                 let refusal = ends.then_some("Holder");
                 let commands = if ends { ONE_REPORT } else { DONE };
-                let page: &[&str] = if ends { &["hold-no-holder"] } else { &[] };
+                let stands: &[&str] = match ends {
+                    true => &["blocked-stuck", "hold-no-holder"],
+                    false => &[],
+                };
 
                 let detached = |cell| Case {
                     rerun: Some(hosts::HELD_RERUN_ROUNDS),
                     ..case_of(form, Some((cell, lead)))
                 };
-                let alarms = [&narrow[..], page].concat();
+                let alarms = [&narrow[..], stands].concat();
                 let row = armed(&Config::settle(root), detached(0));
                 let parked: &[(u32, u64)] = if ends { &[(1, 1004)] } else { &[] };
                 judge(&row, &[(1, 1004, refusal, commands)], parked, &alarms);
@@ -814,7 +817,7 @@ fn a_returned_zone_s_parked_restarts_page_on_each_of_its_six_volumes() {
 
 #[test]
 fn a_serving_owner_whose_registration_ends_withdraws_with_a_ticket_and_no_page() {
-    let rows = [("owner-stalled", TICKET), ("shard-blocked", TICKET)];
+    let rows = ["blocked-stuck", "owner-stalled", "shard-blocked"].map(|row| (row, TICKET));
     for root in ROOTS {
         for form in FORMS {
             for silent in [false, true] {
@@ -828,6 +831,8 @@ fn a_serving_owner_whose_registration_ends_withdraws_with_a_ticket_and_no_page()
                 let read = pages(&row, &[3], H3);
                 assert_eq!(read.rows(), rows, "{name}: {:?}", row.case.trace);
                 assert_eq!(read.first("shard-blocked"), Some((TICKET, 14)), "{name}");
+                // A status every 2 rounds: the hold's third is at round 14, its first at 10 and its 91st at 190.
+                assert_eq!(read.first("blocked-stuck"), Some((TICKET, 190)), "{name}");
                 assert!(read.parked.iter().all(Held::is_empty), "{name}");
                 let withdrawn = |entry: &&String| entry.starts_with("withdrawn/");
                 let withdrawn: Vec<&String> = read.entries.iter().filter(withdrawn).collect();
