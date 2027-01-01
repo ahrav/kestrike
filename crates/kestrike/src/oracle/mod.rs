@@ -41,6 +41,7 @@ pub(crate) mod ownership;
 mod preservation;
 mod recorder;
 mod retention;
+mod retention_order;
 mod row;
 mod rules;
 mod script;
@@ -68,6 +69,7 @@ mod retention_alphabet;
 mod retention_definition;
 mod retention_definition_tests;
 mod retention_notation;
+mod retention_order_tests;
 mod tenure_golden;
 mod vocabulary_tests;
 

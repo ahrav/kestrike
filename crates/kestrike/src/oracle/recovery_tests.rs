@@ -466,7 +466,6 @@ fn retained_set_after_host_loss() {
         Retained::DamagedRowUnit,
         Retained::DamagedAfterUnansweredLookup,
         Retained::LaterDuplicateThenPendingInvalidation,
-        Retained::PublishedAgainAfterInvalidationRestored,
         Retained::EarlierPendingTwinOmitted,
         Retained::UnorderedThroughMiss,
         Retained::ThroughMissAfterPublication,
@@ -605,7 +604,12 @@ fn retained_set_after_host_loss() {
         (
             Retained::PublishedAgainAfterInvalidation,
             Obligation::Restart,
-            lost,
+            "a hit of a version an acknowledged invalidation covered",
+        ),
+        (
+            Retained::PublishedAgainAfterInvalidationRestored,
+            Obligation::Restart,
+            "a recorded restore of a covered version",
         ),
         (Retained::RefusedRestore, Obligation::Restart, lost),
         (Retained::RefusedDamage, Obligation::Restart, lost),
@@ -802,12 +806,11 @@ fn witnessed_beside(plain: &[u64], t0: impl Fn(&mut Script), t1: impl Fn(&mut Sc
 /// publication without the witness in every legal order, and not where it
 /// may take effect ahead of that publication's fill.
 ///
-/// A hit with no restore. It fails where the label's one publication of the
-/// activated tenure was invoked behind the hit's response, with a complete
-/// delivery as with a bare lookup, and an expired lookup fails as a hit
-/// does. It passes where a publication of the activated tenure invoked
-/// before its response may supply it, one invoked inside the lookup's
-/// interval among them, and where the publishing tenure answered it. A
+/// A hit with no restore. It fails also where the activated tenure attempted the
+/// label again without an answer, behind the hit's response, ahead of it or
+/// inside the lookup: that attempt stands behind the capture of its label, so it
+/// did not land. An expired lookup fails as a hit does. A hit that the publishing
+/// tenure answered passes. A
 /// hit of another label of the key, which the activated tenure published,
 /// is no hit of the entry and passes. A history that records both a
 /// restore and a hit of the entry fails at the restore. A
@@ -909,7 +912,7 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
     fails(read(|s, _| {
         s.lookup(K, Outcome::Expired, Some(A));
     }));
-    passes(read(|s, timed_out| {
+    fails(read(|s, timed_out| {
         let fresh = s.begin_publish(K, A, BODY, None);
         s.close_custody(fresh, timed_out);
         hit(s, K, A);
@@ -918,7 +921,7 @@ fn a_live_only_restore_or_hit_fails_only_where_no_other_origin_explains_it() {
         s.publish(K, B, BODY);
         hit(s, K, B);
     }));
-    passes(read(|s, timed_out| {
+    fails(read(|s, timed_out| {
         let lookup = s.begin_lookup(K, ClockSample::Seconds(1));
         let fresh = s.begin_publish(K, A, BODY, None);
         s.end_lookup(lookup, HIT, Some(A));
@@ -2203,7 +2206,7 @@ fn an_unanswered_invalidation_is_decided_by_the_stores_record_of_its_page() {
                 Published(A),
                 Hit,
             ],
-            Ok((0, 0, 0)),
+            Err(Some(revived)),
         ),
         (
             &[InvalidatedInEvidence, Excluded(A), Activated, Restored, Hit],

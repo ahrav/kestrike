@@ -40,6 +40,10 @@ impl SearchBudget {
         Ok(())
     }
 
+    pub(crate) const fn limit(&self) -> u32 {
+        self.limit
+    }
+
     pub(crate) const fn high_water(&self) -> u32 {
         self.high_water
     }

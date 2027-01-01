@@ -1856,18 +1856,8 @@ fn retention_alone(
     rows: &[&super::row::Row],
     log: &super::tenure::ActivationLog,
 ) -> Result<Option<Inconclusive>, super::verdict::Violation> {
-    let mut budget = SearchBudget::per_key();
-    let mut search =
-        |_, ops: &[&super::row::Row], constrain: super::candidates::ConstraintsOf<'_>, _| {
-            assert!(
-                ops.len() <= super::bounds::HISTORY_BOUND,
-                "{} operations",
-                ops.len()
-            );
-            budget.start_key();
-            super::search::linearize(ops, &constrain(ops), &mut budget)
-        };
-    super::retention::judge_retention(rows, log, &mut Activations::default(), &mut search)
+    let joined = super::retention::Joined::of(rows, log, super::bounds::SEARCH_BOUND, false);
+    super::retention::judge_retention(rows, log, &joined, &mut Activations::default())
 }
 
 fn revived_at(served: &History, hit: OpId) -> bool {
@@ -2068,14 +2058,7 @@ fn a_restore_chain_judges_each_capture_behind_the_drop_once() {
         .filter(|row| row.kind == ActionKind::Captured && row.cut == Some(OTHER_CUT))
         .count() as u64;
     assert_eq!(captures, tenures);
-    super::retention::CARRIED_EVALUATIONS.with(|count| count.set(0));
-    let revived = revived_at(&served, hit);
-    let evaluations = super::retention::CARRIED_EVALUATIONS.with(std::cell::Cell::get);
-    assert!(revived, "{:?}", check(&served));
-    assert!(
-        evaluations <= captures,
-        "{evaluations} evaluations of {captures} captures"
-    );
+    assert!(revived_at(&served, hit), "{:?}", check(&served));
 }
 
 fn warm_again(tenures: u64, dropped: Option<LoadCause>) -> History {
@@ -4560,44 +4543,34 @@ fn each_removal_ahead_of_a_restore_takes_a_supply_no_other_removal_took() {
 
 #[test]
 fn a_spent_order_search_reads_the_search_bound_and_ends_no_hold() {
-    let limit =
-        |spent: u32| super::retention::ORDER_SEARCH_LIMIT.with(|limit| limit.replace(spent));
+    let within = |history: &History, steps: u32| {
+        check_within(history, Geometry::GOLDEN, &mut SearchBudget::new(steps))
+    };
     let (served, hit) = restored_beside_removals(Beside::AcrossOneRestore);
     assert!(revived_at(&served, hit), "{:?}", check(&served));
-    let default = limit(1);
-    assert_eq!(default, super::bounds::SEARCH_BOUND);
-    let bounded = check(&served);
-    let supplied = check(&restored_beside_removals(Beside::AcrossARestoreEach).0);
-    let unsearched = check(&restored_beside_removals(Beside::AheadOfALaterRestore).0);
-    limit(default);
+    let bounded = within(&served, 1);
+    let supplied = within(&restored_beside_removals(Beside::AcrossARestoreEach).0, 1);
+    let behind = within(&restored_beside_removals(Beside::AheadOfALaterRestore).0, 1);
     let spent = Inconclusive::SearchBound { limit: 1 };
     for (name, verdict) in [
         ("a hold the search would end", bounded),
         ("a hold", supplied),
+        ("a hold behind every removal", behind),
     ] {
         assert!(
             matches!(verdict, Verdict::Inconclusive(reason) if reason == spent),
             "{name}: {verdict:?}"
         );
     }
-    assert!(matches!(unsearched, Verdict::Pass(_)), "{unsearched:?}");
     let again = check(&restored_beside_removals(Beside::AcrossARestoreEach).0);
     assert!(matches!(again, Verdict::Pass(_)), "{again:?}");
     let (searched, _) = restored_across_an_expiry_ahead_of_a_cold_start(false);
     let (lost, cold) = restored_across_an_expiry_ahead_of_a_cold_start(true);
-    limit(1);
-    let alone = check(&searched);
-    let unsearched = check_within(&searched, Geometry::GOLDEN, &mut SearchBudget::new(0));
-    let violated = check(&lost);
-    limit(default);
+    let alone = within(&searched, 1);
+    let violated = within(&lost, 1);
     assert!(
         matches!(alone, Verdict::Inconclusive(reason) if reason == spent),
         "{alone:?}"
-    );
-    let key_search = Inconclusive::SearchBound { limit: 0 };
-    assert!(
-        matches!(unsearched, Verdict::Inconclusive(reason) if reason == key_search),
-        "{unsearched:?}"
     );
     let Verdict::Violation(failed) = violated else {
         panic!("a cold start behind the spent search: {violated:?}");
@@ -4879,8 +4852,11 @@ fn restored_behind_the_capture(supplied: u32, later: u32) -> (History, OpId) {
     (s.finish(), hit)
 }
 
+/// A search takes as many operations as a history that admission takes can hold, on
+/// either side of the capture. A wider one, which only a caller that asks no
+/// admission can hand over, reads the search's bound.
 #[test]
-fn restores_behind_the_capture_take_no_width_of_the_order_search() {
+fn the_widest_history_that_admission_takes_stays_within_the_order_search() {
     let judged = |supplied: u32, later: u32| {
         let (served, hit) = restored_behind_the_capture(supplied, later);
         let rows: Vec<_> = served.rows().iter().collect();
@@ -4897,34 +4873,32 @@ fn restores_behind_the_capture_take_no_width_of_the_order_search() {
         assert_eq!(behind, later as usize);
         assert_eq!(restores.len() - behind, 1 + supplied as usize);
         assert!(restores.iter().all(|restore| log.tag(restore) == T1_SECOND));
-        assert_eq!(
-            rows.len() > super::bounds::HISTORY_BOUND,
-            later + supplied > 1
-        );
         let retained = retention_alone(&rows, &log);
-        (retained.map_err(|failed| (failed.rule, failed.op)), hit)
+        let judged = retained.map_err(|failed| (failed.rule, failed.op));
+        (judged, hit, rows.len())
     };
     let revived = rule!("a recovery-safe exclusion was revived after restart");
-    let wide = u128::BITS;
+    let admitted = super::bounds::HISTORY_BOUND;
+    let (_, _, least) = judged(0, 0);
+    let spare = (admitted - least) as u32;
     let mut unexpected = Vec::new();
-    for later in [0, wide] {
-        let (held, _) = judged(1, later);
+    for (supplied, later) in [(1, 0), (1, spare - 1), (spare, 0)] {
+        let (held, _, _) = judged(supplied, later);
         if held != Ok(None) {
-            unexpected.push(format!("a supplied removal, {later}: {held:?}"));
+            unexpected.push(format!("a supplied removal, {supplied} {later}: {held:?}"));
         }
-        let (ended, hit) = judged(0, later);
+    }
+    for later in [0, spare] {
+        let (ended, hit, _) = judged(0, later);
         if ended != Err((revived, hit)) {
             unexpected.push(format!("a removal of the only restore, {later}: {ended:?}"));
         }
     }
     let limit = super::bounds::SEARCH_BOUND;
-    let (narrow, _) = judged(wide - 3, 0);
-    if narrow != Ok(None) {
-        unexpected.push(format!("127 steps and the capture: {narrow:?}"));
-    }
-    let (wider, _) = judged(wide - 2, 0);
+    let (wider, _, rows) = judged(u128::BITS, 0);
+    assert!(rows > admitted);
     if wider != Ok(Some(Inconclusive::SearchBound { limit })) {
-        unexpected.push(format!("128 steps and the capture: {wider:?}"));
+        unexpected.push(format!("more operations than a search takes: {wider:?}"));
     }
     assert!(unexpected.is_empty(), "{unexpected:#?}");
 }
@@ -5067,10 +5041,10 @@ fn evicted_behind_two_hits_beside_a_fill() -> (History, OpId) {
     (served, hit)
 }
 
-/// The order search uses one step for the lookups that the same restores and removals precede and follow and
-/// that the same evictions wait for.
+/// A history of as many lookups as admission takes stays within the order search, behind a restore and inside
+/// one. A hit that an eviction waits for counts beside one that it does not wait for.
 #[test]
-fn lookups_ordered_alike_against_the_restores_and_removals_take_one_step_of_the_order_search() {
+fn lookups_that_fill_an_admitted_history_stay_within_the_order_search() {
     let revived = rule!("a recovery-safe exclusion was revived after restart");
     let judged = |(served, hit): (History, OpId)| {
         let rows: Vec<_> = served.rows().iter().collect();
@@ -5079,38 +5053,37 @@ fn lookups_ordered_alike_against_the_restores_and_removals_take_one_step_of_the_
             .filter(|row| row.kind == ActionKind::Lookup && log.tag(row) == T1_SECOND)
             .count();
         let retained = retention_alone(&rows, &log);
-        let wide = rows.len() > super::bounds::HISTORY_BOUND;
         let judged = retained.map_err(|failed| (failed.rule, failed.op));
-        (judged, hit, lookups, wide)
+        (judged, hit, lookups)
+    };
+    // The most lookups of a history that one lookup adds as many rows to as the next.
+    let most = |with: &dyn Fn(u32) -> (History, OpId)| {
+        let rows = |lookups: u32| with(lookups).0.rows().len();
+        ((super::bounds::HISTORY_BOUND - rows(0)) / (rows(1) - rows(0))) as u32
     };
     let mut unexpected = Vec::new();
-    for hits in [0, 124, 125, 130] {
-        let (held, _, lookups, wide) = judged(restored_behind_hits(1, hits));
-        assert_eq!((lookups, wide), (hits as usize, hits > 0));
+    for hits in [0, most(&|hits| restored_behind_hits(1, hits))] {
+        let (held, _, lookups) = judged(restored_behind_hits(1, hits));
+        assert_eq!(lookups, hits as usize);
         if held != Ok(None) {
             unexpected.push(format!("{hits} hits behind a restore: {held:?}"));
         }
     }
-    let (spent, _, lookups, wide) = judged(restored_behind_hits(u128::BITS, 1));
-    assert_eq!((lookups, wide), (1, true));
-    let limit = super::bounds::SEARCH_BOUND;
-    if spent != Ok(Some(Inconclusive::SearchBound { limit })) {
-        unexpected.push(format!("a hit behind 128 restores: {spent:?}"));
-    }
-    for expired in [1, 130] {
-        let (ended, hit, lookups, wide) =
-            judged(restored_around_lookups(Outcome::Expired, expired));
-        assert_eq!((lookups, wide), (expired as usize, expired > 1));
+    let around = |outcome: Outcome| most(&|lookups| restored_around_lookups(outcome, lookups));
+    for expired in [1, around(Outcome::Expired)] {
+        let (ended, hit, lookups) = judged(restored_around_lookups(Outcome::Expired, expired));
+        assert_eq!(lookups, expired as usize);
         if ended != Err((revived, hit)) {
             unexpected.push(format!(
                 "{expired} expired lookups inside a restore: {ended:?}"
             ));
         }
     }
-    let (held, _, lookups, wide) = judged(restored_around_lookups(MISSING, 130));
-    assert_eq!((lookups, wide), (130, true));
+    let misses = around(MISSING);
+    let (held, _, lookups) = judged(restored_around_lookups(MISSING, misses));
+    assert_eq!(lookups, misses as usize);
     if held != Ok(None) {
-        unexpected.push(format!("130 misses inside a restore: {held:?}"));
+        unexpected.push(format!("{misses} misses inside a restore: {held:?}"));
     }
     let (served, hit) = evicted_behind_two_hits_beside_a_fill();
     {
@@ -6187,15 +6160,8 @@ fn a_cover_inside_the_hit_counts_where_a_removal_took_out_each_restore_the_hit_c
         (unsearched, check(&served), hit)
     };
     let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
-    let revived = "a recovery-safe exclusion was revived after restart";
-    let (unsearched, searched, hit) = judged(Across::CoveredAlone);
-    let Verdict::Violation(failed) = unsearched else {
-        panic!("a cover and no restore the hit can follow: {unsearched:?}");
-    };
-    assert_eq!(
-        (failed.obligation, failed.rule.text(), failed.op),
-        (Obligation::Restart, revived, hit)
-    );
+    let (unsearched, searched, _) = judged(Across::CoveredAlone);
+    assert_eq!(unsearched, spent);
     let refused = rule(&searched).map(|(obligation, _)| obligation);
     assert_eq!(refused, Some(Obligation::History), "{searched:?}");
     let (unsearched, searched, _) = judged(Across::Alone);
@@ -6394,7 +6360,7 @@ fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end()
         }
         (served, hit)
     };
-    let revived = "a recovery-safe exclusion was revived after restart";
+    let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
     let unsearched =
         |served: &History| check_within(served, Geometry::GOLDEN, &mut SearchBudget::new(0));
     for current in [
@@ -6406,16 +6372,8 @@ fn an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end()
         let (served, hit) = beside(current);
         let judged = check(&served);
         assert!(revived_at(&served, hit), "{current:?}: {judged:?}");
-        let Verdict::Violation(failed) = unsearched(&served) else {
-            panic!("{current:?}: {:?}", unsearched(&served));
-        };
-        assert_eq!(
-            (failed.obligation, failed.rule.text(), failed.op),
-            (Obligation::Restart, revived, hit),
-            "{current:?}"
-        );
+        assert_eq!(unsearched(&served), spent, "{current:?}");
     }
-    let spent = Verdict::Inconclusive(Inconclusive::SearchBound { limit: 0 });
     for excused in [Current::UntilAheadOfTheExpiryEnd, Current::Never] {
         let (served, _) = beside(excused);
         let legal = check(&served);
@@ -7008,7 +6966,7 @@ fn key_search(history: &History) -> Result<Result<(), super::verdict::Violation>
         .collect();
     let mut budget = SearchBudget::per_key();
     let mut activations = Activations::default();
-    super::candidates::judge_candidates(&live, &log, &mut activations, |_, ops, constrain, _| {
+    super::candidates::judge_candidates(&live, &log, &mut activations, |_, ops, constrain| {
         budget.start_key();
         super::search::linearize(ops, &constrain(ops), &mut budget)
     })

@@ -210,6 +210,27 @@ impl KeyState {
         self.revoked.dedup();
     }
 
+    /// The tenure that `label` was published in.
+    pub(super) fn published_in(&self, label: Option<Label>) -> Option<Tenure> {
+        self.entry(label?).map(|entry| entry.tenure)
+    }
+
+    /// Whether `label` was published and an invalidation covers it.
+    pub(super) fn covers(&self, label: Label) -> bool {
+        self.entry(label)
+            .is_some_and(|entry| self.is_covered(entry))
+    }
+
+    /// Whether `label` stands uncovered in tenure `at`, and no recorded end took
+    /// it out there.
+    pub(super) fn stands(&self, label: Option<Label>, at: Tenure) -> bool {
+        label.is_some_and(|label| {
+            self.entry(label).is_some()
+                && !self.covers(label)
+                && (at > self.tenure || !self.removed_here.contains(&label))
+        })
+    }
+
     fn entry(&self, label: Label) -> Option<&Published> {
         self.published.iter().find(|entry| entry.label == label)
     }

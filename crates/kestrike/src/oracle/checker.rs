@@ -4,7 +4,7 @@
 use super::attempts::judge_attempts;
 use super::bounds::SearchBudget;
 use super::candidates::{
-    ConstraintsOf, Start, cross_tenure_deadlines, cross_timeline_orders, judge_candidates,
+    ConstraintsOf, cross_tenure_deadlines, cross_timeline_orders, judge_candidates,
 };
 use super::clients::judge_clients;
 use super::content::Geometry;
@@ -14,11 +14,22 @@ use super::domain::{domain, domain_across_keys};
 use super::history::{Admitted, History, admit_unbounded, judge};
 use super::ids::{KeyId, ResourceId};
 use super::ledger::judge_ledger;
-use super::retention::judge_retention;
+use super::retention::{Joined, judge_retention};
 use super::row::Row;
 use super::search::linearize;
 use super::tenure::{ActivationLog, Ordinals, Place, Reading, per_client_scope};
 use super::verdict::{Activations, Inconclusive, Verdict, Violation};
+
+/// The verdict of [`check`] on `history`, with what the orders of each key say of
+/// every claim on a retained set where the history reached them.
+pub(super) fn check_keeping(history: &History) -> (Verdict, Option<Joined>) {
+    let mut joined = None;
+    let verdict = judge(history, |admitted| {
+        let budget = &mut SearchBudget::per_key();
+        judge_admitted(admitted, Geometry::GOLDEN, budget, Some(&mut joined))
+    });
+    (verdict, joined)
+}
 
 pub(crate) fn check(history: &History) -> Verdict {
     check_within(history, Geometry::GOLDEN, &mut SearchBudget::per_key())
@@ -39,7 +50,7 @@ pub(crate) fn check_within(
         });
     }
     judge(history, |admitted| {
-        judge_admitted(admitted, geometry, budget)
+        judge_admitted(admitted, geometry, budget, None)
     })
 }
 
@@ -47,17 +58,21 @@ fn judge_admitted(
     admitted: Admitted<'_>,
     geometry: Geometry,
     budget: &mut SearchBudget,
+    keep: Option<&mut Option<Joined>>,
 ) -> Verdict {
     let all: Vec<&Row> = admitted.rows().iter().collect();
+    let limit = budget.limit();
     judge_rows(
         &all,
         geometry,
         admitted.ordinals(),
-        |_, ops, constrain, _| {
+        limit,
+        |_, ops, constrain| {
             budget.start_key();
             linearize(ops, &constrain(ops), budget)
         },
         |_, _| true,
+        keep,
     )
 }
 
@@ -89,6 +104,16 @@ pub(crate) fn check_clients(history: &History) -> Result<(), Verdict> {
     judge_clients(&all, &log).map_err(Verdict::Violation)
 }
 
+/// `rows` by their response ordinals, so no judgment that takes them reads the
+/// order in which a history stores its rows. Admission refuses a second row of one
+/// ordinal ([`admit_rows`](super::history::admit_rows)). A row of [`implied_ends`]
+/// alone shares one, with the row that implies it, and it stays behind that row.
+pub(super) fn in_order<'r>(rows: impl Iterator<Item = &'r Row>) -> Vec<&'r Row> {
+    let mut rows: Vec<&Row> = rows.collect();
+    rows.sort_by_key(|row| row.responded);
+    rows
+}
+
 pub(crate) fn implied_ends(live: &[&Row]) -> Vec<Row> {
     live.iter()
         .filter_map(|row| ended_visibility(row))
@@ -115,13 +140,14 @@ pub(crate) fn judge_rows(
     all: &[&Row],
     geometry: Geometry,
     ordinals: Ordinals,
+    limit: u32,
     mut search: impl FnMut(
         KeyId,
         &[&Row],
         ConstraintsOf<'_>,
-        Start,
     ) -> Result<Result<(), Violation>, Inconclusive>,
     ends: impl Fn(&Row, ResourceId) -> bool,
+    keep: Option<&mut Option<Joined>>,
 ) -> Verdict {
     let log = ActivationLog::of(all);
     if let Err(reason) = domain(all, log.as_ref().ok(), ordinals) {
@@ -143,7 +169,7 @@ pub(crate) fn judge_rows(
     if let Err(reason) = log.reconcile(all) {
         return Verdict::Inconclusive(reason);
     }
-    let verdict = judge_in(all, geometry, &log, &mut search, &ends);
+    let verdict = judge_in(all, geometry, &log, limit, &mut search, &ends, keep);
     if ordinals == Ordinals::Shared || !matches!(verdict, Verdict::Pass(_)) {
         return verdict;
     }
@@ -151,8 +177,10 @@ pub(crate) fn judge_rows(
         all,
         geometry,
         &log.read(Reading::Strict),
+        limit,
         &mut search,
         &ends,
+        None,
     ) {
         Verdict::Violation(violation) => {
             Verdict::Inconclusive(Inconclusive::CrossClientOrder { op: violation.op })
@@ -169,13 +197,14 @@ fn judge_in(
     all: &[&Row],
     geometry: Geometry,
     log: &ActivationLog,
+    limit: u32,
     search: &mut impl FnMut(
         KeyId,
         &[&Row],
         ConstraintsOf<'_>,
-        Start,
     ) -> Result<Result<(), Violation>, Inconclusive>,
     ends: &impl Fn(&Row, ResourceId) -> bool,
+    keep: Option<&mut Option<Joined>>,
 ) -> Verdict {
     let live: Vec<&Row> = all
         .iter()
@@ -188,7 +217,7 @@ fn judge_in(
         .filter(|row| matches!(log.place(row), Place::AtLeast(_)))
         .count() as u32;
     let ended = implied_ends(&live);
-    let searched: Vec<&Row> = live.iter().copied().chain(ended.iter()).collect();
+    let searched = in_order(live.iter().copied().chain(ended.iter()));
     activations.cross_tenure_deadlines = cross_tenure_deadlines(&searched, log);
     let judged = judge_clients(all, log)
         .and_then(|()| log.judge_restores(&live))
@@ -200,16 +229,28 @@ fn judge_in(
         Ok(catalog) => catalog,
         Err(reason) => return Verdict::Inconclusive(reason),
     };
-    let uncertain = match judge_candidates(&searched, log, &mut activations, &mut *search) {
+    // One order that bears out a key's retained sets is a legal order of its
+    // operations, so the key search is asked where no such order stands.
+    let retained = in_order(all.iter().copied().chain(ended.iter()));
+    let joined = Joined::of(&retained, log, limit, keep.is_some());
+    let unjoined = |key, ops: &[&Row], constrain: ConstraintsOf<'_>| {
+        if joined.bears_out(key) {
+            return Ok(Ok(()));
+        }
+        search(key, ops, constrain)
+    };
+    let uncertain = match judge_candidates(&searched, log, &mut activations, unjoined) {
         Err(reason) => Some(reason),
         Ok(Err(failure)) => return Verdict::Violation(failure),
         Ok(Ok(())) => None,
     };
-    let retained: Vec<&Row> = all.iter().copied().chain(ended.iter()).collect();
     let judged = judge_deliveries(&live, &catalog, geometry, &mut activations)
         .and_then(|()| judge_custody(&live, &mut activations, ends))
         .and_then(|()| judge_ledger(all, &mut activations))
-        .and_then(|()| judge_retention(&retained, log, &mut activations, &mut *search));
+        .and_then(|()| judge_retention(&retained, log, &joined, &mut activations));
+    if let Some(keep) = keep {
+        *keep = Some(joined);
+    }
     match judged.map(|bound| uncertain.or(bound)) {
         Err(failure) => Verdict::Violation(failure),
         Ok(Some(reason)) => Verdict::Inconclusive(reason),

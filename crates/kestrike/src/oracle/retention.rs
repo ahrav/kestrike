@@ -1,49 +1,89 @@
-//! Retained sets across host loss. An activation that names a cut recovers
-//! the entries that cut captured before it. A captured entry leaves the
-//! retained set when the history places, below the activated tenure, an
-//! acknowledged invalidation that covers it or an acknowledged publication
-//! of another label of its key that takes effect after the entry's, at any
-//! response ordinal, or a recorded expiry or logical eviction of it after
-//! its capture and before the activation. An
-//! invalidation the activated tenure linearizes before it restores the
-//! entry, or anywhere in that tenure when it never restores it, also
-//! removes it. An entry such an invalidation or publication
-//! leaves in only some legal orders, or that a cancelled or timed-out one
-//! that may still land may cover or supersede, is optional. Every required
-//! entry is restored in the activated tenure from that cut unless a damage
-//! row recorded before the tenure's first answered lookup names one of its units, the
-//! whole volume, or a journal block that a refusal of the tenure's load of the
-//! cut names ([`refusals`]); an eviction of it recorded in that tenure before any
-//! restore is a stale refusal standing in for a recorded eviction. A restore
-//! needs its entry captured in the cut it names, whether or not that cut
-//! recorded any capture or a cut record names it; the key model judges its
-//! coverage. Effects are judged from live rows, as the key search reads
-//! them. A cancelled or
-//! timed-out publication excuses an entry only when it can land: in its
-//! fill's segment, among the segments whose close and deadline evidence
-//! leave the publication's landing open, and with acknowledgments of its
-//! label restricted to that publication. A covering invalidation that real
-//! time or a clock sample orders between the fill and the landing closes
-//! the publication's landing. Inside one
-//! segment a publication supersedes the entry only when real time and that
-//! segment's monotonic clock let it take effect after the entry's. An
-//! invalidation excuses an entry only in a segment where no hit, expired
-//! lookup, restore, expiry or eviction of a label it would cover, in a later
-//! tenure or after its landing window in that segment, forces its
-//! omission. An
-//! invalidation in the activated tenure counts
-//! before the entry's first restore there, or anywhere in that tenure when
-//! it never restores the entry.
+//! Retained sets across host loss. An activation that names a cut recovers the
+//! entries that the cut captured ahead of it, and its retained set holds those
+//! that it has to restore.
+//!
+//! # One question for each key
+//!
+//! Is there one legal order of the key's operations and of the captures of its
+//! labels in which every activation finds what it owes, and every restore, use
+//! and end finds what it names? [`Orders`] asks it by one search, the key
+//! search's own over a state that holds what each activation reads
+//! ([the module](super::retention_order)). A key that some such order bears out
+//! passes, and one that none does fails. The rules of an order, beside those of
+//! [the key model](super::key_model):
+//!
+//! - A label lands once in a history, in whichever tenure. A removal or a cover of
+//!   its entry does not free it.
+//! - A capture is an operation at its row's place. It shows that its label landed
+//!   and no more: an end or a cover of the entry, acknowledged or not, may stand
+//!   ahead of it, since the pass that writes the capture read the entry's table row
+//!   earlier. Such an end takes nothing out of the cut, and such a cover takes the
+//!   entry out.
+//! - An attempt of unknown outcome does not land behind a capture row of its label
+//!   that records its event, whatever holds it there: its invocation, a clock
+//!   sample or another row. The rule on dropped cuts and the key search read no
+//!   capture. The capture counts into whichever cut it is recorded, and it bars no
+//!   acknowledged publication.
+//! - A captured entry whose label landed below the activated tenure without the
+//!   script's provider witness
+//!   ([`UntrustedReading`](super::ids::UntrustedReading)) is a member, unless an
+//!   effect took it out: a landing of the key's other label behind it, below that
+//!   tenure; an expiry, an eviction or a visibility end of any cause behind the
+//!   capture and ahead of the activation that no later restore undid; or a cover of
+//!   it, below that tenure or in it where the tenure does not restore the entry. A
+//!   visibility end of an entry that an earlier row took out reports that removal
+//!   and makes none. An entry that no publication landed below the tenure is a
+//!   member as well, since the cut holds it.
+//! - The tenure restores each member from the cut, unless recorded damage accounts
+//!   for its loss ([`damages`]). A member that the tenure evicts ahead of its first
+//!   restore from the cut is a stale refusal standing in for a recorded eviction.
+//! - An entry whose landing carries the witness is live-only: its provider read
+//!   untrusted, so the publication stored no portable expiry and no load can honor
+//!   its deadline. The tenure leaves it out. A restore, a hit, an expired lookup or
+//!   an end of it there fails, whether or not the cut captured it, but for an
+//!   eviction ahead of the tenure's first restore from its cut, which is the
+//!   recovery's refusal of the entry.
+//! - A restore names an entry that its cut captured and that landed below the
+//!   tenure.
+//!
+//! The omission of a member has to be right under each landing that the cut may
+//! hold. So where an order that only loses entries gives an entry a landing without
+//! the witness, some order with that landing has to break no rule.
+//!
+//! The search reads the orders twice at the most, and this is one reading: the
+//! second pass reads every order of the same search, and the first is its early end
+//! at an order that settles the key. Almost every key ends there.
+//!
+//! A failure names the row that breaks the rule in the order that gets furthest; a
+//! loss stands at the activation and names the capture. No rule reads a place in
+//! the list of stored rows, since [`check`](super::checker::check) orders them by
+//! their response ordinals, which admission holds apart.
+//!
+//! A search takes [`SEARCH_BOUND`](super::bounds::SEARCH_BOUND) steps. One that
+//! stops there gives that reason and never a pass, and a failure of another key
+//! stands ahead of it.
+//!
+//! # What a recorder has to keep
+//!
+//! In every tenure, an upload that can take hold behind a removal or a cover of the
+//! same content, whether or not a row records it, carries a label and bytes of its
+//! own. A history that keeps one label for two such uploads can fail wrongly where
+//! the second one landed, and can pass wrongly. Such a failure alone is no ground to
+//! change product code. What no row records, as a removal that the recorder did not
+//! see, the check cannot judge.
+//!
+//! # Starts, drops and damage
+//!
+//! A row whose outcome carries no information records no removal, restore,
+//! capture, cut, damage or activation.
 //! A cut record before an activation records that the activated cut
 //! exists, whatever entries it holds: the activation's retained set is what
 //! that cut captured, which may be nothing. A cut record is no capture: it
 //! names no entry, so a cold start after cut records alone replaces no
 //! retained cut.
 //! After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record, even when every later lookup misses. Whole-volume damage recorded at or below the activation's tenure, after the latest capture before the activation and before the first lookup the activation's tenure answers, admits either case. For an activation that names no cut, [`behind_drop`] can also admit the cold start.
-//! Each judged
-//! required entry activates the restart obligation. A row whose outcome
-//! carries no information records no removal, restore, capture, cut, damage
-//! or activation. A damage row naming one of an entry's units stops
+//!
+//! A damage row naming one of an entry's units stops
 //! excusing the entry once a read behind the row must have read that unit
 //! whole. Where the row unit and the payload unit bear one number, a read of
 //! either does. A restore of the entry reads the row unit. It counts where it
@@ -63,137 +103,11 @@
 //! together: it retires nothing where it may have read one whose captures
 //! all stay excused. Of two payload units a delivery retires nothing.
 //!
-//! A captured entry is live-only at an activation when one publication or
-//! more of its key and label may take hold below the activated tenure and
-//! each of them carries the script's provider witness
-//! ([`UntrustedReading`](super::ids::UntrustedReading)): the provider the
-//! script gave the publishing tenure read untrusted there, so the
-//! publication stored no portable expiry and no load can honor its
-//! deadline. Such an entry is outside that activation's retained set, so its
-//! omission passes, and a restore of it in the activated tenure from the
-//! activated cut fails.
-//!
-//! A publication of the label that may take hold below the activated tenure
-//! without the witness may be the one the cut captured, so it keeps the
-//! entry under the rules above, which require it unless an effect removes
-//! it. The witness and the removal are read on the same publication: one
-//! with the witness keeps no entry required, and an entry is live-only as
-//! well where each publication without the witness is covered in every
-//! legal order by an acknowledged invalidation below the activated tenure,
-//! one invalidation or several: the restore's origin can then only be a
-//! publication with the witness, whatever later removes the entry, so its
-//! omission is right and a restore of it wrong
-//! whichever of them the cut captured
-//! (`Retained::WitnessOnTheUncoveredLanding`). An effect that only may have
-//! removed the entry under a publication without the witness excuses its
-//! omission and leaves a restore of it standing, since that publication may
-//! be the restore's origin. A hit or an expired lookup in the activated
-//! tenure of a live-only entry's key and label fails as a restore of it
-//! when no publication of them that may take hold in the activated tenure
-//! was invoked before the lookup's response: only the cut's member
-//! explains the answer, whether or not a restore row records it
-//! (`Retained::LiveOnlyRead`). A publication that takes hold above the
-//! activated tenure supplies no answer of that tenure.
-//!
-//! A publication that takes hold in the activated tenure or above it is not
-//! the one that cut captured, so it counts on neither side: its witness
-//! makes no entry live-only, and beside a witnessed publication below the
-//! activated tenure it keeps no entry required and lets no restore of one
-//! stand. Two shapes follow. A witnessed publication that takes hold in the
-//! activated tenure excuses no entry the cut captured from an unwitnessed
-//! publication below it; the retained-set table registers this shape as
-//! `Retained::WitnessOnALaterPublication`. A cancelled or timed-out
-//! publication without the witness that may take hold in the activated
-//! tenure keeps no entry required whose publications below it, one or more,
-//! each carry the witness, which the table registers as
-//! `Retained::WitnessBelowALaterLanding`, and lets no restore stand of an
-//! entry that is live-only beside a covered publication without the
-//! witness (`Retained::WitnessOnTheUncoveredLandingBelowALaterLanding`).
-//! The class reads every publication of the key and label that may take
-//! hold below the activated tenure, one invoked behind the capture among
-//! them, as the rules above read each removing effect below that tenure, so
-//! one cut can read differently at two activations.
-//!
-//! [`segments`] decides which publications may take hold. For a cancelled
-//! or timed-out one it reads the fill's segment, the landings, an
-//! acknowledged invalidation that revoked the fill and an acknowledged
-//! publication of the label. It reads a completed hit's clock sample as a
-//! bound on the landings and never as proof that the hit's label already
-//! landed. One shape is judged wrongly for that, and no row registers it: a
-//! pending publication that carries the witness, a completed hit of its
-//! label, and a later pending retry of the same key and label with no
-//! witness, invoked behind that hit, both attempts below the activated
-//! tenure and ahead of the capture. The hit proves that the witnessed
-//! publication landed, so the retry can only be refused, yet it counts as
-//! one that may take hold: the entry's omission fails by the loss text, and
-//! a restore of it passes, which is a wrong pass. An
-//! acknowledged publication of the label refuses every cancelled or
-//! timed-out publication of it, in whichever tenure. Beside
-//! one in the activated tenure or above it, a cancelled or timed-out
-//! publication below it may not take hold, so the entry is judged by the
-//! rules above alone, whether or not the publication below carries the
-//! witness. An entry none of whose publications below the activated tenure
-//! carries the witness is judged by the rules above alone, over every
-//! publication that may take hold.
-//!
-//! What the class leaves. Beside the shape of [`segments`] above, the check
-//! judges eight shapes wrongly, and no row of the retained-set table
-//! registers any of them. Each arises only in a history that records a
-//! witness.
-//!
-//! - A timed-out invalidation that another recorded observation proves
-//!   landed, such as an early visibility end of another label, covers a
-//!   publication without the witness in every legal order, yet it is read
-//!   as one that may not have taken hold: a restore whose one origin is the
-//!   witnessed publication passes, a wrong pass.
-//! - An acknowledged invalidation that the activated tenure records ahead
-//!   of its restore covers a publication without the witness as surely as
-//!   one below that tenure, yet only one below it counts: the restore, or a
-//!   hit with no restore row, passes, a wrong pass.
-//! - An unversioned acknowledged invalidation that overlaps a publication
-//!   without the witness whose fill was acknowledged before the
-//!   invalidation was invoked covers the label or revokes the fill, so that
-//!   publication is no restore's origin, yet it counts as covered only
-//!   where it precedes the invalidation in every legal order: the restore
-//!   passes, a wrong pass.
-//! - A retry without the witness whose own clock sample cannot fit the
-//!   clock of its fill's tenure still counts as a publication that may take
-//!   hold: the entry's omission fails by the loss text, a wrong failure,
-//!   and a restore of it passes, a wrong pass.
-//! - Where a hit of the label follows a timed-out invalidation of the
-//!   publication without the witness, the witnessed publication may explain
-//!   that hit, and the other one is read as possibly removed in an order
-//!   that exists only if it never landed: the omission of a required entry
-//!   passes, a wrong pass.
-//! - A publication of the activated tenure invoked before a hit's response
-//!   excuses the hit even
-//!   where it could not have supplied it, because its deadline had passed
-//!   at the hit's sample, the tenure's clock orders it behind the hit, or an
-//!   invalidation covered it ahead of the hit: a hit that only the
-//!   live-only member explains passes, a wrong pass.
-//! - A recorded expiry of a live-only entry's label in the activated
-//!   tenure shows that the tenure held the member, yet only a hit or an
-//!   expired lookup is read as a restore: with no restore row and no such
-//!   lookup the history passes, a wrong pass. A recorded eviction of the
-//!   label there passes the same way, and it is a wrong pass as well behind
-//!   the tenure's first restore from the cut. Ahead of that restore, or
-//!   where the tenure restores nothing from the cut, the rules above read
-//!   an eviction of a required entry as a refusal at recovery, and whether
-//!   the pass is wrong there is open: read as that refusal, the row records
-//!   the omission the class asks for, and the pass is right; read as the
-//!   eviction of a member the load installed, it shows that the tenure held
-//!   the member, and the pass is wrong.
-//! - [`excluded_by_unknown`] drops each cancelled or timed-out row whole,
-//!   its clock sample with it, and classes the entry again on what remains.
-//!   A dropped sample can be the one that ruled out a witnessed publication,
-//!   so the reduced view can read as live-only an entry that the full
-//!   history leaves out for an uncertain removal alone: the preservation
-//!   account then succeeds where an unknown exclusion is due.
-//!
 //! [`dropped_by`] counts a `Dropped` row that records its event as the drop of an activation's cut when the row carries that activation's tenure and cut, a `load_cause` of `LoadCause::Saved` or `LoadCause::Limit`, and a response ordinal after that activation and before the next activation, if there is one.
 //! [`dropped_by`] returns `None` for an activation whose tenure used its cut ([`uses_cut`]) by a row that carries information: a restore from the activation's cut, a live lookup, eviction, expiry, visibility end, publication, replacement or invalidation, or an acknowledged live fill.
-//! The retained set of an activation whose drop [`dropped_by`] counts is empty ([`retained_set`]): the drop releases that activation's tenure from restoring the dropped cut's entries.
-//! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
+//! The retained set of an activation whose drop [`dropped_by`] counts is empty: the drop releases that activation's tenure from restoring the dropped cut's entries.
+//! A label that the dropped cut captured ahead of the drop is held in a later tenure by a row alone: a publication that lands there, or a restore from a cut that captured the label ahead of the drop or in a tenure that held it since. A hit of it there that no order of the key supplies so fails as the revival of a recovery-safe exclusion ([`Orders`]). An end or an expired lookup of it in a tenure that held it by no row shows that the tenure held it all the same and is no failure by itself, and the orders that need the fewest such rows decide the key. No capture of such a label bars an attempt.
+//! [`dropped_count`] gives the number of entries that cut captured before the activation, each key and label once however many capture rows of the cut name it, and 0 for an activation whose tenure did not drop its cut. A capture of the cut recorded after the activation does not count, though the rule on a later hit reads the dropped cut's entries up to the drop.
 //! [`behind_drop`] admits a cold start naming no cut when [`dropped_by`] counts a drop for the latest earlier activation naming a cut.
 //! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
 //! [`judge_retention`] fails an activation with "host loss activated a cut no capture recorded" when the activation names a cut that [`dropped_by`] counts as dropped for an earlier activation.
@@ -211,19 +125,14 @@
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
 
 use super::action::ActionKind;
-use super::bounds::{SEARCH_BOUND, SearchBudget};
-use super::candidates::{
-    ConstraintsOf, Derived, Start, constraints, key_ops, landings, placements,
-};
-use super::coverage::Cover;
+use super::candidates::{Derived, searched_keys};
 use super::history::History;
-use super::ids::{ClockSample, CutId, KeyId, OpId, Ordinal, Tenure};
-use super::key_model::expired;
-use super::ledger::EXCLUSION_REVIVED;
+use super::ids::{CutId, KeyId, OpId, Ordinal, Tenure};
 use super::obligation::Obligation;
-use super::outcome::{LoadCause, Outcome, VisibilityCause};
+use super::outcome::{LoadCause, Outcome};
+use super::retention_order::{Claim, Dropped, Failure, Kept, Member, Orders, orders};
 use super::row::Row;
-use super::tenure::{Activation, ActivationLog, Place};
+use super::tenure::{Activation, ActivationLog};
 use super::verdict::{Activations, Inconclusive, RuleText, Violation};
 
 const fn fail(op: OpId, rule: RuleText) -> Violation {
@@ -232,52 +141,6 @@ const fn fail(op: OpId, rule: RuleText) -> Violation {
         op,
         rule,
     }
-}
-
-/// The lowest and highest segments effect `row` may take hold in, or
-/// `None` when no legal order lets it take hold. An acknowledged effect
-/// takes hold in its own segment. A cancelled or timed-out publication
-/// lands only in its fill's segment, among its landings, while that fill is
-/// unrevoked; an acknowledged publication causes every other publication
-/// with the same label to be refused. A cancelled or timed-out invalidation
-/// lands wherever no hit, expired lookup, restore, expiry or eviction of a
-/// label it would cover forces its omission, and where an acknowledged
-/// publication came from a fill its landing leaves unrevoked. `rows` holds
-/// live rows alone.
-pub(super) fn segments(rows: &[&Row], row: &Row, log: &ActivationLog) -> Option<(Tenure, Tenure)> {
-    if row.outcome == Some(Outcome::Acknowledged) {
-        let own = log.domain(row);
-        return Some((own, own));
-    }
-    let landings = landings(rows, row, log);
-    if row.kind == ActionKind::Invalidate {
-        let open = open_landings(rows, row, log, None);
-        return Some((*open.iter().min()?, *open.iter().max()?));
-    }
-    let fill = rows
-        .iter()
-        .find(|fill| fill.kind == ActionKind::Fill && fill.op == row.op)?;
-    let filled_in = log.tag(fill);
-    let revoked = rows.iter().any(|invalidation| {
-        invalidation.kind == ActionKind::Invalidate
-            && invalidation.outcome == Some(Outcome::Acknowledged)
-            && invalidation.key() == row.key()
-            && log.tag(invalidation) == filled_in
-            && invalidation
-                .covers
-                .unwrap_or(Cover::All)
-                .contains(row.version)
-            && fill.responded < invalidation.invoked
-            && precedes(rows, invalidation, row, filled_in, log)
-    });
-    let duplicated = rows.iter().any(|other| {
-        matches!(other.kind, ActionKind::Publish | ActionKind::Replace)
-            && other.outcome == Some(Outcome::Acknowledged)
-            && other.op != row.op
-            && other.key() == row.key()
-            && other.label == row.label
-    });
-    (landings.contains(&filled_in) && !revoked && !duplicated).then_some((filled_in, filled_in))
 }
 
 /// Whether every legal order places `first` before `last` when both take
@@ -293,348 +156,6 @@ fn precedes(rows: &[&Row], first: &Row, last: &Row, segment: Tenure, log: &Activ
                 && (by_time(first, between) || by_clock(first, between))
                 && (by_time(between, last) || by_clock(between, last))
         })
-}
-
-/// The landings of cancelled or timed-out invalidation `row` that no later
-/// use forces it to omit, with `covered`, and every publication of its
-/// segment that precedes `covered`, counted among the publications it
-/// covers. An acknowledged publication of a covered version whose fill the
-/// landing would revoke closes that landing as well.
-fn open_landings(
-    rows: &[&Row],
-    row: &Row,
-    log: &ActivationLog,
-    covered: Option<&Row>,
-) -> Vec<Tenure> {
-    let revokes = |segment: Tenure| {
-        rows.iter().any(|publication| {
-            matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
-                && publication.outcome == Some(Outcome::Acknowledged)
-                && would_revoke(rows, row, publication, segment, log)
-        })
-    };
-    landings(rows, row, log)
-        .into_iter()
-        .filter(|&segment| !revokes(segment) && !omission_forced(rows, row, segment, log, covered))
-        .collect()
-}
-
-/// Whether invalidation `row`, landing in `segment`, revokes the fill
-/// `publication` came from: the publication is of `row`'s key and a version
-/// `row` covers, its fill is tagged `segment` and responded before `row` was
-/// invoked, and `row` takes effect before `publication` in every legal
-/// order.
-fn would_revoke(
-    rows: &[&Row],
-    row: &Row,
-    publication: &Row,
-    segment: Tenure,
-    log: &ActivationLog,
-) -> bool {
-    publication.key() == row.key()
-        && row
-            .covers
-            .unwrap_or(Cover::All)
-            .contains(publication.version)
-        && rows.iter().any(|fill| {
-            fill.kind == ActionKind::Fill
-                && fill.op == publication.op
-                && log.tag(fill) == segment
-                && fill.responded < row.invoked
-        })
-        && precedes(rows, row, publication, segment, log)
-}
-
-fn selects_published(used: &Row, key: Option<KeyId>) -> bool {
-    let reads = used.kind == ActionKind::Lookup
-        && matches!(used.outcome, Some(Outcome::Hit | Outcome::Expired))
-        && used.acquired_key() == key;
-    let recorded = matches!(
-        used.kind,
-        ActionKind::Restore | ActionKind::Expire | ActionKind::Evict
-    ) && used.records_event()
-        && used.key() == key;
-    reads || recorded
-}
-
-/// A hit or expired lookup, recorded restore, or recorded expiry or
-/// eviction of a label with a publication that may take hold, covered by
-/// invalidation `row`, rules out `row` taking effect in `segment` when the
-/// use belongs to a later tenure, which coverage survives into, or starts
-/// in `segment` after `row`'s landing window ends: each selects its label
-/// uncovered. With `covered`, the use rules out `row` covering `covered`
-/// in `segment`, where every publication of the segment before `covered`
-/// counts as covered.
-fn omission_forced(
-    rows: &[&Row],
-    row: &Row,
-    segment: Tenure,
-    log: &ActivationLog,
-    covered: Option<&Row>,
-) -> bool {
-    let ended = row.interval().1;
-    let covered_in = covered
-        .map(|covered| segments(rows, covered, log).map_or(log.domain(covered), |(low, _)| low));
-    rows.iter().any(|used| {
-        if !selects_published(used, row.key()) {
-            return false;
-        }
-        let used_in = log.tag(used);
-        let later = used_in > segment || (used_in == segment && ended < used.interval().0);
-        if !later {
-            return false;
-        }
-        let mut explaining = rows
-            .iter()
-            .filter(|publication| {
-                matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
-                    && publication.key() == row.key()
-                    && publication.label == used.label
-            })
-            .filter_map(|publication| Some((publication, segments(rows, publication, log)?)))
-            .filter(|(publication, (low, _))| {
-                *low < used_in || (*low == used_in && publication.interval().0 < used.interval().1)
-            })
-            .peekable();
-        explaining.peek().is_some()
-            && explaining.all(|(publication, (_, high))| match row.covers {
-                Some(cover) => cover.contains(publication.version),
-                None => {
-                    covered.is_some_and(|covered| {
-                        std::ptr::eq(covered, *publication)
-                            || (high == segment
-                                && covered_in == Some(segment)
-                                && precedes(rows, publication, covered, segment, log))
-                    }) || high < segment
-                        || (high == segment && precedes(rows, publication, row, segment, log))
-                        || would_revoke(rows, row, publication, segment, log)
-                }
-            })
-    })
-}
-
-/// Whether `row` may take effect after `published` in some legal order
-/// when `row` takes effect in `segment`. Tenure order decides across
-/// segments; inside one, `row` follows `published` unless real time or the
-/// segment's clock places `row` first.
-fn after_in(
-    rows: &[&Row],
-    row: &Row,
-    published: &Row,
-    segment: Tenure,
-    log: &ActivationLog,
-) -> bool {
-    let publishing = segments(rows, published, log).map_or(log.domain(published), |(low, _)| low);
-    if segment != publishing {
-        return segment > publishing;
-    }
-    !precedes(rows, row, published, segment, log)
-}
-
-/// Whether `row` may take effect after `published` in some legal order, in
-/// the highest segment `row` may take hold in.
-fn after(rows: &[&Row], row: &Row, published: &Row, log: &ActivationLog) -> bool {
-    segments(rows, row, log)
-        .is_some_and(|(_, highest)| after_in(rows, row, published, highest, log))
-}
-
-/// Whether invalidation `row` removes the entry `published` published from
-/// the retained set of `tenure`'s activation: in some landing later uses
-/// leave open with that entry covered, `row` lands below `tenure`, or in
-/// it before `first_restore`, and covers the entry there. An interval
-/// covers the versions it contains; an unversioned invalidation covers the
-/// labels present when it takes effect.
-fn invalidated(
-    rows: &[&Row],
-    row: &Row,
-    published: &Row,
-    tenure: Tenure,
-    first_restore: Option<Ordinal>,
-    log: &ActivationLog,
-) -> bool {
-    let landings = if row.outcome == Some(Outcome::Acknowledged) {
-        let own = log.domain(row);
-        (!omission_forced(rows, row, own, log, Some(published)))
-            .then_some(own)
-            .into_iter()
-            .collect()
-    } else {
-        open_landings(rows, row, log, Some(published))
-    };
-    landings.into_iter().any(|segment| {
-        let placed = segment < tenure
-            || (segment == tenure && first_restore.is_none_or(|first| row.interval().0 < first.0));
-        placed
-            && match row.covers {
-                Some(cover) => cover.contains(published.version),
-                None => after_in(rows, row, published, segment, log),
-            }
-    })
-}
-
-/// What an activated tenure owes an entry its cut captured ([`owed`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Owed {
-    /// A restore, unless a damage row excuses the entry: the entry is in
-    /// the activation's retained set.
-    Restore,
-    /// Nothing: the retained set neither requires a restore of the entry
-    /// nor forbids one. The key model still judges a restore, and fails one
-    /// of a version that an acknowledged invalidation covers.
-    Nothing,
-    /// An omission: the entry is live-only, and a restore of it fails.
-    Omission,
-}
-
-/// Whether invalidation `row` covers the entry `published` published in
-/// every legal order, so that no restore in `tenure` of the entry of that
-/// publication stands: `row` is acknowledged below `tenure`, no later use
-/// forces its omission, and its interval contains the entry's version or,
-/// unversioned, it follows `published` in every legal order.
-fn covers_in_every_order(
-    rows: &[&Row],
-    row: &Row,
-    published: &Row,
-    tenure: Tenure,
-    log: &ActivationLog,
-) -> bool {
-    let own = log.domain(row);
-    row.outcome == Some(Outcome::Acknowledged)
-        && own < tenure
-        && !omission_forced(rows, row, own, log, Some(published))
-        && match row.covers {
-            Some(cover) => cover.contains(published.version),
-            None => {
-                let publishing =
-                    segments(rows, published, log).map_or(log.domain(published), |(low, _)| low);
-                own > publishing || (own == publishing && precedes(rows, published, row, own, log))
-            }
-        }
-}
-
-/// What the activated tenure owes captured `entry`. `live` holds the
-/// history's live rows and the visibility ends its slot releases imply, the
-/// evidence the key search reads. Each publication of the entry's label
-/// that may take hold is one candidate for the publication the key search
-/// lands, and a candidate keeps the entry when no earlier event removes it
-/// in any legal order.
-///
-/// Where no candidate below the activated tenure carries the provider
-/// witness, the tenure must restore the entry while some candidate keeps
-/// it. Where one does, the candidates below the activated tenure alone are
-/// read, each for its witness and for its removal, since a candidate that
-/// takes hold in the activated tenure or above it is not the one the cut
-/// captured. The tenure must restore the entry while a candidate without
-/// the witness keeps it. Otherwise the entry is live-only when each
-/// candidate carries the witness, or when each one without it is covered
-/// in every legal order by an acknowledged invalidation below the
-/// activated tenure ([`covers_in_every_order`]), so that none of those can
-/// be the origin of a restore, whatever removes the entry under a candidate
-/// that carries the witness. The tenure owes the entry nothing in every
-/// other case: an effect that may have removed it under a candidate without
-/// the witness excuses its omission and leaves a restore of it standing.
-fn owed(live: &[&Row], log: &ActivationLog, activation: &Activation, entry: &Row) -> Owed {
-    let tenure = activation.tenure;
-    let (key, label) = (entry.key(), entry.label);
-    let effect = |row: &Row, kinds: &[ActionKind]| {
-        kinds.contains(&row.kind) && row.key() == key && segments(live, row, log).is_some()
-    };
-    let publication = |row: &Row| effect(row, &[ActionKind::Publish, ActionKind::Replace]);
-    let mut candidates: Vec<(&Row, Option<Tenure>)> = publications(live, log, entry)
-        .into_iter()
-        .map(|(row, segment)| (row, Some(segment)))
-        .collect();
-    if candidates.is_empty() {
-        candidates.push((entry, None));
-    }
-    let below = |row: &Row| {
-        segments(live, row, log).map_or(log.place(row).tenure(), |(low, _)| low) < tenure
-    };
-    let first_restore = live
-        .iter()
-        .filter(|row| {
-            row.kind == ActionKind::Restore
-                && row.records_event()
-                && log.tag(row) == tenure
-                && row.key() == key
-                && row.label == label
-        })
-        .filter_map(|row| row.responded)
-        .min();
-    let removed = |published: &Row| {
-        for row in live
-            .iter()
-            .copied()
-            .filter(|row| row.key() == key && below(row))
-        {
-            if row.label != label && publication(row) {
-                if after(live, row, published, log) {
-                    return true;
-                }
-            } else if row.label == label && row.records_event() {
-                let removal = row.kind == ActionKind::Expire
-                    || (row.kind == ActionKind::VisibilityEnded
-                        && row.cause == Some(VisibilityCause::Expiry))
-                    || row.is_logical_eviction();
-                if removal && entry.responded < row.responded && row.responded < Some(activation.at)
-                {
-                    return true;
-                }
-            }
-        }
-        live.iter().copied().any(|row| {
-            row.kind == ActionKind::Invalidate
-                && row.key() == key
-                && invalidated(live, row, published, tenure, first_restore, log)
-        })
-    };
-    let kept = |&(published, _): &(&Row, Option<Tenure>)| !removed(published);
-    let covered = |&(published, _): &(&Row, Option<Tenure>)| {
-        live.iter().copied().any(|row| {
-            row.kind == ActionKind::Invalidate
-                && row.key() == key
-                && covers_in_every_order(live, row, published, tenure, log)
-        })
-    };
-    let captured_from = |witnessed: bool| {
-        candidates.iter().filter(move |(published, segment)| {
-            segment.is_some_and(|segment| segment < tenure)
-                && published.provider.is_some() == witnessed
-        })
-    };
-    if captured_from(true).next().is_none() {
-        return if candidates.iter().any(kept) {
-            Owed::Restore
-        } else {
-            Owed::Nothing
-        };
-    }
-    if captured_from(false).any(kept) {
-        Owed::Restore
-    } else if captured_from(false).all(covered) {
-        Owed::Omission
-    } else {
-        Owed::Nothing
-    }
-}
-
-/// The publications of `named`'s key and label that may take hold, each
-/// with the segment it may take hold in. `named` is a captured entry, and
-/// `live` holds the rows [`owed`] reads.
-pub(super) fn publications<'r>(
-    live: &[&'r Row],
-    log: &ActivationLog,
-    named: &Row,
-) -> Vec<(&'r Row, Tenure)> {
-    live.iter()
-        .copied()
-        .filter(|row| {
-            matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
-                && row.key() == named.key()
-                && row.label == named.label
-        })
-        .filter_map(|row| Some((row, segments(live, row, log)?.0)))
-        .collect()
 }
 
 /// The response ordinal of the latest capture recorded before `activation`.
@@ -1011,7 +532,7 @@ fn behind_drop<'l>(
     rows: &[&Row],
     log: &'l ActivationLog,
     activation: &Activation,
-    drops: &[(&Activation, Ordinal)],
+    drops: &[(Activation, Ordinal)],
 ) -> Option<&'l Activation> {
     let named = (log.activations().iter())
         .filter(|earlier| earlier.at < activation.at && earlier.cut.is_some())
@@ -1027,1126 +548,11 @@ fn behind_drop<'l>(
 }
 
 thread_local! {
-    pub(super) static CARRIED_EVALUATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     pub(super) static DROP_QUALIFICATIONS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-    pub(super) static ORDER_SEARCH_LIMIT: std::cell::Cell<u32> = const { std::cell::Cell::new(SEARCH_BOUND) };
 }
 
-/// `Residency` tracks the member's state as the search orders restores,
-/// removals and lookups within one tenure.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum Residency {
-    Unheld,
-    Start,
-    Held,
-    Removed,
-}
-
-impl Residency {
-    /// `after` returns the residency following `step`, or `None` if the
-    /// transition is illegal.
-    fn after(self, step: &Row) -> Option<Self> {
-        match (step.kind, self) {
-            (ActionKind::Restore, _) => Some(Self::Held),
-            (ActionKind::Lookup, Self::Held | Self::Start) => Some(self),
-            (ActionKind::Lookup, _) | (ActionKind::VisibilityEnded, Self::Unheld) => None,
-            (ActionKind::VisibilityEnded, _) | (_, Self::Held | Self::Start) => Some(Self::Removed),
-            _ => None,
-        }
-    }
-}
-
-fn fits(
-    rows: &[&Row],
-    (before, waits): (&[u128], &[u128]),
-    (steps, goal): (u128, u128),
-    start: Residency,
-    budget: &mut SearchBudget,
-) -> Result<bool, Inconclusive> {
-    let mut seen = std::collections::HashSet::new();
-    let mut open = vec![(0_u128, start)];
-    while let Some((placed, residency)) = open.pop() {
-        if placed & goal == goal {
-            return Ok(true);
-        }
-        if !seen.insert((placed, residency)) {
-            continue;
-        }
-        budget.expand()?;
-        let resident = matches!(residency, Residency::Held | Residency::Start);
-        for (next, step) in rows.iter().enumerate() {
-            let bit = 1_u128 << next;
-            if steps & bit == 0 || placed & bit != 0 || before[next] & steps & !placed != 0 {
-                continue;
-            }
-            if resident && waits[next] & !placed != 0 {
-                continue;
-            }
-            if let Some(residency) = residency.after(step) {
-                open.push((placed | bit, residency));
-            }
-        }
-    }
-    Ok(false)
-}
-
-/// `Excuse` names a candidate witness for a visibility end by expiry: a
-/// clock sample at or past a publication's deadline, a member removal, or
-/// an invalidation that covers the publication ([`Member::excuse`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Excuse {
-    Sample,
-    Removal,
-    Cover,
-}
-
-/// One labelled entry of a dropped cut, with the rows that decide which
-/// tenures behind the drop hold the entry's key and label.
-struct Member<'r> {
-    rows: &'r [&'r Row],
-    live: &'r [&'r Row],
-    log: &'r ActivationLog,
-    entry: &'r Row,
-    /// The tenure that dropped the cut.
-    dropper: Tenure,
-    /// The response ordinal of the drop.
-    dropped: Ordinal,
-    hit: &'r Row,
-    serving: Tenure,
-    /// Each `Member` judgment considers at most one publication of the
-    /// member's label as a holder or supplier across the tenures behind the
-    /// drop. With `landed` set to `None`, the judgment considers restores
-    /// alone.
-    landed: Option<&'r Row>,
-    carried: std::cell::RefCell<std::collections::BTreeMap<usize, Result<bool, Inconclusive>>>,
-}
-
-/// `Ok(true)` when an alternative is `Ok(true)`, else the first `Err`, else
-/// `Ok(false)`.
-fn any_held(
-    alternatives: impl Iterator<Item = Result<bool, Inconclusive>>,
-) -> Result<bool, Inconclusive> {
-    let mut unknown = None;
-    for alternative in alternatives {
-        match alternative {
-            Ok(true) => return Ok(true),
-            Ok(false) => {}
-            Err(reason) => unknown = unknown.or(Some(reason)),
-        }
-    }
-    unknown.map_or(Ok(false), Err)
-}
-
-impl Member<'_> {
-    fn names(&self, row: &Row) -> bool {
-        row.key() == self.entry.key() && row.label == self.entry.label
-    }
-
-    fn names_hit(&self, hit: &Row) -> bool {
-        hit.acquired_key() == self.entry.key() && hit.label == self.entry.label
-    }
-
-    /// [`Member::held_while`] with every publication and restore counted.
-    fn held(&self, activation: &Activation, bound: &Row) -> Result<bool, Inconclusive> {
-        self.held_while(activation, bound, &|_| Ok(true))
-    }
-
-    fn used(&self, row: &Row) -> bool {
-        let key = self.entry.key();
-        let ended =
-            row.kind == ActionKind::VisibilityEnded && row.records_event() && row.key() == key;
-        (selects_published(row, key) || ended) && row.label == self.entry.label
-    }
-
-    fn removes(&self, row: &Row, tenure: Tenure) -> bool {
-        matches!(
-            row.kind,
-            ActionKind::Evict | ActionKind::Expire | ActionKind::VisibilityEnded
-        ) && row.records_event()
-            && self.names(row)
-            && self.log.tag(row) == tenure
-    }
-
-    /// The segments `invalidation` may take effect in: its own when it is
-    /// acknowledged, and its open landings otherwise.
-    fn effects(&self, invalidation: &Row) -> Vec<Tenure> {
-        if invalidation.outcome == Some(Outcome::Acknowledged) {
-            vec![self.log.domain(invalidation)]
-        } else {
-            open_landings(self.live, invalidation, self.log, None)
-        }
-    }
-
-    /// The segments in which `invalidation` may take effect, cover the
-    /// member's landed `publication` and excuse `ended`, a visibility end by
-    /// expiry recorded in `tenure`. A hit, an expired lookup, a restore,
-    /// an expiry or an eviction of the member selects its label uncovered.
-    /// The invalidation excuses `ended` by taking effect before it, so such
-    /// a use rules out every landing when it follows `ended`: in a later
-    /// tenure than `tenure`, or in `tenure` where [`precedes`] orders
-    /// `ended` before the use.
-    /// For a cancelled or timed-out invalidation, such a use also rules out
-    /// a candidate landing tenure if the use occurs in a later tenure or
-    /// starts in the same tenure after the invalidation's landing window
-    /// ends.
-    fn covering(
-        &self,
-        invalidation: &Row,
-        publication: &Row,
-        ended: &Row,
-        tenure: Tenure,
-    ) -> Vec<Tenure> {
-        let pending = invalidation.outcome != Some(Outcome::Acknowledged);
-        let window = invalidation.interval().1;
-        let uses = || {
-            (self.live.iter()).filter(|used| {
-                selects_published(used, publication.key()) && used.label == publication.label
-            })
-        };
-        let follows = uses().any(|used| {
-            let used_in = self.log.tag(used);
-            used_in > tenure
-                || (used_in == tenure && precedes(self.live, ended, used, tenure, self.log))
-        });
-        if follows {
-            return Vec::new();
-        }
-        let selected = |segment: Tenure| {
-            uses().any(|used| {
-                let used_in = self.log.tag(used);
-                used_in > segment || (used_in == segment && window < used.interval().0)
-            })
-        };
-        let mut landings = self.effects(invalidation);
-        landings.retain(|&segment| !(pending && selected(segment)));
-        landings
-    }
-
-    /// Whether an acknowledged invalidation of the member's key covers
-    /// `publication` at the hit in every legal order in which the
-    /// publication lands in `landing` before the hit. A cover that names
-    /// the publication's version counts when it takes effect below the hit's
-    /// tenure, in that tenure where [`precedes`] orders it before the hit, or
-    /// in `landing` where [`precedes`] orders it before the publication:
-    /// coverage of a named version is permanent. For a `landing` below the
-    /// hit's tenure, the hit follows a restore of the member in the hit's
-    /// tenure, so a cover in the hit's tenure also counts where
-    /// [`precedes`] orders the cover before each restore of the member that
-    /// the hit can follow. A recorded removal of the member in the hit's
-    /// tenure rules out the restore when [`precedes`] orders the restore
-    /// before the removal and the removal before the hit. A cover in the
-    /// hit's tenure counts when every restore is ruled out. An unversioned invalidation
-    /// covers the labels its key holds when it takes effect, so it counts
-    /// when it takes effect before the hit in one of the first two ways and
-    /// after the publication: above `landing`, or in `landing` where
-    /// [`precedes`] orders the publication before it. It also counts in
-    /// `landing` where the publication's acknowledged fill responded before
-    /// the invalidation was invoked: the invalidation revokes that fill when
-    /// it takes effect first, and covers the label when the publication does.
-    fn covered(&self, publication: &Row, landing: Tenure) -> bool {
-        let ordered = |first: &Row, last: &Row, segment: Tenure| {
-            precedes(self.live, first, last, segment, self.log)
-        };
-        let removed = |restore: &Row| {
-            self.live.iter().any(|removal| {
-                self.removes(removal, self.serving)
-                    && ordered(restore, removal, self.serving)
-                    && ordered(removal, self.hit, self.serving)
-            })
-        };
-        let ahead_of_each_restore = |invalidation: &Row| {
-            let mut restores = self.rows.iter().filter(|restore| {
-                restore.kind == ActionKind::Restore
-                    && restore.records_event()
-                    && self.names(restore)
-                    && self.log.tag(restore) == self.serving
-                    && restore.interval().0 < self.hit.interval().1
-                    && !ordered(self.hit, restore, self.serving)
-                    && !removed(restore)
-            });
-            restores.all(|restore| ordered(invalidation, restore, self.serving))
-        };
-        self.invalidations(publication).any(|invalidation| {
-            let landed = self.log.domain(invalidation);
-            let named =
-                (invalidation.covers).is_some_and(|cover| cover.contains(publication.version));
-            self.covers_at(invalidation, publication, landing, self.hit, self.serving)
-                || (named
-                    && ((landed == landing && ordered(invalidation, publication, landed))
-                        || (landing < landed
-                            && landed == self.serving
-                            && ahead_of_each_restore(invalidation))))
-        })
-    }
-
-    fn invalidations<'a>(&'a self, publication: &'a Row) -> impl Iterator<Item = &'a Row> + 'a {
-        self.live.iter().copied().filter(move |invalidation| {
-            invalidation.kind == ActionKind::Invalidate
-                && invalidation.outcome == Some(Outcome::Acknowledged)
-                && invalidation.key() == publication.key()
-        })
-    }
-
-    /// Whether acknowledged `invalidation` covers `publication`, landed in
-    /// `landing`, before `bound`, a row of tenure `at`, in every legal order.
-    /// The invalidation takes effect before `bound` when it lands below `at`,
-    /// or in `at` where it takes effect before `bound` in every legal order
-    /// ([`Member::ahead`]). A cover that
-    /// names the publication's version then counts in any order against the
-    /// publication. An unversioned invalidation then counts when it takes
-    /// effect after the publication: above `landing`, or in `landing` where
-    /// [`precedes`] orders the publication before it or the publication's
-    /// acknowledged fill responded before the invalidation was invoked.
-    fn covers_at(
-        &self,
-        invalidation: &Row,
-        publication: &Row,
-        landing: Tenure,
-        bound: &Row,
-        at: Tenure,
-    ) -> bool {
-        let landed = self.log.domain(invalidation);
-        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, landed, self.log);
-        let filled_before = || {
-            self.live.iter().any(|fill| {
-                fill.kind == ActionKind::Fill
-                    && fill.op == publication.op
-                    && fill.outcome == Some(Outcome::Acknowledged)
-                    && self.log.tag(fill) == landing
-                    && fill.responded < invalidation.invoked
-            })
-        };
-        (landed < at || (landed == at && self.ahead(invalidation, bound, landed)))
-            && match invalidation.covers {
-                Some(cover) => cover.contains(publication.version),
-                None => {
-                    landing < landed
-                        || (landing == landed
-                            && (ordered(publication, invalidation) || filled_before()))
-                }
-            }
-    }
-
-    /// Whether acknowledged `invalidation`, landed in `tenure`, takes effect
-    /// before `bound` in every legal order. [`precedes`] orders the two
-    /// rows, or it orders before `bound` a visibility end by expiry of
-    /// another label of the key, recorded in `tenure`, that follows
-    /// `invalidation` in every legal order ([`Member::excused_by`]): the
-    /// key model accepts a visibility end by expiry ahead of its label's
-    /// deadline once an invalidation covers the label.
-    fn ahead(&self, invalidation: &Row, bound: &Row, tenure: Tenure) -> bool {
-        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
-        ordered(invalidation, bound)
-            || self.live.iter().any(|ended| {
-                ended.kind == ActionKind::VisibilityEnded
-                    && ended.cause == Some(VisibilityCause::Expiry)
-                    && ended.records_event()
-                    && ended.key() == invalidation.key()
-                    && ended.label != self.entry.label
-                    && self.log.tag(ended) == tenure
-                    && ordered(ended, bound)
-                    && self.excused_by(ended, invalidation, tenure)
-            })
-    }
-
-    /// Whether `ended`, a visibility end by expiry recorded in `tenure`,
-    /// follows acknowledged `invalidation` in every legal order. Each
-    /// publication of the end's label that may take hold lands in `tenure`,
-    /// carries a version `invalidation` names, and outlives `ended` when
-    /// only rows other than `invalidation` witness ([`Member::outlives`]).
-    fn excused_by(&self, ended: &Row, invalidation: &Row, tenure: Tenure) -> bool {
-        let mut publications = (self.live.iter().copied())
-            .filter(|publication| {
-                matches!(publication.kind, ActionKind::Publish | ActionKind::Replace)
-                    && publication.key() == ended.key()
-                    && publication.label == ended.label
-                    && segments(self.live, publication, self.log).is_some()
-            })
-            .peekable();
-        publications.peek().is_some()
-            && publications.all(|publication| {
-                let other = Member {
-                    rows: self.rows,
-                    live: self.live,
-                    log: self.log,
-                    entry: publication,
-                    dropper: self.dropper,
-                    dropped: self.dropped,
-                    hit: self.hit,
-                    serving: self.serving,
-                    landed: None,
-                    carried: Default::default(),
-                };
-                segments(self.live, publication, self.log) == Some((tenure, tenure))
-                    && (invalidation.covers)
-                        .is_some_and(|cover| cover.contains(publication.version))
-                    && other.outlives(ended, publication, tenure, Some(invalidation))
-            })
-    }
-
-    /// Whether the sample of `row`, an effect with an unrecorded target,
-    /// satisfies the inclusive clock bounds of every placement in `tenure`
-    /// ([`placements`]).
-    fn sampled_in(&self, row: &Row, tenure: Tenure) -> bool {
-        let Some(sample) = row.sample() else {
-            return true;
-        };
-        let (place, latest) = (self.log.place(row), self.log.latest(row));
-        (placements(self.live, row, place, latest, self.log).iter())
-            .filter(|placement| placement.tenure == tenure)
-            .all(|placement| {
-                placement.floor.is_none_or(|floor| floor <= sample)
-                    && (placement.ceiling).is_none_or(|ceiling| sample <= ceiling.sample)
-            })
-    }
-
-    /// Whether `row`, a cancelled or timed-out publication with an
-    /// unrecorded target, may take its sample in `tenure`. A hit, an
-    /// expired lookup, a restore, an expiry, an eviction or a visibility
-    /// end of a label needs a publication of that label to take hold. When
-    /// such a use matches `row`'s key and label and `row` is the key's only
-    /// publication of that label that may take hold, `row` lands in its
-    /// fill's segment ([`segments`]) and samples that segment's clock.
-    fn may_sample_in(&self, row: &Row, tenure: Tenure) -> bool {
-        let (key, label) = (row.key(), row.label);
-        let used = self.live.iter().any(|used| {
-            let ended = used.kind == ActionKind::VisibilityEnded
-                && used.records_event()
-                && used.key() == key;
-            (selects_published(used, key) || ended) && used.label == label
-        });
-        let alone = !self.live.iter().any(|other| {
-            matches!(other.kind, ActionKind::Publish | ActionKind::Replace)
-                && !std::ptr::eq(*other, row)
-                && other.key() == key
-                && other.label == label
-                && segments(self.live, other, self.log).is_some()
-        });
-        !(used && alone)
-            || segments(self.live, row, self.log)
-                .is_some_and(|(low, high)| low <= tenure && tenure <= high)
-    }
-
-    fn read_before(row: &Row, ended: &Row, publication: &Row) -> bool {
-        let key = publication.key();
-        row.key() == key
-            || (row.kind == ActionKind::Lookup && row.acquired_key() == key)
-            || row.interval().1 < ended.interval().1
-    }
-
-    /// Whether `publication` remains within its deadline in every legal
-    /// order when `ended`, a visibility end recorded in `tenure`, takes
-    /// effect. Returns `false` when one of these rows may precede `ended`:
-    /// a row that samples a second at or past the deadline, whose sample
-    /// the key search may read before `ended` ([`Member::read_before`]),
-    /// and whose
-    /// placement admits `tenure` (an effect with an unrecorded target admits
-    /// each segment from its floor through its latest whose clock bounds
-    /// hold its sample, [`Member::sampled_in`], and in which it may take
-    /// that sample, [`Member::may_sample_in`]); an eviction or an
-    /// expiry of the member recorded in `tenure`; a visibility end of the
-    /// member recorded in `tenure` and
-    /// caused by eviction, collision collateral or grace end; or an
-    /// invalidation that can cover the publication. A restore of the member
-    /// in `tenure` that [`precedes`] orders after such a removal and before
-    /// `ended` makes the label resident again ([`Member::resupplied`]), so
-    /// the removal counts only
-    /// for an end that some legal order places ahead of that restore. A
-    /// logical eviction that selects the member resident takes effect
-    /// behind one end of each current fill of the key
-    /// ([`Member::awaited`]), so it counts only when, for each such fill,
-    /// at least one end can precede both the eviction and `ended`. An
-    /// invalidation that
-    /// names the publication's version covers it when it may take effect in
-    /// `tenure` or below. An unversioned invalidation covers it when it may
-    /// take effect in `tenure` and some legal order places the publication
-    /// before it. [`Member::covering`] gives the tenures in which an
-    /// invalidation may take effect with the publication landed and `ended`
-    /// excused. The key
-    /// model accepts a visibility
-    /// end of a label that such a removal or cover already took out,
-    /// whatever the label's deadline. When `apart` identifies a row, only
-    /// other rows can witness expiry, removal, or coverage.
-    fn outlives(
-        &self,
-        ended: &Row,
-        publication: &Row,
-        tenure: Tenure,
-        apart: Option<&Row>,
-    ) -> bool {
-        !self.live.iter().any(|row| {
-            !apart.is_some_and(|apart| std::ptr::eq(*row, apart))
-                && self.excuse(row, ended, publication, tenure).is_some()
-        })
-    }
-
-    fn excuse(&self, row: &Row, ended: &Row, publication: &Row, tenure: Tenure) -> Option<Excuse> {
-        if precedes(self.live, ended, row, tenure, self.log) {
-            return None;
-        }
-        let admits = |row: &Row| match self.log.place(row) {
-            Place::In(placed) => placed == tenure,
-            Place::AtLeast(floor) => {
-                floor <= tenure
-                    && tenure <= self.log.latest(row)
-                    && self.sampled_in(row, tenure)
-                    && self.may_sample_in(row, tenure)
-            }
-        };
-        let sampled = row.samples_clock()
-            && admits(row)
-            && Self::read_before(row, ended, publication)
-            && expired(publication.deadline, row.clock);
-        if sampled {
-            return Some(Excuse::Sample);
-        }
-        let behind = |end: &&Row| {
-            precedes(self.live, ended, end, tenure, self.log)
-                || precedes(self.live, row, end, tenure, self.log)
-        };
-        let removed = self.removes(row, tenure)
-            && !(row.kind == ActionKind::VisibilityEnded
-                && row.cause == Some(VisibilityCause::Expiry))
-            && !self.resupplied(row, ended, tenure)
-            && !(self.awaited(row, tenure).iter()).any(|ends| ends.iter().all(behind));
-        if removed {
-            return Some(Excuse::Removal);
-        }
-        let covering = || self.covering(row, publication, ended, tenure);
-        let covers = row.kind == ActionKind::Invalidate
-            && row.key() == publication.key()
-            && match row.covers {
-                Some(cover) => {
-                    cover.contains(publication.version)
-                        && covering().iter().any(|&landed| landed <= tenure)
-                }
-                None => {
-                    covering().contains(&tenure)
-                        && !precedes(self.live, row, publication, tenure, self.log)
-                }
-            };
-        covers.then_some(Excuse::Cover)
-    }
-
-    /// Whether a restore of the member recorded in `tenure` makes its label
-    /// resident again between `removal` and `bound` in every legal order:
-    /// [`precedes`] orders `removal` before the restore and the restore
-    /// before `bound`.
-    fn resupplied(&self, removal: &Row, bound: &Row, tenure: Tenure) -> bool {
-        self.live.iter().any(|restore| {
-            restore.kind == ActionKind::Restore
-                && restore.records_event()
-                && self.names(restore)
-                && self.log.tag(restore) == tenure
-                && precedes(self.live, removal, restore, tenure, self.log)
-                && precedes(self.live, restore, bound, tenure, self.log)
-        })
-    }
-
-    /// Whether `used`, a use of the member in `tenure`, is illegal once
-    /// `publication` lands in `tenure`: a hit at which the publication's
-    /// deadline has passed, an expired lookup or a recorded expiry before
-    /// that deadline, or a visibility end by expiry that the publication
-    /// outlives ([`Member::outlives`]). A label publishes once, so the
-    /// publication's deadline judges every such use of `tenure`. A hit, an
-    /// expired lookup, a restore, an expiry or an eviction selects its label
-    /// uncovered, so each is also illegal where an acknowledged invalidation
-    /// covers the publication before that use in every legal order
-    /// ([`Member::selects_covered`]). The key model accepts a visibility end of a
-    /// covered label.
-    fn contradicts(&self, used: &Row, publication: &Row, tenure: Tenure) -> bool {
-        let lapsed = match (used.kind, used.outcome) {
-            (ActionKind::Lookup, Some(Outcome::Hit)) => expired(publication.deadline, used.clock),
-            (ActionKind::Lookup, Some(Outcome::Expired)) | (ActionKind::Expire, _) => {
-                !expired(publication.deadline, used.clock)
-            }
-            (ActionKind::VisibilityEnded, _) => {
-                used.cause == Some(VisibilityCause::Expiry)
-                    && self.outlives(used, publication, tenure, None)
-            }
-            _ => false,
-        };
-        lapsed || self.selects_covered(used, publication, tenure, tenure)
-    }
-
-    /// Whether `used`, a use of the member in tenure `at`, selects its label
-    /// uncovered where an acknowledged invalidation covers `publication`,
-    /// landed in `landing`, before `used` in every legal order
-    /// ([`Member::covers_at`]). A hit, an expired lookup, a restore, an
-    /// expiry and an eviction select their label uncovered.
-    fn selects_covered(&self, used: &Row, publication: &Row, landing: Tenure, at: Tenure) -> bool {
-        used.kind != ActionKind::VisibilityEnded
-            && (self.invalidations(publication))
-                .any(|invalidation| self.covers_at(invalidation, publication, landing, used, at))
-    }
-
-    /// Whether a use of the member rules out `publication` landing in
-    /// `tenure`: a use that ended before the publication began or that
-    /// belongs to an earlier tenure, or a use of `tenure` that
-    /// [`precedes`] orders before the publication or that
-    /// [`Member::contradicts`] finds illegal once the publication lands.
-    /// A later use that requires an uncovered label rules out landing
-    /// `publication` in `tenure` if every legal order places the covering
-    /// invalidation before the use ([`Member::selects_covered`]).
-    fn served(&self, publication: &Row, tenure: Tenure) -> bool {
-        self.live.iter().any(|used| {
-            self.used(used) && {
-                let used_in = self.log.tag(used);
-                used.interval().1 < publication.interval().0
-                    || used_in < tenure
-                    || (used_in == tenure
-                        && (self.contradicts(used, publication, tenure)
-                            || precedes(self.live, used, publication, tenure, self.log)))
-                    || (used_in > tenure
-                        && self.selects_covered(used, publication, tenure, used_in))
-            }
-        })
-    }
-
-    /// Whether the member's uses ([`Member::served`]) and the covers at the
-    /// hit ([`Member::covered`]) agree with `publication` taking hold in
-    /// `tenure`.
-    fn agrees(&self, publication: &Row, tenure: Tenure) -> bool {
-        !self.served(publication, tenure) && !self.covered(publication, tenure)
-    }
-
-    /// Whether `publication` may take hold in `tenure` behind the drop.
-    fn placed(&self, publication: &Row, tenure: Tenure) -> bool {
-        !expired(publication.deadline, Some(ClockSample::Seconds(0)))
-            && segments(self.live, publication, self.log)
-                .is_some_and(|(low, high)| high > self.dropper && low == tenure)
-            && self.sampled_in(publication, tenure)
-    }
-
-    /// Whether `activation`'s tenure holds the member before `bound`, a hit
-    /// or a capture of that tenure, counting the publications and restores
-    /// `kept` selects. A publication holds the member when it may take hold
-    /// in that tenure ([`Member::placed`], [`Member::agrees`]) and some
-    /// legal order places it
-    /// before `bound`. A restore holds the member when some legal order
-    /// places the restore before `bound` and its cut captured the member
-    /// before the drop or carries
-    /// it ([`Member::carried`]).
-    /// Among the publications of the member's label, `held_while` counts the
-    /// judgment's `landed` publication alone.
-    ///
-    /// # Errors
-    ///
-    /// `held_while` returns `SearchBound` when deciding whether the member
-    /// is held requires an order search beyond its limit.
-    fn held_while(
-        &self,
-        activation: &Activation,
-        bound: &Row,
-        kept: &dyn Fn(&Row) -> Result<bool, Inconclusive>,
-    ) -> Result<bool, Inconclusive> {
-        let tenure = activation.tenure;
-        let until = bound.interval().1;
-        let later = |held: &Row| precedes(self.live, bound, held, tenure, self.log);
-        let publications = self.live.iter().filter(|publication| {
-            self.landed
-                .is_some_and(|landed| std::ptr::eq(**publication, landed))
-                && self.agrees(publication, tenure)
-                && !later(publication)
-                && self.placed(publication, tenure)
-        });
-        let published = any_held(publications.map(|publication| kept(publication)));
-        let (Some(cut), false) = (activation.cut, published == Ok(true)) else {
-            return published;
-        };
-        let from_cut = |row: &&&Row, kind: ActionKind| {
-            row.kind == kind && row.records_event() && row.cut == Some(cut) && self.names(row)
-        };
-        let restores = self.rows.iter().rev().filter(|restore| {
-            from_cut(restore, ActionKind::Restore)
-                && self.log.tag(restore) == tenure
-                && restore.interval().0 < until
-                && !later(restore)
-        });
-        let captures = self.rows.iter().filter(|capture| {
-            from_cut(capture, ActionKind::Captured) && capture.responded < Some(activation.at)
-        });
-        let carried = |capture: &Row| {
-            if capture.responded < Some(self.dropped) {
-                Ok(true)
-            } else {
-                self.carried(capture)
-            }
-        };
-        let restored = any_held(restores.map(|restore| kept(restore)));
-        let captured = match restored {
-            Ok(false) => Ok(false),
-            _ => any_held(captures.map(|capture| carried(capture))),
-        };
-        let both = match (restored, captured) {
-            (Ok(false), _) | (_, Ok(false)) => Ok(false),
-            (Err(reason), _) | (_, Err(reason)) => Err(reason),
-            (Ok(true), Ok(true)) => Ok(true),
-        };
-        any_held([published, both].into_iter())
-    }
-
-    /// `carried` checks whether the tenure that recorded `capture` activated behind the drop and held the member
-    /// before `capture` responded.
-    fn carried(&self, capture: &Row) -> Result<bool, Inconclusive> {
-        let row = std::ptr::from_ref(capture) as usize;
-        if let Some(&known) = self.carried.borrow().get(&row) {
-            return known;
-        }
-        CARRIED_EVALUATIONS.with(|count| count.set(count.get() + 1));
-        let carried = self.carries(capture);
-        self.carried.borrow_mut().insert(row, carried);
-        carried
-    }
-
-    fn carries(&self, capture: &Row) -> Result<bool, Inconclusive> {
-        let tenure = self.log.tag(capture);
-        let until = capture.interval().1;
-        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
-        let removals: Vec<&Row> = (self.live.iter().copied())
-            .filter(|removal| {
-                self.removes(removal, tenure)
-                    && (ordered(removal, capture) || self.filled_behind(removal, capture, tenure))
-            })
-            .collect();
-        let kept = |hold: &Row| {
-            let follows = removals.iter().all(|removal| ordered(removal, hold));
-            if hold.kind != ActionKind::Restore || follows {
-                return Ok(follows);
-            }
-            if removals.iter().any(|removal| ordered(hold, removal)) {
-                return Ok(false);
-            }
-            self.supplied_ahead(hold, capture, &removals)
-        };
-        let recorders = self.log.activations().iter().filter(|recorder| {
-            recorder.tenure == tenure && recorder.at > self.dropped && recorder.at.0 < until
-        });
-        any_held(recorders.map(|recorder| self.held_while(recorder, capture, &kept)))
-    }
-
-    /// Whether an acknowledged fill of the member's key orders the removal
-    /// selected or observed by `eviction`, an `Evict` row or a visibility
-    /// end by eviction recorded in `tenure`, before `capture`
-    /// ([`Member::ahead_of_fill`]). An `Evict` row selects the label
-    /// resident. A visibility end by eviction selects the label resident or
-    /// observes an earlier removal, and the key model accepts the
-    /// observation while a fill is current. When `eviction` records a
-    /// visibility end by eviction, for each other removal of the member
-    /// recorded in `tenure`, at least one condition must hold:
-    /// [`precedes`] orders the removal after the visibility end, a restore
-    /// resupplies the member between the removal and the visibility end
-    /// ([`Member::resupplied`]), or [`Member::ahead_of_fill`] orders the
-    /// removal before `capture` whenever that removal selects the member
-    /// resident.
-    fn filled_behind(&self, eviction: &Row, capture: &Row, tenure: Tenure) -> bool {
-        let selects = |removal: &Row| {
-            std::ptr::eq(removal, eviction)
-                || !self.removes(removal, tenure)
-                || precedes(self.live, eviction, removal, tenure, self.log)
-                || self.resupplied(removal, eviction, tenure)
-                || self.ahead_of_fill(removal, capture, tenure)
-        };
-        self.ahead_of_fill(eviction, capture, tenure)
-            && (eviction.kind == ActionKind::Evict
-                || self.live.iter().all(|removal| selects(removal)))
-    }
-
-    /// Whether `eviction`, a logical eviction recorded in `tenure`, takes
-    /// effect before `capture` in every legal order in which `eviction`
-    /// selects the member resident. The key model refuses a logical
-    /// eviction of a resident label while a fill of the key is current.
-    /// `eviction` takes effect before an acknowledged fill of the member's
-    /// key in `tenure` when [`precedes`] orders `eviction` before each
-    /// publication attempt of the fill and each invalidation that can clear
-    /// the fill in `tenure`. The inference also requires [`precedes`] to
-    /// order the fill before `capture`.
-    fn ahead_of_fill(&self, eviction: &Row, capture: &Row, tenure: Tenure) -> bool {
-        let key = self.entry.key();
-        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
-        eviction.is_logical_eviction()
-            && self.live.iter().any(|fill| {
-                fill.kind == ActionKind::Fill
-                    && fill.outcome == Some(Outcome::Acknowledged)
-                    && fill.key() == key
-                    && self.log.tag(fill) == tenure
-                    && ordered(fill, capture)
-                    && (self.live.iter())
-                        .all(|row| !self.ends(fill, row, tenure) || ordered(eviction, row))
-            })
-    }
-
-    /// The key model holds a fill current until its first publication
-    /// attempt or until an unversioned invalidation of its key takes effect.
-    /// An invalidation counts in `tenure` when it may take effect there
-    /// ([`Member::effects`]), unless [`precedes`] orders it before `fill`.
-    fn ends(&self, fill: &Row, row: &Row, tenure: Tenure) -> bool {
-        match row.kind {
-            ActionKind::Publish | ActionKind::Replace => {
-                row.op == fill.op && row.label == fill.label
-            }
-            ActionKind::Invalidate => {
-                row.key() == self.entry.key()
-                    && row.covers.is_none_or(|cover| cover == Cover::All)
-                    && self.effects(row).contains(&tenure)
-                    && !precedes(self.live, row, fill, tenure, self.log)
-            }
-            _ => false,
-        }
-    }
-
-    /// Whether some legal order of the member's restores and removals in
-    /// `capture`'s tenure places every removal of `removals` ahead of the
-    /// restore `hold`. A hit or an expired lookup of the member that
-    /// [`precedes`] orders before the capture is a step of the order: it
-    /// needs the member resident and preserves residency. Each order
-    /// places every such lookup that precedes `hold`. A removal waits for
-    /// a row when [`precedes`] orders the row before every end in at
-    /// least one nonempty [`Member::awaited`] list. Lookups that [`precedes`]
-    /// orders alike against each restore and each removal, and that the
-    /// same removals wait for, share one step of the order. A restore that
-    /// [`precedes`] orders after `capture` contributes zero steps toward the
-    /// 128-step limit.
-    ///
-    /// # Errors
-    ///
-    /// `SearchBound` when the search's budget is spent or the order holds
-    /// more than 128 steps, the capture among them.
-    fn supplied_ahead(
-        &self,
-        hold: &Row,
-        capture: &Row,
-        removals: &[&Row],
-    ) -> Result<bool, Inconclusive> {
-        let tenure = self.log.tag(capture);
-        let limit = ORDER_SEARCH_LIMIT.with(std::cell::Cell::get);
-        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
-        let pick = |range: std::ops::Range<usize>, picked: &dyn Fn(usize) -> bool| {
-            (range.filter(|&at| picked(at))).fold(0_u128, |mask, at| mask | 1 << at)
-        };
-        let restores = (self.rows.iter().copied()).filter(|row| {
-            row.kind == ActionKind::Restore
-                && row.records_event()
-                && self.names(row)
-                && self.log.tag(row) == tenure
-                && !ordered(capture, row)
-        });
-        let mut rows: Vec<&Row> = restores.collect();
-        let restored = rows.len();
-        rows.extend(removals);
-        let removed = rows.len();
-        let Some(held) = (rows[..restored].iter()).position(|row| std::ptr::eq(*row, hold)) else {
-            return Ok(false);
-        };
-        let width = u128::BITS as usize;
-        if removed >= width {
-            return Err(Inconclusive::SearchBound { limit });
-        }
-        let awaited: Vec<Vec<Vec<&Row>>> = (rows.iter())
-            .map(|removal| {
-                let mut fills = self.awaited(removal, tenure);
-                fills.retain(|ends| !ends.is_empty());
-                fills
-            })
-            .collect();
-        let waits_for = |removal: usize, row: &Row| {
-            (awaited[removal].iter()).any(|ends| ends.iter().all(|end| ordered(row, end)))
-        };
-        let alike = |lookup: &Row| {
-            (
-                pick(0..removed, &|step| ordered(rows[step], lookup)),
-                pick(0..removed, &|step| ordered(lookup, rows[step])),
-                pick(restored..removed, &|removal| waits_for(removal, lookup)),
-            )
-        };
-        let mut classes = std::collections::HashSet::new();
-        let lookups: Vec<&Row> = (self.live.iter().copied())
-            .filter(|row| {
-                row.kind == ActionKind::Lookup
-                    && matches!(row.outcome, Some(Outcome::Hit | Outcome::Expired))
-                    && self.names_hit(row)
-                    && self.log.tag(row) == tenure
-                    && ordered(row, capture)
-                    && classes.insert(alike(row))
-            })
-            .collect();
-        rows.extend(lookups);
-        rows.push(capture);
-        let captured = rows.len() - 1;
-        if rows.len() > width {
-            return Err(Inconclusive::SearchBound { limit });
-        }
-        let mut before = vec![0_u128; rows.len()];
-        for (last, earlier) in before.iter_mut().enumerate() {
-            for first in (0..rows.len()).filter(|&first| first != last) {
-                if ordered(rows[first], rows[last]) {
-                    *earlier |= 1 << first;
-                }
-            }
-        }
-        for through in 0..rows.len() {
-            for last in 0..rows.len() {
-                if before[last] >> through & 1 == 1 {
-                    before[last] |= before[through];
-                }
-            }
-        }
-        let follows = |first: usize, last: usize| before[last] >> first & 1 == 1;
-        let publications: Vec<&Row> = (self.live.iter().copied())
-            .filter(|row| {
-                self.landed.is_some_and(|landed| std::ptr::eq(*row, landed))
-                    && self.placed(row, tenure)
-                    && self.agrees(row, tenure)
-            })
-            .collect();
-        let published = !publications.is_empty();
-        let removing = pick(restored..removed, &|_| true);
-        if pick(restored..removed, &|removal| follows(held, removal)) != 0 {
-            return Ok(false);
-        }
-        let looked = pick(removed..captured, &|_| true);
-        let ahead = pick(removed..captured, &|lookup| follows(lookup, held));
-        let supplying = pick(0..restored, &|restore| !follows(captured, restore));
-        let behind = pick(0..restored, &|restore| {
-            restore == held || follows(held, restore)
-        });
-        let waits: Vec<u128> = (0..rows.len())
-            .map(|at| {
-                let waited = |other: usize| other != at && waits_for(at, rows[other]);
-                let removal = (restored..removed).contains(&at);
-                pick(0..rows.len(), &|other| removal && waited(other))
-                    & (supplying | removing | looked)
-            })
-            .collect();
-        let all = supplying | removing | looked;
-        let sampled = |ended: &Row| -> Option<Vec<&Row>> {
-            let expiry = ended.kind == ActionKind::VisibilityEnded
-                && ended.cause == Some(VisibilityCause::Expiry);
-            let mut samples = Vec::new();
-            for publication in publications.iter().filter(|_| expiry) {
-                for row in self.live {
-                    match self.excuse(row, ended, publication, tenure) {
-                        Some(Excuse::Cover) => return None,
-                        Some(Excuse::Sample) => samples.push(*row),
-                        Some(Excuse::Removal) | None => {}
-                    }
-                }
-            }
-            (expiry && published).then_some(samples)
-        };
-        let dated: Vec<u128> = (0..rows.len())
-            .map(|at| {
-                let removal = (restored..removed).contains(&at);
-                let samples = removal.then(|| sampled(rows[at])).flatten();
-                let behind = |other: usize| {
-                    (samples.iter().flatten()).all(|sample| ordered(rows[other], sample))
-                };
-                let lapsing = pick(0..captured, &|other| samples.is_some() && behind(other));
-                waits[at] | (lapsing & all)
-            })
-            .collect();
-        let (absent, resident): (&[Residency], &[Residency]) = if published {
-            (
-                &[Residency::Held, Residency::Unheld],
-                &[Residency::Held, Residency::Start],
-            )
-        } else {
-            (&[Residency::Unheld], &[Residency::Start])
-        };
-        let mut budget = SearchBudget::new(limit);
-        let mut some =
-            |steps: u128, goal: u128, starts: &[Residency]| -> Result<bool, Inconclusive> {
-                for &start in starts {
-                    let waits = if start == Residency::Held {
-                        &dated
-                    } else {
-                        &waits
-                    };
-                    if fits(&rows, (&before, waits), (steps, goal), start, &mut budget)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            };
-        let starts = if some(all, removing | looked, absent)? {
-            absent
-        } else {
-            resident
-        };
-        some(all & !behind, removing | ahead, starts)
-    }
-
-    fn awaited(&self, removal: &Row, tenure: Tenure) -> Vec<Vec<&Row>> {
-        let eviction = removal;
-        if !eviction.is_logical_eviction() {
-            return Vec::new();
-        }
-        let key = self.entry.key();
-        let ordered = |first: &Row, last: &Row| precedes(self.live, first, last, tenure, self.log);
-        let current = self.live.iter().filter(|fill| {
-            fill.kind == ActionKind::Fill
-                && fill.outcome == Some(Outcome::Acknowledged)
-                && fill.key() == key
-                && self.log.tag(fill) == tenure
-                && ordered(fill, eviction)
-        });
-        let ends = current.map(|fill| -> Vec<&Row> {
-            (self.live.iter().copied())
-                .filter(|end| {
-                    self.ends(fill, end, tenure)
-                        && !(end.kind == ActionKind::Invalidate && ordered(eviction, end))
-                })
-                .collect()
-        });
-        ends.collect()
-    }
-}
-
-/// `KeySearch` tests whether a key's operations admit a legal order under
-/// the supplied constraints.
-pub(crate) type KeySearch<'s> = &'s mut dyn FnMut(
-    KeyId,
-    &[&Row],
-    ConstraintsOf<'_>,
-    Start,
-) -> Result<Result<(), Violation>, Inconclusive>;
-
-fn lands_alone(
-    live: &[&Row],
-    log: &ActivationLog,
-    publication: &Row,
-    search: KeySearch<'_>,
-) -> Result<bool, Inconclusive> {
-    let Some(key) = publication.key() else {
-        return Ok(false);
-    };
-    let derived = Derived::of(live, log);
-    let ops = key_ops(live, &derived, key);
-    let constrain = |ops: &[&Row]| {
-        let mut constraints = constraints(live, ops, log);
-        for (op, constraint) in ops.iter().zip(&mut constraints) {
-            let rival = matches!(op.kind, ActionKind::Publish | ActionKind::Replace)
-                && op.label == publication.label
-                && !std::ptr::eq(*op, publication);
-            if rival {
-                constraint.landings.clear();
-            }
-        }
-        constraints
-    };
-    let judged = derived.judged(&ops, |ops| search(key, ops, &constrain, Start::Fresh))?;
-    Ok(judged.is_ok())
-}
-
-fn revived(
-    rows: &[&Row],
-    log: &ActivationLog,
-    activation: &Activation,
-    dropped: &Activation,
-    at: Ordinal,
-    bound: &std::cell::Cell<Option<Inconclusive>>,
-    search: KeySearch<'_>,
-) -> Option<Violation> {
-    let cut = dropped.cut?;
-    let captured: Vec<&Row> = rows
-        .iter()
-        .copied()
-        .filter(|row| {
-            row.kind == ActionKind::Captured
-                && row.records_event()
-                && row.cut == Some(cut)
-                && row.responded < Some(at)
-        })
-        .collect();
-    let tenure = activation.tenure;
-    let live: Vec<&Row> = rows
-        .iter()
-        .copied()
-        .filter(|row| !row.evidence.is_recovery())
-        .collect();
-    let hit = live.iter().find(|hit| {
-        let served = hit.kind == ActionKind::Lookup && hit.outcome == Some(Outcome::Hit);
-        served
-            && log.tag(hit) == tenure
-            && captured.iter().any(|entry| {
-                let named = |row: &Row| row.key() == entry.key() && row.label == entry.label;
-                hit.acquired_key() == entry.key() && hit.label == entry.label && {
-                    let publications = live.iter().copied().filter(|row| {
-                        matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
-                            && named(row)
-                            && segments(&live, row, log)
-                                .is_some_and(|(_, high)| high > dropped.tenure)
-                    });
-                    let landings = std::iter::once(None).chain(publications.map(Some));
-                    let held = any_held(landings.map(|landed| {
-                        let member = Member {
-                            rows,
-                            live: &live,
-                            log,
-                            entry,
-                            dropper: dropped.tenure,
-                            dropped: at,
-                            hit,
-                            serving: tenure,
-                            landed,
-                            carried: Default::default(),
-                        };
-                        match (member.held(activation, hit), landed) {
-                            (Ok(true), Some(publication)) => {
-                                lands_alone(&live, log, publication, &mut *search)
-                            }
-                            (held, _) => held,
-                        }
-                    }));
-                    !held.unwrap_or_else(|reason| {
-                        bound.set(Some(reason));
-                        true
-                    })
-                }
-            })
-    })?;
-    Some(fail(hit.op, rule!(EXCLUSION_REVIVED)))
-}
-
-/// `judge_revived` fails `activation` with the first [`revived`] violation
-/// against an earlier activation, for each one whose tenure dropped its cut
-/// ([`dropped_by`]).
-fn judge_revived(
-    rows: &[&Row],
-    log: &ActivationLog,
-    activation: &Activation,
-    drops: &[(&Activation, Ordinal)],
-    bound: &std::cell::Cell<Option<Inconclusive>>,
-    search: KeySearch<'_>,
-) -> Result<(), Violation> {
-    let served = (drops.iter())
-        .filter(|(dropper, _)| dropper.at < activation.at)
-        .find_map(|&(dropper, at)| {
-            revived(rows, log, activation, dropper, at, bound, &mut *search)
-        });
-    served.map_or(Ok(()), Err)
-}
-
-/// The retained set of `activation`: the labelled entries its cut captured
-/// before it that its tenure must restore ([`Owed::Restore`]). An activation
-/// naming no cut retains nothing, and none retains a live-only entry.
-/// A drop that [`dropped_by`] identifies within the activation's span releases the activating tenure from restoring the cut's entries.
-pub(super) fn retained_set<'r>(
-    rows: &[&'r Row],
-    log: &ActivationLog,
-    activation: &Activation,
-) -> Vec<&'r Row> {
-    let Some(cut) = activation.cut else {
-        return Vec::new();
-    };
-    if dropped_by(rows, log, activation).is_some() {
-        return Vec::new();
-    }
-    required_set(rows, log, activation, cut)
-}
-
-/// The number of entries `activation`'s cut captured before it, where the activation's own tenure dropped that cut ([`dropped_by`]): the entries the drop gave up at the activation, which [`retained_set`] leaves out whole. 0 for an activation that names no cut and for one whose tenure did not drop its cut.
-/// The count is of the captured entries, each of which names its label. An entry counts once, by its key and label, however many capture rows of the cut name it, and two labels of one key count as two. An entry counts whether or not an effect below the activated tenure had removed it from the set the tenure would have had to restore. A capture of the cut recorded behind the activation does not count, though [`revived`] reads the dropped cut's entries up to the drop.
+/// The number of entries `activation`'s cut captured before it, where the activation's own tenure dropped that cut ([`dropped_by`]): the entries the drop gave up at the activation, none of which the tenure has to restore. 0 for an activation that names no cut and for one whose tenure did not drop its cut.
+/// The count is of the captured entries, each of which names its label. An entry counts once, by its key and label, however many capture rows of the cut name it, and two labels of one key count as two. An entry counts whether or not an effect below the activated tenure had removed it from the set the tenure would have had to restore. A capture of the cut recorded behind the activation does not count, though the rule on a later hit reads the dropped cut's entries up to the drop.
 pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> u32 {
     let Some(cut) = activation.cut else {
         return 0;
@@ -2161,112 +567,205 @@ pub(super) fn dropped_count(rows: &[&Row], log: &ActivationLog, activation: &Act
     entries.len() as u32
 }
 
-fn required_set<'r>(
-    rows: &[&'r Row],
-    log: &ActivationLog,
-    activation: &Activation,
-    cut: CutId,
-) -> Vec<&'r Row> {
-    let live: Vec<&Row> = rows
-        .iter()
-        .copied()
-        .filter(|row| !row.evidence.is_recovery())
-        .collect();
-    captured_in(rows, activation, cut)
-        .into_iter()
-        .filter(|entry| {
-            entry.label.is_some() && owed(&live, log, activation, entry) == Owed::Restore
-        })
-        .collect()
+/// What the orders of each key say that a rule of a retained set reaches.
+pub(super) struct Joined {
+    /// Each activation whose own tenure dropped its cut, with the drop's ordinal.
+    drops: Vec<(Activation, Ordinal)>,
+    keys: Vec<(KeyId, Result<Result<Kept, Failure>, Inconclusive>)>,
 }
 
-/// The labelled entries `activation`'s cut captured that leave `retained`,
-/// the retained set of `activation` over `rows`, only through a
-/// publication, replacement or invalidation whose outcome is unknown, in
-/// capture order: with every such cancelled or timed-out row removed, the
-/// set keeps them. A history that holds no such row has no such entry.
-/// A cancelled or timed-out publication or replacement of a captured entry's
-/// own label stays among the rows: the capture shows that a publication of
-/// that label landed, and the publication's version decides which interval
-/// invalidations cover the entry.
-pub(super) fn excluded_by_unknown<'r>(
-    rows: &[&'r Row],
-    log: &ActivationLog,
-    activation: &Activation,
-    retained: &[&'r Row],
-) -> Vec<&'r Row> {
-    let Some(cut) = activation.cut else {
-        return Vec::new();
-    };
-    if !rows.iter().any(|row| row.pending_effect()) {
-        return Vec::new();
+impl Joined {
+    /// Searches the orders of each key of `rows`, which stand in the order of their
+    /// response ordinals, in at most `limit` steps a search. With `account`, each
+    /// claim's membership is read from every order of its key.
+    pub(super) fn of(rows: &[&Row], log: &ActivationLog, limit: u32, account: bool) -> Self {
+        let drops = drops(rows, log);
+        let mut keys = Vec::new();
+        each_key(rows, log, &drops, None, |key, orders| {
+            keys.push((key, orders.judge(limit, account)));
+        });
+        Self { drops, keys }
     }
-    let captured = captured_in(rows, activation, cut);
-    let own = |row: &Row| {
-        matches!(row.kind, ActionKind::Publish | ActionKind::Replace)
-            && captured
-                .iter()
-                .any(|entry| entry.key() == row.key() && entry.label == row.label)
-    };
-    let known: Vec<&Row> = rows
-        .iter()
-        .copied()
-        .filter(|row| !row.pending_effect() || own(row))
-        .collect();
-    retained_set(&known, log, activation)
-        .into_iter()
-        .filter(|entry| !retained.iter().any(|kept| std::ptr::eq(*kept, *entry)))
-        .collect()
+
+    /// Whether an order that breaks no rule bears `key` out. It is a legal order of
+    /// the key's operations as well, so the key search has one.
+    pub(super) fn bears_out(&self, key: KeyId) -> bool {
+        self.keys
+            .iter()
+            .any(|(of, judged)| *of == key && matches!(judged, Ok(Ok(_))))
+    }
+
+    /// Each claim's membership, and each key whose search stopped at its bound, with
+    /// the reason.
+    pub(super) fn claims(&self) -> impl Iterator<Item = &Member> {
+        let kept = self.keys.iter().filter_map(|(_, judged)| match judged {
+            Ok(Ok(kept)) => Some(&kept.claims),
+            _ => None,
+        });
+        kept.flatten()
+    }
 }
 
-pub(crate) fn judge_retention(
+/// Judges the start of each tenure and each retained set, whose orders `joined`
+/// holds.
+pub(super) fn judge_retention(
     rows: &[&Row],
     log: &ActivationLog,
+    joined: &Joined,
     activations: &mut Activations,
-    search: KeySearch<'_>,
 ) -> Result<Option<Inconclusive>, Violation> {
-    let drops: Vec<(&Activation, Ordinal)> = (log.activations().iter())
-        .filter_map(|activation| Some((activation, dropped_by(rows, log, activation)?)))
-        .collect();
-    let bound = std::cell::Cell::new(None);
-    for activation in log.activations() {
+    let started = judge_starts(rows, log, &joined.drops);
+    let mut bound = None;
+    let mut failed = None;
+    for (_, judged) in &joined.keys {
+        match judged {
+            Ok(Ok(kept)) => {
+                for _ in 0..kept.members {
+                    activations.activate(Obligation::Restart);
+                }
+            }
+            Ok(Err(failure)) => failed = failed.or(Some(*failure)),
+            Err(reason) => bound = bound.or(Some(*reason)),
+        }
+    }
+    // Of a failed start and a failed key, the one whose row stands first.
+    match (started, failed) {
+        (Err((start, violation)), Some((at, _))) if start <= at => Err(violation),
+        (_, Some((_, violation))) | (Err((_, violation)), None) => Err(violation),
+        (Ok(()), None) => Ok(bound),
+    }
+}
+
+fn drops(rows: &[&Row], log: &ActivationLog) -> Vec<(Activation, Ordinal)> {
+    (log.activations().iter())
+        .filter_map(|activation| Some((*activation, dropped_by(rows, log, activation)?)))
+        .collect()
+}
+
+/// Each claim's membership in the orders of `key`, with each effect of unknown
+/// outcome that `refuses` picks refused, and none where the search stops.
+pub(super) fn refusing(
+    rows: &[&Row],
+    log: &ActivationLog,
+    key: Option<KeyId>,
+    refuses: &dyn Fn(&Row) -> bool,
+) -> Vec<Member> {
+    let mut members = Vec::new();
+    each_key(rows, log, &drops(rows, log), key, |_, orders| {
+        members.extend(orders.refusing(refuses).unwrap_or_default());
+    });
+    members
+}
+
+/// Judges the cut that each activation names, or the cold start where it names
+/// none. A failure stands at its activation where the tenure's own rows cannot
+/// excuse it, and at the tenure's end otherwise.
+fn judge_starts(
+    rows: &[&Row],
+    log: &ActivationLog,
+    drops: &[(Activation, Ordinal)],
+) -> Result<(), Failure> {
+    for (index, activation) in log.activations().iter().enumerate() {
         let Some(op) = activation.op else {
             continue;
         };
-        let Some(cut) = activation.cut else {
-            judge_revived(rows, log, activation, &drops, &bound, &mut *search)?;
-            judge_cold_start(rows, log, activation, op, &drops)?;
+        if let Some(cut) = activation.cut {
+            let retired = (drops.iter())
+                .any(|(dropper, _)| dropper.at < activation.at && dropper.cut == Some(cut));
+            if retired {
+                let rule = rule!("host loss activated a cut no capture recorded");
+                return Err((activation.at, fail(op, rule)));
+            }
+            let recorded = !captured_in(rows, activation, cut).is_empty()
+                || recorded_before(rows, activation, cut);
+            if recorded {
+                continue;
+            }
+        }
+        let next = log.activations().get(index + 1);
+        let end = next.map_or(Ordinal(u32::MAX), |next| next.at);
+        judge_cold_start(rows, log, activation, op, drops).map_err(|failure| (end, failure))?;
+    }
+    Ok(())
+}
+
+/// Visits the orders of each key that a rule of a retained set reaches: one with a
+/// capture of a label of its own, and each key where a cut started a tenure,
+/// which can use the entry of a live-only landing.
+fn each_key(
+    rows: &[&Row],
+    log: &ActivationLog,
+    drops: &[(Activation, Ordinal)],
+    of: Option<KeyId>,
+    mut visit: impl FnMut(KeyId, &mut Orders<'_, '_>),
+) {
+    let live: Vec<&Row> = (rows.iter().copied())
+        .filter(|row| !row.evidence.is_recovery())
+        .collect();
+    let derived = Derived::of(&live, log);
+    let claims = claims(rows, log, drops);
+    let drops = drops.iter().filter_map(|&(activation, at)| {
+        Some(Dropped {
+            tenure: activation.tenure,
+            cut: activation.cut?,
+            at,
+        })
+    });
+    let drops: Vec<Dropped> = drops.collect();
+    let recovered = log.activations().iter().any(|of| of.cut.is_some());
+    for key in searched_keys(rows) {
+        if of.is_some_and(|of| of != key) {
+            continue;
+        }
+        let captured = rows.iter().any(|row| {
+            row.kind == ActionKind::Captured && row.records_event() && row.key() == Some(key)
+        });
+        if recovered || captured {
+            visit(
+                key,
+                &mut orders((rows, &live, &derived), log, key, &claims, &drops),
+            );
+        }
+    }
+}
+
+/// The captured entries that each activation is judged on: those that its cut
+/// captured ahead of it, and none where its own tenure dropped the cut.
+fn claims<'r>(
+    rows: &[&'r Row],
+    log: &ActivationLog,
+    drops: &[(Activation, Ordinal)],
+) -> Vec<Claim<'r>> {
+    let mut claims = Vec::new();
+    for (index, activation) in log.activations().iter().enumerate() {
+        let dropped = drops.iter().any(|(dropper, _)| dropper.at == activation.at);
+        let Some(cut) = activation.cut.filter(|_| !dropped) else {
             continue;
         };
-        let retired = (drops.iter())
-            .any(|(dropper, _)| dropper.at < activation.at && dropper.cut == Some(cut));
-        if retired {
-            return Err(fail(
-                op,
-                rule!("host loss activated a cut no capture recorded"),
-            ));
+        let refused = refusals(rows, log, activation);
+        for entry in captured_in(rows, activation, cut) {
+            let restored = rows.iter().any(|row| {
+                row.kind == ActionKind::Restore
+                    && row.records_event()
+                    && log.tag(row) == activation.tenure
+                    && row.cut == Some(cut)
+                    && row.key() == entry.key()
+                    && row.label == entry.label
+            });
+            let excused =
+                damaged_before_serving(rows, log, activation, entry.responded, |row, all| {
+                    row.damaged_unit.is_none()
+                        || damages(rows, log, activation, &refused, row, all, entry)
+                });
+            claims.push(Claim {
+                activation: index,
+                entry,
+                restored,
+                excused,
+            });
         }
-        judge_revived(rows, log, activation, &drops, &bound, &mut *search)?;
-        let captured = captured_in(rows, activation, cut);
-        if captured.is_empty() && !recorded_before(rows, activation, cut) {
-            judge_cold_start(rows, log, activation, op, &drops)?;
-        }
-        let retained = if drops.iter().any(|(dropper, _)| dropper.at == activation.at) {
-            Vec::new()
-        } else {
-            required_set(rows, log, activation, cut)
-        };
-        judge_cut(
-            rows,
-            log,
-            activation,
-            cut,
-            &captured,
-            &retained,
-            activations,
-        )?;
     }
-    Ok(bound.get())
+    claims
 }
 
 /// After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record. Whole-volume damage recorded at or below `activation`'s tenure, after the latest capture before `activation` and before the first lookup `activation`'s tenure answers, admits either case. For `activation.cut == None`, [`behind_drop`] can also admit the cold start.
@@ -2275,7 +774,7 @@ fn judge_cold_start(
     log: &ActivationLog,
     activation: &Activation,
     op: OpId,
-    drops: &[(&Activation, Ordinal)],
+    drops: &[(Activation, Ordinal)],
 ) -> Result<(), Violation> {
     let Some(captured) = captured_before(rows, activation) else {
         return Ok(());
@@ -2298,112 +797,4 @@ fn judge_cold_start(
             rule!("host loss replaced a retained cut with a cold start")
         },
     ))
-}
-
-/// Judges `captured`, the entries `cut` captured before `activation`,
-/// against the restores of `activation`'s tenure from `cut`: each entry of
-/// `retained` is restored, or its loss is accounted to damage ([`damages`]),
-/// and no restore names an entry the cut
-/// never captured or a captured live-only entry ([`Owed::Omission`]). A hit
-/// or an expired lookup in the tenure of a captured live-only entry's key
-/// and label fails as a restore of it when no publication of them that may
-/// take hold in that tenure was invoked before the lookup's response: only
-/// the cut's member explains the answer.
-fn judge_cut(
-    rows: &[&Row],
-    log: &ActivationLog,
-    activation: &Activation,
-    cut: CutId,
-    captured: &[&Row],
-    retained: &[&Row],
-    activations: &mut Activations,
-) -> Result<(), Violation> {
-    let tenure = activation.tenure;
-    let in_tenure = |kind: ActionKind| {
-        rows.iter()
-            .copied()
-            .filter(move |row| row.kind == kind && row.records_event() && log.tag(row) == tenure)
-    };
-    let restores: Vec<&Row> = in_tenure(ActionKind::Restore)
-        .filter(|row| row.cut == Some(cut))
-        .collect();
-    let first_restore = restores.iter().filter_map(|row| row.responded).min();
-    let refused = refusals(rows, log, activation);
-    for entry in retained {
-        let named = |row: &&Row| row.key() == entry.key() && row.label == entry.label;
-        let damaged = damaged_before_serving(rows, log, activation, entry.responded, |row, all| {
-            row.damaged_unit.is_none() || damages(rows, log, activation, &refused, row, all, entry)
-        });
-        if !restores.iter().any(named) && !damaged {
-            let stale = in_tenure(ActionKind::Evict)
-                .chain(in_tenure(ActionKind::VisibilityEnded))
-                .any(|row| {
-                    row.is_logical_eviction()
-                        && named(&row)
-                        && first_restore.is_none_or(|first| row.responded < Some(first))
-                });
-            return Err(fail(
-                entry.op,
-                if stale {
-                    rule!("a recovery-time stale refusal stood in for a recorded eviction")
-                } else {
-                    rule!("a retained entry outside every damage set was lost on host loss")
-                },
-            ));
-        }
-        activations.activate(Obligation::Restart);
-    }
-    if let Some(restore) = restores.iter().find(|restore| {
-        !captured
-            .iter()
-            .any(|entry| entry.key() == restore.key() && entry.label == restore.label)
-    }) {
-        return Err(fail(
-            restore.op,
-            rule!("a recovery restored an entry its cut never captured"),
-        ));
-    }
-    // Every restore left names an entry the cut captured.
-    let live: Vec<&Row> = rows
-        .iter()
-        .copied()
-        .filter(|row| !row.evidence.is_recovery())
-        .collect();
-    // A fast path that changes no verdict: `owed` gives an omission only
-    // beside a witnessed publication of the entry's key and label.
-    let witnessed = |entry: &Row| {
-        live.iter().any(|row| {
-            row.provider.is_some() && row.key() == entry.key() && row.label == entry.label
-        })
-    };
-    let live_only: Vec<&Row> = captured
-        .iter()
-        .copied()
-        .filter(|entry| witnessed(entry) && owed(&live, log, activation, entry) == Owed::Omission)
-        .collect();
-    let restored = restores.iter().copied().find(|restore| {
-        live_only
-            .iter()
-            .any(|entry| entry.key() == restore.key() && entry.label == restore.label)
-    });
-    let read = || {
-        live.iter().copied().find(|hit| {
-            hit.kind == ActionKind::Lookup
-                && matches!(hit.outcome, Some(Outcome::Hit | Outcome::Expired))
-                && log.tag(hit) == tenure
-                && live_only.iter().any(|entry| {
-                    hit.acquired_key() == entry.key()
-                        && hit.label == entry.label
-                        && publications(&live, log, entry)
-                            .iter()
-                            .all(|&(row, segment)| {
-                                segment != tenure || hit.interval().1 <= row.interval().0
-                            })
-                })
-        })
-    };
-    if let Some(row) = restored.or_else(read) {
-        return Err(fail(row.op, rule!("a recovery restored a live-only entry")));
-    }
-    Ok(())
 }
