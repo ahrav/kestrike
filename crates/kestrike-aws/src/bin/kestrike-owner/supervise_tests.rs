@@ -1590,7 +1590,7 @@ fn a_refused_command_line_file_or_bind_program_ends_each_word_of_the_exercise_wi
         "  4  stop: the unit reads failed, or did not read inactive in 1240 looks a quarter of a second apart\n",
         "  5  kill: the signal was sent, and the kill file's write was not confirmed or standard output refused the note\n",
         "  6  stop-proven: the stop gave no proof of an orderly end, or standard output refused the proof's report; it is no event of the exercise, and the host is held until its next boot\n",
-        "  7  start-kept: the mappings record is not this host's from this boot, its binding does not name the volume of a newest child of the record that has an end, or the unit does not read inactive or failed, and the unit was not asked for\n",
+        "  7  start-kept: the mappings record is not this host's from this boot, its binding does not name the volume of a newest child of the record that has an end, that end is one behind which the supervisor starts no child, or the unit does not read inactive or failed, and the unit was not asked for\n",
     );
     assert!(usage.ends_with(statuses), "{usage}");
     let read = format!(" --config {}/%i.conf\n", exercise::UNITS);
@@ -2696,7 +2696,10 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
 /// word that took any such word would read, and an open in a spelling the writer does not write. Each
 /// row of `unkept` ends at 7 with the unit not asked for: a newest child that still runs, a record of
 /// another volume than the binding's, which a word that asked only for a mappings record would start
-/// over, a record that another user can write, one whose last start line reads as no child, no record,
+/// over, a newest child whose end the supervisor's table reads as the volume's last, an exit at status
+/// 9 or at status 2 under a unit that reads `failed`, which a word that took any end under a unit that
+/// does not run would start over with no reset, where an exit at status 6 under such a unit starts as
+/// before, a record that another user can write, one whose last start line reads as no child, no record,
 /// a link at the open file's name, which a word that read that file by its path would follow,
 /// no mappings record, a mappings record of another boot or of another instance than the host reads as
 /// its own, which a word that held the record to its rule alone would take as the binding that stands,
@@ -2863,6 +2866,36 @@ fn start_kept_asks_for_the_unit_with_no_bind_and_holds_the_serving_child_s_tenur
         "the record's newest child has no end or is of another volume than the binding's, ";
     refused(wait(&bound(SERVED), &rest), unended, &[]);
     refused(wait(&format!("{SERVED}{STOPPED_END}"), &rest), unended, &[]);
+    // An end behind which the supervisor starts no child, by its own table of the statuses of `run`,
+    // is no end that the word starts over, under a unit that reads `failed`: the end of a store cycle
+    // and a refusal.
+    for status in [9, 2] {
+        let last = format!(
+            "{SERVED}end volume=vol-0a incarnation=2 at_us=5200 exit={status} label=fault\n"
+        );
+        let read = format!(
+            "the record's newest child ended at exit={status}, behind which its supervisor starts no \
+             child: "
+        );
+        refused(wait(&bound(&last), &["failed"]), &read, &[]);
+    }
+    // An end that the table does not read as the volume's last starts as before under such a unit.
+    let faulted =
+        format!("{SERVED}end volume=vol-0a incarnation=2 at_us=5200 exit=6 label=fault\n");
+    let restarted = run(
+        &bound(&faulted),
+        &opened(2, "3.4"),
+        &opened(4, "3.6"),
+        &["failed", "active"],
+        &appended,
+    );
+    let restart = format!(
+        "start-kept volume={VOLUME} incarnation=4 serving_us=9150 tenure=3.6 above=3.4 ended=2\n"
+    );
+    assert_eq!(
+        (restarted.status, restarted.out.as_str()),
+        (Some(0), restart.as_str())
+    );
     let unit = format!("unit={OWNER_UNIT} reads active, neither inactive nor failed, ");
     refused(wait(&ended, &["active"]), &unit, &[SHOW]);
     for state in ["activating", "deactivating"] {

@@ -56,7 +56,8 @@
 //! - `start-kept --config FILE`: it runs no bind command and asks for the unit on the binding that
 //!   stands. It ends at [`UNKEPT`], with the unit not asked for, unless the mappings record is of this
 //!   instance and this boot, its binding
-//!   names the volume of the record's newest child, that child has an end, and the unit reads
+//!   names the volume of the record's newest child, that child has an end, that end is none behind
+//!   which the supervisor starts no child, and the unit reads
 //!   `inactive` or `failed`. It then waits as `start` does, for a child started behind that
 //!   end that serves, and prints it with the tenure of its open line, which must stand above the ended
 //!   child's where the open file held both, and with the ended child. Both words take FILE and its unit
@@ -274,7 +275,13 @@
 //!   it, whose binding names the volume of the record's newest
 //!   child, that child's end, and a unit that reads `inactive` or `failed`. That read shows that this
 //!   unit did not run at that look, and not that no owner runs: a child whose start line is not written
-//!   yet stands outside the record.
+//!   yet stands outside the record. The end is read by the supervisor's own table of the statuses of
+//!   `run` (`run::exited`), and an end that the table reads as the volume's last under its supervisor
+//!   is no end that the word starts over ([`last_end`]): the supervisor starts no child behind the end
+//!   of a store cycle, at status 9, or behind a refusal, at status 2, the unit starts no supervisor
+//!   behind either, and each waits for an operator, the first for the reset. A unit that reads
+//!   `failed` behind such an end says nothing else: the word ends with the unit not asked for and
+//!   names the end.
 //!
 //! The statuses stand in one table ([`STATUSES`]), which the usage text prints.
 
@@ -294,6 +301,7 @@ use kestrike::host::config::Config;
 use kestrike::host::lab::lab_recorded;
 use kestrike::storage::{BootClock, ServingClock};
 
+use crate::run::exited;
 use crate::supervise::{FAILED, REFUSED, loaded, said};
 
 /// The word did what its form states.
@@ -346,8 +354,9 @@ pub(crate) const STATUSES: [(u8, &str); 8] = [
     (
         UNKEPT,
         "start-kept: the mappings record is not this host's from this boot, its binding does not name \
-         the volume of a newest child of the record that has an end, or the unit does not read inactive \
-         or failed, and the unit was not asked for",
+         the volume of a newest child of the record that has an end, that end is one behind which the \
+         supervisor starts no child, or the unit does not read inactive or failed, and the unit was not \
+         asked for",
     ),
 ];
 
@@ -486,14 +495,18 @@ completed: a command still out behind that wait ends with the disable, and the n
 and its preempt are where the code ends such a write.
 start-kept runs no bind command. Where the mappings record is of this instance and this boot, its \
 binding names the volume of the record's \
-newest child, that child has an end and the unit reads inactive or failed, it asks for the unit and \
+newest child, that child has an end, that end is none behind which the supervisor starts no child, \
+and the unit reads inactive or failed, it asks for the unit and \
 prints \
 `start-kept volume=V incarnation=N serving_us=T tenure=G.A above=G.A ended=M` once a child started \
 behind that \
 end serves, as start reads it: tenure is of that child's open line and above of the ended child's, M, \
 as the open file held each, an accepted open read whole. It ends at status 7 with the unit not asked \
-for where one of the four does not hold, and names which; the unit's state shows that this unit did \
-not run at that look, and not that no owner runs. It ends at status 1 where the tenure did \
+for where one of the five does not hold, and names which; the unit's state shows that this unit did \
+not run at that look, and not that no owner runs. The end is read by the supervisor's table of the \
+statuses of run: behind an exit at status 2 or 9 the supervisor starts no child and the unit no \
+supervisor, each waits for an operator, behind status 9 for the reset, and start-kept starts nothing \
+over it. It ends at status 1 where the tenure did \
 not rise, where a child of another volume serves, where the newest child started behind that end keeps \
 its custody while its process runs, behind the line that start prints over such a child, and where the \
 record no longer reads or no longer \
@@ -914,6 +927,24 @@ fn unmarked(state: &Path, boot: Option<&str>) -> Result<(), String> {
     judged.map_err(|refusal| format!("the mark of the boot behind the stop: {refusal}"))
 }
 
+/// The line of an end of `run` behind which its supervisor starts no child, by the supervisor's own
+/// table of the statuses of `run` (`run::exited`): an exit at a status that the table reads as the
+/// volume's last end under its supervisor, as the end of a store cycle and a refusal are. `None` for
+/// every other end, an end by a signal among them, and for a child with no end.
+fn last_end(run: &Run) -> Option<String> {
+    let end = run.end.as_ref()?;
+    let Waited::Exit(status) = end.waited else {
+        return None;
+    };
+    exited(status, None).last.then(|| {
+        format!(
+            "the record's newest child ended at exit={status}, behind which its supervisor starts no \
+             child: what that end asks of an operator, the reset behind the end of a store cycle, \
+             stands ahead of a start"
+        )
+    })
+}
+
 /// The newest child of the supervisor's record of `state` with the open file's bytes, read through one
 /// hold of the directory under the record's rule (`lab_recorded`), which the two words of an orderly
 /// change act on.
@@ -1324,7 +1355,12 @@ impl Exercise<'_> {
             (Ok(volume), Ok((ended, open))) => {
                 let kept = ended.end.is_some() && ended.start.volume.as_str() == volume;
                 let read = "the record's newest child has no end or is of another volume than the binding's";
-                kept.then_some((ended, open)).ok_or_else(|| read.to_owned())
+                let kept = kept.then_some((ended, open)).ok_or_else(|| read.to_owned());
+                // The supervisor starts no child behind a last end, and neither does this word.
+                kept.and_then(|(ended, open)| match last_end(&ended) {
+                    Some(last) => Err(last),
+                    None => Ok((ended, open)),
+                })
             }
         };
         let kept = kept.and_then(|kept| match self.state(unit) {
