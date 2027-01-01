@@ -753,38 +753,6 @@ impl Pinned {
         waitid(libc::P_PIDFD, pidfd, options)
     }
 
-    /// `killed` ends the child by `SIGKILL` through the pidfd, takes its status and releases the pin,
-    /// also where it fails. It returns the report of the end, or `None` for a child whose status the
-    /// kernel or another wait took, which has ended as well.
-    ///
-    /// # Errors
-    ///
-    /// The send's error, where the child is polled once and not waited for, a poll's error, and
-    /// `TimedOut` for a child that runs on for `within` behind the send.
-    pub(crate) fn killed(self, within: Duration) -> io::Result<Option<(i32, i32)>> {
-        let sent = self.signal(libc::SIGKILL).map_err(|error| {
-            io::Error::new(error.kind(), format!("its SIGKILL is not sent: {error}"))
-        });
-        let begun = Instant::now();
-        let ended = loop {
-            match self.report(libc::WEXITED) {
-                Ok(Some(report)) => break sent.map(|_| Some(report)),
-                Err(error) if error.raw_os_error() == Some(libc::ECHILD) => {
-                    break sent.map(|_| None);
-                }
-                Err(error) if error.kind() != io::ErrorKind::Interrupted => break Err(error),
-                _ if sent.is_err() => break sent.map(|_| None),
-                _ if begun.elapsed() >= within => {
-                    let what = format!("it runs on {within:?} behind its SIGKILL");
-                    break Err(io::Error::new(io::ErrorKind::TimedOut, what));
-                }
-                _ => std::thread::sleep(Duration::from_millis(1)),
-            }
-        };
-        self.released();
-        ended
-    }
-
     /// Whether the process is reaped. An exited process takes signal 0 until its parent's wait.
     ///
     /// # Panics
