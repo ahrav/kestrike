@@ -160,14 +160,14 @@ fn a_refused_tick_answers_a_start_of_an_earlier_color_as_any_tick_does() {
     let earlier = start(A, release(1, NEW));
     let expired = Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release(1, NEW),
+            Wave {
                 zone: ZONE,
                 color: A,
             },
-            target: NEW,
-            until_us: 0,
-        },
+            0,
+        ),
         release: release(1, NEW),
     };
     world.later(20);
@@ -595,14 +595,14 @@ fn halts_once_behind_a_rebuild_and_a_refused_tick(first_refused: bool) {
 fn a_refused_tick_answers_a_copy_of_the_carried_rollback_as_any_tick_does() {
     let rollback = |until_us: u64| Command::Rollback {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release(1, NEW),
+            Wave {
                 zone: ZONE,
                 color: A,
             },
-            target: NEW,
             until_us,
-        },
+        ),
         release: release(1, NEW),
     };
     let standing = (State::Halted, Some(Reason::StoreRegression));

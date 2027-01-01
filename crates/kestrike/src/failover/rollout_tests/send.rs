@@ -36,12 +36,9 @@ fn grant(send: Sent) -> (Release, Authorization) {
     };
     let zone = if send == Foreign { Zone(2) } else { ZONE };
     let wave = Wave { zone, color };
-    let authorization = Authorization {
-        wave,
-        target,
-        until_us,
-    };
-    (release(id, target), authorization)
+    let release = release(id, target);
+    let authorization = approval(&release, wave, until_us);
+    (release, authorization)
 }
 
 fn command(send: Sent, rollback: bool) -> Command {

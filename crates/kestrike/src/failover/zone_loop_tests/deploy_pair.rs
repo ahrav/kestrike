@@ -3,8 +3,8 @@
 
 use super::*;
 use crate::failover::report::{Ended, Metadata};
-use crate::failover::rollout::tests::{Plant, changed, with_plant};
-use crate::failover::rollout::{Authorization, Release};
+use crate::failover::rollout::Release;
+use crate::failover::rollout::tests::{Plant, approval, changed, with_plant};
 
 const CANARY: u32 = 1;
 const PAIRED: u32 = 2;
@@ -280,17 +280,15 @@ fn returned(shape: Shape) -> (Seen, Vec<(usize, u32)>, Seen) {
     else {
         unreachable!("`start_of` builds a `Start`");
     };
+    let release = Release {
+        id: 2,
+        target: OLD,
+        ..release
+    };
     let rollback = Command::Rollback {
         order,
-        authorization: Authorization {
-            target: OLD,
-            ..authorization
-        },
-        release: Release {
-            id: 2,
-            target: OLD,
-            ..release
-        },
+        authorization: approval(&release, authorization.wave, authorization.until_us),
+        release,
     };
     cell.zone.phased(rollback).unwrap();
     let mut back = Seen::default();

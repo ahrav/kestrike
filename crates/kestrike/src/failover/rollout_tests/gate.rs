@@ -265,14 +265,14 @@ fn compatibility_failures() -> (Vec<&'static str>, Vec<Decision>) {
         release.formats = formats;
         let command = Command::Rollback {
             order: mint(),
-            authorization: Authorization {
-                wave: Wave {
+            authorization: approval(
+                &release,
+                Wave {
                     zone: ZONE,
                     color: A,
                 },
-                target: NEW,
-                until_us: u64::MAX,
-            },
+                u64::MAX,
+            ),
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
@@ -632,14 +632,14 @@ fn this_build_writes_shard_formats_2_to_7_and_is_refused_beside_a_build_whose_re
         release.formats = vec![(OLD, present), (NEW, target)];
         let command = Command::Rollback {
             order: mint(),
-            authorization: Authorization {
-                wave: Wave {
+            authorization: approval(
+                &release,
+                Wave {
                     zone: ZONE,
                     color: A,
                 },
-                target: NEW,
-                until_us: u64::MAX,
-            },
+                u64::MAX,
+            ),
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
@@ -747,14 +747,14 @@ fn a_build_that_reads_page_format_1_alone_is_refused_beside_this_build() {
         release.formats = vec![(OLD, present), (NEW, target)];
         let command = Command::Rollback {
             order: mint(),
-            authorization: Authorization {
-                wave: Wave {
+            authorization: approval(
+                &release,
+                Wave {
                     zone: ZONE,
                     color: A,
                 },
-                target: NEW,
-                until_us: u64::MAX,
-            },
+                u64::MAX,
+            ),
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
@@ -2052,14 +2052,14 @@ fn a_build_that_reads_shard_formats_2_to_3_is_refused_beside_this_build() {
         release.formats = vec![(OLD, present), (NEW, target)];
         let command = Command::Rollback {
             order: mint(),
-            authorization: Authorization {
-                wave: Wave {
+            authorization: approval(
+                &release,
+                Wave {
                     zone: ZONE,
                     color: A,
                 },
-                target: NEW,
-                until_us: u64::MAX,
-            },
+                u64::MAX,
+            ),
             release,
         };
         let outcome = tick(&mut gate, &mut world, vec![command]);
@@ -2438,14 +2438,14 @@ fn an_expired_authorization_holds_and_a_hold_past_its_bound_raises_the_alarm() {
     let mut gate = gate();
     let command = Command::Start {
         order: mint(),
-        authorization: Authorization {
-            wave: Wave {
+        authorization: approval(
+            &release(1, NEW),
+            Wave {
                 zone: ZONE,
                 color: A,
             },
-            target: NEW,
-            until_us: world.now_us + 1,
-        },
+            world.now_us + 1,
+        ),
         release: release(1, NEW),
     };
     world.inputs.store = false;
