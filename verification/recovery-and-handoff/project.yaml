@@ -34,6 +34,7 @@ trusted_base:
   - the committed traces under the fixture directories of frozen_paths, and the models of frozen_paths that they were drawn from, which are written by hand
   - the row judge and the tool launcher
   - the Quint lane with its runner and its judge under crates/kestrike-tools/src/quint_check/ and crates/kestrike-tools/src/judge_quint/ and the declared outcomes of verification/quint/expected.json, all of which stay editable; the Loom lane; the tools that the two lanes pin, and loom's model of threads and atomics over the substitutions that the kernel's module states
+  - the long-run lane with its manifest, which pins the seeds and the roots of its runs
   - the grader that runs the row judge, writes the receipts and sets status
   - each standing check that an excluded entry cites, with the tools its lane pins
   - the external assumptions that a row or an entry names
@@ -137,11 +138,13 @@ frozen_paths:
   - crates/kestrike/src/native/burst_tests.rs
   - crates/kestrike/src/native/ena_tests.rs
   - crates/kestrike/src/native/mock.rs
+  - crates/kestrike/src/native/wire_fuzz_tests.rs
   - crates/kestrike/src/net/adapters.rs
   - crates/kestrike/src/net/audit.rs
   - crates/kestrike/src/net/auth.rs
   - crates/kestrike/src/net/client.rs
   - crates/kestrike/src/net/client_tests.rs
+  - crates/kestrike/src/net/entropy_tests.rs
   - crates/kestrike/src/net/fetch.rs
   - crates/kestrike/src/net/frame_tests.rs
   - crates/kestrike/src/net/held.rs
@@ -169,6 +172,7 @@ frozen_paths:
   - crates/kestrike/src/net/takeover_history_tests/fleet/fallback_tests.rs
   - crates/kestrike/src/net/takeover_history_tests/fleet/planned_handoff_tests.rs
   - crates/kestrike/src/net/takeover_history_tests/held_write.rs
+  - crates/kestrike/src/net/takeover_history_tests/live_only.rs
   - crates/kestrike/src/net/takeover_history_tests/preserve_replay.rs
   - crates/kestrike/src/net/takeover_history_tests/preserve_replay/succession_tests.rs
   - crates/kestrike/src/net/takeover_history_tests/preserve_replay/tenure_tests.rs
@@ -207,6 +211,8 @@ frozen_paths:
   - crates/kestrike/src/storage/checkpoint.rs
   - crates/kestrike/src/storage/checkpoint_tests.rs
   - crates/kestrike/src/storage/churn_tests.rs
+  - crates/kestrike/src/storage/churn_tests/long_run.rs
+  - crates/kestrike/src/storage/churn_tests/scaled.rs
   - crates/kestrike/src/storage/completed.rs
   - crates/kestrike/src/storage/conservation.rs
   - crates/kestrike/src/storage/coverage/advance.rs
@@ -223,6 +229,7 @@ frozen_paths:
   - crates/kestrike/src/storage/device/spdk/disk_tests.rs
   - crates/kestrike/src/storage/device/spdk/limits.rs
   - crates/kestrike/src/storage/device/spdk/statistics_tests.rs
+  - crates/kestrike/src/storage/device/table.rs
   - crates/kestrike/src/storage/device/write_cache.rs
   - crates/kestrike/src/storage/evict.rs
   - crates/kestrike/src/storage/evict_tests.rs
@@ -250,11 +257,16 @@ frozen_paths:
   - crates/kestrike/src/storage/publication_tests.rs
   - crates/kestrike/src/storage/publish.rs
   - crates/kestrike/src/storage/publish_tests.rs
+  - crates/kestrike/src/storage/record/claim_fuzz_tests.rs
+  - crates/kestrike/src/storage/record/compact_header_tests.rs
+  - crates/kestrike/src/storage/record/crc32c_tests.rs
   - crates/kestrike/src/storage/record/fuzz_tests.rs
+  - crates/kestrike/src/storage/record/geometry_fuzz_tests.rs
   - crates/kestrike/src/storage/record/header.rs
   - crates/kestrike/src/storage/record/key_bits_tests.rs
   - crates/kestrike/src/storage/record/mod.rs
   - crates/kestrike/src/storage/record/predicate.rs
+  - crates/kestrike/src/storage/record/scan_fuzz_tests.rs
   - crates/kestrike/src/storage/recovery/capture.rs
   - crates/kestrike/src/storage/recovery/capture_tests.rs
   - crates/kestrike/src/storage/recovery/checkpoint.rs
@@ -303,6 +315,7 @@ frozen_paths:
   - crates/kestrike/src/storage/suffix_replay_tests.rs
   - crates/kestrike/src/storage/tables.rs
   - crates/kestrike/src/storage/test_platform.rs
+  - crates/kestrike/src/storage/volume/attach.rs
   - crates/kestrike/src/storage/volume/authority.rs
   - crates/kestrike/src/storage/volume/authority_tests.rs
   - crates/kestrike/src/storage/volume/bootstrap_tests.rs
@@ -335,6 +348,7 @@ frozen_paths:
   - crates/kestrike/src/storage/volume_fixture.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - crates/kestrike/src/storage_unit.rs
+  - crates/kestrike/src/worker.rs
   - quint/capture.qnt
   - quint/coverage.qnt
   - quint/joins.qnt
