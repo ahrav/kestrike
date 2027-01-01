@@ -311,6 +311,26 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
+    /// `proved` commits each text with Kani's attribute in place of its `{proof}`, since a list of this
+    /// repository names each file that spells the attribute.
+    fn proved(&self, files: &[(&str, &str)], message: &str) -> String {
+        let attribute = concat!("kani", "::", "proof");
+        let texts: Vec<String> = files
+            .iter()
+            .map(|(_, text)| text.replace("{proof}", attribute))
+            .collect();
+        let files: Vec<(&str, &str)> = files
+            .iter()
+            .zip(&texts)
+            .map(|((path, _), text)| (*path, text.as_str()))
+            .collect();
+        self.commit(&files, message, &[])
+    }
+
+    fn prove(&self, files: &[(&str, &str)]) -> String {
+        self.proved(files, "change")
+    }
+
     fn change(&self, files: &[(&str, &str)]) -> String {
         self.commit(files, "change", &[])
     }
@@ -841,6 +861,449 @@ fn a_merge_that_loses_an_attribute_blocks_against_the_side_that_held_the_case() 
     assert_eq!(run.outcome(), (Some(1), line.as_str()), "{}", run.stderr);
     let run = repo.scan(&["--base", &old, "--head", &head]);
     assert_eq!(run.outcome(), (Some(0), ""), "{}", run.stderr);
+}
+
+const HARNESSES: &str = "crates/kestrike/src/failover/records.rs";
+const TERMINAL: &str = "verification/genmc/packages/kernels/src/terminal_kernel.rs";
+const GRACE: &str = "verification/genmc/packages/kernels/src/grace_kernel.rs";
+const ROUTES: &str = "crates/kestrike/src/net/client/route_model.rs";
+
+const PREFIX_FLOOR: &str = r#"
+fn slotted(slots: u64, units: u64) -> Option<u64> {
+    assert!(units > 0);
+    slots.checked_mul(units)?.checked_add(FIRST_SLOT_UNIT)
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[{proof}]
+    fn prefix_floor_formula() {
+        assert_eq!(prefix_floor(3, 1 << 25), Some(2_455_215));
+        let entries = u64::from(kani::any::<u32>());
+        let ceiling = slot_units(entries) - 1;
+        assert!(ceiling * UNIT_ENTRIES >= entries);
+        assert!(ceiling == 0 || (ceiling - 1) * UNIT_ENTRIES < entries);
+        let (slots, units) = (u64::from(kani::any::<u8>()), kani::any::<u64>());
+        let exact = u128::from(FIRST_SLOT_UNIT) + u128::from(slots) * u128::from(units);
+        kani::cover!(exact > u128::from(u64::MAX));
+        kani::cover!(exact <= u128::from(u64::MAX) && slots > 0);
+        match slotted(slots, units) {
+            Some(floor) => assert_eq!(u128::from(floor), exact),
+            None => assert!(exact > u128::from(u64::MAX)),
+        }
+    }
+}
+"#;
+
+const PREFIX_FLOOR_EMPTIED: &str = r#"
+fn slotted(slots: u64, units: u64) -> Option<u64> {
+    assert!(units > 0);
+    slots.checked_mul(units)?.checked_add(FIRST_SLOT_UNIT)
+}
+
+#[cfg(kani)]
+mod verification {
+    use super::*;
+
+    #[{proof}]
+    fn prefix_floor_formula() {
+        let entries = u64::from(kani::any::<u32>());
+        let ceiling = slot_units(entries) - 1;
+        let (slots, units) = (u64::from(kani::any::<u8>()), kani::any::<u64>());
+        let exact = u128::from(FIRST_SLOT_UNIT) + u128::from(slots) * u128::from(units);
+        kani::cover!(exact > u128::from(u64::MAX));
+        kani::cover!(exact <= u128::from(u64::MAX) && slots > 0);
+        match slotted(slots, units) {
+            Some(_) => {}
+            None => {}
+        }
+    }
+}
+"#;
+
+const TERMINAL_READER: &str = r#"
+fn reader() {
+    let Ok(started) = read_stable(&SEQUENCE) else {
+        return;
+    };
+    check!(
+        started != TERMINAL,
+        c"the terminal value was a starting value"
+    );
+    let copy = FIELD.load(Ordering::SeqCst);
+    if still(&SEQUENCE, started) {
+        check!(
+            copy == OLD,
+            c"a copy of the terminal removal's bare store was accepted under the old sequence"
+        );
+    }
+}
+
+pub(crate) fn run() {
+    reader();
+}
+"#;
+
+const GRACE_RUN: &str = r#"
+pub(crate) fn run() {
+    maintain();
+    let incarnation = word::incarnation(SLOT.record.ident.load(Ordering::SeqCst));
+    check!(
+        incarnation == 2,
+        c"protection violated: a right was lost and the slot never reused"
+    );
+    check!(
+        SLOT.anchor_released.load(Ordering::SeqCst),
+        c"the final pass released no anchor"
+    );
+}
+"#;
+
+const GRACE_RUN_EMPTIED: &str = r#"
+pub(crate) fn run() {
+    maintain();
+    let incarnation = word::incarnation(SLOT.record.ident.load(Ordering::SeqCst));
+}
+"#;
+
+const ROUTE_CASE: &str = r#"
+#[test]
+fn a_read_racing_a_candidate_and_its_binding_takes_one_tenure_whole() {
+    let mut builder = loom::model::Builder::new();
+    builder.check(move || {
+        if let Some(taken) = binding.read() {
+            let (session, host) = recorded(second);
+            assert!(
+                taken == recorded(first)
+                    || taken == (session | CANDIDATE, host)
+                    || taken == (session, host),
+                "torn binding {taken:x?}"
+            );
+            counted.fetch_add(1, StdOrdering::Relaxed);
+        }
+        writer.join().unwrap();
+    });
+    assert_ne!(reads.load(StdOrdering::Relaxed), 0, "no schedule read a binding");
+}
+"#;
+
+const ROUTE_CASE_EMPTIED: &str = r#"
+#[test]
+fn a_read_racing_a_candidate_and_its_binding_takes_one_tenure_whole() {
+    let mut builder = loom::model::Builder::new();
+    builder.check(move || {
+        if let Some(taken) = binding.read() {
+            let (session, host) = recorded(second);
+            counted.fetch_add(1, StdOrdering::Relaxed);
+        }
+        writer.join().unwrap();
+    });
+    assert_ne!(reads.load(StdOrdering::Relaxed), 0, "no schedule read a binding");
+}
+"#;
+
+const LIFECYCLE: &str = r#"---- MODULE Lifecycle ----
+EXTENDS Naturals
+\* The header range submits only after every payload range submitted.
+HeaderLast == ws[1][0] # "none" => \A w \in Ranges \ {0} : ws[1][w] # "none"
+Landed == ws[1][0] = "none"
+Submit == /\ ~sent /\ sent' = TRUE
+Safety == /\ HeaderLast /\ Landed
+====
+"#;
+
+const RECOVERY: &str = r#"---- MODULE Recovery ----
+EXTENDS Naturals
+ReuseTwoProofs ==
+    /\ \A rec \in Admissible : Durable(rec)
+    /\ \A u \in vol.reused : \A rec \in Admissible : ~Holds(u, rec)
+====
+"#;
+
+const TLC_REGISTRY: &str = r#"{"cases": {
+  "Write": {"outcome": "ok", "invariants": ["TypeOK", "Safety"], "properties": ["ClosedIsFinal"]},
+  "Reuse": {"outcome": "ok", "invariants": ["ReuseTwoProofs"]}
+}}
+"#;
+
+const SHELL: &str = r#"module shell {
+  pure val REQUESTS = Set(0, 1, 2, 3)
+  /// Each request whose caller's wait returned has its terminal.
+  val oneTerminal = REQUESTS.forall(r =>
+    st.reqs.get(r).writes <= 1 and (st.reqs.get(r).answered implies st.reqs.get(r).term != NONE))
+  val noWaiterAfterStop = st.ended implies CALLERS.forall(c => not(pending(st, c)))
+  val safety = oneTerminal and noWaiterAfterStop
+  action stop = {
+    val idle = not(st.ended) and st.holds == NO
+    all {idle, st' = {...st, ended: true}}
+  }
+}
+module shellReplay {
+  val safety = replayed
+}
+"#;
+
+const CUSTODY: &str = r#"module custody {
+  val KeepsHeld = and {
+    held.forall(u => not(free.contains(u))),
+    free.size() <= 2,
+  }
+}
+"#;
+
+/// Each row is a path, its text at the base, the weakened text and the finding's line behind the path.
+/// The weakened text keeps every name, so the lane that runs it stays green.
+#[test]
+fn a_proof_that_keeps_its_name_and_states_less_blocks_until_a_reason_stands() {
+    let started = "    check!(\n        started != TERMINAL,\n        \
+                   c\"the terminal value was a starting value\"\n    );\n";
+    let durable = "    /\\ \\A rec \\in Admissible : Durable(rec)\n";
+    let header = "ws[1][0] # \"none\" => \\A w \\in Ranges \\ {0} : ws[1][w] # \"none\"";
+    let terminal = "REQUESTS.forall(r =>\n    st.reqs.get(r).writes <= 1 and \
+                    (st.reqs.get(r).answered implies st.reqs.get(r).term != NONE))";
+    let cases = [
+        (
+            HARNESSES,
+            PREFIX_FLOOR,
+            PREFIX_FLOOR_EMPTIED.to_owned(),
+            "verification::prefix_floor_formula assertions: 5 -> 0",
+        ),
+        (
+            HARNESSES,
+            PREFIX_FLOOR,
+            PREFIX_FLOOR.replace("(floor), exact)", "(floor), u128::from(floor))"),
+            "verification::prefix_floor_formula assertions: 5 -> 4",
+        ),
+        (
+            TERMINAL,
+            TERMINAL_READER,
+            TERMINAL_READER.replace(started, ""),
+            "reader assertions: 2 -> 1",
+        ),
+        (
+            GRACE,
+            GRACE_RUN,
+            GRACE_RUN_EMPTIED.to_owned(),
+            "run assertions: 2 -> 0",
+        ),
+        (
+            ROUTES,
+            ROUTE_CASE,
+            ROUTE_CASE_EMPTIED.to_owned(),
+            "a_read_racing_a_candidate_and_its_binding_takes_one_tenure_whole assertions: 2 -> 1",
+        ),
+        (
+            "tla/Lifecycle.tla",
+            LIFECYCLE,
+            LIFECYCLE.replace(header, "TRUE"),
+            "HeaderLast conjuncts: 1 -> 0",
+        ),
+        (
+            "tla/Recovery.tla",
+            RECOVERY,
+            RECOVERY.replace(durable, ""),
+            "ReuseTwoProofs conjuncts: 2 -> 1",
+        ),
+        (
+            "quint/shell.qnt",
+            SHELL,
+            SHELL.replace(terminal, "true"),
+            "shell::oneTerminal conjuncts: 2 -> 0",
+        ),
+    ];
+    let repo = Repo::new("statements");
+    for (path, text, weakened, line) in cases {
+        assert_ne!(text, weakened, "{path}: {line}");
+        let base = repo.prove(&[
+            (path, text),
+            ("verification/tlc/expected.json", TLC_REGISTRY),
+        ]);
+        let key = format!("statement-emptied:{path}");
+        let head = repo.prove(&[(path, &weakened)]);
+        assert_blocks(&repo.scan_parent(&head), &format!("{key} {line}"));
+        repo.reset(&base);
+        let message = format!("change\n\nWeakens-Test: {key}: the property is another one's");
+        let head = repo.proved(&[(path, &weakened)], &message);
+        let run = repo.scan_parent(&head);
+        assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+        assert!(run.stdout.contains(&format!("acknowledged {key} {line}")));
+        repo.reset(&repo.base);
+    }
+}
+
+#[test]
+fn a_statement_that_leaves_its_proof_by_another_way_blocks() {
+    let helper = PREFIX_FLOOR
+        .replace(
+            "        assert!(ceiling * UNIT_ENTRIES >= entries);\n",
+            "        bounded(ceiling, entries);\n",
+        )
+        .replace(
+            "    #[{proof}]",
+            "    fn bounded(ceiling: u64, entries: u64) {\n        \
+             assert!(ceiling * UNIT_ENTRIES >= entries);\n    }\n\n    #[{proof}]",
+        );
+    let harness = "verification::prefix_floor_formula assertions";
+    let cases = [
+        (
+            HARNESSES,
+            helper.clone(),
+            helper.replace("        bounded(ceiling, entries);\n", ""),
+            format!("{harness}: 5 -> 4"),
+        ),
+        (
+            HARNESSES,
+            PREFIX_FLOOR.to_owned(),
+            PREFIX_FLOOR.replace(
+                "assert!(ceiling * UNIT_ENTRIES >= entries)",
+                "assert!(true)",
+            ),
+            format!("{harness}: 5 -> 4"),
+        ),
+        (
+            HARNESSES,
+            PREFIX_FLOOR.to_owned(),
+            PREFIX_FLOOR.replace(
+                "        assert!(ceiling * ",
+                "        // assert!(ceiling * ",
+            ),
+            format!("{harness}: 5 -> 4"),
+        ),
+        (
+            HARNESSES,
+            PREFIX_FLOOR.to_owned(),
+            PREFIX_FLOOR
+                .split("#[cfg(kani)]")
+                .next()
+                .expect("a text")
+                .to_owned(),
+            format!("{harness}: 5 -> absent"),
+        ),
+        (
+            "tla/Lifecycle.tla",
+            LIFECYCLE.to_owned(),
+            LIFECYCLE.replace(" /\\ Landed", ""),
+            "Safety conjuncts: 2 -> 1".to_owned(),
+        ),
+        (
+            "verification/tlc/expected.json",
+            TLC_REGISTRY.to_owned(),
+            TLC_REGISTRY.replace("\"TypeOK\", \"Safety\"", "\"TypeOK\""),
+            "Write Safety: checked -> absent".to_owned(),
+        ),
+        (
+            "quint/shell.qnt",
+            SHELL.to_owned(),
+            SHELL.replace("oneTerminal and noWaiter", "noWaiter"),
+            "shell::safety conjuncts: 2 -> 1".to_owned(),
+        ),
+        (
+            "quint/custody.qnt",
+            CUSTODY.to_owned(),
+            CUSTODY.replace("    free.size() <= 2,\n", ""),
+            "custody::KeepsHeld conjuncts: 2 -> 1".to_owned(),
+        ),
+    ];
+    let repo = Repo::new("statements-other");
+    for (path, text, weakened, line) in cases {
+        assert_ne!(text, weakened, "{path}: {line}");
+        repo.prove(&[("verification/tlc/expected.json", TLC_REGISTRY)]);
+        repo.prove(&[(path, &text)]);
+        let head = repo.prove(&[(path, &weakened)]);
+        assert_blocks(
+            &repo.scan_parent(&head),
+            &format!("statement-emptied:{path} {line}"),
+        );
+        repo.reset(&repo.base);
+    }
+}
+
+#[test]
+fn a_change_that_keeps_what_a_proof_states_is_no_emptied_statement() {
+    let moved = PREFIX_FLOOR.replace("mod verification", "mod formula");
+    let rest = PREFIX_FLOOR.split("#[cfg(kani)]").next().expect("a text");
+    let cases = [
+        (
+            "a harness moved to another file",
+            PREFIX_FLOOR,
+            vec![
+                (HARNESSES, rest.to_owned()),
+                ("crates/kestrike/src/failover/records_kani.rs", moved),
+            ],
+        ),
+        (
+            "an assertion of the production code beside the harness",
+            PREFIX_FLOOR,
+            vec![(HARNESSES, PREFIX_FLOOR.replace("    assert!(units > 0);\n", ""))],
+        ),
+        (
+            "an assertion more, written over two lines",
+            PREFIX_FLOOR,
+            vec![(
+                HARNESSES,
+                PREFIX_FLOOR.replace(
+                    "        assert!(ceiling * UNIT_ENTRIES >= entries);\n",
+                    "        assert!(\n            ceiling * UNIT_ENTRIES >= entries\n        );\n        \
+                     assert!(ceiling < entries + 1);\n",
+                ),
+            )],
+        ),
+        (
+            "an ordinary test that asserts less",
+            PREFIX_FLOOR,
+            vec![("src/a_tests.rs", "#[test]\nfn first() {}\n".to_owned())],
+        ),
+        (
+            "a guard less in an action, beside two modules that each declare one name",
+            SHELL,
+            vec![(
+                "quint/shell.qnt",
+                SHELL.replace(
+                    "not(st.ended) and st.holds",
+                    "st.holds",
+                ),
+            )],
+        ),
+        (
+            "an action of a model with a step less",
+            LIFECYCLE,
+            vec![(
+                "tla/Lifecycle.tla",
+                LIFECYCLE.replace(" /\\ sent' = TRUE", ""),
+            )],
+        ),
+        (
+            "a module of another name with the same values",
+            SHELL,
+            vec![(
+                "quint/shell.qnt",
+                SHELL.replace("module shell {", "module polled {"),
+            )],
+        ),
+    ];
+    let repo = Repo::new("statements-kept");
+    for (what, text, files) in cases {
+        let path = match text {
+            SHELL => "quint/shell.qnt",
+            LIFECYCLE => "tla/Lifecycle.tla",
+            _ => HARNESSES,
+        };
+        repo.prove(&[
+            (path, text),
+            ("verification/tlc/expected.json", TLC_REGISTRY),
+        ]);
+        let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, &**text)).collect();
+        let run = repo.scan_parent(&repo.prove(&files));
+        assert_eq!(run.code, Some(0), "{what}: {}{}", run.stdout, run.stderr);
+        assert!(
+            !run.stdout.contains("statement-emptied"),
+            "{what}: {}",
+            run.stdout
+        );
+        repo.reset(&repo.base);
+    }
 }
 
 #[test]
