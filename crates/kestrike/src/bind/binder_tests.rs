@@ -9096,11 +9096,15 @@ fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
     let scratch = private_scratch("admit-state-dir");
     let (root, owner) = (scratch.path().to_owned(), euid());
     let absent = root.join("absent").join("state");
-    let refused = super::binder::admit_state_dir(&absent, owner).map_err(|error| error.kind());
+    let refused = super::binder::admit_state_dir(&absent, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     let made = [absent.exists(), root.join("absent").exists()];
     let stands = root.join("stands");
     fs::DirBuilder::new().mode(0o700).create(&stands).unwrap();
-    let admitted = super::binder::admit_state_dir(&stands, owner).map_err(|error| error.kind());
+    let admitted = super::binder::admit_state_dir(&stands, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     let entries = fs::read_dir(&stands).unwrap().count();
     let file = root.join("file");
     fs::OpenOptions::new()
@@ -9109,7 +9113,9 @@ fn admit_state_dir_admits_a_directory_that_stands_and_makes_none() {
         .mode(0o600)
         .open(&file)
         .unwrap();
-    let a_file = super::binder::admit_state_dir(&file, owner).map_err(|error| error.kind());
+    let a_file = super::binder::admit_state_dir(&file, owner)
+        .map(drop)
+        .map_err(|error| error.kind());
     assert_eq!(
         (refused, made, admitted, entries, a_file),
         (

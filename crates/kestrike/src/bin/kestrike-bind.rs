@@ -30,13 +30,13 @@ use std::process::ExitCode;
 use kestrike::bind::{
     BindError, BindRequest, Binder, BootMarkRefusal, CROSSING, DEVICE_LOCKS, DeviceKind,
     DeviceRequest, ESCALATE, EarlierBoot, EarlierRecord, EniClass, EniClasses, EniError,
-    EniRequest, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault, LOCK_NAME, Left,
-    MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine, NOT_THE_WRITER, OtherRecord,
-    PathFault, Rebound, RecordIdentity, Released, RootRule, SESSION_SPAN, StateDirFault,
-    StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown, VFIO_MODULES, VfioPosture, WcError,
-    WcManifest, admit_state_dir, drive_above, escaped_path, identities, is_cache_volume, is_eni_id,
-    is_serial, is_volume_id, make_state_dir, mappings_path, move_kept, one_station, serial_of,
-    shell_word,
+    EniRequest, HeldDirectory, Host, IdentityError, Imds, KEPT_ACT, KeptStaging, KernelFault,
+    LOCK_NAME, Left, MANIFEST_BYTES, ManifestStep, Mappings, MappingsError, ModuleLine,
+    NOT_THE_WRITER, Named, OtherRecord, PathFault, Rebound, RecordIdentity, Released, RootRule,
+    SESSION_SPAN, StateDirFault, StateDirRefusal, SysfsKernel, Unmoved, Unruled, Unshown,
+    VFIO_MODULES, VfioPosture, WcError, WcManifest, admit_state_dir, drive_above, escaped_path,
+    identities, is_cache_volume, is_eni_id, is_serial, is_volume_id, make_state_dir, mappings_path,
+    move_kept, one_station, serial_of, shell_word,
 };
 use kestrike::failover::rollout::Family;
 use kestrike::host::{config::Config, owners_fit::fits, plan::recovery_cpus};
@@ -547,12 +547,17 @@ fn state_dir_refused(arguments: &Arguments, error: &io::Error) -> Option<Slip> {
     state_dir_slip(&arguments.state_dir, arguments.reads_record(), error)
 }
 
-fn state_dir_ready(arguments: &Arguments, owner: u32) -> Result<(), (String, Option<Slip>)> {
+/// Makes the state directory of a bind, or admits the one of a release, and returns the directory that the
+/// release was admitted to, held open. A bind's answer holds none.
+fn state_dir_ready(
+    arguments: &Arguments,
+    owner: u32,
+) -> Result<Option<HeldDirectory>, (String, Option<Slip>)> {
     let state_dir = arguments.state_dir.as_path();
     let release = matches!(arguments.action, Action::Release);
     let ready = match release {
-        true => admit_state_dir(state_dir, owner),
-        false => make_state_dir(state_dir, owner),
+        true => admit_state_dir(state_dir, owner).map(Some),
+        false => make_state_dir(state_dir, owner).map(|()| None),
     };
     ready.map_err(|error| {
         let refused = StateDirRefusal::of(&error);
@@ -2907,11 +2912,14 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
     }
     // A directory another user can write, at or above the state directory,
     // could swap in a planted lock or mappings file, or redirect its creation.
-    if let Err((line, slip)) = state_dir_ready(&arguments, 0) {
-        eprintln!("kestrike-bind: {line}");
-        explain(slip);
-        return ExitCode::FAILURE;
-    }
+    let admitted = match state_dir_ready(&arguments, 0) {
+        Ok(admitted) => admitted,
+        Err((line, slip)) => {
+            eprintln!("kestrike-bind: {line}");
+            explain(slip);
+            return ExitCode::FAILURE;
+        }
+    };
     let binder = Binder {
         host,
         kernel: SysfsKernel,
@@ -2923,7 +2931,9 @@ fn bound(args: impl Iterator<Item = OsString>) -> ExitCode {
     let (result, kept) = match &arguments.action {
         Action::Release => {
             outlast_signals();
-            released_line(&binder, &arguments)
+            let admitted =
+                admitted.expect("`state_dir_ready` holds the directory of every release");
+            released_line(&binder, &admitted, &arguments)
         }
         Action::Bind(manifest_path) => {
             let manifest = match WcManifest::read(manifest_path) {
@@ -3091,25 +3101,23 @@ fn reported(
     status
 }
 
-/// Every release of the tool passes through `released_line`. A release that names the identity of its record is
-/// [`Binder::release_identified`], and one that names a volume is
+/// Every release of the tool passes through `released_line`, in the directory `admitted` that `state_dir_ready`
+/// judged ([`Binder::release_admitted`]). A release that names the identity of its record is held to it as
+/// [`Binder::release_identified`] is, and one that names a volume as
 /// [`Binder::release_expecting`]: it compares the volume with the record's or refuses, and a state directory
-/// that holds no record is the refusal of its read. A release that names none is [`Binder::release_found`],
-/// which answers `None` for such a directory, and that answer is the line `nothing to release`.
+/// that holds no record is the refusal of its read. A release that names none answers `None` for such a
+/// directory, and that answer is the line `nothing to release`.
 fn released_line(
     binder: &Binder<SysfsKernel>,
+    admitted: &HeldDirectory,
     arguments: &Arguments,
 ) -> (Result<String, BindError>, Vec<KeptStaging>) {
-    if let Some(identity) = &arguments.identity {
-        let (released, kept) = binder.release_identified(&arguments.others, identity);
-        return (released.map(verdict), kept);
-    }
-    if let Some(volume) = &arguments.volume {
-        let (released, kept) =
-            binder.release_expecting(&arguments.others, volume, arguments.detached);
-        return (released.map(verdict), kept);
-    }
-    let (found, kept) = binder.release_found(&arguments.others);
+    let named = match (&arguments.identity, &arguments.volume) {
+        (Some(identity), _) => Some(Named::Record(identity)),
+        (None, Some(volume)) => Some(Named::Volume(volume, arguments.detached)),
+        (None, None) => None,
+    };
+    let (found, kept) = binder.release_admitted(admitted, &arguments.others, named);
     let line = found.map(|found| match found {
         Some(released) => verdict(released),
         None => format!(
@@ -9637,6 +9645,12 @@ mod tests {
         arguments
     }
 
+    fn admitted(arguments: &Arguments) -> HeldDirectory {
+        // SAFETY: `geteuid` has no caller-side safety preconditions.
+        let ready = state_dir_ready(arguments, unsafe { libc::geteuid() });
+        (ready.ok().flatten()).expect("premise: the release's directory is admitted")
+    }
+
     fn entries(dir: &Path) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(dir)
             .unwrap()
@@ -9655,7 +9669,8 @@ mod tests {
                 kernel: SysfsKernel,
                 state_dir: arguments.state_dir.clone(),
             };
-            let (result, kept) = released_line(&binder, &arguments);
+            let admitted = admitted(&arguments);
+            let (result, kept) = released_line(&binder, &admitted, &arguments);
             let report = located(&kept, &arguments.state_dir);
             let classes = EniClasses::default();
             std::process::exit(i32::from(reported(
@@ -9734,7 +9749,8 @@ mod tests {
                 kernel: SysfsKernel,
                 state_dir: arguments.state_dir.clone(),
             };
-            let (result, kept) = released_line(&binder, &arguments);
+            let admitted = admitted(&arguments);
+            let (result, kept) = released_line(&binder, &admitted, &arguments);
             let report = located(&kept, &arguments.state_dir);
             let classes = EniClasses::default();
             std::process::exit(i32::from(reported(
@@ -9798,7 +9814,9 @@ mod tests {
         std::os::unix::fs::DirBuilderExt::mode(&mut std::fs::DirBuilder::new(), 0o700)
             .create(&stands)
             .unwrap();
-        let admitted = state_dir_ready(&asked_at(&stands, true), owner).map_err(|(line, _)| line);
+        let admitted = state_dir_ready(&asked_at(&stands, true), owner)
+            .map(drop)
+            .map_err(|(line, _)| line);
         let within = entries(&stands);
         let file = dir.join("file");
         std::fs::write(&file, b"").unwrap();
@@ -9830,6 +9848,71 @@ mod tests {
         );
     }
 
+    /// Another directory takes the state directory's path behind the release's admission. Each form of a release
+    /// refuses at its lock, and the other directory keeps its entries with their inodes, modes and lengths: a lock
+    /// file that an acquisition would close to other users, a staging file that its sweep would remove, and a
+    /// record. An empty directory there is answered by the same refusal and by no word of a directory that holds
+    /// no record.
+    #[test]
+    fn a_release_leaves_a_directory_that_takes_its_path_behind_the_admission_as_it_stood() {
+        use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _};
+        let laid = |directory: &Path, files: &[(&str, u32)]| {
+            (std::fs::DirBuilder::new().mode(0o700).create(directory)).unwrap();
+            for &(name, mode) in files {
+                let mut file = std::fs::File::options();
+                let file = file.write(true).create_new(true).open(directory.join(name));
+                let mode = std::os::unix::fs::PermissionsExt::from_mode(mode);
+                file.unwrap().set_permissions(mode).unwrap();
+            }
+        };
+        let occupied = [
+            ("bind.lock", 0o644),
+            ("mappings", 0o600),
+            ("mappings.tmp", 0o600),
+        ];
+        let forms: [&[&str]; 3] = [
+            &[],
+            &["--volume", VOLUME],
+            &["--record", "eni.id=eni-0123456789abcdef0"],
+        ];
+        for (files, form) in [&occupied[..], &[]]
+            .into_iter()
+            .flat_map(|files| forms.map(|form| (files, form)))
+        {
+            let dir = state_scratch("admitted");
+            let [state, other, aside] = ["state", "other", "aside"].map(|name| dir.join(name));
+            laid(&state, &[("mappings", 0o600)]);
+            laid(&other, files);
+            let standing = |directory: &Path| -> Vec<(String, u64, u32, u64)> {
+                let names = entries(directory).into_iter();
+                let read = names.map(|name| {
+                    let meta = std::fs::symlink_metadata(directory.join(&name)).unwrap();
+                    (name, meta.ino(), meta.mode() & 0o7777, meta.len())
+                });
+                read.collect()
+            };
+            let before = standing(&other);
+            let mut arguments = release_request(form);
+            arguments.state_dir = state.clone();
+            let admitted = admitted(&arguments);
+            std::fs::rename(&state, &aside).unwrap();
+            std::fs::rename(&other, &state).unwrap();
+            let binder = Binder {
+                host: Host::system(),
+                kernel: SysfsKernel,
+                state_dir: state.clone(),
+            };
+            let (released, _) = released_line(&binder, &admitted, &arguments);
+            let after = standing(&state);
+            std::fs::remove_dir_all(&dir).unwrap();
+            assert_eq!(after, before, "{form:?}: the other directory's entries");
+            assert!(
+                matches!(&released, Err(BindError::Lock(_))),
+                "{form:?} beside {files:?}: {released:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_bind_makes_the_last_component_of_its_state_directory_and_refuses_a_missing_parent_by_name()
     {
@@ -9841,7 +9924,9 @@ mod tests {
         let refused = state_dir_ready(&asked_at(&below, false), owner);
         let made = entries(&dir);
         let last = dir.join("kb");
-        let ready = state_dir_ready(&asked_at(&last, false), owner).map_err(|(line, _)| line);
+        let ready = state_dir_ready(&asked_at(&last, false), owner)
+            .map(drop)
+            .map_err(|(line, _)| line);
         let mode = std::fs::metadata(&last)
             .map(|meta| meta.permissions().mode() & 0o7777)
             .ok();

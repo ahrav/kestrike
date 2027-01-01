@@ -49,7 +49,8 @@
 //!
 //! A release acts on what it judged under its owner lock. The record that it removes is the file whose bytes it
 //! decoded ([`Mappings::discard_read`]): another file that takes the record's name behind that read stays, and
-//! the release refuses at its `mappings` step with its devices restored.
+//! the release refuses at its `mappings` step with its devices restored. A caller that judged the state directory
+//! hands it on held open ([`Binder::release_admitted`]), and the release locks, sweeps and reads that directory.
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{OsStr, OsString};
@@ -686,7 +687,7 @@ over a record of format 4, a device on vfio-pci or on no driver";
 
 /// What a release's caller names of its record.
 #[derive(Clone, Copy)]
-enum Named<'n> {
+pub enum Named<'n> {
     /// The volume, and whether the caller states that it was detached.
     Volume(&'n str, bool),
     Record(&'n RecordIdentity),
@@ -787,10 +788,14 @@ impl Trusted {
 
     /// Each walk reuses the overflow UID that `Trusted::read` captured.
     pub(crate) fn canonical(self, state_dir: &Path) -> Result<PathBuf, Untrusted> {
+        self.judged(state_dir).map(|(path, _)| path)
+    }
+
+    /// The walk of [`canonical`](Self::canonical) with the descriptor that it ended at.
+    fn judged(self, state_dir: &Path) -> Result<(PathBuf, File), Untrusted> {
         canonical_where(state_dir, |component, opened| {
             self.private(component, opened)
         })
-        .map(|(path, _)| path)
     }
 
     /// The walk applies [`canonical`](Self::canonical)'s checks but rejects paths at or below `/proc` by name before checking their owner or mode.
@@ -1408,19 +1413,25 @@ pub fn prepare_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
     private(state_dir)
 }
 
-pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
-    private_to(Trusted::read(owner)?, state_dir)?;
-    match fs::metadata(state_dir) {
-        Ok(found) if found.is_dir() => Ok(()),
-        Ok(_) => {
-            let fault = StateDirFault::Create(io::ErrorKind::AlreadyExists.into());
-            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
-        }
-        Err(error) => {
-            let fault = StateDirFault::Unexamined(PathFault::Unread, error);
-            Err(StateDirRefusal::new(state_dir.to_owned(), fault).into())
-        }
-    }
+/// Checks a state directory that stands as [`private_state_dir`] does, and returns the directory that the check's
+/// walk ended at, held open. A caller that acts through it acts in the directory that was judged, whatever
+/// directory `state_dir` names by then.
+///
+/// # Errors
+///
+/// As [`prepare_state_dir`], which this makes no directory for: `AlreadyExists` for an entry that is no directory.
+pub fn admit_state_dir(state_dir: &Path, owner: u32) -> io::Result<HeldDirectory> {
+    let judged = Trusted::read(owner)?.judged(state_dir);
+    let (_, held) = judged.map_err(level_refused)?;
+    HeldDirectory::duplicate(held.as_fd()).map_err(|error| {
+        let fault = match error.kind() {
+            io::ErrorKind::NotADirectory => {
+                StateDirFault::Create(io::ErrorKind::AlreadyExists.into())
+            }
+            _ => StateDirFault::Unexamined(PathFault::Unread, error),
+        };
+        StateDirRefusal::new(state_dir.to_owned(), fault).into()
+    })
 }
 
 pub fn make_state_dir(state_dir: &Path, owner: u32) -> io::Result<()> {
@@ -3374,11 +3385,39 @@ impl<K: Kernel> Binder<K> {
         &self,
         others: &[PathBuf],
     ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
-        if OwnerLock::vacant(&self.state_dir) {
+        match HeldDirectory::open(&self.state_dir) {
+            Ok(held) => self.release_admitted(&held, others, None),
+            Err(error) => (Err(BindError::Lock(error)), Vec::new()),
+        }
+    }
+
+    /// The release of a caller that admitted the state directory ([`admit_state_dir`]). It looks for a record in the
+    /// directory that `admitted` holds, and locks, sweeps and reads that one. Where the binder's state path names
+    /// another directory by then, the release refuses at its lock, and the other directory keeps its entries.
+    ///
+    /// `named` is what the caller names of the record: a volume, as [`release_expecting`](Self::release_expecting)
+    /// takes it, or an identity, as [`release_identified`](Self::release_identified) does. With `None` the release
+    /// takes the record it finds, and it returns `Ok(None)` where the directory holds none.
+    ///
+    /// # Errors
+    ///
+    /// Those of `release_expecting` and of `release_identified`, each for its form, and for `None` those of
+    /// [`release_kept`](Self::release_kept) but for an absent record.
+    pub fn release_admitted(
+        &self,
+        admitted: &HeldDirectory,
+        others: &[PathBuf],
+        named: Option<Named<'_>>,
+    ) -> (Result<Option<Released>, BindError>, Vec<super::KeptStaging>) {
+        if named.is_none() && OwnerLock::vacant(admitted) {
             return (Ok(None), Vec::new());
         }
-        let (ended, kept) = self.release_read(others, None, None);
-        let found = ended.map(|found| found.ok().map(|(released, _)| released));
+        let (ended, kept) = self.release_read(Some(admitted), others, None, named);
+        let found = ended.and_then(|found| match found {
+            Ok((released, _)) => Ok(Some(released)),
+            Err(_) if named.is_none() => Ok(None),
+            Err(absent) => Err(BindError::Mappings(MappingsError::Io(absent))),
+        });
         (found, kept)
     }
 
@@ -3391,21 +3430,27 @@ impl<K: Kernel> Binder<K> {
         Result<(Released, String), BindError>,
         Vec<super::KeptStaging>,
     ) {
-        let (ended, kept) = self.release_read(others, expected, named);
+        let (ended, kept) = self.release_read(None, others, expected, named);
         let absent = |absent| BindError::Mappings(MappingsError::Io(absent));
         (ended.and_then(|found| found.map_err(absent)), kept)
     }
 
     /// Under the owner lock, the release compares `expected`, when supplied, with the SHA-256 digest of the record
     /// bytes it decoded. A mismatch returns `RecordChanged` before any driver write, network restore, or record
-    /// unlink.
+    /// unlink. The lock is taken in the directory that `admitted` holds, and with `None` in the one that the state
+    /// path names at the lock's open.
     fn release_read(
         &self,
+        admitted: Option<&HeldDirectory>,
         others: &[PathBuf],
         expected: Option<&str>,
         named: Option<Named<'_>>,
     ) -> (Result<ReleaseRead, BindError>, Vec<super::KeptStaging>) {
-        match checkpoint::step("owner", "", || OwnerLock::acquire(&self.state_dir)) {
+        let acquired = || match admitted {
+            Some(held) => OwnerLock::acquire_held(held, &self.state_dir),
+            None => OwnerLock::acquire(&self.state_dir),
+        };
+        match checkpoint::step("owner", "", acquired) {
             Ok(mut lock) => {
                 let kept = lock.take_kept();
                 if let Err(marked) = self.unmarked(&lock) {
