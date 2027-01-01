@@ -16,8 +16,8 @@ use super::super::cell::sim::Sim;
 use super::super::gated::owner::{BOUNDS, DEADLINE_FLOOR_US, WINDOW_US, boot_ticks};
 use super::client::{Flight, Objects};
 use super::client_tests::{SEED, frames, mixed, now_us, planned, request, watched_within};
-use super::sizing::{Cased, Plan, RECORD};
-use super::sizing_tests::{hosted, relaid, repooled, small};
+use super::sizing::{Asked, Cased, Plan, RECORD};
+use super::sizing_tests::{asked, hosted, relaid, repooled, small};
 use super::tenure::{Adapter, OWN, TICKS, journal, linked, tenure, timed};
 use crate::bind::FreshRecords;
 use crate::bind::authority_tests::{owner_records, owner_setup};
@@ -1134,27 +1134,41 @@ fn a_tenure_returns_behind_its_driver_s_stop_and_a_failed_stop_reads_unproven() 
     assert_eq!((rig.stops, rig.contained), (0, 1));
 }
 
-/// A tenure's volume runs under the plan's bound on the writes that stand open. Over an idle tenure no write stands open,
-/// and in a turn in which no metadata command stands either the volume has room for as many writes as its bound lets it.
-/// With no bound set it would have the write share, the metadata slot and all but one of the read slots that the kind's
-/// row lends: 23, 1 and 69 at the case's rates. The start commit's volume has no such bound, and its form reads none.
+/// A tenure's volume runs under its own plan's bound on the payload writes that stand open, at two plans whose bounds
+/// differ. Over an idle tenure no payload write stands open, and in a turn in which no metadata command stands either the
+/// volume has room for as many as its bound lets it. The case states each bound itself, as the host plans it for the
+/// rates: 23 at the module's, and 8 at 6,000 operations and 1,500 MiB a second. A tenure that sets one bound whatever its
+/// plan states passes at that plan and fails at the other. With no bound set the volume would have the write share, the
+/// metadata slot and all but one of the read slots that the kind's row lends: 23, 1 and 69 at the module's rates. A write
+/// of the journal or of a checkpoint is none of these and can stand beside them. The start commit's volume has no such
+/// bound, and its form reads none at either plan.
 #[test]
-fn a_tenure_s_volume_has_room_for_no_more_open_writes_than_the_plan_s_bound() {
-    let setup = owner_setup();
-    let shape = shape();
-    let plan = Plan::new(&shape, &[24], 24, 8).unwrap();
-    let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
-    let mut rig = Sim::shaped(&arena, &shape);
-    let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
-    let (mut most, mut calls) = (None, 0);
-    let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
-        most = most.max(turn.write_room());
-        calls += 1;
-        stop.store(calls >= 200, Ordering::Release);
-    });
-    assert_eq!(ended, Ok(Exit::Stopped));
-    let bound = plan.host().open_writes.map(|most| most as usize);
-    assert_eq!(most, bound, "the largest room of an idle volume");
+fn a_tenure_s_volume_has_room_for_no_more_payload_writes_than_its_own_plan_s_bound() {
+    let slow = Asked {
+        rates: (6_000, 1_500 << 20),
+        ..asked()
+    };
+    for (asked, load, bound) in [(asked(), 8, 23), (slow, 4, 8)] {
+        let setup = owner_setup();
+        let shape = Shape {
+            concurrency: load,
+            ..small(24, &[(48, 241_011)], RECORD).unwrap()
+        };
+        let plan = Plan::over(&shape, &[24], 24, 8, &asked).unwrap();
+        let arena = plan.arena(TestPlatform::heap(4096)).unwrap();
+        let mut rig = Sim::shaped(&arena, plan.shape());
+        let (stop, records) = (AtomicBool::new(false), owner_records(&setup));
+        let (mut most, mut calls) = (None, 0);
+        let ended = tenure(&mut rig, &doubled(), (&plan, records), &stop, &mut |turn| {
+            most = most.max(turn.write_room());
+            calls += 1;
+            stop.store(calls >= 200, Ordering::Release);
+        });
+        assert_eq!(ended, Ok(Exit::Stopped));
+        // A tree whose host plans no owner sets no bound and reads none.
+        let stated = plan.host().rates.map(|_| bound);
+        assert_eq!(most, stated, "the largest room of an idle volume");
+    }
 }
 
 /// A reading of the journal comes from the storage's own log, and not from the bounds that a tenure hands its duties. The
