@@ -4481,8 +4481,11 @@ earlier tenure has ended, by the step of that start's road. At a same-host
 restart behind a killed process the step is the first disable of the
 controller behind the kill, by a start's proof under a mark of the boot or
 else by the first connect behind the kill, whether or not its start goes on
-to serve, ahead of the preempt. Behind an orderly end it is the ended
-owner's own drain, which lets go of the device behind a proven stop. At a takeover of a lost host it is the detach and two complete
+to serve, ahead of the preempt. Behind an orderly end of an owner whose driver
+holds its controller it is the ended owner's own drain, which lets go of the
+device behind a proven stop; the road of a range whose controller another
+thread holds stands in `docs/storage-assumptions.md`, under "END as production
+reaches it". At a takeover of a lost host it is the detach and two complete
 listings ahead of the takeover's write, with END-foreign beside them. At a
 planned transfer it is the outgoing owner's wait for the posted success of
 each of its payload and checkpoint writes, with END-foreign behind it.
@@ -5411,7 +5414,8 @@ END-self was measured false on `io2` with one host attached, so no contract
 for it can hold there. A same-host restart takes `END` behind a killed
 process from the first disable of the controller behind the kill, by a
 start's proof under a mark of the boot or else by the first connect behind
-it, and from the ended owner's drain behind an orderly end.
+it, and behind an orderly end, where the ended owner's driver holds its
+controller, from that owner's drain.
 
 ## Suffix model
 

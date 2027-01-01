@@ -79,9 +79,10 @@
   [step 4's precondition](#step-4-retire-the-old-host), which lists the shard records by the scan of
   [RB-orphan-cleanup step 2](RB-orphan-cleanup.md#step-2-prove-the-target-by-the-stores-records): where one does, stop here, ahead of the drain and of any
   added host number, and escalate to `{escalation_owner}` as that precondition states. Ahead of the drain look at
-  step 4's last round of checks: where `{recovery_wait}` once for each shard that the host owns now, or has handed
-  off ahead of this drain, does not fit inside the age that the serving check admits for the first pair, start no
-  drain and escalate to `{escalation_owner}`.
+  step 4's last round of checks. Its least time is, once for each shard that the host owns now or has handed off
+  ahead of this drain, the time between the two seals that the serving check asks for: four report periods where the
+  writer seals each second. Where that time does not fit inside the age that the check admits for the first pair, start
+  no drain and escalate to `{escalation_owner}`.
 - **Target proof:** the host's number and instance in `{directory_file}`, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks, in which the file's `zone` is
   `{zone_name}`'s number. Record the number and the instance: step 4 retires the host that this edit left
@@ -392,12 +393,16 @@
   from ahead of the wait, or from the handoff itself, can be older at the stop than the age that the serving check
   admits. The shards are read one behind the other. Set the round's deadline when the round begins, by the shards
   that it checks: `{recovery_wait}` once for each, one of an earlier handoff and one that the host took over during
-  the drain included. Where that set has grown since step 1 and its time no longer fits inside that age for the first
-  pair, keep the host running and escalate to `{escalation_owner}`.
-  The stop rests on this round alone. A shard that does not pass in it holds the stop: escalate it to
+  the drain included. That deadline is the longest that the round may take. Where the set has grown since step 1 and
+  the round's least time, as step 1 counts it, no longer fits inside that age for the first pair, keep the host
+  running and escalate to `{escalation_owner}`.
+  The stop rests on the last round alone. A shard that does not pass in it holds the stop: escalate it to
   `{escalation_owner}` with the record and the entries read.
   Right ahead of the stop, make the Target proof's reads again, since a standby role of the old host can have
   become an owner role in the wait: where a record names the old host owner, make no stop and go back to step 2.
+  Then measure the age of each pair of the round at the stop, by point 5 of the serving check. Where one is older than
+  the check admits, make no stop and take the round once again, with a deadline of its own and these reads behind it.
+  Where the second round ends so too, keep the host running and escalate to `{escalation_owner}`.
   The stop ends new nominations of the old host. The loop
   can still start a fence of an owner from the last report it holds for the host, or from a survey it already
   admitted: the host agent keeps sealing the process's last status for `STALE_US` (3 s) after it arrives

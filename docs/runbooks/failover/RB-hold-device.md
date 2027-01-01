@@ -584,8 +584,9 @@ its command and its approver.
 - **Precondition:** [step D1](#step-d1-read-the-hold) read the owner's entry with check `host-id` and next `hold`.
 - **Target proof:** the alarm's series (host, shard, volume) and the shard record naming that host owner of that
   active volume, as step D1 read them.
-- **Action:** read the owner's entry on each report for 399 s behind the first refusal. The supervisor starts
-  each rerun by itself, 1 to 8 s behind the refusal, and a rerun whose Host Identifier command passes the limit
+- **Action:** read the owner's entry on each report for 399 s behind the first refusal. The supervisor plans
+  each rerun by itself, 1 to 8 s behind the end of the child that refused, and no bound stands on the launch itself; a
+  rerun whose Host Identifier command passes the limit
   again refuses 30 s or more behind its start; one that reads back another identifier refuses without that wait.
   An owner that passes [the serving check](README.md#the-serving-check) shows a start that came through with no act, and the hold is over. An entry that
   still reads `host-id` past the 399 s goes to
@@ -692,7 +693,8 @@ in `status.json` ([RB-blocker](RB-blocker.md#a-recorded-holder-hold)).
   where it stood ahead of it: the arm refused before its bump at a full table; go to
   [step F0](#step-f0-tell-a-table-at-the-bound-from-one-above-it) with that rerun and the `(g, E)` of its record read,
   whatever the reruns ahead of it showed. Second, it ended with a refusal of this arm behind its own bump, a refused
-  Register, a refused preempt or a Report #2 that did not complete, and so did each of the two reruns right ahead of
+  Register, a refused preempt, or a Report #2 that did not complete or whose bytes could not be read, and so did each
+  of the two reruns right ahead of
   it, by their own two lines, with `E` one higher at each of the three: treat it as a device hold and go to
   [step D2](#step-d2-watch-the-hold-end). With fewer than three in a row read on until the Timeout. The report does
   not tell the three refusals behind a bump apart: each reads kind

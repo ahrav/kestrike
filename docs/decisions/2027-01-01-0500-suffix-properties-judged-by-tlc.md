@@ -25,10 +25,15 @@ none of the three, and no sum of the runtime was recorded with the checks. The
 JDK that `verification/tlc/expected.json` declares is the repository's lane's: the
 same version, built for x64.
 
-Each status is a bounded check of a model. No trace ties either model to the
-code, so neither is a conformance check, and none of them says what an owner on
-a device does. The other properties of the two modules stay with the Quint lane
-alone.
+Each status is a bounded check of a model and neither is a conformance check, and
+none of them says what an owner on a device does. At the checked pin no trace tied
+either model to the code. Since the change that added the record
+`suffix-closed-trace-correspondence` two traces of eight steps each tie
+`suffixClosed` to the code. They do so on their own two runs alone and support
+neither verdict. No trace ties `attempt`. So the clause "that no trace ties to the
+code" of the entry of 2027-01-01 in `docs/DECISIONS.md` no longer holds for
+`suffixClosed`, and that file keeps its words. The other properties of the two
+modules stay with the Quint lane alone.
 
 `formal validate` does not read what a property says: it ends green where the
 body of `ClosedReleaseUnclaimed` is emptied under its name. What shows that the
@@ -41,18 +46,20 @@ of `quint/suffix.qnt` does so to both. A change of a property's agreed text or o
 the name that is checked, and one of its target, the target's selector or its
 bounds, does the same.
 
-These two edits, as ruled on 1 January 2027, leave both verdicts as they stand:
+These three edits, as ruled on 1 January 2027, leave both verdicts as they stand:
 the item on the runtime, the system and the host under `trusted_base` of
-`formal/project.yaml`, and the clauses of `d-premise-end` in
-`formal/ledger.json` on an orderly end and on a range of a shared drive. The
-pinned build takes neither place into a check's command, into a comparison with
+`formal/project.yaml`, the clauses of `d-premise-end` in
+`formal/ledger.json` on an orderly end and on a range of a shared drive, and the
+clause of `d-standing-suffix-closed-admission-model` there on the two traces, with
+the records that its last sentence names. The
+pinned build takes none of the three places into a check's command, into a comparison with
 the pin or into a status. No source of it reads `trusted_base`. Of `uncovered`
 it asks that each entry have an `item` and a `why` that are not empty, and it
 looks for the id of a hypothesis in an `item`; the ledger holds no hypothesis.
 Every other byte of both files is what the change that laid both verdicts
 landed, both records, the files under the `paths` of both targets and the sum of
 the TLC jar stand as they were at the checks, and `formal validate` of the pinned
-build ends at 0. Other words in either place, another runtime and another build
+build ends at 0. Other words in any of the three, another runtime and another build
 each need a ruling of their own.
 
 Reason: both properties were agreed, and no judge of the contract had decided

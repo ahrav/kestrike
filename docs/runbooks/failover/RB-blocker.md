@@ -3885,8 +3885,9 @@ that seals the report (`BuildIdentity::running` in `failover/report.rs`), and th
 host whose owner processes run two builds it shows the one digest that the report names. It releases a restart of
 the host on its evidence only where that digest is the restart's target, and it halts `digest` or `incompatible`
 where that digest stands outside the installed release's list or fails the comparison with its target
-(`Gate::host_halt` in `failover/rollout/gate.rs`, [RB-wave](RB-wave.md) step 5). No program of this tree runs a
-host agent ([reading a host report](README.md#reading-a-host-report)), so the start that moves that digest behind
+(`Gate::host_halt` in `failover/rollout/gate.rs`, [RB-wave](RB-wave.md) step 5). No production binary of this tree
+runs a host agent, and the one of a lab build seals the report of its own state directory alone
+([reading a host report](README.md#reading-a-host-report)), so the start that moves that digest behind
 the act is read on the host: step B1 records the digest ahead of the act and behind it.
 
 ### Step B1: Put the earlier build in the file that the host's owner units start
@@ -5869,8 +5870,10 @@ that counts at least `self_suspect` such peers starts the arbiter's dwell again.
   Read `closed` on each kept row: where it reads `EntryCap`, the volume record has no row for a mark the
   takeover fence owes and the ticket `attach-closed` does not count the row, so open
   [RB-attach-slots step 1](RB-attach-slots.md#step-1-name-the-bound) beside this step.
-- **Expected invariant:** while the dwell lasts, the host starts no takeover but at the mark of a fence that has
-  already ended the owner's attach. Read the owner entry of that shard and the volume record of its active volume
+- **Expected invariant:** while the dwell lasts, the host's detector gives no new witness and renews none. A takeover
+  still starts at the mark of a fence that has already ended the owner's attach, or on a witness that the process took
+  ahead of the dwell. One of the second kind completes at such a mark alone, and without it refuses `Unfenced` ahead of
+  every write. Read the owner entry of that shard and the volume record of its active volume
   ([reading a store record](README.md#reading-a-store-record)) ahead of calling a new owner a fault.
 - **Timeout:** the arbiter's dwell.
 - **Deviation:** a shard with a failed owner reads `SelfSuspect` past the dwell: escalate to `{escalation_network}`

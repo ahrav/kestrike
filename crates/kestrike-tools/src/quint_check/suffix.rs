@@ -11,7 +11,7 @@
 //! The replay case comes last and binds one committed trace for each run of [`RUNS`] and [`HANDOFF_RUNS`], the
 //! recipe as the unchanged model takes it under the run's settings. The replay against the suffix log and its store
 //! steps drives each trace's leading steps. A second replay binds one committed trace for each run of [`CLOSED_RUNS`],
-//! over the module `suffixClosed` of the whole file, and drives every step of both against one storage.
+//! over the module `suffixClosed` of the whole file, and drives every step of both, each trace against a fresh storage.
 
 use std::ffi::{OsStr, OsString};
 use std::path::Path;

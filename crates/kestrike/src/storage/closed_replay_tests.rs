@@ -21,8 +21,8 @@
 //! | `recover` | the parent's load, over the storage of a second tenure, which installs nothing |
 //!
 //! `fill`, `complete`, `service` and `drain` are several calls where the model takes one step. A call of the drain that
-//! cannot pay for the removal at most moves the sweep's cursor. The one that pays keeps too small an allowance for a slot
-//! service in a later stage of `close_service`: the driver refuses a drain of which any call's report counts a slot-service
+//! cannot pay for the removal at most moves the sweep's cursor. A later stage of `close_service` runs slot service, and no
+//! call of the drain reports it: the driver refuses a drain of which any call's report counts a slot-service
 //! call. From the drain to the `service` the suffix driver holds the unit by an entry of its own, which no
 //! record of the log stands behind.
 //!
