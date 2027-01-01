@@ -2,7 +2,9 @@
 //! `run` names,
 //! the command line the supervisor starts an incarnation with, the statuses of a supervision's end, the
 //! refusals ahead of the record, the read of a record, a supervision over stub children that end with
-//! statuses of `run`, the report a supervision seals over a state directory `init` provisioned, the two
+//! statuses of `run`, a start behind a cycle's end that the record shows, the end of a child under a
+//! configuration changed or a volume bound anew under its supervisor, the report a supervision seals
+//! over a state directory `init` provisioned, the two
 //! duties of the calling process that a process shows: a record write at the
 //! file size limit that fails as a write, and a standard error that nobody reads, and the three lines of
 //! `launch` over records the cases write and from a copy of the test executable whose file is replaced.
@@ -16,12 +18,14 @@
 //! The last case is the answer of `page` over a state directory in which the case plays the owner's side by
 //! hand.
 //!
-//! No case starts an owner: the shell's own cases, over stub children, stand in the kernel crate. The seven
-//! process cases run a word in a fresh process of this test executable. Two give the word a stub script
-//! as its program. In two the test executable is the executable the supervisor starts as its
+//! No case starts an owner that serves: the shell's own cases, over stub children, stand in the kernel
+//! crate. The nine process cases run a word in a fresh process of this test executable. Four give the
+//! word a stub script as its program, and two of those four then run the word `run` under the words the
+//! stub was given, which ends at its refusal or at the owner lock the case holds. In two the test
+//! executable is the executable the supervisor starts as its
 //! child: it answers the words of `run` as libtest answers an option it does not know, with one line on
 //! standard error and a status that is no end of `run`. The last three answer `launch` and `page` through
-//! the module's entry with files in the place of the process's two output streams. Beside those seven, the
+//! the module's entry with files in the place of the process's two output streams. Beside those nine, the
 //! exercise's two process cases run their word in a fresh process of this test executable.
 
 use std::cell::{Cell, RefCell};

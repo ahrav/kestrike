@@ -1,5 +1,7 @@
-//! The cases of the word `run`: its usage and status table, its command line, the refusals that end it with
-//! status 2 ahead of the owner lock, the bind of its thread to the owner's CPU, the rule of the boot's mark
+//! The cases of the word `run`: its usage and status table, its command line with the values a supervisor
+//! hands its child, the refusals that end it with status 2 ahead of the owner lock, the end of a run that
+//! no supervisor started behind a cycle's end in the supervisor's record, the bind of its thread to the
+//! owner's CPU, the rule of the boot's mark
 //! around the dataplane's start, what keeps the process behind that start, the lab configuration's object
 //! size, the end of an incarnation by its exit, by a store cycle's end and by a standby's wait, the two
 //! callers of the composition's park, the run's end behind its handoffs, its handoffs in a child process

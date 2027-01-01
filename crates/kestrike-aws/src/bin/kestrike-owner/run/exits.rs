@@ -4,7 +4,8 @@
 //! starter reads and the text an operator reads cannot differ. A park leaves through a stop or a
 //! rerun, so the table holds no status for a label that parks. A run that keeps its process has no end and no
 //! status, and the usage text says so in one line behind the table's. [`exited`] is the supervisor's reading
-//! of the same table: the label of an end and whether a next start follows it.
+//! of the same table: the label of an end, whether a next start follows it, and whether the start behind
+//! it follows a reset.
 //!
 //! One end of an invocation of `run` stands outside the table, since it is no end of the word: where the
 //! binary's entry cannot set a write signal's action it tries no word and ends with status 1 (`answered` in
