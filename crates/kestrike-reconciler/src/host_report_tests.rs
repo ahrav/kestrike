@@ -116,8 +116,9 @@ fn a_volume_of_two_owners_prints_both_readings_with_their_refused_gets_as_the_co
 
 /// A report of schema 17 prints the gauge's two numbers, each from its own word of the wire, and the word of a gauge
 /// with no reading where its writer states none. A report of schema 16 has no place for the gauge and prints no
-/// member for it. The second report is the contract's with the gauge written by hand as 2 of 3, and `openssl`
-/// formed its tag under the contract's report key.
+/// member for it. The second report is the contract's with the gauge written by hand as 2 of 3, and the last the
+/// contract's with the gauge's 17 bytes cut and the schema field written as 16; `openssl` formed the tag of each
+/// under the contract's report key.
 #[test]
 fn a_report_of_schema_17_prints_the_declared_gauge_and_one_of_schema_16_no_member_for_it() {
     let contract: Value = serde_json::from_str(CONTRACT).unwrap();
@@ -136,7 +137,15 @@ fn a_report_of_schema_17_prints_the_declared_gauge_and_one_of_schema_16_no_membe
     assert_eq!(declared(&read(&contract, &unequal)), Some(two_of_three));
     report.host.detector.declared = Gauge::Unavailable;
     assert_eq!(declared(&report), Some(json!("unavailable")));
-    assert_eq!(declared(&accepted(&contract, "owner-serving")), None);
+    let sixteen = [
+        &three_of_three[..8],
+        "0010",
+        &three_of_three[12..2 * (48 + 283)],
+        "157273197cf04f3e8a1f8354dc39f1fb0d9974cb3027ebd8e7a6e6f3f1571e7e",
+    ]
+    .concat();
+    let earlier = read(&contract, &sixteen);
+    assert_eq!((earlier.schema, declared(&earlier)), (16, None));
 }
 
 /// Each label field, set to each variant its table holds, prints the label the contract's table lists at that

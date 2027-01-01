@@ -2576,6 +2576,61 @@ fn the_control_without_the_brake_nominates_every_declared_owner() {
     );
 }
 
+/// What [`Watch::standing`] reads behind five windows in which the owners of `declaring`, of five tracked, declare
+/// to probers of one class, on an observer whose own health is `healthy`, and the shards published on the way.
+fn standing_behind(declaring: &[u64], healthy: bool) -> ((usize, usize), Vec<u32>) {
+    let owners = [11, 12, 23, 14, 25];
+    let records: Vec<ShardRecord> = (owners.iter().zip(1..))
+        .map(|(&owner, shard)| record(shard, owner, 2))
+        .collect();
+    let mut w = watch(&records);
+    let mut shards = Vec::new();
+    for n in 1..=5 {
+        let t = n * H;
+        for owner in owners {
+            let bytes = match declaring.contains(&owner) {
+                true => held(owner, n),
+                false => beat(owner, 7, n, &[]),
+            };
+            w.heartbeat(&bytes, key, t - 5).unwrap();
+        }
+        answer_one_class(&mut w, t - H, &|_| DECLARED);
+        w.tick(t, clock(t), healthy).unwrap();
+        shards.extend(w.published().iter().map(|n| n.shard.get()));
+    }
+    shards.sort_unstable();
+    (w.standing(healthy), shards)
+}
+
+/// DECLARED-BRAKE and the host report's gauge read one count, at a threshold of 3. Five standing declarations read
+/// 3 of 3: the count is cut at the threshold. Three read 3 of 3 and two read 2 of 3, the values of the alarm row's
+/// control and of its clean twin. An unhealthy observer counts itself: two declarations read 3 of 3 there, and
+/// none reads 1 of 3. The brake holds exactly where the count is full: the two declared owners are nominated on
+/// one observer class at 2 of 3 and no owner is at 3 of 3, on the healthy observer and on the unhealthy one. A
+/// gauge that counted the peers alone, one that counted past the threshold and a brake that read another sum than
+/// the gauge each fail here.
+#[test]
+fn the_brake_and_the_report_s_gauge_read_one_count_of_standing_declarations_cut_at_the_threshold() {
+    use crate::failover::report::Gauge;
+    use crate::failover::report::alarm_tests::controls::{Twin, declared_brake};
+    let five = [11, 12, 23, 14, 25];
+    assert_eq!(standing_behind(&five, true), ((3, 3), vec![]));
+    assert_eq!(standing_behind(&five[..3], true), ((3, 3), vec![]));
+    assert_eq!(standing_behind(&five[..2], true), ((2, 3), vec![1, 2]));
+    assert_eq!(standing_behind(&five[..2], false), ((3, 3), vec![]));
+    assert_eq!(standing_behind(&[], true), ((0, 3), vec![]));
+    assert_eq!(standing_behind(&[], false), ((1, 3), vec![]));
+    let gauge = |declaring: &[u64]| {
+        let (used, limit) = standing_behind(declaring, true).0;
+        Gauge::known(used as u64, limit as u64)
+    };
+    let emitted = Twin {
+        fault: gauge(&five[..3]),
+        clean: gauge(&five[..2]),
+    };
+    assert_eq!(emitted, declared_brake());
+}
+
 /// A run in which owner 11 declares itself held for four windows and is nominated on declared votes of one class,
 /// then sends a healthy heartbeat at 42. Returns whether the nomination revalidates at 41 and at 43, and the
 /// detector's reading of 11 at 43.

@@ -1342,10 +1342,18 @@ impl Watch {
         (t.listed && p.heard.is_none() && !silent) || (self.holding && held)
     }
 
-    /// An unhealthy observer contributes its own declaration to DECLARED-BRAKE.
-    fn braked(&self, healthy: bool) -> bool {
+    /// The operands of DECLARED-BRAKE at this observer: the peers whose declaration stands, and one more where the
+    /// observer itself reads unhealthy, cut at the threshold `self_suspect`, and that threshold. The brake holds
+    /// where the two are equal.
+    pub fn standing(&self, healthy: bool) -> (usize, usize) {
+        let limit = self.bounds.self_suspect;
         let declared = self.declarations() + usize::from(!healthy);
-        let braked = declared >= self.bounds.self_suspect;
+        (declared.min(limit), limit)
+    }
+
+    fn braked(&self, healthy: bool) -> bool {
+        let (declared, limit) = self.standing(healthy);
+        let braked = declared == limit;
         #[cfg(test)]
         let braked = braked && !super::tests::plant("unbraked");
         braked

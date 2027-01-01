@@ -99,10 +99,10 @@ fn a_reader_accepts_schemas_9_to_11_and_refuses_the_versions_beside_them() {
     let twelve = sealed_as::<ENTRY_12>(12, id, &counted, &[counting], (1, 0));
     let thirteen = sealed_as::<ENTRY_13>(13, id, &counted, &[counting], (1, 0));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-    let sixteen = writer.seal(&counted, &[counting], 0, 0).unwrap();
+    let seventeen = writer.seal(&counted, &[counting], 0, 0).unwrap();
     let fourteen = sealed_as::<ENTRY_13>(14, id, &counted, &[counting], (1, 0));
     let fifteen = sealed_as::<ENTRY_15>(15, id, &counted, &[counting], (1, 0));
-    let seventeen = sealed_as::<ENTRY_16>(17, id, &counted, &[counting], (1, 0));
+    let sixteen = sealed_as::<ENTRY_16>(16, id, &counted, &[counting], (1, 0));
     assert_eq!(
         (
             nine.len(),
@@ -561,7 +561,7 @@ fn an_unread_first_damage_beside_a_failed_unit_reads_at_schemas_11_and_12_and_re
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sealed = writer.seal(&state(), &[later], 0, 0).unwrap();
     let report = Reader::default().accept(&sealed, key).unwrap();
-    assert_eq!((report.schema, report.entries), (16, vec![later]));
+    assert_eq!((report.schema, report.entries), (17, vec![later]));
     let one = entry(1, Some(3));
     let id = (host(1), &KEY, [9; 16]);
     for (schema, sealed) in [
@@ -1074,10 +1074,10 @@ fn a_schema_13_entry_carries_three_wide_counts_and_the_volume_s_holdings_in_its_
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[held], 0, 0).unwrap();
     let report = Reader::default().accept(&written, key).unwrap();
-    assert_eq!((report.schema, report.entries), (16, vec![held]));
+    assert_eq!((report.schema, report.entries), (17, vec![held]));
     let tag = sealed.len() - TAG_LEN;
     assert_eq!(
-        written[48 + 283..tag + 9],
+        written[48 + 300..tag + 26],
         sealed[48 + 274..tag],
         "the writer seals the entry whole"
     );
@@ -1127,7 +1127,7 @@ fn an_entry_carries_the_connect_time_in_the_9_bytes_behind_the_611_of_schema_14_
     assert_eq!(read(&thirteen), (13, vec![plain]));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let written = writer.seal(&state(), &[waited], 0, 0).unwrap();
-    assert_eq!(read(&written), (16, vec![waited]));
+    assert_eq!(read(&written), (17, vec![waited]));
 }
 
 pub(crate) fn fourteenth(entry: VolumeEntry) -> VolumeEntry {
@@ -1219,7 +1219,8 @@ fn nine_counts_of_the_uploads_and_the_store_stand_in_bytes_620_to_656_and_each_r
     assert_eq!(earlier(counted), earlier(plain));
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), &[counted], (1, 0));
-    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), sixteen);
+    let written = writer.seal(&state(), &[counted], 0, 0).unwrap();
+    assert_eq!(written, seventeenth(&sixteen, &[0; 17]));
 }
 
 #[test]
@@ -1280,7 +1281,8 @@ fn an_entry_s_last_41_bytes_are_the_volume_s_four_exceeded_times_its_grown_capac
         assert_eq!(earlier(stated), earlier(plain));
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
         let sixteen = sealed_as::<ENTRY_16>(16, id, &state(), &[stated], (1, 0));
-        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), sixteen);
+        let written = writer.seal(&state(), &[stated], 0, 0).unwrap();
+        assert_eq!(written, seventeenth(&sixteen, &[0; 17]));
     }
     for bit in 2..8 {
         let bytes = last(&[0; 40], 1 << bit);
@@ -1332,7 +1334,8 @@ fn a_schema_16_entry_carries_the_device_s_unanswered_commands_behind_the_697_byt
         );
         let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
         let sixteen = behind_an_entry(&fifteen, 16, &[], &[&member[..], &[255; 24]].concat());
-        assert_eq!(writer.seal(&state(), &[stated], 0, 0).unwrap(), sixteen);
+        let written = writer.seal(&state(), &[stated], 0, 0).unwrap();
+        assert_eq!(written, seventeenth(&sixteen, &[0; 17]));
     }
     let over = VolumeEntry {
         unanswered: Some(u32::MAX),
@@ -1392,7 +1395,8 @@ fn a_schema_16_entry_s_last_24_bytes_are_the_refused_gets_by_six_causes_and_each
     assert_eq!(bytes[721..], [255, 255, 255, 254]);
     let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
     let sixteen = behind_an_entry(&fifteen, 16, &[], &[&[255; 4], &counts[..]].concat());
-    assert_eq!(writer.seal(&state(), &[counted], 0, 0).unwrap(), sixteen);
+    let written = writer.seal(&state(), &[counted], 0, 0).unwrap();
+    assert_eq!(written, seventeenth(&sixteen, &[0; 17]));
 }
 
 fn beside(entries: &[VolumeEntry], seconds: &[(u8, u8, u8, VolumeEntry)]) -> Vec<u8> {
@@ -1600,12 +1604,7 @@ fn a_writer_seals_a_second_owner_that_its_reader_takes_and_refuses_each_other_on
 fn a_schema_17_report_states_the_declared_gauge_in_the_last_17_bytes_of_its_host_part() {
     let entries = [on_volume(0, 1), on_volume(1, 2)];
     let sixteen = beside(&entries, &[(1, 2, 1, on_volume(999, 3))]);
-    let (body, end) = (&sixteen[..sixteen.len() - TAG_LEN], 48 + 283);
-    let framed = |gauge: &[u8]| {
-        let mut bytes = [&body[..end], gauge, &body[end..]].concat();
-        bytes[4..6].copy_from_slice(&[0, 17]);
-        tagged(bytes)
-    };
+    let framed = |gauge: &[u8]| seventeenth(&sixteen, gauge);
     let gauge = |flag: u8, used: u64, limit: u64| {
         let mut bytes = vec![flag];
         bytes.extend(used.to_be_bytes());
@@ -1657,6 +1656,15 @@ fn tagged(mut body: Vec<u8>) -> Vec<u8> {
     body
 }
 
+/// The schema-17 frame of the sealed schema-16 report `sixteen`: the bytes `gauge` behind the 283 bytes of its
+/// host part, its schema field renumbered and its tag formed again.
+fn seventeenth(sixteen: &[u8], gauge: &[u8]) -> Vec<u8> {
+    let (body, end) = (&sixteen[..sixteen.len() - TAG_LEN], 48 + 283);
+    let mut bytes = [&body[..end], gauge, &body[end..]].concat();
+    bytes[4..6].copy_from_slice(&[0, 17]);
+    tagged(bytes)
+}
+
 /// A frame that names schema 17 at the length of schema 16, one byte short of its own length or one past it
 /// refuses with `Length`, and so does the longer frame that names schema 16.
 #[test]
@@ -1689,8 +1697,9 @@ fn a_frame_that_names_schema_17_at_another_length_is_refused_by_its_length() {
     }
 }
 
-/// A host part that states the declared gauge seals as schema 16, to the bytes of one that states none, and a
-/// report of each schema from 9 to 16 reads whole with the gauge unavailable and not as a count of 0.
+/// A report of each schema from 9 to 16 reads whole with the declared gauge unavailable and not as a count of 0,
+/// whatever the producer of its host part stated. The writer seals the same host part at schema 17 with the gauge
+/// it states: the schema-16 frame with the flag and the two counts, written here by hand, behind its host part.
 #[test]
 fn a_report_of_schemas_9_to_16_reads_whole_with_the_declared_gauge_unavailable() {
     let entry = bare("vol-0a", RecordedRole::Owner);
@@ -1712,13 +1721,6 @@ fn a_report_of_schemas_9_to_16_reads_whole_with_the_declared_gauge_unavailable()
         },
         ..stated
     };
-    let seal = |state: &HostState| {
-        let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
-        writer.seal(state, &[entry], 0, 0).unwrap()
-    };
-    let sealed = seal(&stated);
-    assert_eq!((&sealed[4..6], sealed.len()), (&[0, 16][..], 363 + 725));
-    assert_eq!(sealed, seal(&read));
     let reports = [
         sealed_as::<ENTRY_9>(9, id, &stated, &[entry], (1, 0)),
         sealed_as::<ENTRY_10>(10, id, &stated, &[entry], (1, 0)),
@@ -1727,13 +1729,28 @@ fn a_report_of_schemas_9_to_16_reads_whole_with_the_declared_gauge_unavailable()
         sealed_as::<ENTRY_13>(13, id, &stated, &[entry], (1, 0)),
         sealed_as::<ENTRY_13>(14, id, &stated, &[entry], (1, 0)),
         sealed_as::<ENTRY_15>(15, id, &stated, &[entry], (1, 0)),
-        sealed,
+        sealed_as::<ENTRY_16>(16, id, &stated, &[entry], (1, 0)),
     ];
     for (schema, bytes) in (9..=16).zip(&reports) {
         let report = Reader::default().accept(bytes, key).unwrap();
         assert_eq!((report.schema, report.host), (schema, read));
         assert_eq!(report.entries, [entry], "schema {schema}");
     }
+    let sixteen = &reports[7];
+    assert_eq!(sixteen.len(), 363 + 725);
+    assert_eq!(
+        *sixteen,
+        sealed_as::<ENTRY_16>(16, id, &read, &[entry], (1, 0))
+    );
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    let sealed = writer.seal(&stated, &[entry], 0, 0).unwrap();
+    let three_of_three = [1, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0, 3];
+    assert_eq!(sealed, seventeenth(sixteen, &three_of_three));
+    let report = Reader::default().accept(&sealed, key).unwrap();
+    assert_eq!((report.schema, report.host), (17, stated));
+    let mut writer = writer_for(host(1), &KEY, [9; 16], PERIOD);
+    let unstated = writer.seal(&read, &[entry], 0, 0).unwrap();
+    assert_eq!(unstated, seventeenth(sixteen, &[0; 17]));
 }
 
 const FORMER: &str = include_str!("../fixtures/report-schema-9-cases.json");

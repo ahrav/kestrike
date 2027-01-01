@@ -2696,6 +2696,7 @@ fn a_report_holds_one_entry_per_fresh_status_and_verifies_under_its_report_key()
     let census = Detector::of(&agent.watch().census());
     let trusted = Detector {
         clock: Some(ClockTrust::Trusted),
+        declared: Gauge::known(0, 3),
         ..census
     };
     assert_eq!(report.host.detector, trusted);
@@ -8137,7 +8138,7 @@ fn a_status_s_schema_10_values_seal_as_the_status_carries_them() {
         let report = Reader::default()
             .accept(out.report.as_ref().expect(name), reader_key)
             .unwrap();
-        assert_eq!(report.schema, 16, "{name}");
+        assert_eq!(report.schema, 17, "{name}");
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{name}");
         let sealed = VolumeEntry {
@@ -8170,7 +8171,7 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
         );
         let sealed = out.report.as_ref().expect("a report");
         let report = Reader::default().accept(sealed, reader_key).unwrap();
-        assert_eq!(report.schema, 16);
+        assert_eq!(report.schema, 17);
         let shards: Vec<_> = report.entries.iter().map(|e| e.shard.get()).collect();
         assert_eq!(shards, [1, 2], "{count}");
         let carried = VolumeEntry {
@@ -8183,7 +8184,7 @@ fn a_status_whose_entry_states_a_count_of_schema_13_seals_its_volume_with_the_co
 }
 
 #[test]
-fn a_status_seals_its_volume_at_schema_16_with_the_members_that_its_link_version_carries() {
+fn a_status_seals_its_volume_at_schema_17_with_the_members_that_its_link_version_carries() {
     use crate::failover::report::{Exceeded, GetRefusals, PutRefusals};
     use crate::host::link::{Message, STATUS_LEN, decode, encode_status};
     let records = [record(1, OWN, Some(11)), record(2, OWN, Some(11))];
@@ -8250,7 +8251,7 @@ fn a_status_seals_its_volume_at_schema_16_with_the_members_that_its_link_version
         assert_eq!((out.seal_refused, out.entries_refused), (None, 0));
         let sealed = out.report.as_ref().expect("a report");
         let report = Reader::default().accept(sealed, reader_key).unwrap();
-        assert_eq!((report.schema, report.entries.len()), (16, 2));
+        assert_eq!((report.schema, report.entries.len()), (17, 2));
         assert_eq!(report.entries[1], carried, "link version {version}");
     }
 }

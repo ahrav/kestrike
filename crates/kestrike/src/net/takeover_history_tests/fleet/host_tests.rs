@@ -15369,6 +15369,145 @@ pub(super) fn the_three_declarations_case_fails_without_the_brake_on(
     }
 }
 
+/// The round since the hosts started at which the fleet received a record stamped `at_us`, and `None` for a record
+/// received before the hosts started.
+fn round_since_start(report: &Report, at_us: u64) -> Option<u64> {
+    (at_us / ROUND_US).checked_sub(report.rounds - report.degraded.end)
+}
+
+/// The host reports of `run` in receive order: the round since the hosts started in which the fleet received each,
+/// its writer host and its contract view.
+fn received_reports(run: &Declared) -> Vec<(u64, u64, serde_json::Value)> {
+    use crate::failover::report::alarm_tests::Input;
+    let report = &run.report;
+    let (inputs, refused) = super::alarms::inputs(&report.alarm_log);
+    assert_eq!(refused, 0, "{}", report.summary());
+    let received = inputs.into_iter().filter_map(|input| match input {
+        Input::Record {
+            at_us,
+            source: "report",
+            view,
+        } => {
+            let round = round_since_start(report, at_us)?;
+            let host = view["writer"]["host"].as_u64()?;
+            Some((round, host, view))
+        }
+        _ => None,
+    });
+    received.collect()
+}
+
+/// The three-declarations script on root 1, read through the sealed reports. While the three owners' declarations
+/// stand, from one report period behind the round in which all three had declared until the heal, every report
+/// of every host reads `detector.declared` 3 of 3: H0, H1 and H5 count the three declaring peers, and H2, H3 and
+/// H4, whose reports read unhealthy, count the two other declaring peers and themselves. `declared-brake` pages
+/// once for each host, on the first of those reports, and no nomination is published while the count reads full.
+/// Behind the owners' healthy heartbeats the last report of each host reads 0 of 3, and the row raises nothing
+/// more. A report that stated no count, a count that left the writer's own declaration out, which would read 2 of
+/// 3 on the three declaring hosts, and a row that read another field each fail here. The control judges the same
+/// reports with the count taken out of each, the form of a report that states none: the judgment fails by its
+/// rule, and the row pages nobody.
+#[test]
+fn three_standing_declarations_read_full_on_every_host_s_report_and_page_once_a_host_until_they_end()
+ {
+    use crate::failover::report::alarm_tests::{Deltas, Input, catalog, evaluate};
+    use serde_json::json;
+    const H2: u64 = 1003;
+    const H4: u64 = 1005;
+    let run = declared(1, Holds::Three, None);
+    assert_eq!(three_declared_judged(&run), Ok(()), "{run:?}");
+    assert_eq!(run.nominated, None, "{run:?}");
+    let declared_at = run.three_declared.expect("the three owners declare");
+    let standing = declared_at + hosts::REPORT_ROUNDS..run.healed;
+    let observers = [H0, H1, H2, H3, H4, H5];
+    let declaring = [H2, H3, H4];
+    let reports = received_reports(&run);
+    let (full, none) = (
+        json!({ "used": 3, "limit": 3 }),
+        json!({ "used": 0, "limit": 3 }),
+    );
+    for host in observers {
+        let of_host = || reports.iter().filter(|(_, writer, _)| *writer == host);
+        let stood: Vec<_> = (of_host())
+            .filter(|(round, ..)| standing.contains(round))
+            .collect();
+        assert!(stood.len() >= 2, "host {host}: {run:?}");
+        for (round, _, view) in stood {
+            assert_eq!(view["schema"], 17, "host {host} round {round}");
+            let gauge = &view["detector"]["declared"];
+            assert_eq!(*gauge, full, "host {host} round {round}");
+            let unhealthy = view["health"] == "unhealthy";
+            assert_eq!(
+                unhealthy,
+                declaring.contains(&host),
+                "host {host} round {round}"
+            );
+        }
+        let (last, _, view) = of_host().next_back().expect("a report of each host");
+        assert!(*last > run.healed, "host {host}: {run:?}");
+        let gauge = &view["detector"]["declared"];
+        assert_eq!(*gauge, none, "host {host} round {last}");
+    }
+    let paged: Vec<(u64, u64)> = (fired_over(&run.report).iter())
+        .filter(|fired| fired.row == "declared-brake")
+        .map(|fired| {
+            assert_eq!(fired.severity, "page", "{fired:?}");
+            let host = fired
+                .series
+                .split('/')
+                .next()
+                .and_then(|host| host.parse().ok());
+            let round = round_since_start(&run.report, fired.at_us);
+            (host.expect("a host series"), round.expect("a round"))
+        })
+        .collect();
+    let first_full = |host: u64| {
+        let reads_full = |(_, writer, view): &&(u64, u64, serde_json::Value)| {
+            *writer == host && view["detector"]["declared"] == full
+        };
+        let (round, ..) = reports.iter().find(reads_full).expect("a full report");
+        (host, *round)
+    };
+    assert_eq!(paged, observers.map(first_full), "{run:?}");
+    assert!(
+        paged.iter().all(|(_, round)| standing.contains(round)),
+        "{paged:?}"
+    );
+    // The control: the same reports with no count in the detector part, the form of a report that states none.
+    let violation = "a report received while three declarations stood states no full count";
+    let shown = |reports: &[(u64, u64, serde_json::Value)]| {
+        let stood = reports
+            .iter()
+            .filter(|(round, ..)| standing.contains(round));
+        let all_full = (stood.clone()).all(|(.., view)| view["detector"]["declared"] == full);
+        match all_full && stood.count() >= 2 * observers.len() {
+            true => Ok(()),
+            false => Err(violation),
+        }
+    };
+    assert_eq!(shown(&reports), Ok(()));
+    let unstated: Vec<_> = (reports.iter().cloned())
+        .map(|(round, host, mut view)| {
+            let detector = view["detector"].as_object_mut().expect("a detector part");
+            detector.remove("declared");
+            (round, host, view)
+        })
+        .collect();
+    assert_eq!(shown(&unstated), Err(violation));
+    let catalog = catalog();
+    let rows = catalog["rows"].as_array().expect("the catalog's rows");
+    let row = rows.iter().find(|row| row["id"] == "declared-brake");
+    let inputs: Vec<Input> = (unstated.into_iter())
+        .map(|(round, _, view)| Input::Record {
+            at_us: round * ROUND_US,
+            source: "report",
+            view,
+        })
+        .collect();
+    let quiet = evaluate(row.expect("the row"), &inputs, Deltas::ResetAware);
+    assert_eq!(quiet, [], "a report with no count pages nobody");
+}
+
 /// A refused runnable-actor decision steps no actor of its round and is not counted as recorded. One recorded round
 /// of the host-loss fleet names every host. The same tape replayed with H1 stopped keeps a `Candidates` refusal, and
 /// the round count, the hosts' report count, the standby waits' period count and the count of recorded

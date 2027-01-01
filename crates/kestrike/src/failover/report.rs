@@ -164,7 +164,7 @@ pub use headroom::{
 pub use observed::{Observed, absent_pairs, read_defects};
 pub use recovery::{Barrier, FellBack, RecoveryRefusal, RecoveryStatus};
 
-pub const SCHEMA: u16 = 16;
+pub const SCHEMA: u16 = 17;
 pub const READS: (u16, u16) = (9, 17);
 /// The most entries one report holds.
 pub const MAX_ENTRIES: usize = 128;
@@ -426,9 +426,9 @@ pub struct Detector {
     /// Nominations the detector published since the writer's boot.
     pub nominations: Option<u64>,
     pub clock: Option<ClockTrust>,
-    /// The declarations that stand at the detector, counted up to `limit`, the count at which DECLARED-BRAKE holds,
-    /// so `used == limit` reads a count at or above it. Unavailable where the writer states none and in a report of
-    /// a schema before 17, which has no place for it.
+    /// The declarations that stand at the detector, the host's own among them while it reads unhealthy, counted up
+    /// to `limit`, the count at which DECLARED-BRAKE holds, so `used == limit` reads a count at or above it.
+    /// Unavailable where the producer states none and in a report of a schema before 17, which has no place for it.
     pub declared: Gauge,
 }
 
@@ -3651,9 +3651,8 @@ impl Writer {
         let unplaced = SealError::Field(ReportError::SecondOwner(SecondOwnerRefusal::Entry));
         placed.then_some(()).ok_or(unplaced)?;
         let bytes = self.encode(host, entries, second_owners, slot);
-        // A label its table lacks encodes to code 255, which the decoder refuses, and every other field that the
-        // written schema holds encodes without loss, so a body the decoder accepts decodes to the report it
-        // encodes, except that a stated declared gauge has no place in schema 16 and decodes as unavailable.
+        // A label its table lacks encodes to code 255, which the decoder refuses, and every other field encodes
+        // without loss, so a body the decoder accepts decodes to the report it encodes.
         decode(&bytes, &mut Discard).map_err(SealError::Field)?;
         let readings = || {
             entries

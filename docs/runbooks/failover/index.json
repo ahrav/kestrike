@@ -830,6 +830,7 @@
     }
    ],
    "alarms": [
+    "declared-brake",
     "first-format-held",
     "fresh-refused",
     "metadata-unsupported",

@@ -184,7 +184,7 @@ fn owner_serving() -> (HostState, Vec<VolumeEntry>) {
             self_suspect_us: Some(0),
             nominations: Some(2),
             clock: Some(ClockTrust::Untrusted),
-            declared: Gauge::Unavailable,
+            declared: known(1, 3),
         },
         producer_missing: Members::Known { used: 0, limit: 1 },
         recovery_io: known(1 << 20, 128 << 20),
@@ -1531,7 +1531,7 @@ fn assert_wire_table(contract: &Value) {
     };
     for (part, len) in [
         ("header", HEADER_LEN),
-        ("host", HOST_LEN),
+        ("host", HOST_17),
         ("entry", ENTRY_LEN),
         ("tag", TAG_LEN),
     ] {
@@ -1593,10 +1593,6 @@ fn assert_wire_report(contract: &Value, bytes: &[u8], view: &Value, name: &str) 
     };
     read(&rows("header"), view);
     read(&rows("host"), view);
-    if view["schema"] == 17 {
-        let gauge = json!({ "field": "detector.declared", "bytes": 17, "encoding": "gauge" });
-        read(&[gauge], view);
-    }
     let entry_rows = rows("entry");
     for entry in view["entries"].as_array().unwrap() {
         read(&entry_rows, entry);
@@ -1676,7 +1672,7 @@ fn fields_and_fixtures() {
     let layout = &contract["layout"];
     for (name, value) in [
         ("header", HEADER_LEN),
-        ("host", HOST_LEN),
+        ("host", HOST_17),
         ("entry", ENTRY_LEN),
         ("entry_authority", AUTHORITY_LEN),
         ("entry_recovery", RECOVERY_LEN),
@@ -3090,7 +3086,7 @@ mod field_by_field {
 }
 
 /// The offset of the first entry.
-const ENTRY: usize = HEADER_LEN + HOST_LEN;
+const ENTRY: usize = HEADER_LEN + HOST_17;
 /// The offset of the host part's health label.
 const HEALTH_AT: usize = 204;
 const CLOCK_AT: usize = 294;
@@ -3149,7 +3145,7 @@ fn mac_and_bounds() {
         flipped[at] ^= 1;
         let expected = match at {
             0..4 => ReportError::Magic,
-            4 => ReportError::Schema { found: 0x0110 },
+            4 => ReportError::Schema { found: 0x0111 },
             5 => ReportError::Length,
             _ if at == HEADER_LEN - 2 || at == HEADER_LEN - 1 => ReportError::Length,
             _ => ReportError::Tag,
@@ -3232,7 +3228,7 @@ fn mac_and_bounds() {
     let next = w.seal(&state, &entries, 0, PERIOD.get()).unwrap();
     assert_eq!(reader.accept(&next, key_of).unwrap().sequence, 2);
     let empty = w.seal(&state, &[], 0, 2 * PERIOD.get()).unwrap();
-    assert_eq!(empty.len(), HEADER_LEN + HOST_LEN + TAG_LEN);
+    assert_eq!(empty.len(), HEADER_LEN + HOST_17 + TAG_LEN);
     let empty = reader.accept(&empty, key_of).unwrap();
     assert_eq!((empty.sequence, empty.entries.len()), (3, 0));
     let refused = writer(u64::MAX).seal(&state, &entries, 0, 0);
@@ -4335,7 +4331,7 @@ fn the_spent_flag_reads_bit_5_under_a_serving_state_and_bit_7_refuses() {
         ..unserved
     };
     assert_eq!(unserved_spent.encode(), Err(ReportError::Flag));
-    let at = HEADER_LEN + HOST_LEN + 37;
+    let at = ENTRY + 37;
     let unserved_bytes = sealed(1, &state, &[unserved]);
     let refused = edited(&unserved_bytes, |b| b[at] |= 0x20);
     assert_eq!(
@@ -4389,7 +4385,7 @@ fn the_side_list_flag_reads_bit_6_beside_an_abandoned_count_and_bit_7_refuses() 
     assert_eq!(VolumeEntry::decode(&bytes), Ok(unserved));
     let report = Reader::default().accept(&sealed(1, &state, &[unserved]), key_of);
     assert_eq!(report.map(|report| report.entries), Ok(vec![unserved]));
-    let at = HEADER_LEN + HOST_LEN + 37;
+    let at = ENTRY + 37;
     for abandoned in [Some(0), None] {
         let counts = Captures {
             abandoned,
@@ -4587,7 +4583,7 @@ fn a_class_beside_another_cause_and_a_clock_cause_with_no_class_refuse() {
         let refused = writer(1).seal(&state, &[entry], 0, 0);
         assert_eq!(refused, Err(SealError::Field(ReportError::Flag)), "{name}");
     }
-    let at = HEADER_LEN + HOST_LEN + 37;
+    let at = ENTRY + 37;
     let pairs = [
         (None, None, 0),
         (Some(LoadCause::Saved), None, 0x08),
@@ -4662,7 +4658,7 @@ fn a_reader_of_the_schema_before_the_class_refuses_each_class_s_report_at_the_sc
             (Err(ReportError::Schema { found: SCHEMA }), 0),
             "{label}"
         );
-        let flags = bytes[HEADER_LEN + HOST_LEN + 37];
+        let flags = bytes[ENTRY + 37];
         assert_eq!(flags & 0x98, bits, "{label}");
         assert_eq!(
             flags >> 7 == 0,
@@ -7543,7 +7539,7 @@ fn answers() -> (String, [usize; 3]) {
     let (state, entries) = owner_serving();
     let sealed = sealed(5, &state, &entries);
     let body = &sealed[..sealed.len() - TAG_LEN];
-    for at in 0..HEADER_LEN + HOST_LEN {
+    for at in 0..HEADER_LEN + HOST_17 {
         for bit in 0..8 {
             let mut edited = body.to_vec();
             edited[at] ^= 1 << bit;
@@ -7562,10 +7558,10 @@ fn answers() -> (String, [usize; 3]) {
 /// The digest moves alone where [`answer_bases`] changes and the decoder does not. The case below states when a
 /// changed answer moves it.
 const ANSWERS: (u16, u16, u16, &str) = (
-    16,
     17,
     17,
-    "8c1e8ed1c678476ecd5d7eb49e0e98382a4eab25da2c75b9b95e7a9a99253df1",
+    17,
+    "780f80dfd888d338dc787fcd33be5e4cc182f7d2fbfdd38ed9ae50da01160bd0",
 );
 
 #[test]
@@ -7639,8 +7635,8 @@ pub(crate) fn tables_digest(contract: &Value) -> String {
 }
 
 const TABLES: (u16, &str) = (
-    16,
-    "ef14208d0d00290c4f8c72d1856dc8ff6d35946c65bdb626d47be650afad9f1f",
+    17,
+    "23d700f71fd65f158c48688ae31cda7e1a34c851c289516232742ae3a1181d78",
 );
 
 #[test]
@@ -7762,7 +7758,7 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
     let contract = contract();
     assert_eq!(
         (READS, SCHEMA, link::READS, link::VERSION),
-        ((9, 17), 16, (10, 17), 17),
+        ((9, 17), 17, (10, 17), 17),
         "HELD states schemas 9 to 17, of which statuses of link versions 10 to 17 carry 9 to 16"
     );
     let listed = contract["labels"].as_object().unwrap().keys();
@@ -7890,9 +7886,9 @@ fn each_label_table_holds_its_pinned_labels_at_each_schema_and_link_version_this
         let mut planted = contract.clone();
         let labels = planted["labels"][table].as_array_mut().unwrap();
         labels.push("a-later-label".into());
-        let (held, found) = (pins[7].0, pins[7].0 + 1);
+        let (held, found) = (pins[8].0, pins[8].0 + 1);
         let refusal = format!(
-            "`{table}` lists {found} labels where schema 16 holds {held}; a label joins a table under a new number \
+            "`{table}` lists {found} labels where schema 17 holds {held}; a label joins a table under a new number \
              alone: the report takes schema 18 and the link version 18, and `Tables::at` and `HELD` state each \
              table at that schema"
         );

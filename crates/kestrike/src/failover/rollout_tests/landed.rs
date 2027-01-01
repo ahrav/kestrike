@@ -37,7 +37,7 @@ const LANDED: &[Row] = &[
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
     ("Link", (10, 17), (17, 17)),
-    ("Report", (9, 16), (16, 16)),
+    ("Report", (9, 17), (16, 16)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -70,7 +70,7 @@ const TABLE: &[Row] = &[
     ("ClockContract", (2, 2), (2, 2)),
     ("Mappings", (4, 5), (5, 5)),
     ("Link", (10, 17), (17, 17)),
-    ("Report", (9, 17), (16, 16)),
+    ("Report", (9, 17), (17, 17)),
     ("Request", (1, 1), (1, 1)),
     ("Heartbeat", (3, 3), (3, 3)),
     ("Probe", (1, 1), (1, 1)),
@@ -175,7 +175,7 @@ const MAPPINGS_WRITER: Versions = Versions {
     writes: (5, 5),
 };
 
-const BREAKS: [Break; 47] = [
+const BREAKS: [Break; 48] = [
     Break {
         family: "Mappings",
         change: "bind-by-kind",
@@ -686,6 +686,21 @@ const BREAKS: [Break; 47] = [
             work: "format-step-migrations",
         },
     },
+    Break {
+        family: "Report",
+        change: "declared-gauge-behind-the-host-part",
+        migration: Migration::Owed {
+            before: Versions {
+                reads: (9, 17),
+                writes: (16, 16),
+            },
+            after: Versions {
+                reads: (9, 17),
+                writes: (17, 17),
+            },
+            work: "format-step-migrations",
+        },
+    },
 ];
 
 fn named(name: &str) -> Option<Family> {
@@ -844,7 +859,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let (link, report) = (Family::Link, Family::Report);
     let written = current.versions(link).writes.0;
     assert_eq!(current.versions(link), reads(written - 7, written, written));
-    assert_eq!(current.versions(report), reads(9, 17, 16));
+    assert_eq!(current.versions(report), reads(9, 17, 17));
     let with = |link: Versions, report: Versions| {
         let mut rows = Family::ALL.map(|family| current.versions(family));
         rows[Family::Link.position()] = link;
@@ -866,6 +881,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
     let sealing_15 = with(reads(10, 16, 16), reads(9, 15, 15));
     let reading_16 = with(reads(10, 17, 16), reads(9, 16, 15));
     let sealing_16 = with(reads(10, 17, 17), reads(9, 16, 16));
+    let reading_17 = with(reads(10, 17, 17), reads(9, 17, 16));
     let sealing_17 = with(reads(10, 17, 17), reads(9, 17, 17));
     for (present, target, rollback) in [
         (&one_form, &readers, false),
@@ -886,6 +902,8 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         &sealing_14,
         &reading_15,
         &sealing_15,
+        &reading_16,
+        &sealing_16,
     ] {
         assert_eq!(
             compatible(earlier, &current, false),
@@ -898,7 +916,7 @@ fn this_build_reads_the_forms_of_the_builds_before_it_and_no_wave_joins_it_with_
         );
     }
     for rollback in [false, true] {
-        for beside in [&reading_16, &sealing_16, &sealing_17] {
+        for beside in [&reading_17, &sealing_17] {
             assert_eq!(compatible(beside, &current, rollback), Ok(()));
             assert_eq!(compatible(&current, beside, rollback), Ok(()));
         }

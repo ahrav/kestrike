@@ -2065,7 +2065,7 @@ fn the_part_count_refuses_an_empty_slice() {
 fn the_shipped_catalog_validates() {
     let catalog = catalog();
     assert_eq!(validate(&catalog, &controls::names()), []);
-    assert_eq!(catalog["rows"].as_array().unwrap().len(), 114);
+    assert_eq!(catalog["rows"].as_array().unwrap().len(), 115);
     let routes = catalog["routes"].as_array().unwrap();
     assert_eq!(routes.len(), 9, "nine route classes");
 }
@@ -2128,6 +2128,7 @@ const PAGING: &[&str] = &[
     "withdrawn-regression",
     "retirement-by-format",
     "hold-no-holder-serving",
+    "declared-brake",
 ];
 
 /// The rows of the shipped catalog that page are exactly the listed ones, so a row demoted to `ticket` or promoted
@@ -2791,7 +2792,7 @@ fn each_planted_row_fails_validation() {
         ),
         ("head", "record or version", &|c| c["version"] = 2.into()),
         ("head", "report contract schema", &|c| {
-            c["contracts"]["report"]["schema"] = 17.into()
+            c["contracts"]["report"]["schema"] = 18.into()
         }),
         (first_row, "no history nothing", &|c| {
             c["rows"][0]["control"] = "nothing".into();
@@ -3620,7 +3621,7 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
     for schema in [13_u16, 14, 15, 16, 17] {
         let failed = |read: u32, write: u32| match schema {
-            13..=15 | 17 => controls::Step::Wide {
+            13..=16 => controls::Step::Wide {
                 schema,
                 host: 1,
                 state: Box::new(controls::host_state()),
@@ -3672,6 +3673,48 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
         let byte = firing_times(&unguarded, &past).0;
         assert_eq!(byte, received[1..], "schema {schema}");
     }
+}
+
+/// `declared-brake` over accepted bytes. A host whose reports read 2 of 3, 3 of 3, 3 of 3, 2 of 3 and 3 of 3 pages
+/// twice: on the first report of each run of full ones. The full count in a host part that is sealed at schema 16,
+/// which has no place for it, and a report of schema 17 whose producer states no count raise nothing: neither
+/// reads as a count. A row that read a missing gauge as full or as 0 of its limit, and one that paged on each
+/// full report, fail here.
+#[test]
+fn the_brake_row_pages_once_a_run_of_full_reports_and_an_old_or_an_unstated_gauge_raises_nothing() {
+    use crate::failover::report::Gauge;
+    let row = row(&catalog(), "declared-brake");
+    let stated = |declared: Gauge| {
+        let mut state = controls::host_state();
+        state.detector.declared = declared;
+        Box::new(state)
+    };
+    let written = |declared: Gauge| controls::Step::Report {
+        host: 1,
+        state: stated(declared),
+        entries: Vec::new(),
+    };
+    let old = |declared: Gauge| controls::Step::Wide {
+        schema: 16,
+        host: 1,
+        state: stated(declared),
+        entries: Vec::new(),
+    };
+    let (full, two) = (Gauge::known(3, 3), Gauge::known(2, 3));
+    let runs = [two, full, full, two, full].map(written);
+    let (on, received) = firing_times(&row, &runs);
+    assert_eq!(on, [received[1], received[4]]);
+    assert_eq!(firing_times(&row, &[old(full), old(full)]).0, [0; 0]);
+    let unstated = [Gauge::Unavailable; 2].map(written);
+    assert_eq!(firing_times(&row, &unstated).0, [0; 0]);
+    let schema = |step: controls::Step| match &controls::sealed(&[step]).0[..] {
+        [Input::Record { view, .. }] => view["schema"].clone(),
+        other => panic!("one accepted report: {other:?}"),
+    };
+    assert_eq!(
+        (schema(old(full)), schema(written(full))),
+        (Value::from(16), Value::from(17))
+    );
 }
 
 /// What the catalog's standing form of a delta row over one report gives `command-unanswered`, on accepted bytes.

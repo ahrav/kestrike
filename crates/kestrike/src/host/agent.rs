@@ -1294,6 +1294,7 @@ impl Agent {
             true => ClockTrust::Trusted,
             false => ClockTrust::Untrusted,
         };
+        let (declared, limit) = self.watch.standing(healthy);
         let host = HostState {
             build: self.build,
             headroom: inputs.host.headroom,
@@ -1304,6 +1305,7 @@ impl Agent {
             }),
             detector: Detector {
                 clock: Some(clock),
+                declared: Gauge::known(declared as u64, limit as u64),
                 ..Detector::of(&self.watch.census())
             },
             producer_missing: produced.unwrap_or(Members::Unavailable),

@@ -429,6 +429,14 @@ pub(crate) fn self_suspect_host() -> Twin<Option<u64>> {
     }
 }
 
+/// The declarations that stand at a detector whose brake holds at three: three of three, and two.
+pub(crate) fn declared_brake() -> Twin<Gauge> {
+    Twin {
+        fault: Gauge::known(3, 3),
+        clean: Gauge::known(2, 3),
+    }
+}
+
 /// One of two assigned volumes without a fresh entry, and none.
 pub(crate) fn producer_missing() -> Twin<Members> {
     Twin {
@@ -1081,7 +1089,7 @@ type Build = fn(&Value, bool) -> Vec<Step>;
 /// The history builder of each row's control, keyed by the name the row's `control` field holds; its clean twin is
 /// the same builder under the name the row's `clean` field holds.
 pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
-    let rows: [(&'static str, Build); 114] = [
+    let rows: [(&'static str, Build); 115] = [
         ("store_regression", |row, f| {
             entries(span(row), |_, e| e.watermark = store_regression().pick(f))
         }),
@@ -1302,6 +1310,11 @@ pub(crate) fn builders() -> BTreeMap<&'static str, Build> {
         ("self_suspect_host", |row, f| {
             hosts(span(row), |_, h| {
                 h.detector.self_suspect_us = self_suspect_host().pick(f)
+            })
+        }),
+        ("declared_brake", |row, f| {
+            hosts(span(row), |_, h| {
+                h.detector.declared = declared_brake().pick(f)
             })
         }),
         ("producer_missing", |row, f| {
@@ -1907,8 +1920,8 @@ pub(crate) fn sealed(steps: &[Step]) -> (Vec<Input>, Vec<crate::failover::report
                 let id = (host(*number), &KEY, [boot; 16]);
                 let slot = (*sequence, at_us);
                 let bytes = match step {
-                    Step::Wide { schema: 17, .. } => {
-                        sealed_as::<ENTRY_16>(17, id, state, entries, slot)
+                    Step::Wide { schema: 16, .. } => {
+                        sealed_as::<ENTRY_16>(16, id, state, entries, slot)
                     }
                     Step::Wide { schema: 15, .. } => {
                         sealed_as::<ENTRY_15>(15, id, state, entries, slot)
