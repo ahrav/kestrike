@@ -43,6 +43,10 @@ pub trait Placing {
         file.sync_all()
     }
 
+    fn sync_named(&mut self, file: &File, _step: Step) -> io::Result<()> {
+        kestrike::bind::sync_named(file)
+    }
+
     fn link(&mut self, file: &File, directory: &File, name: &OsStr, _as: Name) -> io::Result<()> {
         link(file, directory, name)
     }
@@ -311,7 +315,7 @@ fn linked(
     ))
 }
 
-fn keep(place: &Place, former: &[u8], placing: &mut impl Placing) -> Result<Kept, String> {
+fn keep(place: &Place, former: &[u8], placing: &mut impl Placing) -> Result<(Kept, File), String> {
     let text = |error: io::Error| error.to_string();
     let digest = sha256_hex(former);
     let file = written(place, former).map_err(text)?;
@@ -319,7 +323,7 @@ fn keep(place: &Place, former: &[u8], placing: &mut impl Placing) -> Result<Kept
     let suffix = format!(".kept.{}", &digest[..8]);
     let name = linked(place, &file, &suffix, Name::Kept, placing)?;
     let path = place.parent.join(name);
-    Ok(Kept { path, digest })
+    Ok((Kept { path, digest }, file))
 }
 
 fn put(place: &Place, new: &File, first: bool, placing: &mut impl Placing) -> Result<(), String> {
@@ -410,12 +414,13 @@ pub fn install(order: &Order<'_>, placing: &mut impl Placing) -> Result<Installe
             None,
         )
     })?;
-    let kept = match &copied {
+    let (kept, copy) = match &copied {
         Some(former) => {
-            let kept = keep(&place, former, placing);
-            Some(kept.map_err(|error| unplaced("the copy of the former file", error, None))?)
+            let kept = keep(&place, former, placing)
+                .map_err(|error| unplaced("the copy of the former file", error, None))?;
+            (Some(kept.0), Some(kept.1))
         }
-        None => None,
+        None => (None, None),
     };
     let made = kept.as_ref();
     let new = written(&place, &bytes)
@@ -425,6 +430,7 @@ pub fn install(order: &Order<'_>, placing: &mut impl Placing) -> Result<Installe
         .map_err(|error| unplaced("the sync of the new file", text(error), made))?;
     placing
         .sync(&place.directory, Step::Entries)
+        .and_then(|()| copy.map_or(Ok(()), |copy| placing.sync_named(&copy, Step::Entries)))
         .map_err(|error| {
             unplaced(
                 "the sync of the directory ahead of the placing",
@@ -443,7 +449,9 @@ pub fn install(order: &Order<'_>, placing: &mut impl Placing) -> Result<Installe
         let cause = "another file than that one stands at the name now";
         return Err(unconfirmed(cause.to_owned(), kept));
     }
-    if let Err(error) = placing.sync(&place.directory, Step::Placed) {
+    let synced = placing.sync(&place.directory, Step::Placed);
+    let synced = synced.and_then(|()| placing.sync_named(&new, Step::Placed));
+    if let Err(error) = synced {
         let cause = format!(
             "the sync of its directory failed: {error}; a crash can still leave what stood there"
         );

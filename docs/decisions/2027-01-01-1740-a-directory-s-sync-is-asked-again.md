@@ -1,0 +1,100 @@
+# 2027-01-01. Behind the sync of a directory the file system is asked twice more, and the answer of each call counts
+
+A record that is written, removed or read as absent is confirmed by three
+calls in a row: the sync of the record's directory, a request to set a
+modification time to now, and one more sync. The last two go to the file
+that the record's writer still holds open (`sync_named` of
+`crates/kestrike/src/bind/record_step.rs`). Behind a removal and behind a
+name that is absent there is no such file, and they go to the directory
+itself (`sync_entries` beside it). An error of any of the three is an
+unconfirmed sync, with the meaning that a failed directory sync had at that
+place before.
+
+The invariant: a caller is told that a record stands, or that it is gone,
+only where none of the three calls failed. What the next boot shows then
+agrees with it as far as the disk and its file system report a lost write.
+
+Reason: the sync of a directory can succeed over an entry that the file
+system lost. Where a write of its journal fails, XFS shuts down and ext4
+aborts its journal, and neither keeps what was not yet written. The sync of
+a directory whose inode waits for no write can then still return 0.
+
+What the choice rests on: one count, on one kernel for each of the two file
+systems, with one writer and a disk in memory whose writes were made to
+fail. In each try of it that lost a name, one of the three calls failed, also
+where the directory's own time was set. On ext4 it was the last sync that
+failed, and on XFS the setting of the time, behind which the last sync could
+succeed again. So each answer is taken. One `fstat` in their place failed
+over each loss on XFS and over none on ext4, and a second sync of the
+directory alone passed over some.
+
+A file's sync goes through the descriptor that wrote it. In the same count a
+sync through a descriptor that was opened behind the write succeeded over a
+lost block in some tries, and through the writer's own in none. These places
+sync a file through a descriptor of their own, and none of them takes a
+success as the proof of a write:
+
+- The reload of a watermark log of format 2 syncs the log that it converts.
+  It answers behind the new file of format 3, which its own descriptor wrote
+  and which takes the three calls. A crash ahead of that file leaves the old
+  one with what was durable in it.
+- The soak's store syncs a record's slots ahead of its read of them
+  (`current` of `crates/kestrike/src/soak/store.rs`): in `load`,
+  `read_settled`, an exact write, the look at a staged copy in `cleared`, and
+  the reset's look in `unguarded`. A record that the store has not settled is
+  written again, whole or its slot, and synced through the descriptor that
+  wrote it, before the store answers from it. A settled one was so before.
+
+A directory that a start made keeps its own descriptor: its parent is synced,
+and then the made directory is asked. The parent can belong to another user.
+
+A key or an assignment that `init` finds and keeps asks its directory's sync
+alone, as before. That directory can belong to root, or stand on a mount
+that is read-only for good, as a mounted secret does, and the further calls
+would refuse each start of a healthy host there. The run that wrote the file
+asks all three. So a second run over a file whose first write was reported
+as failed does not show that its name is kept.
+
+What it costs: each confirmed write, removal and absence makes one request
+for a change of an inode and one sync more, for each directory step of its
+command. A record's reader that compares the file's times over its two reads
+(`contents` of `crates/kestrike-tools/src/fis_controller/mappings.rs`) can
+meet the change and refuse with `EBUSY`. A raise of a mark in place has no
+directory in it and is as it was. A publish of `status.json` holds one
+descriptor more than it did, and takes each ahead of its first change. A bind
+or a release that finds no record in the directory of another owner asks for
+that directory's time to be set. That wants a mount that can be written, and
+a caller who owns the directory or has `CAP_FOWNER`.
+
+Not shown: a device that loses a block and reports no error, a real drive,
+direct writes, a file that grows by its write, x86-64, and a made directory
+in the place of the written file. No case tells the C program's two further
+calls from none.
+
+Left as they were:
+
+- `HeldDirectory::sync`, whose one caller in the product, the publication of
+  `status.json`, asks the two calls behind it.
+- The supervisor's page exchange, which takes a request as placed once it is
+  visible to its peer, whatever the directory's sync says behind the rename.
+  The next incarnation clears the exchange.
+- A release over a state directory with neither a lock file nor a record,
+  which finds nothing to release by its lookups and asks no sync.
+- One record's confirmed sync in the soak's store, which settles each name
+  that waited for the directory's sync. The count wrote one record at a time.
+- The record files of the cell's and the gated exercises that call a sync of
+  their own, and the writers outside the cache, the store's client and the
+  reconciler: the tools, the monitor's history and the simulation hosts.
+
+Rejected:
+
+- One `fstat` behind the sync. It failed over no loss on ext4.
+- Writing the bytes of a format 2 log back over it ahead of its sync. The
+  reload neither rewrites its format 2 source nor encodes a record in that
+  format, and the write would rest on SECTOR-ATOMIC of
+  `docs/storage-assumptions.md` for an answer that nobody takes.
+- The two further calls inside `sync_in`, for every caller. They would go to
+  the directory in the place of the written file, and a writer would then
+  ask the directory where it holds the file that it wrote.
+- A look at the entry behind the sync, which the boot mark makes. It reads
+  what the kernel holds in memory, and that shows the lost entry.

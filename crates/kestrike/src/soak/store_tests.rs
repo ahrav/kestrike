@@ -2727,6 +2727,38 @@ fn a_create_whose_directory_sync_failed_leaves_a_file_that_took_its_name_behind_
     );
 }
 
+/// The first directory sync of a reset is the one of its store's open. The second follows its first removal in the
+/// store directory, and the third the removal of the authority record. Each of those two fails, or answers with
+/// success and one of the two calls behind it fails.
+#[test]
+fn a_reset_whose_removal_no_sync_confirms_is_refused_and_a_further_one_completes() {
+    let (pass, sync) = (Scripted::Pass, RecordStep::DirectorySync);
+    let store = "soak store: the store directory's sync failed";
+    let local =
+        "local records: the entry \"authority\" is not removed or its removal is unconfirmed";
+    let [time, file] = Scripted::behind(libc::EIO);
+    for outcome in [Scripted::Errno(libc::EIO), time, file] {
+        for (passes, refusal) in [(1, store), (2, local)] {
+            let state = state("reset-unsynced");
+            let mut lock = lock(&state);
+            volume_session(&mut lock, "vol-0a").unwrap();
+            fs::write(state.join("authority"), "authority").unwrap();
+            let mut outcomes = vec![(sync, pass); passes];
+            outcomes.push((sync, outcome));
+            let (ended, _) = scripted_run(&outcomes, |_| {}, || emptied(&mut lock, &[]));
+            let ended = ended.unwrap_err();
+            assert!(ended.starts_with(refusal), "{outcome:?}: {ended}");
+            assert!(
+                emptied(&mut lock, &[]).is_ok(),
+                "{outcome:?}: a further reset"
+            );
+            assert_eq!(names(&state.join(STORE_DIR)), [""; 0], "{outcome:?}");
+            drop(lock);
+            remove(&state);
+        }
+    }
+}
+
 /// `EMFILE` models process descriptor exhaustion. When `DirectoryOpen` fails, the key stays in `unnamed` and the
 /// next read syncs the directory.
 #[test]
@@ -2735,9 +2767,13 @@ fn a_directory_open_that_fails_ahead_of_the_sync_leaves_the_key_for_the_next_syn
 
     let key = Key::Shard(Shard::new(SHARD).unwrap());
     let mut seen = Vec::new();
-    for (case, failed) in [
-        ("open", RecordStep::DirectoryOpen),
-        ("sync", RecordStep::DirectorySync),
+    let fails = Scripted::Errno(libc::EMFILE);
+    let [time, sync] = Scripted::behind(libc::EIO);
+    for (case, failed, outcome) in [
+        ("open", RecordStep::DirectoryOpen, fails),
+        ("sync", RecordStep::DirectorySync, fails),
+        ("time", RecordStep::DirectorySync, time),
+        ("file", RecordStep::DirectorySync, sync),
     ] {
         let state = state(&format!("unnamed-failed-{case}"));
         let staged = state.join(format!("shard-1{}", crate::bind::STAGING_SUFFIX));
@@ -2745,7 +2781,7 @@ fn a_directory_open_that_fails_ahead_of_the_sync_leaves_the_key_for_the_next_syn
         SCRIPT.set(Some(Script {
             outcomes: vec![
                 (RecordStep::Rename, Scripted::Errno(libc::EIO)),
-                (failed, Scripted::Errno(libc::EMFILE)),
+                (failed, outcome),
             ],
             reached: Vec::new(),
             observe: Box::new(move |step| {
@@ -2767,17 +2803,17 @@ fn a_directory_open_that_fails_ahead_of_the_sync_leaves_the_key_for_the_next_syn
         remove(&state);
     }
     let one = Ok(Some("one".to_owned()));
+    let refused = |case| {
+        let reads = [Err(Unavailable), Err(Unavailable)];
+        (case, Outcome::Unknown, reads, 1, 0)
+    };
     assert_eq!(
         seen,
         [
             ("open", Outcome::Unknown, [Err(Unavailable), one], 1, 0),
-            (
-                "sync",
-                Outcome::Unknown,
-                [Err(Unavailable), Err(Unavailable)],
-                1,
-                0
-            ),
+            refused("sync"),
+            refused("time"),
+            refused("file"),
         ],
         "(the step that fails behind a create cut at its rename; the create; two reads; the directory syncs \
          reached; the scripted outcomes unreached)"
@@ -4370,33 +4406,36 @@ fn a_store_directory_replaced_behind_its_open_is_judged_as_opened() {
 /// step the run reaches, its error is the run's refusal, and the store directory holds no entry.
 #[test]
 fn a_failed_sync_of_the_state_directory_refuses_ahead_of_any_record() {
-    use crate::bind::record_step::{RecordStep, SCRIPT, Script};
-    let state = state("sync");
-    let mut lock = lock(&state);
-    let failed = sync_fault(&state);
-    SCRIPT.set(Some(Script {
-        outcomes: vec![(RecordStep::DirectorySync, failed)],
-        reached: Vec::new(),
-        observe: Box::new(|_| {}),
-    }));
-    let refused = volume_session(&mut lock, "vol-0a").map(|session| session.get());
-    let reached = SCRIPT.take().expect("the script this case set").reached;
-    assert_eq!(
-        reached,
-        [
-            (RecordStep::DirectoryOpen, None),
-            (RecordStep::DirectorySync, Some(failed))
-        ],
-        "the state directory's sync is the run's first step and its last"
-    );
-    let refused = refused.unwrap_err();
-    assert!(
-        refused.starts_with("soak store: ") && refused.contains("os error 5"),
-        "{refused}"
-    );
-    assert_eq!(entries(&state.join(STORE_DIR)), Entries::new());
-    drop(lock);
-    remove(&state);
+    use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted};
+    let [time, sync] = Scripted::behind(libc::EIO);
+    for behind in [None, Some(time), Some(sync)] {
+        let state = state("sync");
+        let mut lock = lock(&state);
+        let failed = behind.unwrap_or_else(|| sync_fault(&state));
+        SCRIPT.set(Some(Script {
+            outcomes: vec![(RecordStep::DirectorySync, failed)],
+            reached: Vec::new(),
+            observe: Box::new(|_| {}),
+        }));
+        let refused = volume_session(&mut lock, "vol-0a").map(|session| session.get());
+        let reached = SCRIPT.take().expect("the script this case set").reached;
+        assert_eq!(
+            reached,
+            [
+                (RecordStep::DirectoryOpen, None),
+                (RecordStep::DirectorySync, Some(failed))
+            ],
+            "{behind:?}: the state directory's sync is the run's first step and its last"
+        );
+        let refused = refused.unwrap_err();
+        assert!(
+            refused.starts_with("soak store: ") && refused.contains("os error 5"),
+            "{behind:?}: {refused}"
+        );
+        assert_eq!(entries(&state.join(STORE_DIR)), Entries::new());
+        drop(lock);
+        remove(&state);
+    }
 }
 
 /// The second

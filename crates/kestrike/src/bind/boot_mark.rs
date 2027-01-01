@@ -161,7 +161,7 @@ use super::canonical_number;
 use super::held_directory::{HeldDirectory, Misplaced, PlacedLink};
 use super::lock::OwnerLock;
 use super::mappings::Mappings;
-use super::record_step::{RecordStep, StepWriter, step};
+use super::record_step::{RecordStep, StepWriter, step, sync_named};
 
 /// The mark's name in the state directory. It is the name the measurement cell's commands lodge their stop
 /// mark under, so the two are one record (ONE-RECORD).
@@ -459,7 +459,7 @@ fn removed(
     file: &File,
     stale: Option<&str>,
 ) -> Result<(), BootMarkRefusal> {
-    let synced = || Mappings::sync_in(directory).map_err(at("directory sync"));
+    let synced = || Mappings::sync_entries_in(directory).map_err(at("directory sync"));
     match links(directory, name(), file).map_err(at("look"))? {
         None => return synced(),
         Some(PlacedLink::Another) => return Err(BootMarkRefusal::Displaced),
@@ -671,6 +671,7 @@ impl OwnerLock {
         // The mark stands where the directory is synced and, behind that sync, the directory's own entry at
         // the name, on the directory's mount, is the file laid.
         let stood = Mappings::sync_in(directory)
+            .and_then(|()| sync_named(&file))
             .map_err(at("directory sync"))
             .and_then(|()| {
                 match step(RecordStep::Probe, || directory.link_placed(name(), &file)) {

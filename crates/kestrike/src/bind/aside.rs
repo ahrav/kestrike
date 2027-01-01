@@ -748,7 +748,7 @@ pub fn move_kept(state_dir: &Path, told: &mut dyn FnMut(String)) -> Result<usize
         directory, shown, ..
     } in &listed
     {
-        Mappings::sync_in(directory).map_err(|error| {
+        Mappings::sync_entries_in(directory).map_err(|error| {
             let unsynced = format!(
                 "the sync of {} failed: {error}; {ESCALATE}: a later run that ends at 0 shows nothing of the renames this sync covered",
                 quoted(shown)

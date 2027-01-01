@@ -31,7 +31,7 @@ use serde_json::{Value, json};
 
 use super::{
     Context, DirectoryRead, Held, JSON, Run, SEALED, Unread, Unstamped, document, line, name,
-    publish, sealed_stamp,
+    publish, published, sealed_stamp,
 };
 use crate::check;
 use crate::directory::DirectoryError;
@@ -1133,6 +1133,42 @@ fn a_publish_that_fails_to_stage_leaves_the_previous_files() {
     }
 }
 
+/// Each directory sync of a publish answers with success, and what is asked behind it fails: the file of the rename, or
+/// the directory where a tick with no seal removed the old one. The publish is unconfirmed in that file's name. Behind
+/// the first of the two the old document still stands, and behind the second the new one does. A publish that takes the
+/// directory's answer alone succeeds.
+#[test]
+fn a_publish_whose_file_fails_behind_its_directory_s_sync_is_unconfirmed_in_that_file_s_name() {
+    let seal = Some(&b"sealed-2"[..]);
+    for (seal, failing, name, tick) in [
+        (seal, 1, SEALED, 1),
+        (seal, 2, JSON, 2),
+        (None, 1, SEALED, 1),
+    ] {
+        for errno in [libc::ENOSPC, libc::EIO] {
+            let scratch = Scratch::new("publish-unconfirmed");
+            let directory = open(scratch.path());
+            publish(&directory, &json!({ "tick": 1 }), Some(b"sealed-1")).unwrap();
+            let mut calls = 0;
+            let mut lost = |_: &fs::File| {
+                calls += 1;
+                match calls == failing {
+                    true => Err(io::Error::from_raw_os_error(errno)),
+                    false => Ok(()),
+                }
+            };
+            let document = json!({ "tick": 2 });
+            let published = published(&directory, &document, seal, &mut lost);
+            let error = published.unwrap_err();
+            let told = format!("{name}: {}", io::Error::from_raw_os_error(errno));
+            assert_eq!(error.to_string(), told);
+            assert_eq!(tick_of(&scratch.path().join(JSON)), json!(tick));
+            let stands = fs::read(scratch.path().join(SEALED)).ok();
+            assert_eq!(stands.as_deref(), seal);
+        }
+    }
+}
+
 /// `publish` installs the sealed status before the document. A directory at `status.sealed` fails the seal's rename
 /// and its removal, and each failed publish leaves `status.json` at the previous tick.
 #[test]
@@ -1277,9 +1313,13 @@ fn files(directory: &Path) -> BTreeMap<String, Vec<u8>> {
 }
 
 /// `RLIMIT_NOFILE` belongs to the process, so the case runs alone in a process of this test binary.
-/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2.
-/// The staged file opens at descriptor 0. Duplication fails with `EMFILE` because `RLIMIT_NOFILE` equals the
-/// lowest free descriptor.
+/// The case closes descriptor 0 and sets `RLIMIT_NOFILE` to the lowest free descriptor above 2. Descriptor 0 alone is
+/// free then, and a duplicate takes none below 3. A tick with no seal fails for its duplicate of the directory ahead
+/// of its first change, so the old seal and the old document stand.
+///
+/// With the limit one higher two are free, of which a duplicate takes the upper alone. A tick with a seal takes both
+/// for its two staged files, and each stays open until it is asked behind its directory's sync, so a duplicate for
+/// that sync fails with `EMFILE`.
 #[test]
 fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate() {
     const ID: &str = "status::tests::a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicate";
@@ -1307,23 +1347,35 @@ fn a_publish_syncs_the_held_directory_where_no_descriptor_is_free_for_a_duplicat
         0
     );
     let free = directory.as_fd().try_clone_to_owned().unwrap();
-    let full = libc::rlimit {
-        rlim_cur: libc::rlim_t::try_from(free.as_raw_fd()).unwrap(),
-        ..limit
-    };
+    let upper = libc::rlim_t::try_from(free.as_raw_fd()).unwrap();
+    let [one, two] = [upper, upper + 1].map(|rlim_cur| libc::rlimit { rlim_cur, ..limit });
     drop(free);
     // SAFETY: The isolated case has exclusive use of descriptor 0 and releases it for the staged file.
     assert_eq!(unsafe { libc::close(0) }, 0);
-    // SAFETY: `full` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
-    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &full) }, 0);
-    let duplicate = directory.as_fd().try_clone_to_owned().map(drop);
+    // SAFETY: `one` is one initialized `rlimit`, and the lowered limit stays inside this one-case process.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &one) }, 0);
+    let unsealed = publish(&directory, &json!({ "tick": 2 }), None);
+    // SAFETY: `two` is one initialized `rlimit`, and it stays inside this one-case process as well.
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &two) }, 0);
+    let between = [JSON, SEALED].map(|name| fs::read(scratch.path().join(name)).unwrap());
+    let duplicates = [(); 2].map(|()| directory.as_fd().try_clone_to_owned());
+    let duplicates = duplicates.map(|made| made.map(drop).map_err(|error| error.raw_os_error()));
     let published = publish(&directory, &json!({ "tick": 2 }), Some(b"sealed-2"));
     // SAFETY: `limit` is one initialized `rlimit`.
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    let emfile = io::Error::from_raw_os_error(libc::EMFILE);
     assert_eq!(
-        duplicate.map_err(|error| error.raw_os_error()),
-        Err(Some(libc::EMFILE)),
-        "premise: a duplicate finds no free descriptor"
+        (unsealed.map_err(|error| error.to_string()), between),
+        (
+            Err(format!("{SEALED}: {emfile}")),
+            [b"{\n  \"tick\": 1\n}\n".to_vec(), b"sealed-1".to_vec()]
+        ),
+        "(a tick with no seal and one free descriptor, the document and the seal behind it)"
+    );
+    assert_eq!(
+        duplicates,
+        [Ok(()), Err(Some(libc::EMFILE))],
+        "premise: one descriptor is free for a duplicate, and a second duplicate finds none"
     );
     assert_eq!(
         (

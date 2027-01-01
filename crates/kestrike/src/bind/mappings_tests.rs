@@ -1894,14 +1894,47 @@ fn each_writer_refuses_a_foreign_entry_its_rename_installed_ahead_of_its_directo
     );
 }
 
+/// The errno of the first call comes back with the file's time as it stood, and the second call's errno is left for the next
+/// call of the function: it did not run. A form that takes the last answer alone gives the second errno, or none. The
+/// kernel refuses the sync of a pipe, so a form that makes no last sync, or drops its answer, fails there.
+#[test]
+fn sync_named_answers_its_first_error_and_makes_no_call_behind_it() {
+    use super::record_step::{BEHIND, Behind, sync_named};
+    let dir = scratch("sync-named");
+    let file = fs::File::create(dir.join("record")).unwrap();
+    let past = std::time::UNIX_EPOCH;
+    file.set_modified(past).unwrap();
+    let (time, sync) = (Some(libc::ENOSPC), Some(libc::EIO));
+    BEHIND.set(Behind { time, sync });
+    let mut answers = Vec::new();
+    for _ in 0..3 {
+        let answer = sync_named(&file).map_err(|error| error.raw_os_error());
+        let untouched = file.metadata().unwrap().modified().unwrap() == past;
+        answers.push((answer, untouched));
+    }
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(
+        answers,
+        [(Err(time), true), (Err(sync), false), (Ok(()), false)]
+    );
+    let (pipe, _writer) = std::io::pipe().unwrap();
+    let pipe = fs::File::from(std::os::fd::OwnedFd::from(pipe));
+    let refused = sync_named(&pipe).map_err(|error| error.raw_os_error());
+    assert_eq!(
+        refused,
+        Err(Some(libc::EINVAL)),
+        "a pipe takes a time and no sync"
+    );
+}
+
 #[test]
 fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_unsynced_cause() {
     use super::Unsynced;
     use super::held_directory::HeldDirectory;
     use super::record_step::{RecordStep, SCRIPT, Script, Scripted};
-    let scripted = |step| {
+    let scripted = |step, outcome| {
         SCRIPT.set(Some(Script {
-            outcomes: vec![(step, Scripted::Errno(libc::ENOSPC))],
+            outcomes: vec![(step, outcome)],
             reached: Vec::new(),
             observe: Box::new(|_| {}),
         }));
@@ -1910,27 +1943,30 @@ fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_u
     let read = |error: &std::io::Error| (Unsynced::of(error), error.kind(), error.raw_os_error());
     let mut seen = Vec::new();
     let mut expected = Vec::new();
-    for (step, installed) in [
-        (RecordStep::Create, false),
-        (RecordStep::Write, false),
-        (RecordStep::FileSync, false),
-        (RecordStep::Rename, false),
-        (RecordStep::DirectoryOpen, true),
-        (RecordStep::DirectorySync, true),
+    let fails = Scripted::Errno(libc::ENOSPC);
+    let [time, sync] = Scripted::behind(libc::ENOSPC);
+    for (step, outcome, installed) in [
+        (RecordStep::Create, fails, false),
+        (RecordStep::Write, fails, false),
+        (RecordStep::FileSync, fails, false),
+        (RecordStep::Rename, fails, false),
+        (RecordStep::DirectoryOpen, fails, true),
+        (RecordStep::DirectorySync, fails, true),
+        (RecordStep::DirectorySync, time, true),
+        (RecordStep::DirectorySync, sync, true),
     ] {
         let dir = scratch("unsynced");
         let path = dir.join("record");
         Mappings::write_bytes(&path, b"the earlier record").unwrap();
-        scripted(step);
+        scripted(step, outcome);
         let written = Mappings::write_kept(&path, b"the written record").map(drop);
         let reached = SCRIPT.take().unwrap().reached;
         let bytes = fs::read(&path).unwrap();
         fs::remove_dir_all(dir).unwrap();
         let error = written.unwrap_err();
-        let failed = Some(Scripted::Errno(libc::ENOSPC));
-        assert_eq!(reached.last(), Some(&(step, failed)), "{step:?}");
-        assert_eq!(error.to_string(), full.to_string(), "{step:?}");
-        seen.push((step, read(&error), bytes));
+        assert_eq!(reached.last(), Some(&(step, Some(outcome))), "{step:?}");
+        assert_eq!(error.to_string(), full.to_string(), "{outcome:?}");
+        seen.push((outcome, read(&error), bytes));
         let (cause, bytes) = match installed {
             true => ((true, full.kind(), None), &b"the written record"[..]),
             false => (
@@ -1938,28 +1974,31 @@ fn a_directory_open_or_sync_that_fails_behind_the_install_gives_write_kept_the_u
                 &b"the earlier record"[..],
             ),
         };
-        expected.push((step, cause, bytes.to_vec()));
+        expected.push((outcome, cause, bytes.to_vec()));
     }
     assert_eq!(
         seen, expected,
-        "(the failed step, (the unsynced cause, the kind, the errno), the bytes at the record's name)"
+        "(the outcome of the failed step, (the unsynced cause, the kind, the errno), the bytes at the record's name)"
     );
 
-    let dir = scratch("unsynced-held");
-    let directory = HeldDirectory::open(&dir).unwrap();
-    scripted(RecordStep::DirectorySync);
-    let written = Mappings::write_bytes_in(&directory, "record".as_ref(), b"the written record");
-    SCRIPT.take();
-    let bytes = fs::read(dir.join("record")).unwrap();
-    fs::remove_dir_all(dir).unwrap();
-    assert_eq!(
-        (read(&written.unwrap_err()), bytes),
-        (
-            (false, full.kind(), Some(libc::ENOSPC)),
-            b"the written record".to_vec()
-        ),
-        "the held writer's failed sync"
-    );
+    for outcome in [fails, time, sync] {
+        let dir = scratch("unsynced-held");
+        let directory = HeldDirectory::open(&dir).unwrap();
+        scripted(RecordStep::DirectorySync, outcome);
+        let written =
+            Mappings::write_bytes_in(&directory, "record".as_ref(), b"the written record");
+        SCRIPT.take();
+        let bytes = fs::read(dir.join("record")).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            (read(&written.unwrap_err()), bytes),
+            (
+                (false, full.kind(), Some(libc::ENOSPC)),
+                b"the written record".to_vec()
+            ),
+            "the held writer's failed sync: {outcome:?}"
+        );
+    }
 }
 
 /// A create-only write whose directory open or sync fails behind its rename carries the `Unsynced` cause in

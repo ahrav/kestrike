@@ -110,7 +110,7 @@ impl Mappings {
         let reached = &mut RecordStep::Create;
         let file = Self::published_in(held, name, bytes, true, None, left_standing, reached)?;
         let installed = held.links(name, &file);
-        Self::settled(directory, installed)
+        Self::settled(directory, installed, &file)
     }
 
     pub(crate) fn create_kept_in(
@@ -121,7 +121,7 @@ impl Mappings {
         let reached = &mut RecordStep::Create;
         let published = Self::published_in(directory, name, bytes, true, None, unreplaced, reached);
         let file = published.map_err(|error| (error, None))?;
-        match Self::settled(directory, directory.links(name, &file)) {
+        match Self::settled(directory, directory.links(name, &file), &file) {
             Ok(()) => Ok(file),
             Err(error) => Err((error, Some(file))),
         }
