@@ -444,16 +444,23 @@ fn conjunction(profile: &Object, roles: &Object) -> bool {
     })
 }
 
-/// The cases a role may declare `kill` over, each with the sentence, from a read of the case's
-/// source, of what its process parks through behind a stop that is not shown. At a role's kill
-/// point the lane reads the case's output for a custody notice, a line that ends with the words
-/// of `NOTICE_END` of `crates/kestrike-tools/src/hardware_run/supervise.rs`: it kills where
-/// both streams gave their text and neither holds one, and withholds the kill otherwise. A park
-/// through `hold` or `hold_once` of `crates/kestrike/src/storage/device/spdk/connect.rs` writes
-/// the notice, and a park through neither writes none, so the lane would kill such a case while
-/// a device may still write the memory its process holds. A row therefore stands only for a
-/// case whose every such park goes through one of the two, and [`check_role`] refuses a role
-/// with `kill` over a case that no row names.
+/// The cases a role may declare `kill` over, each with the sentence, from a person's read of the
+/// case's source, of what its process parks through behind a stop that is not shown.
+/// [`check_role`] refuses a role with `kill` over a case that no row names. A role it admits has
+/// a case of a row's exact name: admission proves no notice in the case's output and nothing of
+/// the memory a device may write.
+///
+/// At a role's kill point the lane reads the case's output once for a custody notice, a line
+/// that ends with the words of `NOTICE_END` of
+/// `crates/kestrike-tools/src/hardware_run/supervise.rs`. Where both streams gave their text and
+/// neither holds one, the role passes that read, and the lane withholds the kill otherwise. A
+/// role that passes is not yet killed: the kill goes out only behind the kill marker's write,
+/// with no lane signal recorded and to a group with a live member. A park through `hold` or
+/// `hold_once` of `crates/kestrike/src/storage/device/spdk/connect.rs` attempts the notice and
+/// parks whatever becomes of the attempt, and a park through neither writes no such line, so a
+/// case that parks through neither passes the read while a device may still write the memory its
+/// process holds. A row therefore stands only for a case whose every park behind a stop that is
+/// not shown goes, by a person's read of its source, through one of the two.
 ///
 /// The table holds that one kind of park. Two more kinds have no row and no condition here, so
 /// a case of either is refused as every case without a row is: a wait that asks for the kill
@@ -465,7 +472,9 @@ fn conjunction(profile: &Object, roles: &Object) -> bool {
 /// The check compares a case's name with the rows' names and reads no sentence: a sentence is a
 /// person's reading of the case's source. The case
 /// `the_row_of_a_kill_role_s_case_stands_on_a_reading_of_the_case_s_source` of `manifest_tests.rs`
-/// holds each row to names and lines of that source and fails for a row it has no reading for.
+/// holds each row to names and lines of that source, as it stands in the checkout this crate is
+/// built from, and fails for a row it has no reading for. A `run` that builds the case from
+/// another root runs a source that neither the sentence nor that case read.
 const KILL_PARKS: [(&str, &str); 1] = [(
     "net::host_pair_tests::the_owner_serves_the_volume",
     "every wait for good of its process behind a stop that is not shown is the park of its \

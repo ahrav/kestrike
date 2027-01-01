@@ -1085,14 +1085,15 @@ fn kill_roles(document: &Value) -> Vec<(String, String, Vec<String>)> {
     found
 }
 
-/// At a role's kill point the lane kills a case whose two streams it read and found no custody
-/// notice in, and a park of the cache crate that goes through neither `hold` nor `hold_once`
-/// writes none. So a role that declares `kill` over a case the table names in no row is refused,
-/// with a sentence that names the profile, the role and the case and says what a row needs: the
-/// base's role `victim` over a case of no crate, `k`, and over a case of the cache crate that
-/// the table does not name. The same role over the case the table names passes. A check that
-/// asks a kill role for a readiness line and for one case alone passes the first two copies, and
-/// a check that refuses every role with `kill` refuses the third.
+/// At a role's kill point a case whose two streams the lane read and found no custody notice in
+/// passes the lane's one read ahead of the kill, and a park of the cache crate that goes through
+/// neither `hold` nor `hold_once` writes no such notice. So a role that declares `kill` over a
+/// case the table names in no row is refused, with a sentence that names the profile, the role
+/// and the case and says what a row needs: the base's role `victim` over a case of no crate,
+/// `k`, and over a case of the cache crate that the table does not name. The same role over the
+/// case the table names passes. A check that asks a kill role for a readiness line and for one
+/// case alone passes the first two copies, and a check that refuses every role with `kill`
+/// refuses the third.
 #[test]
 fn a_role_that_declares_kill_over_a_case_the_table_names_in_no_row_is_refused() {
     let over = |case: &str| checked(&format!(r#"[["set", {VICTIM}, "{case}"]]"#));
@@ -1201,18 +1202,20 @@ fn item<'a>(code: &'a str, opening: &str) -> &'a str {
 
 /// The manifest check admits a case to a kill role by its row's name, and the row's sentence says
 /// through what the case parks, from a read of the case's source. The case holds the one row to
-/// that source, outside its comments and literals. The function of [`SERVES`] starts once, through
-/// `served`, and builds one supervisor, `Arc::new(Unexpected)`. `served` calls `served_under`,
-/// which calls `stopped_or_held`. That runner parks on three arms, each through `hold`, which its
-/// file imports from the park's module, and it calls no `park` and no `sleep`. `contain` of
-/// `Unexpected` panics. The row's sentence names each of those items and the runner's file
-/// between backquotes. A row of another case fails here until this case reads that case's source.
+/// that source, outside its comments and literals, in the checkout this crate is built from. It
+/// counts text. The function of [`SERVES`] holds `served(` once and one line with `Arc::new(`,
+/// which builds `Unexpected`. `served` holds `served_under(` once, and `served_under` holds
+/// `stopped_or_held(` once. That runner holds `hold(` three times, each behind the arrow of an
+/// arm, and no `park(` and no `sleep(`, and its file imports `hold` from the park's module in
+/// one line. The `impl` of `Supervisor` for `Unexpected` holds `panic!(` once. The row's sentence
+/// holds `stopped_or_held`, the runner's file, `hold`, `served` and `Unexpected` between
+/// backquotes. A row of another case fails here until this case reads that case's source.
 ///
-/// The case rejects a source in which the committed case leaves the runner or hands its start
-/// another supervisor, as the containment channel's, whose lost channel parks its caller with no
-/// line, and a runner whose park leaves `hold`: each makes the row's sentence false while the
-/// check admits the case as before. The case reads names and lines: a park added below them, in
-/// a function that the case's body or the runner calls, passes it.
+/// An edit of that source can make the row's sentence false while the check admits the case as
+/// before. The case rejects the edits that change one of those counts or lines: a function of
+/// the committed case with another count of `served(` or another line with `Arc::new(`, and a
+/// runner with another count of `hold(`, or with a `park(` or a `sleep(`. A park under another
+/// name, or one added in a function that the case's body or the runner calls, passes it.
 #[test]
 fn the_row_of_a_kill_role_s_case_stands_on_a_reading_of_the_case_s_source() {
     let file = "crates/kestrike/src/net/ena_hardware_tests.rs";
