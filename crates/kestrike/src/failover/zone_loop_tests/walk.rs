@@ -15,7 +15,7 @@ use crate::failover::detect::DetectBounds;
 use crate::failover::detect::beat::{self, BeatKey};
 use crate::failover::detect::host::{Revalidated, WatchBounds};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{ERA, Host, NamedCheckpoint, ShardRecord, VolumeId};
+use crate::failover::records::{CoveragePage, ERA, Host, NamedCheckpoint, ShardRecord, VolumeId};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::ZonePart;
 use crate::failover::report::{
@@ -408,12 +408,19 @@ impl Walk {
         self.moved(record.owner, to);
     }
 
-    /// The first owner's start. Its bump opens the tenure that it serves.
+    /// The first owner's start. Its bump opens the tenure that it serves, and page 0 takes that tenure's fence. The
+    /// walk runs no start-up of it: [`Walk::published`] gives its `Serving` statuses.
     fn opened(mut self) -> Self {
         let mut client = owner(self.cell.store());
         let read = client.read::<ShardRecord>(Key::Shard(shard(1))).unwrap();
-        let session = Session::activate(client.bump(&read).unwrap());
-        self.session = Some(session.unwrap());
+        let session = Session::activate(client.bump(&read).unwrap()).unwrap();
+        let page = client.read::<CoveragePage>(Key::Page(shard(1), 0)).unwrap();
+        let fenced = CoveragePage {
+            fence: session.get(),
+            ..page.value().clone()
+        };
+        client.replace(&page, fenced).unwrap();
+        self.session = Some(session);
         self
     }
 
@@ -852,8 +859,8 @@ fn taken_back() -> TakenBack {
     walk.tick();
     let (survey, _) = walk.tick();
     let record = walk.cell.shard(1);
-    let epoch = ActivatedEpoch::new(2 * record.attempts).unwrap();
-    let tenure = (record.generation, epoch);
+    let session = walk.session.as_ref().expect("the first owner's tenure");
+    let tenure = (session.generation(), session.epoch());
     let serving = (
         Some(Phase::Serving),
         Some(RecordedRole::Owner),
