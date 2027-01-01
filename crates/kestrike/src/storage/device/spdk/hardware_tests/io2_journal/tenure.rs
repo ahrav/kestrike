@@ -18,7 +18,7 @@ use super::super::cell::owner::{
 };
 use super::super::cell::state;
 use super::super::io2::tenure::held_form;
-use super::layout::{AGED_NS, FIRST_NS, Planned};
+use super::layout::{AGED_NS, FIRST_NS, POLLS_A_NS, Planned};
 use super::tenure_form;
 use crate::failover::records::{Layout, ShardRecord};
 use crate::failover::retire::Target;
@@ -68,23 +68,25 @@ pub(super) fn journal(storage: &Storage<TestPlatform>) -> Option<Journal> {
     Some(read(&capture.suffix).0)
 }
 
-/// What ends a span whose tenure's clock has moved as far as it may: one reading short of [`AGED_NS`].
+/// What ends a span whose tenure's clock has moved as far as it may: one reading short of [`AGED_NS`]. The step of the paced rig that sets that last reading latches it, and the rig reports it from that step on as a read failure of its own, whoever reads the clock behind it.
 pub(super) const AGED: &str =
     "clock: the tenure's clock stands one reading short of its log's flush interval";
 
-/// Moves the clock of a tenure's `storage` by one nanosecond: every later sample of that clock reads one above its last sample, until a later call. The clock stops one reading short of [`AGED_NS`], the reading at which a block that opened at the storage's first reading would reach the flush interval: a call at that reading changes nothing, and [`aged`] reads the stop.
+/// Sets the clock of a tenure's `storage` to the reading of `polls` polls of the paced rig: [`FIRST_NS`] and one nanosecond for each [`POLLS_A_NS`] of them. Every later sample of that clock reads so until a later call, whether or not a sample was taken in between: the reading is the count's own and rests on no earlier sample. A reading at or past [`AGED_NS`], at which a block that opened at the storage's first reading would reach the flush interval, is not set. Returns whether the clock can move behind this reading: `false` once the reading is the last one the clock gives, one short of [`AGED_NS`], or lies past it.
 ///
-/// The storage of a tenure is built on a clock that stands still, and each road of the module that calls this nowhere keeps it so. Its one caller is the step of the paced rig of `pass`, once ahead of that step's poll of the volume. On a clock that moves by this nanosecond the volume's writer tries again, at the next poll, a stage that took no block for want of a buffer or of the share's room, where the standing clock leaves that block and each block behind it unwritten for the rest of the tenure. No block reaches its age on it: the flush interval of the plan's bounds lies above every reading the clock gives.
-pub(super) fn tick(storage: &Storage<TestPlatform>) {
-    let next = (storage.platform.last_sample()).map_or(FIRST_NS, |last| last.saturating_add(1));
-    if next < AGED_NS {
-        storage.platform.ticks(&[Some(next)]);
+/// The storage of a tenure is built on a clock that stands still, and each road of the module that calls this nowhere keeps it so. Its one caller is the step of the paced rig of `pass`, once ahead of that step's poll of the volume, with the count that the rig's pass holds. On a clock that moves so the volume's writer tries again, at a later poll, a stage that took no block for want of a buffer or of the share's room, where the standing clock leaves that block and each block behind it unwritten for the rest of the tenure. No block reaches its age on it: the flush interval of the plan's bounds lies above every reading the clock gives.
+pub(super) fn tick(storage: &Storage<TestPlatform>, polls: u64) -> bool {
+    let reading = FIRST_NS.saturating_add(polls / POLLS_A_NS);
+    if reading < AGED_NS {
+        storage.platform.ticks(&[Some(reading)]);
     }
+    reading.saturating_add(1) < AGED_NS
 }
 
-/// Whether the clock of `storage` stands where [`tick`] moves it no further. A tenure takes fewer polls than the flush interval holds nanoseconds, so a clock that reads so has been set there by another hand than the paced rig's steps or has polled past any run's length; the paced rig reports it as a failure of its own, with [`AGED`], which ends the span that polls.
-pub(super) fn aged(storage: &Storage<TestPlatform>) -> bool {
-    (storage.platform.last_sample()).is_some_and(|last| last.saturating_add(1) >= AGED_NS)
+/// The polls of the paced rig that the last reading of the clock of `storage` stands for: none at [`FIRST_NS`], and [`POLLS_A_NS`] for each nanosecond above it. A pass that is made over a tenure takes its count from here, so its first step moves the clock on from the reading that stands and never back.
+pub(super) fn polled(storage: &Storage<TestPlatform>) -> u64 {
+    let moved = storage.platform.last_sample().unwrap_or(FIRST_NS);
+    moved.saturating_sub(FIRST_NS).saturating_mul(POLLS_A_NS)
 }
 
 /// The state of `log` beside its reading where it is open, for a caller that holds the capture mutex: one take of the mutex reads both.

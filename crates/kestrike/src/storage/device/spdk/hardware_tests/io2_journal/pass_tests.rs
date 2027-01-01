@@ -333,7 +333,7 @@ fn an_open_block_that_is_not_full_stays_open_over_the_polls_of_a_span() {
     });
 }
 
-/// The tenure's clock stops one reading short of the reading at which a block that opened at the storage's first reading would reach the flush interval, and the paced rig reports the stop as a read failure of its own. A fill over the rig itself, whose steps move no clock, leaves its record in a block that opened at the first reading. The clock is then set three readings short of that age: the next step of the paced rig moves it by one and reports nothing, the step behind it moves it to the last reading the clock gives, and from there on every step leaves the clock where it stands and the rig reports the failure. The block is still open with its one record, one nanosecond short of its age. A stop one reading later would let the block reach its age and seal.
+/// The tenure's clock stops one reading short of the reading at which a block that opened at the storage's first reading would reach the flush interval, and the paced rig reports the stop as a read failure of its own. A fill over the rig itself, whose steps move no clock, leaves its record in a block that opened at the first reading. The clock is then set three readings short of that age, ahead of the pass's making, which takes its count of polls from the reading that stands: the next step of the paced rig moves the clock by one and reports nothing, the step behind it moves it to the last reading the clock gives, and from there on every step leaves the clock where it stands and the rig reports the failure. The block is still open with its one record, one nanosecond short of its age. A stop one reading later would let the block reach its age and seal.
 #[test]
 fn the_tenure_s_clock_stops_one_reading_short_of_the_age_of_its_first_block() {
     let plan = planned(8);
@@ -352,6 +352,8 @@ fn the_tenure_s_clock_stops_one_reading_short_of_the_age_of_its_first_block() {
             sealed: 0,
             written: 0,
         };
+        storage.platform.ticks(&[Some(AGED_NS - 3)]);
+        assert_eq!(storage.clock_ticks(), Some(AGED_NS - 3));
         let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
         let mut paced = Paced {
             rig,
@@ -359,8 +361,6 @@ fn the_tenure_s_clock_stops_one_reading_short_of_the_age_of_its_first_block() {
             read_us: &now,
         };
         let mut ops = Journaled::over(&mut paced, volume, SEED, classes).unwrap();
-        storage.platform.ticks(&[Some(AGED_NS - 3)]);
-        assert_eq!(storage.clock_ticks(), Some(AGED_NS - 3));
         ticked(&mut ops, &now, asked(1));
         let moved = (storage.platform.last_sample(), ops.failed());
         assert_eq!(moved, (Some(AGED_NS - 2), None));
@@ -370,6 +370,57 @@ fn the_tenure_s_clock_stops_one_reading_short_of_the_age_of_its_first_block() {
             assert_eq!(stood, (Some(AGED_NS - 1), Some(AGED.to_owned())), "{step}");
         }
         assert_eq!(ops.logged(), Some(open), "a nanosecond short of its age");
+    });
+}
+
+/// The clock's reading is the count of the paced rig's steps, whoever reads it: over a tenure whose log holds no record, where no step of the volume's writer takes a reading, 64 steps of the paced rig count 64 polls, and the clock then reads 64 nanoseconds above the reading it stood at. A clock that each step set one above its last sample would read one nanosecond above it, since no sample was taken between the steps.
+#[test]
+fn the_clock_s_count_rises_at_each_poll_of_a_tenure_whose_log_is_empty() {
+    let plan = planned(8);
+    over(&plan, |rig, tenure| {
+        let now = Cell::new(FIRST_US);
+        let (volume, set) = tenure.pass_parts().expect("the log is open");
+        let storage = volume.storage();
+        let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
+        let mut paced = Paced {
+            rig,
+            pass: &pass,
+            read_us: &now,
+        };
+        let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
+        let empty = ops.logged().map(|log| log.records);
+        assert_eq!(empty, Some(0), "premise: a log with no record");
+        let before = storage.clock_ticks().expect("a reading");
+        assert_eq!((before, pass.borrow().polls()), (FIRST_NS, 0));
+        let steps = ticked(&mut ops, &now, asked(64)) as u64;
+        assert_eq!((steps, pass.borrow().polls()), (64, 64));
+        assert_eq!(storage.clock_ticks(), Some(before + 64));
+        assert_eq!(ops.failed(), None);
+    });
+}
+
+/// The step that sets the clock's last reading latches the stop, ahead of any reader of that reading. Over a tenure whose log holds no record the clock is set two readings short of the age of a block that opened at the first reading, ahead of the pass's making. One step of the paced rig sets the last reading the clock gives: no reader has taken it, so the clock's last sample is the one of before, and the rig reports the failure at that step all the same. The first reader then takes the last reading, as a settle's publication would. A stop that is read from the clock's last sample reports nothing at that step, and a span whose last settle is the first reader of that reading returns with no failure seen.
+#[test]
+fn the_step_that_sets_the_clock_s_last_reading_fails_ahead_of_its_first_reader() {
+    let plan = planned(8);
+    over(&plan, |rig, tenure| {
+        let now = Cell::new(FIRST_US);
+        let (volume, set) = tenure.pass_parts().expect("the log is open");
+        let storage = volume.storage();
+        storage.platform.ticks(&[Some(AGED_NS - 2)]);
+        assert_eq!(storage.clock_ticks(), Some(AGED_NS - 2));
+        let pass = RefCell::new(Pass::new(volume, set, u64::MAX / 2).unwrap());
+        let mut paced = Paced {
+            rig,
+            pass: &pass,
+            read_us: &now,
+        };
+        let mut ops = Journaled::over(&mut paced, volume, SEED, &plan.shape.classes).unwrap();
+        assert_eq!(ops.failed(), None, "premise: no failure ahead of the step");
+        ticked(&mut ops, &now, asked(1));
+        let unread = (storage.platform.last_sample(), ops.failed());
+        assert_eq!(unread, (Some(AGED_NS - 2), Some(AGED.to_owned())));
+        assert_eq!(storage.clock_ticks(), Some(AGED_NS - 1), "the first reader");
     });
 }
 

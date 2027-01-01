@@ -8,7 +8,7 @@
 //!
 //! The zeroing is the tenure's own ([`zero`]): the cell's zeroing of the shape, with its guards, and behind it the rest of the prefix of the plan that the tenure opens with, so that a run finds no journal block of an earlier run on its medium: neither the roots, the checkpoint slots and the journal blocks inside the cell's prefix, nor a block that an earlier tenure of this plan sealed past it.
 //!
-//! Both spans run over the paced rig of one pass, whose step moves the tenure's clock by one nanosecond ahead of each poll, so that a stage of the volume's writer that took no block is tried again at the next poll; a block seals in a span as it does in the load, when it is full or at the pass's start. The pass is made ahead of the span "journal", through which it stands unstarted and its step makes no transition, and starts at the opening reading of the span "journal-capture". The load runs on the clock the tenure's storage is built with, which stands still.
+//! Both spans run over the paced rig of one pass, whose step moves the tenure's clock ahead of each poll, by one nanosecond for each `POLLS_A_NS` polls of the one count the pass holds, so that a stage of the volume's writer that took no block is tried again at a later poll; a block seals in a span as it does in the load, when it is full or at the pass's start, and a journal write covers as many fills as the volume's writer gathers. The pass is made ahead of the span "journal", through which it stands unstarted and its step makes no transition, and starts at the opening reading of the span "journal-capture". The load runs on the clock the tenure's storage is built with, which stands still.
 
 use std::cell::{Cell, RefCell};
 use std::num::NonZeroUsize;
@@ -21,7 +21,7 @@ use super::super::cell::samples::{Samples, unwritten};
 use super::super::cell::tape::Tape;
 use super::super::cell::timed::{Bounds, Ends, Mode, Row, Sample, forward, run};
 use super::super::io2::pass::{Flight, GAP_S};
-use super::super::io2::tenure::{Spanned, Stretch, after, reading, thread_cpu_us};
+use super::super::io2::tenure::{Counted, Spanned, Stretch, after, reading, thread_cpu_us};
 use super::layout::{Planned, blocks};
 use super::ops::Journaled;
 use super::pass::{Paced, Pass};
@@ -46,7 +46,7 @@ pub(crate) trait Stand<'a> {
 /// One stretch of requests as the run closed it: the load or a span.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Closed {
-    /// The stretch's name, its length, the rows it sampled, the serving thread's processor time between its two readings, and the microseconds a pass stood in flight and released inside it, both 0 for a stretch with no pass: the io2 case's record of a span.
+    /// The stretch's name, its length, the rows it sampled, each counted by its outcome as the io2 case counts a span's rows, the serving thread's processor time between its two readings, and the microseconds a pass stood in flight and released inside it, both 0 for a stretch with no pass: the io2 case's record of a span.
     pub(crate) span: Spanned,
     /// The acknowledged fills among the rows the stretch sampled.
     pub(crate) fills: u64,
@@ -78,6 +78,8 @@ pub(crate) struct Measured {
     pub(crate) intact: bool,
     /// What ended the pass early, where the run itself went on to its shut.
     pub(crate) pass_cut: Option<Cut>,
+    /// The polls of the paced rig over the tenure, by the one count that sets the tenure's clock: each step of the two spans and of the pass's unpaced end. 0 for a run that made no pass.
+    pub(crate) polls: u64,
     /// The step that ended the run early.
     pub(crate) cut: Option<Cut>,
 }
@@ -134,7 +136,7 @@ fn charged<'r>(charges: &[u64], mut rows: impl Iterator<Item = &'r Row>) -> Opti
 ///
 /// # Errors
 ///
-/// `tape` for a tape of another rate, a load of another count than the population or an open section short of the steady rows; `tape: a row fills a filled key` where a load row is not the fill of the next key or a steady row is neither a get of a loaded key nor a get of the next new key; `tape: a row of a class the shape does not hold` for a load row or a steady row of such a class; and `shape` with the reason for a volume past its first 64 GiB, for a tenure the shape's volume does not admit, or for one whose payload does not hold the load and both spans' new keys, so that every key the run fills lies inside the shape's volume.
+/// `tape` for a tape of another rate, a load of another count than the population or an open section short of the steady rows; `tape: a row fills a filled key` where a load row is not the fill of the next key or a steady row is neither a get of a loaded key nor a get of the next new key; `tape: a row of a class the shape does not hold` for a load row or a steady row of such a class; `tape: a row reads a key under another class than its fill's` for a steady row of a loaded key whose class is not the class of that key's load row, which would read the key's object as other bytes than its pattern's; and `shape` with the reason for a volume past its first 64 GiB, for a tenure the shape's volume does not admit, or for one whose payload does not hold the load and both spans' new keys, so that every key the run fills lies inside the shape's volume.
 fn fitted(plan: &Plan, tape: &Tape) -> Result<(Planned, u64), Cut> {
     let same = tape.rate() == plan.rate && tape.load().len() as u64 == plan.population;
     let steady = steady(plan, tape).filter(|_| same);
@@ -167,6 +169,19 @@ fn fitted(plan: &Plan, tape: &Tape) -> Result<(Planned, u64), Cut> {
     if !tape.load().iter().chain(steady).all(classed) {
         return Err(Cut::new("tape: a row of a class the shape does not hold"));
     }
+    let filled = |key: u64| {
+        usize::try_from(key)
+            .ok()
+            .and_then(|key| tape.load().get(key))
+    };
+    let as_filled = |row: &Row| {
+        let filled = filled(row.request.key);
+        filled.is_none_or(|filled| filled.request.class == row.request.class)
+    };
+    if !steady.iter().all(as_filled) {
+        let other = "tape: a row reads a key under another class than its fill's";
+        return Err(Cut::new(other));
+    }
     let new = steady
         .iter()
         .filter(|row| row.request.key >= plan.population);
@@ -179,6 +194,36 @@ fn fitted(plan: &Plan, tape: &Tape) -> Result<(Planned, u64), Cut> {
         )));
     }
     Ok((planned, misses))
+}
+
+/// Holds what the timed loop sampled of `rows`, the rows of the stretch `name`, to the mix that those rows state for a tenure of `population` loaded keys: `counted` by outcome and `fills` acknowledged fills. A row that fills is acknowledged, a get of a loaded key is answered with a hit, and a get of a key at or above the population misses and queues one fill, which is sampled as a row of its own and acknowledged. So the rows sampled are the tape's rows and one more for each such get, the hits are the gets of loaded keys, the acknowledged fills are the fill rows and one for each get of a new key, and no get is refused or failed and no fill refused or failed. A span that sampled another mix measured other requests than the tape's: a get that the cache refused, one that ended in an error or read other bytes than the pattern's, or a miss that queued no fill.
+///
+/// # Errors
+///
+/// The stretch's name with the counts it sampled and the counts its rows state.
+fn mixed(
+    name: &str,
+    rows: &[Row],
+    population: u64,
+    (counted, fills): (Counted, u64),
+) -> Result<(), Cut> {
+    let of = |op: Op, loaded: bool| {
+        let stated = |row: &&Row| row.request.op == op && (row.request.key < population) == loaded;
+        rows.iter().filter(stated).count() as u64
+    };
+    let (hits, misses) = (of(Op::Get, true), of(Op::Get, false));
+    let filled = of(Op::Fill, true) + of(Op::Fill, false) + misses;
+    let stated = Counted {
+        completed: rows.len() as u64 + misses,
+        hits,
+        ..Counted::default()
+    };
+    match counted == stated && fills == filled {
+        true => Ok(()),
+        false => Err(Cut::new(format!(
+            "{name}: its rows ended as {counted:?} with {fills} fills acknowledged, and its tape states {stated:?} with {filled}"
+        ))),
+    }
 }
 
 impl Arm<'_> {
@@ -220,14 +265,14 @@ impl Arm<'_> {
         Ok(())
     }
 
-    /// Runs `rows` through the timed loop over `volume` as the stretch `name`, whose phase of its samples file its caller opened at `begin_us`, samples each row, closes the phase and keeps the stretch as it closed. A fill that is not acknowledged cuts the stretch, as do a hit reported from the draining state and a log that reads not open at the stretch's close; a stretch cut by one of the three writes the rows it staged ahead of its cut. Returns the stretch's end.
+    /// Runs `rows` through the timed loop over `volume` as the stretch `name`, whose phase of its samples file its caller opened at `begin_us`, and samples each row. Returns the stretch as its loop left it, with the loop's end: its rows are counted by their outcomes and stay staged in the samples file, which [`filed`](Self::filed) writes and closes, and the log is read at the loop's return. A fill that is not acknowledged cuts the stretch, as do a hit reported from the draining state, a log that reads not open at the loop's return and rows that ended as another mix than the tape states ([`mixed`]); a stretch cut by one of the four writes the rows it staged ahead of its cut.
     fn timed<'s, 'a, G: Rig<'a>>(
         &mut self,
         rig: &mut G,
         volume: &mut RigVolume<'s, 'a, G::Disk>,
         (rows, mode): (&[Row], Mode),
         (name, begin_us): (&'static str, u64),
-    ) -> Result<u64, Cut> {
+    ) -> Result<(Closed, u64), Cut> {
         let (plan, now, storage) = (self.plan, self.now, volume.storage());
         let unopened = || Cut::new(format!("{name}: the log reads not open"));
         let opened = logged(storage).ok_or_else(unopened)?;
@@ -247,9 +292,9 @@ impl Arm<'_> {
             "journal-capture" => &mut self.left.capture,
             _ => &mut self.left.journal,
         };
-        let (mut completed, mut fills) = (0u64, 0u64);
+        let (mut counted, mut fills) = (Counted::default(), 0u64);
         let mut take = |sample: Sample| {
-            completed += 1;
+            counted.row(sample.op, sample.outcome);
             fills += u64::from((sample.op, sample.outcome) == (Op::Fill, Outcome::Acked));
             samples.take(sample)
         };
@@ -271,23 +316,34 @@ impl Arm<'_> {
         });
         drop(ops);
         let ended = ended.and_then(|end_us| Ok((end_us, logged(storage).ok_or_else(unopened)?)));
+        let sampled = (counted, fills);
+        let ended =
+            ended.and_then(|read| mixed(name, rows, plan.population, sampled).map(|()| read));
         let (end_us, closed) = ended.map_err(|cut| unwritten(cut, samples.rows()))?;
-        samples.end(end_us)?;
-        self.left.closed.push(Closed {
-            span: Spanned {
-                phase: name,
-                length_us: end_us.saturating_sub(begin_us),
-                flight: Flight::default(),
-                rows: super::super::io2::tenure::Counted {
-                    completed,
-                    ..Default::default()
-                },
-                cpu_us,
-            },
+        let span = Spanned {
+            phase: name,
+            length_us: end_us.saturating_sub(begin_us),
+            flight: Flight::default(),
+            rows: counted,
+            cpu_us,
+        };
+        let closed = Closed {
+            span,
             fills,
             opened,
             closed,
-        });
+        };
+        Ok((closed, end_us))
+    }
+
+    /// Writes the rows that the loop of `closed` left staged into the stretch's samples file, closes the stretch's phase at `end_us`, the loop's end, and keeps the stretch. The rows' formatting takes time that no span measures: it stands behind each stretch's end and, for the capture span, behind the pass's unpaced end.
+    fn filed(&mut self, closed: Closed, end_us: u64) -> Result<u64, Cut> {
+        let samples = match closed.span.phase {
+            "journal-capture" => &mut self.left.capture,
+            _ => &mut self.left.journal,
+        };
+        samples.end(end_us)?;
+        self.left.closed.push(closed);
         Ok(end_us)
     }
 
@@ -304,7 +360,9 @@ impl Arm<'_> {
 
         let begin_us = self.now()?;
         self.left.journal.begin("load", begin_us, None)?;
-        self.timed(rig, volume, (tape.load(), Mode::Closed), ("load", begin_us))?;
+        let load = ("load", begin_us);
+        let (load, end_us) = self.timed(rig, volume, (tape.load(), Mode::Closed), load)?;
+        self.filed(load, end_us)?;
 
         // Both spans run over the paced rig of the one pass, which starts at the second span's opening reading.
         let outlast_us = after(0, plan.steady_s)?;
@@ -321,7 +379,8 @@ impl Arm<'_> {
             until_us: None,
         };
         let journal = ("journal", begin_us);
-        let end_us = self.timed(&mut paced, volume, (steady, replay), journal)?;
+        let (journal, end_us) = self.timed(&mut paced, volume, (steady, replay), journal)?;
+        self.filed(journal, end_us)?;
         Self::rest(&mut self.left.journal, end_us)?;
 
         let mut raised: Vec<Row> = Vec::new();
@@ -346,25 +405,26 @@ impl Arm<'_> {
             until_us: None,
         };
         let name = ("journal-capture", begin_us);
-        let closed = self.timed(&mut paced, volume, (&raised, replay), name);
-        let ended = closed.and_then(|end_us| {
-            let flight = pass.borrow_mut().close(end_us);
-            if let Some(closed) = self.left.closed.last_mut() {
-                closed.span.flight = flight;
-            }
-            self.finished(&mut paced, volume, &pass, end_us)
+        let looped = self.timed(&mut paced, volume, (&raised, replay), name);
+        // The log, the flight and the end of the span are taken ahead of the pass's end, and the span's rows are written behind it: their formatting takes time, which would count against the bound of the pass's end.
+        let ended = looped.and_then(|(mut closed, end_us)| {
+            closed.span.flight = pass.borrow_mut().close(end_us);
+            let ended = self.finished(&mut paced, volume, &pass, end_us);
+            let filed = self.filed(closed, end_us);
+            ended.and(filed.map(drop))
         });
         let pass = pass.into_inner();
         let left = &mut self.left;
         (left.units, left.pace_us, left.intact) = (pass.units(), pass.pace_us(), pass.intact());
         left.encode_us = pass.encode_us();
         left.pass_cut = pass.ended_early().cloned();
+        left.polls = pass.polls();
         ended?;
         let at_us = self.now()?;
         Self::rest(&mut self.left.capture, at_us)
     }
 
-    /// Runs the pass to its end with no pace, behind the capture span's close at `closed_us`: each turn reads the clock inside the run's limit and steps the owner's loop once. The pace leaves the stage's last units behind that close, and unpaced they are staged back to back, so a pass that has not ended at the first reading [`GAP_S`] or more behind `closed_us` is cut with its turn, ahead of the run's limit.
+    /// Runs the pass to its end with no pace, behind the capture span's close at `closed_us`: each turn reads the clock inside the run's limit and steps the owner's loop once. The pace leaves the stage's last units behind that close, and unpaced they are staged back to back, so a pass that has not ended at the first reading [`GAP_S`] or more behind `closed_us` is cut with its turn, ahead of the run's limit. The step that ends the pass is taken behind a reading inside the bound and can itself end past it, so the first reading behind the pass's end is held to the bound as well: a pass that ended at or past it is cut with the microseconds its end stands behind the span.
     fn finished<'s, 'a, G: Rig<'a>>(
         &self,
         paced: &mut G,
@@ -391,7 +451,14 @@ impl Arm<'_> {
             }
             ended.clear();
         }
-        Ok(())
+        let ended_us = self.now()?;
+        match ended_us < until_us {
+            true => Ok(()),
+            false => Err(Cut::new(format!(
+                "capture-end: the pass ended {} us behind the capture span, past {GAP_S} s",
+                ended_us.saturating_sub(closed_us)
+            ))),
+        }
     }
 }
 
@@ -416,6 +483,7 @@ pub(crate) fn measured<'a, S: Stand<'a>>(
         encode_us: None,
         intact: false,
         pass_cut: None,
+        polls: 0,
         cut: None,
     };
     let headed = |left: &mut Measured| -> Result<_, Cut> {

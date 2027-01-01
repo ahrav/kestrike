@@ -1,4 +1,6 @@
 //! The measured run of a journal tenure over the cell's simulated rig: the load and both spans with their samples and counts, the raised miss keys, and what stands a line down.
+//!
+//! The cases' schedule is synthetic: the run's clock is the cases' own and gains one step at each reading, so a span's length and a pass's pace are counts of readings and no time of the machine. Two things are read from the machine all the same: a stretch's processor time is the serving thread's own, and the patience of a rig whose patience is a time reads the machine's clock.
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -16,7 +18,7 @@ use super::super::cell::sim::Sim;
 use super::super::cell::state;
 use super::super::cell::tape::Tape;
 use super::super::io2::pass::{Flight, GAP_S, pace_us};
-use super::super::io2::tenure::{SHARE_PERCENT, Spanned, Stretch};
+use super::super::io2::tenure::{Counted, SHARE_PERCENT, Spanned, Stretch};
 use super::layout::FIRST_NS;
 use super::run::{Arm, Closed, Measured, Stand, measured};
 use super::tenure::Logged;
@@ -321,6 +323,13 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
         .map(|closed| (closed.span.rows.completed, closed.fills))
         .collect();
     assert_eq!(counts, [(8, 8), (8, 2), (8, 2)]);
+    let stated = |hits| Counted {
+        completed: 8,
+        hits,
+        ..Counted::default()
+    };
+    let by_outcome: Vec<Counted> = ran.closed.iter().map(|closed| closed.span.rows).collect();
+    assert_eq!(by_outcome, [stated(0), stated(4), stated(4)], "by outcome");
     let records: Vec<(u64, u64)> = (ran.closed.iter())
         .map(|closed| (closed.opened.records, closed.closed.records))
         .collect();
@@ -361,7 +370,7 @@ thread_local! {
     static READINGS: RefCell<Vec<Option<u64>>> = const { RefCell::new(Vec::new()) };
 }
 
-/// The tenure's clock stands still through the load and moves in both spans. A hook reads the clock's last sample ahead of each step of one stretch, in a run of its own for each: through the load every reading is the one the storage was built at, or none ahead of the clock's first sample, and through the span "journal", which no pass is in flight in, and through the span "journal-capture" the readings rise, by a nanosecond a step at the most. A span that ran over the rig itself, and not over the paced rig, would read the first reading at its every step.
+/// The tenure's clock stands still through the load and moves in both spans. A hook reads the clock's last sample ahead of each step of one stretch, in a run of its own for each: through the load every reading is the one the storage was built at, or none ahead of the clock's first sample, and through the span "journal", which no pass is in flight in, and through the span "journal-capture" the readings rise and never fall, and none lies above the first reading by more nanoseconds than the run counted polls of its paced rig. A span that ran over the rig itself, and not over the paced rig, would read the first reading at its every step.
 #[test]
 fn the_tenure_s_clock_stands_through_the_load_and_moves_in_both_spans() {
     let plan = plan();
@@ -382,9 +391,9 @@ fn the_tenure_s_clock_stands_through_the_load_and_moves_in_both_spans() {
         READINGS.with_borrow_mut(Vec::clear);
         let ran = clocked(&mut rig, &plan, TAPE, &now);
         assert!(ran.cut.is_none() && rig.hook.is_none(), "{:?}", ran.cut);
-        READINGS.take()
+        (READINGS.take(), ran.polls)
     };
-    let load = read(&whole.journal, "load");
+    let (load, _) = read(&whole.journal, "load");
     assert!(load.len() > 8, "premise: the load's steps: {}", load.len());
     let stood = |at: &Option<u64>| at.is_none_or(|at| at == FIRST_NS);
     assert!(
@@ -395,13 +404,12 @@ fn the_tenure_s_clock_stands_through_the_load_and_moves_in_both_spans() {
         (&whole.journal, "journal"),
         (&whole.capture, "journal-capture"),
     ] {
-        let span = read(file, "steady");
-        let stepped = (span.windows(2)).all(|pair| match (pair[0], pair[1]) {
-            (Some(from), Some(to)) => to == from || to == from + 1,
-            _ => false,
-        });
-        assert!(stepped, "{name}: a nanosecond a step at the most");
-        let moved = span.last().copied().flatten() > span.first().copied().flatten();
+        let (span, polls) = read(file, "steady");
+        let rose = (span.windows(2)).all(|pair| pair[0].is_some() && pair[0] <= pair[1]);
+        let last = span.last().copied().flatten();
+        let counted = last.is_some_and(|last| last <= FIRST_NS + polls);
+        assert!(rose && counted, "{name}: {polls} polls: {span:?}");
+        let moved = last > span.first().copied().flatten();
         assert!(moved && span.len() > 8, "{name}: {span:?}");
     }
 }
@@ -505,7 +513,7 @@ fn a_pass_that_stays_behind_the_capture_span_cuts_the_run_a_gap_behind_its_close
         at_us: u64::MAX,
         window_us: 0,
         hook: Some(|storage, _| {
-            std::mem::forget(storage.pool().capture_membership_lock().unwrap());
+            std::mem::forget(super::tenure_form::membership(storage.pool()).unwrap());
         }),
     };
     let (whole, _) = played(&plan, TAPE);
@@ -529,6 +537,82 @@ fn a_pass_that_stays_behind_the_capture_span_cuts_the_run_a_gap_behind_its_close
     assert!(!ran.intact && !ran.stands() && !ran.capture_stands());
 }
 
+/// The pass's end is held to its bound at the first reading behind it. A whole run counts its clock's readings: the last is the reading at which the second samples file closes, and the one ahead of it the first reading behind the pass's end. In a second run that reading alone lies the gap's length behind the reading before it, so the step that ended the pass was taken inside the bound and ended past it: the run is cut with the microseconds the pass's end stands behind the span, all three stretches closed, and no line of the run stands. A pass's end that is held to the bound ahead of each step alone lets that run stand.
+#[test]
+fn a_pass_whose_last_step_ends_past_the_gap_cuts_the_run() {
+    let plan = plan();
+    let tape = Tape::parse(TAPE).unwrap();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let run = |leap_at: u64| {
+        let mut sim = Sim::shaped(&arena, &plan.shape);
+        let (now, readings) = (Cell::new(FIRST_US), Cell::new(0u64));
+        let ran = measured(&mut sim, Dir::new().path(), &plan, &tape, || {
+            readings.set(readings.get() + 1);
+            let step = match readings.get() == leap_at {
+                true => GAP_S * 1_000_000,
+                false => STEP_US,
+            };
+            now.set(now.get() + step);
+            Some(now.get())
+        });
+        (ran, readings.get())
+    };
+    let (whole, readings) = run(0);
+    assert!(whole.stands() && whole.capture_stands(), "{:?}", whole.cut);
+    let (ran, _) = run(readings - 1);
+    let cut = ran.cut.as_ref().map_or("", |cut| cut.what.as_str());
+    let ended = cut.strip_prefix("capture-end: the pass ended ");
+    let behind = ended.and_then(|rest| rest.strip_suffix(" us behind the capture span, past 30 s"));
+    let behind_us = behind.and_then(|us| us.parse::<u64>().ok());
+    assert!(behind_us.is_some_and(|us| us >= GAP_S * 1_000_000), "{cut}");
+    assert_eq!(ran.closed.len(), 3);
+    assert!(ran.intact && !ran.stands() && !ran.capture_stands());
+}
+
+/// A span whose rows end as another mix than its tape states is cut at its close. The device fails the read of the span's first get, of a loaded key, and the get ends with no hit. The span plays its other rows to their ends, and the run is then cut with the span's name, the counts it sampled, one get failed and three hits, and the counts its rows state, four hits and none failed. Behind the load alone a stretch closed, and no line of the run stands. A span whose rows are counted and held to no mix closes with a hit short, and its lines stand.
+#[test]
+fn a_span_whose_rows_end_as_another_mix_than_its_tape_states_is_cut() {
+    let plan = plan();
+    let arena = plan.shape.arena(TestPlatform::heap(4096));
+    let (whole, _) = played(&plan, TAPE);
+    let now = Cell::new(FIRST_US);
+    let mut rig = Hooked {
+        sim: Sim::shaped(&arena, &plan.shape),
+        now: &now,
+        at_us: whole
+            .journal
+            .spanned("steady")
+            .expect("the span closed")
+            .begin_us,
+        window_us: 2_000,
+        hook: Some(|_, control| {
+            let fail = |read| control.fault(read, Fault::Status(DeviceStatus::Kernel(-5)));
+            control.ready(Stage::Execute).into_iter().for_each(fail);
+        }),
+    };
+    let ran = clocked(&mut rig, &plan, TAPE, &now);
+    assert!(rig.hook.is_none(), "premise: the hook ran");
+    let cut = ran.cut.as_ref().map_or("", |cut| cut.what.as_str());
+    let sampled = Counted {
+        completed: 8,
+        hits: 3,
+        failed: 1,
+        ..Counted::default()
+    };
+    let stated = Counted {
+        completed: 8,
+        hits: 4,
+        ..Counted::default()
+    };
+    let mixed = format!(
+        "journal: its rows ended as {sampled:?} with 2 fills acknowledged, and its tape states {stated:?} with 2"
+    );
+    assert_eq!(cut, mixed);
+    let names: Vec<&str> = ran.closed.iter().map(|closed| closed.span.phase).collect();
+    assert_eq!((names.as_slice(), rig.sim.stops), (&["load"][..], 2));
+    assert!(!ran.stands() && !ran.capture_stands());
+}
+
 /// The 95 percent rule's two sides, by the io2 case's rule for a span: a pass in flight for exactly 95 percent of the capture span holds it and its lines stand, a pass a microsecond of the span below that does not, and a microsecond of released time stands the span's lines down whatever its share. A span whose record count rose by another number than its acknowledged fills is not recorded, and its lines do not stand; for the load or the span "journal" that stands every line of the run down. A pass that did not run intact to its end stands the capture span's lines down alone, and a cut run every line. A stretch that did not close, or a samples file with a phase left open, stands down the lines it carries: the capture span's alone for the capture span and the second file, every line for the load and the first file.
 #[test]
 fn a_span_is_held_at_95_percent_in_flight_and_not_a_microsecond_below() {
@@ -543,7 +627,7 @@ fn a_span_is_held_at_95_percent_in_flight_and_not_a_microsecond_below() {
             phase,
             length_us: 2_000_000,
             flight,
-            rows: super::super::io2::tenure::Counted {
+            rows: Counted {
                 completed: 8,
                 ..Default::default()
             },
@@ -599,7 +683,7 @@ fn a_span_is_held_at_95_percent_in_flight_and_not_a_microsecond_below() {
     assert_eq!((whole.stands(), whole.capture_stands()), (false, false));
 }
 
-/// A tape the run cannot play cuts it ahead of the zeroing, with no driver attached and the tape's header alone in each samples file: a tape of another rate, a plan of another population than the tape's load, a plan whose steady rows the open section does not hold, a steady row that reads a key an earlier steady row filled, a shape that lacks a row's class, a volume whose payload does not hold the load and both spans' new keys, and a volume past its first 64 GiB. A volume of exactly 64 GiB is planned, and the zeroing refuses it for the rig's capacity. An open row behind the steady rows is not played and counts as no miss. A limit that passed ahead of the zeroing cuts the run there, with no log open.
+/// A tape the run cannot play cuts it ahead of the zeroing, with no driver attached and the tape's header alone in each samples file: a tape of another rate, a plan of another population than the tape's load, a plan whose steady rows the open section does not hold, a steady row that reads a key an earlier steady row filled, a shape that lacks a row's class, a steady row that reads a loaded key under another class of the shape than the key's fill, a volume whose payload does not hold the load and both spans' new keys, and a volume past its first 64 GiB. A volume of exactly 64 GiB is planned, and the zeroing refuses it for the rig's capacity. An open row behind the steady rows is not played and counts as no miss. A limit that passed ahead of the zeroing cuts the run there, with no log open.
 #[test]
 fn a_tape_the_run_cannot_play_cuts_it_ahead_of_the_zeroing() {
     let plan = plan();
@@ -650,6 +734,10 @@ fn a_tape_the_run_cannot_play_cuts_it_ahead_of_the_zeroing() {
     let hit = TAPE.replace("[0,\"get\",4,1,1]", "[0,\"get\",4,2,1]");
     assert_ne!(hit, TAPE, "premise: the row stands in the golden tape");
     assert_eq!(cut(&plan, &hit), unheld, "a steady row of a loaded key");
+    let other = TAPE.replace("[0,\"get\",4,1,1]", "[0,\"get\",4,0,1]");
+    assert_ne!(other, TAPE, "premise: the row stands in the golden tape");
+    let unfilled = "tape: a row reads a key under another class than its fill's";
+    assert_eq!(cut(&plan, &other), unfilled, "the shape's other class");
     let mut small = plan.clone();
     small.shape.bytes = 12 << 20;
     let short = cut(&small, TAPE);
