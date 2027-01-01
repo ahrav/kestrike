@@ -281,12 +281,21 @@ pub(super) fn write_new(path: &Path, bytes: &[u8], executable: bool) -> Result<(
     result.map_err(|e| at(path, e))
 }
 
+/// The variable that gives the session replay's test its instance. The test in the `kestrike` crate reads the same name.
+const REPLAY_SPEC: &str = "KESTRIKE_Q1_REPLAY_SPEC";
+
 /// A replay case's test starts Quint by the bare name `quint`, so `bin` under `directory` holds
 /// the shim of the selected binary and stands first on the case's `PATH`. A search path splits at
 /// each colon and quotes none: under a `directory` whose path holds one, `bin` would be no entry
 /// of `PATH`, and the search would miss the shim: it could start a `quint` of a piece of the split
 /// entry or of the inherited path, or find none. Such a `directory` is refused ahead of the
 /// making of `bin`.
+///
+/// The session replay's test takes its instance from [`REPLAY_SPEC`], set here to the `replay.qnt` staged in
+/// `directory` over any inherited value, so both of its batches read that file and the `session.qnt` staged beside it,
+/// the two texts whose digests the case's record holds. A direct run of the test with the variable unset reads the
+/// checkout's file. One with it set by hand reads the file it names and writes no record. `directory` is absolute: the
+/// test's process starts in another directory.
 fn replay_environment(
     quint: &OsStr,
     session: bool,
@@ -296,6 +305,13 @@ fn replay_environment(
     let mut environ = first_on_path(directory, "quint", &shim(quint, session), environ)?;
     environ::set(&mut environ, "CARGO_TERM_QUIET", "false".into());
     environ::remove(&mut environ, "TMPDIR");
+    if session {
+        environ::set(
+            &mut environ,
+            REPLAY_SPEC,
+            directory.join("replay.qnt").into(),
+        );
+    }
     Ok(environ)
 }
 
@@ -554,8 +570,21 @@ impl<'a> Runner<'a> {
         let status = Value::Integer(Integer::from(
             u64::try_from(status).map_err(|e| e.to_string())?,
         ));
+        let staged = |name: &str| {
+            let path = plain(name)?;
+            read_bounded(&directory, path, WORKING_INPUT_LIMIT, close)
+                .map_err(|e| at(&directory.join(path), e))
+        };
+        // The session replay's roster and the digest of its model come from this one read.
+        let mut model = None;
         let session = match (f.family.as_str(), f.command) {
-            ("session", Command::Replay | Command::Simulate) => {
+            ("session", Command::Replay) => {
+                let path = directory.join(super::session::MODEL);
+                let read = model.insert(staged(super::session::MODEL)?);
+                let text = str::from_utf8(read.bytes()).map_err(|e| at(&path, e))?;
+                super::SessionModel::new(text, &path).map_err(|e| e.0)?
+            }
+            ("session", Command::Simulate) => {
                 let model = loaded
                     .model("session")
                     .ok_or_else(|| format!("{}: the load holds no session model", f.name))?;
@@ -613,9 +642,10 @@ impl<'a> Runner<'a> {
         }
         let mut digests = Object::new();
         for (name, _) in &inputs {
-            let path = plain(name)?;
-            let read = read_bounded(&directory, path, WORKING_INPUT_LIMIT, close)
-                .map_err(|e| at(&directory.join(path), e))?;
+            let read = match model.take_if(|_| name == super::session::MODEL) {
+                Some(read) => read,
+                None => staged(name)?,
+            };
             digests.insert(name.as_str(), string(read.digest()));
         }
         record.insert("inputs", Value::Object(digests));

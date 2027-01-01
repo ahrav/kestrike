@@ -3,6 +3,7 @@
 //! The document holds the blob of `quint/saturation_check.py`,
 //! `f6c173a796d29deff4d3e1008380219940abc32e`, which the tests compare with the frozen module's blob.
 
+use super::super::keyops::tests::bound;
 use super::super::recorded_tests::control;
 use super::super::{CaseFields, DISPATCH};
 use super::*;
@@ -158,11 +159,9 @@ fn a_mutant_whose_part_the_table_lacks_refuses() {
 fn a_case_with_no_invariant_beside_no_tlc_step_or_recipe_needs_one_and_one_with_an_invariant_gets_the_verify_argv()
  {
     let needs = "saturation-probe: the saturation command needs an invariant";
-    let edits: [fn(&mut CaseFields); 6] = [
+    let edits: [fn(&mut CaseFields); 4] = [
         |f| (f.command, f.step) = (Command::Simulate, Some("next".into())),
         |f| (f.command, f.recipe) = (Command::Simulate, vec!["take".into()]),
-        |f| (f.command, f.step) = (Command::Replay, Some("next".into())),
-        |f| (f.command, f.recipe) = (Command::Replay, vec!["take".into()]),
         |f| f.temporal = Some("live".into()),
         |f| (f.temporal, f.step) = (Some("live".into()), Some(String::new())),
     ];
@@ -173,16 +172,14 @@ fn a_case_with_no_invariant_beside_no_tlc_step_or_recipe_needs_one_and_one_with_
             assert_eq!(got.unwrap_err().to_string(), needs);
         }
     }
-    for command in [Command::Simulate, Command::Replay] {
-        let case = probe(|f| (f.command, f.invariant) = (command, Some("safety".into())));
-        for got in both(&case) {
-            let argv = got.unwrap();
-            assert_eq!(
-                argv[argv.len() - 4..],
-                ["--invariant", "safety", "--init", "init"]
-            );
-            assert!(!argv.contains(&OsString::from("--step")));
-        }
+    let case = probe(|f| (f.command, f.invariant) = (Command::Simulate, Some("safety".into())));
+    for got in both(&case) {
+        let argv = got.unwrap();
+        assert_eq!(
+            argv[argv.len() - 4..],
+            ["--invariant", "safety", "--init", "init"]
+        );
+        assert!(!argv.contains(&OsString::from("--step")));
     }
 }
 
@@ -220,4 +217,59 @@ fn with_no_invariant_the_step_and_recipe_refusals_read_the_word_behind_the_argvs
             assert_eq!(got.unwrap_err().to_string(), format!("{prefix} {reason}"));
         }
     }
+}
+
+/// The family's last case and its one replay.
+fn replay() -> Case {
+    let listed = cases(None).unwrap();
+    let replays = |case: &&Case| case.fields().command == Command::Replay;
+    assert_eq!(listed.iter().filter(replays).count(), 1);
+    listed.last().unwrap().clone()
+}
+
+#[test]
+fn the_replay_has_a_replay_s_fields_the_argv_of_its_test_and_the_family_s_case_text() {
+    let replay = replay();
+    let fields = CaseFields {
+        command: Command::Replay,
+        family: "saturation".into(),
+        ..CaseFields::new("saturation-replay")
+    };
+    assert_eq!(replay.fields(), &fields);
+    let argv = [
+        "cargo",
+        "test",
+        "-p",
+        "kestrike",
+        "--test",
+        "storage_unit",
+        "--",
+        "--ignored",
+        "--exact",
+        "storage::checkpoint::tests::saturation_replay::generated_saturation_traces_replay",
+        "--nocapture",
+    ];
+    for got in both(&replay) {
+        assert_eq!(got.unwrap(), argv);
+    }
+    let (member, stated) = DISPATCH.stated(&replay).unwrap();
+    assert_eq!(member, "trace_bounds");
+    assert_eq!(
+        crate::json::line_sorted(&crate::json::Value::Object(stated)),
+        r#"{"log": {"BOUND": 52}, "settledByWrite": {"BOUND": 5}, "slots": {"BOUND": 30}, "stopped": {"BOUND": 17}}"#
+    );
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../quint");
+    let texts = DISPATCH.inputs(&replay, &source).unwrap();
+    let case =
+        "module saturationCase {\n  import saturation(BOUND = 8).* from \"./saturation\"\n}\n";
+    assert_eq!(texts[1], ("case.qnt".into(), case.into()));
+}
+
+#[test]
+fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
+    bound(
+        &replay(),
+        ("settledByWrite", FAMILY_NAME, "saturation.qnt"),
+        &["saturation.qnt", "case.qnt"],
+    );
 }

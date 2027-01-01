@@ -1,0 +1,17 @@
+history no-snapshot
+write A 0-3
+= A written=4 held=0 uses=4
+discard A 2
+= A written=3 held=0 uses=3
+write A 1
+= A written=3 held=0 uses=3
+zeros A 5
+= A written=4 held=0 uses=4
+discard A 6
+= A written=4 held=0 uses=4
+write A 2
+= A written=5 held=0 uses=5
+discard A 4-7
+= A written=4 held=0 uses=4
+discard A 0-1
+= A written=2 held=0 uses=2

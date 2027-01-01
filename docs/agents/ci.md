@@ -4217,8 +4217,11 @@ intended fault was reached and the expected outcome, abort guardrails, a
 restoration class and the prerequisites, a missing one reading `TBD - BLOCKS
 EXECUTION`. A prerequisite names the environment or a capability the runbooks
 mark blocked; the access a runbook step states for itself is the runbook's.
-Budgets stay null until the lead of the package's ticket sets them, with the
-reason in the package. The catalog's
+Packages share the budgets, and each stays null until the lead of a ticket that
+needs a value sets it in a reviewed change of the catalog, with the reason in a
+decision entry, as [the decision record](../DECISIONS.md) directs. A value that
+the lead sets serves the packages and does not by itself lift the readiness gate
+on budgets; what lifts that gate stands in its `lifts_when`. The catalog's
 `run_rule` states what every run obeys: what its filled package pins before any
 injection, when a phase failed to inject, and which observations grade a
 clause. An oracle text that leaves a precondition unnamed is decided by that
@@ -8954,13 +8957,52 @@ pull request that cites a mutation report, follow
   list. `admit` checks each entry against its record and compares no base
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
-- A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
-  before the next merge that touches the same Cargo package. Start the tool
-  from the checkout's top: its working directory is the tree it records, and
-  its record goes under `target/reproduce` of that directory unless
+- When a test fails in CI, start reproduction on the failing commit as
+  soon as the case is known. Use the workspace lab step described below
+  for a lab case and `bash scripts/tool.sh reproduce-test` for other
+  cases. Use a separate Cargo target directory. Finish the run before
+  the next merge that touches the same Cargo package, with one exception
+  for an unpublished batch.
+
+  The driver may publish an independent batch while that run is in progress
+  only under these conditions.
+
+  - The original failure was before publication. Its complete gate record
+    shows one failed case and no other failure. A gate stopped at the
+    first failure cannot qualify. The driver and an independent
+    reviewer identify the change in one unmerged pull request that explains
+    the failure. Record the failing commit, target, case, first log, cause,
+    reviewer and worker in the shared queue. Confirm that the tool started
+    on that commit with the required settings.
+    A queued request or a passing retry alone does not qualify.
+  - Hold that pull request, revisions of it and its dependents for the
+    result and the repair. The new batch excludes them and the offending
+    change. Compare the test, its fixtures and its selection with the
+    failing commit. All three must be unchanged.
+  - A fresh full gate passes on the exact new tip. Its first run executes
+    and passes the same case in the same target with the same build and
+    test settings. Record that evidence for each batch that uses this
+    exception. No short gate or isolated retry qualifies.
+
+  Keep every other publication hold. Uncertain causes, intermittent failures
+  and incomplete records still require the result before the next merge
+  that touches the package. If the case fails on a batch that excludes
+  the change, or if the diagnosis proves wrong, stop publication and
+  investigate. The driver collects the result even if the pull request
+  closes. A lab case needs its own result line as described below. Other
+  cases need a verdict of `reproduced` or `not reproduced`. Without the
+  required result, keep the package on hold. If the driver used the
+  exception and the tool reports `not reproduced`, hold the package until
+  the driver and reviewer recheck the cause and record their conclusion.
+  A diagnostic run gives no landing credit.
+
+  Start the tool at the checkout's top. It records the tree in its working
+  directory. Its record goes under `target/reproduce` there unless
   `--artifacts` names another. A start in a directory below the top ends as
   `rejected input: DIRECTORY is not the top level of its repository, TOP`
-  and makes no directory. In the PR, cite
+  and makes no directory. Cite the evidence on the pull request that caused
+  the failure. If the driver cannot identify one, cite it on the next pull
+  request that touches the package. Include
   the run's result line and, from its `artifact.json`, each of these members
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the
@@ -9063,7 +9105,7 @@ pull request that cites a mutation report, follow
   the step, and it runs the whole lane ahead of it, the builds and the
   suite among them; where a step ahead of the lab step fails, the lane
   ends there and the lab step does not run.
-  Cite in the PR the command, the count
+  Cite the command in the same place as the evidence above, with the count
   of runs, each exit status and the case's result line of each run in
   place of an `artifact.json`; a run that prints no result line for the
   case is no result.
@@ -9459,7 +9501,8 @@ exclusions. A row's `id` is its file name and its `kind` is `escape`,
   the name where that record has an earlier row; a row that changes several
   records names what the change does. The `id` holds no tracker number.
   A disagreement holds two distinct
-  `sources`, and once the lead of the ticket decides, `holds` (that decision) with
+  `sources`, and once the lead of the ticket decides, behind one read by a
+  reviewer of another model family, `holds` (that decision with its reason) with
   `corrected`, which reads `true` once the other text is corrected. An open
   disagreement holds neither.
 - An intake row's `evidence` supports its `cause` with a run or a file a
