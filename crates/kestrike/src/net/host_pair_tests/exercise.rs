@@ -264,7 +264,7 @@
 //! host, and the words of part 1 have run under no service manager. Part 1 has a second, orderly form,
 //! in which the case and its word send no signal of their own, which the paragraph behind the three
 //! parts states, and the step a third form that stops
-//! nothing, which the paragraph behind that one states.
+//! nothing ahead of the nomination, which the paragraph behind that one states.
 //!
 //! 1. On the owner's host, as root, the hold and then the kill, with `<i>` the unit's instance as `start`
 //!    and `stop` take it from the configuration's file name:
@@ -327,7 +327,7 @@
 //! It carries no former record: that record's newest end is the stopped child's, with the label
 //! `stopped`, which `check:former-owner` does not take.
 //!
-//! A third form of the step stops nothing, in the two cases of the profile
+//! A third form of the step stops nothing ahead of the nomination, in the two cases of the profile
 //! `owner-standby-takeover-unstopped`. The owner's case prints
 //! `owner serves and nothing was stopped: unit=U start volume=V incarnation=N serving_us=T` and sends no
 //! signal of its own and asks its unit nothing while the standby's case runs
@@ -335,8 +335,8 @@
 //! beside it. The standby's case has one waiting point, behind its readiness line and ahead of its one
 //! `nominate`. Where `KESTRIKE_NOMINATE_MINUTE` names a minute of UTC in the form `2026-12-31T18:40Z`,
 //! the case prints `standby waits for its minute: seconds=S`, waits until that minute begins, reads
-//! the clock once more, prints `nominate called: second=T`, that reading, and runs `nominate` only
-//! where it stands inside the minute: in that wait its
+//! the clock once more and, only where that reading stands inside the minute, prints
+//! `nominate called: second=T`, that reading, and runs `nominate`: in that wait its
 //! caller reads that the former owner's child still serves with no end, that both bindings stand and
 //! that the client's load writes. Where the word is unset or holds no character the case does not
 //! wait, and every line reads as with no such word. A value in another form is refused by the word's
@@ -355,12 +355,16 @@
 //! `observe: end volume=V incarnation=N label=L` and `observe: withdrawal=W`. At the end of its hold it
 //! looks for a child at work, holds behind that look that no later child of its host served, stops
 //! the unit with `stop-proven`, whose proof it prints, reads its record once more behind that proof,
-//! held against the child of its readiness line, and releases. A record that does not read at one of
-//! these reads, and one that no longer shows the child that served, end the case by name with the
-//! unit left as it stands. The look stands ahead of the stop
+//! held against the child of its readiness line, and releases. In the poll for the withdrawal a
+//! record that does not read ends the case by name with the unit left as it stands, and one that
+//! does not show the child that served waits out the hold and ends as a child with no end inside it.
+//! Inside the look an unread record shows no child, and 120 such looks end at `stop skipped`, by no
+//! name of the record. Behind the look a record that does not read, and one that no longer shows
+//! that child, end the case by name with the unit left as it stands; behind the proof they end it
+//! ahead of its release, with the unit stopped and its binding standing. The look stands ahead of the stop
 //! because the word refuses a stop where the record's newest child does not run, as between two
-//! children of the supervisor: the case reads its record a quarter of a second apart, for 30 s at the
-//! most, until the newest child has no end and its process runs, and prints
+//! children of the supervisor: the case reads its record a quarter of a second apart, for 120 pauses
+//! at the most, until the newest child has no end and its process runs, and prints
 //! `observe: child at work ahead of the stop: volume=V incarnation=N pauses=P`, the count of the
 //! pauses it asked for and no measured time. Where none comes it
 //! runs no `stop-proven`, prints
@@ -369,8 +373,9 @@
 //! own, the manager's `SIGTERM` as in the orderly form,
 //! and it ends the child the supervisor started behind the withdrawal, which
 //! parks or waits as a standby and, with no IOMMU, holds the mark of the boot until then.
-//! A cycle of this form counts where the case `check` ends at 0, its `RESULT` line's `ok` is true and
-//! its `FORMER` line stands, under `KESTRIKE_NOMINATED_LINE`, the carried copy of the standby's
+//! A cycle of this form counts where the case `check` ends at 0, its `RESULT` line's `ok` is true,
+//! its `FORMER` line stands and neither case of the owner's side, the owner's and the standby's,
+//! failed, under `KESTRIKE_NOMINATED_LINE`, the carried copy of the standby's
 //! `nominate` line, which states the form: a rule that failed gives `ok` false and by itself fails no
 //! case. The former owner's record is then required (`check:former-owner`: no record, one that does not
 //! read, an end of the former open's run under another label, that run with no withdrawal label of its
@@ -380,6 +385,8 @@
 //! incarnation of the serving owner's open, the former line's `active=` is the former open's volume,
 //! its `owner=` is its `host=` and the `H` of `witness=G.H.E`, and its `version=` and the report's
 //! `ended=` each stand below `owned=`, each a number above 0. `attempts=` is compared with nothing.
+//! The shard line is held to a volume, a host and a version, and to no child or cycle: the run's order
+//! gives each cycle files of its own.
 //! Between `version=` and `ended=` the rule holds no order: by the caller's premise both are reads
 //! between the end's write and the takeover's, one on each host, and the store orders neither against
 //! the other; the rule itself holds `version=` below `owned=` and nothing of what withdrew the child.
@@ -392,13 +399,15 @@
 //! sends its HELLOs at the start of those 5 s and no further one, so the host is not asked for all of
 //! them. `check:former-served` fails a check that this owner answered with a hit, a miss, a mismatch or
 //! a part of an object that was handed out in its order; `check:former-unsent` fails one whose GET the
-//! client's own side refused, which asked that owner nothing; and `check:former-session` fails one
-//! whose session opened and whose GET had a refusal or no answer, since the owner takes a CONFIRM and
-//! sends each reply of a handshake only while it serves. A refusal and silence with no session pass.
-//! Ahead of the request the result stands as `check:former-unjudged`, which a request that unwinds
-//! leaves. The line
+//! client's own side refused or whose opening sent no HELLO, which asked that owner nothing; and
+//! `check:former-session` fails one that took a reply of a handshake, a session that opened or a
+//! CHALLENGE alone, and whose GET had a refusal or no answer, since the owner takes a CONFIRM and
+//! sends each reply of a handshake only while it serves. Silence with no such reply passes; a refusal
+//! comes only behind a session that opened, and fails. Ahead of the request a result that passed
+//! stands as `check:former-unjudged`, which a request that unwinds leaves, and a check that failed
+//! keeps its own fact. The line
 //! `FORMER {...}`, behind the result's in the same write, keeps each end apart with the session's
-//! state, and says in words where a session opened and no request was served. No listener and the
+//! state, and says in words where the owner answered a handshake and no request was served. No listener and the
 //! limit are one observation for this client, silence. A child of the former host that waits as a
 //! standby turns no session table, and one that parks holds a stopped port.
 //!
@@ -435,7 +444,7 @@
 //! wrote started the takeover, or the run cannot tell from its records which of the two the wait took
 //! first; what the nomination did is the designation, the witness and the fence. A cycle counts only
 //! where the former owner's processes are ended and its unit is held stopped ahead of `nominate` and
-//! through the cycle's release, as part 1 does; a cycle of the third form counts by `check` alone, as
+//! through the cycle's release, as part 1 does; a cycle of the third form counts as
 //! its paragraph states. No rule of `check` shows the first: a counted cycle of it carries
 //! no former record, since the record of an owner that was killed with its supervisor holds no end.
 //! Where a record is carried, `check:former-owner` holds an owner that stood down under its supervisor,
@@ -477,6 +486,10 @@
 //!   nomination does is the designation, the witness and the fence.
 //! - The report line of `nominate`,
 //!   `nominate volume=V incarnation=N serving_us=T witness=G.H.E ended=S1 owned=S2`.
+//! - Under the third form: the premise line of `nominate --former-runs`, which states in the place of
+//!   its clause on the loss that nothing was done on the former owner's host; the line
+//!   `shard version=S owner=H attempts=E host=H0 active=V` that the owner's case printed behind the
+//!   withdrawal; and the `FORMER` line of `check`, behind its `RESULT` line.
 //! - For each owner host that stands attached, its registrant file, `registrant` of its state directory:
 //!   the line its owner printed at its last accepted open,
 //!   `registrant volume=<id> incarnation=<n> local=<d> own=<d> holder=<d>`, with the digests of the pair
@@ -644,7 +657,8 @@
 //! Each outcome prints one line, `observe: restart: ...`, with the child's incarnation and its end.
 //! Where the cycle is not met the case asks the unit's stop once, through `stop`, sends no signal,
 //! reads the record once more behind the stop, prints `observe: restart: the cycle is not met: ...;
-//! the unit is stopped` and fails with that line; its marker of exclusive use stays, and the
+//! the unit's stop was asked and ended at status N`, or `ended with no status`, and fails with that
+//! line; its marker of exclusive use stays, and the
 //! hold-device runbook (`docs/runbooks/failover/RB-hold-device.md`) restores the host. What the case
 //! cannot hold: the supervisor's backoff behind a child that did not serve is 2 s here, so a start can
 //! begin ahead of the case's stop. The line then names it, `a start stands behind the start that was
@@ -729,7 +743,8 @@
 //!
 //! Two more ignored cases run the step `successor` of a takeover's cycle, one on each owner host, as
 //! root: the cases of the profile `owner-standby-takeover`, whose role `standby` starts once the role
-//! `owner` printed its readiness line. A third, the last of the list below, runs the owner's part in its
+//! `owner` printed its readiness line. A third, the list's bullet of the profile
+//! `owner-standby-takeover-orderly`, runs the owner's part in its
 //! orderly form. Each takes `KESTRIKE_OWNER_BINARY`, `KESTRIKE_OWNER_CONFIG`,
 //! `KESTRIKE_OWNER_BIND` and `KESTRIKE_OWNER_STATE` of its own host as the cases above do, and
 //! `KESTRIKE_OWNER_AHEAD_OF_BIND` where it is set, reads its
@@ -5336,7 +5351,8 @@ fn stop_asked(status: Option<i32>) -> String {
 }
 
 /// The line of an end where the cycle is not met behind the kill's marker, outside the follower's own:
-/// `phase` is `kill` or `restart`, `what` the reading that ended the cycle, and `stop` the status of
+/// `phase` is `kill`, `restart` or, from the standby's case of the form with no stop, `nominate`,
+/// `what` the reading that ended the cycle, and `stop` the status of
 /// the one stop that the case asked of its unit.
 fn unmet_line(phase: &str, what: &str, stop: Option<i32>) -> String {
     let asked = stop_asked(stop);

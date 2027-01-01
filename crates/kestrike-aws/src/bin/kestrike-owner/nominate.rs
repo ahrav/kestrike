@@ -18,7 +18,7 @@
 //!   witness expired, writes the takeover fence of that owner over the configured listing
 //!   (`Config::listing`), with its two settle times of 300 s waited whole. It ends at 0
 //!   once the supervisor's record of the state directory shows a child that serves, and prints that child
-//!   with the versions of its two reads of the shard's record (`STORE-ORDERS` of the lab door's module).
+//!   with the versions of its two reads of the shard's record (`STORE-ORDERS` of `host::nominate`).
 //!   With `--former-runs` the premise line holds [`RUNS`] and the limit line goes on with [`UNSHOWN`].
 //! - `shard --config FILE`: the open of the configuration's table and one read of the shard's record
 //!   through it (`lab_shard`), printed with the configuration's own host and the record's active
@@ -68,7 +68,9 @@
 //!   of its first write. Behind its attach record the nomination reads that incarnation again at each
 //!   look of its wait for the pair, and the shard's owner and active volume at each later read of the
 //!   target: a read that ends it there prints the same line behind what the nomination had written, the
-//!   attach record at the least and, behind a retry, as much as the end of the owner's attach entry.
+//!   attach record at the least, behind a retry as much as the end of the owner's attach entry, and at
+//!   the read once the child serves all that a nomination writes: that read ends the word at status 1
+//!   behind the mark, the takeover's commit and a serving child.
 //!   The line does not say which read printed it.
 //! - WAITS-HAVE-NO-BOUND: the word waits for the pair the standby's owner enrolls and for a child that
 //!   serves with no bound of its own, at looks a quarter of a second apart. Beside a host on which no
@@ -199,7 +201,8 @@ S2 once this host's child serves, kept where the record names this host owner an
 while a record that holds another active volume than this host's at that read ends the nomination by \
 the volume's line, and \
 a nomination that found the mark standing wrote no end and prints `ended=none`. Either reads `none` as \
-well where the store did not answer that read, which ends no nomination whose work is done; the \
+well where that read gave no value, by no answer, a timeout or the class's own error, which ends no \
+nomination; the \
 client's check of the store's order turns a `none` down. The end writes the volume's record and \
 then writes the shard's record back, and S1 is read behind both by the word's own order: a version \
 is one record's own counter, so S1 stands at or above the write-back's and says nothing of the \
@@ -212,13 +215,16 @@ waits for the pair and for the service with no bound of its own, and its caller'
 deadline ends it. Behind its attach record it reads the incarnation again at each look of its wait \
 for the pair, and the shard's owner and active volume at each later read of the target: a read that ends \
 it there prints the line of the check ahead of the first write, or names the owner the record came to \
-hold, behind what the nomination had written, the attach record at the least and, behind a retry, as \
-much as the end of the owner's attach entry. The line does not say which read printed it: behind the \
+hold, behind what the nomination had written, the attach record at the least, behind a retry as \
+much as the end of the owner's attach entry, and at the read once this host's child serves all that \
+a nomination writes: that read ends the word at status 1 behind the mark, the takeover's commit and \
+a serving child. The line does not say which read printed it: behind the \
 volume's or the incarnation's line a cycle is untouched only where the volume's record holds no \
 attach entry of this host, and is discarded otherwise as behind a nominate that stops.
 A cycle counts only where the former owner's processes are ended and its unit is held stopped ahead of \
 nominate and through the cycle's release, or, under --former-runs, where the client's case of that \
-form ends at 0 with `ok` true on its RESULT line and its FORMER line standing. One nominate runs at a time over a state directory: a \
+form ends at 0 with `ok` true on its RESULT line and its FORMER line standing and neither case of \
+the owner's side, the owner's and the standby's, failed. One nominate runs at a time over a state directory: a \
 second replaces the watermark log of the first, which then ends on that log behind whatever it had \
 written. A nominate that stops behind the end of the owner's attach \
 entry, or whose write ends unknown, ends the cycle. A mark that committed behind an unknown answer \

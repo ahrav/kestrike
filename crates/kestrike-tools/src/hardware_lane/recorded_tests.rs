@@ -53,7 +53,7 @@ pub(crate) const MANIFEST: (&str, &str) = (
 /// envelope themselves where they read the row as supported, so they replay over these bytes; the
 /// one row of the role `host` of `prerequisites` is a sum of seconds, and the case that holds it
 /// adds what the two cases count.
-pub(crate) const REPLAYED: &str = "250df70a9ab8a649d2495ab7208f40c0d7ee97d7";
+pub(crate) const REPLAYED: &str = "8be2c210fbc9cd5268642c1d8b8d12b69d91125e";
 
 /// The SHA-256 of the manifest's bytes at [`COMMIT`].
 pub(crate) const MANIFEST_SHA256: &str =

@@ -100,9 +100,11 @@
 //!   so it lies above the first version and at or below the second: the store's counter orders the end
 //!   ahead of the takeover with no clock of either host. Both are versions of reads and no commit's own
 //!   version, and a nomination that found the mark standing wrote no end and keeps no first read. A
-//!   read of the two that the store does not answer gives no version and ends no nomination, whose
-//!   work is done by then: the report holds none for it, and every other failure of such a read ends
-//!   the nomination.
+//!   read of the two that gave no value, by no answer, a timeout or the class's own error, gives no
+//!   version and ends no nomination: the report holds none for it, as its `ended=` does for a mark
+//!   that stood and its `owned=` for a record that names another owner, and every other failure of
+//!   such a read ends the nomination. On such a read at the service `owned` returns ahead of its hold
+//!   of the active volume.
 //! - CANDIDATE-STATED: no agent of a lab host seals a report, so the candidate report the census reads is
 //!   one the nomination states ([`candidate`]): its writer is the standby's host, its recovery gauge shows
 //!   one free slot, and every other gauge reads unavailable. It is no observation of a host.
@@ -351,8 +353,8 @@ type Stated<'f> = (
 /// `peers`, the pair's two hosts with the owner's first (FENCE-STATED): the end of that owner's attach
 /// entry, then, behind two listings a settle time apart, its mark. It writes nothing and waits for nothing
 /// where the volume's record holds that owner's mark. Returns the version of the shard's record read
-/// right behind the end's return (STORE-ORDERS), and `None` where the mark stood and where the store
-/// did not answer that read.
+/// right behind the end's return (STORE-ORDERS), and `None` where the mark stood and where that read
+/// gave no value.
 ///
 /// # Errors
 ///
@@ -417,9 +419,9 @@ fn fenced<S: Store, L: WatermarkLog>(
     Ok(ended)
 }
 
-/// A read of the shard's record that the report alone takes (STORE-ORDERS): `None` where the store did
-/// not answer, which ends no nomination whose work is done and gives the report no version, and the
-/// read's error for every other failure.
+/// A read of the shard's record that the report alone takes (STORE-ORDERS): `None` where the read gave
+/// no value, by no answer, a timeout or the class's own error, which ends no nomination and gives the
+/// report no version, and the read's error for every other failure.
 fn for_report<T>(read: Result<T, StoreError>) -> Result<Option<T>, Unnominated> {
     match read {
         Ok(read) => Ok(Some(read)),
