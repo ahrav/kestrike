@@ -744,13 +744,22 @@ fn standing(dir: &Path) -> Result<Standing, String> {
 /// opens the directory once.
 fn walked(
     root: &Path,
+    holds: impl FnMut(&Path, &Standing) -> Result<(), String>,
+) -> Result<(), String> {
+    walked_by(root, standing, holds)
+}
+
+/// [`walked`] with `read` as the reader of a directory.
+fn walked_by(
+    root: &Path,
+    read: impl Fn(&Path) -> Result<Standing, String>,
     mut holds: impl FnMut(&Path, &Standing) -> Result<(), String>,
 ) -> Result<(), String> {
     let mut chain: Vec<&Path> = root.ancestors().collect();
     chain.reverse();
     chain
         .into_iter()
-        .try_for_each(|dir| holds(dir, &standing(dir)?))
+        .try_for_each(|dir| holds(dir, &read(dir)?))
 }
 
 fn kept(dir: &Path, read: &Standing, users: Users) -> Result<(), String> {
@@ -1237,9 +1246,21 @@ impl Scratch {
         case: &str,
         names: &'static [&'static str],
     ) -> Result<Self, String> {
+        Self::beneath_by(root, users, info, case, names, standing)
+    }
+
+    /// [`Scratch::beneath`] with `read` as the reader of a directory.
+    fn beneath_by(
+        root: &Path,
+        users: Users,
+        info: &[u8],
+        case: &str,
+        names: &'static [&'static str],
+        read: impl Fn(&Path) -> Result<Standing, String>,
+    ) -> Result<Self, String> {
         let mounts = mounts(info)?;
         let mut above: Option<Standing> = None;
-        walked(root, |dir, read| {
+        walked_by(root, read, |dir, read| {
             kept(dir, read, users)?;
             admitted(&mounts, read.mount, dir)?;
             above
@@ -1397,26 +1418,55 @@ fn the_one_record_of_a_mount_gives_its_kind() {
     }
 }
 
+/// The reader plants the mode of `sticky` and the mount of `inner` in it, and
+/// `other` has a record of an admitted kind, so the two levels' mounts alone
+/// refuse `inner`. The fixture then makes nothing there.
 #[test]
 fn a_scratch_level_on_another_mount_is_refused_directly_below_a_sticky_one_others_can_write() {
-    let read = |mode, mount| Standing {
-        owner: 0,
-        mode: libc::S_IFDIR | mode,
-        mount,
+    let scratch = Scratch::new("crossed", &["sticky/inner", "sticky"]);
+    let sticky = scratch.dir.join("sticky");
+    let inner = sticky.join("inner");
+    for dir in [&sticky, &inner] {
+        fs::DirBuilder::new().mode(0o700).create(dir).unwrap();
+    }
+    let mut info = mount_info().unwrap();
+    let other = mounts(&info).unwrap().iter().map(|mount| mount.id).max();
+    let other = other.expect("premise: the table holds a mount") + 1;
+    info.extend_from_slice(format!("{other} 1 0:99 / / rw - ext4 /dev/x rw\n").as_bytes());
+    let (own, users) = (mount_id(&inner).unwrap(), Users::read().unwrap());
+    let made = |mode, mount| {
+        let read = |dir: &Path| {
+            let mut read = standing(dir)?;
+            if dir == sticky {
+                read.mode = libc::S_IFDIR | mode;
+            } else if dir == inner {
+                read.mount = mount;
+            }
+            Ok(read)
+        };
+        Scratch::beneath_by(&inner, users, &info, "crossed", &[], read).map(drop)
     };
-    let dir = Path::new("/tmp/private");
+    let pinned = UNIX_EPOCH + Duration::from_secs(86_400);
+    let held = fs::File::open(&inner).unwrap();
     for mode in [0o1777, 0o1775] {
+        assert_eq!(made(mode, own), Ok(()), "{mode:o}");
+        held.set_modified(pinned)
+            .expect("premise: the case sets its directory's time");
         assert_eq!(
-            held_to(&read(mode, 7), dir, &read(0o700, 8)),
-            Err(
-                "premise: \"/tmp/private\" stands on the way to the scratch root on another mount \
-                 than the sticky directory above it, which its group or others can write"
-                    .to_owned()
-            ),
+            made(mode, other),
+            Err(format!(
+                "premise: {inner:?} stands on the way to the scratch root on another mount than the \
+                 sticky directory above it, which its group or others can write"
+            )),
             "{mode:o}"
         );
+        assert_eq!(
+            held.metadata().unwrap().modified().unwrap(),
+            pinned,
+            "an entry was created in the refused directory"
+        );
     }
-    assert_eq!(held_to(&read(0o1755, 7), dir, &read(0o700, 8)), Ok(()));
+    assert_eq!(made(0o1755, other), Ok(()));
 }
 
 #[test]
