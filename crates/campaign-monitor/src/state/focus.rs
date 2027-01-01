@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use super::nav::Mark;
 use super::search::JobQuery;
 use super::{App, Tab};
-use crate::snapshot::JobState;
+use crate::snapshot::{FailureGroup, JobState};
 use crate::tui::text::prefix;
 
 /// Back-stack entries kept; a deeper drill-down drops the oldest.
@@ -61,13 +61,17 @@ pub(crate) enum Target {
 /// from the target, so jobs that join or leave the target follow it. `f`
 /// clears it, as does Esc on Jobs once the Jobs query is empty; `^o`
 /// restores the focus that was active before the drill-down. The Jobs
-/// title shows `label` after the row count; a signal's `label` is its
-/// title in the snapshot that `jobs` comes from.
+/// title shows `label` after the row count; a signal's or a group's `label`
+/// names it as the snapshot that `jobs` comes from does.
 #[derive(Debug, Clone)]
 pub struct Focus {
     pub(crate) label: String,
     target: Target,
     pub(crate) jobs: BTreeSet<String>,
+}
+
+fn group_label(group: &FailureGroup) -> String {
+    format!("{} in {}", group.kind, group.profiles.join(","))
 }
 
 /// A drill-down's return point: the tab left, its selected item, and the
@@ -127,8 +131,8 @@ impl App {
         self.focus = active;
     }
 
-    /// Resolves `focus` against the snapshot shown: its jobs and, for a
-    /// signal, its key and its label. Where a signal's key is gone, the
+    /// Resolves `focus` against the snapshot shown: its jobs, the label of a
+    /// signal or a group, and a signal's key. Where a signal's key is gone, the
     /// first row of its detector that names one of the jobs of the last
     /// match takes its place; where none does, the focus keeps its key, its
     /// label and its jobs.
@@ -149,6 +153,12 @@ impl App {
             };
             key.clone_from(&keys[row]);
             focus.label.clone_from(&d.signals[row].title);
+        }
+        if let Target::Group { key } = &focus.target {
+            let keys = &d.keys[Tab::Findings.index()];
+            if let Some(row) = keys.iter().position(|row| row == key) {
+                focus.label = group_label(&d.snapshot.failure_groups[row]);
+            }
         }
         if let Some(jobs) = self.resolve(&focus.target) {
             focus.jobs = jobs;
@@ -264,7 +274,7 @@ impl App {
             }),
             Tab::Findings => self.groups().get(selected).map(|group| {
                 (
-                    format!("{} in {}", group.kind, group.profiles.join(",")),
+                    group_label(group),
                     Target::Group {
                         key: d.keys[Tab::Findings.index()][selected].clone(),
                     },

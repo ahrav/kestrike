@@ -1483,6 +1483,34 @@ fn a_drilled_failure_group_follows_a_finding_added_in_a_later_snapshot() {
     assert_eq!(listed, vec![id(1), id(2)]);
 }
 
+/// A group is opened while it holds one profile, and the next snapshot adds
+/// a finding of a second. Rejects a title that names the first profile alone
+/// over the jobs of both.
+#[test]
+fn the_label_of_an_opened_failure_group_follows_its_profiles() {
+    let mut app = Monitor::new();
+    let jobs = vec![settled(1, "p", "violation"), settled(2, "q", "violation")];
+    let first = vec![group("violation", "02aa", &[format!("{}-0001", id(1))])];
+    app.feed(with_groups(jobs.clone(), first), Duration::ZERO);
+    app.tab = Tab::Findings;
+    press(&mut app, KeyCode::Enter);
+    let label = |app: &App| app.focus.as_ref().unwrap().label.clone();
+    assert_eq!(label(&app), "violation in p");
+    let mut both = group(
+        "violation",
+        "02aa",
+        &[format!("{}-0001", id(1)), format!("{}-0001", id(2))],
+    );
+    both["profiles"] = json!(["p", "q"]);
+    app.feed(with_groups(jobs.clone(), vec![both]), Duration::ZERO);
+    assert_eq!(
+        (label(&app).as_str(), app.listed.len()),
+        ("violation in p,q", 2)
+    );
+    app.feed(with_groups(jobs, Vec::new()), Duration::ZERO);
+    assert_eq!(label(&app), "violation in p,q", "a group that is gone");
+}
+
 #[test]
 fn n_on_the_last_matching_row_wraps_to_the_first_match() {
     let mut app = profiles(5);
