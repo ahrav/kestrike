@@ -272,18 +272,17 @@
 //! and does not wait for it, since its process id may by then name another process; a signal sent ahead
 //! of that look stays sent. One look fails with the command still the tool's to end: a look that reads
 //! a wait status which is no end, as the kernel reports the stop of a command that asked to be traced
-//! to its parent. Behind that look, and at no other point, the tool sends a fourth signal: it kills
-//! that command by its id with SIGKILL, waits for its end and takes the fault's road. That wait is a
-//! blocking wait: until the kernel reports the command's end, the tool looks at no other command,
-//! sends none a signal, reads no stop signal and copies no output, so it can keep the other streams
-//! and the handling of a stop from their turn. Where the kernel refuses that SIGKILL, or that wait
-//! fails, the tool does not wait for the command further and leaves it as it stands. A refused
-//! SIGKILL gets no line of a signal that could not be sent: in a pass the fault's line gives the
-//! command's wait status, says that the tool could not end the command and gives the system's
-//! error, and names neither SIGKILL nor which of the two failed, the send or the wait; in the
-//! wait behind a fault, where a look's error is dropped, it gets
-//! no line at all.
-//! Where the kernel refuses a stop signal or the fault's SIGTERM that the tool sends a command, the tool
+//! to its parent. Behind that look, and at no other point, the tool sends a fourth signal: it sends
+//! that command SIGKILL by its id and takes the fault's road. It keeps the command and never blocks in
+//! a wait for it: in the wait behind the fault it looks at the command as at every other, so each
+//! other command gets its SIGTERM and a stop signal reaches it meanwhile. The kernel reports the
+//! command's end only once each of its other threads that the tool traces has been waited for, so each
+//! look asks for those threads too, by the ids that `/proc` lists. The command gets no further signal.
+//! Where the kernel refuses that SIGKILL, the tool waits for the command all the same and ends once
+//! the command ends by another cause; it sets no bound of its own on that wait, and a caller that
+//! needs one keeps a time limit of its own. In a pass the fault's line gives the command's wait status
+//! and says whether the tool killed the command.
+//! Where the kernel refuses a stop signal, the fault's SIGTERM or that SIGKILL, the tool
 //! writes one line on standard error that names the signal, the command and the error, does not
 //! make that send again, and waits for the command as before. The fault's SIGTERM is a send of its
 //! own: it goes to each command that still runs, also to one that a stop signal of that number
@@ -441,12 +440,12 @@ mod linux {
         Fault(String),
     }
 
-    /// The exit status of an ended command: its code, or 128 plus the number of the signal that ended it.
-    fn status_of(status: ExitStatus) -> i32 {
+    /// The exit status of a command whose wait status is `status`: its code, 128 plus the number of the
+    /// signal that ended it, or `None` for a status that is no end, as of a command that stopped.
+    pub(super) fn status_of(status: ExitStatus) -> Option<i32> {
         status
             .code()
             .or_else(|| status.signal().map(|signal| 128 + signal))
-            .expect("an ended command has a code or a signal")
     }
 
     /// Sends `signal` to `child` by its process id and returns the kernel's answer: an error where
@@ -470,8 +469,9 @@ mod linux {
         }
     }
 
-    /// Sends `signal` to `child`, the call of `program` that runs, as [`send`] does, and writes one
-    /// line to standard error where the kernel refuses the send. The caller records a stop signal as
+    /// Sends `signal` to `child`, the call of `program` that runs, through `send`, which is [`send`] in
+    /// a run of the tool, writes one
+    /// line to standard error where the kernel refuses the send, and returns whether it took it. The caller records a stop signal as
     /// sent either way, so a refused stop is said once and is not tried again as the stop; the
     /// fault's SIGTERM is a send of its own, made whatever went to the call ahead of it. The tool
     /// waits for the call as it does behind a send that the kernel took. The line is written while
@@ -481,12 +481,19 @@ mod linux {
     /// first that the tool records. It can be that during the line of a refused SIGTERM of the
     /// fault. The line of a refused stop signal is written behind the stop it names, and a stop
     /// signal that arrives during it is read by no step and goes to no call.
-    fn signalled(child: &Child, signal: i32, program: &str) {
-        if let Err(error) = send(child, signal) {
+    fn signalled(
+        child: &Child,
+        signal: i32,
+        program: &str,
+        send: &impl Fn(&Child, i32) -> io::Result<()>,
+    ) -> bool {
+        let sent = send(child, signal);
+        if let Err(error) = &sent {
             say(&format!(
                 "{NAME}: cannot send signal {signal} to {program}: {error}\n"
             ));
         }
+        sent.is_ok()
     }
 
     /// The file that the calls of one stream or of one listing share, where the tool ends an open last
@@ -527,15 +534,23 @@ mod linux {
     /// leaves open is ended ahead of the next.
     pub(super) type Chain = (Vec<Command>, Option<Shared>);
 
+    /// The call of a chain that runs, with whether a stop signal has gone to it and whether the tool
+    /// has read a stop of it that is no end, behind which it only waits for the call's end.
+    struct Call {
+        child: Child,
+        sent: bool,
+        halted: bool,
+    }
+
     /// One chain of calls while [`ended`] runs it: the calls still to start, the file in which an open
     /// last line is ended ahead of each start, the program of the call
-    /// started last, the call that runs with whether a stop signal has gone to it, and the first status
+    /// started last, the call that runs, and the first status
     /// above 0 of the calls that have ended.
     struct Running<'c> {
         left: IterMut<'c, Command>,
         shared: Option<&'c Shared>,
         program: String,
-        child: Option<(Child, bool)>,
+        call: Option<Call>,
         status: i32,
     }
 
@@ -549,88 +564,107 @@ mod linux {
                 let child = call.spawn().map_err(|error| {
                     End::Fault(format!("cannot start {}: {error}", self.program))
                 })?;
-                self.child = Some((child, false));
+                self.call = Some(Call {
+                    child,
+                    sent: false,
+                    halted: false,
+                });
             }
             Ok(())
         }
 
         /// Sends the call that runs the stop signal `stopped`, where one stands recorded and none has
-        /// gone to that call, and then looks whether the call has ended: its status where it has, and
+        /// gone to that call, through `send`, and then looks whether the call has ended, with no wait:
+        /// its status where it has, and
         /// `None` where it runs or the chain holds no call. A call that has ended, and a call whose
         /// look failed, leaves the chain: the failed look leaves the child's state unknown, and where
         /// the kernel has reaped it, its id may name another process, so nothing is sent to it behind
-        /// that look. A look that reads a wait status which is no end, as the stop of a command
-        /// that asked to be traced, is a failed look too, behind the kill and the wait that
-        /// [`halted`] states. A stop signal that this look sent went out ahead of it; one that the kernel
+        /// that look. A stop signal that this look sent went out ahead of it; one that the kernel
         /// refused is recorded as sent all the same, behind one line, as [`signalled`] states.
-        fn look(&mut self, stopped: Option<i32>) -> io::Result<Option<ExitStatus>> {
-            let Some((child, sent)) = &mut self.child else {
+        ///
+        /// A look that reads a wait status which is no end is a failed look whose call stays. The
+        /// kernel reports such a status to the tool's wait for a command that asked to be traced, whose
+        /// stops are its parent's to read. The look sends that call SIGKILL by its id, which names it
+        /// still, since a stop is read and no end, and returns the error with no wait for the end. A
+        /// kill that the kernel refuses is said in one line, as every refused signal. Each later look
+        /// at the call sends nothing and asks [`collected`] for the call's end: the standard library
+        /// keeps the first status its wait returns as the child's end and waits no further. The call
+        /// leaves the chain once that end is read or the question fails.
+        fn look(
+            &mut self,
+            stopped: Option<i32>,
+            send: &impl Fn(&Child, i32) -> io::Result<()>,
+        ) -> io::Result<Option<i32>> {
+            let Some(call) = &mut self.call else {
                 return Ok(None);
             };
-            if let (Some(signal), false) = (stopped, *sent) {
-                signalled(child, signal, &self.program);
-                *sent = true;
-            }
-            let looked = match child.try_wait() {
-                Ok(Some(status)) if status.code().is_none() && status.signal().is_none() => {
-                    Err(halted(child, status))
+            if call.halted {
+                if !matches!(collected(&call.child), Ok(false)) {
+                    self.call = None;
                 }
-                looked => looked,
-            };
-            if !matches!(looked, Ok(None)) {
-                self.child = None;
+                return Ok(None);
             }
+            if let (Some(signal), false) = (stopped, call.sent) {
+                signalled(&call.child, signal, &self.program, send);
+                call.sent = true;
+            }
+            let looked = match call.child.try_wait() {
+                Ok(Some(status)) => match status_of(status) {
+                    Some(status) => Ok(Some(status)),
+                    None => {
+                        call.halted = true;
+                        let killed = signalled(&call.child, libc::SIGKILL, &self.program, send);
+                        return Err(io::Error::other(format!(
+                            "its wait status {:#x} is no end, as of a command that stopped under a \
+                             trace; the tool {}",
+                            status.into_raw(),
+                            if killed {
+                                "killed it and read its end"
+                            } else {
+                                "could not kill it, and waited for its end"
+                            }
+                        )));
+                    }
+                },
+                Ok(None) => return Ok(None),
+                Err(error) => Err(error),
+            };
+            self.call = None;
             looked
         }
     }
 
-    /// The error of a look that read `status`, a wait status of `child` that is no end: neither a
-    /// code nor a signal that ended the command. The kernel reports such a status to the tool's
-    /// wait for a command that asked to be traced, whose stops are its parent's to read, and the
-    /// standard library keeps the first status its wait returns as the child's end and waits no
-    /// further. So `halted` sends the command SIGKILL by its id and waits for it by that id until
-    /// the kernel reports its end. The id names the command until this wait reads its end, by the
-    /// two premises of [`send`], of which `halted` checks neither: the tool is the command's one
-    /// waiter and has not read its end, and the kernel does not reap the tool's children by
-    /// itself, since [`run_tool`] refuses a start with SIGCHLD ignored or set with
-    /// `SA_NOCLDWAIT`. Where the kernel refuses the SIGKILL
-    /// or the wait fails, the command is not waited for further, and the error says so.
-    fn halted(child: &Child, status: ExitStatus) -> io::Error {
-        let raw = status.into_raw();
-        let left = |error: io::Error| {
-            io::Error::other(format!(
-                "its wait status {raw:#x} is no end, and the tool could not end it: {error}"
-            ))
-        };
-        let pid = match libc::pid_t::try_from(child.id()) {
-            Ok(pid) => pid,
-            Err(error) => return left(io::Error::other(error)),
-        };
-        if let Err(error) = send(child, libc::SIGKILL) {
-            return left(error);
-        }
-        loop {
-            let mut ended = 0;
-            // SAFETY: `waitpid` writes one status through the pointer, which names a live `c_int`.
-            // That `pid` names the command rests on the two premises of `send`, which nothing
-            // here checks: no wait has read the end of this child of the process, and the kernel
-            // does not reap the process's children by itself, as it does under an ignored SIGCHLD
-            // or one set with `SA_NOCLDWAIT`.
-            let waited = unsafe { libc::waitpid(pid, &raw mut ended, 0) };
-            if waited == pid && (libc::WIFEXITED(ended) || libc::WIFSIGNALED(ended)) {
-                break;
+    /// Whether the command `child`, which stopped under a trace, has ended, by a look that does not
+    /// wait. The kernel reports the end of a command's first thread only once each other thread that
+    /// the tool traces has been waited for, by that thread's own id, so the look asks for each thread
+    /// that `/proc` lists of the command and then for the command. A thread that the tool does not
+    /// trace is none that it can wait for, and that answer is passed over. The command's id names it
+    /// until this look reads its end, by the two premises of [`send`], which nothing here checks: the
+    /// tool is the command's one waiter, and the kernel does not reap the tool's children by itself.
+    fn collected(child: &Child) -> io::Result<bool> {
+        // Whether the process or the thread `id` has ended, with its end read where it has.
+        let ended = |id: libc::pid_t| {
+            let mut status = 0;
+            // SAFETY: `waitpid` writes one status through the pointer, which names a live `c_int`,
+            // and returns at once under `WNOHANG`. `__WALL` lets it answer for a traced thread.
+            match unsafe { libc::waitpid(id, &raw mut status, libc::WNOHANG | libc::__WALL) } {
+                -1 => Err(io::Error::last_os_error()),
+                0 => Ok(false),
+                _ => Ok(libc::WIFEXITED(status) || libc::WIFSIGNALED(status)),
             }
-            if waited == -1 {
-                let error = io::Error::last_os_error();
-                if error.kind() != io::ErrorKind::Interrupted {
-                    return left(error);
-                }
+        };
+        let command = libc::pid_t::try_from(child.id()).map_err(io::Error::other)?;
+        for thread in fs::read_dir(format!("/proc/{command}/task"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let id = thread.file_name().to_str().and_then(|id| id.parse().ok());
+            if let Some(id) = id.filter(|&id| id != command) {
+                let _ = ended(id);
             }
         }
-        io::Error::other(format!(
-            "its wait status {raw:#x} is no end, as of a command that stopped under a trace; the \
-             tool killed it and read its end"
-        ))
+        ended(command)
     }
 
     /// `ended` runs the chains of `chains` side by side, the calls of one chain one after the other,
@@ -658,16 +692,27 @@ mod linux {
     /// [`run_tool`] holds by its refusal of a start with SIGCHLD ignored or set with
     /// `SA_NOCLDWAIT` and `ended` does not check, so a call's id names it at each. A call
     /// whose look failed is sent nothing further and is not waited for, but for the look that reads a
-    /// status which is no end: behind it [`halted`] sends the call SIGKILL and waits for its end with
-    /// a blocking wait, and where the kernel refuses that SIGKILL or the wait fails, the call is not
-    /// waited for further; in the wait behind a fault that look's error is dropped. A stop signal or
+    /// status which is no end: that look sends the call SIGKILL, and the wait behind the fault looks at
+    /// the call until its end is read, with no look that blocks, so every other call gets its SIGTERM and
+    /// a stop signal reaches it meanwhile. Where the kernel refuses that SIGKILL, the call is waited for
+    /// all the same, and `ended` returns once the call ends by another cause: it sets no bound of its
+    /// own. In the wait behind a fault the error of a look is dropped. A stop signal, a SIGKILL or
     /// a SIGTERM of the fault that the kernel
     /// refuses is said in one line and counts as sent: that send is not tried again, and the call is
     /// waited for as before. The fault's SIGTERM goes to each call that runs, whatever stop signal
-    /// went to it or was refused.
+    /// went to it or was refused, but for the call that SIGKILL went to.
     pub(super) fn ended(
         chains: &mut [Chain],
+        waiting: impl FnMut(&[bool]) -> Result<(), End>,
+    ) -> Result<Vec<i32>, End> {
+        ended_by(chains, waiting, send)
+    }
+
+    /// [`ended`] with `send` as the sender of each signal.
+    pub(super) fn ended_by(
+        chains: &mut [Chain],
         mut waiting: impl FnMut(&[bool]) -> Result<(), End>,
+        send: impl Fn(&Child, i32) -> io::Result<()>,
     ) -> Result<Vec<i32>, End> {
         let mut running: Vec<Running<'_>> = chains
             .iter_mut()
@@ -675,25 +720,25 @@ mod linux {
                 left: calls.iter_mut(),
                 shared: shared.as_ref(),
                 program: String::new(),
-                child: None,
+                call: None,
                 status: 0,
             })
             .collect();
-        let passed = passes(&mut running, &mut waiting);
+        let passed = passes(&mut running, &mut waiting, &send);
         if let Err(End::Fault(_)) = &passed {
             for chain in &running {
-                if let Some((child, _)) = &chain.child {
-                    signalled(child, libc::SIGTERM, &chain.program);
+                if let Some(call) = chain.call.as_ref().filter(|call| !call.halted) {
+                    signalled(&call.child, libc::SIGTERM, &chain.program, &send);
                 }
             }
-            while running.iter().any(|chain| chain.child.is_some()) {
+            while running.iter().any(|chain| chain.call.is_some()) {
                 // The record's first stop signal goes to each call that has not been sent it. Each
                 // call has its SIGTERM, so a stop of that number is not sent a second time.
                 let stopped = INTERRUPT
                     .recorded()
                     .filter(|&signal| signal != libc::SIGTERM);
                 for chain in &mut running {
-                    let _ = chain.look(stopped);
+                    let _ = chain.look(stopped, &send);
                 }
                 thread::sleep(PAUSE);
             }
@@ -708,10 +753,11 @@ mod linux {
     /// and where every chain is over, so a stop that is recorded by one of those reads starts no
     /// further call and is not read as a run that ended; a call that started between a stop's arrival
     /// and the next read gets the signal at the next pass. Where it returns a fault, the chains that
-    /// still hold a call hold one that runs.
+    /// still hold a call hold one that runs or one that a look has read a stop of.
     fn passes(
         running: &mut [Running<'_>],
         waiting: &mut impl FnMut(&[bool]) -> Result<(), End>,
+        send: &impl Fn(&Child, i32) -> io::Result<()>,
     ) -> Result<(), End> {
         for chain in running.iter_mut() {
             chain.start()?;
@@ -720,11 +766,11 @@ mod linux {
         loop {
             let stopped = INTERRUPT.recorded();
             for chain in running.iter_mut() {
-                match chain.look(stopped) {
+                match chain.look(stopped, send) {
                     Ok(None) => {}
                     Ok(Some(status)) => {
                         if chain.status == 0 {
-                            chain.status = status_of(status);
+                            chain.status = status;
                         }
                         if INTERRUPT.recorded().is_none() {
                             chain.start()?;
@@ -738,7 +784,7 @@ mod linux {
                     }
                 }
             }
-            if running.iter().all(|chain| chain.child.is_none()) {
+            if running.iter().all(|chain| chain.call.is_none()) {
                 return INTERRUPT
                     .recorded()
                     .map_or(Ok(()), |signal| Err(End::Stop(signal)));
@@ -748,7 +794,7 @@ mod linux {
                 continue;
             }
             next = Instant::now() + TICK;
-            let over: Vec<bool> = running.iter().map(|chain| chain.child.is_none()).collect();
+            let over: Vec<bool> = running.iter().map(|chain| chain.call.is_none()).collect();
             match waiting(&over) {
                 // The stop that ended the write is sent to the calls that run at the loop's head.
                 Ok(()) | Err(End::Stop(_)) => {}

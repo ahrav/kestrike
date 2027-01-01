@@ -5224,7 +5224,8 @@ fn the_runner_s_entry_ends_with_its_status_where_its_line_cannot_be_written() {
         // SAFETY: `setup` is `default_sigpipe` or `limit_file_size` of this file, each of which
         // makes async-signal-safe system calls alone and touches no memory the parent shares.
         unsafe { command.pre_exec(setup) };
-        command.status().expect("the entry starts")
+        let mut started = Tool(command.spawn().expect("the entry starts"));
+        finished(&mut started, "the entry did not end")
     };
     let (read_end, write_end) = pipe();
     drop(read_end);

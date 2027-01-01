@@ -2192,19 +2192,19 @@ command and reads no stop signal. Where the stream takes no data, or a write mov
 byte or fails, the line or its rest is dropped; a write that `EINTR`
 interrupts is no such failure and is tried again, where the stream then
 takes data. A run's output can so lack the line of a send
-that the kernel refused. One command it
-does not wait for in that way: a command that stops under a trace, whose stop
+that the kernel refused. One command gets a
+signal of its own: a command that stops under a trace, whose stop
 the kernel reports to the tool's wait as a status that is no end. The tool
-sends that command SIGKILL and waits for its end with a blocking wait, in
-which it looks at no other command, reads no stop signal and copies no
-output, so that wait can keep the other streams and the handling of a stop
-from their turn. Where the kernel refuses that SIGKILL, or that wait fails,
-the tool waits no further for the command. Such a refused SIGKILL gets no
-line of a signal that could not be sent: in a pass the fault's line gives the
-command's wait status, says that the tool could not end the command and gives
-the system's error, and names neither SIGKILL nor which of the two failed,
-the send or the wait; in the wait behind a fault, where a look's error is
-dropped, it gets no line at all. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
+sends that command SIGKILL, takes the fault's road and keeps the command: in
+the wait behind the fault it looks at the command as at every other, with no
+wait that blocks, and asks for each other thread of it that the tool traces,
+since the kernel reports the command's end only behind theirs. Every other
+command so gets its SIGTERM, and a stop signal is read meanwhile. Where the
+kernel refuses that SIGKILL, the tool says so in the line of a refused send
+and waits for the command all the same: it ends once the command ends by
+another cause, and sets no bound of its own on that wait. In a pass the
+fault's line gives the command's wait status and says whether the tool
+killed the command. Where the first stop signal the tool has recorded is a SIGINT or a SIGHUP, it
 goes, in the wait
 behind that fault, to each command the tool still waits for and has not sent
 it, whether it came ahead of the fault or during that wait; a stop

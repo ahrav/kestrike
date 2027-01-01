@@ -22,11 +22,16 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileExt, OpenOptionsExt, symlink};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use rustix::fs::{MemfdFlags, memfd_create};
 
-use super::linux::{End, Markers, ended, parent_by, pieces, read_of, run_tool, section, send};
+use super::linux::{
+    End, Markers, ended, ended_by, parent_by, pieces, read_of, run_tool, section, send, status_of,
+};
 use super::runner::{appended, appended_within, ends_line, entered, leaf_refusal};
 use crate::paths::tests::Scratch;
 use crate::process::tests::sole_waiter;
@@ -835,6 +840,106 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
     assert_eq!(status.signal(), Some(libc::SIGKILL));
 }
 
+/// The decode of a wait status gives a command's code, or 128 plus the number of the signal that ended
+/// it, and no number for a status that is no end: the raw status of a stop by SIGTRAP and the one of a
+/// continued process, as Linux encodes them. A decode that takes each status for an end panics at the
+/// stop or gives it a number.
+#[test]
+fn a_wait_status_that_is_no_end_decodes_to_no_status() {
+    let rows = [
+        (3 << 8, Some(3)),
+        (libc::SIGKILL, Some(128 + 9)),
+        (0x057f, None),
+        (0xffff, None),
+    ];
+    for (raw, expected) in rows {
+        assert_eq!(status_of(ExitStatus::from_raw(raw)), expected, "{raw:#x}");
+    }
+}
+
+/// The error number with which [`traced`] reports a refused request for a trace. No `fork` and no
+/// `execve` fails with it, so a start that fails so failed at the request.
+const UNTRACED: i32 = libc::ENOTRECOVERABLE;
+
+/// `program` with `arguments` as a command that asks, ahead of its `execve`, to be traced by its parent,
+/// with SIGTRAP unblocked in it: it stops at that `execve` and the kernel reports the stop to the
+/// parent's wait.
+fn traced(program: &str, arguments: &[&str]) -> Command {
+    let mut call = Command::new(program);
+    call.args(arguments);
+    // SAFETY: between `fork` and `execve` the command calls `try_trace_me` alone, whose calls are
+    // async-signal-safe, and builds an error from a number.
+    unsafe {
+        call.pre_exec(|| {
+            crate::restart::try_trace_me().map_err(|_| io::Error::from_raw_os_error(UNTRACED))
+        })
+    };
+    call
+}
+
+/// Whether the host refused the command its request for a trace, by the fault `said` of its start, in
+/// which case this prints why the caller's case runs no further.
+fn refused_a_trace(said: &str) -> bool {
+    let refused =
+        said.starts_with("cannot start ") && said.ends_with(&format!("(os error {UNTRACED})"));
+    if refused {
+        println!("not run: the host refuses a request for a trace");
+    }
+    refused
+}
+
+/// The id of a child of this thread, or of a thread that it traces, that has ended and stands
+/// unreaped, 0 where one stands and none has ended, or the error of the question: `ECHILD` where the
+/// thread has no child and traces no thread. It waits for nothing, takes no status, and looks at no
+/// child that another thread started.
+fn ended_child() -> Result<libc::pid_t, Option<i32>> {
+    // SAFETY: the zeroed bytes are a valid `siginfo_t`, a C structure of integers and pointers.
+    let mut found: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let asked = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD | libc::__WALL;
+    // SAFETY: `waitid` writes at most one `siginfo_t` through the pointer, which names a live one.
+    // `WNOWAIT` takes no status from a child, and `__WNOTHREAD` holds the question to this thread.
+    match unsafe { libc::waitid(libc::P_ALL, 0, &raw mut found, asked) } {
+        // SAFETY: `waitid` returned 0, so `found` holds the child it names, or the zeroed bytes where
+        // it names none; its `si_pid` is an integer in either.
+        0 => Ok(unsafe { found.si_pid() }),
+        _ => Err(io::Error::last_os_error().raw_os_error()),
+    }
+}
+
+/// Starts this one case again in a process of its own under `role`, and returns whether this process
+/// is the one that starts it. The start is bounded, and a case that fails there fails here.
+fn elsewhere(name: &str, role: &str) -> bool {
+    if crate::restart::started_again(role).is_some() {
+        return false;
+    }
+    crate::restart::rerun(
+        Command::new(std::env::current_exe().expect("the test executable")),
+        module_path!(),
+        name,
+        role,
+    );
+    true
+}
+
+/// A start whose command is refused its request for a trace is told from a start that fails for
+/// another cause, so a case of a traced command ends on such a host with a line and no failure. The
+/// case refuses `ptrace` on its own thread, which the command inherits. A hook that hands on the
+/// refusal's own number, `EPERM`, gives a fault that reads as any other start's.
+#[test]
+fn a_refused_request_for_a_trace_is_told_from_another_failed_start() {
+    sole_waiter();
+    let absent = ended(&mut [(vec![traced("/no-such-program", &[])], None)], |_| {
+        Ok(())
+    });
+    assert!(!refused_a_trace(&fault(absent.map(drop))));
+    let refused = std::thread::spawn(|| {
+        crate::process_support::call_answered(libc::SYS_ptrace, libc::EPERM);
+        fault(ended(&mut [(vec![traced("sleep", &["30"])], None)], |_| Ok(())).map(drop))
+    });
+    let said = refused.join().expect("the filtered thread ends");
+    assert!(refused_a_trace(&said), "{said}");
+}
+
 /// A command that stops under a trace is a fault of the wait, and the tool leaves no such command
 /// behind. The case's command asks, ahead of its `execve`, to be traced by its parent, so it stops
 /// at that `execve` and the kernel reports the stop to the parent's wait: a status that is neither
@@ -844,14 +949,14 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
 ///
 /// The case reads that from the kernel and from no process id: an id that the command reports
 /// is one of the command's own namespace, which need not be the test process's. Ahead of
-/// `ended` and behind it the case asks, without a wait and without taking a status, for a child
-/// of its own thread that has ended. The kernel answers `ECHILD` where the thread has no child,
+/// `ended` and behind it the case asks, by [`ended_child`], for a child of its own thread.
+/// The kernel answers `ECHILD` where the thread has no child,
 /// and that answer alone passes: an answer that names no child says that a child stands and has
 /// not ended, and an answer that names one says that it ended and stands unreaped, as the
 /// command does where the tool kills it and does not wait for it. The question holds for a
 /// command that is started on the case's own thread, as `ended` starts its calls on the thread
 /// that calls it, and for a thread that starts no other child, which the answer ahead of
-/// `ended` holds: it looks at no child that another case's thread started.
+/// `ended` holds.
 ///
 /// `ended` kills the command by its id, which names it only while the kernel does not reap the
 /// process's children by itself. The tool holds that by its refusal of a start; this case calls
@@ -861,68 +966,40 @@ fn a_send_that_the_kernel_refuses_returns_the_kernel_s_error() {
 ///
 /// The stop at the `execve` is a SIGTRAP, and a command that has that signal blocked gets none:
 /// the signal stays pending, the command runs to its own end, and the wait reads an end and no
-/// fault. A command inherits its mask from the thread that starts it. So the command's hook is
-/// the crate's [`try_trace_me`](crate::restart::try_trace_me), which unblocks SIGTRAP in the
+/// fault. A command inherits its mask from the thread that starts it. So the command's hook, of
+/// [`traced`], unblocks SIGTRAP in the
 /// command alone ahead of its request, and the case holds that: its thread blocks SIGTRAP for
 /// the start, as a test runner that was started with the signal blocked hands it to each
-/// command, and sets its own mask back behind `ended`. A hook that asks for the trace and
-/// unblocks nothing fails the case at the fault it reads.
+/// command. A hook that asks for the trace and
+/// unblocks nothing fails the case at the fault it reads. The case runs in a process of its own, whose
+/// start is bounded.
 #[test]
 fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
+    let name = "a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped";
+    if elsewhere(name, "KESTRIKE_SUITE_TRACED") {
+        return;
+    }
     sole_waiter();
-    // The id of a child of this thread that has ended and stands unreaped, 0 where a child of the
-    // thread stands and none has ended, or the error of the question, `ECHILD` for no child.
-    let ended_child = || {
-        // SAFETY: the zeroed bytes are a valid `siginfo_t`, a C structure of integers and
-        // pointers.
-        let mut found: libc::siginfo_t = unsafe { std::mem::zeroed() };
-        let asked = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT | libc::__WNOTHREAD;
-        // SAFETY: `waitid` writes at most one `siginfo_t` through the pointer, which names a live
-        // one. `WNOWAIT` takes no status from a child, and `__WNOTHREAD` holds the question to
-        // the children of this thread.
-        match unsafe { libc::waitid(libc::P_ALL, 0, &raw mut found, asked) } {
-            // SAFETY: `waitid` returned 0, so `found` holds the child it names, or the zeroed
-            // bytes where it names none; its `si_pid` is an integer in either.
-            0 => Ok(unsafe { found.si_pid() }),
-            _ => Err(io::Error::last_os_error().raw_os_error()),
-        }
-    };
     assert_eq!(
         ended_child(),
         Err(Some(libc::ECHILD)),
         "the case's thread has a child ahead of its command"
     );
-    let mut call = Command::new("sleep");
-    call.arg("30");
-    // SAFETY: between `fork` and `execve` the command calls `try_trace_me` alone, whose calls are
-    // async-signal-safe.
-    unsafe { call.pre_exec(crate::restart::try_trace_me) };
-    // Blocks SIGTRAP in the calling thread, or unblocks it, as `how` says, and returns whether
-    // the signal stood blocked there ahead of the call.
-    let trap = |how: libc::c_int| {
-        // SAFETY: the zeroed bytes are a valid `sigset_t`, which `sigemptyset` initializes and to
-        // which `sigaddset` adds the one signal. `pthread_sigmask` reads that set and writes the
-        // calling thread's mask as it stood through its last pointer, which names a live value
-        // that `sigismember` then reads.
-        let (changed, stood) = unsafe {
-            let mut only: libc::sigset_t = std::mem::zeroed();
-            libc::sigemptyset(&raw mut only);
-            libc::sigaddset(&raw mut only, libc::SIGTRAP);
-            let mut earlier: libc::sigset_t = std::mem::zeroed();
-            let changed = libc::pthread_sigmask(how, &raw const only, &raw mut earlier);
-            let stood = libc::sigismember(&raw const earlier, libc::SIGTRAP) == 1;
-            (changed, stood)
-        };
-        assert_eq!(changed, 0, "the thread's mask is changed");
-        stood
+    // SAFETY: the zeroed bytes are a valid `sigset_t`, which `sigemptyset` initializes and to which
+    // `sigaddset` adds the one signal. `pthread_sigmask` reads that set and takes a null pointer for
+    // the mask it changes. This thread's process runs this case alone.
+    let blocked = unsafe {
+        let mut only: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut only);
+        libc::sigaddset(&raw mut only, libc::SIGTRAP);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const only, std::ptr::null_mut())
     };
-    // The command inherits SIGTRAP blocked from this thread, and its hook is to unblock it.
-    let stood = trap(libc::SIG_BLOCK);
-    let waited = ended(&mut [(vec![call], None)], |_| Ok(())).map(drop);
-    if !stood {
-        trap(libc::SIG_UNBLOCK);
+    assert_eq!(blocked, 0, "the thread's mask is changed");
+    let call = traced("sleep", &["30"]);
+    let said = fault(ended(&mut [(vec![call], None)], |_| Ok(())).map(drop));
+    if refused_a_trace(&said) {
+        return;
     }
-    let said = fault(waited);
     assert!(
         said.starts_with("cannot wait for sleep: its wait status ")
             && said.ends_with("read its end"),
@@ -933,6 +1010,245 @@ fn a_command_that_stops_under_a_trace_is_a_fault_of_the_wait_and_is_reaped() {
         Err(Some(libc::ECHILD)),
         "the command is still a child of the case's thread"
     );
+}
+
+/// The time in which a case reads the next step of a wait on a thread of its own. It ends a case whose
+/// wait has no end, on a host however loaded.
+const STEP: Duration = Duration::from_secs(20);
+
+/// A command whose kill the kernel refuses stays the tool's until it has ended, and the refusal is
+/// said. The case's command stops under a trace, and [`ended_by`] runs it with a sender that refuses
+/// the kill. Standard error then holds one line, of a refused signal 9, and the call has not returned.
+/// The case ends the command itself, by the id that the sender was given, which names the command
+/// still, since nothing has read its end. The call then returns the fault, and the thread that made it
+/// has no child. A tool that gives the command up at the refusal returns at once, with no line and with
+/// the command unwaited.
+#[test]
+fn a_traced_command_whose_kill_is_refused_is_kept_until_it_has_ended() {
+    let name = "a_traced_command_whose_kill_is_refused_is_kept_until_it_has_ended";
+    if elsewhere(name, "KESTRIKE_SUITE_REFUSED_KILL") {
+        return;
+    }
+    sole_waiter();
+    let scratch = Scratch::new("suite-refused-kill");
+    let said = scratch.0.join("said.txt");
+    let sink = File::create(&said).expect("the case's file is made");
+    // SAFETY: `dup2` takes two descriptor numbers: descriptor 2 of this process, which runs this case
+    // alone, names the case's file from here on.
+    let turned = unsafe { libc::dup2(sink.as_raw_fd(), 2) };
+    assert_eq!(turned, 2, "{}", io::Error::last_os_error());
+    let (sent, kills) = mpsc::channel();
+    let (done, returned) = mpsc::channel();
+    std::thread::spawn(move || {
+        let refuse = |child: &Child, signal: i32| {
+            let _ = sent.send((child.id(), signal));
+            Err(io::Error::from_raw_os_error(libc::EPERM))
+        };
+        let chain = (vec![traced("sleep", &["30"])], None);
+        let waited = ended_by(&mut [chain], |_| Ok(()), refuse);
+        let _ = done.send((waited.map(drop), ended_child()));
+    });
+    let line = "suite-with-selection: cannot send signal 9 to sleep: Operation not permitted (os \
+                error 1)\n";
+    let end = Instant::now() + STEP;
+    let early = loop {
+        if let Ok(early) = returned.recv_timeout(Duration::from_millis(20)) {
+            break Some(early);
+        }
+        let held = fs::read_to_string(&said).unwrap();
+        if held == line {
+            break returned.recv_timeout(Duration::from_millis(200)).ok();
+        }
+        assert!(
+            Instant::now() < end,
+            "no line of the refused kill: {held:?}"
+        );
+    };
+    if let Some((waited, left)) = early {
+        let fault = fault(waited);
+        if refused_a_trace(&fault) {
+            return;
+        }
+        panic!("the tool gave the command up: {fault}; its thread's children read {left:?}");
+    }
+    let (id, signal) = kills.recv_timeout(STEP).expect("the sender was asked");
+    assert_eq!(signal, libc::SIGKILL);
+    let id = libc::pid_t::try_from(id).expect("a process id");
+    // SAFETY: `kill` takes two integers. The id names the command: it has not ended, since no other
+    // signal went to it and it stands stopped, and no wait has read its end.
+    assert_eq!(unsafe { libc::kill(id, libc::SIGKILL) }, 0);
+    let (waited, left) = returned
+        .recv_timeout(STEP)
+        .expect("the command's end is read");
+    let fault = fault(waited);
+    assert!(
+        fault.starts_with("cannot wait for sleep: its wait status ")
+            && fault.ends_with("could not kill it, and waited for its end"),
+        "{fault}"
+    );
+    assert_eq!(
+        left,
+        Err(Some(libc::ECHILD)),
+        "the command was not waited for"
+    );
+    assert_eq!(fs::read_to_string(&said).unwrap(), line);
+    assert!(
+        kills.try_recv().is_err(),
+        "a second signal went to the command"
+    );
+}
+
+/// The variable that names the start of [`stop_traced`]'s process.
+const STOPPED: &str = "KESTRIKE_SUITE_TWO_TRACED";
+
+/// The program of a command that stops under its parent's trace with a second thread, which its parent
+/// traces as well where `both` says so. It runs in a start of the test executable of its own and does
+/// not return. Its first thread, which waits for the case's, asks for its trace in the handler of a
+/// signal that this thread sends it, and this thread asks for its own. Once `place` holds a file
+/// `ready`, the program writes to the file `traced` there, as one line, the id of each of the two
+/// threads and the id of its tracer, as `/proc` gives it, and then stops its first thread by a signal,
+/// which the kernel reports to the tracer. Where a request is refused, the line is `refused`, and the
+/// program ends.
+fn stop_traced(place: &Path, both: bool) -> ! {
+    /// What the first thread's request gave: 0, or the error's number.
+    static ASKED: AtomicI32 = AtomicI32::new(i32::MIN);
+    extern "C" fn ask(_signal: libc::c_int) {
+        let none = std::ptr::null_mut::<libc::c_void>();
+        // SAFETY: the kernel uses none of the three words behind `PTRACE_TRACEME`.
+        let asked = unsafe { libc::ptrace(libc::PTRACE_TRACEME, 0, none, none) };
+        // SAFETY: the C library gives each thread an error number of its own, which is read here.
+        let number = unsafe { *libc::__errno_location() };
+        ASKED.store(if asked == 0 { 0 } else { number }, Ordering::SeqCst);
+    }
+    let first = libc::pid_t::try_from(std::process::id()).expect("a process id");
+    // SAFETY: the handler makes one system call, reads the error number and stores to an atomic, each
+    // async-signal-safe. `tgkill` takes three integers and names this process's own first thread.
+    let sent = unsafe {
+        libc::signal(
+            libc::SIGUSR1,
+            ask as extern "C" fn(libc::c_int) as libc::sighandler_t,
+        );
+        libc::syscall(libc::SYS_tgkill, first, first, libc::SIGUSR1)
+    };
+    assert_eq!(sent, 0, "{}", io::Error::last_os_error());
+    while ASKED.load(Ordering::SeqCst) == i32::MIN {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let asked =
+        ASKED.load(Ordering::SeqCst) == 0 && (!both || crate::restart::try_trace_me().is_ok());
+    // SAFETY: `gettid` takes no argument and always succeeds.
+    let second = unsafe { libc::gettid() };
+    let tracer = |thread: libc::pid_t| {
+        let status = fs::read_to_string(format!("/proc/self/task/{thread}/status")).unwrap();
+        let tracer = status
+            .lines()
+            .find_map(|line| line.strip_prefix("TracerPid:"));
+        tracer.expect("the status names a tracer").trim().to_owned()
+    };
+    let line = if asked {
+        format!("{first} {} {second} {}", tracer(first), tracer(second))
+    } else {
+        "refused".to_owned()
+    };
+    while !place.join("ready").exists() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    fs::write(place.join("traced.made"), line).unwrap();
+    fs::rename(place.join("traced.made"), place.join("traced")).unwrap();
+    if asked {
+        // SAFETY: `tgkill` takes three integers and names this process's own first thread.
+        unsafe { libc::syscall(libc::SYS_tgkill, first, first, libc::SIGUSR2) };
+        std::thread::sleep(STEP);
+    }
+    std::process::exit(0);
+}
+
+/// A command that stops under a trace with a second thread that the tool traces holds no other command
+/// back: the kernel reports the killed command's end only once the tool has waited for that thread as
+/// well, and a wait for the command alone has no end. The first of the case's two chains is such a
+/// command, [`stop_traced`]'s process, and the second a shell that makes a file when it gets SIGTERM.
+/// [`ended`] runs both on a thread of its own. It returns the fault inside the case's bound, the shell
+/// has got SIGTERM, and the thread has no child and traces no thread, so each of the command's two
+/// threads was waited for. The command's own line shows both threads traced by the case's thread. In
+/// the control, ahead of it, the second thread has no tracer. A tool that waits for the command alone,
+/// with a wait that blocks, returns in the control and in the case neither returns nor sends SIGTERM.
+#[test]
+fn a_killed_traced_command_of_two_threads_is_collected_and_holds_no_other_command_back() {
+    let name =
+        "a_killed_traced_command_of_two_threads_is_collected_and_holds_no_other_command_back";
+    const BOTH: &str = "KESTRIKE_SUITE_TWO_TRACED_BOTH";
+    const PLACE: &str = "KESTRIKE_SUITE_TWO_TRACED_PLACE";
+    if crate::restart::started_again(STOPPED).is_some() {
+        let place = std::env::var_os(PLACE).expect("the case names the place");
+        // A thread of its own stands apart from the process's first thread, whatever libtest runs a
+        // case on.
+        let both = std::env::var_os(BOTH).is_some();
+        let _ = std::thread::spawn(move || stop_traced(Path::new(&place), both)).join();
+        return;
+    }
+    if elsewhere(name, "KESTRIKE_SUITE_TWO_TRACED_CASE") {
+        return;
+    }
+    sole_waiter();
+    for both in [false, true] {
+        let scratch = Scratch::new("suite-two-traced");
+        let place = scratch.0.clone();
+        let mut stops = Command::new(std::env::current_exe().expect("the test executable"));
+        let test = crate::restart::case_id(module_path!(), name);
+        stops
+            .args(crate::restart::words(&test))
+            .env(PLACE, &place)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if both {
+            stops.env(BOTH, "1");
+        }
+        let start = crate::restart::Start::of(&mut stops, STOPPED);
+        let mut sibling = Command::new("sh");
+        // The shell ends by itself behind the case's bound.
+        let script = "trap ': > \"$0/term\"; exit 0' TERM; : > \"$0/ready\"; i=0; \
+                      while [ $i -lt 800 ]; do sleep 0.05; i=$((i + 1)); done";
+        sibling.args(["-c", script]).arg(&place);
+        let (done, returned) = mpsc::channel();
+        std::thread::spawn(move || {
+            // SAFETY: `gettid` takes no argument and always succeeds.
+            let own = unsafe { libc::gettid() };
+            let waited = ended(
+                &mut [(vec![stops], None), (vec![sibling], None)],
+                |_| Ok(()),
+            );
+            let _ = done.send((waited.map(drop), ended_child(), own));
+        });
+        let answer = returned.recv_timeout(STEP);
+        let termed = place.join("term").exists();
+        let line = fs::read_to_string(place.join("traced")).unwrap_or_default();
+        if line == "refused" {
+            println!("not run: the host refuses a request for a trace");
+            return;
+        }
+        let (waited, left, own) = answer.unwrap_or_else(|_| {
+            panic!(
+                "both {both}: the wait did not end in {} seconds; the other command got SIGTERM: \
+                 {termed}; the threads and their tracers: {line}",
+                STEP.as_secs()
+            )
+        });
+        let said = fault(waited);
+        assert!(
+            said.contains(" is no end, as of a command that stopped"),
+            "{said}"
+        );
+        assert!(
+            said.ends_with("the tool killed it and read its end"),
+            "{said}"
+        );
+        assert!(termed, "both {both}: the other command got no SIGTERM");
+        let tracers: Vec<&str> = line.split(' ').skip(1).step_by(2).collect();
+        let (own, none) = (own.to_string(), "0".to_owned());
+        assert_eq!(tracers, [&own, if both { &own } else { &none }], "{line}");
+        assert_eq!(left, Err(Some(libc::ECHILD)), "both {both}: {line}");
+        start.expect_taken();
+    }
 }
 
 /// The work directory's parent is the resolved path of `TMPDIR` only where that path resolves and a
