@@ -27630,6 +27630,18 @@
         {
           "test": "saturation-mutant-stray-leaves-the-flag",
           "violation": "violation SlotInductive"
+        },
+        {
+          "test": "saturation-mutant-refused-step-drops-the-reservation",
+          "violation": "violation StepKeepsReservation"
+        },
+        {
+          "test": "saturation-mutant-second-reserve-ignores-the-flag",
+          "violation": "violation SecondUseIsSettled"
+        },
+        {
+          "test": "saturation-mutant-write-takes-the-named-slot",
+          "violation": "violation WriteMissesNamed"
         }
       ],
       "reference": "quint/saturation.qnt at the constants crates/kestrike-tools/src/quint_check/saturation.rs states: BOUND 8 from the initial state and BOUND 1 for each inductive case and mutant, over LSNs 0 to 5; the inductive cases enumerate one part's typed states with the other part at its initial value, which covers the conjunction because every action reads and writes one part, the two halves of the takeover and of stray included; each start action draws a field from a set that the fields ahead of it bound by a conjunct of the part's invariant; the takeover assumes END for its fence, as the preservation model does; the counts abstract the appender, the possibly-named set and the store record, and no refinement maps them to the Rust code: saturation-trace-correspondence compares them with that code along four committed traces and no other schedule, and the workspace record recovery-history-saturation-witnesses checks the bounds of that code; the log part takes a settled Publish's floor rise as given, and the Rust rule settled_floor with its test an_unknown_publish_keeps_the_floor_unsettled checks its coupling to the slot settlement; the log inductive case draws head, durable prefix and reserved end over 0 to 7, every value the model reaches, and checks that a step stays in that typed domain; the recorded reserved end stays within the capacity, min(floor, start) + J, which reserve_suffix enforces by refusing a suffix ending past it over the read record's floor; the acknowledged success of a later own chain write settles the set as PossiblyNamed::succeeded does, with no Publish recorded and unsent, as the Rust client sends each write it records before the next; a Publish is recorded in the set before it is sent, as PossiblyNamed::submit records it, only a recorded unsent Publish may be abandoned, as PossiblyNamed::abandon requires, and the store applies any sent Publish in its in-flight set whatever the owner's set holds, which a commit empties under the exact-version CAS and a settling success requires empty, so the AbandonUnknown defect breaks SlotInductive; the model's left rule frees an unexposed slot that leaves the set where the Rust set quarantines it unless it is the slot named at the tenure's start, and the Rust set takes a quarantined slot again under the same flag; turns and reuses stand for the one mark that SuffixLog::strayed and PossiblyNamed::stray set, posted for the base of SuffixLog::covered, again for the quarantined member of UnitTerms, and the start's move for raises of checkpoint::publish; the model has no step for the code's retry of a failed unit in a slot's first use, the queue of one block holds no command of several blocks, and the join with the prefix model takes no stray"

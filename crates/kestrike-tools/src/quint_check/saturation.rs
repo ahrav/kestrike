@@ -81,6 +81,23 @@ const MUTANTS: [(&str, &str, forms::Mutation); 18] = [
         ("slots' = { ...slots, reuses: false, late:", "slots' = { ...slots, late:")),
 ];
 
+/// Each row holds a mutant's name, the part of [`INDUCTIVE`] whose initial action it starts from, the one clause
+/// that rejects it and its one mutation. A clause joined to the part's invariant shows here that it can fail.
+#[rustfmt::skip]
+const CLAUSES: [(&str, &str, &str, forms::Mutation); 4] = [
+    ("refused-step-drops-the-reservation", "slots", "StepKeepsReservation",
+        (r#"slotStep("stepRefused", { ...slots, step: -2 })"#,
+         r#"slotStep("stepRefused", { ...slots, step: -2, status: SLOTS.mapBy(k => if (k == slots.step) "quarantined" else slots.status.get(k)) })"#)),
+    ("second-reserve-ignores-the-flag", "slots", "SecondUseIsSettled",
+        (r#"slots.status.get(k) == "quarantined", slots.reuses,"#, r#"slots.status.get(k) == "quarantined","#)),
+    ("write-takes-the-named-slot", "slots", "WriteMissesNamed",
+        (r#"if (slots.step == -2) slots.status.get(k) == "reserved" else"#,
+         r#"if (slots.step == -2) slots.status.get(k) != "free" else"#)),
+    ("refusal-moves-the-head", "log", "RefusalChangesNothing",
+        ("= all { log' = log, slots' = slots, advance(name) }",
+         "= all { log' = { ...log, head: log.head + 1 }, slots' = slots, advance(name) }")),
+];
+
 /// The log part's refusals, its second lap, its cleared chain and a cut above the durable end. Each reservation stands
 /// where the head lies at the cut that the publication behind it names: 0, 1, 2, 4 and 5.
 #[rustfmt::skip]
@@ -162,10 +179,17 @@ fn cases(_: Option<&str>) -> Result<Vec<Case>, Refusal> {
     for witness in WITNESSES {
         cases.push(forms::reach(FAMILY_NAME, witness)?);
     }
-    for (name, part, mutation) in MUTANTS {
+    let inductive_mutants = MUTANTS
+        .iter()
+        .map(|&(name, part, mutation)| (name, part, None, mutation));
+    let clauses = CLAUSES
+        .iter()
+        .map(|&(name, part, clause, mutation)| (name, part, Some(clause), mutation));
+    for (name, part, clause, mutation) in inductive_mutants.chain(clauses) {
         let name = format!("{FAMILY_NAME}-mutant-{name}");
         let (init, invariant) = inductive(&INDUCTIVE, &name, part)?;
         let trace = Some(Integer::from(2usize));
+        let invariant = clause.unwrap_or(invariant);
         let mutant = forms::mutant(FAMILY_NAME, name, invariant, &[], mutation, trace)?;
         cases.push(stepped(mutant, init)?);
     }

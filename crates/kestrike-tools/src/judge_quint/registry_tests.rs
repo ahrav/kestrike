@@ -580,7 +580,7 @@ fn each_cited_control_s_violation_is_the_outcome_of_its_case_and_of_its_registry
 
 /// The controls that name a case of `added_cases.json` or of a family that
 /// `tests/quint_starts/born_in_rust.json` lists, each with its record and its violation.
-static CITED: [(&str, &str, &str); 447] = [
+static CITED: [(&str, &str, &str); 450] = [
     (
         "a-final-status-never-replaces-a-successors",
         "starting-mutant-hand-over-after-start",
@@ -2815,6 +2815,21 @@ static CITED: [(&str, &str, &str); 447] = [
         "detect-route-finite-models",
         "detect-mutant-gap-counts-an-empty-window",
         "violation GapUnobserved",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-refused-step-drops-the-reservation",
+        "violation StepKeepsReservation",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-second-reserve-ignores-the-flag",
+        "violation SecondUseIsSettled",
+    ),
+    (
+        "recovery-history-accounting-inductive-model",
+        "saturation-mutant-write-takes-the-named-slot",
+        "violation WriteMissesNamed",
     ),
 ];
 
