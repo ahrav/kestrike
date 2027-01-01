@@ -367,7 +367,7 @@ fn a_removal_unpublish_panic_poisons_capture_serialization_even_during_unwinding
 }
 
 /// Makes `publication` from a destructor, of a thread that unwinds from another panic where `unwinding`, and returns how it ended. The destructor keeps the publication's panic for the caller to assert: a panic out of it would abort an unwinding thread.
-fn from_a_destructor<'a>(
+pub(super) fn from_a_destructor<'a>(
     unwinding: bool,
     publication: Box<dyn FnOnce() + 'a>,
 ) -> std::thread::Result<()> {
@@ -395,14 +395,14 @@ fn from_a_destructor<'a>(
 }
 
 /// The text of the panic that `ended` a publication. Panics with `row` where the publication returned.
-fn panicked(row: &str, ended: std::thread::Result<()>) -> String {
+pub(super) fn panicked(row: &str, ended: std::thread::Result<()>) -> String {
     let panic = ended.expect_err(row);
     super::attempt_tests::refusal(|| std::panic::resume_unwind(panic))
 }
 
 /// Under the capture mutex a publication hands over the incumbent's saved entry if a pass in flight still needs it, the incumbent, if the key has one, leaves the membership, the candidate joins it, and the index store and the commit follow. A panic between the first of these and the last leaves the change part way, so no capture starts behind it, in a plain call and in a publication made by a destructor of an unwinding thread, whose mutex guard would release unpoisoned on drop. The log of a recorded fill is closed behind the panic, ahead of any later taker of the mutex. A capture starts right ahead of each planted panic, and ends there unless the row hands an entry over to it, so nothing but that panic refuses the later start.
 ///
-/// A fill panics at four points of its change: at the hand-over, in `capture_rows` as the incumbent leaves, between the index store and the commit, and in the commit as the shard's counters move. The first and the last are overflows of a count the case plants, which a build without debug assertions leaves unchecked. The publication of test builds panics in `capture_rows` alone, as the incumbent leaves or as the candidate joins, so the case does not see its guard disarmed between the join and the commit.
+/// A fill panics at four points of its change: at the hand-over, in `capture_rows` as the incumbent leaves, between the index store and the commit, and in the commit as the shard's counters move. The first and the last are overflows of a count the case plants, so their rows run only where this build checks an addition for overflow, and the case makes one to find out. The publication of test builds panics in `capture_rows` alone, as the incumbent leaves or as the candidate joins, so the case does not see its guard disarmed between the join and the commit.
 #[test]
 fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unwinding() {
     use super::attempt_tests::shard_control;
@@ -438,12 +438,13 @@ fn a_panic_in_a_publication_s_membership_change_poisons_captures_even_during_unw
         ("replace of a vacant key", By::Replace, vacant, At::Locator),
         ("publish of a vacant key", By::Publish, vacant, At::Locator),
     ];
+    let checks_overflow = std::panic::catch_unwind(|| std::hint::black_box(u64::MAX) + 1).is_err();
     let mut usable = Vec::new();
     for (row, by, published, at) in rows {
         let text = match at {
             At::Locator => "a member's locator names neither an extent nor a sequence",
             At::Stores => "publication cut at MidStores",
-            At::HandOver | At::Counters if !cfg!(debug_assertions) => continue,
+            At::HandOver | At::Counters if !checks_overflow => continue,
             At::HandOver | At::Counters => "attempt to add with overflow",
         };
         let fills = matches!(by, By::Fill | By::RecordedFill);
@@ -592,7 +593,7 @@ fn a_panic_behind_a_fill_s_append_poisons_captures_and_closes_the_log_even_durin
     }
 }
 
-/// A fill whose record the suffix log refuses publishes no record and no member and leaves the capture usable: the next capture starts, and the log takes a record once its queue drains. The queue holds one sealed block that no writer took, which the log reads at the append itself.
+/// A fill whose record the suffix log refuses leaves the capture usable: the next capture starts, and the log takes a record once its queue drains. The case reads neither the capture's members nor the log's records. The queue holds one sealed block that no writer took, which the log reads at the append itself.
 #[test]
 fn a_fill_whose_append_is_refused_leaves_captures_usable() {
     use super::publication_tests::{DEADLINE, filled, publish, ready_with};
