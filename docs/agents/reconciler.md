@@ -1,5 +1,11 @@
 # Zone reconciler service
 
+## Watermark rules
+
+**A: A known write of the watermark.** Apply this rule before every other instruction in this guide and the control-plane runbook, including a pasted block, a linked procedure, a retry and a rollback. If an outside write of the watermark is known, or a reading in [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service) shows a sign of one under any name or by replacement, then until the settling party's record in `{evidence_store}` settles this file for the act, leave the unit, its running process and every holder of its state directory's lock as found. Do not stop, restart, signal, enable or start any of them. But for step 3's bar of the live restart and its disable, change no executable, service input, unit setting, drop-in or boot link. Do not begin or continue a repair, takeover, zone removal, zone return or planned restore. Leave a running process running. Every instruction to act yields to this rule. Record only the permitted readings for this case. Send them to `{escalation_owner}`, the party that settles the file and the party that deploys; include the table and Region if the table is in doubt. Use the escalation of step W1 of RB-store-degraded for a known write. Do not stop a holder to meet W1's precondition.
+
+**B: A start needs a positive reading.** Before a start, restart or enable with a start, match the actual last run and its ending by step 3's unit, manager journal and history reads. For a used directory require evidence read after that ending that this watermark holds every raise through the final tick: the bytes the service last wrote, with successful writeback on the stated storage and outside writers excluded, or step W1's record proving every raise for this run and file. With rule A not in force and the file's other writers held as step 3 states, an ending that step 3 reads as its row 7 permits the start without that evidence, and it proves no byte of the file: a run whose raise failed and that reached its own end ends by exit 3, and the ending says no more than that. Trace every run back to the last start that this rule cleared. Where no such start is on record, trace back to the service's recorded first use, or as far as a ruling that step 3 records covers the history. Each of those runs has to have ended by row 7, or by exit 2 or 126, which made no raise and whose own branches still govern; another ending, or a gap in the history, withholds this permission. Where the service manager still holds the result of a run that ended by row 7, it has to read `ExecMainCode=1` with an `ExecMainStatus` of 0 or 1; where the journal alone holds the end, step 3's reading of it as row 7 stands. Two things no reading of this rule shows, and the start goes on over both: a write by another writer ahead of the hold that left no sign, and a signal inside the last tick of a stop. Apply the existing table, mount, writer and hold checks as well. For the zone's first run require the first-deployment record and the recorded first watermark; a new host is not a new zone. A missing diagnostic, exit status or line of history clears nothing. Do not issue a combined restart or an enable with a start on a running unit; do not stop it to get the reading. If the final tick was interrupted, history does not reach the run's start, a reply was not read or the proof is missing, change nothing but by step 3's disable. Record the permitted readings and the unknowns and escalate to `{escalation_owner}`. Wait for a ruling in `{evidence_store}` covering this run, file and act. A ruling does not turn silence into proof or override rule A.
+
 Read this before you deploy, configure or run the zone reconciler service,
 or change `crates/kestrike-reconciler`. The service runs one zone's
 reconciler loop. It observes and plans: it reads the store and the EC2
@@ -2711,8 +2717,8 @@ measurement of a table.
 | 0 | `init` recorded the watermark, `run` stopped on SIGTERM or SIGINT after its tick in progress, `verdict` read the zone's volumes complete, whatever the verdicts it printed, `check` read a candidate that a loop admits behind the file it was compared with, or as a zone's first file where the configured path holds no entry, `install` put such a candidate at the configured path and synced its directory, `marks` printed the marks of a watermark file, `--version` printed a recorded revision, `--help` or `-h` printed the usage, `format-set` printed the set its executable's build declares, `sealed` printed the zone part of a sealed status that its reader accepted, `report` printed a host report that its reader accepted, or `running-file` read every digest it names. For `init`, `verdict`, `check`, `install`, `sealed`, `report` and `running-file`, standard output took the report. |
 | 1 | `--version` of a build that recorded no revision, a version text, a help text or the lines of `marks` that standard output refused, or a report of `init`, `check`, `install`, `sealed`, `report`, `running-file` or a `verdict` with a complete read that standard output refused: the line reads `kestrike-reconciler: standard output: <error>`, and the command's work stands as at exit 0 ([Commands](#commands)). Otherwise: the store table failed to open (its `DescribeTable` call failed, returned an error or an unusable reply, or the table client's draw from the operating system's entropy failed; `DescribeTable reply is unusable` is the line for a table that is not keyed by one `HASH` key `pk` of type `S`, or that lists a replica, and `DescribeTable answered HTTP <status> with no code` is the line for a reply of another status than 200 that holds no error code; the unit starts the service again 75 s behind each such exit until the table is made as the `table` row of [Configuration file](#configuration-file) states), the core limit failed to set for another cause than a hard limit of zero (under that limit it is not set and the run goes on), the signal handlers failed to install, the boot clock failed to read, or the status writer's draw from the operating system's entropy failed. A boot clock that fails to read at the end of the withdrawing tick is named on standard error and the run exits 3. `verdict` reads the boot clock once, ahead of its one read, and exits 1 with no line on standard output when that fails. For `sealed`: the state directory holds no `status.sealed`, the file could not be read, the status reader refused its bytes, or the accepted status holds no part of the configuration's zone. For `report`: the report file is absent, could not be read as an input file, or the report reader refused its bytes. Each prints one line on standard error and none on standard output ([Commands](#commands)). For `running-file`: a digest reads `unread` on its line of standard output, with its cause, whatever the other lines read; a write that standard output refused ends 1 as well and can leave a first part of the lines, so standard output holds the word's lines only where it holds the `running` line, the unit's line and one line for each kept path, each ended by a newline ([Commands](#commands)). |
 | 2 | The command line, the configuration or a file it names failed a check, the zone name does not extend the region's name, or the path of an input file passes the state directory or a symbolic link of procfs (`init`, `run`). For `check` and `install`: the candidate failed a check of the directory file, the file it is compared with failed one and no `--uncompared` stands, the loop's succession rule refuses the candidate behind that file, the candidate sets a host to `retired` that no `--retire` names or a `--retire` names another host, it retires a host that the compared directory does not list `draining` and that no `--lost` names or a `--lost` names another host, or `--uncompared` stands over a compared file that fails no check. For `check` and `install` also: `--prior` beside `--uncompared`, a `--prior` whose bytes have another digest than `--prior-sha256` names or that the configured file follows, a first or uncompared candidate that a start refuses for its shard count, a configured path in the state directory, or a state directory that stands and cannot be read. For `install` also: the configuration names another directory file than `--directory`, or the lock file is absent, is no regular file, or is the candidate or the configured file. Behind each of `install`'s, the configured name holds what it held. For `marks`: the file is refused as an input file is, is longer than a watermark file can be, does not decode as a watermark, or states a format version that the build does not read ([Commands](#commands)). For `format-set`: it could not read its executable, and then prints no set, or could not write its set. For `sealed`: `--field` names no field of the zone part, which the command line's check refuses ahead of any read. For `report`: the directory file failed the word's second read of it, which holds the file to the loader's checks, the configuration's zone among them. For `running-file`: a relative path, a path given twice, a `--kept` with no path behind it or any other argument, except `--version` and `-V`, which answer the version; the command line's check refuses each ahead of any read. |
-| 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client's watermark log holds the last observed checkpoint with the record's mark, so a client that reopens on the log holds a record to it; the check holds that observation and the record it reads and no version between them, so a client whose last read stands below two writes that a faulty store both applied on one version admits a drop that erased the later writer's checkpoint, which ends at the version and the record of the observed checkpoint's own clear), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark keeps the marks the client raised. A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, `invalid data: the watermark file has another length than its table ahead of the write` where the file has another length than the run gave it and the write put no byte in it, the same words with `behind the sync` at their end where the length changed under the write, `invalid data` alone from an earlier build for either, and `entity not found` where the name holds another file than the one the run wrote. Where it opens with `invalid data`, another writer changed the file, and the file can lack the marks the client raised. |
-| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, one with a second name reads `the watermark file has more than one hard link`, and one that the reload wrote and another writer then gave another length reads `invalid data: the watermark file has another length than its table behind the sync`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
+| 3 | The store client withdrew (`ClientWithdrawn`) under its alarm: `Regression` (a record's version or value fell below its mark, or a marked record was absent), `Checkpoint` (at the adopted checkpoint's generation, a shard record named an earlier `(session, capture)`, the adopted `(session, capture)` with another slot or unit count, or no checkpoint in a form other than the cold fallback's clear; or, at the marked version, a shard record's checkpoint presence differed from the one the client last observed; or, above the marked version, a shard record named no checkpoint at the generation of the checkpoint the client last observed, either in a form other than that checkpoint's clear or with a version that rose over the mark by no more than its `E` did; the client's watermark log holds the last observed checkpoint with the record's mark, so a client that reopens on the log holds a record to it; the check holds that observation and the record it reads and no version between them, so a client whose last read stands below two writes that a faulty store both applied on one version admits a drop that erased the later writer's checkpoint, which ends at the version and the record of the observed checkpoint's own clear), `Log` (the watermark failed to record, or a batch unwound) or `Namespace` (a record named another store instance). Inspect the store before a restart; the watermark should be trusted only if storage met both premises, writeback succeeded, and no other writer changed or replaced the file ([State directory](#state-directory)). A watermark write that fails prints its error once on standard error, ahead of the tick's status line, as `the watermark did not record: Input/output error (os error 5)`. The error is the failed write's own. It ends with the operating system's words where a system call failed, as for a failing disk, a full disk (`No space left on device (os error 28)`), a read-only file system (`Read-only file system (os error 30)`), the descriptor limit (`Too many open files (os error 24)`) or a name `watermark` that is gone (`No such file or directory (os error 2)`), and it reads `the watermark file has more than one hard link` for a second name, `the file watermark stands on another mount (mount ID <m>) than its directory (mount ID <n>)` for a cover, `invalid data: the watermark file has another length than its table ahead of the write` where the file has another length than the run gave it and the write put no byte in it, the same words with `behind the sync` at their end where the length changed under the write, `invalid data` alone from an earlier build for either, and `entity not found` where the name holds another file than the one the run wrote. Where it opens with `invalid data`, another writer changed the file, and the file can lack the marks the client raised. |
+| 4 | The state directory failed a check, another process holds its lock, it holds no watermark (`run`: an empty directory reads ``no watermark is recorded; run `init` ...``, and one that holds another entry reads `the directory holds no watermark and holds another entry, ...`, the line `init` prints for the same directory, which `init` refuses too), already holds one or holds another entry without one (`init`), the lookup of a name the service writes there failed while the start held the input files to it (`init`, `run`), the recorded watermark failed to reload or states a format version that the build does not read, or a status failed to publish into it on a tick after which the store client reads admitted. The line reads `state directory <path>: <cause>` with the configured path, for `run` as for `init`. A `watermark` that the load or the reload refused reads as the file `watermark` with the condition the read met: `is no regular file`, `is longer than a watermark file can be, or its read ended short of its length`, `does not decode as a watermark`, or, behind a colon, `format version <found>, this build reads versions 2 and 3; run the binary that wrote it; the file stands as it was written` for a header that states a version the build does not read; one of another owner or mode reads `the watermark file is not a regular file of this user with mode 0600`, one with a second name reads `the watermark file has more than one hard link`, and one that the reload wrote and another writer then gave another length reads `invalid data: the watermark file has another length than its table behind the sync`. At reload, a missing name or a mismatch with the file read or published can give `entity not found` or a cause beginning `the record's name links another file` or `the record's name links no entry`. Before the table opens, zero links on the file just decoded give `the watermark file lost its last name while the start read it`. A directory at the name `watermark` reads `is no regular file` where a start's load meets it, ahead of the table's open; a directory that took the name behind the load reads `the file `watermark`: Is a directory (os error 21)` behind the path at the reload, once the table is open, since the reload opens the file for writing. An error of the operating system at the load or the reload reads `the file `watermark`: <error>` in the same place, as `the file `watermark`: Permission denied (os error 13)` for a file of mode 000, where the read returns the system's error bare. A reload step that wraps an operating-system error gets no file prefix from the raw-error check. It can print the system's words alone, as behind a failed sync of the directory after the exchange, or the step's own message, with or without the system's words. The unsupported format version has a separate diagnostic with the file prefix. A `watermark.tmp` that the open keeps reads `kept the staging entry "watermark.tmp" in <path>: <cause>` with the step that the open's one load of the `watermark` picks, or with the placement text or the read's own error in the step's place ([Commands](#commands)). An entry at `watermark.displaced` that the reload does not remove reads `the displaced name "watermark.displaced" holds an entry, and this write changed nothing: ...`, the record writer's line, once the table is open ([Commands](#commands)). A publish that fails on the withdrawing tick is named on standard error and the run exits 3. |
 | 5 | `verdict` read the zone's volumes incomplete: the listing failed, or it named a volume in two forms, two rows of one volume that differ ([Verdict output](#verdict-output)). The first line reads `volumes=incomplete` and no volume line follows; one line on standard error names the first failure of a listing that failed. |
 | 6 | `install` found the `flock` of the lock file, or of the directory that holds the configured file, held by another process; the line names which. The configured name holds what it held. |
 | 7 | `install` read candidate bytes whose SHA-256 is not the one `--sha256` names. The configured name holds what it held. |
@@ -4204,8 +4210,10 @@ directory passes, since each later version keeps every host with its
 instance.
 
 Settle first whose table it is, by the operator's own record of the zone's
-table and Region. Where it is another fleet's, stop the unit and set the
-word right: the watermark then holds that table's marks, as below. Add no
+table and Region. Where it is another fleet's and
+[the watermark rules](#watermark-rules) permit both acts, stop the unit
+and set the word right: the watermark then holds that table's marks, as
+below. Add no
 row to the directory there. One instance listed in the zone ends the hold
 for every record of the table, and a loop that writes then moves that fleet's
 standbys. Where the table is the zone's own, the hold ends in the same run
@@ -4313,13 +4321,26 @@ refused as no regular file, for its length at the read or for bytes that do not
 decode reads the same way, as the file `watermark` behind the path with one
 of the three conditions that [Exit codes](#exit-codes) lists. A `watermark` that
 gains a second name during a run fails the next raise that writes in place:
-the store client withdraws under `Log`, the run exits 3, and the next start
-exits 4 with the line above. The refused file decodes and holds every raise
-the service recorded, so keep it and restore nothing: remove the file's
-other names, and start once `stat -c %h` on the file prints 1.
+the store client withdraws under `Log` and the run exits 3. The raise checks
+links before length. On a start, a file that loads but still has a second
+name gives the exit-4 hard-link line; a failed load, or a staging entry that
+the open keeps, gives exit 4 with its own line instead
+([Exit codes](#exit-codes)). At count 1 a valid older watermark
+of a different length can load without warning. Before removing a name or
+restarting, with every other job that can write or replace the file held until
+the new run has printed `opened, TableId` or a status line, establish that
+`watermark` still holds the bytes the service last
+wrote. Where the check does not show the file unchanged, as where a backup was
+copied over any of its names in place, keep the service stopped and follow
+[step W1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-w1-restore-the-watermark-file).
+Otherwise keep `watermark` in place and use
+[RB-control-plane step 3](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+for the checked removal of other names and the conditions for a start.
 `find <mount point> -xdev -samefile <state>/watermark` lists the names on
-the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
-file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
+the file's mount. Take a backup of `watermark` as a copy at a name that nothing
+holds, by the command and the reads of that step: a plain `cp` writes over a
+file that stands at the name, or through a link there. `ln`, `cp -l` and
+`rsync --link-dest` give the same file a
 second name.
 
 A `watermark` whose header states a format version that the build does not
@@ -5751,8 +5772,22 @@ taken,
 states the listing that finds its holder, and how a run ends a lost shell
 of its own that still holds it. A takeover that cut bytes
 it did not write goes no further until `{escalation_store}`, the contact
-that step sends their copy to, has answered on them. Take nothing over
-while a hold of another run stands for the unit. A restore's hold keeps
+that step sends their copy to, has answered on them. Take nothing over while a
+hold of another run stands for the unit. On a former host that is not gone,
+write no `hold` line, disable and stop nothing and take nothing over where an
+outside write of its `watermark` is known or its unit fails the check of step
+3's evidence ahead of the enable below. Leave that unit as it is, release the
+lock and escalate to `{escalation_owner}`, for a known write also as step W1 of
+`docs/runbooks/failover/RB-store-degraded.md` states: a ruling in
+`{evidence_store}` ends this stop. The takeover bars neither a restart of that
+unit by the service manager nor its start at a boot, and either can load the
+file as it then stands. Say so in that escalation. Give both parties the
+policy and boot readings of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+for that host's unit. Report only what each sample shows and name unproved
+protection as such; ask there whether that step is to be entered on that
+host for its bar and its disable, which stop no running unit. A restore's
+hold keeps
 every reconciler of its table stopped, and a start on the new host is one:
 that hold has ended where the file carries the `end` line of its run, and
 until then the takeover waits with the lock released, since that run
@@ -5764,8 +5799,8 @@ run stops there, and so does a run that finds a `watermark` in the new
 host's state directory that it did not copy there. It changes nothing on
 either host and escalates as stated below for a takeover that was cut.
 
-With no hold of another run standing, make the disable and the stop as
-that step makes them, under that unit's lock, with that step's `hold` line
+With no hold of another run standing, make the disable and the stop as step R1
+makes them, under that unit's lock, with that step's `hold` line
 ahead of the disable and its `held` line behind the stop, the sync of the
 removal, the read-backs and the reads of the unit's other start paths,
 and take nothing over where a line is not shown written, where those reads
@@ -5820,9 +5855,18 @@ zone, the unit `kestrike-reconciler` there is a service of the zone
 under that rule: it reads back `disabled` and `inactive` or `failed`,
 and it stands under no hold. A run of the zone that the census shows
 there, and a
-service of the zone that does not read back so, is ended as the
-paragraphs below end one on the former host, and the census is made there
-again.
+service of the zone that does not read back so, is ended as the paragraphs below
+end one on the former host, and the census is made there again. Ahead of the
+first such ending on the new host, and ahead of the words `whatever its state`
+below, hold every run and service that it would end to the rule above for a
+former host's unit. Where an outside write of the `watermark` in the state
+directory of one of them is known, or the unit `kestrike-reconciler` there fails
+the check of step 3's evidence ahead of the enable below, disable, stop and
+signal nothing there, take nothing over, leave all of them as found and escalate
+as that rule states, with the host, the manager and the unit or process named.
+The two protections that the rule names are for the system manager's unit
+`kestrike-reconciler` alone: ask neither for a service of a user's manager, also
+of that name, and name the restart of every other service as unbarred.
 
 1. The managers:
    `systemctl list-units --type=service --all --no-legend --plain --full 'user@*.service'`,
@@ -6202,6 +6246,28 @@ role with the five actions that this section lists below. Without the
 table, or under a role that lacks `dynamodb:DescribeTable`, each start
 exits 1 and the service manager starts the unit again 75 s later.
 
+Hold the unit's lock through both commands, and require `whole` and no standing
+R1 hold. Read this unit's
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
+evidence. A full read passes only on the positive evidence required by
+[the watermark rules](#watermark-rules), with no open watermark referral,
+and not if an
+outside write is known, a disable is recorded there with no escalation behind
+it, or that step's history read shows a run of this unit that ended at exit 3 or
+4, or that printed `ClientWithdrawn`, `status did not publish`,
+`the watermark did not record` or a `state directory` line and ended in any
+other way, as by a signal inside a stop, or that step's unit and service-manager
+journal reads leave the ending of
+its last ended run unread, and no record there names that run as settled, by
+that step's repair or start or by the settling party's ruling. A unit that
+never ran on this host, or whose first run is still active, has no ended run.
+Otherwise run neither command until a ruling in `{evidence_store}` covers this
+act and, if that step's live restart bar is present, its removal has passed
+that step's final read; read the escalation, or make it to `{escalation_owner}`
+where none stands: the disable of that step
+writes no hold, but it bars this act until the party that settles the file has
+recorded its leave for this act, also where the step found the unit disabled or
+left its boot protection unproved. Where you are unsure, do not act: escalate.
 Last, make the service manager read the unit file and enable the unit,
 which also starts it:
 
@@ -6226,9 +6292,9 @@ shows nothing of it, since a unit that was enabled behind its stop reads
 `enabled` with no exit status, no start time and an empty `InvocationID`,
 and a `disable` behind a stop drops all three. The read that shows it is
 `systemctl show -p ExecMainStatus -p ExecMainStartTimestamp -p InvocationID kestrike-reconciler`,
-whose empty `InvocationID` says that nothing was kept. The runbooks read
-those values of a stopped unit, so enable the unit on each host that runs
-it and that no such hold holds.
+whose empty `InvocationID` says that nothing was kept. The runbooks read those
+values of a stopped unit. Withhold the enable with a start on a host whose
+unit runs, under [the watermark rules](#watermark-rules).
 
 Read a first deployment's start as
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service)
@@ -6291,7 +6357,15 @@ first. Behind the five parts, read under two locks that it has
 kept since part 1, the run makes the two commands on
 the new host and then releases both locks.
 
-An upgrade, or a way back, on a host whose unit runs goes in this order.
+An upgrade, or a way back, on a host whose unit runs goes in this order. Make
+the enable's checks under the unit's lock ahead of either change. Where both
+builds read one format of the configuration file, stay under that lock through
+the restart. Where they read different formats, release it (`exec 8<&-`) ahead
+of the second block below: that block takes the lock itself and keeps it through
+the start, and a lock of yours in another shell would end it with nothing
+stopped. Make the enable's checks once more while that block's first
+question stands, under its lock. Its first `yes` permits the stop and file
+changes, not the start.
 Keep the file that runs at a path that no unit starts, under the digest of
 the status reader entry's running-file record: the install removes its
 name, and the process holds the file only until it ends. Copy it from
@@ -6361,9 +6435,10 @@ with the site's own settings carried over, and reload the service manager
 reads of the last `status.json` that
 `docs/runbooks/failover/RB-control-plane.md` gives for a planned restart
 under "What the code does": `part.owners_ended` beside
-`part.flags.store`, and `directory_read`. Restart the unit
-(`systemctl restart kestrike-reconciler`), since without a restart the
-former file runs until its next exit. Read the new run as step 3 of
+`part.flags.store`, and `directory_read`. Under
+[the watermark rules](#watermark-rules) stop the unit, then start it by
+step 3's start rule; until then the former file runs. Read the new run as
+step 3 of
 `docs/runbooks/failover/RB-control-plane.md` reads a start. Where the new
 run prints its `status_schema=` line, take its running-file record, also
 where a record of the status reader entry covers the file: that step
@@ -6447,12 +6522,16 @@ places:
    new file ends at exit 2, behind which the unit starts no more.
 5. Take the unit's lock and read its holds, by the rule of
    [step R1 of RB-store-degraded](../runbooks/failover/RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore).
-   Under that lock, stop the unit, rename the new file over the unit's
-   path, install the executable, bring the unit file and reload the
-   service manager as above, and start the unit. Where a hold stands or
+   Under that lock, stop the unit, rename the new file over the unit's path,
+   install the executable, bring the unit file and reload the service
+   manager as above. Start only on the final check of the ended run below.
+   Where a hold stands or
    the lock is not taken, stop nothing and rename nothing.
 
-The commands stand in two blocks. In each, a line runs only behind the
+Run the blocks in both directions in Bash with its default `IFS`. A
+question passes only on a successful read whose parsed reply is `yes`;
+surrounding spaces or tabs are stripped, so a padded `yes` passes and `no`
+does not. In each, a line runs only behind the
 success of the line ahead of it, so a block ends at the first command that
 fails and makes no change behind it. The first block makes points 1 to 3
 and changes no file that a unit names. Its first test goes on only over a
@@ -6479,9 +6558,32 @@ why; the first test prints none.
 
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
-a hold stands. Answer `yes` only behind `locked` and `whole` and only
-where no hold stands by that step's rule; every other answer ends the
-block with nothing stopped:
+a hold stands. At the first question require `locked`, `whole` and the
+enable's hold and watermark checks. Save step 3's unit reply and the run's
+`Started` line in the deployment record; if it has already ended, save its
+ending too. Have the party that deploys exclude other requests to start the
+unit, by hand or by another job or unit, and have outside writers of the
+watermark held as in step 3, through the new run's opening or first status
+line. The lock does not do this. If these conditions cannot be kept, answer
+`no`; nothing is stopped.
+
+At the final question keep the lock in this shell. From another shell on
+this host make the enable's step 3 unit, manager journal and history reads
+through the ending that actually occurred. A tick can withdraw after the
+first answer, even during the stop; a successful stop of an already failed
+unit does not clear it. Require `inactive` or `failed` with an empty `Job`.
+Match the last `Started` and its ending to the saved run, by its
+`InvocationID` where retained and by the saved `Started` where the unit lost
+the ID. Apply the enable's watermark checks to that run, including exit 3 or
+4 and its four diagnostics even on a stop or signal. Answer `yes` only if
+the checks, including [the watermark rules](#watermark-rules), permit this
+start; a settlement must cover this run and this act.
+On an intervening run, an unread or unsettled ending, a new write or loss of
+control over other starts or writers, answer `no`, leave the unit and files
+as found and escalate with the replies to `{escalation_owner}` as in step 3.
+If the change is discovered after the answer, issue no further stop, start
+or restart; report any start that may already have loaded the file. Use the
+same final check for a start after a cut, not a saved answer:
 
 ```sh
 config=/etc/kestrike-reconciler/config.json
@@ -6497,14 +6599,17 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
   sync -- /usr/local/bin/kestrike-reconciler &&
   install -m 0644 <the new build's unit file> /etc/systemd/system/kestrike-reconciler.service &&
   systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
+  sleep 3 &&
+  read -r -p 'last run cleared for this start? ' reply && [ "$reply" = yes ] &&
+  changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
   systemctl start kestrike-reconciler && echo started
 ```
 
 `cmp` ends the block, with a line that says where the two differ, where
 the file at the unit's path is no longer the
 one that the first block kept, as behind an edit of RB-census step 3
-between the two blocks: enter the first block again. The first `sync`
+between the two blocks: nothing was stopped or renamed, so enter the first
+block again. The first `sync`
 writes the new file out ahead of its rename, and the second the executable
 ahead of the start. The unit file's line places the new
 build's unit file with the site's own settings carried over, also where it
@@ -6515,16 +6620,14 @@ asks of a change that it counts as ahead of the start. The test behind it
 ends the block with the unit stopped where the clock does not read so, as
 behind a step of the wall clock: start nothing, and take the unit to the
 escalation owner of step 3 of that runbook. The block prints `started`
-behind its last line alone. A block that prints no `started` ended early,
-at a command whose own line says why or at a test, which prints none: read
-`systemctl is-active kestrike-reconciler` and the format of the file at
-the unit's path, and a unit that stands stopped on the renamed file with
-the unit file in place, behind a block whose last line printed nothing,
-ended at the clock's test. A block that ended at the start itself printed
-the service manager's line of a failed job, since the unit is `Type=exec`
-(the paragraph on its restarts below): start nothing further, record
-that line and escalate as the start rule of step 3 of that runbook states
-for a start command that exits above 0. Behind the start the order
+behind its last line alone. A missing `started` line does not say whether
+the start ran: the shell or its output can be lost after the service
+manager accepted the start. Read `systemctl is-active kestrike-reconciler`
+and the format of the file at the unit's path. Record the question
+answered, the last command and its actual reply, or which was unread. A
+start command that returned a failed job takes step 3's escalation with
+the reply and no further start. Otherwise use the four cases below. Behind
+the start the order
 above goes on, from the read of the new run. The shell holds the lock
 until `exec 8<&-` or its end, also behind a block that ended early. Behind
 the start, or behind an ended block once the unit stands as this order
@@ -6533,14 +6636,37 @@ leaves it, release the lock: `exec 8<&-`.
 Behind a cut, a block that ended ahead of its last line or a shell that
 was lost, read where the order stands ahead of any further command:
 `jq -r .format -- "$config"` prints the format of the file at the unit's
-path. Where it prints 1, nothing was renamed and the former pair stands:
-behind the second block's lines up to the answer, start a unit that the
-block stopped, and take the order again from its first block. Where it prints 2, the rename was
-made: enter neither block from its top, and go on from the first `install`
-line of the second block, in the shell that holds the lock or, in a new
-shell of root, behind that block's lines up to the answer. From a file of
-format 2 under the former executable the way back below leads back as
-well.
+path. The format identifies the file, not the outcome. Use these cases for
+either direction under [the watermark rules](#watermark-rules).
+
+- Refusal. A question was refused or a check but that `cmp` held the
+  block: this is not a cut to resume. Leave the unit and all files as
+  found, record the check and send the readings to `{escalation_owner}`.
+  Do not enter either block again on that answer, even under the retained
+  lock.
+- Confirmed interruption before a start request. Require the deployment
+  record and step 3's unit and journal replies to identify the saved run
+  still active ahead of the block's stop, or its actual ending and the
+  stopped unit with an empty `Job`, the files in place, the last completed
+  command and the next command that did not run. Require both watermark
+  rules to permit the work now, including the positive reading after that
+  ending. Repeat the first checks under the lock; after loss of the lock
+  require evidence that the exclusions of other starts and writers did not
+  lapse. Only then continue the same direction at its first unfinished
+  line. In the upgrade, format 1 is before the rename and format 2 after
+  it. Never repeat a completed stop or replace a kept copy. Use the final
+  question with fresh evidence and the clock test before any start, never
+  an earlier answer.
+- Start already made. If the manager journal and unit reply identify the
+  new run, record its `Started` and its present identity or its ending.
+  Read that run as step 3 reads it. Do not replay any part of the block,
+  even if the shell never printed `started`; leave a running unit running.
+  If its reply was unread, report that also to `{escalation_owner}`.
+- Unknown. If a reply was unread, the run, ending, files or command
+  boundary cannot be matched, or a start may already have been issued,
+  resume no line. Record the replies and possible load and escalate to
+  `{escalation_owner}`. Neither the format nor possession of the lock
+  settles the question.
 
 Ahead of a way back, hold the `reads=` ranges of the former build's
 lines `family=ShardRecord`, `family=VolumeRecord`, `family=Census` and
@@ -6596,9 +6722,8 @@ those three, also where the table's read fails: while the store does not
 answer, the former build ends at exit 1 at the table's open and starts
 again by itself every 75 s. Record in the deployment's record
 that a way back begins, ahead of the second block, and its end behind the
-read of the new run. The second block is the upgrade's with
-the kept files in the new ones' places, under the same lock and behind
-the same answer:
+read of the new run. The second block is the upgrade's with the kept files
+in the new ones' places, under the same lock and with the same two checks:
 
 ```sh
 config=/etc/kestrike-reconciler/config.json
@@ -6614,15 +6739,19 @@ exec 8<"$hold" && flock --nonblock 8 && [ /dev/fd/8 -ef "$hold" ] && echo locked
   sync -- /usr/local/bin/kestrike-reconciler &&
   install -m 0644 <the kept unit file> /etc/systemd/system/kestrike-reconciler.service &&
   systemctl daemon-reload &&
-  sleep 3 && changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
+  sleep 3 &&
+  read -r -p 'last run cleared for this start? ' reply && [ "$reply" = yes ] &&
+  changed=$(stat -c '%Z' -- "$config") && [ "$(date -u +%s)" -ge "$((changed + 2))" ] &&
   systemctl start kestrike-reconciler && echo started
 ```
 
-A cut of the way back leads back. Where `jq -r .format -- "$config"`
-prints 2, nothing was renamed and the new pair stands: behind this block's
-lines up to the answer, start a unit that the block stopped. Where it prints 1,
-go on from the first `install` line of this block, as stated above for
-the upgrade. Take neither the upgrade's blocks nor a kept copy of the new
+A cut of the way back leads back. Use the same four cases before resuming
+any line. Only for a confirmed interruption, format 2 is before this
+rename and format 1 after it. Use this direction's files and first
+unfinished line under the same lock, both checks and the final clock test.
+A refusal, a start already made or an unknown outcome gives no write and
+no start. Take neither the
+upgrade's blocks nor a kept copy of the new
 build's file there: each puts the zone back on the build that is being
 taken back.
 
@@ -6903,7 +7032,9 @@ store service or EC2 stands behind them.
 
 The run opens the store table once, by `DescribeTable`, and reads the
 table its name names for the life of the run. Keep the configured `table`
-bound to one table for that life: stop the service before you delete,
+bound to one table for that life: only if
+[the watermark rules](#watermark-rules) permit the whole operation, stop
+the service before you delete,
 restore or repoint the table, as steps R1 to R3 of
 [RB-store-degraded](../runbooks/failover/RB-store-degraded.md#store-restore)
 state. Those steps start a unit again in one case alone, step R1's
