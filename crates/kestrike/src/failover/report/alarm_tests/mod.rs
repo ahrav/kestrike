@@ -4912,7 +4912,10 @@ fn record_fed() -> Vec<String> {
 /// inside it, so the tick adds no record to the run. A clean tick that read its store in that place ends the run, so
 /// as many records behind it as stood before it raise nothing. A clean tick under one of the row's hold flags moves
 /// neither the run nor the firing: inside a run one record short of the window the row fires on the record behind
-/// it, and as many such ticks as would end a firing leave a second control behind them silent.
+/// it, and as many such ticks as would end a firing leave a second control behind them silent. A record under a
+/// hold flag that meets the row's condition adds none to a run either, whether its store flag reads true or
+/// false: with one such record inside it, a history of one record more than the window fires on its last record
+/// and on none before.
 /// `each_completeness_guard_of_a_multi_guard_row_holds_a_gap_alone` tests each guard of a row with more than one.
 #[test]
 fn each_record_fed_status_row_holds_an_inconclusive_tick() {
@@ -4991,16 +4994,21 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
             else {
                 continue;
             };
-            let mut held = whole.clone();
-            let controls::Step::Status(parts) = &mut held[0] else {
-                panic!("a status row")
+            let hold = |step: &mut controls::Step, store: bool| {
+                let controls::Step::Status(parts) = step else {
+                    panic!("a status row")
+                };
+                let flags = &mut parts[0].flags;
+                match flag {
+                    "warm-up" => flags.warm_up = true,
+                    "zone-host" => flags.zone_host = true,
+                    "operator" => flags.operator = true,
+                    other => panic!("{signal}: the case sets no hold flag {other}"),
+                }
+                flags.store &= store;
             };
-            match flag {
-                "warm-up" => parts[0].flags.warm_up = true,
-                "zone-host" => parts[0].flags.zone_host = true,
-                "operator" => parts[0].flags.operator = true,
-                other => panic!("{signal}: the case sets no hold flag {other}"),
-            }
+            let mut held = whole.clone();
+            hold(&mut held[0], true);
             if let Some(n) = records_to_fire(row).filter(|&n| n >= 2) {
                 let n = usize::try_from(n).unwrap();
                 let (short, last) = (&control[..n - 1], &control[n - 1..n]);
@@ -5010,6 +5018,17 @@ fn each_record_fed_status_row_holds_an_inconclusive_tick() {
                     [at[n]],
                     "{signal}: a clean tick under {field} inside a run moves its count neither way"
                 );
+                for read in [true, false] {
+                    let mut banked = control[n - 2..n - 1].to_vec();
+                    hold(&mut banked[0], read);
+                    let steps = [&control[..n - 2], &banked[..], &control[n - 2..n]].concat();
+                    let (on, at) = firing_times(row, &steps);
+                    assert_eq!(
+                        on,
+                        [at[n]],
+                        "{signal}: a record under {field} that meets the condition adds none to a run, store {read}"
+                    );
+                }
             }
             let holds = vec![held; again].concat();
             assert_eq!(
