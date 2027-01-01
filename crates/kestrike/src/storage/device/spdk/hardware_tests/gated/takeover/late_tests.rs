@@ -24,7 +24,7 @@ use super::desk::Armed;
 use super::disk::{Kept, Recorder};
 use super::disk_tests::{
     Bare, CONFLICT, FIRST, Handle, LANDED, OWN, SESSION, STEPPED_US, arms, asks, digest, passed,
-    roomy, served, stepped, turned,
+    roomy, served, started_as, stepped, turned,
 };
 use super::fence_tests::{Run, listed, listing};
 use super::form::{EXTENTS, Form};
@@ -157,12 +157,14 @@ fn a_displaced_disk_of_the_form_refused_tries_each_extent_once_behind_the_report
     });
     let tried = |kind| STARTS.map(|start| (kind, start));
     assert_eq!(left.taken, [tried("write"), tried("read")].concat());
+    let started = left.record.as_ref().unwrap()["started"].as_str().unwrap();
     for (extent, start) in (0..).zip(STARTS) {
         let block = Block {
             tag: Tag::Late,
             session: SESSION,
             extent,
             sequence: 5 + extent,
+            start: started_as(started),
         };
         let bytes = &left.medium[&start];
         assert_eq!((&bytes[..8], bytes), (&b"late\0\0\0\0"[..], &block.bytes()));
@@ -488,11 +490,13 @@ fn printed_beside(cycle: &Cycle, form: Form, beside: &mut dyn FnMut()) -> Run {
 /// `late` prints the record of the former's start where each extent was written and read behind the Report that showed the
 /// registration gone and another pair holding, and each command was refused inside the limit. It is exit 1 with no line
 /// for a record that lacks one
-/// of these or that contradicts itself, and exit 1 with the line where the device accepted one, whole or in part, whatever
-/// became of the others. A refusal's kind is not judged, and a count of no byte or of more than the extent is neither a
+/// of these or that contradicts itself, and exit 1 with the line where the device accepted one behind such a Report, whole
+/// or in part, whatever became of the others. A refusal is one that a reservation gives, by the device's status or the
+/// kernel's error: another error, a count of no byte or of more than the extent is neither a
 /// refusal nor taken. The command waits inside its limit for a record that comes later, takes none that it first reads at
 /// the limit, and prints none that its own sync of the state directory does not stand behind. Under the two other forms
-/// it prints `LATE none`, and where the start took the volume over it exits 2.
+/// it prints `LATE none`, or exits 1 with no line where a record stands, and where the start took the volume over it
+/// exits 2.
 #[test]
 fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accepted_one_with_exit_1()
 {
@@ -530,7 +534,46 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
     let aborted = ended(json!({"nvme": 0x1b << 1}), json!(0x1b));
     let kernel = |count: i32| ended(json!({"kernel": count}), Value::Null);
     let read = "/extents/3/read/terminal";
-    let rows: [(&str, i32, bool, Value); 46] = [
+    let rows: [(&str, i32, bool, Value); 51] = [
+        (
+            "a write that failed on the medium",
+            1,
+            false,
+            row(&[(
+                &write(0),
+                ended(json!({"nvme": (2 << 9) | (0x80 << 1)}), Value::Null),
+            )]),
+        ),
+        (
+            "the conflict's code under another type",
+            1,
+            false,
+            row(&[(
+                &write(0),
+                ended(json!({"nvme": (1 << 9) | (0x83 << 1)}), Value::Null),
+            )]),
+        ),
+        (
+            "another error of the kernel",
+            1,
+            false,
+            row(&[(read, ended(json!({"kernel": -5}), Value::Null))]),
+        ),
+        (
+            "an accepted write beside a Report with no holder",
+            1,
+            false,
+            row(&[
+                (&write(2), landed.clone()),
+                ("/gone/report/rows/0/holder", json!(false)),
+            ]),
+        ),
+        (
+            "a longer wait than the tenure's",
+            1,
+            false,
+            row(&[("/limit_us", json!(1_000_001))]),
+        ),
         (
             "a write ahead of the write of the extent below it",
             1,
@@ -591,7 +634,7 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
         (
             "an accepted write behind a Report that lists nobody",
             1,
-            true,
+            false,
             row(&[
                 ("/gone/report/rows", json!([])),
                 (&write(2), landed.clone()),
@@ -658,7 +701,12 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
             row(&[("/gone/report/rows/0/host_id", json!("zz".repeat(16)))]),
         ),
         ("whole", 0, true, whole.clone()),
-        ("another refusal", 0, true, row(&[(&write(3), aborted)])),
+        (
+            "an abort, which no reservation gives",
+            1,
+            false,
+            row(&[(&write(3), aborted)]),
+        ),
         (
             "a kernel's refusal",
             0,
@@ -850,5 +898,8 @@ fn late_takes_four_refused_writes_and_reads_behind_the_loss_and_prints_an_accept
             (2, String::new()),
             "{form:?}"
         );
+        state::publish(cycle.dir(), &name, text.as_bytes()).unwrap();
+        let standing = printed(&cycle, form);
+        assert_eq!(standing, (1, String::new()), "{form:?} beside a record");
     }
 }

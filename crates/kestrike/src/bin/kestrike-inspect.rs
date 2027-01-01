@@ -19,7 +19,10 @@
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
-//! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
+//! status. On a scan's command line, one whose first argument is no command word, that answer stands behind the
+//! check that holds the standard streams apart from each image the line names (`images`, `apart`), and a stream
+//! that check refuses ends the program at 2 with no answer. With neither option the first argument selects the
+//! command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for an owner's sizing values and its volume's two rates, or the bounds that
@@ -35,6 +38,16 @@
 //! a volume's objects stand under the volume's configured chunk length, and
 //! the checkpoint units and delta blocks of its metadata area under one I/O
 //! unit.
+//!
+//! A first scan needs no volume. From the repository's top,
+//! `kestrike-inspect --image crates/kestrike/src/storage/record/fixtures/body.rec`
+//! scans the one-record fixture, exits 0, and prints the line to look for,
+//! `scanned [0, 3116) read-only: 1 units, 1 records found, 1 valid, 0 failed`;
+//! with `--range 0:0` behind it the scan reads no unit, prints
+//! `scanned [0, 0) read-only: 0 units, 0 records found, 0 valid, 0 failed`
+//! and exits 1. The run shows one record's bytes verified under the chunk
+//! length its header states, and nothing of a volume: its `roots:` line says
+//! that the root slots were not read.
 //!
 //! Arguments are read as OS strings: `--image` takes any path the OS can
 //! name, its bytes passed through unchanged. Option names must be UTF-8,
