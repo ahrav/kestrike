@@ -47,7 +47,10 @@ it allows an act.
 Replaces, for the report's schema alone, the opening of the entry of
 2026-12-30 in [Decisions](../DECISIONS.md) that reads "This build writes
 report schema 16 and link version 17": this build writes schema 17. The
-link's version and the rest of that entry stand.
+link's version stands. The rest of that entry stands as a record of its day
+and not as a description of this build: its sentence that no producer states
+`unanswered` holds no more, since the serving duties state that count
+(`Duties::observed` in `crates/kestrike/src/host/duties_status.rs`).
 
 Limits: the cases behind this decision are simulation results over a bounded
 fleet, six hosts with three declarations at one observer, and detector
