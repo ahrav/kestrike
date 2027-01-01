@@ -2069,22 +2069,149 @@ fn a_reset_over_a_file_under_either_name_that_is_no_file_of_a_supervisor_turns_b
     }
 }
 
+/// A start and a reset each turn back over `other`, a file under `name` that is no file of a supervisor
+/// (RECORD-TOLD), each in a state directory of its own: the start over the file alone, and the reset's
+/// look over it beside a supervisor's own file under the other name, with the emptying called behind the
+/// look as a reset calls it. The start ends with its line for the entry, asks for no child's words and
+/// makes no entry; the reset ends with its line for the entry; and each file keeps its bytes.
+fn a_start_and_a_reset_turn_back(name: &str, other: &[u8]) {
+    let shown = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let start = Stage::new("supervise-told-start");
+    let named = start.state.join(name);
+    fs::write(&named, other).unwrap();
+    let (ended, asked) = supervised_to_its_last_end(&start);
+    let ended = match ended {
+        Err(Failed::Record(refused)) => format!("{:?}: {refused}", refused.kind()),
+        ended => format!("{ended:?}"),
+    };
+    let reset = Stage::new("supervise-told-reset");
+    let (beside, own) = match name {
+        RECORD_NAME => (
+            OPEN_NAME,
+            "open volume=vol-0a incarnation=1 opened-cold tenure=1.1\n",
+        ),
+        _ => (
+            RECORD_NAME,
+            "end volume=vol-0a incarnation=1 at_us=7 exit=0 label=stopped\n",
+        ),
+    };
+    let files = [name, beside].map(|file| reset.state.join(file));
+    fs::write(&files[0], other).unwrap();
+    fs::write(&files[1], own).unwrap();
+    let state = HeldDirectory::open(&reset.state).unwrap();
+    let emptied = reset_files(&state, &[]).and_then(emptied_in_place);
+    let refused = format!(
+        "supervisor's records: the entry {name:?} of the state directory is no file of a supervisor \
+         by its first line, and a reset empties records alone; nothing is removed"
+    );
+    assert_eq!(
+        (ended, emptied),
+        (format!("InvalidData: {}", other_file(name)), Err(refused)),
+        "how the start and the reset end over a file that opens {:?}",
+        shown(&other[..other.len().min(40)])
+    );
+    assert_eq!(asked, 0, "a start that turned back starts no child");
+    assert_eq!(entries(&start), [name], "the start makes no entry");
+    assert_eq!(
+        shown(&fs::read(&named).unwrap()),
+        shown(other),
+        "the start leaves the bytes"
+    );
+    assert_eq!(
+        files.each_ref().map(|file| shown(&fs::read(file).unwrap())),
+        [shown(other), own.to_owned()],
+        "the reset leaves both files' bytes"
+    );
+}
+
+/// An open file ends in its line feed (OPEN-WHOLE, RECORD-TOLD): over the open line's tag and a line
+/// that no line feed ends, under the open file's name, a start and a reset turn back. A supervisor
+/// writes the open file whole, its line feed with it, so a rule that took a tagged file with no line
+/// feed would let a start replace, and a reset empty, a file that no supervisor wrote.
+#[test]
+fn a_tagged_line_that_no_line_feed_ends_is_no_open_file_and_turns_a_start_and_a_reset_back() {
+    exact_child::run(
+        "bind::supervise::tests::a_tagged_line_that_no_line_feed_ends_is_no_open_file_and_turns_a_start_and_a_reset_back",
+        CHILD_DEADLINE,
+        || {
+            let other = b"open volume=vol-0a incarnation=1 opened-cold tenure=1.1";
+            a_start_and_a_reset_turn_back(OPEN_NAME, other);
+        },
+    );
+}
+
+/// An open file is no longer than the longest line the shell takes and its line feed (OPEN-WHOLE,
+/// RECORD-TOLD): over a tagged line of one byte more, whose line feed is the last byte that the rule's
+/// read takes, with bytes behind it, a start and a reset turn back. A rule that judged the bytes of
+/// that read alone would find one line feed as their last byte and take the file.
+#[test]
+fn a_tagged_line_longer_than_the_shell_takes_is_no_open_file_and_turns_a_start_and_a_reset_back() {
+    exact_child::run(
+        "bind::supervise::tests::a_tagged_line_longer_than_the_shell_takes_is_no_open_file_and_turns_a_start_and_a_reset_back",
+        CHILD_DEADLINE,
+        || {
+            let other = format!("open {}\nand a line behind it\n", "x".repeat(4092));
+            assert_eq!(other.find('\n'), Some(4097), "the line feed is byte 4,098");
+            a_start_and_a_reset_turn_back(OPEN_NAME, other.as_bytes());
+        },
+    );
+}
+
+/// A record does not open with a blank line (RECORD-TOLD): over a file under the record's name whose
+/// first byte is a line feed, with text behind it, a start and a reset turn back. A supervisor writes a
+/// line feed behind a whole line or behind a close's carriage return alone, so a rule that took the
+/// beginning of no byte ahead of a line feed, as it takes it ahead of a carriage return, would let a
+/// start append to, and a reset empty, a text file that opens with a blank line.
+#[test]
+fn a_blank_first_line_is_no_record_s_and_turns_a_start_and_a_reset_back() {
+    exact_child::run(
+        "bind::supervise::tests::a_blank_first_line_is_no_record_s_and_turns_a_start_and_a_reset_back",
+        CHILD_DEADLINE,
+        || a_start_and_a_reset_turn_back(RECORD_NAME, b"\nthe operator's notes on this host\n"),
+    );
+}
+
+/// A first line that a line feed alone closes is a record's only where it holds a kind and the three
+/// fields whole, each with its value, and the space behind the last (RECORD-TOLD): over two letters
+/// that begin a kind, over a line that ends behind its volume and over one that ends behind the digits
+/// of its time, each closed by a line feed with text behind it, a start and a reset turn back. A
+/// supervisor closes a part of a line by a carriage return and a line feed, so a rule that took a
+/// beginning whatever closed it would take the first two files, and one that asked no space behind the
+/// time's digits the third.
+#[test]
+fn a_beginning_that_a_line_feed_alone_closes_is_no_record_s_and_turns_a_start_and_a_reset_back() {
+    exact_child::run(
+        "bind::supervise::tests::a_beginning_that_a_line_feed_alone_closes_is_no_record_s_and_turns_a_start_and_a_reset_back",
+        CHILD_DEADLINE,
+        || {
+            let others: [&[u8]; 3] = [
+                b"st\nof the ledger\n",
+                b"start volume=vol-0a\nof the ledger\n",
+                b"end volume=vol-0a incarnation=1 at_us=5\nof the ledger\n",
+            ];
+            for other in others {
+                a_start_and_a_reset_turn_back(RECORD_NAME, other);
+            }
+        },
+    );
+}
+
 /// A supervisor's own record opens, takes its next line and is emptied by a reset in each form it can
 /// stand in (RECORD-TOLD), and so does its open file. The rows are the forms a record opens with: no
-/// byte; a part of a first line, as a first write that was cut leaves it; such a part that a later line
-/// closed by a carriage return and a line feed; that close alone, ahead of the line that a supervisor
-/// wrote behind a reset that emptied a record which ended in a part; a close whose own write was cut
-/// behind its carriage return and closed again; a beginning of a line that a line feed alone closed, which
-/// no supervisor writes and the rule takes; a `start` line of an earlier build, which holds no
+/// byte; a part of a first line, as a first write that was cut leaves it, of two letters and of more;
+/// such a part that a later line closed by a carriage return and a line feed, with that line and without;
+/// that close alone, ahead of the line that a supervisor wrote behind a reset that emptied a record which
+/// ended in a part; a close whose own write was cut behind its carriage return, alone, cut so a second
+/// time, and closed again behind a part; a `start` line of an earlier build, which holds no
 /// digest; a first byte of zero, as a record reads behind a loss of power; a whole first line of each of
 /// the six kinds; and an open file of one line, one of the longest line the shell takes, and one that a
 /// reset emptied. Over each row the record opens, its next line stands behind the bytes, closed first
 /// where they end in a part; the reset's look takes both files and the emptying leaves no byte in
 /// either; and the emptied record opens again and takes a line at its start. A rule that asked a whole
-/// first line of a record, a byte, a digest, a carriage return ahead of a beginning's line feed or one
-/// carriage return at most, that passed no zero byte, that left a kind out or that held an open file to
-/// fewer bytes than the shell writes would refuse a row, and the supervisor of that record would not
-/// start.
+/// first line of a record, a byte, a digest, the three fields ahead of a line feed that a carriage return
+/// stands ahead of, a line feed behind a close's carriage return or one carriage return at most, that
+/// passed no zero byte, that left a kind out or that held an open file to fewer bytes than the shell
+/// writes would refuse a row, and the supervisor of that record would not start.
 #[test]
 fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stand_in() {
     exact_child::run(
@@ -2097,17 +2224,16 @@ fn a_supervisor_s_own_record_and_open_file_open_and_empty_in_each_form_they_stan
             let mut longest = format!("open {}", "x".repeat(4091));
             longest.push('\n');
             assert_eq!(longest.len(), 4097);
-            let rows: [(&str, String, Option<&str>); 17] = [
+            let rows: [(&str, String, Option<&str>); 20] = [
                 ("no byte", String::new(), None),
+                ("two letters of a first line", "st".to_owned(), None),
                 ("a part of a first line", part.to_owned(), None),
+                ("two letters that a close ended", "st\r\n".to_owned(), None),
                 ("a part that a line closed", format!("{part}\r\n{end}"), None),
                 ("the close of a part behind a reset", format!("\r\n{end}"), None),
+                ("a close's carriage return alone", "\r".to_owned(), None),
+                ("two closes' carriage returns", "\r\r".to_owned(), None),
                 ("a close cut behind its carriage return", format!("{part}\r\r\n{end}"), None),
-                (
-                    "a beginning that a line feed closed",
-                    "start volume=vol-0a\n".to_owned(),
-                    None,
-                ),
                 (
                     "a start line with no digest",
                     "start volume=vol-0a incarnation=1 at_us=5 pid=7 started=none command=owner run\n"

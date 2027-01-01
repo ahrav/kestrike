@@ -35,6 +35,14 @@
    ]
   },
   {
+   "case": "the_owner_unit_restarts_its_supervisor_behind_every_end_but_the_two_that_wait_for_an_operator",
+   "document": "docs/runbooks/failover/RB-activation.md",
+   "region": [{"before": "### Step 1: "}, {"flat": true}],
+   "in": [
+    "While the file stands the unit starts `supervise` again each second, and each start ends so: stop the unit, move the file to a path outside the state directory and keep it, then start the unit"
+   ]
+  },
+  {
    "case": "a_stop_of_the_owner_unit_sends_sigterm_to_its_control_group_and_its_time_stands_above_the_sum_of_its_stages",
    "document": "crates/kestrike-aws/kestrike-owner@.service",
    "region": [],

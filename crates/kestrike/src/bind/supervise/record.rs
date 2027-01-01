@@ -26,10 +26,10 @@
 //!   `Withdrawn` `withdrawal=`, the withdrawal label of the status's volume entry where that entry is the
 //!   status's own and holds one (`Agent::own_entry` of `host::agent`). Each
 //!   is the name of the label's variant in the report's label table, which holds no other text for it.
-//! - `counts`: `reports_late=`, the count of that name that the child's newest status stated in its own
-//!   volume entry, or `none` where no status of the child stated one, and for an owner of several that
-//!   share a drive `shard=`, that owner's shard. The shell writes one such line for each owner behind a
-//!   child's end, ahead of the `end` line.
+//! - `counts`: `reports_late=`, the count of that name in the own volume entry of the latest status of the
+//!   child that held such an entry, or `none` where that entry stated no count or no status of the child
+//!   held an entry of its own, and for an owner of several that share a drive `shard=`, that owner's
+//!   shard. The shell writes one such line for each owner behind a child's end, ahead of the `end` line.
 //! - `end`: `exit=` with the exit code or `signal=` with the signal number, as the wait through the child's
 //!   descriptor returned it, and `label=`, the exit label by its word of [`LABELS`].
 //! - `line`: `text=`, a line of the child's standard output that does not begin with the open line's tag, to
@@ -49,25 +49,38 @@
 //!   another file that stands under the record's name or the open file's. [`Record::open`], which judges
 //!   the open file ahead of the record's create and the record ahead of its first append, and
 //!   [`reset_files`], ahead of a reset's first removal, each read the first bytes of the file under
-//!   either name, by one bounded read, and refuse the entry by its name where they are not a
-//!   supervisor's ([`a_record`], [`an_open_file`]). An operator moves such a file away. A record is told
-//!   by its first line: the bytes up to the first line feed, less the carriage returns that close a part
-//!   (LINES-WHOLE), are a beginning of a record's line, which is a kind of [`KINDS`] and then, each
-//!   behind one space, `volume=` with a name and `incarnation=` and `at_us=` with decimal digits. The
-//!   rule ends at those three fields, so a `start` line of an earlier build, which holds no digest,
-//!   passes. It takes each beginning of such a line, since a true record opens with one in four ways: a
-//!   file of no byte is a new record or one that a reset emptied; a part with no line feed is a first
-//!   write that was cut; a part closed by a carriage return is one that a later line closed, and by two
-//!   where the close's own write was cut behind its carriage return; and a carriage return alone is the
-//!   close of a part that a reset emptied. A file whose first byte is zero passes as well: the record is
-//!   written with no sync, so behind a loss of power its first bytes can read as zeros, and a supervisor
-//!   has to start over such a record. The open file is told as OPEN-WHOLE and a reset leave it: it holds
-//!   no byte, or it begins with the open line's tag and holds no byte behind its first line feed. The
-//!   rule errs to the side of taking a file, since a true record that it refused would keep its
-//!   supervisor from starting. So it does not show every other file: a file of another maker that opens
-//!   as a record's line does, one that opens with a beginning of such a line, of one or two letters that
-//!   begin a kind among them, whether a line feed closes that beginning or the file ends in it, and one
-//!   whose first byte is zero are each taken as a record, appended to and emptied.
+//!   either name, to a bound or to the file's end, and refuse the entry by its name where they are not a
+//!   supervisor's ([`a_record`], [`an_open_file`]). An operator moves such a file away. Each judges the
+//!   two files as they stand then, at the start and ahead of the reset's first removal, and not again:
+//!   a file that is laid under the open file's name behind that is replaced at the child's next open
+//!   line (OPEN-WHOLE). A record is told by its first line, which is the bytes of the read up to their
+//!   first line feed, or all of them where they hold none. A record's line is a kind of [`KINDS`] and
+//!   then, each behind one space, `volume=` with a name and `incarnation=` and `at_us=` with decimal
+//!   digits, and a space behind the last; a beginning of it is its bytes from the first to any one of
+//!   them, also none. A first line that ends in carriage returns, which close a part (LINES-WHOLE), is a
+//!   record's where the bytes ahead of them are such a beginning, and one that no line feed ends where
+//!   its bytes are. A first line that a line feed ends with no carriage return ahead is a record's only
+//!   where it holds the kind and the three fields whole, each with its value, and that space. The rule
+//!   ends at those three fields, so a `start` line of an earlier build, which holds no digest, passes.
+//!   It takes those beginnings since a true record opens with one in four ways: a file of no byte is a
+//!   new record or one that a reset emptied; a part with no line feed is a first write that was cut; a
+//!   part closed by a carriage return is one that a later line closed, and by two where the close's own
+//!   write was cut behind its carriage return; and a carriage return alone is the close of a part that a
+//!   reset emptied. No true record opens with a beginning that a line feed alone closes: a line goes out
+//!   in one write that ends in the line's one line feed, and the write's only other line feed is the
+//!   close's, behind its carriage return, so a line feed with no carriage return ahead stands behind a
+//!   whole line. A file whose first byte is zero passes as well: the record is written with no sync, so
+//!   behind a loss of power its first bytes can read as zeros, and a supervisor has to start over such a
+//!   record. The open file is told exactly, since it is written whole (OPEN-WHOLE) and a reset leaves it
+//!   with no byte: it holds no byte, or it begins with the open line's tag, is no longer than the
+//!   longest line the shell takes and its line feed, and holds one line feed, its last byte. The
+//!   record's rule errs to the side of taking a file, since a true record that it refused would keep its
+//!   supervisor from starting. So it does not show every other file. A file of another maker is taken
+//!   as a record, appended to and emptied, where its first line holds a kind and the three fields in
+//!   their forms; where the read holds no line feed and its bytes are a beginning of such a line, one or
+//!   two letters that begin a kind among them; where its first line is such a beginning, also none, and
+//!   then carriage returns, as a text whose lines end in a carriage return and a line feed is where it
+//!   opens with a blank line; and where its first byte is zero.
 //! - ONE-SUPERVISOR: [`Record::open`] takes an exclusive lock on a descriptor of the state directory it
 //!   holds, ahead of the record's create, and keeps it for the record's life, so a second supervisor of the
 //!   same state directory is refused there, ahead of its first child and of any record of its own, and the
@@ -118,8 +131,8 @@
 //!   turns (ERASED-ON-RESET of `agent`); nothing of the answer reaches a start.
 //!
 //! The record is written with no sync: it is what an operator and a starter read of a running supervisor,
-//! and nothing of it is read back into a start: of its record the supervisor reads the first line's
-//! three fields at most, once, at its open, to tell its record from another file (RECORD-TOLD), the last
+//! and nothing of it is read back into a start: of its record the supervisor reads the first bytes, [`HEAD`]
+//! of them at most, at its open, to tell its record from another file (RECORD-TOLD), the last
 //! byte, once, at its open, to tell a line that was cut (`unterminated`), and the file's length, there and
 //! ahead of its agent's turns (EMPTYING-TOLD). Each `at_us` is a reading of the boot clock of the boot that
 //! wrote its line, and the core numbers a volume's incarnations within a boot. The file outlives a boot and
@@ -271,7 +284,11 @@ impl Record {
         // RECORD-TOLD: the open file is judged ahead of the record's create, so a start that turns back
         // over it has made no record.
         match state.regular_placed(OsStr::new(OPEN_NAME), false) {
-            Ok(open) if an_open_file(&open)? => {}
+            Ok(open)
+                if an_open_file(&open).map_err(|error| {
+                    let unread = format!("the entry {OPEN_NAME:?} of the state directory: {error}");
+                    io::Error::new(error.kind(), unread)
+                })? => {}
             Ok(_) => return Err(other(OPEN_NAME)),
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
@@ -548,15 +565,24 @@ fn unterminated(file: &File) -> io::Result<bool> {
     Ok(read == 1 && byte[0] != b'\n')
 }
 
-/// The first bytes of `file`, `bound` of them at most, by one read at the file's start.
+/// The first bytes of `file`, `bound` of them at most: the reads at the file's start go on until they hold
+/// the bound or reach the file's end, since one read may return fewer bytes than stand.
 ///
 /// # Errors
 ///
-/// The error of the read.
+/// The error of a read, other than an interruption, behind which the read is made again.
 fn head(file: &File, bound: usize) -> io::Result<Vec<u8>> {
     let mut head = vec![0; bound];
-    let read = file.read_at(&mut head, 0)?;
-    head.truncate(read);
+    let mut held = 0;
+    while held < bound {
+        match file.read_at(&mut head[held..], held as u64) {
+            Ok(0) => break,
+            Ok(read) => held += read,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    head.truncate(held);
     Ok(head)
 }
 
@@ -569,8 +595,9 @@ fn behind<'l>(line: &'l [u8], word: &[u8]) -> Option<&'l [u8]> {
 
 /// Whether `line` is a beginning of a record's line of `kind`: the kind's word and then, each behind one
 /// space, `volume=` with a name, which holds no space, and `incarnation=` and `at_us=` with decimal
-/// digits, to a space behind the last; or any shorter beginning of that (RECORD-TOLD).
-fn begins(line: &[u8], kind: &str) -> bool {
+/// digits, to a space behind the last; or, where `whole` does not ask for the three fields with a value
+/// each and that space, any shorter beginning of that (RECORD-TOLD).
+fn begins(line: &[u8], kind: &str, whole: bool) -> bool {
     type Form = fn(&u8) -> bool;
     let (name, digit): (Form, Form) = (|byte| *byte != b' ', u8::is_ascii_digit);
     let fields: [(&[u8], Form); 3] = [
@@ -591,13 +618,18 @@ fn begins(line: &[u8], kind: &str) -> bool {
         }
         rest = &value[held..];
     }
-    rest.first().is_none_or(|byte| *byte == b' ')
+    // A byte stands behind the last value only where the kind's word and each field ahead of it stand
+    // whole, each field with a value.
+    rest.first().map_or(!whole, |byte| *byte == b' ')
 }
 
 /// Whether `file`, which stands under the record's name, is a supervisor's record by its first line
-/// (RECORD-TOLD): it holds no byte, its first byte is zero, or its bytes up to the first line feed, less
-/// the carriage returns that close a part, are a beginning of a record's line of one of [`KINDS`]. The
-/// one read takes [`HEAD`] bytes, which hold the three fields of every line.
+/// (RECORD-TOLD): it holds no byte, its first byte is zero, or its first line, the bytes of the read up
+/// to their first line feed or all of them where they hold none, is a record's. Less the carriage
+/// returns it ends in, which close a part, that line is a beginning of a line of one of [`KINDS`]; and
+/// where a line feed ends it with no carriage return ahead, it holds the kind and the three fields
+/// whole, as the one line feed that a supervisor writes behind no carriage return stands behind a whole
+/// line. The read takes [`HEAD`] bytes, which hold the three fields of every line.
 ///
 /// # Errors
 ///
@@ -607,18 +639,21 @@ fn a_record(file: &File) -> io::Result<bool> {
     if head.first().is_none_or(|first| *first == 0) {
         return Ok(true);
     }
-    let mut line = head.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let feed = head.iter().position(|byte| *byte == b'\n');
+    let first = &head[..feed.unwrap_or(head.len())];
+    let mut line = first;
     while let [part @ .., b'\r'] = line {
         line = part;
     }
-    Ok(KINDS.iter().any(|kind| begins(line, kind)))
+    let whole = feed.is_some() && line.len() == first.len();
+    Ok(KINDS.iter().any(|kind| begins(line, kind, whole)))
 }
 
 /// Whether `file`, which stands under the open file's name, is a supervisor's open file (RECORD-TOLD): it
-/// holds no byte, as behind a reset, or it begins with the open line's tag and holds no byte behind its
-/// first line feed. The one read takes a byte more than an open file holds, the line's bound and its line
-/// feed (OPEN-WHOLE), so it reads a supervisor's open file whole; a longer file's line that it does not
-/// read to a line feed passes.
+/// holds no byte, as behind a reset, or it is one line as the shell writes it (OPEN-WHOLE): it begins
+/// with the open line's tag, is no longer than the line's bound and its line feed, and holds one line
+/// feed, its last byte. The read takes a byte more than such a file holds, so it reads a supervisor's
+/// open file whole and tells a longer file by that byte.
 ///
 /// # Errors
 ///
@@ -626,8 +661,8 @@ fn a_record(file: &File) -> io::Result<bool> {
 fn an_open_file(file: &File) -> io::Result<bool> {
     let head = head(file, LINE_BYTES + 2)?;
     let feed = head.iter().position(|byte| *byte == b'\n');
-    let one = feed.is_none_or(|feed| feed + 1 == head.len());
-    Ok(head.is_empty() || head.starts_with(OPEN.as_bytes()) && one)
+    let line = head.len() <= LINE_BYTES + 1 && feed.is_some_and(|feed| feed + 1 == head.len());
+    Ok(head.is_empty() || head.starts_with(OPEN.as_bytes()) && line)
 }
 
 /// Sets `file`, the record's descriptor as [`HeldDirectory::regular_placed`] opened it, to append: each write

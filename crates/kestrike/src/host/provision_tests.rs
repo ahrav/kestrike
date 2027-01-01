@@ -738,11 +738,13 @@ fn a_reset_removes_no_entry_that_is_the_key_file_or_the_configuration_under_anot
 /// A reset empties the supervisor's record and the open file in place and counts neither as removed: each
 /// keeps its name and its inode, so a supervisor that holds the record appends on from its new end, and a
 /// state directory that holds neither gains neither. Ahead of the first removal each of the two names is held
-/// to a regular file with one link that is no kept file: under the key file's own file at the open file's
+/// to a supervisor's file, a regular file with one link that is no kept file: under a file of another maker
+/// at the record's name beside a supervisor's open file, under the key file's own file at the open file's
 /// name, under a record that has a second name, and under a directory at the record's name, the reset ends
 /// with its line, the store's entry stands and no file is emptied, the file behind the second name among
 /// them. A reset that removed the two files would leave the supervisor's later lines in a file no name
-/// links, and one that emptied a file with a second name would lose the bytes that name holds.
+/// links, one that emptied a file with a second name would lose the bytes that name holds, and one that
+/// judged the two names behind the store's removals would remove the store's entry ahead of its refusal.
 #[test]
 fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept_or_linked_file_under_either_name()
  {
@@ -761,7 +763,12 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
 
     let mut supervisor = fs::OpenOptions::new();
     let mut supervisor = supervisor.append(true).create(true).open(&record).unwrap();
-    supervisor.write_all(b"start volume=vol-0a\n").unwrap();
+    let end = b"end volume=vol-0a incarnation=1 at_us=7 exit=0 label=stopped\n";
+    supervisor
+        .write_all(
+            b"start volume=vol-0a incarnation=1 at_us=5 pid=7 started=none command=owner run\n",
+        )
+        .unwrap();
     fs::write(&open, b"open volume=vol-0a\n").unwrap();
     fs::write(store.join("watermark"), b"a record").unwrap();
     let numbers = [identity(&record).unwrap(), identity(&open).unwrap()];
@@ -776,8 +783,29 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
         [identity(&record).unwrap(), identity(&open).unwrap()],
         numbers
     );
-    supervisor.write_all(b"end volume=vol-0a\n").unwrap();
-    assert_eq!(fs::read(&record).unwrap(), b"end volume=vol-0a\n");
+    supervisor.write_all(end).unwrap();
+    assert_eq!(fs::read(&record).unwrap(), end);
+
+    // A file of another maker under the record's name, beside the store's entry and a supervisor's open
+    // file: the two names are judged ahead of the store's removals.
+    let (notes, line) = (
+        b"the operator's notes on this host\n",
+        b"open volume=vol-0a\n",
+    );
+    fs::write(store.join("watermark"), b"a record").unwrap();
+    fs::write(&record, notes).unwrap();
+    fs::write(&open, line).unwrap();
+    let refused = "supervisor's records: the entry \"supervisor\" of the state directory is no file of a \
+                   supervisor by its first line, and a reset empties records alone; nothing is removed";
+    assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
+    assert_eq!(
+        fs::read(store.join("watermark")).ok().as_deref(),
+        Some(&b"a record"[..]),
+        "the store's entry stands"
+    );
+    assert_eq!(fs::read(&record).unwrap(), notes, "the other file's bytes");
+    assert_eq!(fs::read(&open).unwrap(), line, "the open file's bytes");
+    fs::write(&record, end).unwrap();
 
     fs::write(store.join("watermark"), b"a record").unwrap();
     fs::remove_file(&open).unwrap();
@@ -797,7 +825,7 @@ fn a_reset_empties_the_supervisor_s_two_record_files_in_place_and_refuses_a_kept
                    link, and a reset empties it in place; nothing is removed";
     assert_eq!(provision.reset(&mut lock), Err(refused.to_owned()));
     assert_eq!(rig.entries(), before, "nothing is removed or emptied");
-    assert_eq!(fs::read(&copy).unwrap(), b"end volume=vol-0a\n");
+    assert_eq!(fs::read(&copy).unwrap(), end);
     fs::remove_file(&copy).unwrap();
 
     fs::remove_file(&record).unwrap();
