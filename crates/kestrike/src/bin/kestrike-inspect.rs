@@ -848,6 +848,7 @@ mod formats {
   compare prints one verdict for each set of the printed file, behind that set's digest line: absent where no listed entry has the set's digest; equal only where each listed entry of that digest and the set hold every family of this inspector's build with the same row, and each further family that either names stands in both with the same row; and otherwise differs with the first unequal listed entry of that digest, its first differing family, taken over the families of this inspector's build in the build's order, then each further name in the listed rows and then in the printed rows, the side that holds it, listed, printed, both or neither, and the row on each side that holds it; a printed file of no set gets the one line absent: the printed file states no build; a listed entry whose digest no printed set states gets no line
   compare says nothing of whether two builds' sets are compatible, which format-compare answers
   built reads a build record, the file that the tool build-record writes of one build, and computes the SHA-256 of each --laid file; each --laid path has a last name, and no two --laid paths share one
+  built refuses a record whole, at exit 2 with nothing on standard output, that is not of the record's form or that the tool does not write: a record names the outputs kestrike-bind, kestrike-client, kestrike-inspect, kestrike-owner, kestrike-reconciler, kestrike-record and kestrike-soak, in that order and no other, holds its sets in the order of the outputs that printed them, and holds in each set the rows of the first
   built prints the record's SHA-256 and revision; each output's line of the record with one verdict, by the --laid file whose last name is the output's: equal where the SHA-256 of that file is the line's executable-sha256, differs with the digest computed, unread where the file cannot be opened as a regular file or is not read whole, each with the file's path, and missing where no --laid file has that name; unrecorded for each --laid file of no output's name; for each --printed file the lines that compare prints for it, with the record's sets as the listed entries; and the counts laid=, the outputs that read equal of all outputs, and printed=, the record's sets that an equal set of a --printed file states of all its sets
   built says nothing of the record's source: a record carries no signature
   with formats as the first argument, --version or -V at any later place, a file's place among them, is answered as a version request: no input of formats is opened, and the three statuses below are not its own
@@ -1045,6 +1046,16 @@ mod formats {
         //! the record does not hold; and a last line that no line feed ends. The sets are read by
         //! `print::entries`, with its three refusals.
         //!
+        //! WRITTEN-RECORD: the word refuses whole, in the same way, a record of that form that the tool
+        //! does not write. The tool builds the programs of its own table and writes a record only where
+        //! the six prints hold equal rows, so its record names the seven programs of [`PROGRAMS`], name
+        //! by name; holds its sets in the order of the outputs that printed them, each output but the
+        //! owner; and holds in each set the rows of the first, row by row. A record that departs in one
+        //! of the three is the record of no build the tool made. The word holds the seven names itself
+        //! and takes none from the record: a count over the record's own lines reads a record that lacks
+        //! a program, with the other six files laid, as a whole release. A record that the form refuses
+        //! is refused by the form's sentence, and these three refusals stand behind it.
+        //!
         //! BOUND-BY-DIGEST: the word computes the SHA-256 of each laid file itself and calls the file
         //! `equal` only where that digest is the record's for the output whose name is the last name of the
         //! file's path. It matches no file by its digest alone and trusts no digest that a file states of
@@ -1080,6 +1091,19 @@ mod formats {
         /// The name of the output whose print stands in a record for the owner's file: `INSPECTOR` of
         /// the tool `build-record` (RECORD-FORM).
         const INSPECTOR: &str = "kestrike-inspect";
+
+        /// The seven programs a release ships, in the order of their names' bytes, which is the order of a
+        /// record's output lines: the programs of `PACKAGES` of the tool `build-record` (WRITTEN-RECORD).
+        /// A unit case of the tool's module holds this list to that table.
+        const PROGRAMS: [&str; 7] = [
+            "kestrike-bind",
+            "kestrike-client",
+            "kestrike-inspect",
+            "kestrike-owner",
+            "kestrike-reconciler",
+            "kestrike-record",
+            "kestrike-soak",
+        ];
 
         /// One output line of a record.
         struct Output<'r> {
@@ -1124,12 +1148,15 @@ mod formats {
             formed.then_some((stated, because))
         }
 
-        /// The revision, the outputs and the sets of the record `text` (RECORD-FORM).
+        /// The revision, the outputs and the sets of the record `text` (RECORD-FORM, WRITTEN-RECORD).
         ///
         /// # Errors
         ///
         /// The sentence of the first fault of the record's form, with its line counted from 1. A last line
-        /// that no line feed ends is that fault ahead of each line's own.
+        /// that no line feed ends is that fault ahead of each line's own. For a record of the form that
+        /// the tool does not write: the first line that does not name its program of [`PROGRAMS`], a line
+        /// that names an output beyond the seven, and the line that opens the first set which stands out
+        /// of the order of the outputs or holds other rows than the first set.
         fn record(text: &str) -> Result<(&str, Vec<Output<'_>>, Vec<Entry>), String> {
             let place =
                 |line: usize| format!("line {line} is no line of a build record in its place");
@@ -1237,6 +1264,38 @@ mod formats {
                         at + 3
                     ));
                 }
+            }
+            for (at, program) in PROGRAMS.iter().enumerate() {
+                if outputs.get(at).map(|output| output.name) != Some(*program) {
+                    return Err(format!(
+                        "line {} does not name the output {program}, which a release's record names \
+                         there",
+                        at + 3
+                    ));
+                }
+            }
+            if outputs.len() > PROGRAMS.len() {
+                return Err(format!(
+                    "line {} names an output beyond the seven programs of a release",
+                    PROGRAMS.len() + 3
+                ));
+            }
+            // The form's checks above pair the sets with the outputs but the owner, one to one: each
+            // such output holds its own set, and each set is the print of one.
+            let printing = outputs.iter().filter(|output| output.name != OWNER);
+            let mut opens = above + 1;
+            for (set, output) in sets.iter().zip(printing) {
+                let fault = if stated(set) != output.own {
+                    Some("out of the order of the outputs")
+                } else if set.rows != sets[0].rows {
+                    Some("that holds other rows than the first set")
+                } else {
+                    None
+                };
+                if let Some(fault) = fault {
+                    return Err(format!("line {opens} opens a set {fault}"));
+                }
+                opens += set.rows.len() + 2;
             }
             Ok((revision, outputs, sets))
         }

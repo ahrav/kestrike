@@ -5215,6 +5215,7 @@ mod formats {
   compare prints one verdict for each set of the printed file, behind that set's digest line: absent where no listed entry has the set's digest; equal only where each listed entry of that digest and the set hold every family of this inspector's build with the same row, and each further family that either names stands in both with the same row; and otherwise differs with the first unequal listed entry of that digest, its first differing family, taken over the families of this inspector's build in the build's order, then each further name in the listed rows and then in the printed rows, the side that holds it, listed, printed, both or neither, and the row on each side that holds it; a printed file of no set gets the one line absent: the printed file states no build; a listed entry whose digest no printed set states gets no line
   compare says nothing of whether two builds' sets are compatible, which format-compare answers
   built reads a build record, the file that the tool build-record writes of one build, and computes the SHA-256 of each --laid file; each --laid path has a last name, and no two --laid paths share one
+  built refuses a record whole, at exit 2 with nothing on standard output, that is not of the record's form or that the tool does not write: a record names the outputs kestrike-bind, kestrike-client, kestrike-inspect, kestrike-owner, kestrike-reconciler, kestrike-record and kestrike-soak, in that order and no other, holds its sets in the order of the outputs that printed them, and holds in each set the rows of the first
   built prints the record's SHA-256 and revision; each output's line of the record with one verdict, by the --laid file whose last name is the output's: equal where the SHA-256 of that file is the line's executable-sha256, differs with the digest computed, unread where the file cannot be opened as a regular file or is not read whole, each with the file's path, and missing where no --laid file has that name; unrecorded for each --laid file of no output's name; for each --printed file the lines that compare prints for it, with the record's sets as the listed entries; and the counts laid=, the outputs that read equal of all outputs, and printed=, the record's sets that an equal set of a --printed file states of all its sets
   built says nothing of the record's source: a record carries no signature
   with formats as the first argument, --version or -V at any later place, a file's place among them, is answered as a version request: no input of formats is opened, and the three statuses below are not its own
@@ -6587,7 +6588,23 @@ family=SuffixBound reads=1-2 writes=2-2
     /// records. The fourth is the fixture without its last byte: it holds every line of the record and no
     /// line feed behind the last one, where the form ends each line by one, and is refused by its last
     /// line. A reader that split the text at its line feeds and asked for none behind the last line would
-    /// read it as the record and print `laid=7/7`. A capture that its reader refuses ends 2 as well, with
+    /// read it as the record and print `laid=7/7`. Six records more are of the lines' form throughout, and
+    /// the writer writes none of them: the tool's table names the seven programs of a release, and its
+    /// record holds each print in the order of the outputs, each with the rows of the first. The fixture
+    /// without its owner's line, beside the six other files, is refused by line 6, which does not name the
+    /// owner: a reader that took the outputs from the record's own lines would print `laid=6/6` and end 0
+    /// over a release that lacks a program. The fixture with the client's line under the name of the
+    /// end-to-end benchmark's program, beside that file of the client's bytes, is refused by line 4, where
+    /// the same reader would end 0 over a program that no release ships. The fixture with an eighth output,
+    /// `kestrike-tools`, and its set behind the soak program's, beside eight files, is refused by line 10: a
+    /// reader that held the first seven lines to the names and read on would end 0. The fixture cut behind
+    /// the next to last row of its last set, and the fixture with that set's row of the frame writing a
+    /// further version, are refused by the line that opens the set, which holds other rows than the first:
+    /// a reader that held each capture to the set of its digest and no set to another would end 0 over
+    /// seven equal files where no capture of that set is given. The fixture with its first two sets
+    /// exchanged whole is refused by line 10, which opens the client's set where the binder's stands: a
+    /// reader that looked each set up by its digest would end 0. A capture that its reader refuses ends 2
+    /// as well, with
     /// the sentence that `compare` writes for such a file: it names the capture, states the refusal with the
     /// number the line has in the capture and quotes the line, where a `built` that printed the refusal's
     /// name and number alone would leave the line and its rule to a second read of the capture. The refusal
@@ -6775,6 +6792,70 @@ family=SuffixBound reads=1-2 writes=2-2
             files.said(&words),
             refused("\"changed\": line 177 is not ended by a line feed")
         );
+        let lines: Vec<&str> = record.lines().collect();
+        let text = |lines: &[&str]| lines.join("\n") + "\n";
+        assert!(
+            lines[5].starts_with("output=kestrike-owner "),
+            "premise: the owner's line"
+        );
+        let ownerless = text(&[&lines[..5], &lines[6..]].concat());
+        let six: Vec<&OsStr> = printing().map(OsStr::new).collect();
+        let benchmark = files.write("kestrike-end-to-end", &programs::text("kestrike-client"));
+        let renamed = output("kestrike-end-to-end", &client, &client);
+        let renamed = with_line(&record, 4, "output=kestrike-client ", &renamed);
+        let mut seven = laid.clone();
+        seven[1] = benchmark;
+        let tools = files.write("kestrike-tools", "a program that no release ships\n");
+        let further = digest("kestrike-tools");
+        let set = print(&format!("executable-sha256={further}"), ROWS);
+        let line = output("kestrike-tools", &further, &further);
+        let eighth = text(&[&lines[..9], &[line.as_str()], &lines[9..]].concat()) + &set;
+        let mut eight = laid.clone();
+        eight.push(tools);
+        assert!(
+            lines[175].starts_with("family=") && lines.len() == 177,
+            "premise: the cut ends a row of the last set"
+        );
+        let shorter = text(&lines[..176]);
+        let wider = "family=Frame reads=3-3 writes=3-4";
+        let wider = with_line(&record, 164, "family=Frame ", wider);
+        for opens in [9, 37, 65] {
+            assert_eq!(lines[opens], "format-set=1", "premise: a set opens");
+        }
+        let exchanged = text(&[&lines[..9], &lines[37..65], &lines[9..37], &lines[65..]].concat());
+        let names = |program: &str, number: usize| {
+            format!(
+                "line {number} does not name the output {program}, which a release's record names \
+                 there"
+            )
+        };
+        let other_rows = "line 150 opens a set that holds other rows than the first set";
+        let unwritten: [(&str, &[&OsStr], String); 6] = [
+            (&ownerless, &six, names("kestrike-owner", 6)),
+            (&renamed, &seven, names("kestrike-client", 4)),
+            (
+                &eighth,
+                &eight,
+                "line 10 names an output beyond the seven programs of a release".to_owned(),
+            ),
+            (&shorter, &laid, other_rows.to_owned()),
+            (&wider, &laid, other_rows.to_owned()),
+            (
+                &exchanged,
+                &laid,
+                "line 10 opens a set out of the order of the outputs".to_owned(),
+            ),
+        ];
+        for (changed, beside, sentence) in unwritten {
+            files.write("changed", changed);
+            let mut words = built(beside, &[]);
+            words[2] = "changed".as_ref();
+            assert_eq!(
+                files.said(&words),
+                refused(&format!("\"changed\": {sentence}")),
+                "a record that the writer does not write: {sentence}"
+            );
+        }
         let capture = files.write("refused.set", "release=1\n");
         let equal = OsStr::new("kestrike-bind.set");
         assert_eq!(

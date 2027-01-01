@@ -42,7 +42,9 @@ pub use command::{USAGE, answer, run};
 /// The packages of a release with the programs each builds, a program by the name of its bin
 /// target. Each package is built by a command of its own, so each program gets the features
 /// of its own package's default build: one build of the three turns on `mac` of the crate
-/// `digest` for the cache package and `result` of `serde_core` for the owner's.
+/// `digest` for the cache package and `result` of `serde_core` for the owner's. The inspector
+/// holds the seven names as a list of its own, `PROGRAMS` of its module `built`, and refuses a
+/// record of other outputs; the unit case of this module holds that list to this table.
 #[cfg(target_os = "linux")]
 const PACKAGES: [(&str, &[&str]); 3] = [
     (
@@ -75,3 +77,6 @@ pub fn run(_top: &std::path::Path, _args: &[std::ffi::OsString]) -> u8 {
     let _ = std::io::stderr().write_all(b"build-record: error: the tool needs Linux\n");
     2
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests;
