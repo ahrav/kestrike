@@ -343,6 +343,38 @@ mod sealed {
         }
     }
 
+    /// Behind a seal and ahead of the first document, as a first publish stands between its two renames, each
+    /// name of the stamp and a field of the part print the seal's member at exit 0: the word reads
+    /// `status.sealed` alone and asks for no `status.json` beside it.
+    #[test]
+    fn the_stamp_s_names_print_behind_a_seal_that_no_document_stands_beside() {
+        let scratch = Scratch::new("sealed-stamp-alone");
+        let contract = contract();
+        let config = configured(&scratch, &contract);
+        publish(
+            &scratch,
+            &sealed_bytes(&contract["cases"]["one-zone"]),
+            0o600,
+        );
+        let document = scratch.path().join("state").join("status.json");
+        assert!(!document.exists());
+        for (name, line) in STAMP_LINES {
+            let output = sealed(&scratch, &config, &["--field", name]);
+            assert_eq!(
+                ended(&output),
+                (Some(0), line.to_owned(), String::new()),
+                "{name}"
+            );
+        }
+        let tick = &contract["cases"]["one-zone"]["view"]["zones"][0]["tick"];
+        let output = sealed(&scratch, &config, &["--field", "zones.tick"]);
+        assert_eq!(
+            ended(&output),
+            (Some(0), format!("{tick}\n"), String::new())
+        );
+        assert!(!document.exists());
+    }
+
     /// Two statuses of one writer and one boot, sealed 564 days apart, hold the same part. The word prints
     /// the same field for both and tells the old seal from the fresh one by the stamp it prints:
     /// `sealed_at_us` and `sequence` are those of the seal that stands in the state directory, under one
