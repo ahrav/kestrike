@@ -17168,7 +17168,9 @@
         "hardware_run::run_files::a_release_whose_two_observations_trade_their_ordinals_in_the_receipt_alone_earns_no_credit",
         "hardware_run::run_files::a_release_s_name_planted_under_ready_in_the_receipt_alone_earns_no_credit",
         "hardware_run::run_files::a_release_whose_one_transcript_prints_the_release_ahead_of_the_selection_earns_no_credit",
-        "hardware_run::run_files::a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit"
+        "hardware_run::run_files::a_release_of_a_run_that_left_no_word_of_its_own_earns_no_credit",
+        "hardware_run::run_files::a_release_whose_receipt_alone_gives_its_selection_another_word_earns_no_credit",
+        "hardware_run::run_files::a_release_beside_a_file_of_its_word_in_another_form_earns_no_credit"
       ],
       "controls": [
         {

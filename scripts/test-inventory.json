@@ -11665,6 +11665,8 @@
             "hardware_run::run_files::a_credited_role_s_end_event_names_its_last_exit_event_and_the_judge_holds_it_to_that",
             "hardware_run::run_files::a_release_given_the_exit_event_and_the_word_of_a_later_run_of_the_role_earns_no_credit",
             "hardware_run::run_files::a_case_that_releases_nothing_earns_no_credit_over_a_log_with_no_observation",
+            "hardware_run::run_files::a_release_whose_receipt_alone_gives_its_selection_another_word_earns_no_credit",
+            "hardware_run::run_files::a_release_beside_a_file_of_its_word_in_another_form_earns_no_credit",
             "hardware_run::an_oversized_mappings_file_ahead_of_a_case_leaves_the_case_unstarted_and_the_stand_in_not_run",
             "hardware_run::a_mappings_file_that_grows_past_the_limit_while_its_case_runs_fails_the_case",
             "hardware_run::ways_out::a_release_the_lane_turned_down_behind_its_second_read_stays_refused_with_its_summary_rewritten",

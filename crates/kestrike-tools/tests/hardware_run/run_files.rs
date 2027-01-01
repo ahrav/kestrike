@@ -1690,7 +1690,7 @@ fn a_case_that_releases_nothing_earns_no_credit_over_a_log_with_no_observation()
     assert_eq!(
         state.judge(profile, &[&receipt]),
         refused_by_its_files(profile, &reason),
-        "the log holds no observation"
+        "every observation is cut from the observer's log"
     );
 }
 

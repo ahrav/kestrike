@@ -1098,7 +1098,9 @@ struct Held<'a> {
 /// `start`, and none where the log holds no such event; the place of the first of its exit
 /// events that equals the case's `end`; and,
 /// for a case that is a release and whose own files leave no other defect, the first defect of
-/// item 9 of [`defect`], which is judged behind the role's end.
+/// item 9 of [`defect`], which is judged behind the role's end. Where item 9 leaves none, the
+/// place holds the defect of an event of the entry that the log does not hold within the
+/// case's run.
 struct Placed<'a> {
     case: &'a Value,
     start: Option<(usize, &'a Value)>,
