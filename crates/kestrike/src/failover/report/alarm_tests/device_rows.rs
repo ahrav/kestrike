@@ -62,42 +62,73 @@ fn sent_at_version_13(status: &Status) -> Status {
 /// the rows of the form that the owner's own entry states. The older owner holds shard 1 and then shard 2, so that
 /// an evaluator that ends its walk of a report's entries at the first guarded one loses the byte rows' ticket of
 /// shard 2, and the counts rise below the largest byte value as well as onto it, where a row fires with no rise.
-/// Each firing is held whole, by its row, its shard, its report and its severity, so that a firing under another
-/// row's name or at another severity fails the case.
+/// In the last two arms the owner of this build stands still and the older owner fails one write and no read, or
+/// one read and no write: a reader of link version 13 that takes one command's byte for the other's loses that
+/// ticket or raises the other row's. Each row's firings are held whole against what the case writes down: the
+/// row, the series with its host, its shard and its volume, the report, the severity and no matched value, so
+/// that a firing under another row's name, on another volume or at another severity fails the case.
 ///
 /// The two statuses and their counts are the case's own: no owner runs a failed command here. The case shows that
 /// the agent and the rows route those observations, each to one ticket, and nothing of how an owner produces them
 /// or of a ticket's delivery.
 #[test]
 fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link_version_13() {
+    use super::Fired;
     use crate::failover::detect::tests::clock;
     use crate::host::agent::Inputs;
     use crate::host::agent::tests::{REPORT_US, agent, reader_key, status};
-    let counting = |shard: u32, count: u32| {
+    let counting = |shard: u32, (reads, writes): (u32, u32)| {
         let serving = status(shard, Phase::Serving);
         Status {
             entry: Some(VolumeEntry {
                 volume: serving.volume,
                 shard: serving.shard,
                 tenure: serving.tenure,
-                read_errors: Some(command_errors(count.into())),
-                write_errors: Some(command_errors(count.into())),
-                read_failed: Some(count),
-                write_failed: Some(count),
+                read_errors: Some(command_errors(reads.into())),
+                write_errors: Some(command_errors(writes.into())),
+                read_failed: Some(reads),
+                write_failed: Some(writes),
                 ..controls::owner()
             }),
             ..serving
         }
     };
-    for (older, from) in [(1, 3), (1, 253), (2, 3), (2, 253)] {
-        let who = format!("link version 13 on shard {older}, from {from}");
+    const SERIES: [&str; 2] = [r#"1/1/"vol-01""#, r#"1/2/"vol-02""#];
+    const ROWS: [&str; 4] = [
+        "read-failed-byte",
+        "write-failed-byte",
+        "read-failed",
+        "write-failed",
+    ];
+    let both = |older: u32| {
+        let own = 3 - older;
+        [
+            (ROWS[0], older),
+            (ROWS[1], older),
+            (ROWS[2], own),
+            (ROWS[3], own),
+        ]
+    };
+    /// The shard of the older owner, the failed reads and failed writes that shard 1 and shard 2 state on the first
+    /// report and on the second, and each row that fires with the shard that it fires for, on the second report.
+    type Arm<'a> = (u32, [[(u32, u32); 2]; 2], &'a [(&'a str, u32)]);
+    let arms: [Arm<'_>; 6] = [
+        (1, [[(3, 3); 2], [(4, 4); 2]], &both(1)),
+        (1, [[(253, 253); 2], [(254, 254); 2]], &both(1)),
+        (2, [[(3, 3); 2], [(4, 4); 2]], &both(2)),
+        (2, [[(253, 253); 2], [(254, 254); 2]], &both(2)),
+        (2, [[(3, 3); 2], [(3, 3), (3, 4)]], &[(ROWS[1], 2)]),
+        (2, [[(3, 3); 2], [(3, 3), (4, 3)]], &[(ROWS[0], 2)]),
+    ];
+    for (older, counts, fires) in arms {
+        let who = format!("link version 13 on shard {older}, counts {counts:?}");
         let (mut agent, mut reader) = (agent(), Reader::default());
-        let inputs: Vec<Input> = ([from, from + 1].into_iter().zip(0..))
-            .map(|(count, at)| {
+        let inputs: Vec<Input> = (counts.into_iter().zip(0..))
+            .map(|(counts, at)| {
                 let now = at * REPORT_US;
                 let statuses = [1, 2].map(|shard| match shard == older {
-                    true => sent_at_version_13(&counting(shard, count)),
-                    false => counting(shard, count),
+                    true => sent_at_version_13(&counting(shard, counts[shard as usize - 1])),
+                    false => counting(shard, counts[shard as usize - 1]),
                 });
                 let inputs = Inputs {
                     statuses: &statuses,
@@ -108,7 +139,6 @@ fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link
                 let bytes = agent.turn(now, inputs).report.expect("a report a period");
                 let report = reader.accept(&bytes, reader_key).unwrap();
                 assert_eq!(report.schema, SCHEMA);
-                let byte = Some(count as u8);
                 let forms: Vec<_> = (report.entries.iter())
                     .map(|e| {
                         let (reads, writes) = (
@@ -118,11 +148,14 @@ fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link
                         (e.shard.get(), reads, writes)
                     })
                     .collect();
-                let form = |shard: u32| match shard == older {
-                    true => (byte, None),
-                    false => (byte, Some(count)),
+                let form = |shard: u32, count: u32| match shard == older {
+                    true => (Some(count as u8), None),
+                    false => (Some(count as u8), Some(count)),
                 };
-                let stated = [1, 2].map(|shard| (shard, form(shard), form(shard)));
+                let stated = [1, 2].map(|shard| {
+                    let (reads, writes) = counts[shard as usize - 1];
+                    (shard, form(shard, reads), form(shard, writes))
+                });
                 assert_eq!(forms, stated, "{who}");
                 Input::Record {
                     at_us: at,
@@ -131,21 +164,19 @@ fn one_failed_read_and_one_failed_write_ticket_once_each_behind_an_owner_of_link
                 }
             })
             .collect();
-        let (older, own) = (older.to_string(), (3 - older).to_string());
-        for (id, shard) in [
-            ("read-failed-byte", &older),
-            ("write-failed-byte", &older),
-            ("read-failed", &own),
-            ("write-failed", &own),
-        ] {
+        for id in ROWS {
             let fired = evaluate(&row(&catalog(), id), &inputs, Deltas::ResetAware);
-            let on: Vec<_> = (fired.iter())
-                .map(|fired| {
-                    let shard = fired.series.split('/').nth(1).unwrap();
-                    (fired.row.as_str(), shard, fired.at_us, fired.severity)
+            let due: Vec<Fired> = (fires.iter())
+                .filter(|(row, _)| *row == id)
+                .map(|&(row, shard)| Fired {
+                    row: row.to_owned(),
+                    series: SERIES[shard as usize - 1].to_owned(),
+                    at_us: 1,
+                    severity: "ticket",
+                    matched: None,
                 })
                 .collect();
-            assert_eq!(on, [(id, shard.as_str(), 1, "ticket")], "{id}: {who}");
+            assert_eq!(fired, due, "{id}: {who}");
         }
     }
 }
