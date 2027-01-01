@@ -1,7 +1,7 @@
 //! `judge_rows` returns the verdict of each row of a qualified lane from the lane's run output: the row's
 //! id and kind, whether the run credits it, and the reasons it does not.
 //!
-//! [`test_outputs`] gives each case of the run its output lines, each stripped. A carriage return, a
+//! [`test_outputs`] gives each case of the run its output lines. A carriage return, a
 //! line feed and a carriage return with a line feed behind it each end a line, so no line holds
 //! either. A header line, a
 //! `test result:` line and a `running N tests` banner end the case in progress and drop the lines
@@ -24,9 +24,9 @@
 //! [`judge_fleet_scenarios`](super::judge_fleet_scenarios),
 //! [`judge_fleet_cycles`] or [`judge_fleet_cycle_set`]. The judge of the `fleet-scenarios` row takes
 //! each test of the row with its own lines, and the two cycle judges the row's lines. Every rule
-//! reads the stripped lines but one: the judge of the `fleet-scenarios` row holds a digest row to its
+//! reads the lines but one: the judge of the `fleet-scenarios` row holds a digest row to its
 //! form on the run's own text of the row, with the blanks the run holds ahead of it and behind it,
-//! which [`judge_rows`] hands to that judge beside the stripped lines and to no other rule. It searches a
+//! which [`judge_rows`] hands to that judge beside the lines and to no other rule. It searches a
 //! line with [`Pattern`], and
 //! compiles a pattern when the row has a line to search, so a row with no line reports each pattern
 //! unmatched whatever its text.
@@ -711,7 +711,7 @@ fn lane_of(declared: &Value) -> Result<&Object, Error> {
     }
 }
 
-/// A line of a case: its stripped text, and for a line that starts as a digest row of the fleet's
+/// A line of a case: its text, and for a line that starts as a digest row of the fleet's
 /// scenarios once it is stripped ([`digest_row`]) the run's own text of it, from the row's first byte
 /// in the run to its line's end.
 type Line<'a> = (&'a str, Option<&'a str>);
@@ -801,7 +801,7 @@ fn row_text(raw: &str) -> Option<&str> {
 }
 
 /// `outputs_of` reads the run `text` as [`test_outputs`] states and gives, beside each case's
-/// stripped lines, the case's digest rows untrimmed. A line that starts as a digest row of the
+/// lines, the case's digest rows untrimmed. A line that starts as a digest row of the
 /// fleet's scenarios once it is stripped ([`digest_row`]) stands among the case's `rows` with its
 /// place among the case's lines and with the run's text of it from the row's own first byte: the
 /// whole line, with the blanks ahead of it and behind it, where the row has a line of its own, and
@@ -865,7 +865,7 @@ fn outputs_of(text: &Text, preceding: bool) -> Result<Outputs<'_>, Error> {
 /// over all targets count how often each test passed. `judge_rows` reads each case's lines as
 /// [`test_outputs`] gives them, with `preceding` set for a lane whose target runs a custom harness
 /// and cleared for a lane whose target runs libtest. The `bound`, the witnesses, the `member` pattern
-/// and the patterns of `printed` search those stripped lines. The judge of the `fleet-scenarios` row
+/// and the patterns of `printed` search those lines. The judge of the `fleet-scenarios` row
 /// reads them too, and holds each digest row to its form on the run's untrimmed text of the row.
 ///
 /// # Errors
@@ -905,7 +905,7 @@ pub fn judge_rows(
 
 const ROW: &str = "the row";
 
-/// A case's stripped lines and its digest rows untrimmed, as [`outputs_of`] gives them.
+/// A case's lines and its digest rows untrimmed, as [`outputs_of`] gives them.
 type Output<'a> = (&'a [Text], &'a [Untrimmed]);
 
 fn verdict(

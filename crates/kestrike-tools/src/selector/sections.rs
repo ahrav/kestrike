@@ -7,7 +7,7 @@
 //! section it does not read or among the doc-tests counts for neither. The judge reads a section by
 //! the form of its `Running` line and holds no executable's name of its own: for `--lib` each section
 //! whose line starts `Running unittests src/lib.rs (`, whichever library's executable that line
-//! names, and for a `--test` each section whose line names that target. It prints one `library` line
+//! names, and for a `--test` the sections of that test target. It prints one `library` line
 //! for each section in the library's form, so a run with the sections of two libraries gives two,
 //! and a caller that needs one library holds the run to one such line. If the `--skipped`
 //! text occurs anywhere in the run,

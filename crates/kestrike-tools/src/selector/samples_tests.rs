@@ -1505,14 +1505,16 @@ fn a_line_moved_to_the_test_beside_its_printer_is_refused_though_the_joined_line
             false,
             vec![format!("{taker} prints 1 lines that {printer} prints")],
         ));
-        built.push((lane, libtest, cases));
+        built.push((lane, id, libtest, cases));
     }
     assert_eq!(found, refused);
-    for (lane, libtest, cases) in built {
+    for (lane, id, libtest, cases) in built {
         let sample = super::lane_run(&top(), &inventory, lane, &all, None).expect("the sample");
         let run = Text::from(format!("{}\n{}", sample.header, sample.outcomes));
         let ran = crate::selector::test_outputs(&run, !libtest);
         let ran = ran.expect("the sample's outputs read");
+        let placed = lane_text(&sample.header, &ran, libtest);
+        assert_eq!(row_verdict(lane, id, &placed), (true, Vec::new()), "{id}");
         for case in &cases {
             assert!(ran.contains(case), "the sample run holds {} so", case.0);
         }

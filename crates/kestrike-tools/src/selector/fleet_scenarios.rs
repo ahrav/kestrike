@@ -25,7 +25,7 @@
 //! at either end, its label and its root in decimal digits with no leading zero, and each process's
 //! rows in the order of the row's members, the drawn cycles last. The judge decides what a line is by
 //! the line it is given, and holds a digest row to its form on that line; where the lane's run gives
-//! the row's own text beside its stripped line ([`judge_run`]), it holds the form on that text, so a
+//! the row's own text beside its line ([`judge_run`]), it holds the form on that text, so a
 //! row that the run holds with a blank at either end is outside the form. The digests line credits
 //! nothing without those rows.
 //!
@@ -224,7 +224,7 @@ pub type Printed<'a> = (&'a Text, &'a [Text]);
 /// stand in the order of the situations' names.
 ///
 /// The judge reads each line as it is given, with no blank taken from either end: a line counts as a
-/// run line, a count line, a situations line, a digest row or a digests line by its first code
+/// run line, a count line, a situations line or a digest row by its first code
 /// points, and a digest row holds its form from its first code point to its last.
 ///
 /// # Errors
@@ -252,8 +252,8 @@ pub fn judge_fleet_scenarios(row: &Value, printed: &[Printed<'_>]) -> Result<Vec
 ///
 /// # Panics
 ///
-/// `judge_run` panics for an untrimmed row that holds a lone surrogate. Its caller passes the rows
-/// of a run whose every line holds scalar values.
+/// `judge_run` panics where it reads an untrimmed row that holds a lone surrogate. Its caller passes
+/// the rows of a run whose every line holds scalar values.
 pub(super) fn judge_run(
     row: &Value,
     printed: &[Printed<'_>],

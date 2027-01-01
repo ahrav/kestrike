@@ -1208,11 +1208,12 @@ fn a_printed_member_the_judge_cannot_read_is_a_fault_once_the_row_holds_a_line()
     );
 }
 
-/// The bound, the witnesses, the member expression and the patterns of `printed` search each line
-/// stripped, whatever the line starts with. The lines below start as a digest row of the fleet's
+/// The bound, the witnesses, the member expression and the patterns of `printed` search each line,
+/// whatever the line starts with. The lines below start as a digest row of the fleet's
 /// scenarios does, with the process prefix or with none, and belong to a row no fleet judge reads. A
-/// line that the run holds with a blank behind it or ahead of it meets an anchored pattern as the
-/// plain line does: alone it is the one line the rule asks, and beside the plain line it is a second.
+/// line of its own that the run holds with a blank behind it or ahead of it meets an anchored pattern
+/// as the plain line does: alone it is the one line the rule asks, and beside the plain line it is a
+/// second.
 #[test]
 fn a_blank_at_either_end_of_a_line_reaches_no_pattern_of_a_row() {
     const PLAIN: &str = "fleet: process ready";
