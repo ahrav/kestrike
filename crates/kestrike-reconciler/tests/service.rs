@@ -2417,6 +2417,7 @@ mod install {
             for flag in order {
                 args.extend([std::ffi::OsStr::new(flag), value(flag)]);
             }
+            let before = super::viewers::held_in_the_past(&scratch);
             let output = binary(&args);
             assert_eq!(output.status.code(), Some(2), "{order:?}");
             assert!(output.stdout.is_empty(), "{order:?}");
@@ -2430,8 +2431,7 @@ mod install {
             for word in [scratch.path().to_str().unwrap(), sha256] {
                 assert!(!printed.contains(word), "{order:?}: {printed}");
             }
-            assert!(!scratch.path().join("lock").exists(), "{order:?}");
-            assert!(!scratch.path().join(NEW).exists(), "{order:?}");
+            assert_eq!(super::viewers::held(&scratch), before, "{order:?}");
         }
     }
 
