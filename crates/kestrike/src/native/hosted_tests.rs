@@ -95,6 +95,7 @@ const HELD_CHECK: &str =
 const HELD_REFUSED: &str = "native::hosted_tests::a_refused_start_whose_release_holds_ends_at_one_where_its_function_reads_stopped";
 const HELD_UNREAD: &str = "native::hosted_tests::a_start_whose_release_holds_at_the_finish_or_ahead_of_it_publishes_no_view_reading";
 const UNSHOWN: &str = "native::hosted_tests::a_start_whose_function_s_clear_cannot_be_shown_is_contained_and_parks_with_no_end_record";
+const UNARMED: &str = "native::hosted_tests::a_start_that_did_not_come_up_ignores_the_terminal_s_signals_ahead_of_its_containment_s_notice";
 const UNSHOWN_SERVE: &str = "native::hosted_tests::a_served_start_that_stopped_behind_a_held_pool_and_an_unshown_clear_parks_behind_its_end_record";
 const UNSTOPPED_RETURNS: &str = "native::hosted_tests::a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_and_returns";
 const STOPPED: &str = "native::hosted_tests::a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_returns";
@@ -1596,7 +1597,12 @@ fn started_over(
                 ignored: None,
             });
         };
-        *scene.built.lock().unwrap() = Some(Box::new(move |_: &Process| {
+        // A case's own act on that thread runs ahead of the witness's.
+        let first = scene.built.lock().unwrap().take();
+        *scene.built.lock().unwrap() = Some(Box::new(move |process: &Process| {
+            if let Some(first) = first {
+                first(process);
+            }
             crate::storage::device::connect::HELD.set(Some(Box::new(park)));
         }));
         let (seen, parks) = (Arc::clone(&scene), told.clone());
@@ -2198,8 +2204,8 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
 fn a_start_whose_function_s_clear_cannot_be_shown_is_contained_and_parks_with_no_end_record() {
     crate::exact_child::run(UNSHOWN, DEADLINE, || {
         let start = "start-fail";
-        // A contained start reads no count behind its release: its starter returns on the containment's notice, ahead of the count a start that publishes an end record reads last.
-        let unread = |counts: &[Option<Free>]| counts[..counts.len() - 1].to_vec();
+        // A contained start reads no count behind its release: its starter returns on the containment's notice, ahead of the count a start that publishes an end record reads last. One whose release is held at the port's stop reads no second count either: its observer is told that the release begins only behind that stage. So such a start reads at the most the three counts ahead of its release, the first, the arena's and the environment's.
+        let unread = |counts: &[Option<Free>]| counts[..(counts.len() - 1).min(3)].to_vec();
         // What a contained start showed: its polling thread's park with the notice of a function in reach, no end record there or behind its starter's return, and no attempt at one.
         let contained = |ended: Ended, state: &Path, what: &str| {
             let Ended::Contained(parked, shown) = ended else {
@@ -2574,6 +2580,66 @@ fn a_start_in_reach_ignores_sigint_sighup_and_sigquit_from_its_end_record_s_atte
     });
 }
 
+/// A start that did not come up and ends with its network function in reach has the terminal's three signals ignored where its containment is told, ahead of either park. Its polling thread walks the table and tells the containment ahead of its own park, and the park ignores the signals itself; a quit key's default action inside that stretch would end the process with the function in reach and no thread parked. In a child process of the case's own, SIGINT, SIGHUP and SIGQUIT are set to their default actions, and a `start-fail` is refused at its port's attach over a function whose clear is not shown. Where the polling thread has told the containment, ahead of its park, the three signals read ignored.
+///
+/// The case rejects a polling thread that leaves the three signals to its park: where the containment is told they then read as the case set them.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_did_not_come_up_ignores_the_terminal_s_signals_ahead_of_its_containment_s_notice() {
+    crate::exact_child::run(UNARMED, DEADLINE, || {
+        let terminal = [libc::SIGINT, libc::SIGHUP, libc::SIGQUIT];
+        for signal in terminal {
+            crate::exact_child::default_action(signal);
+        }
+        assert_eq!(
+            terminal.map(handler_of),
+            [libc::SIG_DFL; 3],
+            "the premise: the three signals stand at their default actions"
+        );
+        let state = scratch("unarmed");
+        let [(_, script, counts, ..), ..] = unstopped(false);
+        // What the three signals read where the containment was told: 1 where each read ignored, 2 where one did not.
+        let told = Arc::new(AtomicUsize::new(0));
+        let read = Arc::clone(&told);
+        let at_notice = move |_: &Process| {
+            super::hosted::runtime::AT_NOTICE.set(Some(Box::new(move || {
+                let ignored = terminal.map(handler_of) == [libc::SIG_IGN; 3];
+                read.store(if ignored { 1 } else { 2 }, Ordering::SeqCst);
+            })));
+        };
+        let unshown = Scene {
+            function: Some(0),
+            built: Mutex::new(Some(Box::new(at_notice))),
+            ..Scene::default()
+        };
+        let counts = &counts[..3];
+        let ended = started_over(
+            unshown,
+            false,
+            "start-fail",
+            &state,
+            UNROUTED,
+            script,
+            counts,
+        );
+        let Ended::Contained(parked, _) = ended else {
+            panic!(
+                "a start that did not come up over an unshown clear: the start was not contained"
+            );
+        };
+        assert_eq!(parked.notice, HELD_IN_REACH);
+        assert_eq!(
+            told.load(Ordering::SeqCst),
+            1,
+            "the three signals where the containment was told"
+        );
+        let _ = std::fs::remove_dir_all(&state);
+    });
+}
+
 /// The controls of the clear a failed start owes. A start that proved its port's stop, a served one that stopped and one refused at its stations behind a release that ran to its end, asks its stages for no stop of the function: its bus mastering is off by the port's own stop. A start whose environment probed nothing, refused with no stage for a core that cannot be read or for a host posture that its words do not admit, at its arena's stage or by an environment that refused its configuration ahead of any native step, asks nothing of its function and leaves its command register as it stood. Each returns.
 ///
 /// The case rejects a start that asks for the function's stop wherever it ends, behind a proven stop among them, and one that writes the command register of a function its environment never probed. Its row of the host posture rejects a start that classes the posture's refusal with the starts that entered native initialization: that start asks for the function's stop, finds bus mastering on and does not return.
@@ -2636,7 +2702,8 @@ fn a_start_that_proved_its_port_s_stop_or_probed_no_function_makes_no_clear_and_
 
 /// A `start-fail`, a start whose peer has no recorded next hop, fails at
 /// the stations stage behind the started port, reads its second count
-/// where the release begins, with no release step run, publishes no ready
+/// behind its port's stop, the release's first step, with nothing given
+/// back, publishes no ready
 /// record and ends by its rule for 0. A `start-fail` of two owners whose
 /// second peer alone has no recorded next hop fails there too: a start
 /// that looked up its first peer alone would pass its stations. A start
@@ -2654,12 +2721,15 @@ fn a_start_whose_peer_has_no_next_hop_fails_at_its_stations_and_ends_at_zero() {
     let shown = run_start("start-fail", &state, UNROUTED, (None, None), &counts, true);
     assert!(shown.ok && !shown.reported);
     // Twelve acquisition steps through the stations' refusal; the release
-    // records as many steps as that of a start that came up.
+    // records as many steps as that of a start that came up. The second
+    // count stands behind the port's stop, the one release step recorded
+    // by then: a start that did not come up reads it where its function is
+    // stopped, since the read asks the allocator.
     let reads = [
         (0, 0),
         (1, 0),
         (2, 0),
-        (12, 0),
+        (12, 1),
         (12, DOWNS - 1),
         (12, DOWNS),
     ];

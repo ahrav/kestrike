@@ -410,6 +410,8 @@ pub(super) struct Script {
     pub(super) at_answer: RefCell<Option<Box<dyn FnMut()>>>,
     /// A case's act on the polling thread where the scripted environment's stage returns, behind everything the stage does and ahead of everything its caller does with the answer.
     pub(super) at_exit: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's act on the polling thread where the scripted port's attach refuses, ahead of the refusal's return to the bring-up.
+    pub(super) at_refused_attach: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -900,6 +902,9 @@ impl Stages<TestPlatform> for Scripted {
             "planted in the attach"
         );
         if self.script.up(Stage::PortAttach) {
+            if let Some(act) = self.script.at_refused_attach.borrow_mut().as_mut() {
+                act();
+            }
             let Some(Plant::Attach(refusal)) = self.script.plant.get() else {
                 return Err(DataplaneError::NoEni);
             };

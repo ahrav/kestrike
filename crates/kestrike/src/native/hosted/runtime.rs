@@ -1192,6 +1192,8 @@ where
         clock: Instant::now(),
         times: Vec::new(),
         observer: rig.observer,
+        came_up: false,
+        owed: false,
     };
     // WAKE FIRST, THEN HOLD: the bring-up, its port and its watchdogs ask the shell's supervisor, which tells the containment ahead of the rig's own.
     let supervisor = contained::over(shell, rig.supervisor);
@@ -1202,8 +1204,6 @@ where
     #[cfg(not(test))]
     let between = |_: u64| {};
     let wire = rig.wire;
-    // Whether the thread told its starter that the start came up, which it does once, where the driver stands over the lent transport.
-    let came_up = Cell::new(false);
     // AN UNWIND TAKES THE ASKING A REFUSAL TAKES: an unwind of the bring-up's call is caught with its payload kept, and the same payload resumes below, behind the asking. The assertion of unwind safety covers what this frame reads, behind an unwind, of what the call could write. The native stages' answer reads the two members of their custody: its claim of the function's command register, written once, ahead of this call, and its word on whether a port of the start's environment holds the function, a flag written whole behind each reading of that port that shows a port or none, which decides it, left as it stood by a reading that failed, and cleared behind a close that consumed the port and behind a finish of the environment that returned `Ok`. So an unwind behind that finish finds the flag clear, and the thread reads the function and writes nothing to it: the finished environment holds it no longer. A flag an unwind left stale chooses between the clear and the read, and neither shows a function stopped that is not: the proof is the function's own readings, the read-back of the clear or the one read and the stop's wait behind either, which no half-built stage can give. The stages' times are pushed whole, one behind each completed stage, and are read for emptiness alone. The shell, which a containment behind the catch contains and tells through, stands under its own locks, each taken as it stands. The starter's half of the hold is not the call's to write.
     let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         run(
@@ -1234,7 +1234,7 @@ where
                 let served = match &releases {
                     Ok(releases) => {
                         let lent = || {
-                            came_up.set(true);
+                            timed.came_up = true;
                             tell.send(Ok(timed.times.clone()));
                         };
                         let parts = Parts {
@@ -1303,9 +1303,19 @@ where
     if in_reach {
         // THE HOLD OUTLIVES AN UNWIND: owed from here on, directly behind the reading and ahead of every call of the observer's, which can unwind. A starter that pays the hold itself finds it armed wherever it drops its half behind a stop or a drop that joined this thread; one that returned on a containment's notice ahead of this arming pays that containment's hold instead. That starter pays for a start that came up and for one whose bring-up unwound. A START THAT DID NOT COME UP IS CONTAINED WITH NOTHING ASKED OF THE ALLOCATOR: the bring-up's call returned and the thread had told its starter nothing, so the thread would go on to box its refusal, to copy the release's list and to tell them, and the starter to copy both and to publish an end record, each of which asks the allocator with the function in reach. Such a start is held here instead, as a start with no such starter is, for good, with the lock of the mappings' directory in this frame, and publishes no end record. WAKE FIRST, THEN HOLD: the thread tells the containment ahead of its park, so the start or the stop that waits on it returns contained, and no refusal, no release and no panic leaves the runtime.
         match &rig.hold {
-            Some(owed) if came_up.get() || ended.is_err() => owed.arm(),
-            _ => {
+            Some(owed) if timed.came_up || ended.is_err() => owed.arm(),
+            hold => {
+                // THE TERMINAL'S SIGNALS ARE IGNORED AHEAD OF THE NOTICE: a starter that pays the hold had them ignored where this thread armed its half, at once behind the reading. The containment's walk of the table and its notice stand between here and the park, which ignores them itself, and the quit key's default action inside that stretch would end the process ahead of either park. A start nobody watches keeps the embedding program's dispositions until its park, as it did.
+                if hold.is_some() {
+                    crate::net::serving::ignore_terminal_signals();
+                }
                 shell.contain();
+                #[cfg(test)]
+                AT_NOTICE.with_borrow_mut(|act| {
+                    if let Some(act) = act {
+                        act();
+                    }
+                });
                 hold_once(HELD_IN_REACH)
             }
         }
@@ -1358,6 +1368,10 @@ struct Timed<'s> {
     clock: Instant,
     times: Vec<(bringup::Stage, u64)>,
     observer: Box<dyn Observer>,
+    /// Whether the polling thread told its starter that the start came up, which it does once, where the driver stands over the lent transport.
+    came_up: bool,
+    /// Whether the observer is owed the word that the release begins: set at the stage's own stop of a start that did not come up, and paid behind the port's stop stage.
+    owed: bool,
 }
 
 impl<P: Platform> CallerStage<P> for Timed<'_> {
@@ -1372,8 +1386,18 @@ impl<P: Platform> CallerStage<P> for Timed<'_> {
     }
 
     fn stop(&mut self) -> Result<Option<DeviceStopped>, Infallible> {
-        self.observer.release_begins();
+        // THE OBSERVER'S WORD OF A RELEASE THAT BEGINS WAITS FOR THE PORT'S STOP WHERE THE START DID NOT COME UP: the observer may ask the allocator there, as the client program's does for its second count, and this stage stands ahead of the port's stop stage, with the network function in reach of memory. A refused allocation would end the process ahead of that stop. So a start that did not come up gives the word behind the port's stop stage, where that stage ran, with everything else it acquired still held; a release that is held at that stage gives none. A start that came up gives it here, as it did.
+        match self.came_up {
+            true => self.observer.release_begins(),
+            false => self.owed = true,
+        }
         Ok(None)
+    }
+
+    fn port_stopped(&mut self) {
+        if std::mem::take(&mut self.owed) {
+            self.observer.release_begins();
+        }
     }
 
     fn detach(&mut self, _: &Unregistered<'_>) -> Result<(), Infallible> {
@@ -2010,6 +2034,12 @@ pub(crate) enum Plant {
 thread_local! {
     /// The defect planted on this polling thread.
     pub(crate) static PLANT: std::cell::Cell<Option<Plant>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A case's act on this polling thread where it has told the containment of a start that ends with its network function in reach, ahead of its park.
+    pub(crate) static AT_NOTICE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 /// Whether `plant` stands on this thread.

@@ -766,6 +766,17 @@ pub trait CallerStage<P: Platform> {
     /// The device stayed attached; the release ends there.
     fn detach(&mut self, undone: &Unregistered<'_>) -> Result<(), Self::Error>;
 
+    /// Down, once, directly behind the release's port stop stage where
+    /// that stage ran to its end: behind the port's own stop, which gave
+    /// its proof, or behind the stop of what the environment was allowed,
+    /// which was shown, and ahead of everything the release gives back. A
+    /// release that is held at that stage or ahead of it makes no call.
+    /// The network function is stopped here, where it is not at
+    /// [`stop`](Self::stop): a caller that has work of its own stop that
+    /// asks the allocator does it here, where a refused allocation ends a
+    /// process with no device in reach. The default does nothing.
+    fn port_stopped(&mut self) {}
+
     /// Up, behind each acquisition stage that completed, the stage's own
     /// two included, in the start's order: a caller that records its start
     /// reads its clock here. The default records nothing.
@@ -2330,10 +2341,12 @@ impl<'s, P: Platform, S: Stages<P>> Start<'s, P, S> {
         let port = match port {
             None => {
                 self.stop_allowed(env, registration.devices() > 0)?;
+                caller.port_stopped();
                 None
             }
             Some((mut port, _)) => {
                 let stopped = port::stopped(self.stages, &mut port, &mut self.ran)?;
+                caller.port_stopped();
                 let (stopped, given) = port::given_back(self.stages, pools, stopped, &mut self.ran);
                 given?;
                 registration
