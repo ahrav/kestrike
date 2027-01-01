@@ -385,8 +385,13 @@ enum Ahead {
 ///   an eviction or a replacement.
 ///
 /// A load applies every record that the read meets, since it applies each exclusion ahead of its suffix's first hole. It
-/// can apply more: it joins a record that spans two blocks and reads on, and it keeps the exclusions behind a damage
-/// hole, where it refuses to install. So `None` does not show that a load keeps the entry.
+/// can apply more, so `None` does not show that a load keeps the entry, and a caller that then asks a successor for the
+/// entry can fail a right load:
+///
+/// - A load passes over a valid pad and reads on. The pad ends this read.
+/// - A load applies the records ahead of one that runs across its block's end, and joins that one with the next block.
+///   This read takes no record of such a block.
+/// - A load keeps the exclusions behind a damage hole, where it refuses to install.
 ///
 /// # Panics
 ///
