@@ -9,7 +9,7 @@
 | Applies to / excludes | The directory's `zone_hold` flag of one zone. Excludes the zone host hold, which the loop computes from host verdicts. |
 | Entry conditions | A zone event in which new attaches or replacements would add risk, a return decided under an installed wave ([RB-rollback](RB-rollback.md) step 2), an installed wave or rollback that can still admit restarts past [RB-wave](RB-wave.md)'s rule on `{wave_hosts}` and the unhealthy hosts, or whose unhealthy hosts cannot be counted, or its end. |
 | Global abort | The directory file holds other edits than the flag and the version. |
-| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to read the runs' Evidence for the reason and the setter of a hold read under the lock, and to write this run's claim and, at completion or rollback, its end if it relies on an inherited hold or is a run of RB-zone-return, which writes its claim under its own hold as well (step 1), and the abandonment record of such a run as step 1 states it, for which its two persons hold that lock and use that step's searches, with a search under the lock by its execution's name at any `version` ahead of its first claim, and a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); ahead of a clear two such searches: one for the runs that relied on this hold, from the start that step 1 gives it, and one for the claims of runs of RB-zone-return, which starts at the `version` of a checkpoint of those claims, which the two persons write there under that lock in a holding that serves nothing else, and covers every `version` through it; the hold stays set without a checkpoint that stands, and where the operator file does not state what step 1's Action asks it to state for a checkpoint, none is written and that search starts at the lowest `version` possible for the zone; for a checkpoint, the record that the site keeps of each change of `{reconciler_host}`, `{directory_file}`, `{directory_lock}` and `{state_dir}` of the zone, and the way in which the operator file has the zone's last checkpoint found (step 1); the hold stays set as well while that Evidence of other runs shows one of those runs, whichever kind of hold its claim was recorded under, to have recorded neither completion nor rollback, nor its abandonment, as step 1's Action states (step 1); where the operator file does not state the properties that step 1's Action asks of that store and of its search, the search cannot be completed and the pass leaves the flag as read; `{evidence_store_wait}` for the sum of that step's operations in that store under the lock, and by itself for those of each holding that writes a checkpoint alone; `{state_dir}`; the state and `InvocationID` of the unit `kestrike-reconciler` on `{reconciler_host}`, read by the command of step 2's check (steps 1 and 2); `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the file that holds that report is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
+| Required access | `{directory_file}` and the zone's directory lock `{directory_lock}` on `{reconciler_host}`; `{evidence_store}` to read the runs' Evidence for the reason and the setter of a hold read under the lock, and to write this run's claim and, at completion or rollback, its end if it relies on an inherited hold or is a run of RB-zone-return, which writes its claim under its own hold as well (step 1), and the abandonment record of such a run as step 1 states it, for which its two persons hold that lock and use that step's searches, with a search under the lock by its execution's name at any `version` ahead of its first claim, and a search by `zone` and directory `version` to read that claim back under the lock and to read other runs' Evidence ahead of a clear (step 1); ahead of a clear two such searches: one for the runs that relied on this hold, from the start that step 1 gives it, and one for the claims of runs of RB-zone-return, which starts at the `version` of a checkpoint of those claims, which the two persons write there under that lock in a holding that serves nothing else, and covers every `version` through it; where checkpoints count in the zone, as step 1's Action states it, the hold stays set without one that stands, and where none counts in the zone, none is written and that search starts at the lowest `version` possible for the zone and uses no first list; for a checkpoint, a search under that lock by the name of each checkpoint on which it rests, for a record that one is contradicted, the record that the site keeps of each change of `{reconciler_host}`, `{directory_file}`, `{directory_lock}` and `{state_dir}` of the zone, to read it and to enter there a contradiction whose record in that store was not read back, and the way in which the operator file has the zone's last checkpoint found (step 1); the hold stays set as well while that Evidence of other runs shows one of those runs, whichever kind of hold its claim was recorded under, to have recorded neither completion nor rollback, nor its abandonment, as step 1's Action states (step 1); where the operator file does not state the properties that step 1's Action asks of that store and of its search, the search cannot be completed and the pass leaves the flag as read; `{evidence_store_wait}` for the sum of that step's operations in that store under the lock, and by itself for those of each holding that writes a checkpoint alone; `{state_dir}`; the state and `InvocationID` of the unit `kestrike-reconciler` on `{reconciler_host}`, read by the command of step 2's check (steps 1 and 2); `{store_read_role}` for step 2's record reads; for a clear beside a `Replacing` row, `{ec2_read_role}` for the state of its volume, `{config}` for `replacements_inflight_max`, and root on `{reconciler_host}` for the read of which build runs; `{report_viewer}` for step 2's read of an owner's last host report (the file that holds that report is `TBD - BLOCKS EXECUTION`); the hand-over of the two lines of step 1's `install` to the controller of an installed wave (`TBD - BLOCKS EXECUTION`). The decoder `kestrike-record`, for each store record that this runbook decodes: built from `main`'s head and put on `PATH` as [reading a store record](README.md#reading-a-store-record) states, on a host that holds the native SPDK install the crate links. A host with no such install runs a copy of that build where it holds the shared libraries that section names; on a host that lacks one the read stops, as that section states. |
 | Decision authority | `{oncall}` and `{approver}` |
 | Highest effect and overlays | REVERSIBLE, HIGH-BLAST-RADIUS, TWO-PERSON-REQUIRED |
 | Execution ownership | `{oncall}` executes; `{approver}` observes. |
@@ -332,41 +332,56 @@ escalate to `{escalation_owner}` with the rows.
   every later holder of the lock that searches the `zone` from its `version` or below; and, of a write whose outcome
   is not known at the release of the lock, that every such search returns it or it never commits. The operator file
   must state as well that such a search returns a checkpoint whole, as it was written, or not at all, and that no
-  later write changes it; and it must name a record that the site keeps of each change of the zone's
-  `{reconciler_host}`, `{directory_file}`, `{directory_lock}` and `{state_dir}`, whose `status.json` the check in
-  step 2's Action reads. Where the operator file does not state each of these, no checkpoint stands in the zone and
-  none is written: a clear there makes its search for the claims of runs of RB-zone-return from the lowest `version`
-  possible for the zone, over every `version`, and reads the Evidence of each other execution whose claim that
-  search returns. Where it states them, a clear rests on a checkpoint that stands, and without one that stands no
-  clear is made. A checkpoint stands where it is neither missing nor incomplete nor in doubt. It is missing where
-  none is recorded or that search does not return it. It is incomplete where it lacks a thing that this Action has
-  it hold, or where one of its lists holds another number of claims than it states. It is in doubt where a record or
-  a reading contradicts it, and where a claim can have been recorded since at a `version` below the checkpoint's.
-  Two readings together rule such a claim out, and without either one the checkpoint is in doubt. The first is an
-  equal `InvocationID` of the reconciler unit: one invocation admits no `version` below one that it admitted, and
-  the check in step 2's Action lets no pass read the hold, and so none record a claim, at a `version` that the loop
-  has not admitted. The two persons read the one `InvocationID` in the checkpoint, as the search returns it, and the
-  other by the command of that check, under the lock in the holding that reads the checkpoint. An `InvocationID`
+  later write changes it. It must state that a search by a checkpoint's name returns to every later holder of the
+  lock that checkpoint and each record that it is contradicted, whatever the `version` of that record: each one that
+  the store took ahead of the search, also behind a release of the lock. It must name a record that the site keeps of
+  each change of the zone's `{reconciler_host}`, `{directory_file}`, `{directory_lock}` and `{state_dir}`, whose
+  `status.json` the check in step 2's Action reads, and state that the two persons of this step can enter there that
+  a checkpoint is contradicted, and that it gives every later holder of the lock each such entry. Where the operator
+  file does not state each of these, no checkpoint counts in the zone and none is written: a clear there makes its
+  search for the claims of runs of RB-zone-return from the lowest `version` possible for the zone, over every
+  `version`, and reads the Evidence of each other execution whose claim that search returns, also where it returns a
+  checkpoint that lists that claim as ended. A checkpoint counts only in a holding under the `{reconciler_host}`, the
+  `{directory_file}`, the `{directory_lock}` and the `{state_dir}` under which it was written. Where the site's
+  record shows a change of one of the four at any time, or leaves that unknown, no checkpoint counts in the zone and
+  none is written, and each clear makes that search of every `version`. Where checkpoints count, a clear rests on one
+  that stands, and without one that stands no clear is made. A checkpoint stands where it
+  is neither missing nor incomplete nor in doubt. It is missing where none is recorded or that search does not return
+  it. It is incomplete where it lacks a thing that this Action has it hold, or where one of its lists holds another
+  number of claims than it states. It is in doubt where a record or a reading contradicts it, and where a claim can
+  have been recorded since at a `version` below the checkpoint's. Two readings together rule such a claim out:
+  without the first the checkpoint is in doubt, and without the second none counts. The first is an equal
+  `InvocationID` of the reconciler unit: one invocation admits no `version` below one that it admitted, and the check
+  in step 2's Action lets no pass read the hold, and so none record a claim, at a `version` that the loop has not
+  admitted. The two persons read the one `InvocationID` in the checkpoint, as the search returns it, and the other by
+  the command of that check, under the lock in the holding that reads the checkpoint. An `InvocationID`
   that differs from the checkpoint's, one that cannot be read and a checkpoint that records none each leave the
   checkpoint in doubt. The second is of the site, since an equal `InvocationID` shows one invocation on one host,
-  and not that its loop was the zone's reconciler at every claim since. The two persons show from the site's record
-  of the changes of those four values that the four are those that the checkpoint names and were no others at any
-  time since. The values that the operator file gives now do not show that by themselves, and where that record
-  leaves one of the four unknown, the checkpoint is in doubt. A timeout, or a checkpoint that is missing, incomplete
-  or in doubt, authorizes no clear: that search is then one that cannot be completed, and the hold stays set. A
-  checkpoint rests on the earlier one that gave its search the start, on each one on whose first list it leaves a
-  claim out, and on each one that these rest on. Where a record or a reading contradicts one of these, the
-  checkpoint is in doubt as well, and so it is where the two persons cannot tell whether it rests on one so
-  contradicted. Its start goes back, from the one that gave it to the one that gave that one its own, to a
-  checkpoint that searched from the lowest `version`: where a record or a reading shows that either of the two
-  readings was lacking between two of these, the checkpoint is in doubt as well. Who finds a contradiction records
-  it as this step's Evidence states, so that the search of a later holder returns it. Where the last checkpoint is
-  missing or incomplete, an earlier one that stands serves, which leaves more to read. Where the last one is in
-  doubt, no earlier one serves: no clear is made until a checkpoint stands that was written after that doubt was
-  found and searched from the lowest `version`, or a later one that rests on it. An end in the first list of a
-  checkpoint that is contradicted, or that rests on one that is, is used no further: the claim's Evidence is read
-  again, for an end that stands behind that execution's last claim and last work as this Action asks it. A doubt
-  that is no contradiction leaves each listed end as it was: a claim recorded since is a claim of its own.
+  and not that its loop was the zone's reconciler at every claim since. In each holding that writes a checkpoint, and
+  in each that clears, the two persons show from the site's record of the changes of those four values that none of
+  the four changed at any time, and that they are those that the checkpoint names. The values that the operator file
+  gives now do not show that by themselves. A timeout, or a checkpoint that is missing, incomplete or in doubt,
+  authorizes no clear: that search is then one that cannot be completed, and the hold stays set. A checkpoint rests
+  on the earlier one that gave its search the start, on each one on whose first list it leaves a claim out, and on
+  each one that these rest on. Where a record or a reading contradicts one of these, the checkpoint is in doubt as
+  well, and so it is where the two persons cannot tell whether it rests on one so contradicted. Its start goes back,
+  from the one that gave it to the one that gave that one its own, to a checkpoint that searched from the lowest
+  `version`: where a record or a reading shows that the first of the two readings was lacking between two of these,
+  the checkpoint is in doubt as well. In each holding that writes a checkpoint, and in each that clears, the two
+  persons search by the name of each checkpoint on which theirs rests, and not of the last one alone, for a record
+  that it is contradicted: a clear rests on its checkpoint and on each one on which that one rests. Where one of
+  these searches cannot be completed, that holding makes no clear and writes no checkpoint that rests on one of
+  these. Two persons who find a contradiction record it by the name of each checkpoint that it contradicts, as this
+  step's Evidence states. Where they have not read that record back when they are to release the lock, also past
+  `{evidence_store_wait}`, they first enter the contradiction in the site's record of the four values, by that name
+  and with what shows it, and read the entry back there. The two persons of each later holding that writes a
+  checkpoint or clears read the entries there with the changes of the four, and an entry contradicts the checkpoint
+  that it names. Where the last checkpoint is missing or incomplete, an earlier one that stands
+  serves, which leaves more to read. Where the last one is in doubt, no earlier one serves: no clear is made until a
+  checkpoint stands that was written after that doubt was found and searched from the lowest `version`, or a later
+  one that rests on it. An end in the first list of a checkpoint that does not stand is used no further: the claim's
+  Evidence is read again, for an end that stands behind that execution's last claim and last work as this Action asks
+  it.
   The two persons of this step write a checkpoint in one uninterrupted holding of the zone's directory lock that
   serves nothing else. In it they read no hold, record no claim and no reliance on a hold, and write no flag. It is
   no pass through this step and no act by which a stopped or paused run goes on. Its operations in
@@ -379,17 +394,15 @@ escalate to `{escalation_owner}` with the rows.
   recorded under it, or a reference that each holder who writes one hands on: its name, its `zone` and its
   `version`, which the next takes only where the search from that `version` returns a checkpoint that reads the same
   three. The last one is the one among those returned that no other names as the one before it, whatever their
-  times. Where the operator file names neither way, they know of no last checkpoint ahead of a search from the
-  lowest `version` possible for the zone: that search then finds it, at the cost of one search of the zone's whole
-  history inside the wait, at each clear and at each checkpoint, and where it cannot be completed, no checkpoint is
-  found, none is written and the hold stays set. They make this Action's search by `zone`, under every property that
-  this Action asks for the search ahead of a clear, from the `version` of an earlier checkpoint that stands and
-  serves in this holding (inclusive) or, without one, from the lowest `version` possible for the zone, with no lower
-  start left out; where that search cannot be completed, they write no checkpoint and release the lock. They read
-  the Evidence of each execution of RB-zone-return, the run that they act for among them, whose claim that search
-  returns or that earlier checkpoint lists as open or uncertain, and stop reading while the wait still holds the
-  write and its read-back. A holding that ends ahead of the write records nothing, and what it read serves no later
-  holding, which makes its own search.
+  times. Where the operator file names neither way, no checkpoint counts in the zone and none is written, and each
+  clear searches every `version`, as where the operator file states nothing for a checkpoint. They make this Action's
+  search by `zone`, under every property that this Action asks for the search ahead of a clear, from the `version` of
+  an earlier checkpoint that stands and serves in this holding (inclusive) or, without one, from the lowest `version`
+  possible for the zone, with no lower start left out; where that search cannot be completed, they write no
+  checkpoint and release the lock. They read the Evidence of each execution of RB-zone-return, the run that they act
+  for among them, whose claim that search returns or that earlier checkpoint lists as open or uncertain, and stop
+  reading while the wait still holds the write and its read-back. A holding that ends ahead of the write records
+  nothing but a contradiction that it found, and what it read serves no later holding, which makes its own search.
   The checkpoint is one record, its header and its two lists together, recorded by that `zone` and `version` under a
   name that no other checkpoint of the zone has. It is written once, and no write replaces it or adds to it. Its
   header gives the time of that read under the lock, the `InvocationID` of that first reply, the
@@ -403,20 +416,21 @@ escalate to `{escalation_owner}` with the rows.
   Evidence shows none of the three recorded, and as uncertain where it was not read, cannot be read or leaves that
   unknown, with which of these it is. No silence, no age and no passed wait takes a claim off the second list. A
   claim that a checkpoint returned by the same search has in its first list is read no further and is listed no
-  second time, in this holding as in a clear's read of these claims, where that checkpoint is complete and neither
-  it nor one that it rests on is contradicted; a later claim of the same execution is read as any other. One of the
-  two persons writes the record. Ahead of the write the other compares, by himself, the header with what the two
-  read, each such claim that the search returned and each one of the earlier checkpoint's second list with the two
-  lists, and each end in the first list with the record that shows it, and the record is written only where the
-  header agrees and each claim stands in one of the two or in such a first list of a checkpoint that the header
-  names. What is written is the record so compared, unchanged. Before they release the lock the two persons read it
-  back through that search from its own `version` (inclusive), and the other holds the record returned to the one
-  that he compared, whole: its header, both lists and the number of each. Without that read-back they release the
-  lock and stop: the checkpoint counts neither as recorded nor as absent until the search of a later holder of the
-  lock shows which, and an earlier one stands as it stood. Where the record returned reads otherwise in any part,
-  that reading contradicts the checkpoint. One that such a search returns is judged as any other, read back by its
-  writers or not. While the last checkpoint lists a claim as uncertain because its Evidence was not read, the two
-  persons write a further one ahead of a clear, each in a holding of its own. A first checkpoint, and the next one
+  second time, in this holding as in a clear's read of these claims, only where that checkpoint stands; a later claim
+  of the same execution is read as any other. A search from the lowest `version` uses no first list, for a checkpoint
+  as for a clear, also where it returns one. One of the two persons writes the record. Ahead of the write the other
+  compares, by himself, the header with what the two read, each such claim that the search returned and each one of
+  the earlier checkpoint's second list with the two lists, and each end in the first list with the record that shows
+  it, and the record is written only where the header agrees and each claim stands in one of the two or in such a
+  first list of a checkpoint that the header names. What is written is the record so compared, unchanged. Before they
+  release the lock the two persons read it back through that search from its own `version` (inclusive), and the other
+  holds the record returned to the one that he compared, whole: its header, both lists and the number of each.
+  Without that read-back they release the lock and stop: the checkpoint counts neither as recorded nor as absent
+  until the search of a later holder of the lock shows which, and an earlier one stands as it stood. Where the record
+  returned reads otherwise in any part, that reading contradicts the checkpoint. One that such a search returns is
+  judged as any other, read back by its writers or not. While the last checkpoint lists a claim as uncertain because
+  its Evidence was not read, the two persons write a further one ahead of a clear, each in a holding of its own. A
+  first checkpoint, and the next one
   behind a doubt, asks one search for the zone's whole history: where that search takes longer than
   `{evidence_store_wait}`, no checkpoint can be written, and a history so long clears no hold. Each checkpoint has
   to be written and read back whole inside that wait as well: where its second list is too long for that, it cannot
@@ -810,13 +824,15 @@ escalate to `{escalation_owner}` with the rows.
   where its read-back failed the two persons record that with the next write that `{evidence_store}` takes. Two
   persons who find a checkpoint incomplete or in doubt record that here, before they release the lock where the wait
   still holds the write and else with the next write that `{evidence_store}` takes: by the `zone` and the `version`
-  that they read under the lock, with the checkpoint's name and what shows it. A run that clears the hold records
-  the checkpoint on which the clear rested, by its name, its `version` and its time, or that the clear rested on
-  none and the `version` at which its search started; and the end that it read for each claim of an execution other
-  than its own that the checkpoint lists as open or uncertain, and for each such claim that the search returned and
-  no first list holds. Its own claim stays in the checkpoint for the clears of other runs; its end is recorded at
-  its completion or its rollback, and this Evidence asks none of it ahead of its own clear. A run that leaves the
-  hold set for want of a checkpoint that stands records whether it was missing, incomplete or in doubt, and by what.
+  that they read under the lock, with the checkpoint's name and what shows it. A contradiction whose record they have
+  not read back here ahead of that release they enter in the site's record of the four values as well, as the Action
+  states. A run that clears the hold records the checkpoint on which the clear rested, by its name, its `version` and
+  its time, or that the clear rested on none and the `version` at which its search started; and the end that it read
+  for each claim of an execution other than its own that the checkpoint lists as open or uncertain, and for each such
+  claim that the search returned and no first list holds. Its own claim stays in the checkpoint for the clears of
+  other runs; its end is recorded at its completion or its rollback, and this Evidence asks none of it ahead of its
+  own clear. A run that leaves the hold set for want of a checkpoint that stands records whether it was missing,
+  incomplete or in doubt, and by what.
 
 ### Step 2: Watch what waits
 
