@@ -91,12 +91,13 @@ impl Clocks {
             !fresh(host) && hosts.any(|held| held.verdict == HostEvidence::Lost && held.down)
         };
         for held in &view.shards {
-            let Some(owner) = held.owner.filter(|&owner| reports.read_at(owner, now_us)) else {
+            let Some(owner) = held.owner else {
                 continue;
             };
+            let read = reported && reports.read_at(owner, now_us);
             match &held.records {
                 _ if gone(owner) => self.run(held.shard, fresh_us, now_us),
-                Ok(Some(records)) if reported => match served(records, fresh) {
+                Ok(Some(records)) if read => match served(records, fresh) {
                     true => self.serve(held.shard, now_us, advanced(owner)),
                     false => self.run(held.shard, fresh_us, now_us),
                 },
