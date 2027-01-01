@@ -12,12 +12,12 @@ use super::action::ActionKind;
 use super::bounds::{MAX_LABELS_PER_KEY, SEARCH_BOUND, SearchBudget};
 use super::candidates::constraints;
 use super::coverage::Cover;
-use super::ids::{CutId, KeyId, Label, OpId, Ordinal, Tenure};
+use super::ids::{ClockSample, CutId, KeyId, Label, OpId, Ordinal, Tenure};
 use super::key_model::{KeyState, Transition};
 use super::ledger::EXCLUSION_REVIVED;
 use super::obligation::Obligation;
 use super::outcome::Outcome;
-use super::retention::excused;
+use super::retention::{excused, precedes};
 use super::row::Row;
 use super::search::{Constraint, Mapping, REGRESSED, explore};
 use super::tenure::{ActivationLog, Place};
@@ -202,6 +202,15 @@ impl Word {
     }
 }
 
+/// An end by expiry at a second that it can have read.
+#[derive(Debug, Clone)]
+struct Reading {
+    /// The operations that come ahead of the row that read the second, and that row
+    /// where it is one: the end reads it behind them alone.
+    ahead: u128,
+    end: Row,
+}
+
 /// What one activation reads of the key's operations.
 struct Bounds<'r> {
     claims: Vec<Placed<'r>>,
@@ -223,6 +232,9 @@ pub(super) struct Orders<'r, 'l> {
     /// For a label of a dropped cut, the tenure that dropped it and the label's
     /// captures ahead of the drop.
     given_up: [Option<(Tenure, u128)>; LABELS],
+    /// For each end by expiry, the seconds that it can have read, the latest first, and
+    /// behind them the end with none.
+    readings: Vec<Vec<Reading>>,
     /// For each operation, the later activations that it stands behind, itself among
     /// them where it is one.
     passed: Vec<u128>,
@@ -287,12 +299,20 @@ impl<'r, 'l> Orders<'r, 'l> {
         let mut from = self.entered(state, step.at, all).ok_or(None)?;
         from.passed |= self.passed[step.i];
         let later = self.constraints[step.i].published_later;
-        let key = from.key.step(self.ops[step.i], step.at, later);
+        let key = from.key.step(self.dated(step), step.at, later);
         let key = key.map_err(|failure| {
             refused(&from, failure);
             None
         })?;
         self.take(&from, step, key, all).ok_or(None)
+    }
+
+    /// `step`'s operation. An end by expiry has the latest second that it can have read in
+    /// this order: one whose row stands behind no operation that the order has yet to take.
+    fn dated(&self, step: Step) -> &Row {
+        let readings = self.readings.get(step.i).into_iter().flatten();
+        let mut read = readings.filter(|of| of.ahead & !step.done == 0);
+        read.next().map_or(self.ops[step.i], |of| &of.end)
     }
 
     /// What `key`, the key's transition at `step`, makes of `from`.
@@ -819,6 +839,52 @@ impl<'r, 'l> Orders<'r, 'l> {
         Ok(Ok(Kept { members: 0, claims }))
     }
 
+    /// Gives each end by expiry the seconds of the rows of `live` that it `reads`, each with
+    /// the operations that come ahead of that row in the end's tenure. An end that stands
+    /// ahead of one of them stands ahead of the row, and has not read it.
+    pub(super) fn date(&mut self, live: &[&Row], reads: &dyn Fn(&Row, &Row) -> bool) {
+        let ends = self.ops.iter().enumerate().map(|(at, end)| {
+            if !end.ends_by_expiry() {
+                return Vec::new();
+            }
+            let tenure = self.log.tag(end);
+            let ahead = |read: &Row| {
+                let ops = self
+                    .ops
+                    .iter()
+                    .zip(&self.constraints)
+                    .enumerate()
+                    .take(WIDTH);
+                let ahead = ops.filter(|&(op, (row, constraint))| {
+                    op != at
+                        && constraint.place == Place::In(tenure)
+                        && row.interval().1 > end.interval().0
+                        && ((row.op, row.kind) == (read.op, read.kind)
+                            || precedes(live, row, read, tenure, self.log))
+                });
+                ahead.fold(0_u128, |ahead, (op, _)| ahead | 1 << op)
+            };
+            let read = live.iter().filter(|row| reads(row, end));
+            let mut read: Vec<(u64, &Row)> =
+                read.filter_map(|row| Some((row.sample()?, *row))).collect();
+            read.sort_by_key(|of| std::cmp::Reverse(of.0));
+            let mut readings = Vec::<Reading>::new();
+            let latest = read
+                .into_iter()
+                .map(|(second, row)| (Some(second), ahead(row)));
+            for (second, ahead) in latest.chain([(None, 0)]) {
+                // A later second that fewer operations come ahead of serves in its place.
+                if readings.iter().all(|of| of.ahead & !ahead != 0) {
+                    let mut end = (*end).clone();
+                    end.clock = second.map(ClockSample::Seconds);
+                    readings.push(Reading { ahead, end });
+                }
+            }
+            readings
+        });
+        self.readings = ends.collect();
+    }
+
     /// Refuses each effect of unknown outcome that `refuses` picks.
     pub(super) fn refuse(&mut self, refuses: &dyn Fn(&Row) -> bool) {
         for (row, constraint) in self.ops.iter().zip(&mut self.constraints) {
@@ -989,6 +1055,7 @@ pub(super) fn orders<'r, 'l>(
         labels,
         captures,
         given_up,
+        readings: Vec::new(),
         passed,
         bounds,
         idle,

@@ -16,8 +16,8 @@ use super::ids::Tenure;
 use super::obligation::Obligation;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
-    COVERED_END, COVERED_HIT, COVERED_RESTORE, Fault, LIVE_ONLY, LOST, NO_ORDER, REVOKED, STALE,
-    UNCAPTURED, UNSAMPLED, definition,
+    COVERED_END, COVERED_HIT, COVERED_RESTORE, EARLY_END, Fault, LIVE_ONLY, LOST, NO_ORDER,
+    REVOKED, STALE, UNCAPTURED, UNSAMPLED, definition,
 };
 use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
@@ -238,12 +238,12 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 5_138,
+        histories: 5_265,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 151,
+        other_key_rule: 164,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -255,12 +255,12 @@ fn the_check_against_the_definition_over_every_history_of_four_operations() {
     let mut counts = Counts::default();
     each(4, &mut |steps| counts.take(&rows(steps).expect("a script")));
     let registered = Counts {
-        histories: 62_328,
+        histories: 73_468,
         wrong_passes: 0,
         wrong_failures: 0,
         other_rule: 0,
         other_row: 0,
-        other_key_rule: 1_681,
+        other_key_rule: 1_970,
         orders_part: 0,
         orders_differ: 0,
     };
@@ -596,4 +596,17 @@ const NAMED: &[Named] = &[
     ("A3 (1eA 0<A T<0 )1", PASS, 0),
     ("A3 0<A (1eA T<0 0'hA )1", LOST, 2),
     ("A3 0<A T<0 rA eA rA (1eA fB T<0 )1 1'pB5!", PASS, 0),
+    // An end by expiry reads no second that its order has yet to reach. In the first three
+    // the one sample past the deadline stands behind the activation, so an end that read it
+    // does too. In the twins the sample stands ahead of the activation, or beside the end
+    // alone.
+    ("A1<5 0<A (1nxA T<0 0'm@9 )1", LOST, 2),
+    ("A1<5 0<A (1nxA T<0 0'm@1 0'm@9 )1", LOST, 2),
+    ("A1<5 0<A (1nxA T<0 0'C3@9 )1", LOST, 2),
+    ("A1<5 0<A (1nxA 0'm@9 T<0 )1", PASS, 0),
+    ("A1<5 0<A (1nxA 0'C3@9 T<0 )1", PASS, 0),
+    ("A1<5 0<A (1nxA m@9 )1 T<0", PASS, 0),
+    ("A1<5 0<A (1nxA nxA m@9 )1", EARLY_END, 4),
+    // The other key's sample, open beside the end.
+    ("A1<5 0<A (1C3@9 nxA )1 T<0", PASS, 0),
 ];

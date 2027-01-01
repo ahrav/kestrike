@@ -66,19 +66,23 @@
 //!
 //! A search takes [`SEARCH_BOUND`](super::bounds::SEARCH_BOUND) steps. One that
 //! stops there gives that reason, never a pass and no failure of its own, and a
-//! failure of another key stands ahead of it. An end by expiry stands on the latest
-//! second that its tenure is known to have read. Where a later second rests on a sample
-//! that two tenures could hold, the key is judged without that sample and with it. It
-//! passes or fails where both readings do, and where they part that sample is the reason.
+//! failure of another key stands ahead of it.
+//!
+//! An end by expiry stands on the latest second that its tenure is known to have read
+//! and that it can have read in the order: where the order takes an operation behind the
+//! end, and that one comes ahead of a sample, the end has not read the sample. Where a
+//! later second rests on a sample that two tenures could hold, the key is judged without
+//! that sample and with it. It passes or fails where both readings do, and where they
+//! part that sample is the reason.
 //!
 //! Two keys are judged apart, each by an order of its own rows. Where a row of one key
 //! is open across a capture of its entry and only a sample of the other key orders the
-//! two, the check can pass wrongly, so a pass says nothing for such a history. An end
-//! by expiry reads the samples that were answered ahead of its request alone, so one
-//! that is open while the other key takes a later sample can fail wrongly. It passes no
-//! key whose loss that sample would show: there too the sample is the reason. And an
+//! two, the check can pass wrongly, so a pass says nothing for such a history. An end by
+//! expiry can have read a sample of the other key that is open beside it. An
 //! acknowledged publication is held to its deadline by the samples whose tenure their own
-//! rows record.
+//! rows record. A key that no capture and no recovered cut reaches is judged by the key
+//! search alone. That search gives an end by expiry no sample that is open beside it, so
+//! there such an end can fail wrongly.
 //!
 //! # What a recorder has to keep
 //!
@@ -166,7 +170,13 @@ const fn fail(op: OpId, rule: RuleText) -> Violation {
 /// Whether every legal order places `first` before `last` when both take
 /// effect in `segment`: real time or the segment's clock orders them
 /// directly, or orders each around one operation of that clock domain.
-fn precedes(rows: &[&Row], first: &Row, last: &Row, segment: Tenure, log: &ActivationLog) -> bool {
+pub(super) fn precedes(
+    rows: &[&Row],
+    first: &Row,
+    last: &Row,
+    segment: Tenure,
+    log: &ActivationLog,
+) -> bool {
     let by_time = |a: &Row, b: &Row| a.interval().1 < b.interval().0;
     let by_clock = |a: &Row, b: &Row| a.sample().zip(b.sample()).is_some_and(|(a, b)| a < b);
     by_time(first, last)
@@ -780,26 +790,20 @@ fn each_key(
                 here && (taken || !elsewhere)
             }
     };
-    // Whether an end can have read an effect's sample, and whether it need not have. A
-    // sample of another key that is open across the end excuses no end, so it counts where
-    // `open` asks for what it would admit, and there it stays open.
-    let reads = |effect: &Row, end: &Row, open: bool| {
-        let may = log.may_sample_before(effect, end, end.responded);
-        let open =
-            open && !may && effect.key() != end.key() && effect.interval().0 < end.interval().1;
-        if !may && !open {
+    // Whether an end can have read an effect's sample, and whether it need not have. An
+    // effect that began ahead of the end's answer can stand ahead of the end, and the order
+    // says whether it does ([`Orders::date`]). The key's own rows are operations of the
+    // order, whose clock has their seconds.
+    let reads = |effect: &Row, end: &Row| {
+        if effect.key() == end.key() || effect.interval().0 > end.interval().1 {
             return (false, false);
         }
-        let (here, elsewhere) = match log.clock_domain(effect) {
-            None if open || log.branch_samples_before(effect, end, end.responded) => {
-                placed(effect, end)
-            }
-            tenure => (may || tenure == log.clock_domain(end), false),
-        };
-        (here, elsewhere || open)
+        match log.clock_domain(effect) {
+            None => placed(effect, end),
+            tenure => (tenure == log.clock_domain(end), false),
+        }
     };
-    let derived = Derived::reading(&live, |effect, end| reads(effect, end, false));
-    let wide = Derived::reading(&live, |effect, end| reads(effect, end, true));
+    let derived = Derived::of(&live, log);
     // An activation takes effect at its answer, whenever its request went out.
     let restarts = rows.iter().filter(|row| row.kind == ActionKind::Restart);
     let restarts = restarts.map(|&row| {
@@ -829,22 +833,28 @@ fn each_key(
         if recovered || captured {
             // An end can rest on a sample that two tenures could hold. The key is then judged
             // without that sample and with it, since each reading can admit a landing that
-            // the other refuses. Where the two part, the sample is the reason. A pass is held
-            // against the samples that are open across an end as well.
+            // the other refuses. Where the two part, the sample is the reason.
             let ops = key_ops(&live, &derived, key);
-            let mut judge = |ops: &[&Row], taken: bool| {
+            let mut judge = |taken: bool| {
                 let read = (&*live, rows, &*restarts);
-                let mut orders = orders(read, log, key, ops, &claims, &drops);
+                let mut orders = orders(read, log, key, &ops, &claims, &drops);
+                orders.date(&live, &|effect, end| {
+                    let (here, elsewhere) = reads(effect, end);
+                    here && (taken || !elsewhere)
+                });
                 orders.refuse(&|row| live.iter().any(|effect| bars(effect, row, taken)));
                 judge(&mut orders)
             };
-            let judged = judge(&ops, false).and_then(|without| {
-                let reading = if without.is_ok() { &wide } else { &derived };
-                let ops = key_ops(&live, reading, key);
-                let Some(branched) = reading.branched(&ops) else {
+            let unplaced = |end: &&Row| {
+                let mut sampled = live.iter().filter(|effect| effect.sample().is_some());
+                sampled.any(|effect| reads(effect, end) == (true, true))
+            };
+            let unplaced = ops.iter().filter(|row| row.ends_by_expiry()).any(unplaced);
+            let judged = judge(false).and_then(|without| {
+                if !unplaced {
                     return Ok(without);
-                };
-                match (without, judge(&branched, true)?) {
+                }
+                match (without, judge(true)?) {
                     (Ok(_), Err((_, failed))) | (Err((_, failed)), Ok(_)) => {
                         Err(Inconclusive::UnplacedSample { op: failed.op })
                     }

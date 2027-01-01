@@ -6521,10 +6521,12 @@ fn ended_beside_a_lookup_of_another_key(across: bool) -> (History, OpId) {
     (s.finish(), hit)
 }
 
-/// The search of one key samples an expiry end at the latest sample of its tenure that ended before the
-/// end responded, so a lookup of another key that is still open at that response is no evidence for the end.
+/// The lookup of another key read the second of the end's deadline, and it is open when the end responds. One
+/// clock had reached that second while both were open, so the end can have read it, and the retry explains the
+/// hit. The search of one key alone, which no capture reaches, samples an expiry end at the latest sample of its
+/// tenure that ended before the end responded, and refuses the history with the lookup still open there.
 #[test]
-fn a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_end() {
+fn an_expiry_end_can_have_read_a_sample_of_another_key_that_is_open_when_it_responds() {
     let beside = |across: bool| {
         let (served, hit) = ended_beside_a_lookup_of_another_key(across);
         let rows: Vec<_> = served.rows().iter().collect();
@@ -6546,10 +6548,13 @@ fn a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_
         assert_eq!(ended.responded < sampled.responded, across);
         (served, hit)
     };
-    let (open, hit) = beside(true);
-    assert!(revived_at(&open, hit), "{:?}", check(&open));
-    let answered = check(&beside(false).0);
-    assert!(matches!(answered, Verdict::Pass(_)), "{answered:?}");
+    for across in [true, false] {
+        let (served, _) = beside(across);
+        let judged = check(&served);
+        assert!(matches!(judged, Verdict::Pass(_)), "{across}: {judged:?}");
+        let alone = key_search(&retry_alone(&served));
+        assert_eq!(alone.is_ok_and(|admitted| admitted.is_ok()), !across);
+    }
 }
 
 fn restored_around_the_hit(around: bool) -> (History, OpId) {
@@ -7191,7 +7196,9 @@ fn a_retry_the_key_search_refuses_as_the_labels_one_publication_explains_no_hit(
 }
 
 /// The expiry-end rules stand in for the key model's judgment of the retry: a hit fails as revived exactly
-/// where the key search does not admit the history once the retry is the label's only publication.
+/// where the key search does not admit the history once the retry is the label's only publication. The two part
+/// where a sample of another key is open beside the end, which
+/// [`an_expiry_end_can_have_read_a_sample_of_another_key_that_is_open_when_it_responds`] holds.
 #[test]
 fn the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone() {
     let unbound = Place::AtLeast(Tenure::INITIAL);
@@ -7242,10 +7249,8 @@ fn the_expiry_end_rules_agree_with_the_key_search_of_the_retry_alone() {
             served,
         );
     }
-    for across in [true, false] {
-        let served = ended_beside_a_lookup_of_another_key(across);
-        hold(format!("a lookup of another key, {across}"), served);
-    }
+    let served = ended_beside_a_lookup_of_another_key(false);
+    hold("a lookup of another key".to_string(), served);
     for shape in UNLANDABLE.into_iter().chain([LANDABLE]) {
         let served = retried_where_the_key_search_decides(shape);
         hold(format!("{shape:?}"), served);

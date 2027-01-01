@@ -369,20 +369,16 @@ fn an_end_that_rests_on_a_sample_of_either_tenure_proves_no_failure() {
 
 /// With the sample in the later tenure only the plain attempt can have landed. It expired
 /// ahead of its capture, and the next tenure lost it. Without the sample the live-only one
-/// landed, and nothing is owed. So the key does not pass. The controls record the sample's
-/// tenure, and let a later second of that tenure refuse it. In the second history only the
-/// earlier tenure can have read the sample, from behind the activation, so the end that it
-/// makes legal stands behind the activation too and takes nothing out of the cut. In the
-/// last two the sample is open across the end.
+/// landed, and nothing is owed. So the key does not pass, with the sample ahead of the end
+/// and open beside it. Three controls lose the entry by a sample of one tenure: one records
+/// its tenure, one bears it out alone, and in the second only the earlier tenure can have
+/// read it, from behind the activation, so the end that it makes legal stands behind the
+/// activation too and takes nothing out of the cut. In the next a later second of the
+/// tenure refuses the sample.
 #[test]
 fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
     let unplaced = "T<0 A1w?<5 A2?<9 m@5 C3?~@10 nxA 1<A T<1";
-    for history in [
-        unplaced,
-        "A1<5 0<A (1nxA T<0 C2?~@10 )1 m@1",
-        "A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 0<A T<0",
-        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 0<A T<0",
-    ] {
+    for history in [unplaced, "T<0 A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1"] {
         let said = failure(&steps(history));
         assert!(
             matches!(said, Err(Inconclusive::UnplacedSample { .. })),
@@ -400,8 +396,13 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
         ),
         "{account:?}"
     );
-    let placed = steps("T<0 A1w?<5 A2?<9 m@5 C3?@10 nxA 1<A T<1");
-    assert_eq!(word(&placed), Ok(Some(LOST)));
+    for placed in [
+        "T<0 A1w?<5 A2?<9 m@5 C3?@10 nxA 1<A T<1",
+        "A1<5 0<A (1nxA T<0 C2?~@10 )1 m@1",
+        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 0<A T<0",
+    ] {
+        assert_eq!(word(&steps(placed)), Ok(Some(LOST)), "{placed}");
+    }
     let refused = steps("T<0 A1w?<5 A2?<9 m@5 C3?~@10 m@6 nxA 1<A T<1");
     assert_eq!(failure(&refused), Ok(None));
     // At second 7 the plain attempt is ahead of its deadline, so the pass stands, with the
@@ -414,19 +415,19 @@ fn a_landing_that_only_a_sample_of_either_tenure_admits_takes_the_pass_away() {
     }
 }
 
-/// A sample of the other key that is open across an expiry end excuses no failure, by the
-/// key search's rule. So the check fails a restore that the definition passes: behind that
-/// sample the plain attempt can have landed and expired. The register holds the word that
-/// the check gives, and a cure of the rule turns it.
+/// An end by expiry can have read a sample of the other key that is open beside it. Behind
+/// that second the plain attempt can have landed and expired, so the restore gives back its
+/// entry and not the live-only one.
 #[test]
-fn a_sample_open_across_an_end_excuses_no_restore_that_it_would_explain() {
+fn a_sample_open_beside_an_end_explains_the_restore_of_what_expired() {
     for history in [
         "A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1 rA",
-        "T<0 A1w?<5 A2?<9 m@5 (1C3?~@10 nxA )1 1<A T<1 rA",
+        "A1w?<5 A2?<9 m@5 (1C3@10 nxA )1 1<A T<1 rA",
+        "T<0 A1w?<5 A2?<9 m@5 (1C3?@10 nxA )1 1<A T<1 rA",
     ] {
         let rows = rows(&steps(history)).expect(history);
         assert!(definition(&rows, K).is_none(), "{history}");
-        assert_eq!(word(&steps(history)), Ok(Some(LIVE_ONLY)), "{history}");
+        assert_eq!(failure(&steps(history)), Ok(None), "{history}");
     }
 }
 

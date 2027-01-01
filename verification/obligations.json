@@ -28124,7 +28124,7 @@
         "oracle::drop_tests::a_retry_whose_sample_a_later_sample_of_its_tenure_refuses_vouches_for_no_capture",
         "oracle::drop_tests::an_eviction_that_a_current_fill_orders_behind_the_expiry_end_excuses_no_end",
         "oracle::drop_tests::a_sample_of_a_publication_that_its_labels_hit_lands_in_an_earlier_tenure_excuses_no_expiry_end",
-        "oracle::drop_tests::a_sample_of_another_key_that_is_open_when_the_expiry_end_responds_excuses_no_end",
+        "oracle::drop_tests::an_expiry_end_can_have_read_a_sample_of_another_key_that_is_open_when_it_responds",
         "oracle::drop_tests::the_only_restore_of_a_warm_tenure_that_spans_its_hit_holds_the_member_before_the_hit",
         "oracle::drop_tests::a_pending_publication_whose_deadline_has_passed_at_second_0_leaves_the_captured_entry_retained",
         "oracle::drop_tests::a_cover_that_an_expiry_end_of_another_label_orders_ahead_of_the_hit_leaves_it_unexplained",
