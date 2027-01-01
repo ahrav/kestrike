@@ -949,20 +949,25 @@ impl Reserving {
         Ok(())
     }
 
-    /// Behind a medium submit that the device accepted: the command stays unrung where the registry says so, and the
-    /// exclusion ends it, each part of a split one, where the table excludes this double's pair.
+    /// Behind a medium submit that the device accepted, for each command that the device holds of it, the parts of a
+    /// split one: it stays unrung where the registry says so, and the exclusion ends it where the table excludes this
+    /// double's pair.
     fn medium_accepted(&mut self, token: CommandToken) {
         let mut registry = self.registry.borrow_mut();
-        if registry.unrung {
-            self.inner.leave_unrung(token);
-        }
         let device = self.inner.control();
         registry.issues(self.own, &device);
-        if registry.exclusion && registry.excludes(self.own) {
-            let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
-            let parts = device.parts(token);
-            let whole = parts.is_empty().then_some(token);
-            for command in parts.into_iter().chain(whole) {
+        let excluded = registry.exclusion && registry.excludes(self.own);
+        if !registry.unrung && !excluded {
+            return;
+        }
+        let conflict = DeviceStatus::Nvme(RESERVATION_CONFLICT << 1);
+        let parts = device.parts(token);
+        let whole = parts.is_empty().then_some(token);
+        for command in parts.into_iter().chain(whole) {
+            if registry.unrung {
+                self.inner.leave_unrung(command);
+            }
+            if excluded {
                 (device.try_end(command, conflict))
                     .expect("a command that the device just accepted waits with no fault");
                 registry.excluded += 1;
@@ -2166,8 +2171,30 @@ impl Rule {
     }
 }
 
-/// One 8 KiB command of [`own`]'s double over a device that runs it in `parts` parts, with what the rule `on` left
-/// of it. The command's memory holds `0x22` and its range of the medium `0x11`.
+/// How [`own`]'s double submits the command of a [`Ruling`]: a write or a read that its device runs in `parts`
+/// parts, with the doorbell held back where `unrung` is set.
+#[derive(Debug, Clone, Copy)]
+#[cfg(test)]
+struct Sent {
+    write: bool,
+    parts: u32,
+    unrung: bool,
+}
+
+#[cfg(test)]
+impl Sent {
+    /// A read and a write, each whole and in two parts, and each with the doorbell rung and held back.
+    fn each() -> [Self; 8] {
+        std::array::from_fn(|arm| Self {
+            write: arm & 1 != 0,
+            parts: if arm & 2 != 0 { 2 } else { 1 },
+            unrung: arm & 4 != 0,
+        })
+    }
+}
+
+/// One 8 KiB command of [`own`]'s double, with what the rule `on` left of it. The command's memory holds `0x22` and
+/// its range of the medium `0x11`.
 #[cfg(test)]
 struct Ruling {
     driver: Reserving,
@@ -2183,10 +2210,10 @@ impl Ruling {
 
     /// Submits the command and lets the rule act. Under the exclusion [`foreign`] holds as the command comes. Under
     /// the abort, and with no rule on, [`own`] holds then, and [`foreign`]'s lineage preempt completes behind it.
-    fn over(on: Option<Rule>, write: bool, parts: u32) -> Self {
+    fn over(on: Option<Rule>, sent: Sent) -> Self {
         use super::super::volume_fixture::{BUFFER, device_with};
         let (disk, control) = device_with(7, BUFFER);
-        control.set_part(Self::LEN as u32 / parts);
+        control.set_part(Self::LEN as u32 / sent.parts);
         control.shared_media().borrow_mut()[..Self::LEN].fill(0x11);
         let (driver, registry) = reserving(disk);
         let mut ruling = Self {
@@ -2199,6 +2226,7 @@ impl Ruling {
         let mut table = ruling.registry.borrow_mut();
         table.exclusion = on == Some(Rule::Exclusion);
         table.abort = on == Some(Rule::Abort);
+        table.unrung = sent.unrung;
         table.rtype = 2;
         table.entries = [(own(), !foreign_holds), (foreign(), foreign_holds)]
             .map(|(pair, holder)| Registrant {
@@ -2214,14 +2242,17 @@ impl Ruling {
         // SAFETY: `bytes` backs this command alone at a stable address, and no reference to it is live while the
         // device holds the command: a tick or a cut ends the command ahead of each read of `bytes`.
         let accepted = unsafe {
-            match write {
+            match sent.write {
                 true => ruling.driver.submit_write(Self::TOKEN, device, memory),
                 false => ruling.driver.submit_read(Self::TOKEN, device, memory),
             }
         };
         accepted.expect("premise: the double's device accepts the command");
         let held = ruling.control.held().len();
-        assert_eq!(held, parts as usize, "premise: the parts at the device");
+        assert_eq!(
+            held, sent.parts as usize,
+            "premise: the parts at the device"
+        );
         if !foreign_holds {
             foreign_preempts(&ruling.registry, memory);
         }
@@ -2229,14 +2260,24 @@ impl Ruling {
     }
 
     /// The completions of the command behind a tick of the device, its memory and its range of the medium where each
-    /// holds one byte throughout, and the counts of the two rules.
+    /// holds one byte throughout, and the counts of the two rules. A command that waits for the doorbell takes one
+    /// turn more ahead of that tick, whose pick rings: no tick runs it there, and the pick hands nothing over.
     fn ends(mut self) -> (Vec<Completion>, [Option<u8>; 2], (usize, usize)) {
-        self.control.tick(64);
-        let mut out = Vec::with_capacity(4);
-        (self.driver).pick_completions(&mut CompletionSink::new(&mut out, 4));
+        if self.registry.borrow().unrung {
+            assert_eq!(self.turn(), Vec::new(), "a command ended ahead of its ring");
+        }
+        let out = self.turn();
         let table = self.registry.borrow();
         let sides = [uniform(&self.bytes[..]), self.medium()];
         (out, sides, (table.excluded, table.aborted))
+    }
+
+    /// A tick of the device and the completions of the double's pick behind it.
+    fn turn(&mut self) -> Vec<Completion> {
+        self.control.tick(64);
+        let mut out = Vec::with_capacity(4);
+        (self.driver).pick_completions(&mut CompletionSink::new(&mut out, 4));
+        out
     }
 
     /// The byte that the command's range of the medium holds throughout.
@@ -2254,54 +2295,55 @@ fn uniform(bytes: &[u8]) -> Option<u8> {
 
 /// A rule of the table ends a command that the device runs in two parts as it ends a whole one: the command
 /// completes once, with the rule's status, and no byte moves, in its memory or on the medium. With no rule on the
-/// same command moves every byte. An exclusion that names the caller's token alone finds no such command at the
-/// device and lets both parts run.
+/// same command moves every byte. The same holds of a command whose doorbell is held back, behind its ring: each part
+/// waits for it. A double that names the caller's token alone finds no such command at the device: its exclusion lets
+/// both parts run, and its doorbell unwinds ahead of the rule.
 #[test]
 fn a_rule_that_ends_a_command_ends_each_part_of_a_split_one_and_no_byte_moves() {
-    for (write, parts) in [(false, 1), (false, 2), (true, 1), (true, 2)] {
+    for sent in Sent::each() {
         let completes = |status| {
             let token = Ruling::TOKEN;
             vec![Completion { token, status }]
         };
-        let arm = format!("write {write} in {parts} parts");
-        let moved = if write { 0x22 } else { 0x11 };
+        let (moved, parts) = (if sent.write { 0x22 } else { 0x11 }, sent.parts as usize);
         let whole = completes(DeviceStatus::Kernel(Ruling::LEN as i32));
         assert_eq!(
-            Ruling::over(None, write, parts).ends(),
+            Ruling::over(None, sent).ends(),
             (whole, [Some(moved); 2], (0, 0)),
-            "control: no rule, {arm}"
+            "control: no rule, {sent:?}"
         );
         for rule in [Rule::Exclusion, Rule::Abort] {
             let counts = match rule {
-                Rule::Exclusion => (parts as usize, 0),
-                Rule::Abort => (0, parts as usize),
+                Rule::Exclusion => (parts, 0),
+                Rule::Abort => (0, parts),
             };
             assert_eq!(
-                Ruling::over(Some(rule), write, parts).ends(),
+                Ruling::over(Some(rule), sent).ends(),
                 (completes(rule.status()), [Some(0x22), Some(0x11)], counts),
-                "{rule:?}, {arm}"
+                "{rule:?}, {sent:?}"
             );
         }
     }
 }
 
 /// A write that a rule of the table ended lands no byte where a power cut comes ahead of its completion, whole or in
-/// two parts. With no rule on, some of the same cuts land the same write. A rule that leaves the command a fault for
-/// its execution leaves the write to the cut, which reads no fault.
+/// two parts, and ahead of its ring where the doorbell is held back. With no rule on, some of the same cuts land the
+/// same write. A rule that leaves the command a fault for its execution leaves the write to the cut, which reads no
+/// fault.
 #[test]
 fn a_write_that_a_rule_ended_lands_nothing_at_a_power_cut_ahead_of_its_completion() {
-    for parts in [1, 2] {
+    for sent in Sent::each().into_iter().filter(|sent| sent.write) {
         let landed = |on| {
             let lands = |seed: &u64| {
-                let ruling = Ruling::over(on, true, parts);
+                let ruling = Ruling::over(on, sent);
                 ruling.control.cut(*seed);
                 ruling.medium() != Some(0x11)
             };
             (0..16).filter(lands).count()
         };
-        assert!(landed(None) > 0, "control: no rule, {parts} parts");
+        assert!(landed(None) > 0, "control: no rule, {sent:?}");
         for rule in [Rule::Exclusion, Rule::Abort] {
-            assert_eq!(landed(Some(rule)), 0, "{rule:?}, {parts} parts");
+            assert_eq!(landed(Some(rule)), 0, "{rule:?}, {sent:?}");
         }
     }
 }
@@ -2390,6 +2432,6 @@ fn a_double_over_a_device_that_holds_a_command_of_another_one_panics() {
         registry,
         bytes: _bytes,
         ..
-    } = Ruling::over(None, false, 1);
+    } = Ruling::over(None, Sent::each()[0]);
     let _ = reserving_as(driver.into_disk(), &registry, foreign(), 1);
 }
