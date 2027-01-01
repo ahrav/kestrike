@@ -683,15 +683,18 @@ pub(crate) struct TransferLeft {
 }
 
 /// `volume`, the warm volume, behind a transfer to its named standby that the owner's duties committed, for a case
-/// that runs the hosts' next incarnations over it.
+/// that runs the hosts' next incarnations over it. The transfer runs with the recovery helpers inline, so no encode of
+/// the serving tenure waits on a host thread.
 pub(crate) fn committed_transfer(volume: Volume) -> TransferLeft {
     let before = record_of(&volume.0);
-    let requested = requested(
-        (volume, transfer_request, at_open),
-        Answer::Commit,
-        super::roll_tests::deadline(),
-        |_| {},
-    );
+    let requested = crate::host::serve::tests::inline(|| {
+        requested(
+            (volume, transfer_request, at_open),
+            Answer::Commit,
+            super::roll_tests::deadline(),
+            |_| {},
+        )
+    });
     let (store, media) = requested.volume;
     TransferLeft {
         before,

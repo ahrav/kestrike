@@ -81,7 +81,9 @@ fn hands_over(volume: (Shared, Media)) -> ((Exit, Option<ExitStatus>), Named) {
         store: left.store,
         registry: left.registry,
         media: Some(left.media),
-        ..World::standby()
+        standby: true,
+        unenrolled: false,
+        unformatted: None,
     };
     let named = Named {
         before: left.before,
