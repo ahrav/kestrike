@@ -169,7 +169,7 @@
 
 - **Effect:** READ-ONLY
 - **Precondition:** an entry point of this runbook fired, or step G1 of [RB-route-device](RB-route-device.md) sent the
-  pass of `volume-lost` here by row 1, 2 or 4 of its table, or
+  pass of `volume-lost` here by row 1, 2 or 4 in its table, or
   [RB-blocker step 1](RB-blocker.md#step-1-find-the-blocked-shard) referred `shard-blocked` here at its timeout beside
   an empty list, with the document's `format`, `zone`, `tick` and `observed_at_us` and the record that no document
   that differs from it was read inside the window. For the comparisons that steps 1 and 2 make with the unit's start,
