@@ -3161,14 +3161,25 @@ fn a_census_that_fails_outranks_the_hold_that_fails_behind_it() {
         Some(Held::Ended(3)),
         "the leader stays unreaped"
     );
+    let fault = "the process table cannot be listed: Is a directory (os error 21)";
     let unproven = format!(
-        "unknown: the stop of process group {pid} is not proven: the process table cannot be \
-         listed: Is a directory (os error 21); the group is left for an operator"
+        "unknown: the stop of process group {pid} is not proven: {fault}; the group is left for \
+         an operator"
+    );
+    let device = format!(
+        "unknown: the stop of the case's device functions is unproven: the ending step did not \
+         prove the stop of the case's process group: {fault}; no mappings file names its port; \
+         the host is left for an operator"
     );
     assert_eq!(
         lane.held(),
-        [(pid, Text::from(unproven))],
-        "the hold that proved no stop leaves the group's custody unknown"
+        [(pid, Text::from(unproven)), (0, Text::from(device))],
+        "the hold that proved no stop leaves the group's custody unknown and marks the host"
+    );
+    assert!(
+        place.markers().contains(&format!("device-e1-{pid}.json")),
+        "the device marker stands: {:?}",
+        place.markers()
     );
 }
 

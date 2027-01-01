@@ -15,8 +15,10 @@ use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use super::close::Device;
 use super::held::{Held, held};
 use super::lane::{Case, Error, Lane, failure, past, recorded};
 use crate::environ::Environ;
@@ -93,9 +95,15 @@ pub struct Supervised {
     close_started: AtomicBool,
     left_killed: AtomicBool,
     /// The close read the case clean, an exit 0 inside the grace with no member read in the
-    /// group, and wrote no device marker. The ending step takes that result as final only where
-    /// it passes and holds no row for the group; on every other end it writes the marker.
+    /// group, and left no written device marker. The ending step takes that result as final
+    /// only where it passes and holds no row for the group; on every other end it writes the
+    /// marker.
     unconfirmed: AtomicBool,
+    /// The case's device marker as [`Lane::close`] left it at its return and as the ending
+    /// step's marking points then leave it: none where no close wrote one or an acknowledged
+    /// containment lifted it, and otherwise the marker of the last write, which stands in the
+    /// custody directory only where that write passed.
+    device: Mutex<Option<Device>>,
     started: Option<u64>,
     ended: Result<Ended, Error>,
     ending: Ending,
@@ -157,10 +165,16 @@ impl Supervised {
         self.left_killed.store(true, Ordering::Relaxed);
     }
 
-    /// [`Lane::close`] calls `await_the_end` where it read the case clean and wrote no device
-    /// marker, so that [`Lane::end`] confirms that result or writes the marker.
+    /// [`Lane::close`] calls `await_the_end` where it read the case clean and left no written
+    /// device marker, so that [`Lane::end`] confirms that result or writes the marker.
     pub(super) fn await_the_end(&self) {
         self.unconfirmed.store(true, Ordering::Relaxed);
+    }
+
+    /// [`Lane::close`] calls `keep_device` at its return with the device marker it leaves,
+    /// for the marking points of the ending step.
+    pub(super) fn keep_device(&self, device: Option<Device>) {
+        *self.device.lock().unwrap_or_else(PoisonError::into_inner) = device;
     }
 
     /// What the watch read of the case's output where it withheld the kill at the role's kill
@@ -301,6 +315,7 @@ impl<C: Clocks> Lane<'_, C> {
             close_started: AtomicBool::new(false),
             left_killed: AtomicBool::new(false),
             unconfirmed: AtomicBool::new(false),
+            device: Mutex::new(None),
             started,
             ended,
             ending: Ending::Open,
@@ -617,15 +632,17 @@ impl<C: Clocks> Lane<'_, C> {
     /// mounted table alone. A `hold` that returns an error has not shown the group stopped, so what
     /// the group holds is not known: `end` then holds a row for the group, `unknown: the stop of
     /// process group <pgid> is not proven: <error>; the group is left for an operator`, with the
-    /// entry's `device_stop` behind it where the entry holds one, and returns the error; the row
-    /// gives the role the exit of a held host. One error of a `hold` takes no row,
-    /// [`StopError::Entry`]: it fails the marker's write behind the proof, for an entry that lacks
-    /// a member or holds a `custody` that is no text.
+    /// entry's `device_stop` behind it where the entry holds one, writes the device marker
+    /// through [`Lane::unheld`] where no written one stands for the case, with its row under
+    /// group 0, and returns the error; a row gives the role the exit of a held host. One error
+    /// of a `hold` takes no row and no marker, [`StopError::Entry`]: the error of the group
+    /// marker's write for an entry that lacks a member or holds a `custody` that is no text.
     ///
-    /// Where [`Lane::close`] read the case clean and wrote no device marker, `end` takes that
-    /// result as final only where it passes and holds no row for the group. On every other end, a
-    /// group it holds, a member its probe finds and each other error among them, `end` writes the
-    /// device marker through [`Lane::unconfirmed`] and holds its row under group 0, ahead of its
+    /// Where [`Lane::close`] read the case clean and left no written device marker, `end` takes
+    /// that result as final only where it passes and holds no row for the group. On every other
+    /// end, a group it holds, a member its probe finds and each other error among them, `end`
+    /// writes the device marker through [`Lane::unconfirmed`], for the first cause of a marker
+    /// whose write at the close failed, and holds its row under group 0, ahead of its
     /// return: the close's census can miss a member, and the group's marker goes with the group.
     ///
     /// After `end` succeeds, another call with the same `supervised` returns
@@ -687,7 +704,11 @@ impl<C: Clocks> Lane<'_, C> {
         if supervised.unconfirmed.load(Ordering::Relaxed)
             && (outcome.is_err() || self.held.len() > rows)
         {
-            self.unconfirmed(&supervised.case_id, pid, entry);
+            let device = supervised
+                .device
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.unconfirmed(&supervised.case_id, pid, entry, device);
         }
         supervised.ending = if outcome.is_ok() {
             self.running = None;
@@ -698,14 +719,19 @@ impl<C: Clocks> Lane<'_, C> {
         outcome
     }
 
-    /// `hold` holds the case's group through [`Custody::hold`], which pushes the group's row where
+    /// `hold` holds the case's group through
+    /// [`Custody::hold`](crate::hardware_host::Custody::hold), which pushes the group's row where
     /// it finds the group alive. Where the leader is refused or that hold returns an error, the
     /// group's stop is not proven and what the group holds is not known: `hold` pushes a row for
-    /// the group that names the error and returns the error as it was. [`StopError::Entry`] alone
-    /// takes no row: it is the error of the marker's write, behind the proof and the reading of
-    /// the group's life, for an entry that lacks a member or holds a `custody` that is no text.
-    fn hold(&mut self, child: &Child, entry: &mut Object) -> Result<(), Error> {
-        let held = Leader::new(child).and_then(|leader| {
+    /// the group that names the error, writes the device marker through [`Lane::unheld`] where
+    /// no written one stands for the case, with its row under group 0, and returns the error as
+    /// it was. The group's marker goes with the group, so the device marker is what then holds
+    /// the host. [`StopError::Entry`] alone takes no row and no marker: it is the error of the
+    /// group marker's write for an entry that lacks a member or holds a `custody` that is no
+    /// text.
+    fn hold(&mut self, supervised: &mut Supervised, entry: &mut Object) -> Result<(), Error> {
+        let pgid = supervised.child.id();
+        let held = Leader::new(&supervised.child).and_then(|leader| {
             self.custody
                 .hold(&leader, entry, &mut self.held, &mut self.clocks)
         });
@@ -714,13 +740,17 @@ impl<C: Clocks> Lane<'_, C> {
         {
             let custody = text!(
                 "unknown: the stop of process group ",
-                child.id().to_string(),
+                pgid.to_string(),
                 " is not proven: ",
                 error.to_string(),
                 "; the group is left for an operator"
             );
-            self.held
-                .push((child.id(), with_device_stop(custody, entry)));
+            self.held.push((pgid, with_device_stop(custody, entry)));
+            let device = supervised
+                .device
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            self.unheld(&supervised.case_id, pgid, entry, device, error);
         }
         held.map_err(Error::Custody)
     }
@@ -731,7 +761,7 @@ impl<C: Clocks> Lane<'_, C> {
         entry: &mut Object,
     ) -> Result<(), Error> {
         let rows = self.held.len();
-        self.hold(&supervised.child, entry)?;
+        self.hold(supervised, entry)?;
         supervised.in_custody = self.held.len() > rows;
         if supervised.in_custody {
             Ok(())

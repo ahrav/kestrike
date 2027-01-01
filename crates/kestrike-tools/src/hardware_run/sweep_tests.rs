@@ -683,6 +683,52 @@ fn a_role_whose_stop_proof_is_refused_keeps_every_later_role_of_the_sweep_unrun(
     );
 }
 
+/// A role whose stop proof was refused at its close and at its ending step, as
+/// `refused_proof` runs it, has ended, and so has its case's group. A sweep of another
+/// episode then asks admission with the role's custody directory, over the role's process
+/// table, which reads again and holds no record of the group, and the role's boot identity.
+/// The reading of that admission drops the group's marker with the group. The device marker
+/// the ending step laid still holds the host: the sweep ends with exit 4 and the one line of
+/// a held host, which names the marker and the hold's error, and starts no role.
+///
+/// The case rejects an ending step that leaves a refused proof with the group's marker and a
+/// row alone: the admission then reads an empty directory and the sweep starts its first role
+/// in a boot where the stop of the case's device functions was never shown.
+#[test]
+fn a_refused_stop_proof_holds_the_next_admission_of_its_custody_directory_for_the_device() {
+    let ended = super::super::ending::tests::refused_proof("sweep-proof-fenced");
+    let root = ended.bench.root();
+    let place = Place::at_root(PathBuf::from(root), None);
+    fs::remove_dir_all(place.at("proc/1")).unwrap();
+    fs::copy(place.at("boot_id"), place.at("boot")).unwrap();
+    fs::create_dir(place.at("stand")).unwrap();
+    let row = rows(&["words-default"]).remove(0);
+    place.lay(&row);
+    let (code, text) = place.swept(&row, &place.run(), place.heard(None));
+    let unproven = format!(
+        "the stop of the case's device functions is unproven: the ending step did not prove \
+         the stop of the case's process group: {}; no mappings file names its port",
+        super::super::ending::tests::undecoded(root)
+    );
+    let held = format!(
+        "custody held on this host: [\"an unknown group of host-pair/owner (episode e1): \
+         unknown: {unproven}; the host is left for an operator; remove \
+         {root}/custody/device-e1-{}.json once the case's device functions are shown stopped \
+         or the host is contained\"]; contain the groups and remove their markers under \
+         {root}/custody before any role runs here\n",
+        ended.group
+    );
+    assert_eq!((i32::from(code.unwrap()), text), (4, held));
+    assert!(place.started(&[]).is_empty(), "the sweep starts no role");
+    let (markers, _) = place.markers();
+    let names: Vec<&str> = markers.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [format!("device-e1-{}.json", ended.group)],
+        "the group's marker went with the group"
+    );
+}
+
 /// The second sweep takes the reservation the first one closed. The case runs in a test process
 /// of its own to isolate the reservation descriptor from a parallel test's child between its
 /// fork and its exec.
