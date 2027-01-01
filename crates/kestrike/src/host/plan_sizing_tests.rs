@@ -2650,10 +2650,17 @@ fn the_sizing_page_states_the_plan_s_figures() {
         served(2_400)
     ));
     page.states(&format!(
-        "Its journal keeps {} sealed blocks that wait for a write command where the volume states one of its two \
-         rates or none, and {} where it states both.",
+        "Its journal keeps {} sealed blocks in all, those of the write under way among them, where the volume states one \
+         of its two rates or none, and {} where it states both.",
         AttachShape::suffix_queue_of(DeviceKind::Ebs, false),
         AttachShape::suffix_queue_of(DeviceKind::Ebs, true)
+    ));
+    let run = AttachShape::suffix_run_of(DeviceKind::Ebs, true) as usize;
+    page.states(&format!(
+        "its queue holds {} blocks in all, those of the write under way among them: behind a command of {run} blocks it \
+         takes {} more.",
+        AttachShape::suffix_queue_of(DeviceKind::Ebs, true),
+        AttachShape::suffix_queue_of(DeviceKind::Ebs, true) - run
     ));
     let pressed = AttachShape::pressed_share(DeviceKind::Nvme, None) / 1_000_000;
     page.states(&format!(

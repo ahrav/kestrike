@@ -1751,8 +1751,9 @@ at nine tenths some were. A drive under a stated load of a half keeps
 room for such a time. INVALIDATEs wait for no drive.
 
 An owner on `ebs` holds fewer INVALIDATEs through a stop. Its journal keeps 8
-sealed blocks that wait for a write command where the volume states one of its
-two rates or none, and 32 where it states both. While the volume takes no write
+sealed blocks in all, those of the write under way among them, where the volume
+states one of its two rates or none, and 32 where it states both. While the
+volume takes no write
 the INVALIDATEs fill those blocks, and one past them gets no answer until it is
 asked again behind the stop. A volume with 32 blocks answers more of them through a
 stop than one with 8. State
@@ -2747,7 +2748,8 @@ every reach:
   (`suffix_uncertified` and `suffix_queue` in
   `crates/kestrike/src/storage/device/shape.rs`, `suffix_bounds` in
   `crates/kestrike/src/host/plan.rs`): the blocks a tenure stands above its
-  certified end, and the blocks that wait for their write at once. A step
+  certified end, and the blocks whose write has not ended, those of one under
+  way among them. A step
   reserves as many blocks as the first, and the store steps and the roll
   are asked half as many ahead of each bound. An NVMe device holds 2,048 and 128
   where its delta region holds 8,192 blocks or more, a sizing of 2,048 keys
@@ -3317,9 +3319,10 @@ behind such a write:
   seen on one volume, in raw commands, and is no bound.
 
   **An owner's uploads wait there as well.** Its journal has one write command
-  out at a time, and on a volume that states both rates at most 32 sealed
-  blocks wait behind it. On a volume with a second host attached that was
-  driven past its rate, that command stood long enough for the 32 to fill.
+  out at a time, and on a volume that states both rates its queue holds 32 blocks
+  in all, those of the write under way among them: behind a command of 16 blocks
+  it takes 16 more. On a volume with a second host attached that was
+  driven past its rate, that command stood long enough for the queue to fill.
   Uploads whose bytes were written then waited for the journal's next block,
   some were declined and sent again, and the slowest ended later than with one
   host. No upload was lost and no wrong byte was served. Just under the
