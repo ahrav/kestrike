@@ -274,7 +274,12 @@ const PATCHES: &str = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b
 /// the four rate parts, 10 microseconds apart, each with its rows over its one second. The wire's rows stand
 /// at equal gaps, each in flight for half its gap. The volume's start in batches of the part's depth, as the
 /// raw volume case starts them: a batch starts where its first row stands at equal gaps and is in flight for
-/// half of its rows' gaps. The volume's file holds no page line.
+/// half of its rows' gaps. The volume's file holds both readings of the volume's statistics page at every
+/// part, each one that returned a page, in the form and at the stamps of the fixture of the tool's own
+/// cases: the open reading asked 6 microseconds and returned 5 ahead of the part's begin, the close reading
+/// asked 1 microsecond and returned 2 behind its end, under the sequence numbers 1, 2 and on in the file's
+/// order. `lines` gives a volume's file with no page line its output for a pilot alone, and the cases of
+/// the made pair state none.
 fn samples(wire: bool) -> String {
     let workload = Workload::read(PAIR_WORKLOAD.as_bytes()).expect("the workload reads");
     let schedule = Schedule::of(&workload, SEED).expect("the workload's tape is built");
@@ -298,10 +303,14 @@ fn samples(wire: bool) -> String {
     };
     let planned = sha256::hex(plan::text(&workload).as_bytes());
     let mut text = format!(
-        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\",\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{}\"}}}}\n{{\"part\":\"open\",\"depth\":0,\"begin_us\":1000}}\n",
+        "{{\"raw\":\"{half}\",\"kind\":\"io2\",\"seed\":{SEED},\"workload_sha256\":\"{}\",\"built_from\":\"{COMMIT}\",\"facts\":{{{facts},\"install_patches\":\"{PATCHES}\",\"commit_patches\":\"{PATCHES}\",\"plan_sha256\":\"{planned}\",\"tape_sha256\":\"{}\"}}}}\n",
         schedule.workload_sha256(),
         schedule.tape_sha256()
     );
+    // The readings of the volume's file, counted in the file's order.
+    let mut sequence = 0;
+    text.push_str(&reading(wire, "open", 1000 - 6, &mut sequence));
+    text.push_str("{\"part\":\"open\",\"depth\":0,\"begin_us\":1000}\n");
     let (read_us, write_us, class_us) = match wire {
         false => (1000, 9000, 1000),
         true => (100, 5000, 2000),
@@ -322,6 +331,7 @@ fn samples(wire: bool) -> String {
     }
     let mut end_us = 6_021_000;
     text.push_str(&format!("{{\"part\":\"open\",\"end_us\":{end_us}}}\n"));
+    text.push_str(&reading(wire, "close", end_us + 1, &mut sequence));
     let rows: [u64; 4] = match wire {
         false => [250, 1000, 250, 400],
         true => [250, 500, 250, 800],
@@ -337,6 +347,7 @@ fn samples(wire: bool) -> String {
         // The rows that start together: the part's depth on the volume, which divides its rows, and one on
         // the wire.
         let batch = if wire { 1 } else { depth };
+        text.push_str(&reading(wire, "open", begin_us - 6, &mut sequence));
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"depth\":{depth},\"begin_us\":{begin_us}{counters}}}\n"
         ));
@@ -353,8 +364,26 @@ fn samples(wire: bool) -> String {
         text.push_str(&format!(
             "{{\"part\":\"{name}\",\"end_us\":{end_us}{counters}}}\n"
         ));
+        text.push_str(&reading(wire, "close", end_us + 1, &mut sequence));
     }
     text
+}
+
+/// The three lines of one reading of the volume's statistics page that returned a page, `at` a part's `open`
+/// or `close`, in the form the raw volume case writes and with the figures of the fixture of the tool's own
+/// cases: the counters, with the request at `asked_us`, the return a microsecond behind it and the sequence
+/// number that follows `sequence`, which the call raises, then the bins of the read histogram and of the
+/// write histogram. The wire's file holds no page line: for `wire` the reading is no line and raises no
+/// number.
+fn reading(wire: bool, at: &str, asked_us: u64, sequence: &mut u64) -> String {
+    if wire {
+        return String::new();
+    }
+    *sequence += 1;
+    let returned_us = asked_us + 1;
+    format!(
+        "{{\"page\":\"{at}\",\"asked_us\":{asked_us},\"returned_us\":{returned_us},\"sequence\":{sequence},\"read\":{{\"ops\":11,\"bytes\":13,\"time_us\":15}},\"write\":{{\"ops\":12,\"bytes\":14,\"time_us\":16}},\"exceeded\":{{\"volume_iops_us\":17,\"volume_throughput_us\":18,\"instance_iops_us\":19,\"instance_throughput_us\":20}}}}\n{{\"page_read_latency\":[[0,128,5],[128,256,7]]}}\n{{\"page_write_latency\":[[256,512,9]]}}\n"
+    )
 }
 
 /// A scratch directory with the made pair, its workload and the reference the pair meets. It fails ahead of

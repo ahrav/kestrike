@@ -368,13 +368,16 @@ mod on_files {
     };
 
     /// A scratch directory with the fixture workload and both fixture files of seed 3, and beside them the
-    /// reference the fixture files meet, their commit and their patch set, under the name `reference`.
+    /// reference the fixture files meet, their commit and their patch set, under the name `reference`. The
+    /// volume's file holds both readings of the statistics page at every part, each one that returned a page,
+    /// as [`paged`] writes them: `lines` gives a volume's file with no page line its output for a pilot alone,
+    /// and the pair gives its lines to a call that states none.
     fn planted(label: &str) -> (Scratch, [PathBuf; 3]) {
         let scratch = Scratch::new(label);
         let paths =
             ["workload.json", "volume.samples", "wire.samples"].map(|name| scratch.0.join(name));
         put(&paths[0], WORKLOAD);
-        put(&paths[1], &samples(Which::Volume, 3));
+        put(&paths[1], &paged(&samples(Which::Volume, 3)));
         put(&paths[2], &samples(Which::Wire, 3));
         put(&scratch.0.join("reference"), &stated(COMMIT, PATCHES));
         (scratch, paths)
@@ -398,6 +401,15 @@ mod on_files {
     fn reference() -> Reference {
         Reference::read(stated(COMMIT, PATCHES).as_bytes()).expect("the fixture's reference")
     }
+
+    /// The two words by which a call of `lines` states a pilot.
+    const PILOT: [&str; 2] = ["--purpose", "pilot"];
+
+    /// What a call states that states a pilot and names no form.
+    const PILOTED: Stated = Stated {
+        first_unit: false,
+        pilot: true,
+    };
 
     /// Whether `path` names no entry: the lookup follows no link and ends at `NotFound`. A link that points
     /// nowhere is an entry, and a lookup that ends at another error tells nothing of one.
@@ -538,13 +550,15 @@ mod on_files {
         ] {
             put(&scratch.0.join(name), &samples(which, 5));
         }
+        // The second seed's volume's file is the fixture's own text, which holds no page line: its call
+        // states a pilot.
         let other = judged(
             &workload(),
             &scratch.0.join("volume-5.samples"),
             &scratch.0.join("wire-5.samples"),
             &reference(),
             &given(),
-            Stated::default(),
+            PILOTED,
             false,
         );
         assert_eq!(
@@ -1188,7 +1202,8 @@ mod on_files {
     /// fixture's rows under its arm's header and the line of its held reads, so its sentences by body size are
     /// the default run's word for word, and its first sentence is the default run's with the clause that the
     /// held read is no row, that each form is of the rows alone and that none says the volume was idle. The
-    /// default run's first sentence holds no such clause.
+    /// default run's first sentence holds no such clause. The held run's file is the arm's own text, which
+    /// holds no page line, so its call states a pilot; the default run's is the fixture with its page lines.
     #[test]
     fn the_arrival_s_first_sentence_names_the_held_read_of_a_run_that_held_one() {
         let (scratch, mut paths) = planted("raw-pair-held-arrival");
@@ -1210,7 +1225,7 @@ mod on_files {
             &paths[2],
             &reference(),
             &given(),
-            Stated::default(),
+            PILOTED,
             false,
         )
         .unwrap();
@@ -1316,8 +1331,9 @@ mod on_files {
     /// at status 0 with the seven lines of the same rows with no page line, which are the fixture's, and a
     /// record that names the form with the rule's word and holds no page value in the volume's member.
     ///
-    /// The two words fit no other file. The second file with neither word is a second unit's for the
-    /// command, which no line of it gainsays: its lines are printed and its record keeps the page values
+    /// Among the files that hold a page line the two words fit no other. The second file with neither word
+    /// is a second unit's for the command, which no line of it gainsays: its lines are printed and its
+    /// record keeps the page values
     /// and names no form, with `--purpose pilot` alone as without it. Under the form's word a failed page
     /// line with a `state` and a file with no page line are each refused at status 1, by the line, whether
     /// or not the call states a pilot: the reader's refusal of the form's word stands ahead of the purpose.
@@ -1422,6 +1438,77 @@ mod on_files {
                 assert!(absent(&record), "a refused file leaves no record");
             }
         }
+    }
+
+    /// A volume's file that holds no page line gives pilot lines alone. The case makes one from the fixture
+    /// with both readings returned at every part: it takes out every page group and every look, and first
+    /// requires that what is left is the fixture with no page line, byte for byte. A call that states no
+    /// purpose ends at status 1 with one sentence on standard error, an empty standard output and no entry
+    /// at the record's path, with `--record` and without it. The sentence names the file and the missing
+    /// page lines and does not call the file the first unit's form. With `--purpose pilot` the call ends at
+    /// status 0 with the seven lines of the file's rows and a record that states each of the ten readings
+    /// as failed, since the file holds no page line, and names no form. The refusal stands behind both
+    /// files' reads: beside a wire's file with one row moved off the tape, the call that states no purpose
+    /// ends with the wire's own sentence and names no pilot.
+    ///
+    /// The case rejects a command that derives lines for such a file whatever the call states, which ends
+    /// each of the refused calls at status 0 with seven lines, one that refuses the file only where a
+    /// record is asked, one that refuses it ahead of the wire's read, and one that takes it for a file of
+    /// the first unit's form.
+    #[test]
+    fn lines_gives_a_volume_s_file_with_no_page_line_no_line_and_no_record_unless_the_call_states_a_pilot()
+     {
+        let (scratch, mut paths) = planted("raw-pair-no-page-line");
+        let record = scratch.0.join("record.json");
+        let plain = samples(Which::Volume, 3);
+        // Each line of a page group and each look opens with a member whose name begins with `page`.
+        let stripped: String = paged(&plain)
+            .lines()
+            .filter(|line| !line.starts_with("{\"page"))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        assert_eq!(stripped, plain, "the fixture with its page lines taken out");
+        paths[1] = scratch.0.join("no-page-line.samples");
+        put(&paths[1], &stripped);
+        let run = |stated: &[&str], recorded: bool| {
+            let mut args = lines(&paths, recorded.then_some(record.as_path()));
+            args.extend(words(stated));
+            let (mut out, mut err) = (String::new(), Vec::new());
+            let written = |text: &str| {
+                out.push_str(text);
+                Ok(())
+            };
+            let status = ran(decided("linux", "aarch64", &args), written, &mut err);
+            (status, out, String::from_utf8(err).expect("UTF-8"))
+        };
+        let sentence = format!(
+            "measure-raw-pair: {:?}: the file holds no page line, and a volume's file with no page line \
+             gives pilot lines alone: the call states no --purpose pilot, so no line and no record is made \
+             of it\n",
+            paths[1]
+        );
+        for recorded in [true, false] {
+            let ended = run(&[], recorded);
+            assert_eq!(ended, (1, String::new(), sentence.clone()), "{recorded}");
+            assert!(absent(&record), "a refused file leaves no record");
+        }
+        let (status, out, err) = run(&PILOT, true);
+        assert_eq!((status, out), (0, printed()), "{err}");
+        let written = fs::read_to_string(&record).unwrap();
+        let (volume, _) = written.split_once(",\"wire\":").unwrap();
+        let unheld = "{\"failed\":\"the file holds no page line\"}";
+        assert_eq!(volume.matches(unheld).count(), 10);
+        assert!(!written.contains("page_lines") && !volume.contains("\"sequence\""));
+        fs::remove_file(&record).unwrap();
+        // The wire's file with its first row moved off the tape: the pair keeps the wire's sentence.
+        let moved = samples(Which::Wire, 3).replacen("[1000,1002,", "[1001,1002,", 1);
+        put(&paths[2], &moved);
+        let off_tape = format!(
+            "measure-raw-pair: {:?}: line 3: is intended at 1001, and the tape gives 1000\n",
+            paths[2]
+        );
+        assert_eq!(run(&[], true), (1, String::new(), off_tape));
+        assert!(absent(&record), "a refused file leaves no record");
     }
 
     /// A run whose wire's file holds no counting hit of the first class, where the volume's holds 472 counting
@@ -1533,8 +1620,16 @@ mod on_files {
     /// A run of `lines` on `paths` that asks for the record at `record`: its status, what it wrote to standard
     /// output and what it wrote to standard error.
     fn recorded_run(paths: &[PathBuf; 3], record: &Path) -> (u8, String, String) {
+        stated_run(paths, record, &[])
+    }
+
+    /// [`recorded_run`] of a call that states `stated` behind its other words. A case whose own volume's
+    /// file holds no page line and gives its lines states [`PILOT`] there.
+    fn stated_run(paths: &[PathBuf; 3], record: &Path, stated: &[&str]) -> (u8, String, String) {
         let (mut out, mut err) = (String::new(), Vec::new());
-        let outcome = decided("linux", "aarch64", &lines(paths, Some(record)));
+        let mut args = lines(paths, Some(record));
+        args.extend(words(stated));
+        let outcome = decided("linux", "aarch64", &args);
         let written = |text: &str| {
             out.push_str(text);
             Ok(())
@@ -1891,7 +1986,8 @@ mod on_files {
     /// the volume's 400 writes are 25 batches that start 40,000 microseconds apart, so the ten tenths of the
     /// part's second hold two and three batches in turn, where the fixture pair's hold 40 rows each: the
     /// line `fill-throughput` keeps its value, and its least tenth is 17,183,060 bytes a second and its
-    /// greatest 44,482,580. The six other lines are the fixture pair's. The usage
+    /// greatest 44,482,580. The six other lines are the fixture pair's. That pair's volume's file is the
+    /// case's own text, which holds no page line, so its call states a pilot. The usage
     /// states the queue.
     #[test]
     fn lines_ends_at_a_volume_s_file_of_more_commands_than_the_case_s_queue_holds() {
@@ -1935,7 +2031,7 @@ mod on_files {
             "gives 16 objects of the longest class 80 commands, more than the 64 the raw volume case asks \
              its driver to hold",
         );
-        let (status, out, _) = recorded_run(&deep, &record);
+        let (status, out, _) = stated_run(&deep, &record, &PILOT);
         let (shallow, tenths) = (
             "\"low\": 22721330, \"high\": 41351490",
             "\"low\": 17183060, \"high\": 44482580",
@@ -1958,7 +2054,8 @@ mod on_files {
     /// holds the same span. A matching pair of the fixture workload with a span of 96 GiB is refused,
     /// and one with a span of 95 GiB gives the seven lines and the record. Each pair matches its workload in
     /// all else: each header names the workload's digest and the digests of its plan and of its tape. The
-    /// usage states the span.
+    /// volume's file of each pair is the case's own text, which holds no page line, so the call on the pair
+    /// that is taken states a pilot. The usage states the span.
     #[test]
     fn lines_ends_at_a_workload_file_of_a_span_above_the_case_s() {
         let (scratch, _) = planted("raw-pair-span");
@@ -1993,7 +2090,7 @@ mod on_files {
         let reason = "sizes.volume_gib: 96 is above the ceiling of 95";
         assert_eq!(err, format!("measure-raw-pair: {:?}: {reason}\n", above[0]));
         assert!(absent(&record), "no record for a refused pair");
-        let (status, out, _) = recorded_run(&spanned(95), &record);
+        let (status, out, _) = stated_run(&spanned(95), &record, &PILOT);
         assert_eq!((status, out), (0, printed()), "a span of 95 GiB");
         assert!(record.exists(), "the record of the pair that is taken");
         let span = format!("no span of the volume above {SPAN_GIB_MAX} GiB");
@@ -2006,7 +2103,8 @@ mod on_files {
     /// The volume's fixture file with every open row ended at the part's end is refused at its 65th open row,
     /// at line 67, which starts with 64 rows in flight, and so is the file whose first 64 open rows end there.
     /// The file whose first 63 open rows end there, with each row behind them ended as the next starts, gives
-    /// seven lines and the record. The usage states the count.
+    /// seven lines and the record. Each of the three is the case's own text, which holds no page line, so
+    /// the call on the file that is taken states a pilot. The usage states the count.
     #[test]
     fn lines_ends_at_a_volume_s_open_row_that_starts_with_the_case_s_queue_in_flight() {
         let (scratch, paths) = planted("raw-pair-flight");
@@ -2028,7 +2126,7 @@ mod on_files {
             );
             assert!(absent(&record), "no record for a refused file");
         }
-        let (status, out, _) = recorded_run(&held(63), &record);
+        let (status, out, _) = stated_run(&held(63), &record, &PILOT);
         assert_eq!(
             (status, out.lines().count()),
             (0, 7),
