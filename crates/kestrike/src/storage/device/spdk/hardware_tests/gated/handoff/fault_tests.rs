@@ -8,7 +8,7 @@ use std::sync::atomic::AtomicBool;
 
 use serde_json::Value;
 
-use super::super::super::cell::commands::{PATTERN, lifecycle, stop_run};
+use super::super::super::cell::commands::{LaunchEnd, PATTERN, lifecycle, stop_run};
 use super::super::super::cell::exercise::{
     Ended, caused_end_record, end_record, ended, pending_end_record, record_name, start_record,
 };
@@ -256,15 +256,15 @@ fn unformered(text: &str) -> Option<String> {
 }
 
 /// The exit of the start `ordinal` of `cycle`'s host, which is the second one where `second`. Its launch made that start,
-/// returned `exit`, and found the store of `found`.
-fn starts(cycle: &Cycle, (exit, ordinal, second): (i32, u64, bool), found: &[File]) -> i32 {
+/// ended as `ended`, and found the store of `found`.
+fn starts(cycle: &Cycle, (ended, ordinal, second): (LaunchEnd, u64, bool), found: &[File]) -> i32 {
     let start = Start {
         made: Ok(Some(ordinal)),
         second,
         found: Ok(found.to_vec()),
         returned: &|| returned(&cycle.setup.lock, Some(BOOT)),
     };
-    judged(exit, cycle.base(), &start)
+    judged(ended, cycle.base(), &start)
 }
 
 /// The files of `store` with the digest of the first one turned.
@@ -276,12 +276,16 @@ fn another(store: &[File]) -> Vec<File> {
 
 /// The start `ordinal`, which was refused with the code of its wait, and its host's `stop` each exit 0 behind the records
 /// that such a start leaves. Each exits 1 beside a record that tells of another end, the start as well over another store
-/// than `store`, and `stop` as well where it had to end the unit, where its census fails, where the device does not come
-/// back and while another command holds its lock.
+/// than `store` and where its launch gives a reason beside the refused open, and `stop` as well where it had to end the
+/// unit, where its census fails, where the device does not come back and while another command holds its lock.
 fn each_record_fails_the_wait(cycle: &Cycle, ordinal: u64, code: &str, store: &[File]) {
     let (base, second) = (cycle.base(), code == "Exit::Stopped");
     let at = |kind: &str| base.state.join(record_name(kind, ordinal));
-    let start = || starts(cycle, (1, ordinal, second), store);
+    let refused = |reasons: &[&str], store: &[File]| {
+        let reasons = reasons.iter().map(|&why| why.to_owned()).collect();
+        starts(cycle, (Err(reasons), ordinal, second), store)
+    };
+    let start = || refused(&[], store);
     let stop = || stops(base, Census::Lists(None), true);
     let both = || (start(), stop());
     assert_eq!(start(), 1, "a mappings record stands");
@@ -292,11 +296,13 @@ fn each_record_fails_the_wait(cycle: &Cycle, ordinal: u64, code: &str, store: &[
     assert_eq!(both(), (0, 0));
     let unread = returned(&cycle.setup.lock, None);
     assert!(unread.unwrap_err().contains("boot id"));
-    assert_eq!(
-        starts(cycle, (1, ordinal, second), &another(store)),
-        1,
-        "another store"
-    );
+    assert_eq!(refused(&[], &another(store)), 1, "another store");
+    for why in [
+        "standard output: WriteZero",
+        "the open record did not stand inside the limit",
+    ] {
+        assert_eq!(refused(&[why], store), 1, "{why}");
+    }
     mark(&base.state, BOOT).unwrap();
     assert_eq!(both(), (1, 1), "the driver's stop is unproven");
     std::fs::remove_file(base.state.join(UNSTOPPED)).unwrap();
@@ -390,7 +396,7 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
         assert_eq!(*exit, 0, "{fault:?}: {out} {:?}", former.tenured);
         let line: Value = tagged(out, "HANDOFF").expect("the command's line");
         assert_eq!(line["outcome"], word);
-        let (cause, _) = ended(cycle.dir(), 1, cycle.base()).unwrap().unwrap();
+        let cause = ended(cycle.dir(), 1, cycle.base()).unwrap().unwrap().0;
         assert_eq!(cause.as_deref(), Some(fault.cause()));
         assert_eq!(former.tenured.stopped, Stopped::Clean);
 
@@ -532,12 +538,12 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
         assert_eq!(of, (Opened::Warm, None), "{fault:?}: {tenured:?}");
         let base = host.base();
         assert_eq!(role(base, ordinal).unwrap().unwrap().waits, None);
-        let start = || starts(host, (0, ordinal, second_owns), &left.store);
+        let start = || starts(host, (Ok(0), ordinal, second_owns), &left.store);
         let stop = || stops(base, Census::Lists(None), true);
         let end = end_record(base, ordinal, Ended::Clean);
         state::publish(&base.state, &record_name("end", ordinal), end.as_bytes()).unwrap();
         assert_eq!((start(), stop()), (0, 0));
-        let over = starts(host, (0, ordinal, second_owns), &another(&left.store));
+        let over = starts(host, (Ok(0), ordinal, second_owns), &another(&left.store));
         assert_eq!(over, 1, "it served over another store");
         let at = |kind: &str| base.state.join(record_name(kind, ordinal));
         if second_owns {
@@ -586,8 +592,8 @@ fn behind_each_fault_of_the_transfer_the_host_that_resolve_names_serves_and_the_
                 found: Ok(left.store.clone()),
                 returned: &|| Ok(()),
             };
-            assert_eq!(judged(exit, base, &start), exit);
-            assert_eq!(judged(0, base, &start), 1);
+            assert_eq!(judged(Ok(exit), base, &start), exit);
+            assert_eq!(judged(Ok(0), base, &start), 1);
         }
         // The record of the handoff tells the fault: the ask is away since the last command that was refused. Until the
         // command saw the end, no record of the first host tells who owns.

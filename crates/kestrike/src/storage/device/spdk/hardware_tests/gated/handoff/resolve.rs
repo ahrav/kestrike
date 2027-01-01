@@ -12,14 +12,13 @@
 //! between the designation and the former's drain has the form of a refused transfer as well. Each host's start is held to
 //! the same files: the first one's to those of its own record, the second one's to those that `resolve` read.
 //!
-//! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Role`]). That start then exits 0,
-//! and every other end of it exits 1, a start that serves among them. So does its host's `stop`.
+//! OTHER-WAITS: the start of the host that does not own has to end refused as waiting ([`Role`]), with its `OPEN` line
+//! printed inside the limit and no fault as it hands the device back. That start then exits 0, and every other end of it
+//! exits 1, a start that serves among them. Its host's `stop` exits 0 behind a start that was refused so, and 1 behind
+//! every other: it reads the records, and none of them says whether the line was printed.
 //!
 //! TRUSTED: the records are taken as the cell wrote them under its locks. One that was altered or taken away by hand is
 //! found only where a check names it.
-//!
-//! Limit: the start's exit does not tell a refused open whose `OPEN` line was not printed, or stood behind the limit, from
-//! one that was printed in time.
 
 use std::io::ErrorKind;
 
@@ -27,7 +26,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::super::super::cell::binding::{Host as Machine, OwnerLock, WAITS};
-use super::super::super::cell::commands::{self, Var, pinned, told};
+use super::super::super::cell::commands::{self, LaunchEnd, Var, exit_told, pinned, told};
 use super::super::super::cell::exercise::{
     ending, last_start, opening, ordinals, record_name, reserved, started,
 };
@@ -303,7 +302,9 @@ pub(super) struct Start<'s> {
     pub(super) returned: &'s dyn Fn() -> Result<(), String>,
 }
 
-/// The exit of the start `start`, whose launch returned `exit` (LEFT-STORE, OTHER-WAITS).
+/// The exit of the start `start`, whose launch ended with `exit` (LEFT-STORE, OTHER-WAITS). `alone` says that the launch
+/// ended at a refused open and gave no reason beside it: the `OPEN` line was printed inside the limit, and the unwind met
+/// no fault.
 ///
 /// A second host that serves is held to its own record of the store that it found, which names a former for a landed
 /// transfer alone. So a start that served as the named standby fails where the record of `resolve` is lost as well.
@@ -311,7 +312,7 @@ pub(super) struct Start<'s> {
 /// # Errors
 ///
 /// What stands against the part that the host's records give the start.
-fn held(exit: i32, base: &Base, start: &Start<'_>) -> Result<i32, String> {
+fn held((exit, alone): (i32, bool), base: &Base, start: &Start<'_>) -> Result<i32, String> {
     let Some(ordinal) = start.made.clone()? else {
         return match exit {
             0 => Err("the launch left no start of its own".to_owned()),
@@ -333,7 +334,12 @@ fn held(exit: i32, base: &Base, start: &Start<'_>) -> Result<i32, String> {
     {
         waited(base, ordinal, (code, store))?;
         (start.returned)()?;
-        return Ok(0);
+        return match alone {
+            true => Ok(0),
+            false => Err(format!(
+                "the launch of start {ordinal} failed beside its refused open"
+            )),
+        };
     }
     if exit == 0 && start.second {
         let own = standby::stated(base, ordinal, &opened(base, ordinal)?)?;
@@ -346,9 +352,11 @@ fn held(exit: i32, base: &Base, start: &Start<'_>) -> Result<i32, String> {
     Ok(exit)
 }
 
-/// The exit that [`held`] gives, or 1 for a start that it refuses.
-pub(super) fn judged(exit: i32, base: &Base, start: &Start<'_>) -> i32 {
-    held(exit, base, start).unwrap_or_else(|why| {
+/// The exit that [`held`] gives, or 1 for a start that it refuses. It tells the reasons that the launch handed over.
+pub(super) fn judged(ended: LaunchEnd, base: &Base, start: &Start<'_>) -> i32 {
+    let alone = ended.as_ref().is_err_and(Vec::is_empty);
+    let exit = exit_told(ended);
+    held((exit, alone), base, start).unwrap_or_else(|why| {
         told(format_args!("the start behind the handoff: {why}"));
         exit.max(1)
     })

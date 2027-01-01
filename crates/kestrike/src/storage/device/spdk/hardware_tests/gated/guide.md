@@ -4104,9 +4104,9 @@ stops A alone.
   A's in its own record of the handoff and B's in the record of `resolve`, and exits 1 over another. The start of the host
   that does not own has to be refused as waiting, A with `Recovery::Waits` and B with `Exit::Stopped` behind the product's
   wait, and then hands the device back. In the simulated cases it issues no reservation command. On a device nothing counts
-  them: that follows from the role which the store gives the start. It exits 0 behind its `OPEN` line, and 1 where it serves
-  or is refused otherwise. It answers for the start that its own launch made and for no other. Its exit does not tell an
-  `OPEN` line that was not printed or that came behind the limit, so the caller holds the step to that line. A knows its part
+  them: that follows from the role which the store gives the start. It exits 0 behind its `OPEN` line, printed inside the
+  limit, and 1 where it serves, is refused otherwise, prints no such line in time or meets a fault as it hands the device
+  back. It answers for the start that its own launch made and for no other. A knows its part
   by its own record of the handoff, and B by the record of `resolve`, each in a start asked again behind a refused bind as
   well. A start of A behind a handoff with no end on record exits 1. The other host's start is held to its own open as every
   gated start.

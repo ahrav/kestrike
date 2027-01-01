@@ -169,7 +169,7 @@ fn asked(
         let live = units.active(&prefix(base), limit_us).map_err(unmet)?;
         let end = ending(dir, ordinal, base).map_err(unmet)?;
         let caused = ended(dir, ordinal, base).map_err(unmet)?;
-        let caused = caused.and_then(|(cause, _)| cause);
+        let caused = caused.and_then(|caused| caused.0);
         let own = match transfer {
             None => end == Some((0, true)),
             Some(fault) => caused.as_deref() == Some(fault.cause()),
@@ -344,14 +344,7 @@ fn start_of(var: Var<'_>, case: &'static str) -> i32 {
                     passed: Vec::new(),
                 };
                 let found = files(&base.state);
-                let exit = commands::exit_told(launch(
-                    exercise,
-                    held,
-                    manifest,
-                    units,
-                    &binder,
-                    workload_sha256,
-                ));
+                let ended = launch(exercise, held, manifest, units, &binder, workload_sha256);
                 let returned = || {
                     let boot = resolve::booted();
                     resolve::returned(&locked(&base.state)?.0, boot.as_deref())
@@ -362,7 +355,7 @@ fn start_of(var: Var<'_>, case: &'static str) -> i32 {
                     found,
                     returned: &returned,
                 };
-                resolve::judged(exit, &base, &start)
+                resolve::judged(ended, &base, &start)
             },
         )
     };

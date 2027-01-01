@@ -26,4 +26,6 @@ commit too, whose release writes by the address.
 **A start of the cell hands the reasons of a failed launch to its caller.** An
 empty list is a refused open whose `OPEN` line was printed inside the limit.
 Reason: a caller that read the exit alone could not tell such a start from one
-that printed no line.
+that printed no line. The start that has to be refused as waiting behind a
+refused planned handoff reads the list: it fails beside any reason, and its
+caller looks for no line any more.

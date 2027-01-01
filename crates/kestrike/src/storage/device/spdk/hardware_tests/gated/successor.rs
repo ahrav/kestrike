@@ -223,7 +223,8 @@ pub(crate) struct Taking {
     target: Cell<Option<Target>>,
     barrier: Cell<Option<crate::storage::store::Version>>,
     pub(crate) unmarked: Cell<bool>,
-    /// What the start behind a landed handoff keeps, which has no words and takes nothing over.
+    /// What a second host's start behind a planned handoff keeps, landed or refused. Such a start has no words and takes
+    /// nothing over.
     handed: Option<super::handoff::Standing>,
 }
 
@@ -381,7 +382,8 @@ impl Taking {
         }
     }
 
-    /// `handed` is `self`, which has no words, for the start of the host that a landed handoff names.
+    /// `handed` is `self`, which has no words, for the second host's start behind a planned handoff. Behind a refused
+    /// transfer that start is refused as waiting.
     pub(super) fn handed(self) -> Self {
         let handed = Some(super::handoff::Standing::default());
         Self { handed, ..self }
