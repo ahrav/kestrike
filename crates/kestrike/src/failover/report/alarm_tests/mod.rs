@@ -3618,16 +3618,25 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
     };
     let catalog = catalog();
     let times = |id: &str, steps: &[controls::Step]| firing_times(&row(&catalog, id), steps).0;
+    let views = |steps: &[controls::Step]| -> Vec<Value> {
+        (controls::sealed(steps).0.into_iter())
+            .map(|input| match input {
+                Input::Record { view, .. } => view,
+                Input::Tick { .. } => Value::Null,
+            })
+            .collect()
+    };
     for schema in [13_u16, 14, 15, 16, 17] {
-        let failed = |read: u32, write: u32| match schema {
+        let step = |entry: VolumeEntry| match schema {
             13..=15 | 17 => controls::Step::Wide {
                 schema,
                 host: 1,
                 state: Box::new(controls::host_state()),
-                entries: vec![entry(read, write)],
+                entries: vec![entry],
             },
-            _ => report(entry(read, write)),
+            _ => report(entry),
         };
+        let failed = |read: u32, write: u32| step(entry(read, write));
         let past = [
             failed(253, 7),
             failed(254, 7),
@@ -3635,11 +3644,8 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
             failed(300, 7),
             failed(300, 8),
         ];
-        let sealed: Vec<Value> = (controls::sealed(&past).0.iter())
-            .map(|input| match input {
-                Input::Record { view, .. } => view["schema"].clone(),
-                Input::Tick { .. } => Value::Null,
-            })
+        let sealed: Vec<Value> = (views(&past).iter())
+            .map(|view| view["schema"].clone())
             .collect();
         assert_eq!(sealed, vec![Value::from(schema); 5]);
         let received = firing_times(&row(&catalog, "read-failed"), &past).1;
@@ -3666,6 +3672,40 @@ fn a_report_of_schema_13_or_14_fires_the_wide_row_once_a_rise_past_254_and_no_by
             ("read-failed-byte", vec![]),
         ] {
             assert_eq!(times(id, &written), fired, "{id} at schema {schema}");
+        }
+        // The view states each count from its own field: the byte stands at 254 beside a count of 300, and an
+        // entry that states the bytes alone reads both counts null and fires none of the four rows.
+        let stated = &views(&written)[3]["entries"][0];
+        assert_eq!(
+            (&stated["write_errors"], &stated["write_failed"]),
+            (&Value::from(254), &Value::from(300)),
+            "schema {schema}"
+        );
+        let alone = [0, 1].map(|count| {
+            step(VolumeEntry {
+                read_errors: Some(count),
+                write_errors: Some(count),
+                ..controls::owner()
+            })
+        });
+        let stated = &views(&alone)[1]["entries"][0];
+        for (byte, wide) in [
+            ("read_errors", "read_failed"),
+            ("write_errors", "write_failed"),
+        ] {
+            assert_eq!(
+                (&stated[byte], &stated[wide]),
+                (&Value::from(1), &Value::Null),
+                "{byte} at schema {schema}"
+            );
+        }
+        for id in [
+            "read-failed",
+            "write-failed",
+            "read-failed-byte",
+            "write-failed-byte",
+        ] {
+            assert_eq!(times(id, &alone), [0; 0], "{id} at schema {schema}");
         }
         let mut unguarded = row(&catalog, "read-failed-byte");
         unguarded["guard"] = Value::Array(Vec::new());
