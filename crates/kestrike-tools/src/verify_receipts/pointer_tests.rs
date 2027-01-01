@@ -2578,6 +2578,7 @@ fn the_rule_reads_a_link_to_a_record_of_the_tlc_or_the_long_run_lane_and_no_exac
             r#"{"qualified": {"another": {"crate": "p", "target": "t"}}}"#,
             Some(undeclared),
         ),
+        ("null", Some(undeclared)),
     ] {
         let inventory = json::parse(inventory).unwrap();
         let pointed = judgment(

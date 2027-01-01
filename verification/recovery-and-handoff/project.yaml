@@ -34,7 +34,7 @@ trusted_base:
   - the committed traces under the fixture directories of frozen_paths, and the models of frozen_paths that they were drawn from, which are written by hand
   - the row judge and the tool launcher
   - the Quint lane with its runner and its judge under crates/kestrike-tools/src/quint_check/ and crates/kestrike-tools/src/judge_quint/ and the declared outcomes of verification/quint/expected.json, all of which stay editable; the Loom lane; the tools that the two lanes pin, and loom's model of threads and atomics over the substitutions that the kernel's module states
-  - the long-run lane, whose gate manifest pins the inputs of the gate's runs, with the sources of its other cases, which set their seeds and roots, and its entry in the test inventory, which names the lines that a run has to print
+  - the long-run lane, whose gate runs under the values of its manifest and through phases whose seeds its source fixes, with the sources of its other cases, which set their seeds and roots, and its entry in the test inventory, which names the lines that a run has to print
   - the grader that runs the row judge, writes the receipts and sets status
   - each standing check that an excluded entry cites, with the tools its lane pins
   - the external assumptions that a row or an entry names
@@ -44,11 +44,21 @@ frozen_paths:
   - .github/workflows/agent-checks.yml
   - Cargo.lock
   - Cargo.toml
+  - crates/kestrike-tools/src/classes.rs
+  - crates/kestrike-tools/src/python.rs
   - crates/kestrike-tools/src/red_green/expected.rs
+  - crates/kestrike-tools/src/selector/command.rs
+  - crates/kestrike-tools/src/selector/fleet_scenarios.rs
+  - crates/kestrike-tools/src/selector/input.rs
+  - crates/kestrike-tools/src/selector/judges.rs
   - crates/kestrike-tools/src/selector/lane.rs
+  - crates/kestrike-tools/src/selector/listing.rs
+  - crates/kestrike-tools/src/selector/pattern.rs
+  - crates/kestrike-tools/src/selector/report.rs
   - crates/kestrike-tools/src/selector/rows.rs
   - crates/kestrike-tools/src/selector/summaries.rs
   - crates/kestrike-tools/src/test_run/
+  - crates/kestrike-tools/src/text.rs
   - crates/kestrike-tools/src/tools/reproduce_test.rs
   - crates/kestrike-tools/src/tools/verify_receipts.rs
   - crates/kestrike-tools/src/verify_receipts/
