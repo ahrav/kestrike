@@ -333,7 +333,7 @@ impl Stand {
 fn stated() -> Stated {
     Stated {
         executable_sha256: "e".repeat(64),
-        workload_sha256: "d".repeat(64),
+        workload_sha256: "0".repeat(64),
         manifest_sha256: Some("c".repeat(64)),
         targets_sha256: None,
         load_start: Some("0.10 0.20 0.30".to_owned()),
@@ -349,17 +349,25 @@ const LATE_US: u64 = u64::MAX;
 /// two stand the load's length, which is the samples file's, and the longest pass, which its paced writes take. The judge
 /// runs once, over the workload file and the bytes that the run published as its samples, and is handed no targets file
 /// in a candidate's run. The row's line holds the judge's figures under the row's own id, and no other line of the judge
-/// is printed. `RECORD` states the samples' digest, the passes planned and used, and the pace.
+/// is printed. `RECORD` states the samples' digest, the passes planned and used, and the pace. The samples are the run's
+/// own: their header and `RECORD` state one run, kind, seed and workload. The judge here is a stand-in that prints its
+/// lines whatever it reads, so this case holds nothing of what the tools' judge takes.
 #[test]
 fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     let (cell, tape) = small();
     let mut asked = Asked::of(&cell, &tape).unwrap();
     asked.plan.paced_unit_ns = PACE_NS;
+    let stand = Stand::new("candidate", &JUDGED, 0);
+    // The samples are the run's own: their header states the stand's run and the tape's workload.
+    asked.run = &stand.inputs.run;
     let left = over_the_rig(&asked);
     let (used, plan) = (left.used, asked.plan.clone());
-    let stand = Stand::new("candidate", &JUDGED, 0);
     let behind = Behind::of(Ok((Ok((left, plan.clone())), Stopped::Clean)), whole);
-    let ended = stand.end(true, LATE_US).ended(behind, stated());
+    let stated = Stated {
+        workload_sha256: tape.header().workload_sha256.clone(),
+        ..stated()
+    };
+    let ended = stand.end(true, LATE_US).ended(behind, stated);
     let samples = stand.read(SAMPLES).unwrap();
     assert_eq!(stand.read("read").as_ref(), Some(&samples));
     let words = stand.read("words").unwrap();
@@ -419,6 +427,13 @@ fn a_run_over_the_rig_ends_with_its_row_and_its_record_by_one_judge_run() {
     assert_eq!(working["passes_used"], used);
     assert_eq!(record["commit"], "0123456789".repeat(4));
     assert_eq!(record["shape"]["read_ops"], 16);
+    // One run's name, kind, seed and workload stand in the samples' header and in `RECORD`.
+    let header: Value = serde_json::from_str(samples.lines().next().unwrap()).unwrap();
+    let one = json!(["made-run-1", "io2", 5, tape.header().workload_sha256]);
+    for stated in [&header, &record] {
+        let held = ["run", "kind", "seed", "workload_sha256"].map(|member| &stated[member]);
+        assert_eq!(json!(held), one);
+    }
     for member in ["cut", "teardown", "release", "targets_sha256"] {
         assert_eq!(record[member], Value::Null, "{member}");
     }
@@ -646,5 +661,33 @@ fn a_release_whose_kernel_read_is_short_or_failed_leaves_the_run_unjudged() {
         assert_eq!(record["release"], Value::Null);
         let why = format!("the kernel's read of the released volume: {label}");
         assert_eq!(told(&ended), [&json!("unjudged"), &json!(why)]);
+    }
+}
+
+/// A run has only its own samples judged: a header that states another run, kind, seed or workload than the run's end
+/// holds refuses the samples ahead of their publication and of the judge, and `RECORD` names the member. An end that
+/// hands the judge whatever samples it is given prints the row of a crossed pair here.
+#[test]
+fn samples_of_another_run_kind_seed_or_workload_are_refused_ahead_of_the_judge() {
+    for member in ["run", "kind", "seed", "workload_sha256"] {
+        let mut stand = Stand::new("baseline", &JUDGED, 0);
+        let (mut stated, mut kind) = (stated(), "io2");
+        match member {
+            "run" => stand.inputs.run = "made-run-2".to_owned(),
+            "kind" => kind = "ebs",
+            "seed" => stand.inputs.seed = 4,
+            _ => stated.workload_sha256 = "d".repeat(64),
+        }
+        let end = End {
+            kind,
+            ..stand.end(true, LATE_US)
+        };
+        let behind = Behind::of(Ok((Ok(left()), Stopped::Clean)), whole);
+        let ended = end.ended(behind, stated);
+        assert_eq!((ended.exit, ended.measures.len()), (1, 0), "{member}");
+        let why = format!("samples: the header's {member} is not the run's");
+        assert_eq!(told(&ended), [&json!("unjudged"), &json!(why)]);
+        assert_eq!(stand.read("words"), None, "{member}: the judge ran");
+        assert_eq!(stand.read(SAMPLES), None, "{member}: published");
     }
 }

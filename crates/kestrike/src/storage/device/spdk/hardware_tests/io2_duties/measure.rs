@@ -309,7 +309,8 @@ impl End<'_> {
     /// and returns the run's lines with its `RECORD`. A run is whole where the volume was handed back, by a release whose
     /// kernel read is whole, and the teardown left nothing undone. The judge's run holds itself to the run's limit. A span
     /// that stands and that the judge did not read states why, by the run's own cause: the teardown, the release, the
-    /// kernel's read behind it or the samples' publication.
+    /// kernel's read behind it or the samples' publication. Samples whose header states another run, kind, seed or
+    /// workload than this end holds are neither published nor judged.
     pub(super) fn ended(&self, behind: Behind, stated: Stated) -> Ended {
         let Behind {
             ran,
@@ -326,7 +327,13 @@ impl End<'_> {
         let unwhole = (teardown.as_ref().map(|what| format!("teardown: {what}")))
             .or_else(|| (released.as_ref().err()).map(|why| format!("release: {why}")))
             .or_else(|| released.as_ref().ok().filter(unread).map(read));
-        let copy = (ran.as_ref()).map(|(left, _)| self.published(left.samples.text()));
+        let copy = (ran.as_ref()).map(|(left, _)| {
+            let text = left.samples.text();
+            match self.foreign(text, &stated.workload_sha256) {
+                Some(another) => Err(another),
+                None => self.published(text),
+            }
+        });
         // The judge's run over the sealed copy, or why no judge ran.
         let judged = (ran.as_ref()).zip(copy.as_ref()).map(|((left, _), copy)| {
             if let Some(word) = left.span.withheld() {
@@ -403,6 +410,27 @@ impl End<'_> {
             measures,
             record,
         }
+    }
+
+    /// Why the samples of `text` are not this run's: the first member of their header that states another run, kind, seed
+    /// or workload than the run's end holds, the workload by the digest of the file that the run read. Samples whose
+    /// first line reads as no header are of no run.
+    fn foreign(&self, text: &str, workload_sha256: &str) -> Option<String> {
+        let header = text.lines().next();
+        let header = header.and_then(|line| serde_json::from_str::<Value>(line).ok());
+        let own = json!({
+            "run": self.inputs.run,
+            "kind": self.kind,
+            "seed": self.inputs.seed,
+            "workload_sha256": workload_sha256,
+        });
+        let differs = |member: &&str| {
+            let stated = header.as_ref().map(|header| &header[*member]);
+            stated != Some(&own[*member])
+        };
+        let member = ["run", "kind", "seed", "workload_sha256"];
+        let member = member.into_iter().find(differs)?;
+        Some(format!("samples: the header's {member} is not the run's"))
     }
 
     /// Seals a copy of `text` and publishes `text` as the run's samples file. A run judges no samples without that copy.
