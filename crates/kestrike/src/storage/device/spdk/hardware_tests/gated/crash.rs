@@ -1760,7 +1760,9 @@ impl Interrupted {
     /// # Errors
     ///
     /// `read` returns the refusal of a record it reads, and an error for an owner's record of another session
-    /// than the start's open names. It returns an error for a record whose act in flight is neither a fill nor
+    /// than the start's open names. It reads what the start was given as [`instants::given_to`] does, so it
+    /// returns an error for a gated start that left neither record on its instant, or both, and for a record
+    /// there that states another start record than the one that stands. It returns an error for a record whose act in flight is neither a fill nor
     /// an invalidation, an answer's and a hold's alike: the owner's wire counts those two in flight and no
     /// other act, so no watch writes a `get` there. The refusal names the record and none of its text. It returns an error for a hold's record, one with no ask's number, that the
     /// watch of that start writes at no hold: of a start that holds no armed record, of a start whose armed
@@ -1806,7 +1808,7 @@ impl Interrupted {
                 record_name("instant", ordinal)
             ));
         }
-        let armed = Armed::read(dir, base, ordinal)?;
+        let armed = instants::given_to(dir, base, (ordinal, &opening))?;
         let name = record_name("instant", ordinal);
         if let Some(record) = &record {
             flown(record, ordinal)?;
@@ -2596,7 +2598,7 @@ pub(super) fn reusing_with<C: Call>(
         if let Some(interrupted) = &interrupted {
             interrupted.halved(exercise.keys)?;
         }
-        let armed = Armed::read(dir, base, last)?;
+        let armed = instants::given_to(dir, base, (last, &opening))?;
         let late = armed.is_some_and(|armed| armed.instant == Instant::Late);
         Ok((pattern, (last, late), opening, interrupted, stands))
     });
@@ -3603,11 +3605,12 @@ pub(super) fn late_marked(dir: &Path, base: &Base, last: u64) -> Result<Option<S
 ///
 /// # Errors
 ///
-/// `behind_late` returns the refusal of a record it reads.
+/// `behind_late` returns the refusal of a record it reads, as [`instants::given_to`] reads what the earlier
+/// start was given.
 fn behind_late(dir: &Path, base: &Base, last: u64) -> Result<bool, String> {
     match instants::earlier(dir, base, last)? {
-        Some((earlier, _)) if end_status(dir, earlier, base)? != Some(0) => {
-            let armed = Armed::read(dir, base, earlier)?;
+        Some((earlier, opening)) if end_status(dir, earlier, base)? != Some(0) => {
+            let armed = instants::given_to(dir, base, (earlier, &opening))?;
             Ok(armed.is_some_and(|armed| armed.instant == Instant::Late))
         }
         _ => Ok(false),
@@ -3915,9 +3918,14 @@ fn unpublished(exercise: &Exercise, start: u64, tapped: &Reads) -> bool {
 /// whose session wrote the pattern's last ledger row. A record is idle with no `ask`, no `in_flight` and an
 /// `acked` equal to the count of its session's ledger rows: a hold's record, written on the turn the owner
 /// parked, that names no act in flight and counts no acknowledgment beyond the rows. A hold's record of that
+/// start that names that very invalidation in flight, counts as many acknowledged acts as its session has
+/// rows and states `offered` false rules it out as well: the owner's turn polls its wire ahead of the channel
+/// that hands the wire a new act, so the wire took the invalidation on the turn of the hold and sent no frame
+/// of it, and the cache never saw it. A hold's record of that
 /// start that names no act in flight and counts one acknowledged act more than its session has rows leaves the
 /// invalidation in flight: the owner acknowledged an act whose row the kill cost the ledger. So does a hold's
-/// record of that start whose act in flight is that invalidation, by its word, its key and its version, an
+/// record of that start whose act in flight is that invalidation, by its word, its key and its version, with
+/// `offered` true, an
 /// answer to an
 /// ask, which is older than the cut, a record of another session, and an absent one: the owner may have
 /// applied the invalidation behind its last acknowledgment.
@@ -3970,7 +3978,11 @@ pub(super) fn in_flight(
         let acted = |line: &&Line| Some(line.session) == start.session;
         let written = ledger.lines.iter().filter(acted).count() as u64;
         match &hold.in_flight {
-            Some(flight) if matching(flight) && hold.acked == written => {}
+            // The wire took the invalidation behind its poll of the turn, and the owner parked ahead of the
+            // next one: no frame of it went to the client's engine, so the cache saw nothing of it.
+            Some(flight) if matching(flight) && hold.acked == written => {
+                parked |= !flight.offered;
+            }
             // The owner counts an act as acknowledged behind its flight's end, so a hold that names the
             // invalidation in flight counts no acknowledgment beyond its session's rows.
             Some(flight) if matching(flight) => {

@@ -589,6 +589,8 @@ fn a_start_of_another_form_is_refused_ahead_of_its_launch_and_its_owner_ahead_of
                 let exercise = Exercise::read(&cycle.var()).unwrap();
                 let base = &exercise.base;
                 lodged(base, 1, first).unwrap();
+                // Start 1 as its owner's entry leaves it: the form's record and the one record on its instant.
+                Armed::lodged(&base.state, base, 1, &Given::default()).unwrap();
                 lays(base, "tenure", 1, &tenure_record(base, 1));
                 lays(base, "open", 1, &accepted(base));
                 let digest = sha256_of(custody::WORKLOAD);
@@ -598,18 +600,24 @@ fn a_start_of_another_form_is_refused_ahead_of_its_launch_and_its_owner_ahead_of
                     assert_eq!(ahead, Ok(()));
                     let (exit, steps) = owner(&cycle, (2, &given(second)), None);
                     assert!(exit != 2 && steps > 0, "exit {exit}, {steps} steps");
-                    let left = stand(&cycle, ["cell-takeover.2", "cell-tenure.2"]);
-                    assert_eq!(left, [true, true]);
+                    let left = stand(&cycle, ["cell-takeover.2", "cell-given.2", "cell-tenure.2"]);
+                    assert_eq!(left, [true, true, true]);
                     continue;
                 }
                 assert_eq!(ahead, Err(differs(1, (first, second))));
                 let instant = at_a_payload_write(second);
                 assert_eq!(owner(&cycle, (2, &instant), None), (2, 0), "{second:?}");
-                let left = ["cell-armed.2", "cell-takeover.2", "cell-tenure.2"];
-                assert_eq!(stand(&cycle, left), [false; 3], "{second:?}");
+                let left = [
+                    "cell-armed.2",
+                    "cell-given.2",
+                    "cell-takeover.2",
+                    "cell-tenure.2",
+                ];
+                assert_eq!(stand(&cycle, left), [false; 4], "{second:?}");
                 let (exit, steps) = owner(&cycle, (2, &given(first)), None);
                 assert!(exit != 2 && steps > 0, "exit {exit}, {steps} steps");
-                assert_eq!(stand(&cycle, ["cell-armed.2"]), [false], "{second:?}");
+                let words = stand(&cycle, ["cell-armed.2", "cell-given.2"]);
+                assert_eq!(words, [false, true], "{second:?}");
             }
         },
     );
@@ -695,10 +703,12 @@ fn an_owner_whose_form_is_not_on_record_enters_no_tenure() {
     );
 }
 
-/// The gated owner has its entry count the records that its step leaves, one for a form and one for an instant. An
-/// owner with both needs room for 15 names of the directory, one with a single record for 14, and one with none for the
-/// 13 of every owner. With one name less it ends with 1 ahead of its custody and leaves no record of its own, so the
-/// start is not spent. An owner that counted too few would enter there and be refused behind its attach.
+/// The gated owner has its entry count the records that its step leaves, one for a form and one on its instant:
+/// the armed record, or the record of a start that was given none. An owner with a form needs room for 15 names of
+/// the directory, and one with none for 14, one more than the 13 of every owner. With one name less it ends with 1
+/// ahead of its custody and leaves no record of its own, so the
+/// start is not spent. An owner that counted too few would enter there and be refused behind its attach: one that
+/// counted no name for the record of a start that was given no instant enters in the last two rows.
 #[test]
 fn an_owner_enters_only_with_room_for_the_records_that_its_step_leaves() {
     crate::exact_child::run(
@@ -709,8 +719,8 @@ fn an_owner_enters_only_with_room_for_the_records_that_its_step_leaves() {
             let rows = [
                 (at_a_payload_write(Some(Form::Own)), 15),
                 (at_a_payload_write(None), 14),
-                (given(Some(Form::Own)), 14),
-                (Given::default(), 13),
+                (given(Some(Form::Own)), 15),
+                (Given::default(), 14),
             ];
             for (given, needs) in rows {
                 let mut cycle = custody::Cycle::new();
@@ -726,9 +736,14 @@ fn an_owner_enters_only_with_room_for_the_records_that_its_step_leaves() {
                 for filler in entries()..SCAN_ENTRIES - needs + 1 {
                     std::fs::File::create_new(cycle.state.join(format!("other.{filler}"))).unwrap();
                 }
-                let left = ["cell-takeover.1", "cell-armed.1", "cell-tenure.1"];
+                let left = [
+                    "cell-takeover.1",
+                    "cell-armed.1",
+                    "cell-given.1",
+                    "cell-tenure.1",
+                ];
                 assert_eq!(owner(&cycle, (1, &given), None), (1, 0), "{given:?}");
-                assert_eq!(stand(&cycle, left), [false; 3], "{given:?}");
+                assert_eq!(stand(&cycle, left), [false; 4], "{given:?}");
                 std::fs::remove_file(cycle.state.join(format!("other.{}", SCAN_ENTRIES - needs)))
                     .unwrap();
                 assert_eq!(entries(), SCAN_ENTRIES - needs, "{given:?}");
@@ -737,7 +752,8 @@ fn an_owner_enters_only_with_room_for_the_records_that_its_step_leaves() {
                     exit != 2 && steps > 0,
                     "{given:?}: exit {exit}, {steps} steps"
                 );
-                let stood = [given.takeover.is_some(), given.instant.is_some(), true];
+                let armed = given.instant.is_some();
+                let stood = [given.takeover.is_some(), armed, !armed, true];
                 assert_eq!(stand(&cycle, left), stood, "{given:?}");
             }
         },

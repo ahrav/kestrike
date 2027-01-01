@@ -35,9 +35,12 @@ use super::crash::{
 };
 use super::hold::Arming;
 use super::instant_tests::heard;
-use super::instants::{Armed, Given, Instant, Record, Watch, line, recorded, refilled, watching};
+use super::instants::{
+    Armed, GIVEN, Given, Instant, Record, Watch, line, recorded, refilled, watching,
+};
 use super::owner::{SERVICING, Tenured};
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, SEED, rig, shape};
+use super::reading::launched;
 use super::reading_tests::By;
 use super::successor::Taking;
 use super::successor_tests::local;
@@ -102,14 +105,22 @@ impl Cycle {
     }
 
     /// The records a gated start and its owner's command write around the tenure of `ordinal`: the start, tenure
-    /// and ready records, the armed record of a start that was given an instant, and the record of a takeover's form.
+    /// and ready records, the one record on the start's instant, which is the armed record of a start that was
+    /// given an instant and else the record of a start that was given none, and the record of a takeover's form.
     pub(super) fn started(&self, ordinal: u64, given: &Given) {
+        self.started_on(FIRST_BOOT, ordinal, given);
+    }
+
+    /// [`Cycle::started`] for a start of the boot `boot`: the records on the start's instant and of its form
+    /// state the digest of the start record that names that boot.
+    pub(super) fn started_on(&self, boot: &str, ordinal: u64, given: &Given) {
         let (base, dir) = (self.base(), self.dir());
-        let start = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
+        let start = start_record(base, ordinal, boot, (1_000_000, None, None), true);
         state::publish(dir, &record_name("start", ordinal), start.as_bytes()).unwrap();
         let tenure = tenure_record(base, ordinal);
         state::publish(dir, &record_name("tenure", ordinal), tenure.as_bytes()).unwrap();
         readied(base, ordinal, &sha256_of(WORKLOAD)).unwrap();
+        Armed::lodged(dir, base, ordinal, given).unwrap();
         if given.instant.is_some() {
             assert_eq!(super::commands::armed(&self.exercise, given), 0);
         }
@@ -2243,7 +2254,7 @@ fn a_suffix_hold_s_record_whose_persisted_prefix_reached_the_head_refuses_the_re
             instant: Some(Instant::SuffixWrite),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let answer = Record::read(dir, base, 1).unwrap();
         let mut hold = answer.expect("the answer to the fill's ask");
         hold.instant = Instant::SuffixWrite.word().to_owned();
@@ -3613,12 +3624,14 @@ fn a_standing_failure_of_rule_1_or_rule_2_stands_ahead_of_each_refusal_of_the_ju
         let clean = || {
             let ended = end_record(base, 1, Ended::Clean);
             state::publish(dir, &end, ended.as_bytes()).unwrap();
-            Armed::lodged(dir, base, 2, &given).unwrap();
+            armed_over(dir, base, 2, &given);
         };
         let killed = || {
             for name in [&end, &armed] {
                 std::fs::remove_file(dir.join(name)).unwrap();
             }
+            // Start 2 again as a start that was given no instant leaves it.
+            Armed::lodged(dir, base, 2, &Given::default()).unwrap();
         };
         let refusals = [
             (
@@ -3799,7 +3812,7 @@ fn a_hold_s_record_of_a_start_with_no_armed_record_refuses_the_reuse_and_the_che
             instant: Some(Instant::SuffixWrite),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &given).unwrap();
+        armed_over(dir, base, 1, &given);
         (unarmed, (reuse(), check(exercise), report()))
     });
     let (reused, (exit, out), report) = unarmed;
@@ -3870,14 +3883,43 @@ fn payload_hold(mut answer: Record) -> Record {
     answer
 }
 
+/// `unworded` removes the record of a start that was given no instant from the ordinal of start `ordinal`,
+/// where the fixture's plain start left one: a case that arms the start behind that takes the record's place.
+pub(super) fn unworded(dir: &Path, ordinal: u64) {
+    let unarmed = dir.join(record_name(GIVEN, ordinal));
+    if unarmed.exists() {
+        std::fs::remove_file(unarmed).unwrap();
+    }
+}
+
+/// `armed_behind` lodges the armed record of the cycle's last start by the start's own route behind its
+/// launch, in the place of the record that the fixture's plain start left: the records of a start that was
+/// given `given` while its owner holds at no instant.
+fn armed_behind(exercise: &Exercise, given: &Given) {
+    let dir = exercise.base.state.as_path();
+    let last = super::super::cell::exercise::last_start(dir).unwrap();
+    unworded(dir, last);
+    assert_eq!(super::commands::armed(exercise, given), 0);
+}
+
+/// `armed_over` lodges the armed record of start `ordinal` as a start that was given `given` leaves it, in the
+/// place of the record that the fixture's plain start left.
+fn armed_over(dir: &Path, base: &Base, ordinal: u64, given: &Given) {
+    unworded(dir, ordinal);
+    Armed::lodged(dir, base, ordinal, given).unwrap();
+}
+
 /// `arm` publishes the armed record of start `ordinal` as a start that was given `instant` writes it, over one
-/// that stands.
+/// that stands and in the place of the record of a start that was given none.
 fn arm(dir: &Path, base: &Base, ordinal: u64, instant: Instant) {
     let given = Given {
         instant: Some(instant),
         ..Given::default()
     };
-    let armed = Armed::of((base, ordinal), &given).expect("the armed record of an instant");
+    unworded(dir, ordinal);
+    let started = launched(dir, ordinal).expect("the start record of the armed start");
+    let armed =
+        Armed::of((base, ordinal), &started, &given).expect("the armed record of an instant");
     let name = record_name("armed", ordinal);
     state::publish(dir, &name, line(&armed).as_bytes()).unwrap();
 }
@@ -3972,6 +4014,7 @@ fn an_answer_that_names_a_range_refuses_the_reuse_and_the_check_unless_its_start
             op: Op::Fill.word().to_owned(),
             key: 0,
             version: 1,
+            offered: true,
         });
         (ranged.acked, ranged.owed) = (KEYS / 2 - 1, owed.min(KEYS / 2 - 1));
         state::publish(dir, &record_name("instant", 1), line(&ranged).as_bytes()).unwrap();
@@ -4100,7 +4143,8 @@ fn an_answer_that_names_a_range_in_the_record_of_a_start_behind_an_earlier_start
         let mut answer = serde_json::to_value(&answer).unwrap();
         (answer["ordinal"], answer["session"]) = (2.into(), second_session(dir).into());
         answer["ranges"] = json!([[4096, 8192]]);
-        answer["in_flight"] = json!({"op": Op::Fill.word(), "key": 0, "version": 1});
+        answer["in_flight"] =
+            json!({"op": Op::Fill.word(), "key": 0, "version": 1, "offered": true});
         let answer: Record = serde_json::from_value(answer).unwrap();
         let name = record_name("instant", 2);
         state::publish(dir, &name, line(&answer).as_bytes()).unwrap();
@@ -5814,11 +5858,44 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
         (Ok(None), Some((1, 0))),
         "a hold's record with no act in flight and a row for each acknowledged act: the miss fails"
     );
-    let named = json!({"op": "invalidate", "key": gone.key, "version": gone.version});
+    let named =
+        json!({"op": "invalidate", "key": gone.key, "version": gone.version, "offered": true});
     assert_eq!(
         judge(SESSION, Some(hold(acked, named.clone()))),
         (flown.clone(), Some((0, 1))),
-        "a hold's record that names the invalidation in flight: the miss passes"
+        "a hold's record that names the invalidation in flight with a frame offered: the miss passes"
+    );
+    // The wire took the invalidation behind its poll of the turn and the owner parked ahead of the next one:
+    // no frame went to the client's engine, so the cache saw nothing of the act. A reading that excuses the
+    // miss for every hold's record that names the invalidation in flight passes a loss here.
+    let mut unsent = named.clone();
+    unsent["offered"] = json!(false);
+    assert_eq!(
+        judge(SESSION, Some(hold(acked, unsent.clone()))),
+        (Ok(None), Some((1, 0))),
+        "a hold's record that names the invalidation in flight with no frame offered and a row for each \
+         acknowledged act rules the invalidation out, as an idle record does: the miss fails"
+    );
+    let (flight, judged) = judge(SESSION, Some(hold(acked + 1, unsent.clone())));
+    let refusal =
+        flight.expect_err("a flight with no frame that the hold counts as acknowledged too");
+    assert!(
+        refusal.contains("in flight and counts") && judged.is_none(),
+        "{refusal}"
+    );
+    assert_eq!(
+        judge(SESSION + 2, Some(hold(0, unsent.clone()))),
+        (flown.clone(), Some((0, 1))),
+        "the hold of a session that wrote none of the pattern's rows rules nothing out, with no frame \
+         offered either: the miss passes as before"
+    );
+    let mut asked = hold(acked, unsent);
+    (asked.instant, asked.ask) = ("asked".to_owned(), Some(1));
+    assert_eq!(
+        judge(SESSION, Some(asked)),
+        (flown.clone(), Some((0, 1))),
+        "an answer to an ask that names the invalidation with no frame offered is older than the cut: the \
+         owner served on behind it, so the miss passes as before"
     );
     // The owner counts an act behind its flight's end: a hold that names the invalidation in flight and
     // counts it as acknowledged too is one that no owner writes, and its cycle is no result.
@@ -5835,10 +5912,12 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
     );
     // A hold's record of the pattern's writer that names another act in flight than the pattern's first act
     // with no row places no act of the pattern: the cycle is no result, and the miss is excused by nothing.
-    let fill = json!({"op": "fill", "key": gone.key, "version": gone.version});
-    let elsewhere = json!({"op": "invalidate", "key": gone.key + 1, "version": gone.version});
+    let fill = json!({"op": "fill", "key": gone.key, "version": gone.version, "offered": true});
+    let elsewhere =
+        json!({"op": "invalidate", "key": gone.key + 1, "version": gone.version, "offered": true});
     // The invalidation of that key at another version is another act than the one with no row.
-    let versioned = json!({"op": "invalidate", "key": gone.key, "version": gone.version + 1});
+    let versioned =
+        json!({"op": "invalidate", "key": gone.key, "version": gone.version + 1, "offered": true});
     let other_version = format!(
         "the invalidate of key {} at version {} in flight",
         gone.key,
@@ -5858,7 +5937,7 @@ fn a_miss_behind_an_unwritten_invalidation_fails_where_the_hold_s_record_shows_n
             );
         }
     }
-    let other = json!({"op": "fill", "key": gone.key, "version": gone.version});
+    let other = json!({"op": "fill", "key": gone.key, "version": gone.version, "offered": true});
     assert_eq!(
         judge(SESSION + 2, Some(hold(0, other.clone()))),
         (flown.clone(), Some((0, 1))),
@@ -5960,7 +6039,8 @@ fn an_acknowledged_invalidation_with_no_row_is_refused_for_the_writer_s_record_o
         (record.instant, record.ask) = ("asked".to_owned(), Some(1));
         record
     };
-    let named = json!({"op": "invalidate", "key": gone.key, "version": gone.version});
+    let named =
+        json!({"op": "invalidate", "key": gone.key, "version": gone.version, "offered": true});
     let idle = Value::Null;
     for (record, row, words) in [
         (
@@ -6121,7 +6201,10 @@ fn behind_a_halt<T: Send, U: Send>(
 /// the cycle no result; a
 /// record with a `get` in flight is refused by the check and by the reuse; and a hold's record with no act in
 /// flight and one acknowledged act more than its rows makes the cycle no result too: that act is the
-/// invalidation, which the owner acknowledged and which left no row.
+/// invalidation, which the owner acknowledged and which left no row. A hold's record that names that very
+/// invalidation in flight beside a row for each acknowledged act keeps the excuse where it states a frame
+/// offered, and fails the cycle with `check:missed-fill` where it states none: the wire took the act behind
+/// its poll of the turn, the owner parked ahead of the next poll, and the cache never saw the act.
 #[test]
 fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is_no_result_and_so_is_one_with_a_lost_row()
  {
@@ -6134,7 +6217,7 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let held = |acked: usize, flight: Value| {
             let mut record = held_record(payload.word(), (1, 1), &[]);
             (record.session, record.acked, record.owed) = (session, acked as u64, rows as u64);
@@ -6142,7 +6225,8 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
             state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
             check_with(exercise, Some(gone.key), 2)
         };
-        let flight = |op: &str| json!({"op": op, "key": gone.key, "version": gone.version});
+        let flight =
+            |op: &str| json!({"op": op, "key": gone.key, "version": gone.version, "offered": true});
         let filling = held(rows, flight("fill"));
         // The same act in an answer to an ask, which the reader refuses as it refuses it in a hold's record.
         let mut answer = held_record(payload.word(), (1, 1), &[]);
@@ -6161,8 +6245,13 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
         let lost = held(rows + 1, Value::Null);
         let idle = held(rows, Value::Null);
         let flown = held(rows, flight("invalidate"));
+        // The record of the turn that took the invalidation and parked ahead of the wire's next poll: the same
+        // flight with no frame offered.
+        let mut unsent = flight("invalidate");
+        unsent["offered"] = json!(false);
+        let unsent = held(rows, unsent);
         // The same word and key at another version than the act with no row: another act.
-        let other = json!({"op": "invalidate", "key": gone.key, "version": gone.version + 1});
+        let other = json!({"op": "invalidate", "key": gone.key, "version": gone.version + 1, "offered": true});
         let versioned = held(rows, other);
         (
             (filling, versioned),
@@ -6170,11 +6259,11 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
             (reused, made.get()),
             lost,
             idle,
-            flown,
+            (flown, unsent),
         )
     };
     let (checked, ()) = behind_a_halt(&cycle, judged, |_, _, _| ());
-    let ((filling, versioned), getting, reused, lost, idle, flown) = checked;
+    let ((filling, versioned), getting, reused, lost, idle, (flown, unsent)) = checked;
     let verdict = |(exit, result, _): &(i32, Value, Value)| {
         (*exit, result["ok"].as_bool(), result["reason_code"].clone())
     };
@@ -6238,8 +6327,18 @@ fn a_hold_s_record_with_another_act_in_flight_than_the_unwritten_invalidation_is
     assert_eq!(
         (verdict(&flown).0, verdict(&flown).1),
         (0, Some(true)),
-        "a hold's record that names that invalidation in flight keeps the excuse: {}",
+        "a hold's record that names that invalidation in flight with a frame offered keeps the excuse: {}",
         flown.2
+    );
+    // This row held the excuse for every hold's record that names the invalidation in flight, whatever the
+    // wire had sent of it. The record of a turn that took the act and parked ahead of the wire's next poll
+    // is one whose invalidation the cache never saw: the miss of the fill that start 1 owes is a loss.
+    assert_eq!(
+        verdict(&unsent),
+        (0, Some(false), json!("check:missed-fill")),
+        "a hold's record that names that invalidation in flight with no frame offered excuses nothing, \
+         where the same record was excused before it stated the word: {}",
+        unsent.2
     );
 }
 
@@ -6299,7 +6398,7 @@ fn a_hold_s_count_one_above_its_rows_is_no_result_where_the_recovery_serves_the_
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let mut record = held_record(payload.word(), (1, 1), &[]);
         (record.session, record.acked, record.owed) = (session, rows as u64 + 1, rows as u64);
         state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
@@ -6360,7 +6459,7 @@ fn an_owed_miss_fails_the_cycle_ahead_of_the_refusal_of_an_acknowledged_invalida
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let mut record = held_record(payload.word(), (1, 1), &[]);
         (record.session, record.acked, record.owed) = (session, rows as u64 + 1, rows as u64);
         state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
@@ -6464,7 +6563,7 @@ fn a_hold_s_count_above_its_rows_beside_a_reuse_record_or_a_check_report_of_its_
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let mut record = held_record(payload.word(), (1, 1), &[]);
         (record.session, record.acked, record.owed) = (session, rows as u64 + 1, rows as u64);
         state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
@@ -6671,7 +6770,7 @@ fn a_hold_s_count_above_its_rows_beside_a_reuse_record_of_its_tenure_is_no_resul
                 instant: Some(payload),
                 ..Given::default()
             };
-            Armed::lodged(dir, base, 1, &armed).unwrap();
+            armed_over(dir, base, 1, &armed);
             let mut record = held_record(payload.word(), (1, 1), &[]);
             (record.session, record.acked, record.owed) = (session, rows + 1, rows + 1);
             state::publish(dir, &record_name("instant", 1), line(&record).as_bytes()).unwrap();
@@ -6979,21 +7078,22 @@ fn a_miss_under_the_invalidation_in_flight_that_an_earlier_recovery_s_reuse_reco
             instant: Some(payload),
             ..Given::default()
         };
-        Armed::lodged(dir, base, 1, &armed).unwrap();
+        armed_over(dir, base, 1, &armed);
         let idle = recorded_by(rows, session);
         stated(&idle);
         let failing = check_with(exercise, None, 3);
         // A hold's record of start 1 that states a fill in flight places no act of the pattern: the miss that
         // start 2 recorded is judged by no later check.
         let mut filling = idle.clone();
-        let flight = json!({"op": "fill", "key": gone.key, "version": gone.version});
+        let flight =
+            json!({"op": "fill", "key": gone.key, "version": gone.version, "offered": true});
         filling.in_flight = serde_json::from_value(flight).unwrap();
         stated(&filling);
         let unplaced = check_with(exercise, None, 3);
         // The invalidation of that key at another version in flight names another act than the one with no
         // row, and places no act of the pattern either.
         let mut versioned = idle.clone();
-        let flight = json!({"op": "invalidate", "key": gone.key, "version": gone.version + 1});
+        let flight = json!({"op": "invalidate", "key": gone.key, "version": gone.version + 1, "offered": true});
         versioned.in_flight = serde_json::from_value(flight).unwrap();
         stated(&versioned);
         let unplaced = [unplaced, check_with(exercise, None, 3)];
@@ -9751,11 +9851,7 @@ fn a_settle_record_that_does_not_read_keeps_the_words_on_an_owner_that_left_no_r
     tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |kill| {
         kill.store(true, Ordering::Release);
     });
-    let late = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "instant": "late", "rounds": null, "pace_ms": null,
-    });
-    let late: Armed = serde_json::from_value(late).unwrap();
-    state::publish(dir, &record_name("armed", 2), line(&late).as_bytes()).unwrap();
+    arm(dir, cycle.base(), 2, Instant::Late);
     state::publish(dir, &record_name("settle", 2), b"no record\n").unwrap();
     let key = first_filled(exercise);
     let third = shape().arena(TestPlatform::heap(4096));
@@ -10965,7 +11061,7 @@ fn a_binding_invalidation_behind_the_fill_of_a_clean_tenure_excuses_the_miss_of_
 
 fn armed(word: &str, rounds: Option<u64>) -> Armed {
     let record = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1, "started": "",
         "instant": word, "rounds": rounds, "pace_ms": rounds.map(|_| 5),
     });
     serde_json::from_value(record).unwrap()
@@ -10973,7 +11069,7 @@ fn armed(word: &str, rounds: Option<u64>) -> Armed {
 
 fn held_record(word: &str, (payload, metadata): (u64, u64), ranges: &[[u64; 2]]) -> Record {
     let record = json!({
-        "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1,
+        "form": 2, "run": RUN, "cycle": CYCLE, "ordinal": 1,
         "instant": word, "ask": null, "session": SESSION,
         "outstanding": {
             "payload_writes": payload, "metadata_commands": metadata, "table_commands": 7,
@@ -12088,7 +12184,8 @@ fn a_reuse_record_whose_counts_no_reuse_writes_is_refused_and_names_no_hit_with_
     let mut record = held_record(payload, (1, 0), &range);
     (record.acked, record.owed) = (acts.len() as u64, acts.len() as u64);
     record.in_flight =
-        serde_json::from_value(json!({"op": "fill", "key": 6, "version": 1})).unwrap();
+        serde_json::from_value(json!({"op": "fill", "key": 6, "version": 1, "offered": true}))
+            .unwrap();
     let held = Interrupted {
         ordinal: 1,
         session: Some(SESSION),
@@ -13412,7 +13509,7 @@ fn a_fill_at_an_instant_exits_1_with_no_record_and_relays_a_record_behind_its_la
         let mut doubled = Doubled::new();
         let (first, (exit, out, rows), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let (time, readings) = (AtomicU64::new(0), AtomicU64::new(0));
                 let rows = Mutex::new(None);
                 let now = || {
@@ -13495,7 +13592,7 @@ fn a_fill_whose_watcher_gets_no_thread_exits_1_unconnected() {
     let (mut rig, _) = rig(&arena);
     let mut doubled = Doubled::new();
     let (first, filled, parks) = tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-        assert_eq!(super::commands::armed(exercise, &held), 0);
+        armed_behind(exercise, &held);
         let (made, sent, mut out) = (Cell::new(false), Cell::new(0), Vec::new());
         let counting = |_: &Exercise, _: &Acts, opening: &Opening| {
             made.set(true);
@@ -13545,7 +13642,7 @@ fn a_fill_asks_settles_and_relays_in_the_directory_it_holds_whatever_the_state_p
         let (first, (exit, out, planted), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
                 if instant.is_some() {
-                    assert_eq!(super::commands::armed(exercise, &given), 0);
+                    armed_behind(exercise, &given);
                 }
                 let (swapped, session) = (Mutex::new(None), AtomicU64::new(0));
                 let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
@@ -13675,7 +13772,7 @@ fn a_fill_at_a_held_instant_relays_no_record_of_another_session_and_exits_1_on_a
         let mut doubled = Doubled::new();
         let (first, (exit, out), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let readings = AtomicU64::new(0);
                 let now = || {
                     let reading = readings.fetch_add(1, Ordering::AcqRel) + 1;
@@ -13740,7 +13837,7 @@ fn a_fill_refused_ahead_of_its_first_request_relays_no_record_and_an_admitted_fi
         let mut doubled = Doubled::new();
         let (first, (exit, made, out), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let session = connected(exercise);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = session;
@@ -13858,7 +13955,7 @@ fn a_fill_exits_1_with_no_request_where_a_later_start_opens_between_its_read_of_
         let mut doubled = Doubled::new();
         let (first, filled, parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let session = connected(exercise);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = session;
@@ -14769,7 +14866,7 @@ fn seen_in_the_wait(instant: Instant, sees: Sees) {
     let (first, (exit, out, within), _) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &owned), |kill| {
             if instant.held() {
-                assert_eq!(super::commands::armed(exercise, &given), 0);
+                armed_behind(exercise, &given);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = connected(exercise);
                 if sees == Sees::BelowHalf {
@@ -14931,7 +15028,7 @@ fn ended_at_a_failed_act(refused: bool) {
     let mut doubled = Doubled::new();
     let (first, (exit, out, call, turned, told), parks) =
         tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-            assert_eq!(super::commands::armed(exercise, &held), 0);
+            armed_behind(exercise, &held);
             let mut record = held_record(instant.word(), (1, 0), &[]);
             record.session = connected(exercise);
             let name = record_name("instant", 1);
@@ -15197,6 +15294,7 @@ fn a_watcher_refuses_a_record_that_fits_its_fill_and_that_no_owner_writes_and_re
             op: op.word().to_owned(),
             key: 0,
             version: 1,
+            offered: true,
         });
         let name = record_name("instant", 1);
         state::publish(cycle.dir(), &name, line(&record).as_bytes()).unwrap();
@@ -15309,7 +15407,7 @@ fn a_fill_reads_no_record_ahead_of_its_first_whole_request_and_relays_one_while_
         let mut doubled = Doubled::new();
         let (first, (exit, out, call, taken, waited), parks) =
             tenure(&cycle, (&mut rig, &mut doubled), (1, &unheld), |kill| {
-                assert_eq!(super::commands::armed(exercise, &held), 0);
+                armed_behind(exercise, &held);
                 let mut record = held_record(instant.word(), (1, 0), &[]);
                 record.session = connected(exercise);
                 let publish = |text: &str| {

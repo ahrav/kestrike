@@ -396,7 +396,8 @@ fn laid(root: &Path, row: usize, entries: &[&str]) -> std::path::PathBuf {
 /// first kind's by its lowest ordinal, and the crash exercise's case. A listing that does not read ends the
 /// case the same way: a name under such a prefix with no ordinal, an ordinal of 0 among them, and an entry at
 /// a record's name that is no regular file. A staging name and the records that a cycle of the reading exercise
-/// holds refuse nothing, and the cell's check then runs once; so it does over a directory that the cell does
+/// holds refuse nothing, the record of a start that was given no instant among them, which each plain gated
+/// start leaves: the cell's check then runs once. So it does over a directory that the cell does
 /// not admit, whatever it holds, which the cell's own admission refuses.
 #[test]
 fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_and_over_a_listing_that_does_not_read()
@@ -410,10 +411,12 @@ fn the_case_exits_2_ahead_of_the_cell_s_check_over_a_record_of_a_crash_exercise_
     let unlisted = |kind: &str, why: &str| Some(format!("the {kind} records: {why}"));
     let reading = [
         "cell-start.1",
+        "cell-given.1",
         "cell-tenure.1",
         "cell-open.1",
         "cell-ready.1",
         "cell-start.2",
+        "cell-given.2",
         "cell-check.2",
         "cell-writes",
         "cell-reading",

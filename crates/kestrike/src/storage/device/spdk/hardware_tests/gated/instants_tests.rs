@@ -6,14 +6,15 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant as Reading};
 
 use super::super::cell::commands::{Put, put};
-use super::super::cell::exercise::{DISK, fill, record_name};
+use super::super::cell::exercise::{DISK, fill, record_name, start_record};
+use super::super::cell::inputs::Base;
 use super::super::cell::measure::Stopped;
 use super::super::cell::ops::{Op, Request};
 use super::super::cell::owner::Opened;
 use super::super::cell::sim::Sim;
 use super::commands_tests::{
-    Clocked, Held, KEYS, Raised, SPAN, acts, asked, based, delta_region, header, ledger, opening,
-    remote, unhooked,
+    Clocked, FIRST_BOOT, Held, KEYS, Raised, SPAN, acts, asked, based, delta_region, header,
+    ledger, opening, remote, unhooked,
 };
 use super::instants::{
     ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
@@ -23,6 +24,7 @@ use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
 use super::owner_tests::{Doubled, Paced, PacedTicks, Run, rig, shape, tenured_by};
 use super::pass::{Order, Pass, Removal, Stage as PassStage};
+use super::reading::launched;
 use crate::bind::authority_tests::{Setup, owner_setup};
 use crate::failover::records::NamedCheckpoint;
 use crate::host::lane::{LANE_HOOK, PASS_HOOK, Point};
@@ -615,6 +617,7 @@ fn as_hold(mut record: Record, range: [u64; 2]) -> Record {
         op: Op::Fill.word().to_owned(),
         key: 0,
         version: 1,
+        offered: true,
     });
     record
 }
@@ -1068,33 +1071,104 @@ fn an_open_and_an_entry_of_each_counted_kind_that_a_start_below_publishes_betwee
 }
 
 /// A `start` holds its stream to the start it stands behind through the lookup, so the lookup's refusal is the
-/// stream check's. Beside the open record of start 1 the check takes that start's stream alone. With that record
-/// gone, an entry of a counted kind at start 1 refuses the next start whatever stream it is given. With no such
-/// entry the start is passed over and every stream is taken.
+/// stream check's. Beside the open record of start 1, a gated owner's accepted open, the check reads that
+/// start's word, the one record that its owner's entry lodged on its instant, and takes that start's stream
+/// alone. A start 1 that left neither record refuses the next start whatever stream it is given: a record
+/// that is gone does not read as no stream, so a start with no stream is not admitted behind a start that
+/// streamed, and a start with that start's own stream is refused for the missing record and not for another
+/// stream. So does a start 1 with both records. Behind the record of a start that was given no instant, a
+/// start with no stream is accepted and a stream is refused. Behind the armed record of a stream, that stream
+/// is accepted and no stream and another stream are refused.
+/// With the open record gone, an entry of a counted kind at start 1 refuses the next start whatever stream it is
+/// given. With no such entry the start is passed over and every stream is taken.
+///
+/// A check that reads an absent armed record as no stream accepts the start with no stream in the first and
+/// in the fourth row of the rows below.
 #[test]
 fn the_stream_check_of_the_next_start_is_refused_where_a_counted_record_stands_with_no_open_record_of_its_start()
  {
+    use super::super::cell::state;
     let (setup, _) = standing();
     let (dir, base) = (setup.state.clone(), based(&setup.state));
-    // The start history is read by its names: start 1 is the last, so the check is the one of start 2.
-    std::fs::write(dir.join("cell-start.1"), b"").unwrap();
+    // Start 1 is the last start of the history, so the check is the one of start 2.
+    started(&dir, &base, 1);
     let streams = [
         Given::default(),
         given(&[("INSTANT", "streaming")]).unwrap(),
+        given(&[("INSTANT", "streaming"), ("STREAM_ROUNDS", "3")]).unwrap(),
     ];
     let checked = || streams.map(|given| same_stream(&dir, &base, &given));
-    let [plain, streaming] = checked();
-    let other = streaming.unwrap_err();
-    assert_eq!(plain, Ok(()), "start 1 was armed with no stream");
-    assert!(
-        other.contains("start 1 of the cycle was armed with no stream"),
-        "{other}"
+    let words = ["cell-armed.1", "cell-given.1"].map(|name| dir.join(name));
+    let unworded = || {
+        for word in &words {
+            if word.exists() {
+                std::fs::remove_file(word).unwrap();
+            }
+        }
+    };
+    let neither: Result<(), String> = Err(
+        "start 1 left neither cell-armed.1 nor cell-given.1: its open was accepted, and the owner of a gated \
+         start lodges one of the two, where the owner of a returned host's start lodges neither"
+            .to_owned(),
     );
+    let both: Result<(), String> = Err(
+        "cell-armed.1 and cell-given.1 both stand, and a gated start leaves one of the two"
+            .to_owned(),
+    );
+    let refused_for = |checked: &Result<(), String>, armed: &str, given: &str| {
+        let why = checked.as_ref().unwrap_err();
+        let stated = format!("start 1 of the cycle was armed with {armed}");
+        why.contains(&stated) && why.ends_with(&format!("it is given {given}"))
+    };
+    // The fixture's tenure ran with no owner's entry, so start 1 left no record on its instant.
+    assert_eq!(
+        checked(),
+        [neither.clone(), neither.clone(), neither.clone()],
+        "an accepted gated start that left no record on its instant"
+    );
+    // Start 1 as a start that was given no instant leaves it.
+    assert_eq!(Armed::lodged(&dir, &base, 1, &Given::default()), Ok(()));
+    let [plain, streaming, _] = checked();
+    assert_eq!(plain, Ok(()), "start 1 was given no instant, by its record");
+    assert!(
+        refused_for(&streaming, "no stream", "stream rounds 20"),
+        "{streaming:?}"
+    );
+    // Start 1 as a start that was given a stream leaves it.
+    unworded();
+    assert_eq!(Armed::lodged(&dir, &base, 1, &streams[1]), Ok(()));
+    let [plain, streaming, other] = checked();
+    assert_eq!(streaming, Ok(()), "the stream of start 1");
+    assert!(
+        refused_for(&plain, "stream rounds 20", "no stream"),
+        "{plain:?}"
+    );
+    assert!(
+        refused_for(&other, "stream rounds 20", "stream rounds 3"),
+        "{other:?}"
+    );
+    // The armed record of the start that streamed is gone.
+    unworded();
+    assert_eq!(
+        checked(),
+        [neither.clone(), neither.clone(), neither.clone()],
+        "a start with no stream, with the lost stream and with another behind a start whose record is gone"
+    );
+    // Both records at one start.
+    assert_eq!(Armed::lodged(&dir, &base, 1, &streams[1]), Ok(()));
+    let armed = state::read(&dir, "cell-armed.1").unwrap().unwrap();
+    unworded();
+    assert_eq!(Armed::lodged(&dir, &base, 1, &Given::default()), Ok(()));
+    state::publish(&dir, "cell-armed.1", armed.as_bytes()).unwrap();
+    assert_eq!(checked(), [both.clone(), both.clone(), both]);
+    unworded();
     std::fs::remove_file(dir.join("cell-open.1")).unwrap();
-    assert_eq!(checked(), [Ok(()), Ok(())], "no record of start 1's open");
+    let passed = [Ok(()), Ok(()), Ok(())];
+    assert_eq!(checked(), passed, "no record of start 1's open");
     for kind in COUNTED {
         std::fs::write(dir.join(record_name(kind, 1)), b"").unwrap();
-        assert_eq!(checked(), [unopened(kind, 1), unopened(kind, 1)]);
+        let refused = [unopened(kind, 1), unopened(kind, 1), unopened(kind, 1)];
+        assert_eq!(checked(), refused);
         std::fs::remove_file(dir.join(record_name(kind, 1))).unwrap();
     }
 }
@@ -1323,6 +1397,7 @@ fn a_tenure_with_no_instant_holds_at_none_and_writes_its_record_only_behind_an_a
         op: Op::Invalidate.word().to_owned(),
         key: 0,
         version: 1,
+        offered: true,
     };
     let unheld: [(&str, Change<'_>); 6] = [
         (
@@ -1681,6 +1756,15 @@ fn a_range_is_under_resident_ranges_that_cover_its_every_byte() {
     }
 }
 
+/// `started` publishes the record of start `ordinal` in `dir`, as a start of the first boot writes it, and
+/// returns its digest, which the records on that start's instant state.
+fn started(dir: &Path, base: &Base, ordinal: u64) -> String {
+    let record = start_record(base, ordinal, FIRST_BOOT, (1_000_000, None, None), true);
+    let name = record_name("start", ordinal);
+    super::super::cell::state::publish(dir, &name, record.as_bytes()).unwrap();
+    launched(dir, ordinal).expect("the start record")
+}
+
 #[test]
 fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
     let setup = owner_setup();
@@ -1689,15 +1773,44 @@ fn a_record_is_read_only_as_its_writer_s_one_line_of_its_own_start() {
         super::super::cell::state::publish(&dir, name, text.as_bytes()).unwrap();
     };
     let stream = [("INSTANT", "streaming"), ("STREAM_ROUNDS", "3")];
-    let streaming = Armed::of((&base, 1), &given(&stream).unwrap()).unwrap();
+    let launch = started(&dir, &base, 1);
+    let streaming = Armed::of((&base, 1), &launch, &given(&stream).unwrap()).unwrap();
     let whole = super::instants::line(&streaming);
     publish("cell-armed.1", &whole);
     assert_eq!(Armed::read(&dir, &base, 1), Ok(Some(streaming)));
-    assert_eq!(Armed::of((&base, 1), &Given::default()), None);
+    assert_eq!(Armed::of((&base, 1), &launch, &Given::default()), None);
     let run = format!("\"run\":\"{}\"", base.run);
     let cycle = format!("\"cycle\":{}", base.cycle);
+    // The record of the former form stated no start and the cell's form number.
+    let stated = format!("\"started\":\"{launch}\",");
+    let former = whole
+        .replace(&stated, "")
+        .replace("\"form\":2", "\"form\":1");
+    assert_eq!(
+        former.len() + stated.len(),
+        whole.len(),
+        "premise: the former record is this one with the form 1 and no start: {former}"
+    );
+    publish("cell-armed.1", &former);
+    assert_eq!(
+        Armed::read(&dir, &base, 1),
+        Err("cell-armed.1 is of another form, run, cycle or ordinal".to_owned()),
+        "a record of the former form is refused as one of another form"
+    );
+    // The record of another start at the same ordinal: the digest of another start record.
+    let another = super::super::cell::tools::sha256_of(b"the start record of another launch");
+    publish("cell-armed.1", &whole.replace(&launch, &another));
+    assert_eq!(
+        Armed::read(&dir, &base, 1),
+        Err(
+            "cell-armed.1 states another start record than the one that stands at its ordinal"
+                .to_owned()
+        ),
+        "a record that another launch left under the ordinal"
+    );
     for (member, other) in [
-        ("\"form\":1", "\"form\":2".to_owned()),
+        ("\"form\":2", "\"form\":1".to_owned()),
+        ("\"form\":2", "\"form\":3".to_owned()),
         (run.as_str(), "\"run\":\"another\"".to_owned()),
         (cycle.as_str(), format!("\"cycle\":{}", base.cycle + 1)),
         ("\"ordinal\":1", "\"ordinal\":2".to_owned()),
@@ -2189,6 +2302,7 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
         taken: 4,
         acked: 3,
         flight: Some(refill),
+        offered: true,
     };
     let idle = VolumeReport::default();
     tenure.turn(ASK_PERIOD_US, taken, idle);
@@ -2269,6 +2383,153 @@ fn the_ranges_of_a_fill_in_flight_leave_out_an_extent_held_when_it_was_taken_and
     drop(filling);
 }
 
+/// The hold's record of a turn whose wire counts `acts`, in a tenure that is armed at a payload write and
+/// whose report reads one outstanding: what the record states of the act in flight, the record's text, and
+/// the setup whose state directory holds it.
+fn held_over(acts: Counts) -> (Option<Flight>, String, Setup) {
+    use crate::storage::owner_fixture::storage_filling;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = storage_filling(4, 3);
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (1, 0), held, park).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..VolumeReport::default()
+    };
+    tenure.turn(ASK_PERIOD_US, acts, writing);
+    assert_eq!(
+        parks.get(),
+        1,
+        "a payload write is outstanding: the owner parks"
+    );
+    let hold = tenure.record().expect("the record of the hold");
+    assert_eq!(
+        (hold.instant.as_str(), hold.ask),
+        (Instant::PayloadWrite.word(), None)
+    );
+    let text = std::fs::read_to_string(dir.join("cell-instant.1")).unwrap();
+    (hold.in_flight.clone(), text, setup)
+}
+
+/// An invalidation of key 1 at version 2, and the wire's counts of a turn that took it as its first act.
+fn taking(offered: bool) -> (Request, Counts) {
+    let gone = Request {
+        op: Op::Invalidate,
+        key: 1,
+        version: 2,
+        class: 0,
+    };
+    let counts = Counts {
+        taken: 1,
+        acked: 0,
+        flight: Some(gone),
+        offered,
+    };
+    (gone, counts)
+}
+
+/// The record of a turn that took an invalidation and parked ahead of the wire's next poll states that no
+/// frame of the act was offered. The owner's turn polls its wire and lets the channel hand the wire a new act
+/// behind that poll (`Serving::settled`), so the wire's counts of that turn name the act in flight with no
+/// frame sent. The case runs the wire's own calls in that order, over a wire of the owner's kind, and hands the
+/// counts to a watch that is armed at a payload write: the hold's record names the invalidation with `offered`
+/// false. The record of a turn whose counts state the frame offered, as the wire states it one poll later
+/// over a session, states true; the pass's case of an invalidation that the owner took holds that statement
+/// to an owner's own record. A wire that counts each act in flight as offered, and a record that drops the
+/// count's word, fail the first row.
+#[test]
+fn the_record_of_a_turn_that_took_an_invalidation_and_parked_ahead_of_the_wire_s_next_poll_states_no_frame_offered()
+ {
+    use super::super::cell::ops::Ops;
+    let memory = super::ops::Memory::new().unwrap();
+    let pool = memory.pool().unwrap();
+    let faults = [crate::net::link::Faults::default(); 2];
+    let (near, _far, net) = crate::net::link::network(64, 8400, 21, faults);
+    let shard = crate::net::ownership::Shard::new(1).unwrap();
+    let classes = shape().classes;
+    let seeded = (super::owner_tests::SEED, &classes[..]);
+    let mut wire = super::ops::Wire::new((&memory, &pool), (near, net), shard, seeded).unwrap();
+    let (gone, unsent) = taking(false);
+    // The turn's order: the wire's poll, and behind it the channel's start of the act that it read.
+    wire.at(ASK_PERIOD_US);
+    wire.poll();
+    assert_eq!(wire.start(1, gone), None, "the wire takes the act");
+    let taken = wire.counts();
+    let flight = |offered: bool| {
+        Some(Flight {
+            op: Op::Invalidate.word().to_owned(),
+            key: gone.key,
+            version: gone.version,
+            offered,
+        })
+    };
+    assert_eq!(
+        taken, unsent,
+        "the wire counts the act as taken and in flight, with no frame offered ahead of its next poll"
+    );
+    assert_eq!(
+        held_over(taken).0,
+        flight(false),
+        "the record of the turn that took the invalidation states no frame offered"
+    );
+    assert_eq!(
+        held_over(taking(true).1).0,
+        flight(true),
+        "the record of a turn whose wire had handed the act's first frame on states it offered"
+    );
+}
+
+/// The owner's record of the former form, which stated the cell's form number and no `offered` of its act in
+/// flight, is refused as one of another form, with an act in flight and with none. A reader with no form
+/// number of the record's own takes the former record with no act in flight for a record of today.
+#[test]
+fn an_owner_s_record_of_the_former_form_is_refused_as_one_of_another_form() {
+    let (_, text, setup) = held_over(taking(true).1);
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    assert_eq!(
+        Record::read(&dir, &base, 1).map(|record| record.is_some()),
+        Ok(true),
+        "premise: the record as its owner wrote it reads"
+    );
+    // The former record: the same text with the cell's form number and no such member.
+    let former = text.replacen("{\"form\":2,", "{\"form\":1,", 1);
+    let former = former.replacen(",\"offered\":true}", "}", 1);
+    assert!(
+        former != text && !former.contains("offered") && former.contains("\"in_flight\":{"),
+        "premise: the text of the former form with its act in flight: {former}"
+    );
+    let idle = {
+        let (start, end) = (
+            former.find("\"in_flight\":{").unwrap(),
+            former.find("},\"ranges\"").unwrap(),
+        );
+        format!(
+            "{}\"in_flight\":null{}",
+            &former[..start],
+            &former[end + 1..]
+        )
+    };
+    for (row, text) in [("an act in flight", &former), ("no act in flight", &idle)] {
+        super::super::cell::state::publish(&dir, "cell-instant.1", text.as_bytes()).unwrap();
+        assert_eq!(
+            Record::read(&dir, &base, 1),
+            Err("cell-instant.1 is of another form, run, cycle or ordinal".to_owned()),
+            "a record of the former form with {row}: {text}"
+        );
+    }
+}
+
 #[test]
 fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_in_flight() {
     use crate::storage::owner_fixture::{Device, arena, publish, storage_filling};
@@ -2282,6 +2543,7 @@ fn an_answer_of_a_tenure_with_no_held_instant_armed_names_no_range_of_the_fill_i
         taken: 4,
         acked: 3,
         flight: Some(refill),
+        offered: true,
     };
     // The instant the tenure was given, its pattern's count of keys, and whether three acknowledged acts arm
     // its watch: they arm a held instant over two keys and none over eight.
@@ -2383,6 +2645,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             taken: acked,
             acked,
             flight: None,
+            offered: false,
         };
         turned(|| Turn {
             now_us,
@@ -2591,6 +2854,7 @@ fn a_removal_is_persisted_from_the_prefix_that_covers_the_journal_as_the_owner_t
                 taken: 1,
                 acked,
                 flight,
+                offered: flight.is_some(),
             };
             let mut note = || pass.note_removal(&still(&storage, acts, held));
             match what.starts_with("unread") {
@@ -2638,6 +2902,7 @@ fn a_suffix_hold_waits_while_the_sealed_block_is_queued_beside_another_metadata_
         taken: 1,
         acked: 1,
         flight: None,
+        offered: false,
     };
     let other = VolumeReport {
         metadata_submitted: 1,
@@ -2694,6 +2959,7 @@ fn a_failed_payload_write_is_none_outstanding_and_a_suffix_hold_waits_for_a_bloc
         taken: 1,
         acked: 1,
         flight: None,
+        offered: false,
     };
     let run = |instant: Instant, reports: [VolumeReport; 2], written: bool| {
         let setup = owner_setup();
@@ -2856,6 +3122,7 @@ fn a_tenure_behind_an_earlier_start_counts_the_recorded_ranges_under_its_own_res
         taken: KEYS + 1,
         acked: KEYS,
         flight: None,
+        offered: false,
     };
     let covered = |number: u64| {
         assert_eq!(ask(&dir, &base, 2), Ok(number));
@@ -3008,6 +3275,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
                 taken: 2,
                 acked: 2,
                 flight: None,
+                offered: false,
             },
             report: VolumeReport {
                 writes_submitted: 1,
@@ -3127,6 +3395,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
             taken: 0,
             acked: 0,
             flight: None,
+            offered: false,
         },
         report: VolumeReport::default(),
         table_commands: 0,
@@ -3221,5 +3490,58 @@ fn the_point_s_variable_names_one_of_ten_points_and_stands_beside_no_instant() {
         let refused = given(&[("POINT", word)]).unwrap_err();
         let admits = format!("KESTRIKE_CELL_POINT: it admits one of {listed}");
         assert_eq!(refused, admits, "{word:?}");
+    }
+}
+
+/// The record on a start's instant is bound to the start record that stands at its ordinal. A start behind a
+/// wipe that left the record draws the same ordinal again: two start records of one run, cycle and ordinal
+/// differ, and the record that was lodged for the first stands at the second. The owner of the second start
+/// finds an entry that is not its own and lodges nothing over it, and a reader refuses the record as another
+/// start's; the record that is lodged for the second start is accepted and read. The rows are the armed
+/// record and the record of a start that was given no instant. A record that stated its run, cycle and
+/// ordinal alone is taken as the second start's own in each row.
+#[test]
+fn a_record_on_the_instant_of_another_launch_at_the_same_ordinal_is_refused_by_its_start_and_by_its_readers()
+ {
+    use super::super::cell::state;
+    let held = given(&[("INSTANT", "payload-write-outstanding")]).unwrap();
+    for (kind, crash) in [("armed", held), ("given", Given::default())] {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let name = record_name(kind, 1);
+        let first = started(&dir, &base, 1);
+        assert_eq!(Armed::lodged(&dir, &base, 1, &crash), Ok(()), "{kind}");
+        let lodged = state::read(&dir, &name).unwrap().expect("the record");
+        assert!(
+            lodged.contains(&first),
+            "{kind}: the record states its start"
+        );
+        // The same ordinal on the same boot, launched at another reading of the clock.
+        let again = start_record(&base, 1, FIRST_BOOT, (2_000_000, None, None), true);
+        state::publish(&dir, "cell-start.1", again.as_bytes()).unwrap();
+        let second = launched(&dir, 1).expect("the second start record");
+        assert_ne!(second, first, "premise: two start records of one ordinal");
+        let foreign = Err(format!("{name} holds another record than this start's"));
+        assert_eq!(Armed::unopposed(&dir, &base, 1, &crash), foreign, "{kind}");
+        assert_eq!(Armed::lodged(&dir, &base, 1, &crash), foreign, "{kind}");
+        let kept = state::read(&dir, &name).unwrap();
+        assert_eq!(
+            kept.as_deref(),
+            Some(lodged.as_str()),
+            "{kind}: the entry stays"
+        );
+        let another =
+            format!("{name} states another start record than the one that stands at its ordinal");
+        assert_eq!(Armed::worded(&dir, &base, 1), Err(another), "{kind}");
+        // The control: the record that the second start lodges.
+        std::fs::remove_file(dir.join(&name)).unwrap();
+        assert_eq!(Armed::lodged(&dir, &base, 1, &crash), Ok(()), "{kind}");
+        assert_eq!(Armed::unopposed(&dir, &base, 1, &crash), Ok(()), "{kind}");
+        let word = Armed::worded(&dir, &base, 1).map(|armed| armed.map(|armed| armed.instant));
+        assert_eq!(
+            word,
+            Ok(crash.instant),
+            "{kind}: the second start's own record"
+        );
     }
 }

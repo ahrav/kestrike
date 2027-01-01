@@ -2313,6 +2313,9 @@ fn the_start_refuses_ahead_of_its_launch_where_no_earlier_open_stands_or_its_pro
     let none = "the cycle holds no accepted open of an earlier start of this host";
     assert_eq!(read(&cycle, &digest).unwrap_err(), none);
     opened_cold(&cycle, 1);
+    // Start 1 as its gated owner's entry leaves it: the record of a start that was given no instant.
+    let unarmed = super::instants::Given::default();
+    super::instants::Armed::lodged(&cycle.state, &cycle.base(), 1, &unarmed).unwrap();
     let mark = super::super::cell::rules::Clock::mark();
     let marked = cycle.state.join(super::super::cell::rules::CLOCK_MARK);
     std::fs::write(&marked, mark).unwrap();
