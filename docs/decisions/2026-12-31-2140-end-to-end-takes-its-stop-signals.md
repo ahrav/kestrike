@@ -157,4 +157,12 @@ under a service manager.
 
 This adds to the entry of 2026-12-29 in [Decisions](../DECISIONS.md) that
 opens "The measuring driver asks its client for the volume's statistics page":
-the interface it left at eight operations has nine. It replaces no decision.
+the interface it left at eight operations has nine. It replaces in part the
+entry of 2026-12-30 there that opens "The client case of the hardware profile
+`end-to-end` holds its three input files to the SHA-256 of its first read".
+Of that entry's clause "a later write of the program then meets a closed
+pipe, which can end it by SIGPIPE, behind a share's end as behind a cut", the
+end by SIGPIPE no longer holds behind the program's client's start: such a
+write fails there with the system's word and ends no process, as the third
+part above states. Ahead of that start the program keeps the action it was
+started with.
