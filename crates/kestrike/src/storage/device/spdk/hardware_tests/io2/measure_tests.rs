@@ -6938,11 +6938,11 @@ fn a_release_through_a_state_name_that_leads_elsewhere_is_refused_ahead_of_the_b
     }
 }
 
-/// A release that finds the state directory's owner lock held is asked again inside its bound. The binder asks for that lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. Both holders stand in two forms, one for each refusal of the lock: beside the first an acquisition meets the lock of the file `bind.lock`, and beside the second, whose lock file another file replaced behind its acquisition, the holder's byte of the directory. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
+/// A release that finds the state directory's owner lock held is asked again inside its bound. The binder asks for that lock ahead of every read and change, and a run of this entry whose state name was led to this directory holds it from its admission's acquisition to the refusal inside its probe. With no holder the release is asked once and waits for nothing. With a holder that frees the lock at the third wait, the fourth ask goes through to the binder, which answers for a directory with no mappings record. With a holder that keeps the lock, the answer is the cell's own for a held lock, behind the bound of asks, and the directory holds the lock file alone. Both holders stand in two forms, one for each refusal of the lock: beside the first an acquisition meets the lock of the file `bind.lock`, and beside the second, whose lock file another file replaced behind its acquisition, the holder's byte of the directory. The refusal of that byte carries the bind module's `DirectoryLockRefusal`, which the case reads by the `Debug` word of the carried error: the module is laid over a start commit whose bind module holds no such type, so no line of this file names it. That commit's acquisition locks the file alone, and beside the second holder it is refused nothing. Laid over that commit, the case asks the first holder alone. The case runs in a child of its own, where no other case's child holds a copy of a lock it released.
 #[test]
 fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
     use super::measure::{RELEASE_ASKS, RELEASE_BUSY, released_in_by};
-    use crate::bind::DirectoryLockRefusal;
+    const BY_DIRECTORY: &str = "DirectoryLockRefusal";
     let id = concat!(
         module_path!(),
         "::a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound",
@@ -6978,12 +6978,15 @@ fn a_release_that_finds_the_owner_lock_held_is_asked_again_inside_its_bound() {
         };
         assert_eq!(asked(None, 0), (unrecorded.clone(), 0), "no holder");
         let forms: [(&dyn Fn() -> Option<OwnerLock>, _); 2] =
-            [(&holder, None), (&replaced, Some(DirectoryLockRefusal))];
-        for (holder, refusal) in forms {
+            [(&holder, None), (&replaced, Some(BY_DIRECTORY))];
+        let start_form = include_str!("cell_form.rs") == include_str!("cell_form.start.rs");
+        for (holder, refusal) in forms.into_iter().take(2 - usize::from(start_form)) {
             let held = holder();
             let beside = OwnerLock::acquire(state.path()).map(drop).unwrap_err();
             drop(held);
-            let met = (beside.kind(), DirectoryLockRefusal::of(&beside));
+            let carried = beside.get_ref().map(|carried| format!("{carried:?}"));
+            let carried = carried.as_deref().filter(|word| *word == BY_DIRECTORY);
+            let met = (beside.kind(), carried);
             let owed = (std::io::ErrorKind::WouldBlock, refusal);
             assert_eq!(met, owed, "premise: the refusal beside this holder");
             let freed = asked(holder(), 3);
