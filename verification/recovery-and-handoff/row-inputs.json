@@ -2888,6 +2888,9 @@
       "helpers": [
         "crates/kestrike/src/storage/grace.rs",
         "crates/kestrike/src/storage/probe.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/word.rs"
       ]
     },
     "d-long-run-churn-failed-terminal-control-fails-by-name": {
@@ -4530,6 +4533,10 @@
       "helpers": [
         "crates/kestrike/src/storage/grace.rs",
         "crates/kestrike/src/storage/probe.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/storage/gate.rs",
+        "crates/kestrike/src/storage/word.rs"
       ]
     },
     "c-cold-open-behind-the-clear-names-no-suffix-of-the-refused-load": {
@@ -4645,6 +4652,9 @@
         "crates/kestrike/src/storage/store/sim.rs",
         "crates/kestrike/src/storage/store_tests.rs",
         "crates/kestrike/src/storage/volume/gate_fixture.rs"
+      ],
+      "code": [
+        "crates/kestrike/src/host/recover.rs"
       ]
     },
     "a-restart-sequence-refuses-at-each-check-start-behind-its-record-reads": {

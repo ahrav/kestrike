@@ -45,15 +45,19 @@ frozen_paths:
   - Cargo.lock
   - Cargo.toml
   - crates/kestrike-tools/src/classes.rs
+  - crates/kestrike-tools/src/process.rs
   - crates/kestrike-tools/src/python.rs
+  - crates/kestrike-tools/src/red_green/evidence.rs
   - crates/kestrike-tools/src/red_green/expected.rs
   - crates/kestrike-tools/src/red_green/runner.rs
   - crates/kestrike-tools/src/selector/
   - crates/kestrike-tools/src/test_run/
   - crates/kestrike-tools/src/text.rs
   - crates/kestrike-tools/src/tools/lane_read/
+  - crates/kestrike-tools/src/tools/lane_supervise/supervise.rs
   - crates/kestrike-tools/src/tools/reproduce_test.rs
   - crates/kestrike-tools/src/tools/verify_receipts.rs
+  - crates/kestrike-tools/src/tools/weaken_orderings/runner.rs
   - crates/kestrike-tools/src/verify_receipts/
   - crates/kestrike/Cargo.toml
   - crates/kestrike/src/bind/authority.rs
@@ -354,6 +358,7 @@ frozen_paths:
   - crates/kestrike/src/storage/volume/write.rs
   - crates/kestrike/src/storage/volume/write_guard.rs
   - crates/kestrike/src/storage/volume_fixture.rs
+  - crates/kestrike/src/storage/word.rs
   - crates/kestrike/src/storage/writable_tests.rs
   - crates/kestrike/src/storage_unit.rs
   - crates/kestrike/src/worker.rs

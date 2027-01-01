@@ -21,14 +21,14 @@ before the 33 rows came, with one path more, 25 in all:
 change of it opens each credited row of the older ledger.
 
 At its first landing, with 33 rows, the new contract froze 195 paths, and with
-the rows that followed, 65 in all, it freezes 331. Fifteen of the 195 belonged
+the rows that followed, 65 in all, it freezes 336. Fifteen of the 195 belonged
 to no one row: the row judge with its launcher and its lane, the tool
 `reproduce-test` by which it runs a row's test again under the mutant, the
 readers of that test's outcome and of its text, the files of the toolchain with
 the manifest that names the test targets, and the contract's own policy and
-project file. They are 26 today: twelve came, which are named below, and one of
+project file. They are 30 today: sixteen came, which are named below, and one of
 the fifteen, a file of the test selector, went into its directory. The other
-180, which are 305 today, come from the rows: the file of each row's statement
+180, which are 306 today, come from the rows: the file of each row's statement
 and of its mutant, which the ledger names, and the files that were found under
 the row's tests, which
 `verification/recovery-and-handoff/row-inputs.json` names:
@@ -42,7 +42,7 @@ the row's tests, which
   statement nor its mutant names;
 - `texts`: the traces, models, contracts and sources that a test reads as text.
 
-Twelve entries that belong to no one row came later. Four are the roots of the
+Sixteen entries that belong to no one row came later. Four are the roots of the
 targets that hold the rows' tests, `lib.rs`, `net_unit.rs`, `failover_unit.rs`
 and `storage_unit.rs` of `crates/kestrike/src/`: their macros choose the tests
 that a target keeps. Two route the attributed unit tests among these four
@@ -53,7 +53,7 @@ the list, such as a `mod` line or a macro between one of these roots and a test,
 can take a test out of its target as well: then the lane's listing refuses the
 run, and not this list.
 
-The other six are of the judge, all under `crates/kestrike-tools/src/`. Two are
+The other ten are of the judge, all under `crates/kestrike-tools/src/`. Two are
 directories. `selector/` judges a run of the lane `long-run`: it reads the run's
 text and the names of its cases, matches each witness and each member, and gives
 the verdict on a row's lines and on the run. `tools/lane_read/` reads from the
@@ -62,7 +62,12 @@ stand as directories because a list of their files fell short twice: each of two
 readings found more files by which the same output can get another verdict.
 `classes.rs`, `python.rs` and `text.rs` are what the selector reads a line by.
 `red_green/runner.rs` holds the ceiling that `reproduce-test` puts on the output
-of a rerun. The reader of JSON is left out, as the inventory that it reads is.
+of a rerun, and `red_green/evidence.rs` reads the two streams of a rerun in
+their order. `tools/lane_supervise/supervise.rs` tells a step's own exit from a
+time-out, and `process.rs` tells an exit from a signal.
+`tools/weaken_orderings/runner.rs` reads the settings of Cargo's configuration
+that would bound a Loom run. The reader of JSON is left out, as the inventory
+that it reads is.
 
 A change that adds a row, or changes what a row's tests are built from, updates
 that table and computes the list again. The list changes only where the set
@@ -77,7 +82,7 @@ cd verification/recovery-and-handoff && jq -r -n --slurpfile l ledger.json --slu
 The list is this wide since width costs little. Of the last 470 landings on
 `main` ahead of the first landing, 135 touched one of the 53 paths that the
 statements, the mutants, the traces and the judge alone would give, and 200
-touched one of the 195. Of the same 470, 237 touched one of the 331.
+touched one of the 195. Of the same 470, 237 touched one of the 336.
 
 A row of either ledger states one of the six invariants of the entry of
 2026-12-15 in [Decisions](../DECISIONS.md) which opens "The agreed properties of
@@ -109,7 +114,8 @@ each row. A product file is a helper of a row where a line of test code is in
 both. A method of a trait's impl takes no mark: of those that ran, the one that
 a test calls, in `failover/rollout/gate.rs`, was added by hand. Left out are the
 hooks that product code alone calls, test-only constants, types and statics,
-and the lane `loom`, whose one row was read by hand. Nor does the program follow
+and the lane `loom`, whose two rows over one test were read by hand. Nor does
+the program follow
 product code: a product file beyond a row's statement, mutant and `code` is not
 followed for that row, and where it stands in the list through another row, a
 change of it opens the whole ledger.

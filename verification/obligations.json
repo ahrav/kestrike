@@ -28067,6 +28067,7 @@
         "host::fallback::reach_tests::an_invalidation_acknowledged_after_a_coverage_sample_and_before_the_cold_fence_blocks_a_fill",
         "host::serve::record_tests::reach_fallback_tests::on_a_sealed_area_a_single_reach_restart_drops_under_the_roots_label_and_holds_beside_a_longer_root",
         "host::duties::capture_tests::fallback_tests::a_third_incarnation_loads_warm_exactly_the_cold_tenures_publication_beside_units_of_the_dropped_checkpoint",
+        "host::duties::capture_tests::fallback_tests::a_cold_open_behind_the_clear_misses_an_entry_of_the_checkpoint_and_one_that_its_suffixes_alone_held",
         "host::fallback::tests::on_a_sealed_area_a_slot_a_only_a_cold_probe_reads_whole_drops_and_the_next_incarnation_opens_cold",
         "host::fallback::tests::on_an_atomic_area_a_root_pair_of_two_format_ids_keeps_the_checkpoint_named",
         "host::fallback::tests::on_a_sealed_area_a_whole_longer_root_or_a_failed_candidate_read_keeps_the_checkpoint_named",
