@@ -425,6 +425,9 @@ struct Drive<'d> {
     taken_us: u64,
     /// Makes the caller's lookup of a host's instance unwind.
     lookup_unwinds: bool,
+    /// Makes the step clock unwind at its first reading behind a connect that returned: the reading the fencer
+    /// takes for the time its connect took.
+    sample_unwinds: bool,
     /// The tries of the `Starting` publication and of each hand-over of a final status ([`Announce::tries`]).
     tries: u32,
     /// Sets the stop flag inside this call of `park`, counted from one. A call that ends a view period stores
@@ -554,6 +557,7 @@ impl Drive<'_> {
             park_periods: 2,
             taken_us: 0,
             lookup_unwinds: false,
+            sample_unwinds: false,
             tries: 1,
             stops_in_park: None,
             halts_in_park: false,
@@ -641,10 +645,15 @@ const ADMIN_LIMIT_US: u64 = 30_000_000;
 /// Where the step clock of a drive with a `connect_us` starts, so a wait differs from a reading.
 const STEPS_BASE_US: u64 = 1 << 40;
 
-struct StepsAhead<'c>(&'c dyn ServingClock, &'c Cell<u64>);
+/// The step clock of a drive: its base, the cell a connect advances by `connect_us`, and the cell a connect
+/// sets as it returns where the drive's `sample_unwinds` is set, which the next reading takes and unwinds on.
+struct StepsAhead<'c>(&'c dyn ServingClock, &'c Cell<u64>, &'c Cell<bool>);
 
 impl ServingClock for StepsAhead<'_> {
     fn now_us(&self) -> Option<u64> {
+        if self.2.take() {
+            std::panic::resume_unwind(Box::new("the step clock unwound"));
+        }
         Some(self.0.now_us()? + self.1.get())
     }
 }
@@ -874,6 +883,7 @@ fn incarnation_over(
         park_periods,
         taken_us,
         lookup_unwinds,
+        sample_unwinds,
         tries,
         stops_in_park,
         halts_in_park,
@@ -930,7 +940,8 @@ fn incarnation_over(
         None => Box::new(Driving::new(&control, faults)),
     };
     let ahead = Cell::new(if connect_us == 0 { 0 } else { STEPS_BASE_US });
-    let steps = StepsAhead(&*steps, &ahead);
+    let unwinds = Cell::new(false);
+    let steps = StepsAhead(&*steps, &ahead, &unwinds);
     let mut recorder = Recorder::new(&world.store);
     recorder.request_us = request_us;
     let client = Client::open(recorder.clone(), log).unwrap();
@@ -1013,10 +1024,12 @@ fn incarnation_over(
     };
     let halting = stop;
     let waited = &ahead;
+    let armed = &unwinds;
     let connect = move || {
         connecting();
         halting.store(stop_at_connect, Ordering::Release);
         waited.set(waited.get() + connect_us);
+        armed.set(sample_unwinds);
         let late = (connect_us >= ADMIN_LIMIT_US).then_some(SpdkAttachError::HostIdUnconfirmed(
             crate::storage::HostIdFailure::Timeout,
         ));

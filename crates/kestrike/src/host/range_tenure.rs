@@ -34,7 +34,8 @@ pub const TABLE_BOUND_US: u64 = 4 * DRAIN_BOUND_US;
 pub enum Place {
     Volume,
     Owner,
-    /// The release of the volume or of the owner unwound and dropped the driver.
+    /// The release of the volume or of the owner unwound and dropped the driver, or the connect unwound and
+    /// returned none.
     Unwound,
     Driver,
     Port,
@@ -46,7 +47,7 @@ impl Place {
         match self {
             Self::Volume => "its volume did not quiesce",
             Self::Owner => "its owner did not shut down",
-            Self::Unwound => "the release of its volume or its owner unwound",
+            Self::Unwound => "the release of its volume or its owner, or its connect, unwound",
             Self::Driver => "its range's driver is not proven stopped",
             Self::Port => "its port is not proven stopped",
             Self::Unported => "its stop handed no port back",

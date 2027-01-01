@@ -22,7 +22,12 @@
 //!   host ID with the host ID of the pair the closure returned. A closure that attached and then failed a readiness
 //!   step hands its driver back, and `release` returns it. A closure that returned an attach error handed no
 //!   driver back: `release` answers [`Release::Refused`], and a controller the closure kept is its caller's
-//!   stop to settle.
+//!   stop to settle. A closure whose call unwound handed nothing back and may have left a controller attached:
+//!   the fencer holds no driver, `release` answers [`Release::Unconnected`], and [`Fencer::unreturned`] says
+//!   that the call began and did not return, so the incarnation hands its caller's stop a custody that says the
+//!   controller is unproven. The fencer's state takes a driver the closure returned ahead of every further call: a
+//!   reading of the step clock that unwinds behind a returned driver leaves that driver in the fencer, and
+//!   `release` returns it.
 //! - The fencer builds the table only when the driver reports the validated limits the fencer was given.
 //! - Each Register, Acquire and Preempt-and-Abort names the connected pair as its issuer; a command for another pair
 //!   refuses before its submit.
@@ -128,6 +133,17 @@ pub enum Kept {
     Built(NvmeBinding),
 }
 
+/// The fencer's connector: the device work ahead of the first reservation command, with the obligations
+/// [`Connected`] states. The fencer calls it once, at its sequence's first device call.
+///
+/// An implementation may unwind. What it built then drops in the frame that unwound, and a driver's drop is no
+/// stop and proves no disable: a controller the implementation attached ahead of the unwind may still be
+/// attached and enabled. The fencer holds no driver behind such a call and cannot tell what the call left, so
+/// it releases [`Release::Unconnected`] and answers [`Fencer::unreturned`]; the incarnation then hands its
+/// caller's stop the custody that says the controller's state is unproven, with the transport
+/// (`incarnation::Held::Unwound`), and ends `Rerun::Unwound`, which does not park. An implementation that
+/// must hold a controller it attached does so inside an unwind boundary of its own, as the SPDK connectors
+/// hold their attach.
 pub trait Connect<D> {
     const TAKES_ADMITTED: bool;
 
@@ -182,6 +198,11 @@ enum Mode<'a> {
 enum State<'a, D: Disk, C> {
     /// Before the connect, holding the connect closure; `ready` refuses.
     Unconnected(Option<C>),
+    /// The connect closure's call began and has not returned. [`Fencer::connect`] sets the state directly ahead
+    /// of the call, and the arm that takes what the call returned replaces it, so a call that unwinds leaves
+    /// it: the fencer then holds no driver, and what the closure attached is unproven
+    /// ([`Fencer::unreturned`]).
+    Connecting,
     /// The connect closure returned an attach error, which the fencer keeps for [`Fencer::refused_attach`]. Every
     /// later start answers with it again and runs no second connect: with its driver condition where
     /// [`Driver::of_attach`] names one, and with the error itself otherwise, which the reserving [`Fencer::start`]
@@ -219,8 +240,11 @@ pub enum Release<'a, D: Disk> {
     /// The fencer's table, closed to admission, which still owns a pending or abandoned command; the caller ends it
     /// through a proven stop.
     Outstanding(CommandTable<'a, D>),
-    /// Before the connect: the connect closure was never called, or its call unwound and returned nothing. The
-    /// fencer took no controller and holds none.
+    /// The fencer holds no driver, and its connect closure returned no attach error: the closure was never
+    /// called, or its call unwound and returned nothing. [`Fencer::unreturned`] tells the two apart ahead of the
+    /// release. Where the closure was never called the fencer took no controller. Behind a call that unwound
+    /// the closure may have left one attached, and the incarnation hands its caller's stop the custody that
+    /// says so (`incarnation::Held::Unwound`).
     Unconnected,
     /// After a connect closure that returned an attach error, whose effects [`Connected`] states. The fencer
     /// holds no driver, and the connect closure retains custody of any controller that still requires cleanup:
@@ -362,7 +386,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
 
     pub(super) fn holds_device(&self) -> bool {
         match &self.state {
-            State::Unconnected(_) | State::Refused(_) => false,
+            State::Unconnected(_) | State::Connecting | State::Refused(_) => false,
             State::Unready(..)
             | State::Connected { .. }
             | State::Ready { .. }
@@ -395,6 +419,15 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         }
     }
 
+    /// Whether the connect closure's call began and did not return: behind a sequence that ended, a call that
+    /// unwound. The fencer holds no driver then and releases [`Release::Unconnected`], as it does where the
+    /// closure was never called, so this answer alone tells the two apart, and a caller reads it ahead of
+    /// [`Fencer::release`]. The closure may have attached a controller ahead of its unwind, whose stop nothing
+    /// proved ([`Connect`]).
+    pub fn unreturned(&self) -> bool {
+        matches!(self.state, State::Connecting)
+    }
+
     /// Hands out the connect closure where it was never called, and `None` behind a connect that ran. The closure
     /// is the caller's value, whose drop may unwind: the host's recovery takes it ahead of [`Fencer::release`] and
     /// drops it inside an unwind boundary of its own. A fencer whose closure was handed out releases as
@@ -416,7 +449,7 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// successful sequence permits volume attachment.
     pub fn release(self) -> Release<'a, D> {
         match self.state {
-            State::Unconnected(_) => Release::Unconnected,
+            State::Unconnected(_) | State::Connecting => Release::Unconnected,
             State::Refused(_) => Release::Refused,
             State::Unready(disk, _)
             | State::Connected { disk, .. }
@@ -448,12 +481,14 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
     /// When [`Driver::of_attach`] returns `None` for the attach error, `connect` returns [`Start::Attach`] and
     /// [`Fencer::start`] returns `Ok(())`. A fencer whose connect returned an attach error answers each later call
     /// with that error's start again ([`refused`]), so a single-reach sequence that starts it again refuses on the
-    /// attach and not on the ready step behind it.
+    /// attach and not on the ready step behind it. A fencer whose connect closure's call unwound has no closure
+    /// left to call, and a later call returns `Ok` with nothing connected, as for a closure that was handed out.
     fn connect(&mut self) -> Result<(), Start> {
         let connect = match &mut self.state {
             State::Refused(error) => return Err(refused(error)),
             State::Unconnected(connect) => connect.take(),
-            State::Unready(..)
+            State::Connecting
+            | State::Unready(..)
             | State::Connected { .. }
             | State::Ready { .. }
             | State::Stated { .. } => None,
@@ -463,11 +498,16 @@ impl<'a, P: Platform, D: Disk, C: Connect<D>> Fencer<'a, P, D, C> {
         };
         let admitted = self.admitted.take().map(Kept::Admission);
         let kept = admitted.or_else(|| self.built.clone().map(Kept::Built));
+        // The mark stands from here until an arm below stores what the call returned: where the call unwinds,
+        // the closure may have attached a controller that this fencer never held, and `unreturned` says so.
+        self.state = State::Connecting;
         match connect.connect(kept) {
             Ok((disk, pair)) => {
+                // The state takes the driver ahead of the reading: a step clock that unwinds leaves the driver
+                // here, and the release returns it for the caller's stop.
+                self.state = State::Connected { disk, pair };
                 self.waited =
                     (self.began).and_then(|(steps, began)| steps.now_us()?.checked_sub(began));
-                self.state = State::Connected { disk, pair };
             }
             Err(ConnectError::Controller(disk)) => self.state = State::Unready(*disk, None),
             Err(ConnectError::Unready(disk, unready)) => {

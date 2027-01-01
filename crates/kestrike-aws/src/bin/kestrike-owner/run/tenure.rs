@@ -1010,7 +1010,7 @@ where
                         unproven.hold("an owner that did not shut down keeps its driver")
                     }
                     Held::Unwound(_) => {
-                        unproven.hold("a release that unwound dropped its driver unstopped")
+                        unproven.hold("a release or a connect that unwound left no proven stop")
                     }
                 };
                 if let Some(handed) = handed
