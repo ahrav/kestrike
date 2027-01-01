@@ -37,7 +37,9 @@ use crate::classes::{SPACE, compiled};
 use crate::environ::Environ;
 use crate::genmc::refusal::Error as JudgeError;
 use crate::json::{Integer, Object, Text, Value};
-use crate::selector::{self, Committed, Lanes, READ_BYTES, declare, qualified_lanes, read_within};
+use crate::selector::{
+    self, Committed, Lanes, READ_BYTES, check_inventory, declare, qualified_lanes, read_within,
+};
 use crate::text::{newlines, text};
 
 pub(super) const CATALOG: &str = "verification/obligations.json";
@@ -159,9 +161,12 @@ pub(super) fn admitted<'a>(catalog: &'a Value, fuzz: &[Text]) -> Cow<'a, Value> 
 
 impl<'a> Checkout<'a> {
     /// `read` reads the inventory, the registry and the catalog of the checkout at `top` and
-    /// declares the inventory. `fuzz` and `qualified` are the [`qualified_lanes`] of the inventory
-    /// that [`selector::read_committed`] checked and [`declare`] reads, so the filter, the declaration and
-    /// each judgment take one list of lanes. `catalog` is the whole catalog as [`read_strict`]
+    /// declares the inventory. `committed` is the inventory as [`read_strict`] parsed it, which
+    /// [`check_inventory`] passes, and [`declare`] reads that parse. `fuzz` and `qualified` are its
+    /// [`qualified_lanes`], so the filter, the declaration and
+    /// each judgment take one list of lanes. [`selector::read_committed`] reads the three files again
+    /// for its own checks and gives the declaration the registry alone. `catalog` is the whole
+    /// catalog as [`read_strict`]
     /// read it. The declaration takes the records of that parse that [`check_shape`] admits, so a
     /// record the rule fails stays in `catalog` for the admission to refuse and gives the
     /// declaration no test.
@@ -171,9 +176,10 @@ impl<'a> Checkout<'a> {
     /// `read` returns the first error in this order: [`read_json_within`] on the inventory under
     /// [`Link::Refused`]; a `qualified`
     /// member, or a lane in it, that is not an object; [`read_strict`] on the inventory;
-    /// [`read_strict`] on the catalog; the selector's error for the three files; the
-    /// declaration's error. A selector's refusal is a `Refusal` fault and its fault a
-    /// `ValueError` fault.
+    /// [`read_strict`] on the catalog; the selector's error for the three files; the problem that
+    /// [`check_inventory`] finds in the strict parse, where another writer changed the file between the
+    /// two reads; the declaration's error. A selector's refusal and that problem are a `Refusal` fault
+    /// and the selector's fault a `ValueError` fault.
     pub(super) fn read(top: &'a Path) -> Result<Self, Fault> {
         Self::read_through(top, READ_BYTES, selector::read_committed)
     }
@@ -187,38 +193,40 @@ impl<'a> Checkout<'a> {
         selector: impl FnOnce(&Path, &Path, &Path) -> Result<Committed, crate::selector::Error>,
     ) -> Result<Self, Fault> {
         // The faults of this read stand ahead of the catalog's crash and the selector's errors.
-        // The lanes come from the selector's read.
+        // The lanes and the declaration come from the strict read behind it.
         let inventory = path(top, INVENTORY);
         let first = read_json_within(&inventory, Link::Refused, READ_LIMIT, NUMBER_BYTES)?;
         for (_, declared) in members(member(&first, "qualified")?)?.iter() {
             members(declared)?;
         }
-        read_strict(top, INVENTORY, |file| bounded(file, bound))?;
+        let strict = read_strict(top, INVENTORY, |file| bounded(file, bound))?;
         let catalog = read_strict(top, CATALOG, limited)?;
         let fault = |error| match error {
             crate::selector::Error::Refused(refusal) => Fault::new("Refusal", refusal.to_string()),
             crate::selector::Error::Fault(reason) => Fault::new("ValueError", reason),
         };
-        let committed = selector(
+        let Committed { registry, .. } = selector(
             &path(top, INVENTORY),
             &path(top, REGISTRY),
             &path(top, CATALOG),
         )
         .map_err(fault)?;
-        drop(committed.catalog);
+        if let Some(problem) = check_inventory(&strict).map_err(fault)? {
+            let words = text!("malformed inventory ", inventory, ": ", problem);
+            return Err(Fault::new("Refusal", words));
+        }
         let Lanes {
             fuzz,
             tests: qualified,
-        } = qualified_lanes(&committed.inventory);
+        } = qualified_lanes(&strict);
         let records = admitted(&catalog, &fuzz);
-        let inventory =
-            declare(&committed.inventory, &committed.registry, &records).map_err(fault)?;
+        let inventory = declare(&strict, &registry, &records).map_err(fault)?;
         Ok(Self {
             top,
             quint: Runner::new(Starts::own(top)),
             declaration: QuintDeclaration::new(top),
             catalog,
-            committed: committed.inventory,
+            committed: strict,
             inventory,
             fuzz,
             qualified,
