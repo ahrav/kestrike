@@ -12,8 +12,8 @@ use super::history::History;
 use super::obligation::Obligation;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
-    COVERED_END, COVERED_HIT, COVERED_RESTORE, Fault, LIVE_ONLY, LOST, REVOKED, STALE, UNCAPTURED,
-    UNSAMPLED, definition,
+    COVERED_END, COVERED_HIT, COVERED_RESTORE, Fault, LIVE_ONLY, LOST, NO_ORDER, REVOKED, STALE,
+    UNCAPTURED, UNSAMPLED, definition,
 };
 use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
@@ -136,7 +136,7 @@ fn hold(named: &[Named]) -> usize {
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    assert_eq!(hold(NAMED), 18);
+    assert_eq!(hold(NAMED), 19);
 }
 
 #[test]
@@ -190,14 +190,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_745,
-        wrong_passes: 1_265,
+        histories: 4_778,
+        wrong_passes: 1_266,
         wrong_failures: 326,
-        other_rule: 310,
-        other_row: 113,
-        other_key_rule: 147,
+        other_rule: 311,
+        other_row: 114,
+        other_key_rule: 153,
         orders_part: 0,
-        orders_differ: 67,
+        orders_differ: 68,
     };
     assert_eq!(counts, registered);
 }
@@ -279,6 +279,9 @@ const NAMED: &[Named] = &[
     ("(1x* B1? (2A2? )1 )2 hB x2? 0<A T<0", PASS, 0, SAME),
     // The publication fails and not the fill, though the two are one operation.
     ("fA x* pA1", REVOKED, 3, SAME),
+    // Rows that order themselves in a circle: real time has the first sample first,
+    // and the clock has the second.
+    ("m@2 m@1", NO_ORDER, 1, OTHER),
     // A sample that fits one tenure's clock alone.
     ("A1w? 0<A fA (1pA2?~@5 T<0 )1 0'm@3", PASS, 0, PARTS),
     ("A1w? 0<A fA (1pA2?~@5 T<0 )1 0'm@3 rA", LIVE_ONLY, 8, PARTS),
@@ -316,6 +319,9 @@ const NAMED: &[Named] = &[
     ("A1w C2 0<A 0<C T<0 (1eA rC B3 )1", PASS, 0, SAME),
     ("A1w C2 0<A 0<C T<0 (1eA rC )1", PASS, 0, SAME),
     ("A1 C2 0<A 0<C T<0 (1neA rC )1", LOST, 3, SAME),
+    // Each key has a legal order of its own, and the restore of C stands at two
+    // places in them.
+    ("A1w C2 0<A 0<C T<0 eC (1rC hC eA )1", PASS, 0, SAME),
     // An attempt invoked behind the capture, or held behind it by a sample.
     ("A1? 0<A x1 T<0 A2? m", PASS, 0, PARTS),
     ("A1? 0<A T<0 A2? m", LOST, 2, SAME),

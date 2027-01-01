@@ -74,6 +74,12 @@
 //! serves the covered version, which fails by a rule of the key model, and the
 //! one with an unrecorded successor, which reads no verdict.
 //!
+//! Two keys are judged apart, each by a legal order of its own rows, so one restore
+//! may stand at two places in the orders of two keys.
+//! `A1w C2 0<A 0<C T<0 eC (1rC hC eA )1` passes for each: A's order has the eviction
+//! of A ahead of the restore, and C's has the restore ahead of the hit, which
+//! answered ahead of that eviction. No one order holds both.
+//!
 //! Outside this judge: a drop of a cut, a refused load, a cold start, an
 //! activation of a cut that no row recorded, a delivery, a fact row, a close, a
 //! slot's release and rows of several clients.
@@ -109,7 +115,9 @@ pub(super) const REVOKED: &str = "a fill revoked by an invalidation or a tenure 
 const UNFILLED: &str = "a publication without an acknowledged fill";
 const TWICE: &str = "a publication label was published twice";
 const LATE_PUBLICATION: &str = "a publication at or past its deadline";
-const NO_ORDER: &str = "no legal order of the key's operations";
+/// No order places every row: the rows order themselves in a circle, as where a
+/// lookup that answered ahead of another read a later second of one clock.
+pub(super) const NO_ORDER: &str = "no legal order of the key's operations";
 
 /// A rule that an order breaks at the row of `op` and `kind`, since a fill and its
 /// publication are rows of one operation. `at` places it: the ordinal at which
