@@ -188,6 +188,10 @@ pub(super) enum Plant {
     RestedUndrained,
     /// The rekey asks and commits each client ahead of the next one's check.
     ClientByClient,
+    /// The poll that withholds an endpoint's session shows the endpoint an unrouted refusal.
+    WithheldShown,
+    /// A purge's question shows the first endpoint of its slot that does not hold the route, and no other.
+    FirstStandbyAlone,
 }
 
 thread_local! {

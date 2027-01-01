@@ -2267,6 +2267,14 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         }
     }
 
+    /// What a fresh process wrote, its standard output before its standard
+    /// error. A refusal goes to standard error, while a failed case, a
+    /// diverged replay and a census with problems go to standard output.
+    fn both_streams(ran: &std::process::Output) -> String {
+        let [out, err] = [&ran.stdout, &ran.stderr].map(|bytes| String::from_utf8_lossy(bytes));
+        format!("{out}{err}")
+    }
+
     /// A fresh-process case's fixture: the worker's own executable and an
     /// empty scratch directory beside it, named for the case and this
     /// process and removed when the fixture drops. The executable's path
@@ -2560,8 +2568,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 || (name == "repeated" && target.exists())
             {
                 return Err(format!(
-                    "a {name} index line replayed with {}: {stderr}",
-                    ran.status
+                    "a {name} index line replayed with {}: {}",
+                    ran.status,
+                    both_streams(&ran)
                 ));
             }
         }
@@ -2593,8 +2602,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 || target.exists()
             {
                 return Err(format!(
-                    "a manifest changed to {to} replayed with {}: {stderr}",
-                    changed.status
+                    "a manifest changed to {to} replayed with {}: {}",
+                    changed.status,
+                    both_streams(&changed)
                 ));
             }
         }
@@ -2640,8 +2650,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             || halted.join("end").exists()
         {
             return Err(format!(
-                "a session within {bytes} bytes exited {} with {kept:?} windows: {stderr}",
-                stopped.status
+                "a session within {bytes} bytes exited {} with {kept:?} windows: {}",
+                stopped.status,
+                both_streams(&stopped)
             ));
         }
         let (refused, target) = replay(&halted, "halted-replay")?;
@@ -2651,8 +2662,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             || target.exists()
         {
             return Err(format!(
-                "an incomplete session replayed with {}: {stderr}",
-                refused.status
+                "an incomplete session replayed with {}: {}",
+                refused.status,
+                both_streams(&refused)
             ));
         }
         let upload = dir.join("upload.manifest");
@@ -2758,7 +2770,11 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 || fresh.exists()
                 || snapshot(&original)? != before
             {
-                return Err(format!("{name} ran with {}: {stderr}", ran.status));
+                return Err(format!(
+                    "{name} ran with {}: {}",
+                    ran.status,
+                    both_streams(&ran)
+                ));
             }
         }
         let bundled = scratch.run(&[
@@ -2776,8 +2792,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             || fresh.exists()
         {
             return Err(format!(
-                "a session beside --bundle ran with {}: {stderr}",
-                bundled.status
+                "a session beside --bundle ran with {}: {}",
+                bundled.status,
+                both_streams(&bundled)
             ));
         }
         let both = scratch.run(&[
@@ -4211,8 +4228,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 || dir.join("no-siblings").exists()
             {
                 return Err(format!(
-                    "--siblings {count} exited {}: {error}",
-                    refusal.status
+                    "--siblings {count} exited {}: {}",
+                    refusal.status,
+                    both_streams(&refusal)
                 ));
             }
         }
@@ -4252,8 +4270,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             let error = String::from_utf8_lossy(&refused.stderr).into_owned();
             if refused.status.code() != Some(REFUSED) || !error.contains(said) {
                 return Err(format!(
-                    "{name} {suffixes} into {output} exited {}: {error}",
-                    refused.status
+                    "{name} {suffixes} into {output} exited {}: {}",
+                    refused.status,
+                    both_streams(&refused)
                 ));
             }
             if output != "first" && dir.join(output).exists() {
@@ -4385,8 +4404,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             let error = String::from_utf8_lossy(&refused.stderr).into_owned();
             if refused.status.code() != Some(REFUSED) || !error.contains(said) {
                 return Err(format!(
-                    "{name} into {output} exited {}: {error}",
-                    refused.status
+                    "{name} into {output} exited {}: {}",
+                    refused.status,
+                    both_streams(&refused)
                 ));
             }
         }
@@ -4399,8 +4419,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             || !error.contains("suffix fork 1 refused: Host(\"a planted refusal\")\n")
         {
             return Err(format!(
-                "the nested-fork controls exited {}: {error}",
-                controls.status
+                "the nested-fork controls exited {}: {}",
+                controls.status,
+                both_streams(&controls)
             ));
         }
         println!(
@@ -4555,9 +4576,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         .enumerate()
         {
             let output = format!("refused-{at}");
-            let (code, _, error) = run(form, extra, &output)?;
+            let (code, text, error) = run(form, extra, &output)?;
             if code != Some(REFUSED) || !error.contains(said) || dir.join(&output).exists() {
-                return Err(format!("{form:?} exited {code:?}: {error}"));
+                return Err(format!("{form:?} exited {code:?}: {text}{error}"));
             }
         }
         let recorded = std::fs::read(dir.join("c4.bundle")).map_err(|e| e.to_string())?;
@@ -5087,8 +5108,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             let error = String::from_utf8_lossy(&replayed.stderr).into_owned();
             if replayed.status.code() != Some(code) || !error.contains(said) {
                 return Err(format!(
-                    "the {name} bundle exited {}: {error}",
-                    replayed.status
+                    "the {name} bundle exited {}: {}",
+                    replayed.status,
+                    both_streams(&replayed)
                 ));
             }
         }
@@ -5383,8 +5405,9 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             let error = String::from_utf8_lossy(&replayed.stderr).into_owned();
             if replayed.status.code() != Some(code) || !error.contains(said) {
                 return Err(format!(
-                    "the {name} bundle exited {}: {error}",
-                    replayed.status
+                    "the {name} bundle exited {}: {}",
+                    replayed.status,
+                    both_streams(&replayed)
                 ));
             }
         }

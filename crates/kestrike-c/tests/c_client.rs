@@ -17,7 +17,8 @@
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
 //! stand-in's script gives. The exercise's case, the sessions' case, the
-//! put's case, the unread session's case and the late wake's case run
+//! fill set's case, the put's case, the unread session's case and the late
+//! wake's case run
 //! the request steps over the stand-in's scripted owner, which keeps what a
 //! put published and takes an owner change between two lines, and the
 //! exercise's case has the hosted program's `check requests` read the
@@ -1598,23 +1599,25 @@ mod program {
     /// reads it: the get fails, since an object put from the change on is
     /// one the owner holds. A put at another endpoint than the put before
     /// it shows a change though its own session was not read alike twice:
-    /// behind a takeover under the act `moved`, and under a limit of 12 ms,
-    /// which leaves no rest behind its second attempt, whose end stands
-    /// 7 ms into the step, the status states that put
-    /// with no session, the get behind it passes every miss of what stood
-    /// ahead of it, and `first_hit_us` is 20,000. A put whose submit is
-    /// refused then takes that figure out of the status, as a put that
-    /// publishes does.
+    /// behind a whole fill and a takeover under the act `moved`, and under
+    /// a limit of 12 ms, which leaves no rest behind its second attempt,
+    /// whose end stands 7 ms into the step, the status states that put with
+    /// no session, the get behind it passes every miss of what stood ahead
+    /// of it, that fill's four among them, and `first_hit_us` is 20,000. A
+    /// put whose submit is refused then takes that figure out of the status,
+    /// as a put that publishes does.
     ///
     /// The case rejects a session read behind the completion alone, a put
     /// that is put again behind such a read where its limit leaves no time
     /// for the rest, a
     /// change read against an owner that was not read, on either side, at
     /// one endpoint, a change that asks both sessions read where the
-    /// endpoints differ, a change read from the nonce or the endpoint
-    /// alone, a get that passes a miss of the fill set or of a put with no
-    /// change seen, the miss of a put from the change on, or the miss of an
-    /// object by its first place alone, a get that is offered again behind
+    /// endpoints differ, a start that forgets the fill ahead of such a
+    /// change only where the new session was read, a change read from the
+    /// nonce or the endpoint alone, a get that passes a miss of the fill set
+    /// or of a put with no change seen, the miss of a put from the change on,
+    /// or the miss of an object by its first place alone, a get that is
+    /// offered again behind
     /// the 5 ms of a put's rest, a `first_hit_us` that the next put leaves
     /// standing, whether it publishes or not, or a later get counts anew,
     /// and an instant that a get with no object read leaves for the next
@@ -1786,6 +1789,10 @@ mod program {
                     us(12)
                 ),
             ),
+            said(
+                "fill --seed 7 --limit-ms 1000",
+                format!("ok {stored} us={}", us(4)),
+            ),
             said("!takeover moved", String::new()),
             within(8, 2, 12),
             said(get, format!("ok get={last} us={}", us(13))),
@@ -1801,6 +1808,154 @@ mod program {
             said(
                 "status",
                 format!("ok {stored} get={last} {kept},109.9:RefusedInvalid {owners}"),
+            ),
+        ];
+        replied(&scene, &script);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// Which misses of the fill set a `get` passes behind an owner change,
+    /// over the stand-in's scripted owner in one `serve` of two peers, each
+    /// reply written by hand as in the exercise's case. The act `gets` makes
+    /// the first get of a walk, which reads the fill set's first object,
+    /// miss at an owner that holds it.
+    ///
+    /// Behind a takeover that a put met, the owner holds that put's object
+    /// alone, and the get passes the set's four misses. A fill of which one
+    /// put failed is no proof, and the get passes the miss of that object. A
+    /// fill then publishes the whole set there, and the get fails on one
+    /// miss. A further fill of which one put failed changes nothing, and the
+    /// get fails on that miss again. The fill of seed 7 is no proof for
+    /// another seed: a get of seed 8 passes its four misses. Behind a fill of
+    /// seed 8 the same get fails on one miss, and the get of seed 7 passes
+    /// it, since the last fill that passed whole is the one that counts.
+    /// The shard then moves again, a fill publishes the set at the new owner
+    /// and a put behind that fill shows the change: the start sees a change
+    /// by a put alone, so the fill stands ahead of it, and the get passes the
+    /// miss. Last, a fill of seed 7 publishes the set behind that change and
+    /// a put publishes at the same owner, and the get fails on one miss of
+    /// the set and reads that put's object whole. A fill of seed 8 of which
+    /// one put failed changes nothing, and the get fails on that miss again.
+    /// Neither does a put at the same endpoint whose session was not read
+    /// alike twice, under the act `moved` and a limit of 6 ms, which leaves
+    /// no time for a further attempt: it shows no change, and the get fails
+    /// on that miss once more.
+    ///
+    /// The case rejects a start that passes each miss of the fill set once
+    /// it saw a change, one that keeps a fill behind a later change, one that
+    /// keeps a fill that failed, one that a failed fill, of the same seed or
+    /// of another, makes forget the fill ahead of it, one that forgets the
+    /// fill at each put, or at a put whose session it did not read, and one
+    /// that keeps that a fill passed and not its seed.
+    #[test]
+    fn a_get_passes_no_miss_of_a_fill_set_that_a_fill_published_behind_the_change() {
+        let scene = Scene::made();
+        let fill = |seed: u8| format!("fill --seed {seed} --limit-ms 1000");
+        let get = |seed: u8| format!("get --seed {seed} --limit-ms 1000");
+        let read = |place: u8| complete(&scene.own, 100 + place, 9, 30_000);
+        let us = |count: usize| vec!["1000"; count].join(",");
+        let each = |seed: u8, ending: &str| {
+            let stated = |number: u8| format!("{number}.{seed}:{ending}");
+            (1..=4).map(stated).collect::<Vec<_>>().join(",")
+        };
+        // The fill set of a seed as a walk reads it whose first get misses.
+        let lost = |seed: u8| {
+            let bodies = [(2, 15_743), (3, 200_000), (4, 241_011)];
+            let whole = |(number, body)| complete(&scene.own, number, u32::from(seed), body);
+            let behind = bodies.map(whole).join(",");
+            format!("1.{seed}:Missing:-,{behind}")
+        };
+        let said = |line: &str, reply: String| (line.to_owned(), reply);
+        let published = |place: u8, attempts: u8| {
+            let line = format!("put --seed 7 --cycle 2 --place {place} --limit-ms 1000");
+            let reply = format!("ok put=10{place}.9:Published us=1000 attempts={attempts}");
+            (line, reply)
+        };
+        let filled = |seed: u8| {
+            let reply = format!("ok fill={} us={}", each(seed, "Published"), us(4));
+            (fill(seed), reply)
+        };
+        let put = format!("100.9:Missing:-,{}", read(1));
+        let got = |verdict: &str, seed: u8, set: String| {
+            let reply = format!("{verdict} get={set},{put} us={}", us(6));
+            (get(seed), reply)
+        };
+        let fails = "failed code=check:get";
+        let missed = || said("!gets:missing,read", String::new());
+        let cut = || said("!puts:failed,published", String::new());
+        let unfilled = |seed: u8| {
+            let rest = [2, 3, 4].map(|number| format!("{number}.{seed}:Published"));
+            let set = format!("1.{seed}:Failed,{}", rest.join(","));
+            let reply = format!("failed code=check:fill fill={set} us={}", us(4));
+            (fill(seed), reply)
+        };
+        // The get of seed 7 behind the last change and the put behind its fill.
+        let unmoved = || {
+            let puts = format!("100.9:Missing:-,101.9:Missing:-,{},{}", read(2), read(3));
+            let reply = format!("{fails} get={},{puts} us={}", lost(7), us(8));
+            (get(7), reply)
+        };
+        let script = [
+            published(0, 1),
+            said("!takeover", String::new()),
+            published(1, 2),
+            got("ok", 7, each(7, "Missing:-")),
+            cut(),
+            unfilled(7),
+            got("ok", 7, lost(7)),
+            filled(7),
+            missed(),
+            got(fails, 7, lost(7)),
+            cut(),
+            unfilled(7),
+            missed(),
+            got(fails, 7, lost(7)),
+            got("ok", 8, each(8, "Missing:-")),
+            filled(8),
+            missed(),
+            got(fails, 8, lost(8)),
+            missed(),
+            got("ok", 7, lost(7)),
+            said("!takeover", String::new()),
+            said(
+                "miss --seed 7 --limit-ms 1000",
+                "failed code=check:miss miss=255.7:Failed us=1000".to_owned(),
+            ),
+            filled(7),
+            published(2, 1),
+            missed(),
+            said(
+                &get(7),
+                format!(
+                    "ok get={},100.9:Missing:-,101.9:Missing:-,{} us={}",
+                    lost(7),
+                    read(2),
+                    us(7)
+                ),
+            ),
+            filled(7),
+            published(3, 1),
+            missed(),
+            unmoved(),
+            cut(),
+            unfilled(8),
+            missed(),
+            unmoved(),
+            said("!moved gets:missing,read", String::new()),
+            said(
+                "put --seed 7 --cycle 2 --place 4 --limit-ms 6",
+                "ok put=104.9:Published us=1000 attempts=1".to_owned(),
+            ),
+            said(
+                &get(7),
+                format!(
+                    "{fails} get={},100.9:Missing:-,101.9:Missing:-,{},{},{} us={}",
+                    lost(7),
+                    read(2),
+                    read(3),
+                    read(4),
+                    us(9)
+                ),
             ),
         ];
         replied(&scene, &script);

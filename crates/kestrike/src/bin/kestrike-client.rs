@@ -522,10 +522,12 @@
 //!   under another owner boot nonce or under another tenure than the put
 //!   before it, a get of an object put ahead of that change, the fill set
 //!   among them, passes as `Missing` as well: a cold owner holds nothing
-//!   an earlier tenure held. Each object put from the change on must read
-//!   exact at each place of the walk it stands at, a place of before the
-//!   change among them, and every other ending, and other bytes, fail the
-//!   step.
+//!   an earlier tenure held. The fill set must read exact again where the
+//!   last `fill` that passed was of the `get`'s seed and ran behind the
+//!   `put` that showed the change. Each object put from the change on must
+//!   read exact at each place of the walk it stands at, a place of before
+//!   the change among them, and every other ending, and other bytes, fail
+//!   the step.
 //! - `miss` reads the key no step puts and passes only where its get ended
 //!   `Missing`, which the owner decided: an expiry, a refusal and a failure
 //!   are no miss.
@@ -644,7 +646,9 @@
 //! generation first and then epoch. Of the gets they ask what a cold
 //! owner gives: the last put's object `Complete` with its digest at each
 //! place it stands in the get fact, and each
-//! other object so or `Missing`. So under an event arm `ok` is true only
+//! other object so or `Missing`. A status does not say whether its `fill`
+//! ran behind the change, so the check passes a miss of the fill set that
+//! the word `get` fails. So under an event arm `ok` is true only
 //! where the start's last put was published by the owner the arm names,
 //! under a tenure above that of the put before it, and a get returned
 //! that put's bytes. The check reads the client's facts alone: what the

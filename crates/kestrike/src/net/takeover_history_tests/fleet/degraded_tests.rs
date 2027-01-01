@@ -366,14 +366,13 @@ fn exact(report: &Report) {
 }
 
 /// H5, standby of s2 and s4, crashes; once the loop reserved a replacement standby, zone 1's control plane goes
-/// down, and H0 crashes inside the outage. While the plane is down at least one standby the volume
-/// records enroll takes one of H0's shards over through the hosts' own detectors and the store, and neither lost
-/// host takes a shard over. The zone loop ticks inside the outage, its status reads its instance and volume
-/// listings incomplete on every tick, it names `LossUnconfirmed` for s2's need on a tick inside the outage, plans
-/// no step but the release of a census slot whose host took its shard over, sends no call, designates no host, and
-/// takes one instance listing and one volume listing a tick; no attach, detach or create reaches the zone double,
-/// and the census keeps every entry except a slot whose host became the shard's owner. The first recovery window
-/// holds the listings of one tick.
+/// down, and H0 crashes inside the outage. No takeover returns its session while the plane is down: each takeover of
+/// H0's shards waits for the fence's mark of H0's entry, which the loop writes once the heal completes its listings.
+/// A takeover follows the heal, and neither lost host takes a shard over. The zone loop ticks inside the outage, its
+/// status reads its instance and volume listings incomplete on every tick, it names `LossUnconfirmed` for s2's need
+/// on a tick inside the outage, plans no step, sends no call, designates no host, and takes one instance listing and
+/// one volume listing a tick; no attach, detach or create reaches the zone double, and the census keeps every entry.
+/// The first recovery window holds the listings of one tick.
 /// After the heal the loop attaches a fresh host for s2, which takes it over warm, designates a standby for each
 /// other need, and every shard ends served with an enrolled standby within the settle bound. Every tick of the run
 /// sends on each record exactly the requests of its survey and of its plan's steps, the reserve, record-attach,
@@ -1963,8 +1962,8 @@ fn enroll_outage_controls(report: &Report, (detach, release): (usize, usize), bo
 /// tick's plan that no outcome row of the reconcilers' log bears out fails the unplanned rule, with its census read
 /// counted in the tick and the window. A count row with more stopped requests than reads and writes fails its
 /// bound. The deferred witness reads the charged reconciler's tick rounds, the takeover witness of a control-plane
-/// outage the zone's owners at its two readings with the shards' record histories, and the release witness of the
-/// stuck enrollment the ticks' rounds.
+/// outage the zone's owners at its heal and at the run's end with the shards' record histories, and the release
+/// witness of the stuck enrollment the ticks' rounds.
 #[test]
 fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_reconcilers_log() {
     let texts = [
@@ -2060,9 +2059,9 @@ fn a_dependency_fault_report_is_bound_to_its_script_its_logged_ticks_and_the_rec
     counted.degraded.delayed = 1;
     assert!(!deferred(&counted));
 
-    // The takeover witness of a control-plane outage reads the zone's owners at the outage's two readings and the
-    // shards' record histories: one more takeover than shards that changed owner, and a count with no changed
-    // owner, reach none.
+    // The takeover witness of a control-plane outage reads the zone's count of takeovers and its owners at the heal
+    // and at the run's end, and the shards' record histories: one more takeover than shards that changed owner, and a
+    // count with no changed owner, reach none.
     let took = |report: &Report| {
         let witnesses = oracles::plane_witnesses(report);
         witnesses.contains(&(true, oracles::PLANE_TAKEOVER))
