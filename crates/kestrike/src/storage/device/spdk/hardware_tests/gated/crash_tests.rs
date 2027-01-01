@@ -2020,8 +2020,11 @@ fn behind_a_kill<T: Send>(cycle: &Cycle, commands: impl FnOnce() -> T + Send) ->
 
 /// `cold` writes the records of start `ordinal` again as those of a cold open that owes no warm one: the open
 /// record reads cold, and the gated start's record names no checkpoint. It changes those two records and no
-/// other file of the state directory. A case calls it in the tenure of that
-/// start, whose owner serves on as it opened, so each filled key hits unless the case's connection answers
+/// other file of the state directory, and holds that by the bytes of each other file but the status
+/// record of that start, which its owner writes again while it serves. A case calls it in the tenure of that
+/// start. It waits for the owner's socket to take a dial ahead of its writes: the owner holds its open record
+/// to the bytes that it wrote until it has announced the open, and it binds its socket behind that. The owner
+/// serves on as it opened, so each filled key hits unless the case's connection answers
 /// otherwise. Behind such an open the standing check refills each first miss of a filled key, as it does
 /// behind a recovery that opened cold. The rig itself gives no such open behind a kill: its second open is
 /// warm, and over a device that holds none of the first tenure's bytes it is refused. What a case over this
@@ -2031,11 +2034,28 @@ fn cold(exercise: &Exercise, ordinal: u64) {
     use super::super::cell::rules::OPENED_COLD;
     let (dir, base) = (exercise.base.state.as_path(), &exercise.base);
     let changed = ["open", "gated"].map(|kind| record_name(kind, ordinal));
-    // Each other regular file of the directory with its bytes. The owner's socket is no file, and it can
-    // appear while the helper runs: a case's commands start once the open record stands.
+    // A case's commands start once the open record stands, and the owner then still holds that record to its
+    // own bytes: it has announced the open once its socket takes a dial.
+    let begun = Reading::now();
+    let mut serves = commands::answering(dir);
+    while serves != Ok(true) && begun.elapsed() < SPAN {
+        std::thread::sleep(Duration::from_millis(1));
+        serves = commands::answering(dir);
+    }
+    assert_eq!(
+        serves,
+        Ok(true),
+        "premise: the owner of start {ordinal} serves"
+    );
+    // The serving owner's own record of its link's status, with its staging name: the owner writes that record
+    // again while it serves, at its own times.
+    let owners = record_name(super::status::STATUS, ordinal);
+    let owners = [format!("{owners}.tmp"), owners];
+    // Each other regular file of the directory with its bytes.
     let others = || {
         let mut entries: Vec<(String, Vec<u8>)> = (std::fs::read_dir(dir).unwrap())
             .map(|entry| entry.unwrap())
+            .filter(|entry| !owners.iter().any(|name| entry.file_name() == name.as_str()))
             .filter(|entry| {
                 !changed
                     .iter()
@@ -2069,7 +2089,7 @@ fn cold(exercise: &Exercise, ordinal: u64) {
     assert_eq!(
         others(),
         before,
-        "the two records of start {ordinal} change, and every other file keeps its bytes"
+        "the two records of start {ordinal} change, and every other file but the owner's status keeps its bytes"
     );
     let read = super::super::cell::exercise::opening(dir, ordinal, base);
     let read = read.unwrap().map(|(opening, _)| opening.open);
