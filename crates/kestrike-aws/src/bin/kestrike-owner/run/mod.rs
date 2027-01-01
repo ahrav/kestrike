@@ -71,9 +71,14 @@
 //! - The library writes each open's line, once, to the handoff in front of standard output; the binary formats
 //!   no open. A refused open's line stands ahead of the stop, and the run's end drains the handoff, so the
 //!   journal of the process's standard output holds one line for each open.
-//! - This build runs no standby's wait. A host the records name standby ends its run at the wait's first view
-//!   period, ahead of its first role read, with the status of a waiting role and one line on standard error
-//!   that says so; a host in no role the incarnation function runs ends with the same status.
+//! - A host the records name standby runs its wait until its pair in the volume record states the limits of this
+//!   plan's storage, three role reads at the most, and the run then ends with the status of a waiting role and one
+//!   line on standard error that says what the pair states (`tenure`, STANDBY-STATES-THEN-ENDS). Such a start can
+//!   enroll a pair for a live attach that has none, writes the shard record back once with its own bytes and
+//!   publishes the wait's statuses. It serves nothing and takes no shard over, and it refuses the takeover that
+//!   the mark of a removed owner starts. A host in no role the incarnation function runs ends with the same
+//!   status. A store whose shard record names this host neither owner nor standby is refused ahead of the
+//!   bring-up, with status 1 (`first_records`).
 //! - A mark that this start laid is lifted behind a proven stop of this process alone. A mark of the running
 //!   boot that an earlier process left is lifted by a start's proof of a quiet controller (`quiet_boot`),
 //!   which ends that start, and a mark of another boot by the admission that reads it stale. The run reads
@@ -87,14 +92,15 @@
 //!   status period, and a relay on a thread of its own, placed on the recovery CPUs, takes each status of
 //!   the link's cell and writes it to that descriptor as one frame of the link codec, whole or not at all:
 //!   the `Starting` status first, which the incarnation waits a status period at the most for the relay to
-//!   take; then the tenure's statuses and a park's; and last each status the cell still holds at the
-//!   incarnation's end and the final status the incarnation returned unpublished (`tenure`). A run with no
+//!   take; then the tenure's statuses, a standby's wait's or a park's; and last each status the cell still holds
+//!   at the incarnation's end and the final status the incarnation returned unpublished (`tenure`). A run with no
 //!   status descriptor publishes to a cell that nothing takes from, and its tenure publishes no status.
 //! - The statuses stand in one table (`exits`), which the usage text prints.
 //!
 //! What this build leaves out: a link to a host agent (the statuses go to a supervisor's pipe alone, and the
-//! link's inbox takes no message), the standby's wait, and a retirement intake that keeps a
-//! request: the run's intake refuses a restart's request to retire, and the run drops it with the incarnation's
+//! link's inbox takes no message), a standby's wait past its statement, the takeover, and a retirement intake
+//! that keeps a request: the run's intake refuses a restart's request to retire, and the run drops it with the
+//! incarnation's
 //! end. No peer of a restart is bound, since the lookup of a standby's instance answers none. The two record
 //! files of the state directory are the supervisor's (the module `supervise`), which takes each open's line from
 //! this run's standard output, and reads this run's status against the table of `exits` (`exits::exited`).

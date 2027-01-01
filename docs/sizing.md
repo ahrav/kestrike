@@ -979,12 +979,16 @@ The 21 pages are the arena's alone. The native environment takes hugepages
 beyond them, and no document states their count for an owner's host;
 [Hugepages](client-host.md#hugepages) says the same of a client's host.
 
-No program runs a standby's wait today. A lab build of `kestrike-owner`
-whose records name its host standby, or name it in no role, ends with exit
-status 7 (`crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs`). The
+No program keeps a standby waiting today. A lab build of `kestrike-owner`
+whose records name its host standby can write that host's limits into its
+pair and ends with exit status 7, and its last line says whether the pair
+states them. One whose records name its host in no role states nothing:
+it ends with status 1 where the check of the store refuses its records,
+and with status 7 where its wait reads that it holds no role
+(`crates/kestrike-aws/src/bin/kestrike-owner/run/exits.rs`). The
 list is what the host composition gives a waiting standby
-(`crates/kestrike/src/host/mod.rs`), whose wait runs in the crate's test
-builds.
+(`crates/kestrike/src/host/mod.rs`), whose whole wait runs in the crate's
+test builds.
 
 A directory's `host_roles_max` bounds the roles of one host, its owned shards
 and its standby entries together. `HOST_ROLES_MAX` gives it as 10, and

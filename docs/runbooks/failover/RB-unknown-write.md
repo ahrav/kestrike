@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 58 |
+| Revision | 59 |
 | Status | DRAFT |
 | Outcome | The operator knows which tenure the shard record names, and the writer reaches the step that record decides: its same-host restart when its next incarnation reads its volume active and itself owner at `E > 0`, or its standby wait on that volume when it still reads the predecessor owner and itself standby after a takeover write; after a transfer write the target that reads itself owner on the active volume reaches its restart on rerun, or the withdrawn owner's transfer calls for one rerun if a view issued after the unknown outcome still names its tenure (the next incarnation reads its role again); a fresh acquisition's unknown bump on a shard record of shared reach is handed to [RB-retirement](RB-retirement.md) while its request covers the record's tenure; on a shard record of single reach (`Reach::Instance` or `Reach::Attached`) it opens no retirement, and the writer reaches its fresh acquisition again on a rerun as owner of the active volume at `E = 0`, continues a fresh acquisition on its own acknowledged bump to `E = 1` while that incarnation runs, or reaches its same-host restart on a new incarnation as owner of the active volume at `E > 0`; where step 3 cannot compare the held bump, the recorded owner's entry passes step 4's serving check; or step 3 records its later-tenure deviation and stops, or the procedure stops at the indicated handoff or escalation, including the [recovery blocker procedure](RB-blocker.md). The operator retries no write. |
 | Applies to / excludes | A restart's attempt bump or closing write, a takeover's compare-and-swap, a fresh first acquisition's writes or a planned transfer write that the store client returned as unknown: its reply was lost or timed out, the store throttled it, or a later request of the same write was refused or not sent behind one that was throttled or had no answer. Also the one record read for a denied call that RB-blocker refers here: its writer and the write's outcome stay unknown. Excludes a write that the store client returned as refused (see [RB-hold-store](RB-blocker.md#a-restart-held-on-a-store-error)); a refusal of one request behind an earlier one of the same write is no such return. |
@@ -45,8 +45,9 @@ acts on that rule without an operator:
 The owner process starts these sequences: `recover` in `host/recover.rs` runs the restart or the fresh acquisition
 by the role it read, and `stand_by` runs a waiting host's takeover. Outside test code one program calls the two,
 through `incarnate`: a lab build of `kestrike-owner`, by its word `run`. It runs the restart
-and the fresh acquisition. It runs no takeover: on a host that the records name standby, its run ends with status 7
-ahead of the wait's first role read. A lab run that ends on a store reply of unknown outcome ends with status 9, and
+and the fresh acquisition. It runs no takeover: on a host that the records name standby, its run on an `ebs` plan can
+write the limits of that plan into the host's pair, and its last line, at status 7, says whether the pair states
+them. A lab run that ends on a store reply of unknown outcome ends with status 9, and
 the next start waits for a person's `reset` ([RB-activation](RB-activation.md)). The `reset` empties the store's
 records, so no start behind it reads the record of the unknown write.
 

@@ -16,10 +16,11 @@
 //! own stop, where one runs, takes the driver or the fencer's table it is handed, or the handle of the
 //! withheld attach where it is handed the transport alone, as ahead of an exit's park, or in the custody
 //! of a connect that ran and refused, and leaves the
-//! stopped controller in the stage's place. A stop that stays unproven there keeps the process in the stop
+//! stopped controller in the stage's place. The wait of a waiting role stops the handle of the withheld attach
+//! the same way, ahead of its first status. A stop that stays unproven there keeps the process in the stop
 //! itself and never comes back to the release. Where no stop of the incarnation ran, as behind a bring-up
-//! that ended ahead of its body or a standby's run that returned its transport, the handle is still the
-//! stage's, and the stage stops it where the release asks for its proof. That stop, where it stays
+//! that ended ahead of its body or an incarnation that ended ahead of its connect with no park, the handle is
+//! still the stage's, and the stage stops it where the release asks for its proof. That stop, where it stays
 //! unproven, is returned to the release as the stage's refusal, which ends the release there with the port
 //! running or stopped as it stands, every pool allocated and the arena mapped, and `run` then keeps the
 //! process. The release detaches the stopped controller against the proof of the registration's undo.
@@ -85,6 +86,17 @@ impl<'l> Stage<'l> {
         let value = body(&pending);
         self.pending.set(Some(pending));
         Some(value)
+    }
+
+    /// Whether this start's withheld attach stands: the volume is attached to this host. The attach identified the
+    /// controller as the one of the mapped device entry, and the controller stays attached behind its stop, until
+    /// the release detaches it. It says nothing of a driver: a stopped controller takes no command. A waiting
+    /// role's wait asks it ahead of an enrollment.
+    pub(crate) fn stands_attached(&self) -> bool {
+        let stopped = self.stopped.take();
+        let stands = stopped.is_some();
+        self.stopped.set(stopped);
+        stands
     }
 
     /// Stops what `handed` holds to its proven stop and keeps the stopped controller for the release.
