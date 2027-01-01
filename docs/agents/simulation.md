@@ -811,10 +811,12 @@ product's fence and END-self as one of the preservation model alone, which
 device unit that the test changed or the whole volume. A successor's report of
 what it lost excuses nothing. A bootstrap read that the harness answers with
 success and other bytes (`Lie`) is such a fault with the media unchanged: its row
-names the unit that the read lied about and stands behind the activation of the
-tenure that took the lie, so it excuses no loss of an earlier tenure. Where a
-load refuses a whole cut on a damaged journal history, a refusal row for each
-journal block that the load read and a recorded fault names excuses the members
+names the unit that the read lied about, begins ahead of the activation of the
+tenure that took the lie and ends behind it under that tenure's tag, so it excuses
+no loss of an earlier tenure. Where a
+load refuses a whole cut on damage, a refusal row for each
+journal block that the load read and a recorded fault names, or for each data unit
+of a checkpoint none of whose data units was whole, excuses the members
 of that cut (`report_match::Load::refused_on` states the conditions).
 
 **The judges.** `World::judged` runs four judgments in this order, and its
@@ -825,6 +827,8 @@ documentation states what each returns and where it panics:
 2. The oracle's preservation rule over each group of at most `MAX_KEYS` objects
    (`World::key_groups`): each member of a retained set is served or lies on
    damage that a row records. A row that names no object stands in every group.
+   Two objects of two groups that one rule reads together are judged as a group
+   as well, for its verdict alone.
 3. The ownership monitor over the steps that the volume's tenures emitted
    (`World::ownership`).
 4. The two legs of `report_match`, which hold each load's own report to the
