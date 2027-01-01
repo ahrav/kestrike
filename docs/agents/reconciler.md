@@ -6455,6 +6455,26 @@ behind its read of the hold of step R1 of
 read does not hold the return of a file that started with that input
 where it stands.
 
+Where the unit is stopped or ends at each start, no document shows that the
+kept executable reads the directory file as it stands. So ahead of each
+start of a kept executable on such a unit, in this order, in the put-back of
+the status reader entry and in the way back below, take the directory file's
+lock by part 1 of
+[the edit rules](../runbooks/failover/README.md#editing-the-directory-file)
+in a shell of its own, and run the kept executable's `verdict`, which loads
+the directory file as well, on the configuration file that the start will
+read:
+`{ sudo -u kestrike-reconciler <the kept copy> verdict --config <that file>; echo "verdict $?"; }`.
+Go on only behind `verdict 0` or `verdict 5`, and release the lock by part 6
+behind the read of that start alone. Behind any other end start nothing,
+release the lock and escalate as step 3 of
+`docs/runbooks/failover/RB-control-plane.md` states. A shell that ends ahead
+of the start lets the lock go: take the lock and the `verdict` again then,
+also where a way back that was cut goes on from an `install` line. Another
+edit between the `verdict` and the start could write a format that the former
+build refuses
+([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)).
+
 The configuration file changes with the executable where the two builds
 read different formats of it. `--version` prints the format a build reads
 on its line `family=configuration` and reads no file, so run it from the
@@ -6588,7 +6608,9 @@ was lost, read where the order stands ahead of any further command:
 `jq -r .format -- "$config"` prints the format of the file at the unit's
 path. Where it prints 1, nothing was renamed and the former pair stands:
 behind the second block's lines up to the answer, start a unit that the
-block stopped, and take the order again from its first block. Where it prints 2, the rename was
+block stopped, with the directory file's lock and the kept executable's
+`verdict` on `$config` ahead of that start as stated above, and take the
+order again from its first block. Where it prints 2, the rename was
 made: enter neither block from its top, and go on from the first `install`
 line of the second block, in the shell that holds the lock or, in a new
 shell of root, behind that block's lines up to the answer. From a file of
@@ -6643,11 +6665,8 @@ which shows the table's identity (`Table.TableId`) and, from the
 operator's own host, that the store answers the `DescribeTable` a start
 opens the table with; and the read of the holds that the second
 block opens with. The first of the three loads the directory file that stands
-as well, so take that file's lock ahead of it, by part 1 of
-[the edit rules](../runbooks/failover/README.md#editing-the-directory-file)
-in a shell of its own, and release it behind the start alone: another edit
-between the two could write a format that the former build refuses
-([RB-rollback](../runbooks/failover/RB-rollback.md#what-the-code-does)). The escalation owner of
+as well: run it under that file's lock, as stated above for each start of a
+kept executable on a stopped unit. The escalation owner of
 [step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
 who rules whether the kept file goes back, approves the second block on
 those three, also where the table's read fails: while the store does not
@@ -6680,7 +6699,9 @@ A cut of the way back leads back. Where `jq -r .format -- "$config"`
 prints 2, nothing was renamed and the new pair stands: behind this block's
 lines up to the answer, start a unit that the block stopped. Where it prints 1,
 go on from the first `install` line of this block, as stated above for
-the upgrade. Take neither the upgrade's blocks nor a kept copy of the new
+the upgrade, and where the shell that held the directory file's lock has
+ended, take that lock and the kept executable's `verdict` on `$config` in a
+new one first. Take neither the upgrade's blocks nor a kept copy of the new
 build's file there: each puts the zone back on the build that is being
 taken back.
 

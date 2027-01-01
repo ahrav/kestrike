@@ -45,7 +45,9 @@ and a rollback first writes a format that the earlier build reads, without the
 two fields, where the file does not stand in one already. The switch of
 executables then waits for one reading under the edit's lock: the `format` of
 the very file that the loop admitted lies in the range that the earlier
-executable prints.
+executable prints. Where the unit is stopped and no loop admits the file, the
+earlier executable's own `verdict` loads it under that lock ahead of each start
+([Deployment](../agents/reconciler.md#deployment)).
 
 What a caller sees:
 
