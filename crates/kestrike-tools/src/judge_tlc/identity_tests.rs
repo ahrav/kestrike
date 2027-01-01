@@ -17,6 +17,7 @@ use crate::fixtures::tests::script;
 use crate::install_digest::install_digest;
 use crate::json::{self, Value};
 use crate::judge_tlc::command::command;
+use crate::judge_tlc::installed::installed;
 use crate::paths::tests::Scratch;
 use crate::python::hexdigest;
 use crate::text::Text;
@@ -252,6 +253,45 @@ fn installed_refuses_a_jdk_directory_it_cannot_list_and_a_jar_that_is_no_regular
     assert_eq!(code, 2, "{said}");
     assert!(said.contains("Permission denied"), "{said}");
     assert!(said.contains("jdk/closed"), "{said}");
+}
+
+/// The JDK's tree is held to the digest of the host's architecture: the other one's tree is refused, and
+/// so is a host of a third, by its name.
+#[test]
+fn a_jdk_s_tree_is_held_to_the_digest_of_the_host_s_own_architecture() {
+    let scratch = Scratch::new("judge-tlc-architecture");
+    let at = |name: &str| scratch.0.join(name);
+    for name in ["verification", "verification/tlc", "x86_64", "aarch64"] {
+        directory(&at(name));
+    }
+    fs::write(at("tla.jar"), "a jar\n").expect("the jar is written");
+    let [own, other] = ["x86_64", "aarch64"].map(|name| {
+        fs::write(at(name).join("release"), name).expect("the tree's file is written");
+        let digest = install_digest(&at(name)).expect("the tree digests");
+        digest.sha256().to_owned()
+    });
+    let declared = format!(
+        r#"{{"java": {{"install": "{own}", "aarch64": {{"install": "{other}"}}}}, "jar": {{"sha256": "{}"}}}}"#,
+        hexdigest(b"a jar\n")
+    );
+    fs::write(at("verification/tlc/expected.json"), &declared).expect("the registry is written");
+    let ended = |host: &str, tree: &str| {
+        let done = installed(&scratch.0, host, &at(tree), &at("tla.jar"));
+        done.map_err(|refused| refused.to_string())
+    };
+    let differs = |tree: &str, found: &str, declared: &str| {
+        let tree = at(tree);
+        let tree = tree.display();
+        Err(format!(
+            "the JDK tree {tree} digests to {found}, declared {declared}"
+        ))
+    };
+    assert_eq!(ended("x86_64", "x86_64"), Ok(()));
+    assert_eq!(ended("aarch64", "aarch64"), Ok(()));
+    assert_eq!(ended("x86_64", "aarch64"), differs("aarch64", &other, &own));
+    assert_eq!(ended("aarch64", "x86_64"), differs("x86_64", &own, &other));
+    let unknown = ended("riscv64", "x86_64").expect_err("a host with no archive");
+    assert!(unknown.ends_with("and this host is riscv64"), "{unknown}");
 }
 
 fn at_or(word: &str, top: &Path) -> OsString {
