@@ -331,7 +331,9 @@ impl<'r> Shape<'r> {
 }
 
 /// Whether the last record of the row's clean twin, which clears a run, leaves the row's `where` filter, and so ends
-/// the run at once: a field of the filter, read in the record or in its first entry or zone part, holds no value of it.
+/// the run at once: a field of the filter, read in the record or in its one entry or zone part, holds no value of it.
+/// A twin whose last record holds more entries or parts than one fails the case, since the series that leaves the
+/// filter could then be another one than the series that fires on the control.
 fn leaves(row: &Value) -> bool {
     let twin = controls::history(row, row["clean"].as_str().unwrap());
     let inputs = accepted(&row["id"], &twin);
@@ -341,7 +343,16 @@ fn leaves(row: &Value) -> bool {
     (row["where"].as_array().into_iter().flatten()).any(|filter| {
         let field = filter["field"].as_str().unwrap();
         let (scope, path) = match field.split_once('.') {
-            Some((part @ ("entries" | "zones"), rest)) => (&view[part][0], rest),
+            Some((part @ ("entries" | "zones"), rest)) => {
+                let parts = view[part].as_array().unwrap();
+                let id = &row["id"];
+                assert_eq!(
+                    parts.len(),
+                    1,
+                    "{id}: the {part} of its clean twin's last record"
+                );
+                (&parts[0], rest)
+            }
             _ => (view, field),
         };
         let held = path.split('.').try_fold(scope, |value, key| value.get(key));
