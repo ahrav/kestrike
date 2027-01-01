@@ -1793,8 +1793,10 @@ fn cut_short(dir: &Path, base: &Base, last: u64) -> Result<(Option<String>, Vec<
 /// refill until it takes one. It publishes the ask ahead of the refill and waits for no answer, sends the
 /// refill, and behind the refill's reply, whatever that reply reads, waits for the record that states the
 /// ask's number through [`answered`]: one limit for each ask, read from `taking`'s clock behind the reply, and
-/// a wait on the host's clock between two reads. The owner looks for an ask at a turn's end, at most once in
-/// [`instants::ASK_PERIOD_US`], so a record that it writes while the refill's write is outstanding names that
+/// a wait on the host's clock between two reads. The owner has a look for an ask made at a turn's end, at most
+/// once in
+/// [`instants::ASK_PERIOD_US`], and answers with the record of the turn that takes what the look found, so a
+/// record of a turn on which the refill's write is outstanding names that
 /// write. The pass takes the first record that names a payload write or a metadata command outstanding,
 /// whatever the record counts of the command table's commands: it holds the record to
 /// [`late_completion::disagreeing`], prints `ASKED` with the record and `INSTANT late` on a line of its own,

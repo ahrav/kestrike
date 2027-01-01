@@ -6039,7 +6039,7 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
         Ok(())
     };
     let turned = |now_us: u64| {
-        instants::turned(|| Turn {
+        let turn = || Turn {
             now_us,
             acts: Counted::default(),
             report: VolumeReport::default(),
@@ -6050,10 +6050,12 @@ fn a_watch_that_keeps_no_counts_never_reads_the_serving_window_and_one_that_keep
             held_invalidations: 0,
             ending: false,
             stopped: &|| false,
-            dir,
             publish: &publish,
             refused: &refused,
-        });
+        };
+        instants::turned(turn);
+        // The worker's piece runs on this thread, and its answer is taken, until the worker owes none.
+        while instants::worked(turn) {}
     };
     let park = || Box::new(|| -> () { panic!("no case holds the owner") }) as Box<dyn FnMut()>;
     let of = (1, cycle.exercise.keys);

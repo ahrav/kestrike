@@ -85,7 +85,7 @@ pub(super) struct Desk {
     pub(super) late: bool,
     pub(super) clock: fn() -> Option<u64>,
     pub(super) patience_us: u64,
-    exchange: Exchange,
+    exchange: Exchange<Piece, Done>,
     pub(super) asked: Option<Ask>,
     pub(super) answered: u64,
     looked_us: u64,

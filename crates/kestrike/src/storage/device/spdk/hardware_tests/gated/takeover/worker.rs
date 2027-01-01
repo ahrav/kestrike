@@ -40,30 +40,46 @@ pub(super) enum Done {
 }
 
 /// The owner's side. `pieces` is `None` once the exchange is closed, and `out` is set while an answer is owed. `gone` is
-/// set once a piece found the worker ended, or an answer that was owed did.
-pub(super) struct Exchange {
-    pieces: Option<SyncSender<Piece>>,
-    done: Receiver<Done>,
+/// set once a piece found the worker ended, or an answer that was owed did. The recording disk's worker takes a
+/// [`Piece`] and gives a [`Done`]; the worker of a tenure's instant (`instants.rs`) exchanges two types of its own
+/// by the same rules.
+pub(in super::super) struct Exchange<P, D> {
+    pieces: Option<SyncSender<P>>,
+    done: Receiver<D>,
     out: bool,
-    pub(super) gone: bool,
+    pub(in super::super) gone: bool,
 }
 
-impl Exchange {
+impl<P, D> Exchange<P, D> {
+    /// `paired` is an exchange with the worker's side of it: the one place that a piece waits in, and the one place
+    /// of its answer.
+    pub(in super::super) fn paired() -> (Self, Receiver<P>, SyncSender<D>) {
+        let (pieces, handed) = sync_channel(1);
+        let (answers, done) = sync_channel(1);
+        let exchange = Self {
+            pieces: Some(pieces),
+            done,
+            out: false,
+            gone: false,
+        };
+        (exchange, handed, answers)
+    }
+
     /// `free` is whether the worker owes no answer, so the next piece has its place.
-    pub(super) fn free(&self) -> bool {
+    pub(in super::super) fn free(&self) -> bool {
         !self.out
     }
 
     /// `hand` gives the worker `piece` where the exchange is [`free`](Self::free). One that finds the worker ended is
     /// dropped: the tenure's end reads that the worker ended early.
-    pub(super) fn hand(&mut self, piece: Piece) {
+    pub(in super::super) fn hand(&mut self, piece: P) {
         debug_assert!(self.free(), "a piece is out");
         self.out = (self.pieces.as_ref()).is_some_and(|pieces| pieces.try_send(piece).is_ok());
         self.gone |= self.pieces.is_some() && !self.out;
     }
 
     /// `taken` is the answer that the worker has ready, if any.
-    pub(super) fn taken(&mut self) -> Option<Done> {
+    pub(in super::super) fn taken(&mut self) -> Option<D> {
         if self.free() {
             return None;
         }
@@ -74,7 +90,7 @@ impl Exchange {
     }
 
     /// `awaited` waits for the answer that is owed. It is `None` where none is, and where the worker ended ahead of it.
-    pub(super) fn awaited(&mut self) -> Option<Done> {
+    pub(super) fn awaited(&mut self) -> Option<D> {
         let owed = std::mem::take(&mut self.out);
         let done = owed.then(|| self.done.recv().ok()).flatten();
         self.gone |= owed && done.is_none();
@@ -82,7 +98,7 @@ impl Exchange {
     }
 
     /// `close` lets the worker end behind the piece it has.
-    pub(super) fn close(&mut self) {
+    pub(in super::super) fn close(&mut self) {
         self.pieces = None;
     }
 }
@@ -114,15 +130,12 @@ pub(super) struct Worker {
 impl Worker {
     /// `new` is a worker over `dir` for the start `ordinal` of the form `form`, with the owner's side of its exchange. The
     /// tenure's entry makes it, and it reads the start's record here and at no later time.
-    pub(super) fn new(dir: PathBuf, base: Base, (ordinal, form): (u64, Form)) -> (Exchange, Self) {
-        let (pieces, handed) = sync_channel(1);
-        let (answers, done) = sync_channel(1);
-        let exchange = Exchange {
-            pieces: Some(pieces),
-            done,
-            out: false,
-            gone: false,
-        };
+    pub(super) fn new(
+        dir: PathBuf,
+        base: Base,
+        (ordinal, form): (u64, Form),
+    ) -> (Exchange<Piece, Done>, Self) {
+        let (exchange, handed, answers) = Exchange::paired();
         let worker = Self {
             started: launched(&dir, ordinal),
             dir,

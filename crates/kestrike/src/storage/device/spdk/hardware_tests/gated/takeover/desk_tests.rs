@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 
 use super::super::super::cell::commands::readied;
 use super::super::super::cell::exercise::{Exercise, opening, record_name};
+use super::super::super::cell::inputs::Base;
 use super::super::super::cell::measure::{Stopped, clock_us};
 use super::super::super::cell::owner::Opened;
 use super::super::super::cell::state;
@@ -20,7 +21,7 @@ use super::super::commands::counted;
 use super::super::commands_tests::{Raised, unhooked};
 use super::super::crash_tests::{Cycle, fill, tenure_over, untouched};
 use super::super::hold::Arming;
-use super::super::instants::{Watch, watching};
+use super::super::instants::{self, Watch, watching};
 use super::super::owner::{SERVICING, Tenured};
 use super::super::owner_tests::{Doubled, Run, shape};
 use super::super::reading_tests::By;
@@ -72,6 +73,28 @@ impl Barrier {
         let at = Arc::clone(&barrier);
         AHEAD.set(Some(Box::new(move |piece| {
             if let Piece::Record { line, .. } = piece {
+                let record = serde_json::from_str(line).unwrap();
+                at.lines.lock().unwrap().push(record);
+            }
+            if which(piece) && !at.held.swap(true, Ordering::AcqRel) {
+                let expired = freed.recv_timeout(LIMIT).is_err();
+                at.expired.store(expired, Ordering::Release);
+            }
+        })));
+        (barrier, free)
+    }
+
+    /// The same for the worker of the watch that this thread builds next, which serves the asks for the owner's
+    /// record: it is held ahead of the first piece of its own that `which` picks, and `lines` are the answers that
+    /// it was handed.
+    fn ahead_of_the_watch(
+        which: impl Fn(&instants::Piece) -> bool + Send + 'static,
+    ) -> (Arc<Self>, Sender<()>) {
+        let (free, freed) = channel();
+        let barrier = Arc::<Self>::default();
+        let at = Arc::clone(&barrier);
+        instants::AHEAD.set(Some(Box::new(move |piece| {
+            if let instants::Piece::Answer { line } = piece {
                 let record = serde_json::from_str(line).unwrap();
                 at.lines.lock().unwrap().push(record);
             }
@@ -346,4 +369,95 @@ fn a_tenure_whose_worker_unwound_ends_with_the_cause_of_an_unconfirmed_record() 
         (&Stopped::Clean, Some("takeover-record")),
         "{tenured:?}"
     );
+}
+
+/// The answer to an ask for the owner's record, where one stands.
+fn answered(dir: &Path, base: &Base) -> Option<instants::Record> {
+    let read = instants::Record::read(dir, base, 1);
+    read.unwrap().filter(|record| record.ask.is_some())
+}
+
+/// The same for the watch's own worker, which looks for the asks for the owner's record. While it is held ahead
+/// of a look that is due, with an ask in the directory, the owner picks what the device has ready and takes a
+/// Report that is in time. A hook that read the state directory inside the serving turn would stand there with
+/// the read, and one that waited for the look's answer as well. Behind the barrier an ask gets its answer: the
+/// fill asks for the owner's record itself, so the answer that stands can be that of its ask.
+#[test]
+fn a_look_of_the_watch_that_the_directory_holds_up_holds_up_no_pick_and_no_report() {
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let due = Arc::new(AtomicBool::new(false));
+    let looks = Arc::clone(&due);
+    let (barrier, free) = Barrier::ahead_of_the_watch(move |piece| {
+        matches!(piece, instants::Piece::Look { .. }) && looks.load(Ordering::Acquire)
+    });
+    let (at, base) = (&barrier, cycle.base());
+    let (tenured, seen) = beside(
+        &cycle,
+        (at, free),
+        |_| true,
+        |dir| {
+            due.store(true, Ordering::Release);
+            waits(|| at.held.load(Ordering::Acquire));
+            // The ask comes while the look is held, so no earlier look found it.
+            assert_eq!(instants::ask(dir, base, 1), Ok(1));
+            assert!(
+                answered(dir, base).is_none(),
+                "no answer stands while the look is held"
+            );
+            assert_eq!(fill(exercise, &OWN), (0, String::new()));
+            waits(|| at.freed.load(Ordering::Acquire));
+            waits(|| answered(dir, base).is_some());
+        },
+    );
+    serves(&tenured, &barrier, &seen);
+    let record = answered(cycle.dir(), base).expect("the answer to an ask");
+    assert_eq!(record.instant, instants::ASKED, "{tenured:?}");
+}
+
+/// The same while the watch's worker is held ahead of the publication of an ask's answer, so the exchange is
+/// full: a hook that wrote and synced the record inside the serving turn, or that waited for the exchange's
+/// place, would stand there. Behind the barrier the worker publishes the answer as the owner's thread made it:
+/// the line that it was handed states the ask 1 and the turn that took the look's answer, ahead of the fill
+/// that ran while the worker was held.
+#[test]
+fn an_answer_of_the_watch_that_the_directory_holds_up_holds_up_no_pick_and_no_report() {
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (barrier, free) =
+        Barrier::ahead_of_the_watch(|piece| matches!(piece, instants::Piece::Answer { .. }));
+    let (at, base) = (&barrier, cycle.base());
+    let (tenured, seen) = beside(
+        &cycle,
+        (at, free),
+        |_| true,
+        |dir| {
+            assert_eq!(instants::ask(dir, base, 1), Ok(1));
+            waits(|| at.held.load(Ordering::Acquire));
+            assert!(
+                answered(dir, base).is_none(),
+                "the answer is not written while its worker is held"
+            );
+            assert_eq!(fill(exercise, &OWN), (0, String::new()));
+            waits(|| at.freed.load(Ordering::Acquire));
+            waits(|| answered(dir, base).is_some());
+        },
+    );
+    serves(&tenured, &barrier, &seen);
+    let lines = barrier.lines.lock().unwrap();
+    let first = lines
+        .first()
+        .expect("the answer that the worker was handed");
+    assert_eq!(
+        (
+            &first["ask"],
+            &first["instant"],
+            &first["acked"],
+            &first["in_flight"]
+        ),
+        (&json!(1), &json!(instants::ASKED), &json!(0), &Value::Null),
+        "the answer states the turn that made it, ahead of the fill that ran while it was held: {first}"
+    );
+    let record = answered(cycle.dir(), base).expect("the answer to an ask");
+    assert_eq!(record.instant, instants::ASKED, "{tenured:?}");
 }

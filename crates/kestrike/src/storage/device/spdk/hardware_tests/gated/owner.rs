@@ -158,6 +158,8 @@ thread_local! {
     pub(super) static LANE_REFUSED: Cell<bool> = const { Cell::new(false) };
     /// The store lanes that started on this thread.
     pub(super) static LANE_STARTS: Cell<u32> = const { Cell::new(0) };
+    /// The workers of a watch that tenures of this thread started.
+    pub(super) static WATCH_WORKERS: Cell<u32> = const { Cell::new(0) };
     /// The readings the clock closure took on this thread while a bring-up ran over its issued storage. The last
     /// of a bring-up that reached `Live` is the reading of the turn that took the owner there.
     pub(super) static BRINGING: Cell<u32> = const { Cell::new(0) };
@@ -2373,6 +2375,24 @@ where
         if let Err(error) = kept {
             told(format_args!("status record writer {:?}", error.kind()));
         }
+        // The worker of the thread's watch reads the state directory for an ask and publishes the owner's record
+        // through the tenure's publisher, so a serving turn waits for no file there. With no watch installed no
+        // worker starts. The guard closes the watch's exchange where this scope ends, on return and on unwind:
+        // the watch outlives the scope, and a worker that waited for a piece would hold the scope's join.
+        let dismissing = super::instants::staffed().map(|staff| {
+            let worker = std::thread::Builder::new()
+                .name("instant-record-worker".to_owned())
+                .spawn_scoped(threads, move || {
+                    let publish =
+                        |name: &str, bytes: &[u8]| scope.written(name, bytes, Put::Replacing);
+                    staff.serve(&scope.dir, &publish);
+                });
+            match worker {
+                Ok(_) => WATCH_WORKERS.set(WATCH_WORKERS.get() + 1),
+                Err(error) => told(format_args!("instant record worker {:?}", error.kind())),
+            }
+            super::instants::dismissing()
+        });
         // The owner is `Live`: the writer thread, the operations' wire and the store lane start here.
         let lane = |client: &mut Option<_>| {
             live.set(true);
@@ -2520,7 +2540,6 @@ where
                             ending: duty_ended.get() || serving.drain.is_some(),
                             stopped: &stopped,
                             refused: &refused,
-                            dir: &scope.dir,
                             publish: &published,
                         }
                     });
@@ -2598,7 +2617,10 @@ where
                 true
             },
         );
-        drop((submit, state));
+        // The volume was released inside `incarnate`, by `release`. The status thread's sender and the exchange of
+        // the watch's worker close here, so each thread ends behind the piece it has and the scope's join waits
+        // for that one piece and for no clock.
+        drop((submit, state, dismissing));
         let mut write = write.into_inner();
         if let Write::Running = write {
             let lost = |_| Err("open record writer".to_owned());

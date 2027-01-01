@@ -18,7 +18,7 @@ use super::commands_tests::{
 };
 use super::instants::{
     ASK_PERIOD_US, ASKED, Armed, BETWEEN, Flight, Given, Instant, LISTED, MAX_PACE_MS, Record,
-    Reuse, Turn, Watch, ask, earlier, given_late, ordering, same_stream, turned, watching,
+    Reuse, Turn, Watch, ask, earlier, given_late, ordering, same_stream, turned, watching, worked,
 };
 use super::ops::{Counts, Link, PLANT, Plant};
 use super::owner::Tenured;
@@ -139,7 +139,6 @@ fn still(storage: &Storage<TestPlatform>, acts: Counts, held_invalidations: usiz
         held_invalidations,
         ending: false,
         stopped: &|| false,
-        dir: Path::new("/"),
         publish: &|_, _| unreachable!("a turn that publishes nothing"),
         refused: &|| false,
     }
@@ -242,14 +241,16 @@ fn a_release_ends_a_recorded_hold_once_behind_its_published_answer_and_on_no_end
         };
         let look = || {
             now.set(now.get() + ASK_PERIOD_US);
-            turned(|| Turn {
+            let turn = || Turn {
                 now_us: now.get(),
                 ending: ending.get(),
                 stopped: &stopped,
-                dir: &dir,
                 publish: &publish,
                 ..still(&storage, Counts::default(), 0)
-            });
+            };
+            turned(turn);
+            // The worker's piece runs on this thread, and its answer is taken, until the worker owes none.
+            while worked(turn) {}
             Record::read(&dir, &base, 1).unwrap().expect("a record")
         };
         let order = |order| ordering(&dir, &base, 1, Some(order)).unwrap();
@@ -2214,12 +2215,21 @@ struct Handed<'h> {
 }
 
 impl Handed<'_> {
-    fn turn(&self, now_us: u64, acts: Counts, report: VolumeReport) {
-        let publish = |name: &str, bytes: &[u8]| {
+    /// The tenure's publisher, which counts its calls.
+    fn counting(&self) -> impl Fn(&str, &[u8]) -> std::io::Result<()> + '_ {
+        move |name: &str, bytes: &[u8]| {
             self.published.set(self.published.get() + 1);
             super::super::cell::state::publish(self.dir, name, bytes)
-        };
-        turned(|| Turn {
+        }
+    }
+
+    /// The turn at `now_us` with `acts` and `report`, which publishes through `publish`.
+    fn shown<'t>(
+        &'t self,
+        (now_us, acts, report): (u64, Counts, VolumeReport),
+        publish: &'t dyn Fn(&str, &[u8]) -> std::io::Result<()>,
+    ) -> Turn<'t> {
+        Turn {
             now_us,
             acts,
             report,
@@ -2230,10 +2240,28 @@ impl Handed<'_> {
             held_invalidations: 0,
             ending: false,
             stopped: &|| false,
-            dir: self.dir,
-            publish: &publish,
+            publish,
             refused: &|| false,
-        });
+        }
+    }
+
+    /// One call of the owner's hook, with no step of the worker.
+    fn hook(&self, now_us: u64, acts: Counts, report: VolumeReport) {
+        let publish = self.counting();
+        turned(|| self.shown((now_us, acts, report), &publish));
+    }
+
+    /// The worker's piece that waits, run on this thread, with its answer taken on a turn of the same
+    /// reading; whether a piece ran.
+    fn work(&self, now_us: u64, acts: Counts, report: VolumeReport) -> bool {
+        let publish = self.counting();
+        worked(|| self.shown((now_us, acts, report), &publish))
+    }
+
+    /// One call of the hook, and the worker's pieces behind it until the worker owes none.
+    fn turn(&self, now_us: u64, acts: Counts, report: VolumeReport) {
+        self.hook(now_us, acts, report);
+        while self.work(now_us, acts, report) {}
     }
 
     fn record(&self) -> Option<Record> {
@@ -2643,7 +2671,7 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             flight: None,
             offered: false,
         };
-        turned(|| Turn {
+        let turn = || Turn {
             now_us,
             acts,
             report,
@@ -2654,10 +2682,12 @@ fn an_armed_hold_reads_the_tenure_s_stop_once_on_the_turn_that_parks_and_on_no_t
             held_invalidations: 0,
             ending: false,
             stopped: &stopped,
-            dir: &dir,
             publish: &publish,
             refused: &|| false,
-        });
+        };
+        turned(turn);
+        // The worker's piece runs on this thread, and its answer is taken, until the worker owes none.
+        while worked(turn) {}
         (reads.get(), parks.get(), published.get())
     };
     let idle = VolumeReport::default();
@@ -3284,7 +3314,6 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             held_invalidations: 0,
             ending: false,
             stopped: &|| false,
-            dir: &dir,
             publish: &publish,
             refused: &|| false,
         };
@@ -3296,6 +3325,7 @@ fn a_hold_and_an_answer_count_as_owed_an_act_whose_acknowledgment_s_own_try_foun
             None => {
                 assert_eq!(ask(&dir, &base, 1), Ok(1));
                 watch.asked(&turn);
+                while watch.worked(&turn) {}
                 Record::read(&dir, &base, 1).unwrap().expect("the answer")
             }
             Some(_) => {
@@ -3402,7 +3432,6 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
         ending: false,
         stopped: &|| false,
         refused: &|| false,
-        dir: &dir,
         publish: &publish,
     };
     assert_eq!(ask(&dir, &base, 1), Ok(1));
@@ -3410,6 +3439,7 @@ fn an_answer_states_the_gates_failed_tries_and_the_capture_mutex_s_lost_tries_of
     // gate, as the pool's report does for its ledger, would not return.
     let gate = storage.pool().try_lock_quiet().expect("a free pool gate");
     watch.asked(&turn);
+    while watch.worked(&turn) {}
     gate.release();
     let record = Record::read(&dir, &base, 1).unwrap().expect("the answer");
     let stated = Tries {
@@ -3540,4 +3570,195 @@ fn a_record_on_the_instant_of_another_launch_at_the_same_ordinal_is_refused_by_i
             "{kind}: the second start's own record"
         );
     }
+}
+
+/// One writer of the record's name at a time: a hold takes no turn on which the worker owes the word on a
+/// record. The watch is armed at a payload write. An ask stands, a look finds it, and the turn that takes the
+/// look's answer makes the ask's answer and hands it over; the worker stands ahead of its write, as at a
+/// barrier. The payload write is outstanding and the owner turns: it parks nobody and writes nothing. Behind
+/// the worker's publication the owner parks at the next turn whose write is outstanding, and the record that
+/// stands is the hold's. A hold that publishes beside the worker parks on the first of those turns, with the
+/// answer's write still to come at the same staging name.
+#[test]
+fn a_hold_takes_no_turn_on_which_the_worker_owes_an_answer_and_parks_at_the_next_write_behind_it() {
+    use crate::storage::owner_fixture::storage_filling;
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let storage = storage_filling(4, 3);
+    let parks = Rc::new(Cell::new(0));
+    let parking = Rc::clone(&parks);
+    let park = Box::new(move || parking.set(parking.get() + 1));
+    let held = Some(Instant::PayloadWrite);
+    let watch = Watch::of(&dir, &base, (1, 0), held, park).unwrap();
+    let _watching = watching(watch);
+    let tenure = Handed {
+        storage: &storage,
+        dir: &dir,
+        of: (1, (7 << 32) + 1),
+        published: Cell::new(0),
+    };
+    let acts = Counts::default();
+    let idle = VolumeReport::default();
+    let writing = VolumeReport {
+        writes_submitted: 1,
+        ..idle
+    };
+    assert_eq!(ask(&dir, &base, 1), Ok(1));
+    tenure.hook(ASK_PERIOD_US, acts, idle);
+    assert!(
+        tenure.work(ASK_PERIOD_US, acts, idle),
+        "the look ran, and the turn that took its answer handed the ask's answer over"
+    );
+    assert_eq!(
+        (tenure.published.get(), parks.get()),
+        (0, 0),
+        "the answer waits for its worker"
+    );
+    for turn in 1..=2 {
+        tenure.hook(ASK_PERIOD_US + turn, acts, writing);
+        assert_eq!(
+            (tenure.published.get(), parks.get(), tenure.record()),
+            (0, 0, None),
+            "turn {turn} with the payload write outstanding and the answer owed: no park and no write"
+        );
+    }
+    assert!(
+        tenure.work(ASK_PERIOD_US + 3, acts, writing),
+        "the worker publishes the answer"
+    );
+    let answer = tenure.record().expect("the answer to the ask 1");
+    assert_eq!(
+        (answer.instant.as_str(), answer.ask, parks.get()),
+        (ASKED, Some(1), 0)
+    );
+    assert_eq!(
+        answer.outstanding.payload_writes, 0,
+        "the answer states the turn that made it, which read no write outstanding: {answer:?}"
+    );
+    tenure.hook(ASK_PERIOD_US + 4, acts, writing);
+    assert_eq!(
+        (tenure.published.get(), parks.get()),
+        (2, 1),
+        "the owner parks at the next turn whose write is outstanding, behind its own record"
+    );
+    let hold = tenure.record().expect("the record of the hold");
+    assert_eq!(
+        (hold.instant.as_str(), hold.ask),
+        (Instant::PayloadWrite.word(), None),
+        "the record that stands is the hold's"
+    );
+}
+
+/// A tenure starts a worker for the watch of its thread, and none where no watch is installed: the hook of such
+/// a tenure stays one read of a thread-local, and no thread reads the state directory for it.
+#[test]
+fn a_tenure_starts_a_worker_for_the_watch_of_its_thread_and_none_where_no_watch_is_installed() {
+    use super::owner::WATCH_WORKERS;
+    assert!(
+        super::instants::staffed().is_none(),
+        "no watch stands on this thread, and nothing hands out a worker's side"
+    );
+    let ran = |watched: bool| {
+        let setup = owner_setup();
+        let (dir, base) = (setup.state.clone(), based(&setup.state));
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let watch = || Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
+        let watching = watched.then(|| watching(watch()));
+        WATCH_WORKERS.set(0);
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, Run::of(1));
+        let taken = super::instants::staffed().is_none();
+        drop(watching);
+        assert_eq!(
+            (tenured.open, &tenured.stopped),
+            (Opened::Cold, &Stopped::Clean),
+            "{tenured:?}"
+        );
+        (WATCH_WORKERS.get(), taken)
+    };
+    assert_eq!(
+        ran(false),
+        (0, true),
+        "a tenure with no watch starts no worker"
+    );
+    assert_eq!(
+        ran(true),
+        (1, true),
+        "a tenure with a watch starts one worker, which took the watch's side of the exchange"
+    );
+}
+
+/// The end of a tenure with an ask outstanding returns, and waits for one piece at the most. The watch's worker
+/// stands at a barrier ahead of the look that finds the ask, and the tenure is asked to stop. The barrier opens
+/// when the rig's device is gone, so the volume was given back while the worker still stood there: the join of
+/// the worker comes behind the volume's release and waits for that one look. The ask that the end overtook has
+/// no answer. A scope that left the watch's exchange open would wait for a worker that waits for its next
+/// piece, and the tenure would not return.
+#[test]
+fn the_end_of_a_tenure_with_an_ask_outstanding_returns_behind_the_one_piece_that_its_worker_has() {
+    use super::instants::{AHEAD, Piece};
+    use std::sync::mpsc::channel;
+    const LIMIT: Duration = Duration::from_secs(20);
+    let setup = owner_setup();
+    let (dir, base) = (setup.state.clone(), based(&setup.state));
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let (free, freed) = channel::<()>();
+    let (held, expired) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (stands, late) = (Arc::clone(&held), Arc::clone(&expired));
+    AHEAD.set(Some(Box::new(move |piece| {
+        if matches!(piece, Piece::Look { .. }) && !stands.swap(true, Ordering::AcqRel) {
+            late.store(freed.recv_timeout(LIMIT).is_err(), Ordering::Release);
+        }
+    })));
+    rig.watch = Some(Box::new(move |control| {
+        if control.is_none() {
+            let _ = free.send(());
+        }
+    }));
+    let watch = Watch::of(&dir, &base, (1, KEYS), None, Box::new(|| ())).unwrap();
+    let watching = watching(watch);
+    let requested = AtomicBool::new(false);
+    let (tenured, asked) = std::thread::scope(|threads| {
+        let client = threads.spawn(|| {
+            let _requested = Raised(&requested);
+            let (open, begun) = (dir.join("cell-open.1"), Reading::now());
+            while !(open.exists() && held.load(Ordering::Acquire)) {
+                if begun.elapsed() > SPAN {
+                    return Err("the worker came to no look behind the open".to_owned());
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // The worker stands ahead of its look. The ask is written behind that, and the stop is raised as
+            // this thread ends: the look that is out finds the ask, and no turn takes its answer.
+            ask(&dir, &base, 1)
+        });
+        let run = Run {
+            requested: Some(&requested),
+            stops_at_open: false,
+            ..Run::of(1)
+        };
+        let tenured = tenured_by(&mut rig, &mut Doubled::new(), &setup, run);
+        (tenured, client.join().unwrap())
+    });
+    drop(watching);
+    assert_eq!(asked, Ok(1), "{tenured:?}");
+    assert!(
+        held.load(Ordering::Acquire) && !expired.load(Ordering::Acquire),
+        "the volume was given back while the worker stood at its look, and the end waited for no limit: \
+         {tenured:?}"
+    );
+    assert_eq!(
+        (tenured.open, &tenured.stopped),
+        (Opened::Cold, &Stopped::Clean),
+        "{tenured:?}"
+    );
+    assert_eq!(
+        Record::read(&dir, &base, 1),
+        Ok(None),
+        "the ask that the end overtook has no answer"
+    );
 }
