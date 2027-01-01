@@ -138,10 +138,15 @@ no item is asked for: the request for the table's description failed, or
 its reply does not open with the table's name or holds no TableId of 32
 hexadecimal digits in groups of 8, 4, 4, 4 and 12. `read failed` leaves the record
 unread. `no item:` and the key the read asked for is a reading of that
-key as written, in the table whose TableId the `instance:` line prints:
-the reply holds its consumed capacity under the table's
+key as written, in the table that stood under the name at the item's
+request: the reply holds its consumed capacity under the table's
 name and no item, and the strongly consistent read shows that no item
-stands under the key there. `item unreadable` leaves the record unread as well:
+stands under the key there. That reply holds no TableId: the `instance:`
+line is of the request ahead of it, and another table can take the name
+between the two. Enter store_read and the key again: where the line then
+holds another TableId, the name turned, and the `no item:` ahead of it
+shows nothing of the first table.
+`item unreadable` leaves the record unread as well:
 the reply does not open with the table's name, as the output for an HTTP
 200 with an empty or a cut body does not, or it is not, behind that name,
 the one line of the key entered, a version, a value and a 16-byte write ID

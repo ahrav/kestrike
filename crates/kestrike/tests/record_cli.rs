@@ -1648,6 +1648,53 @@ fn store_read_section(readme: &str) -> &str {
     section.split("\n### ").next().unwrap()
 }
 
+/// The item's request names its table by the name alone, and its reply holds no `TableId`. The store behind
+/// the stand-in turns the name between the two requests of the first read, from a table that holds the item to
+/// one that holds none. It rejects a text that gives the miss to the table of the `instance:` line.
+#[test]
+fn a_miss_is_given_to_the_name_s_table_and_not_to_the_one_described_ahead_of_it() {
+    let dir = example_dir("turned");
+    let (first, second) = (
+        "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d",
+        "5d4c3b2a-1f0e-4d9c-8b7a-6f5e4d3c2b1a",
+    );
+    let place = format!(
+        "PLACE_TEXT=\"mkdir turned 2> /dev/null && printf 't\\\\t{first}\\\\n' || printf 't\\\\t{second}\\\\n'\""
+    );
+    for described in [first, second] {
+        let output = run_example(&dir, &place, "shard#7", ABSENT);
+        assert_eq!(
+            (output.status.code(), text(&output.stdout)),
+            (
+                Some(2),
+                format!(
+                    "pk: shard#7\ntable: t\nregion: r\ninstance: {described}\nno item: shard#7\n"
+                )
+            ),
+            "{}",
+            text(&output.stderr)
+        );
+    }
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/runbooks/failover/README.md");
+    let readme = fs::read_to_string(path).unwrap();
+    for (name, page) in [("the help", HELP), ("README", store_read_section(&readme))] {
+        let words: Vec<&str> = page.split_whitespace().collect();
+        let page = words.join(" ").replace("`TableId`", "TableId");
+        let given = "in the table whose TableId the `instance:` line prints";
+        assert!(
+            !page.contains(given),
+            "{name} gives the miss to the table described"
+        );
+        for said in [
+            "in the table that stood under the name at the item's request",
+            "where the line then holds another TableId, the name turned, and the `no item:` ahead of it shows \
+             nothing of the first table",
+        ] {
+            assert!(page.contains(said), "{name} says: {said}");
+        }
+    }
+}
+
 fn store_read_blocks(readme: &str) -> Vec<&str> {
     let blocks = store_read_section(readme).split("```bash\n").skip(1);
     blocks

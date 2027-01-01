@@ -1284,8 +1284,9 @@ request: record that line with the decode as well. Hold it to the `TableId`
 in the line `store table ... opened` of the zone's running reconciler
 ([the reconciler guide](../../agents/reconciler.md#configuration-file)
 states the line, and step 3 of [RB-control-plane](RB-control-plane.md) reads
-it from the unit's journal). Equal, the reply behind the line is of the
-zone's store. Another `TableId` is another table under that name, as one of
+it from the unit's journal). Equal, the table described is the zone's store,
+and the reply behind the line is of it unless the name turned in between, as
+the rule for `no item:` below states. Another `TableId` is another table under that name, as one of
 another account or Region, or a restored copy: take every reply behind it,
 `no item:` among them, as a record that cannot be read, set the three values
 right and read again. A key
@@ -1437,7 +1438,11 @@ escalation owner with the printed lines. A reply that holds its consumed
 capacity under the table's name and no item prints
 `no item:` and the key the read asked for: the strongly consistent read shows
 that no item stands under that key as
-written, in the table whose `TableId` the `instance:` line prints. The lines
+written, in the table that stood under the name at the item's request. That
+reply holds no `TableId`: the `instance:` line is of the request ahead of it,
+and another table can take the name between the two. Enter `store_read` and
+the key again: where the line then holds another `TableId`, the name turned,
+and the `no item:` ahead of it shows nothing of the first table. The lines
 beside it are the same where the three values lead to an empty table of the
 same name, in another account for example, so the `instance:` line is the
 proof of the place: where it holds the `TableId` of the running reconciler's
