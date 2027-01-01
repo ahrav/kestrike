@@ -2409,13 +2409,17 @@ fn a_removal_whose_step_fails_or_whose_return_meets_an_entry_replaces_and_drops_
 }
 
 /// What a writer that keeps no rule of the tree does with a removal's file once the removal has renamed it
-/// to its process's name. Ahead of the removal's look at that name the writer takes the file from it: by an
-/// unlink for [`Writer::Gone`], and by a rename to the side name `kept` for every other row. It acts once
-/// more ahead of the fourth step of the run, the one that follows that look, whatever step that is.
+/// to its process's name. Ahead of one step of the removal the writer takes the file from that name: by an
+/// unlink for [`Writer::Gone`] and [`Writer::Unsynced`], and by a rename to the side name `kept` for every
+/// other row. That step is the removal's look at the name, the run's third step, or its unlink of the
+/// name, the fourth ([`beside_at`]). The writer acts once more ahead of the step that follows, whatever
+/// step that is.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Writer {
     /// The file has no link left.
     Gone,
+    /// The file has no link left, and the directory's sync is scripted to fail.
+    Unsynced,
     /// The file stays at the side name.
     Kept,
     /// The file goes back to the process's name.
@@ -2428,6 +2432,12 @@ enum Writer {
     Apart,
     /// The file goes to the mark's name and is unlinked there behind the pin of the next look.
     Lost,
+    /// The file goes to the mark's name, and another writer's mark of the running boot is renamed over it
+    /// there behind the pin of the next look.
+    Replaced,
+    /// The file goes to the mark's name, where that look and each look behind it reads a scripted link
+    /// count of 0.
+    Held,
 }
 
 /// What a removal left beside a [`Writer`]: its answer in its printed words, the steps it reached, whether
@@ -2443,65 +2453,101 @@ struct Beside {
 }
 
 fn beside(lift: bool, writer: Writer) -> Beside {
-    use super::held_directory::{MOUNTED, PINNED};
+    beside_at(3, lift, writer)
+}
+
+/// A removal beside `writer`, which takes the file from the process's name ahead of the run's step `first`,
+/// counted from 1: the third, the look at that name, or the fourth, the unlink of it.
+fn beside_at(first: usize, lift: bool, writer: Writer) -> Beside {
+    use super::held_directory::{LINKS, MOUNTED, PINNED};
     let state = State::new();
     let (own, bytes, run) = removal(&state, lift);
     let (mark, at, kept) = (state.mark(), aside(&state), state.dir.join("kept"));
-    let other = (writer == Writer::Other).then(|| Another::new(&state));
+    let other = matches!(writer, Writer::Other | Writer::Replaced).then(|| Another::new(&state));
     let (side, other) = (
         other.as_ref().map(|other| other.side.clone()),
         other.as_ref().map(|other| other.inode),
     );
-    let mut seen = 0;
+    let script: &[_] = match writer {
+        Writer::Unsynced => &[(RecordStep::DirectorySync, Scripted::Errno(libc::ENOSPC))],
+        _ => &[],
+    };
+    let mut seen = 0_usize;
     let hook = move |_| {
         seen += 1;
-        match (seen, writer) {
-            (3, Writer::Gone) => fs::remove_file(&at).unwrap(),
-            (3, _) => fs::rename(&at, &kept).unwrap(),
-            (4, Writer::ToAside) => fs::rename(&kept, &at).unwrap(),
-            (4, Writer::Other) => fs::rename(side.as_ref().unwrap(), &mark).unwrap(),
-            (4, Writer::ToMark | Writer::Apart | Writer::Lost) => {
+        match (seen.checked_sub(first), writer) {
+            (Some(0), Writer::Gone | Writer::Unsynced) => fs::remove_file(&at).unwrap(),
+            (Some(0), _) => fs::rename(&at, &kept).unwrap(),
+            (Some(1), Writer::ToAside) => fs::rename(&kept, &at).unwrap(),
+            (Some(1), Writer::Other) => fs::rename(side.as_ref().unwrap(), &mark).unwrap(),
+            (
+                Some(1),
+                Writer::ToMark | Writer::Apart | Writer::Lost | Writer::Replaced | Writer::Held,
+            ) => {
                 fs::rename(&kept, &mark).unwrap();
-                let mark = mark.clone();
+                let (mark, side) = (mark.clone(), side.clone());
                 match writer {
                     Writer::Apart => MOUNTED.set(Some((7, 3))),
                     Writer::Lost => {
                         PINNED.set(Some(Box::new(move || fs::remove_file(&mark).unwrap())));
                     }
+                    Writer::Replaced => {
+                        PINNED.set(Some(Box::new(move || {
+                            fs::rename(side.unwrap(), &mark).unwrap()
+                        })));
+                    }
+                    Writer::Held => LINKS.set(Some(0)),
                     _ => {}
                 }
             }
+            (Some(2..), Writer::Held) => LINKS.set(Some(0)),
             _ => {}
         }
     };
-    let (answer, reached) = scripted_run(&[], hook, run);
+    let (answer, reached) = scripted_run(script, hook, run);
     Beside {
         said: said(answer),
         steps: steps(&reached),
-        spent: MOUNTED.take().is_none() & PINNED.take().is_none(),
+        spent: MOUNTED.take().is_none() & PINNED.take().is_none() & LINKS.take().is_none(),
         state,
         own: (own, Some(bytes.as_bytes().to_vec())),
         other,
     }
 }
 
-/// The line of a removal whose file left the process's name, with what its look at the mark's name showed.
-fn left_line(found: &str) -> String {
+/// The line of a removal whose step `met` at the process's name found nothing there, with what its look at
+/// the mark's name showed.
+fn left_by(met: &str, found: &str) -> String {
     let aside = &asides()[0];
     format!(
-        "{MARK}: the removal's look at {aside} behind its rename found nothing there, so the file this \
-         process laid or read had left that name; {MARK}: {found}"
+        "{MARK}: the removal's {met} {aside} behind its rename found nothing there; {MARK}: {found}"
     )
 }
 
-const ELSEWHERE: &str = "the looks found the file at neither name while it had a link still, so nothing was \
-                         unlinked and the mark is not shown removed";
-/// The steps of a removal whose file left the process's name: a look, the rename, the look that finds the
-/// name linking nothing, and the look at the mark's name. No return follows, and no unlink.
+/// [`left_by`] for the removal's look at the process's name.
+fn left_line(found: &str) -> String {
+    left_by("look at", found)
+}
+
+const ELSEWHERE: &str = "the look at this name found nothing either, and the file had a link still, so \
+                         nothing was unlinked and the mark is not shown removed";
+const AGAIN: &str = "the look at this name found the file there again, so nothing was removed";
+/// The steps of a removal whose look at the process's name finds nothing there: a look, the rename, the
+/// look that finds the name linking nothing, and the look at the mark's name. No return follows, and no
+/// unlink.
 const LOOKS: [RecordStep; 4] = [
     RecordStep::Probe,
     RecordStep::Rename,
     RecordStep::Probe,
+    RecordStep::Probe,
+];
+/// The steps of a removal whose unlink of the process's name finds nothing there: a look, the rename, the
+/// look that finds the removal's file, the unlink, and the look at the mark's name. No return follows.
+const UNFOUND: [RecordStep; 5] = [
+    RecordStep::Probe,
+    RecordStep::Rename,
+    RecordStep::Probe,
+    RecordStep::Unlink,
     RecordStep::Probe,
 ];
 
@@ -2558,8 +2604,7 @@ fn a_file_put_back_at_the_process_s_name_behind_the_look_stays_there_and_is_judg
 fn a_file_put_back_at_the_mark_s_name_behind_the_look_stands_and_nothing_is_removed() {
     for lift in [true, false] {
         let seen = beside(lift, Writer::ToMark);
-        let again = "the look at this name found the file there again, so nothing was removed";
-        assert_eq!(seen.said, left_line(again), "lift: {lift}");
+        assert_eq!(seen.said, left_line(AGAIN), "lift: {lift}");
         assert_eq!(seen.steps, LOOKS, "lift: {lift}");
         let stands = [(MARK.to_owned(), seen.own.0, seen.own.1.clone())];
         assert_eq!(seen.state.entries(), stands, "lift: {lift}");
@@ -2579,25 +2624,29 @@ fn a_file_put_back_at_the_mark_s_name_behind_the_look_stands_and_nothing_is_remo
 /// there: the look finds a name that links nothing, the look at the mark's name finds nothing either, the
 /// file has no link left, and the removal counts as made behind the directory's sync, with no entry left
 /// and no return. A removal that makes its return there refuses by the words of a failed rename, and one
-/// that ends with no sync, or that takes the file for one that still has a link, fails it too.
+/// that ends with no sync, or that takes the file for one that still has a link, fails it too. Where the
+/// directory's sync is scripted to fail, the removal answers with the sync's error alone, behind the same
+/// steps and with no entry left: one that drops a failed sync answers `ok`, and one that tells the error
+/// behind the words of a look that found nothing fails the row by its line.
 #[test]
 fn a_removal_whose_file_has_no_link_left_at_either_name_is_made_behind_the_sync() {
-    for lift in [true, false] {
-        let seen = beside(lift, Writer::Gone);
-        assert_eq!(seen.said, "ok", "lift: {lift}");
-        let synced = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
-        assert_eq!(
-            seen.steps,
-            [&LOOKS[..], &synced[..]].concat(),
-            "lift: {lift}"
-        );
-        assert_eq!(seen.state.entries(), [], "lift: {lift}");
+    let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
+    let unsynced = format!("{MARK}: directory sync: {full}");
+    for (writer, ends) in [(Writer::Gone, "ok"), (Writer::Unsynced, unsynced.as_str())] {
+        for lift in [true, false] {
+            let row = format!("lift: {lift}; ends: {ends}");
+            let seen = beside(lift, writer);
+            assert_eq!(seen.said, ends, "{row}");
+            let synced = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+            assert_eq!(seen.steps, [&LOOKS[..], &synced[..]].concat(), "{row}");
+            assert_eq!(seen.state.entries(), [], "{row}");
+        }
     }
 }
 
 /// What the look at the mark's name gives behind a file that left the process's name, in its three other
 /// answers. Another writer's mark of the running boot stands there: the removal refuses in the words of
-/// another file behind the words of the file that left, that mark stands by its inode, the removal's file
+/// another file behind the words of the look that found nothing, that mark stands by its inode, its file
 /// stays where the writer keeps it, and the mark refuses the boot's next admission. The look fails, by the
 /// comparison's scripted answer of two mount IDs over the file put back there: the look's words are the
 /// refusal, and the file stands at the mark's name. The file is put back there and unlinked behind that
@@ -2606,6 +2655,16 @@ fn a_removal_whose_file_has_no_link_left_at_either_name_is_made_behind_the_sync(
 /// spent. A removal that takes a failed look, or another file, for a name that links nothing answers `ok`
 /// or the words of a file elsewhere, and one that takes its own file with no link left for a mark that
 /// stands refuses over a name that links nothing.
+///
+/// Two rows more hold the looks of the lost link at the mark's name. The file is put back there and another
+/// writer's mark of the running boot is renamed over it behind that look's pin: the look finds the
+/// removal's file with no link left, the look that follows finds the other mark, and the removal refuses in
+/// the words of another file, told in the mark's name, where that mark stands and refuses the boot's next
+/// admission. The file is put back there and each look reads a scripted link count of 0: behind the first,
+/// the removal looks thirty-two times more and refuses by the words of the bound, with the file at the
+/// mark's name. A removal that counts itself made at the first look that finds its file with no link left
+/// answers `ok` in both rows, one that tells the refusal in the process's name fails them by its line, and
+/// one that looks by another bound fails the second by its steps.
 #[test]
 fn a_look_at_the_mark_s_name_behind_a_file_that_left_tells_what_it_read() {
     let displaced = "its name links another file than the one this process laid or read, which stays as \
@@ -2613,7 +2672,29 @@ fn a_look_at_the_mark_s_name_behind_a_file_that_left_tells_what_it_read() {
     let apart = format!(
         "look: the file {MARK} stands on another mount (mount ID 7) than its directory (mount ID 3)"
     );
+    let unsettled = "look: the file this process laid or read has no link left, and its name still \
+                     resolves to it";
     for lift in [true, false] {
+        let seen = beside(lift, Writer::Replaced);
+        assert_eq!(seen.said, left_line(displaced), "lift: {lift}");
+        let steps = [&LOOKS[..], &[RecordStep::Probe]].concat();
+        assert_eq!((seen.steps, seen.spent), (steps, true), "lift: {lift}");
+        let stands = [(
+            MARK.to_owned(),
+            seen.other.unwrap(),
+            Some(BOOT.as_bytes().to_vec()),
+        )];
+        assert_eq!(seen.state.entries(), stands, "lift: {lift}");
+        let next = said(seen.state.lock.admit_boot(Some(BOOT)));
+        assert_eq!(next, format!("{MARK} {CURRENT}"), "lift: {lift}");
+
+        let seen = beside(lift, Writer::Held);
+        assert_eq!(seen.said, left_line(unsettled), "lift: {lift}");
+        let steps = [&LOOKS[..], &[RecordStep::Probe; 32]].concat();
+        assert_eq!((seen.steps, seen.spent), (steps, true), "lift: {lift}");
+        let stands = [(MARK.to_owned(), seen.own.0, seen.own.1.clone())];
+        assert_eq!(seen.state.entries(), stands, "lift: {lift}");
+
         let seen = beside(lift, Writer::Other);
         assert_eq!(seen.said, left_line(displaced), "lift: {lift}");
         assert_eq!(seen.steps, LOOKS, "lift: {lift}");
@@ -2648,6 +2729,68 @@ fn a_look_at_the_mark_s_name_behind_a_file_that_left_tells_what_it_read() {
         ];
         let steps = [&LOOKS[..], &behind[..]].concat();
         assert_eq!((seen.steps, seen.spent), (steps, true), "lift: {lift}");
+        assert_eq!(seen.state.entries(), [], "lift: {lift}");
+    }
+}
+
+/// REMOVES-ITS-FILE where a writer takes the removal's file from the process's name behind the look that
+/// found it there and ahead of the unlink, and keeps it under a third name, for a lift and for an
+/// admission's removal of a stale mark: the unlink finds nothing, the removal looks at the mark's name,
+/// which links nothing, and it refuses, since its file has a link still: nothing was unlinked, the
+/// directory is not synced, and the file stands where the writer keeps it. A removal that counts an unlink
+/// that found nothing as made answers `ok` behind a directory sync.
+#[test]
+fn an_unlink_that_finds_nothing_while_the_file_keeps_a_link_does_not_count_as_made() {
+    for lift in [true, false] {
+        let seen = beside_at(4, lift, Writer::Kept);
+        assert_eq!(seen.said, left_by("unlink of", ELSEWHERE), "lift: {lift}");
+        assert_eq!(seen.steps, UNFOUND, "lift: {lift}");
+        let stands = [("kept".to_owned(), seen.own.0, seen.own.1.clone())];
+        assert_eq!(seen.state.entries(), stands, "lift: {lift}");
+    }
+}
+
+/// The same where the writer then puts the file at the mark's name: the removal's look there finds its
+/// file again and it refuses in words that say so, with nothing unlinked, no directory sync and the file
+/// at the mark's name by its inode and its bytes. The boot's next admission refuses a lift's mark by the
+/// running boot's id, and removes a stale one. A removal that counts an unlink that found nothing as made
+/// answers `ok` while its mark stands.
+#[test]
+fn an_unlink_that_finds_nothing_with_the_file_at_the_mark_s_name_again_removes_nothing() {
+    for lift in [true, false] {
+        let seen = beside_at(4, lift, Writer::ToMark);
+        assert_eq!(seen.said, left_by("unlink of", AGAIN), "lift: {lift}");
+        assert_eq!(seen.steps, UNFOUND, "lift: {lift}");
+        let stands = [(MARK.to_owned(), seen.own.0, seen.own.1.clone())];
+        assert_eq!(seen.state.entries(), stands, "lift: {lift}");
+        let next = match lift {
+            true => format!("{MARK} {CURRENT}"),
+            false => "ok".to_owned(),
+        };
+        assert_eq!(
+            said(seen.state.lock.admit_boot(Some(BOOT))),
+            next,
+            "lift: {lift}"
+        );
+    }
+}
+
+/// The same where the writer unlinks the file at the process's name ahead of the removal's unlink: the
+/// unlink finds nothing, the look at the mark's name finds nothing either, the file has no link left, and
+/// the removal counts as made behind the directory's sync, with no entry left. A removal that syncs behind
+/// an unlink that found nothing, with no look at the mark's name, fails it by its steps, and one that
+/// takes the file for one that still has a link refuses.
+#[test]
+fn an_unlink_that_finds_nothing_with_no_link_left_is_made_behind_the_sync() {
+    for lift in [true, false] {
+        let seen = beside_at(4, lift, Writer::Gone);
+        assert_eq!(seen.said, "ok", "lift: {lift}");
+        let synced = [RecordStep::DirectoryOpen, RecordStep::DirectorySync];
+        assert_eq!(
+            seen.steps,
+            [&UNFOUND[..], &synced[..]].concat(),
+            "lift: {lift}"
+        );
         assert_eq!(seen.state.entries(), [], "lift: {lift}");
     }
 }

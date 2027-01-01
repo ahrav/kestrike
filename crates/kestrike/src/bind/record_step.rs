@@ -72,8 +72,8 @@ use std::io::{self, Write};
 /// the mark's name behind that sync as [`RecordStep::Probe`]. A removal
 /// of the mark reads the mark's name as [`RecordStep::Probe`], renames the
 /// entry to a name of its process as [`RecordStep::Rename`], reads that name,
-/// and removes the entry there through
-/// [`Mappings::remove_in`](super::Mappings::remove_in). Where the mark's name
+/// and unlinks the entry there as [`RecordStep::Unlink`], with the directory's
+/// open and sync behind an unlink that was made. Where the mark's name
 /// links another file than the removal's at its first read, the removal ends
 /// there. An entry is renamed back by a second [`RecordStep::Rename`], which
 /// replaces no entry, where the first read of the process's name finds that
@@ -88,12 +88,13 @@ use std::io::{self, Write};
 /// the directory's open and sync. Where one of those reads finds another
 /// file or fails, or the last still finds the removal's file, the removal
 /// ends with no second rename and no directory sync. Where the first read of
-/// the process's name finds a name that links nothing, the removal makes no
-/// second rename and no unlink: it reads the mark's name once more, as a
+/// the process's name finds a name that links nothing, or the unlink finds
+/// nothing there, the removal makes no second rename and unlinks nothing: it
+/// reads the mark's name once more, as a
 /// [`RecordStep::Probe`], and where that read finds its file with no link
-/// left it reads that name again as above. The directory is opened and synced
-/// only where the removal counts as made: neither name links an entry and the
-/// file has no link left.
+/// left it reads that name again as above. The directory is then opened and
+/// synced only where the removal counts as made: neither name links an entry
+/// and the file has no link left.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
 pub(crate) enum RecordStep {
