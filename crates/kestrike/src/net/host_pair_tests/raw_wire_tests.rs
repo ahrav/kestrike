@@ -9,10 +9,11 @@ use super::super::super::link::{Faults, LinkEnd, Net, network, rx_drawn_stands};
 use super::super::super::owner_tests::pool;
 use super::{
     ACK, CLASSES, DATA, End, FILL, HELD, HIT, KIND, LOST_US, PART_ROWS, PATIENCE_US, PINGER_AT,
-    PLACE, PLAN, Pinger, Plan, READY, RECEIPT, REPLY, Request, SCAN, SLOTS, STRIPE, Settled, Stamp,
-    Stamped, Tape, WINDOW, admitted, concluded, created, datagrams, hexadecimal, identity, loaded,
-    named, observe, part, part_rows, patch_sets, pinger_word, placed, placed_below, reserved, room,
-    run, stamp, stamped, totals, unrecovered, vacant, verdict,
+    PLACE, PLAN, PLAN_BYTES, Pinger, Plan, READY, RECEIPT, REPLY, Request, SCAN, SLOTS, STRIPE,
+    Settled, Stamp, Stamped, TAPE_LINES_BYTES, TAPE_ROW_BYTES, Tape, WINDOW, admitted, concluded,
+    created, datagrams, hexadecimal, identity, loaded, named, observe, opened, part, part_rows,
+    patch_sets, pinger_word, placed, placed_below, request, reserved, room, run, stamp, stamped,
+    tape_bytes, totals, unrecovered, vacant, verdict,
 };
 use super::{ASK, BOUNDS, Beside, COUNTERS, COUNTS_AT, Counters, Snapshot, TOLD};
 use super::{DRAIN_TURNS, Drops, closing};
@@ -661,7 +662,7 @@ fn an_open_row_s_offset_is_its_place_over_the_rate_cut_once() {
 
 /// [`admitted`] for texts a case holds: each loader hands over a copy of its text.
 fn admitted_of(plan: &str, tape: &str, commit: &str) -> Result<(Plan, Tape, Vec<Stamp>), String> {
-    admitted(|| Ok(plan.to_owned()), || Ok(tape.to_owned()), commit)
+    admitted(|| Ok(plan.to_owned()), |_| Ok(tape.to_owned()), commit)
 }
 
 /// What the pinger fixes ahead of its port, beside the samples path: it reads the plan and the tape the plan
@@ -711,9 +712,9 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
     let absent = dir.join("absent.tape");
     let unbounded = PLAN_TEXT.replace("concurrency 2", "concurrency 0");
     let called = Cell::new(0);
-    let tape = || {
+    let tape = |bound| {
         called.set(called.get() + 1);
-        loaded("KESTRIKE_RAW_TAPE", &absent, true)
+        loaded("KESTRIKE_RAW_TAPE", &absent, bound)
     };
     let refused = admitted(|| Ok(unbounded), tape, COMMIT).map(drop);
     assert_eq!(
@@ -728,7 +729,7 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
         format!("KESTRIKE_RAW_TAPE: {unloaded}")
     );
     assert_eq!(called.get(), 1);
-    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), false);
+    let plan = || loaded("KESTRIKE_RAW_PLAN", &dir.join("absent.plan"), PLAN_BYTES);
     let refused = admitted(plan, tape, COMMIT).map(drop);
     assert_eq!(
         refused.unwrap_err(),
@@ -748,8 +749,8 @@ fn a_plan_out_of_form_is_refused_ahead_of_the_tape_s_load() {
 /// the kernel's table of symbols, which reports no byte, where the host gives it, and where not the case
 /// writes that this part did not run. A FIFO with no writer, at the plan's path and at the tape's, is refused
 /// by its type: each load runs on a thread of its own, and one that waited for a writer would stand past the
-/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file longer than the
-/// plan's bound is loaded whole, byte for byte.
+/// bound of the wait, behind which the case lets it go by a writer's open. A tape's file above the plan's
+/// bound is loaded whole, byte for byte, at a bound of its own length.
 #[test]
 fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_s_reader() {
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -757,11 +758,11 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let (plan, fifo, tape) = (dir.join("plan"), dir.join("fifo"), dir.join("tape"));
     let padded = |bytes: usize| format!("{PLAN_TEXT}{}", "9".repeat(bytes - PLAN_TEXT.len()));
     let called = Cell::new(0);
-    let uncalled = || {
+    let uncalled = |_| {
         called.set(called.get() + 1);
         Err("the tape's loader is called".to_owned())
     };
-    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, false);
+    let load = || loaded("KESTRIKE_RAW_PLAN", &plan, PLAN_BYTES);
     std::fs::write(&plan, padded(16_384)).unwrap();
     assert_eq!(load().map(|text| text.len()), Ok(16_384));
     let refused = admitted(load, uncalled, COMMIT).map(drop);
@@ -770,8 +771,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
         "the plan's lines or classes are outside its form"
     );
     std::fs::write(&plan, padded(16_385)).unwrap();
-    let past =
-        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to";
+    let past = "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes its text is read to";
     let refused = admitted(load, uncalled, COMMIT).map(drop);
     assert_eq!(refused.unwrap_err(), past);
     assert_eq!(called.get(), 0, "no tape behind a plan that is not loaded");
@@ -791,7 +791,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     if matches!(reported, Ok((true, 0))) && yielded > 1 << 20 {
         crate::instrument::reset_peak();
         let before = crate::instrument::live_bytes();
-        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, false);
+        let refused = loaded("KESTRIKE_RAW_PLAN", symbols, PLAN_BYTES);
         let grown = crate::instrument::peak_bytes().wrapping_sub(before);
         assert_eq!(refused.unwrap_err(), past);
         assert!(
@@ -805,10 +805,13 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
     // SAFETY: `path` is a NUL-terminated path that outlives the call.
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", u64::MAX),
+    ] {
         let (sent, ended) = std::sync::mpsc::channel();
         let at = fifo.clone();
-        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, whole)));
+        let loader = std::thread::spawn(move || sent.send(loaded(name, &at, limit)));
         let read = ended.recv_timeout(std::time::Duration::from_secs(20));
         while read.is_err() && !loader.is_finished() {
             let mut writer = std::fs::OpenOptions::new();
@@ -831,7 +834,7 @@ fn the_loader_refuses_a_plan_s_file_past_its_bound_and_a_fifo_ahead_of_the_plan_
     let long = long_tape(1024);
     assert!(long.len() > 16_385, "{} bytes", long.len());
     std::fs::write(&tape, &long).unwrap();
-    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, true);
+    let whole = loaded("KESTRIKE_RAW_TAPE", &tape, long.len() as u64);
     assert_eq!(whole.as_deref(), Ok(long.as_str()));
     cleared(&[&plan, &fifo, &tape], &[&dir]).unwrap();
 }
@@ -847,14 +850,117 @@ fn a_plan_s_file_far_above_its_bound_is_refused_by_its_length_with_none_of_its_b
     std::fs::write(&path, "9".repeat(1 << 20)).unwrap();
     crate::instrument::reset_peak();
     let before = crate::instrument::live_bytes();
-    let refused = loaded("KESTRIKE_RAW_PLAN", &path, false);
+    let refused = loaded("KESTRIKE_RAW_PLAN", &path, PLAN_BYTES);
     let grown = crate::instrument::peak_bytes().wrapping_sub(before);
     assert_eq!(
         refused.unwrap_err(),
-        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes a plan's text is read to"
+        "KESTRIKE_RAW_PLAN: the file holds more than the 16384 bytes its text is read to"
     );
     assert!(grown < 4096, "{grown} bytes live for a refused file");
     cleared(&[&path], &[&dir]).unwrap();
+}
+
+/// INPUTS: the pinger holds its tape's file to the bound its plan gives, ahead of any read of the file. The
+/// fixture plan's population of four gives 1,879,048,857 bytes: the 341 of a tape's four fixed lines, four
+/// rows of 41 and of 40 bytes, and 33,554,432 open rows of 56. A file that reports one byte more, a sparse
+/// one whose length no block backs, is refused by that length through the admission the case's body makes,
+/// with the bound in the loader's sentence and fewer than 4,096 bytes live on the case's thread at the
+/// most: the room of the file's length is not reserved, and none of its bytes is read. A loader that took
+/// a tape whole would reserve that room, read the file through and refuse its text behind that, as no tape.
+#[test]
+fn a_tape_s_file_above_the_bound_of_its_plan_is_refused_ahead_of_any_read_of_its_bytes() {
+    let dir = scratch("raw-wire-tape-bound");
+    let path = dir.join("tape");
+    let bound: u64 = 341 + 4 * (41 + 40) + 33_554_432 * 56;
+    assert_eq!(bound, 1_879_048_857);
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(bound + 1).unwrap();
+    drop(file);
+    crate::instrument::reset_peak();
+    let before = crate::instrument::live_bytes();
+    let tape = |bound| loaded("KESTRIKE_RAW_TAPE", &path, bound);
+    let refused = admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT).map(drop);
+    let grown = crate::instrument::peak_bytes().wrapping_sub(before);
+    assert_eq!(
+        refused.unwrap_err(),
+        "KESTRIKE_RAW_TAPE: the file holds more than the 1879048857 bytes its text is read to"
+    );
+    assert!(grown < 4096, "{grown} bytes live for a refused file");
+    cleared(&[&path], &[&dir]).unwrap();
+}
+
+/// INPUTS: the tape's bound is stated at the widest lines the pinger's readers take, and the pinger admits
+/// its inputs with the bound of the plan's population handed to the tape's loader. A header of a kind of 32
+/// bytes and a seed of 20 digits is read, and so is each section's opening with counts of 20 digits: 166,
+/// 47, 75 and 53 bytes with their line feeds, the 341 of the bound. A row of each section with a key and an
+/// offset of 20 digits and the class 254, the last of a plan's 255, is read: 41, 56 and 40 bytes. So no
+/// tape that these readers take of a plan's population and a part's rows passes the bound by its lines. A
+/// plan whose population gives no bound in 64 bits is refused ahead of the tape's load.
+#[test]
+fn the_tape_s_bound_is_stated_from_the_plan_s_population_at_the_widest_lines_read() {
+    let most = u64::MAX;
+    let (kind, digest) = ("k".repeat(32), "0".repeat(64));
+    let header = format!(
+        "{{\"form\":1,\"kind\":\"{kind}\",\"seed\":{most},\"workload_sha256\":\"{digest}\"}}"
+    );
+    assert!(identity(&header).is_some(), "{header}");
+    let openings = [
+        ("load", format!("{{\"section\":\"load\",\"rows\":{most}}}")),
+        (
+            "open",
+            format!("{{\"section\":\"open\",\"rows\":{most},\"rate\":{most}}}"),
+        ),
+        (
+            "saturation",
+            format!("{{\"section\":\"saturation\",\"rows\":{most}}}"),
+        ),
+    ];
+    for (name, line) in &openings {
+        assert!(opened(line, name).is_some(), "{line}");
+    }
+    let lengths =
+        [&header, &openings[0].1, &openings[1].1, &openings[2].1].map(|line| line.len() + 1);
+    assert_eq!(lengths, [166, 47, 75, 53]);
+    assert_eq!(TAPE_LINES_BYTES, 166 + 47 + 75 + 53);
+    let rows = [
+        (
+            format!("[null,\"fill\",{most},254,1]"),
+            ("load", most, 0, 0),
+        ),
+        (
+            format!("[{most},\"get\",{most},254,1]"),
+            ("open", most, 1_000_000, 0),
+        ),
+        (
+            format!("[null,\"get\",{},254,1]", most - 1),
+            ("saturation", 0, 0, most),
+        ),
+    ];
+    let mut written = String::new();
+    for ((line, place), bytes) in rows.iter().zip(TAPE_ROW_BYTES) {
+        let row = request(line, *place, &mut written);
+        assert_eq!(row.map(|row| row.class), Some(254), "{line}");
+        assert_eq!(line.len() as u64 + 1, bytes, "{line}");
+    }
+    assert_eq!(TAPE_ROW_BYTES, [41, 56, 40]);
+    assert_eq!(tape_bytes(64), Ok(1_879_053_717));
+    let handed = Cell::new(0);
+    let tape = |bound| {
+        handed.set(bound);
+        Ok(TAPE_TEXT.to_owned())
+    };
+    admitted(|| Ok(PLAN_TEXT.to_owned()), tape, COMMIT).unwrap();
+    assert_eq!(handed.get(), 341 + 4 * (41 + 40) + 33_554_432 * 56);
+    let crowded = PLAN_TEXT.replace(
+        "population_objects 4",
+        &format!("population_objects {most}"),
+    );
+    let refused = admitted(|| Ok(crowded), tape, COMMIT).map(drop);
+    assert_eq!(
+        refused.unwrap_err(),
+        "the plan's population_objects of 18446744073709551615 gives its tape's file no bound in 64 bits"
+    );
+    assert_eq!(handed.get(), 341 + 4 * (41 + 40) + 33_554_432 * 56);
 }
 
 /// A length whose bytes find no memory is refused by that name, a plan's file and a tape's alike. The loader
@@ -871,20 +977,23 @@ fn a_length_whose_bytes_find_no_memory_is_refused_by_that_name() {
     let (empty, path) = (dir.join("empty"), dir.join("launched"));
     std::fs::write(&empty, "").unwrap();
     std::fs::write(&path, PLAN_TEXT).unwrap();
-    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", 1 << 20),
+    ] {
         let before = crate::instrument::allocations();
-        let none = loaded(name, &empty, whole);
+        let none = loaded(name, &empty, limit);
         let asked = crate::instrument::allocations() - before;
         assert_eq!((none.as_deref(), asked), (Ok(""), 0), "{name}");
         let fired = crate::instrument::refusals();
         crate::instrument::refuse_next();
-        let refused = loaded(name, &path, whole);
+        let refused = loaded(name, &path, limit);
         assert_eq!(crate::instrument::refusals() - fired, 1, "{name}");
         assert_eq!(
             refused,
             Err(format!("{name}: no memory for the file's bytes"))
         );
-        assert_eq!(loaded(name, &path, whole).as_deref(), Ok(PLAN_TEXT));
+        assert_eq!(loaded(name, &path, limit).as_deref(), Ok(PLAN_TEXT));
     }
     cleared(&[&empty, &path], &[&dir]).unwrap();
 }
@@ -898,9 +1007,12 @@ fn a_file_of_bytes_that_are_no_utf_8_text_is_refused_by_that_name() {
     let path = dir.join("launched");
     let bytes = [PLAN_TEXT.as_bytes(), &[0xff]].concat();
     std::fs::write(&path, &bytes).unwrap();
-    for (name, whole) in [("KESTRIKE_RAW_PLAN", false), ("KESTRIKE_RAW_TAPE", true)] {
+    for (name, limit) in [
+        ("KESTRIKE_RAW_PLAN", PLAN_BYTES),
+        ("KESTRIKE_RAW_TAPE", 1 << 20),
+    ] {
         assert_eq!(
-            loaded(name, &path, whole),
+            loaded(name, &path, limit),
             Err(format!("{name}: the file's bytes are no UTF-8 text"))
         );
     }

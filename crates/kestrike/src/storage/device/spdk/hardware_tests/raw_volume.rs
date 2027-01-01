@@ -128,10 +128,11 @@
 //! - INPUTS: the case reads each launcher's file whole, inside a bound it holds the file's length to ahead of
 //!   the read: a file that reports more bytes than its bound is refused with none of its bytes held. Both
 //!   bounds are working values. A plan's file holds [`PLAN_BYTES`] at the most. A tape's file holds at the
-//!   most what [`tape_bytes`] states from the plan's `population_objects`, so the plan is read and judged
+//!   most what [`tape_bytes`] states from the plan's `population_objects`, the one bound both raw cases hold
+//!   that file to, which the raw wire case's file declares, so the plan is read and judged
 //!   ahead of the tape's load: the header's line, the three sections' opening lines, a row of the load and
 //!   of the saturation section for each object of the population, and 2^25 rows of the open section, since
-//!   the plan holds neither the rate nor the open section's count, each line at the widest form the case's
+//!   the plan holds neither the rate nor the open section's count, each line at the widest form the cases'
 //!   readers take. The read of a file inside its bound stays whole, a stated limit: the text of a tape and
 //!   the rows read from it stand in memory together until the tape is read.
 //!
@@ -206,6 +207,7 @@ use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, una
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
+use crate::net::host_pair_tests::tape_bytes;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{
     AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion,
@@ -263,15 +265,6 @@ const PENDING: &str = ".pending";
 /// INPUTS: the most bytes a plan's file holds, a working value above the longest text a plan's form writes,
 /// fewer than 11,000 bytes for eight lines of which two hold 255 numbers of 20 digits.
 const PLAN_BYTES: u64 = 16 << 10;
-/// INPUTS: the most bytes of a tape's header line and of its three sections' opening lines together, each
-/// with its line feed, at the widest form [`identity`] and [`opened`] read: 166 for a header of a kind of 32
-/// bytes and a seed of 20 digits, and 47, 75 and 53 for the openings of the load, the open and the
-/// saturation section, each count and the open section's rate of 20 digits.
-const TAPE_LINES_BYTES: u64 = 341;
-/// INPUTS: the most bytes of a row of a tape's load, open and saturation sections, in that order and each
-/// with its line feed, at the widest form [`request`] reads of a row that [`Shape::of`] takes: an offset
-/// and a key of 20 digits and a class of three, of a plan's 255 classes at the most.
-const TAPE_ROW_BYTES: [u64; 3] = [41, 56, 40];
 /// The names of the plan's lines, in the plan's order.
 const PLAN: [&str; 8] = [
     "object_bytes",
@@ -2020,27 +2013,6 @@ unsafe fn timed<D: Disk>(
     // of the data may leave, once, behind the last timed part.
     let synced = out.0.get_ref().sync_all();
     synced.map_err(|error| format!("the samples file is not synced: {error}"))
-}
-
-/// INPUTS: the most bytes the file of the tape holds that a plan of `population` objects runs, a working
-/// value: [`TAPE_LINES_BYTES`], a row of the load and of the saturation section for each object, and
-/// [`PART_ROWS_MAX`] rows of the open section, each row at its [`TAPE_ROW_BYTES`]. The tape's reader takes
-/// an open section of more rows than that where no more of them lie inside `steady_s`; this bound refuses
-/// such a tape only where its bytes pass it, and counts no rows. The tool prints no plan beside such a
-/// tape: it prints a plan only for a workload whose tape holds [`PART_ROWS_MAX`] rows at the most in each
-/// section.
-///
-/// # Errors
-///
-/// A population whose bound passes 64 bits.
-fn tape_bytes(population: u64) -> Result<u64, String> {
-    let [load, open, saturation] = TAPE_ROW_BYTES;
-    let rows = population.checked_mul(load + saturation);
-    let fixed = TAPE_LINES_BYTES + PART_ROWS_MAX as u64 * open;
-    let bound = rows.and_then(|rows| rows.checked_add(fixed));
-    bound.ok_or_else(|| {
-        format!("the plan's population_objects of {population} gives its tape's file no bound in 64 bits")
-    })
 }
 
 /// What the case reads, checks and reserves ahead of the attach, apart from the samples path: the plan, the tape

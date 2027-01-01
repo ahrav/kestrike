@@ -14,12 +14,13 @@ use super::super::super::limits::NamespaceFacts;
 use super::super::super::stop_tests::unproven_registers;
 use super::{
     Arm, CLASSES, Held, PAGE_BOUND_US, PART_ROWS_MAX, PLAN, PLAN_BYTES, Pages, Plan, Request, Rig,
-    Settled, Shape, Stamp, TAPE_LINES_BYTES, TAPE_ROW_BYTES, Tape, admitted, arena, concluded,
-    created, durable, hexadecimal, identity, length, loaded, named, opened, part, part_rows,
-    patch_sets, placed, placed_below, queue, read_start, request, reserved, run, sha256, stopped,
-    tape_bytes, timed, vacant, write_start,
+    Settled, Shape, Stamp, Tape, admitted, arena, concluded, created, durable, hexadecimal,
+    identity, length, loaded, named, opened, part, part_rows, patch_sets, placed, placed_below,
+    queue, read_start, request, reserved, run, sha256, stopped, tape_bytes, timed, vacant,
+    write_start,
 };
 use crate::native::{Environment, Unregistered, registration_tests};
+use crate::net::host_pair_tests::{TAPE_LINES_BYTES, TAPE_ROW_BYTES};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::{
     AttachFacts, BufferArena, CommandToken, CompletionSink, DeviceGeometry, DeviceRange, Disk,
@@ -3958,7 +3959,8 @@ fn outer_uses(text: &str) -> Vec<String> {
 
 /// RAW-NO-CACHE: the case's file reaches the crate and the digest's crate through its `use` items alone, which
 /// name the SHA-256 that digests the plan's and the tape's text, the driver's stop path, the parent's attach
-/// and patience, the private-directory check, the arena's registration, the seeded generator, the driver's
+/// and patience, the private-directory check, the arena's registration, the bound of a tape's file, which
+/// the raw wire case's file declares for both raw cases, the seeded generator, the driver's
 /// own types and the writers of a reading's lines with their bound, which stand in the driver's module of the
 /// page's reading: no type of the cache's volume,
 /// storage, owner, client or session, and no command table, stands between the case and the driver. Beside them
@@ -3974,6 +3976,7 @@ use super::super::page_reading::{BOUND_US, out_of_sequence, paged, pageless, una
 use super::{AbortOnUnwind, CONFIG, PATIENCE, TestPlatform, bound, start_with};
 use crate::bind::private_state_dir;
 use crate::native::ArenaRegistration;
+use crate::net::host_pair_tests::tape_bytes;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::{AttachFacts, Buffer, BufferArena, BufferConfig, Classification, CommandToken, Completion, CompletionSink, DeviceGeometry, DeviceRange, Disk, EngineBudget, HugepageSize, Native, NodeMask, PoolKind, PoolSpec, RefusalReason, SpdkConfig, SpdkDisk, StatisticsHandle, StatisticsReceipt, SubmitRefusal, completion_is_durable};
 ";
