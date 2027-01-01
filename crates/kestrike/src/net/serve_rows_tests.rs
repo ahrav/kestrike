@@ -595,20 +595,28 @@ fn negative_control_a_core_that_queues_an_answer_for_each_frame_fails_the_check_
     a_ring_queues_one_live_answer_for_a_request_behind_every_poll();
 }
 
-/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages, and that count is held to the row's own figures: the lesser of the peer's tokens and, for a shaped core, of the fragments whose bytes a full bucket holds. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of their bytes. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over two bodies, each with a last fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second, so those of its shaped rows that have a token for each fragment stage the short one, and those among them whose send takes fewer leave it to the refund.
+/// A body's run spends what its frames would one by one: a token of its peer and, of the egress, its bytes for each frame that leaves, none for one that a prefix leaves out, and it stops at the frame whose token or bytes are not there. Fresh buckets charged frame by frame give the count the run stages, and that count is held to the row's own figures: the lesser of the peer's tokens and, for a shaped core, of the fragments whose bytes a full bucket holds. Each frame the run offers its send is held to the body: it is the DATA fragment of its place in the run, at that fragment's offset, of that fragment's length and with that fragment's bytes. A handoff that gave a staged fragment another fragment's frame, the one ahead of a short last fragment in that fragment's place among them, fails at the frame's index or its length. The buckets behind the send are stated from the frames that left and by no refund: the pacer holds its burst less a token for each of them, and the shaper stands as the one the core began with behind one charge of the bytes that those frames handed over, the link's and the header's with each payload's as the send read it. A refund that gave back nothing, or fewer bytes than its frame's, fails each row whose send left a staged frame. A refund of more than its frame's fails the rows whose send also took a frame: where none left, the full bucket and the interval's count at zero hide the excess. The rows run over two bodies, each with a last fragment 100 bytes short. A full bucket holds fifteen of the twenty fragments of the first, so its shaped rows refund full frames alone; it holds all fourteen of the second, so those of its shaped rows that have a token for each fragment stage the short one, and those among them whose send takes fewer leave it to the refund.
 #[test]
 fn a_run_charges_the_pacer_and_the_shaper_for_the_frames_that_leave_and_stops_at_the_refused_one() {
     assert_eq!(
-        (charged_rows(20), charged_rows(14) > 0),
+        (
+            charged_rows(20 * FRAGMENT_LEN - 100),
+            charged_rows(14 * FRAGMENT_LEN - 100) > 0
+        ),
         (0, true),
         "premise: no shaped row of twenty fragments stages the short last one, and a shaped row of fourteen stages it and its send leaves it"
     );
 }
 
-/// The rows of the case above over a body of `count` fragments, the last one 100 bytes short. Returns how many shaped rows staged that last fragment and left it to the refund.
-fn charged_rows(count: u32) -> usize {
+/// The rows of the case above over a body of `body` bytes, whose last fragment is a short one. Returns how many shaped rows staged that last fragment and left it to the refund.
+fn charged_rows(body: u32) -> usize {
     let now = Shaper::CONTROL_US;
-    let body = count * FRAGMENT_LEN - 100;
+    let count = body.div_ceil(FRAGMENT_LEN);
+    assert!(
+        !body.is_multiple_of(FRAGMENT_LEN),
+        "premise: the body's last fragment is a short one"
+    );
+    let stored = payload(body as usize);
     let manifest = Manifest {
         allocation: 7,
         metadata_len: 0,
@@ -639,17 +647,43 @@ fn charged_rows(count: u32) -> usize {
                     panic!("premise: the GET starts a read");
                 };
                 core.read_started(id);
-                let bytes: Chunk = payload(body as usize).into();
+                let bytes: Chunk = stored.clone().into();
                 assert!(core.chunk(id, manifest, 0..u64::from(body), bytes, &[], now));
                 let wire = |index: u32| {
                     let len = (body - index * FRAGMENT_LEN).min(FRAGMENT_LEN);
                     (FRAME_OVERHEAD + HEADER_LEN) as u64 + u64::from(len)
                 };
-                let mut staged = 0;
+                let case =
+                    format!("{count} fragments, shaped {shaped}, {tokens} tokens, {sent} sent");
+                // The bytes each offered frame hands over, in the order the send reads them: the link's and the header's with the payload's.
+                let mut offered = Vec::new();
                 let taken = core.poll(now, BATCH as usize, |frames| {
-                    staged = frames.count();
-                    staged.min(sent)
+                    for frame in frames {
+                        let place = offered.len() as u32;
+                        let start = (place * FRAGMENT_LEN) as usize;
+                        let end = (start + FRAGMENT_LEN as usize).min(stored.len());
+                        let fragment = &stored[start..end];
+                        let carried: usize = frame.payload.iter().map(|piece| piece.len()).sum();
+                        assert_eq!(
+                            (
+                                frame.header.kind,
+                                frame.header.index,
+                                frame.header.offset,
+                                frame.header.datagram_len as usize,
+                                carried
+                            ),
+                            (Kind::Data, place, start as u64, fragment.len(), fragment.len()),
+                            "{case}: frame {place} of the run is the DATA fragment of its place, at its offset, and its header and its payload have that fragment's length"
+                        );
+                        assert!(
+                            frame.payload.iter().flat_map(|piece| piece.bytes()).eq(fragment),
+                            "{case}: frame {place} of the run carries its fragment's bytes"
+                        );
+                        offered.push((FRAME_OVERHEAD + HEADER_LEN + carried) as u64);
+                    }
+                    offered.len().min(sent)
                 });
+                let staged = offered.len();
                 let admitted = (0..count).take_while(|index| {
                     let admitted = pacer.ready(now) && shaper.take(now, wire(*index));
                     if admitted {
@@ -658,8 +692,6 @@ fn charged_rows(count: u32) -> usize {
                     admitted
                 });
                 let admitted = admitted.count();
-                let case =
-                    format!("{count} fragments, shaped {shaped}, {tokens} tokens, {sent} sent");
                 assert_eq!((staged, taken), (admitted, admitted.min(sent)), "{case}");
                 // The fragments whose bytes one full bucket holds, summed from their sizes; the byte limit binds a shaped core alone.
                 let held = (1..=count)
@@ -672,7 +704,7 @@ fn charged_rows(count: u32) -> usize {
                     "{case}: the count the buckets admit is the lesser of the byte limit's and the token limit's"
                 );
                 short += usize::from(shaped && staged == count as usize && taken < staged);
-                let egress: u64 = (0..taken as u32).map(wire).sum();
+                let egress: u64 = offered[..taken].iter().sum();
                 assert_eq!(
                     core.serve.pacers[0].parts(),
                     (
