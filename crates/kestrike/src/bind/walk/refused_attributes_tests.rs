@@ -8,7 +8,8 @@
 //! process exits, so every listing of its holder's table returns its number
 //! and every `statx` through that number reports `ENOENT`.
 //! `Host::check_unused` refuses a bind when the walk has no answer, so the
-//! walk must answer for such a table and report its other descriptors.
+//! walk must answer for such a table where it may search that directory,
+//! and report the table's other descriptors.
 //!
 //! The walker shows that a pinned file whose `statx` returns `ENOENT` is a
 //! procfs directory by resolving `.` relative to it, which the kernel
@@ -20,32 +21,49 @@
 //! mount makes the lookup. A walker with `CAP_DAC_READ_SEARCH` or
 //! `CAP_DAC_OVERRIDE` searches the directory under either owner, and one
 //! without them only under its own user. Each case therefore plays on two
-//! holders: one whose directory [`Holder::of`] left alone between the exit
-//! and the release, and one whose directory it looked up there. A lookup
-//! by another process that found the task ahead of its release can still
-//! write the owner behind the release. So the test process keeps the
-//! directory open and resolves `.` relative to it ahead of each play and
-//! behind it, and a play counts where the two lookups answer alike: the
-//! owner then did not change once between them, and two changes there
-//! would pass unseen. The case expects by that answer: the walker's
-//! answer where `.` resolved, and its refusal where `.` answered `EACCES`.
-//! A play whose two lookups differ is made again on a new holder. On a
-//! run without those capabilities, a case whose first holder's directory
-//! another process looked up between the exit and the release asserts the
-//! refusal on both holders, and the walker's answer on neither. On a run
-//! with one of those capabilities, or on a kernel whose lookup between
-//! the exit and the release leaves the directory to the task's user, the
-//! test process may search the second holder's directory as it may the
-//! first's: a case then asserts the walker's answer on both holders and
-//! the refusal on neither, and [`played`] reports the refusal as not run
-//! through [`not_run`], which fails the case where the environment
-//! requires its body.
+//! holders: one whose directories [`Holder::of`] left alone between the
+//! exit and the release, and one whose directories it looked up there.
+//!
+//! A case reads no owner. What its own lookup left, and what a lookup by
+//! another process left, it reads as the walker does: the test process
+//! keeps each directory open and resolves `.` relative to it ahead of
+//! each play and behind it, under the credentials the walker has, and a
+//! play counts where those lookups answer alike. That shows what this
+//! process was allowed ahead of the play and behind it, where the
+//! walker's own lookups of `.` fall. It shows no history of an owner
+//! between the two: an access that changed and changed back there would
+//! pass unseen, and under one of those capabilities every lookup
+//! resolves, whoever owns the directory. The case expects by that answer:
+//! the walker's answer where `.` resolved, and its refusal where `.`
+//! answered `EACCES`. A play whose lookups differ is made again on a new
+//! holder.
+//!
+//! On a run without those capabilities, a case whose first holder's
+//! directories another process looked up between the exit and the
+//! release has the refusal to assert on both holders and the walker's
+//! answer on neither: the case reports the answer as not run through
+//! [`not_run`], behind its assertions on both holders. On a run with one
+//! of those capabilities, or on a kernel whose lookup between the exit
+//! and the release leaves the directory to the task's user, the test
+//! process may search the second holder's directories as it may the
+//! first's: a case then has the walker's answer to assert on both holders
+//! and the refusal on neither, and [`played`] reports the refusal as not
+//! run through [`not_run`]. Where the environment requires the case's
+//! body, `not_run` panics, for the refusal ahead of the case's assertion
+//! on that second holder; where it does not, the case goes on, and its
+//! parent reports it as not run.
 //!
 //! A case that forks runs its body through [`run_body`], in a fresh child
 //! of the test executable, where it is the one test with open descriptors
-//! and locks. The parent prints that the body ran where the child's body
-//! returned with no call of [`not_run`], and reports the case as not run
-//! itself otherwise.
+//! and locks. The parent waits for the child for [`CHILD_DEADLINE`] from
+//! its spawn: the deadline bounds that wait, and not the kill, the reap
+//! and the drains of the child's streams behind a wait that ran out. On a
+//! credited completion, a one-case run that passed, the parent prints
+//! that the body ran where the child's body returned with no call of
+//! [`not_run`], and reports the case as not run itself where the child
+//! called it. A child whose assertion fails, that a signal ends or that
+//! outlasts the deadline earns no credit: the parent's case fails there,
+//! with neither report.
 
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
@@ -185,15 +203,18 @@ impl Drop for Copy {
     }
 }
 
-/// What [`Holder::of`] does with the `fd` directory it holds between the
-/// exit of the directory's process and that process's release.
+/// What [`Holder::of`] does with an `fd` directory it holds between the
+/// exit of the directory's process and that process's release. The case
+/// reads what either left by [`Holder::searchable`], and reads no owner.
 #[derive(Debug, Clone, Copy)]
 enum Exited {
-    /// Nothing: the directory keeps the owner it had while its process
-    /// lived, unless another process looks the directory up there.
+    /// No lookup of the case's own. Another process can still look the
+    /// directory up there.
     Untouched,
-    /// One lookup of the directory by path, which writes root as its
-    /// owner, unless another lookup's write lands behind it.
+    /// One lookup of the directory by path, made by the case. Where procfs
+    /// gives the directory to root at such a lookup, a process without
+    /// `CAP_DAC_READ_SEARCH` and `CAP_DAC_OVERRIDE` may no longer search
+    /// it.
     LookedUp,
 }
 
@@ -236,8 +257,9 @@ impl Holder {
         let directory = File::open(&path).unwrap();
         if matches!(exited, Exited::LookedUp) {
             process.exit();
-            // The lookup of the entry sets the owner, whatever `stat` then
-            // answers.
+            // The case asks for the lookup of the entry and drops its
+            // answer: what the lookup left shows in the lookups of
+            // `searchable`.
             let _ = fs::metadata(&path);
         }
         drop(process);
@@ -292,18 +314,19 @@ impl Holder {
 /// Makes `play` on a holder of directories `exited`, and again on a new
 /// holder for as long as this process's lookups of `.` relative to the
 /// two held directories, made ahead of the play and behind it, answer
-/// differently, for one directory and the other or ahead and behind: a
-/// directory's owner then changed under the play, or the two have
-/// different owners.
-/// Returns the answer of two lookups that agree, as
-/// [`Holder::searchable`] gives it, with what that play returned. Two
-/// lookups that agree show that the owner did not change once between
-/// them, where the walker's lookups of `.` fall; two changes between them
-/// would pass unseen. The loop has no bound of its own:
-/// [`CHILD_DEADLINE`] bounds the case. Returns `None` where [`refuses`]
-/// reported the case as not run.
+/// differently, for one directory and the other or ahead and behind: what
+/// this process may search then changed under the play, or differs
+/// between the two directories.
+/// Returns the answer of lookups that agree, as
+/// [`Holder::searchable`] gives it, with what that play returned. Lookups
+/// that agree show what this process was allowed ahead of the play and
+/// behind it, where the walker's lookups of `.` fall; an access that
+/// changed and changed back between them would pass unseen. The loop has
+/// no bound of its own: the parent's wait of [`CHILD_DEADLINE`] for the
+/// case's child ends a case whose lookups keep differing. Returns `None`
+/// where [`refuses`] reported the case as not run.
 ///
-/// Where the two lookups agree that this process may search a directory
+/// Where the lookups agree that this process may search directories
 /// [`Exited::LookedUp`], the case asserts the walker's answer on that
 /// holder, and the walker's refusal on it goes unasserted. `played`
 /// reports that refusal as not run through [`not_run`].
@@ -312,7 +335,8 @@ impl Holder {
 ///
 /// Through [`not_run`], where the environment requires the case's body
 /// and either [`refuses`] finds its premise absent or this process may
-/// search a directory [`Exited::LookedUp`].
+/// search directories [`Exited::LookedUp`]; the second panic stands ahead
+/// of the caller's assertions on that play.
 fn played<T>(
     target: &Path,
     exited: Exited,
