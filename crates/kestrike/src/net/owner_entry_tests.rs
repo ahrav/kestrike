@@ -833,7 +833,8 @@ struct Missed {
 /// An owner that withholds its reads answers a GET of a resident key `Missing`. That answer says nothing of what the
 /// volume holds, so it stands out of `missed`, and `served` stays as well. One GET that a lookup missed counts ahead of
 /// the withhold, and `missed` stays at one under the withhold and behind its end in the same tenure, while the owner's
-/// count of `Missing` frames rises to two.
+/// count of `Missing` frames rises to two. The same steps run ahead of it with no such GET: `missed` stays at zero
+/// while the count of frames rises to one, so an entry that took that count where `missed` is zero would read one.
 #[test]
 fn gets_answered_under_a_withhold_stand_out_of_missed() {
     use super::fetch::Outcome;
@@ -844,62 +845,66 @@ fn gets_answered_under_a_withhold_stand_out_of_missed() {
             Some(self.0.get())
         }
     }
-    let storage = crate::storage::owner_fixture::storage(8);
-    scene_over(storage, OWNER, &[], |mut scene| {
-        viewed(&mut scene, active());
-        let whole = scene.read(0, 1, 0).0;
-        assert_eq!(
-            whole,
-            Some(Outcome::Complete),
-            "premise: the resident reads whole"
-        );
-        assert_eq!(
-            scene.read(0, 3, 0).0,
-            Some(Outcome::Missing),
-            "premise: a lookup of a key with no object misses"
-        );
-        let fresh = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
-        assert_eq!((fresh.withheld, fresh.missed), (false, Some(1)));
-        let time = std::rc::Rc::new(std::cell::Cell::new(0));
-        (scene.owner).set_serving_clock(Box::new(Clock(std::rc::Rc::clone(&time))));
-        let now = scene.turn * 100;
-        (scene.owner).authority_event(Event::Refresh { at: 0 }, now);
-        (scene.owner).authority_event(Event::ReadFailed { sent_at: 1 }, now);
-        time.set(W_US + 1);
-        let peer = Event::Peer {
-            read_at: Some(M_US + 2),
-        };
-        (scene.owner).authority_event(peer, now);
-        assert!(
-            scene.owner.authority_report().withheld,
-            "premise: the owner withholds"
-        );
-        let (outcome, bytes, statuses) = read_seeing(&mut scene, 1);
-        assert_eq!(
-            (outcome, bytes.len(), statuses),
-            (Some(Outcome::Missing), 0, vec![Status::Missing as u16]),
-            "premise: the withheld GET of the resident is answered missing"
-        );
-        let under = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
-        assert_eq!((under.withheld, under.served), (true, fresh.served));
-        assert_eq!(
-            under.missed,
-            Some(1),
-            "a withheld answer is no miss of the cache"
-        );
-        let now = scene.turn * 100;
-        (scene.owner).authority_event(Event::Refresh { at: W_US + 1 }, now);
-        let behind = entry(&scene, now, &Observed::UNAVAILABLE);
-        assert_eq!((behind.withheld, behind.tenure), (false, fresh.tenure));
-        assert_eq!(
-            (
-                behind.missed,
-                scene.owner.serve_report().errors_of(Status::Missing)
-            ),
-            (Some(1), 2),
-            "the withheld answer stands out of the count behind the withhold as well"
-        );
-    });
+    for missed in [0, 1] {
+        let storage = crate::storage::owner_fixture::storage(8);
+        scene_over(storage, OWNER, &[], |mut scene| {
+            viewed(&mut scene, active());
+            let whole = scene.read(0, 1, 0).0;
+            assert_eq!(
+                whole,
+                Some(Outcome::Complete),
+                "premise: the resident reads whole"
+            );
+            if missed == 1 {
+                assert_eq!(
+                    scene.read(0, 3, 0).0,
+                    Some(Outcome::Missing),
+                    "premise: a lookup of a key with no object misses"
+                );
+            }
+            let fresh = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+            assert_eq!((fresh.withheld, fresh.missed), (false, Some(missed)));
+            let time = std::rc::Rc::new(std::cell::Cell::new(0));
+            (scene.owner).set_serving_clock(Box::new(Clock(std::rc::Rc::clone(&time))));
+            let now = scene.turn * 100;
+            (scene.owner).authority_event(Event::Refresh { at: 0 }, now);
+            (scene.owner).authority_event(Event::ReadFailed { sent_at: 1 }, now);
+            time.set(W_US + 1);
+            let peer = Event::Peer {
+                read_at: Some(M_US + 2),
+            };
+            (scene.owner).authority_event(peer, now);
+            assert!(
+                scene.owner.authority_report().withheld,
+                "premise: the owner withholds"
+            );
+            let (outcome, bytes, statuses) = read_seeing(&mut scene, 1);
+            assert_eq!(
+                (outcome, bytes.len(), statuses),
+                (Some(Outcome::Missing), 0, vec![Status::Missing as u16]),
+                "premise: the withheld GET of the resident is answered missing"
+            );
+            let under = entry(&scene, scene.turn * 100, &Observed::UNAVAILABLE);
+            assert_eq!((under.withheld, under.served), (true, fresh.served));
+            assert_eq!(
+                under.missed,
+                Some(missed),
+                "a withheld answer is no miss of the cache"
+            );
+            let now = scene.turn * 100;
+            (scene.owner).authority_event(Event::Refresh { at: W_US + 1 }, now);
+            let behind = entry(&scene, now, &Observed::UNAVAILABLE);
+            assert_eq!((behind.withheld, behind.tenure), (false, fresh.tenure));
+            assert_eq!(
+                (
+                    behind.missed,
+                    scene.owner.serve_report().errors_of(Status::Missing)
+                ),
+                (Some(missed), missed + 1),
+                "the withheld answer stands out of the count behind the withhold as well"
+            );
+        });
+    }
 }
 
 /// A GET parked behind a running fill ends `Missing` at the wake pass that visits it once the owner withholds its

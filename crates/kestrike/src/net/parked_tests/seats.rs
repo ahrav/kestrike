@@ -270,8 +270,9 @@ fn a_joined_get_whose_version_is_removed_while_it_waits_for_a_read_seat_ends_mis
 
 /// The owner withholds its reads while the GET waits for the seat, behind the end of the fill it joined. When the seat
 /// comes the read admission ends the GET ahead of its lookup: its client is sent an ERROR of status `Missing`, and the
-/// answer stands out of the serve core's `missed`, since the key's object is still the version it joined. An owner
-/// that handed on the admission's status alone at this start would count it as a miss of the cache.
+/// answer stands out of the serve core's `missed` by its cause, the withhold, whatever object the key holds. The key's
+/// object is still the version the GET joined, so the status comes from no lookup that missed. An owner that handed on
+/// the admission's status alone at this start would count it as a miss of the cache.
 #[test]
 fn a_joined_get_that_a_withhold_ends_at_its_read_seat_answers_missing_and_stands_out_of_missed() {
     use crate::failover::serving::Event;
