@@ -253,3 +253,25 @@ fn a_label_published_behind_the_interval_is_judged_by_the_version_of_its_own_fil
     let lost = "a retained entry outside every damage set was lost on host loss";
     assert_eq!(judged(false), Err((Obligation::Restart, lost)));
 }
+
+/// A removal that a row states is held against the rows behind it. C's INVALIDATE of [21, 21] removed the entry at
+/// version 20 from C's index, so a hit of the label in C with no publication between contradicts the row. The oracle
+/// reads an eviction row without a durable record as no information and passes such a hit; the world refuses the
+/// history.
+#[test]
+#[should_panic(expected = "served the label that its own INVALIDATE removed")]
+fn a_hit_in_the_tenure_whose_invalidate_removed_the_label_is_refused() {
+    let mut world = recovered_at(20, &[invalidated(20, (21, 21), false)], true);
+    let at = activation_of_d(&world);
+    world.events.insert(at, hit(first(MEMBER), C));
+    let _ = successor(&world);
+}
+
+/// A removal whose record the row states on the media is applied by every later load, so a restore of the label
+/// contradicts the row. The oracle takes the entry out of what D owes and passes D's restore and hit with no member;
+/// the world refuses the history.
+#[test]
+#[should_panic(expected = "restored the label whose removal the history states on the media")]
+fn a_restore_behind_a_removal_that_the_row_states_on_the_media_is_refused() {
+    let _ = successor(&recovered_at(20, &[invalidated(20, (21, 21), true)], true));
+}

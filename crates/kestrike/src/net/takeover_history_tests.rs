@@ -1878,7 +1878,9 @@ impl World {
     /// # Panics
     ///
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
-    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks.
+    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks. When a row
+    /// contradicts a removal that an INVALIDATE by interval states ([`World::removals_stand`]), and when a row by
+    /// interval and its label's publication state two versions ([`World::record_event`]).
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
         assert!(
             self.lies.is_empty(),
@@ -1891,6 +1893,7 @@ impl World {
             armed.is_empty(),
             "a history is judged with a lie armed and unchecked, by unit and read ordinal: {armed:?}"
         );
+        self.removals_stand();
         let mut used = self.used_drops().into_iter();
         let mut script = Script::new();
         for (at, event) in self.events.iter().enumerate() {
@@ -1909,6 +1912,69 @@ impl World {
             }
         }
         script.finish()
+    }
+
+    /// Holds each removal that an [`Event::InvalidateInterval`] states, of an entry at a version below its interval, to
+    /// the rows behind it, up to the label's next publication. The oracle reads an eviction row without a durable
+    /// record as no information, and a durable one as the end of what a successor owes, so by its rules alone a
+    /// history passes in which the removing tenure goes on serving the label, or in which a later tenure restores an
+    /// entry whose removal every load applies.
+    ///
+    /// # Panics
+    ///
+    /// When a read of the removing tenure found the removed label, and when a tenure restored a label whose removal
+    /// the row states durable. Either row contradicts the removal, and the history is refused.
+    fn removals_stand(&self) {
+        for (at, event) in self.events.iter().enumerate() {
+            let Event::InvalidateInterval {
+                n,
+                label,
+                tenure,
+                interval,
+                version,
+                durable,
+            } = event
+            else {
+                continue;
+            };
+            if *version == 0 || *version >= interval.low().0 {
+                continue;
+            }
+            let again = |event: &&Event| matches!(event, Event::Publish { n: of, label: under, .. } if (of, under) == (n, label));
+            let behind = self.events[at + 1..].iter();
+            for later in behind.take_while(|event| !again(event)) {
+                match later {
+                    Event::Read {
+                        n: of,
+                        tenure: by,
+                        answer,
+                        ..
+                    } if of == n && Some(*by) == *tenure => {
+                        let found = match answer {
+                            Answer::Hit(found, _) | Answer::Unreadable(found) => Some(found),
+                            Answer::Cut(found, bytes) | Answer::Failed(found, bytes) => {
+                                Some(found).filter(|_| !bytes.is_empty())
+                            }
+                            _ => None,
+                        };
+                        assert_ne!(
+                            found,
+                            Some(label),
+                            "object {n}: tenure {by:?} served the label that its own INVALIDATE removed"
+                        );
+                    }
+                    Event::Restore {
+                        n: of,
+                        label: under,
+                        tenure: by,
+                        ..
+                    } if (of, under) == (n, label) && *durable => panic!(
+                        "object {n}: tenure {by:?} restored the label whose removal the history states on the media"
+                    ),
+                    _ => {}
+                }
+            }
+        }
     }
 
     /// Writes the rows of `event`, one of the world's, as [`Event::record_by`] does. Where an
