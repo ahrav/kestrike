@@ -1,11 +1,14 @@
 //! `release` of a guarded ENI that another actor binds to a third driver between the restore's unbind of it
 //! from `vfio-pci` and the restore's second read of its driver link. Release answers `Changed` when a device
-//! sits at its restore on a driver release may not unbind it from, and then writes nothing for it.
+//! sits at its restore on a driver release may not unbind it from, and then writes nothing for it. The last case
+//! exchanges the function at the address around the restore's write of the recorded override.
 
 use super::binder::{BindError, mappings_path};
-use super::binder_tests::{bind_eni, new_binder, observed};
+use super::binder_tests::{CONTROLLER, ENA, bind_eni, exchanged, new_binder, observed};
+use super::expected_identity_tests::recorded_on_vfio;
 use super::fixture::{ENI_BDF, FakeKernel, FakeMetadata, Fixture};
 use super::host::Kernel;
+use super::identity::ControllerIdentity;
 use std::fs;
 
 /// What a release left behind: its answer, the ENI's driver and override, whether the record stayed,
@@ -114,4 +117,85 @@ fn release_with_no_other_actor_restores_the_eni() {
     let seen = release_with_a_bind_after_the_unbind(None);
     assert_eq!(seen.answer, "Ok(())");
     assert_eq!((seen.driver.as_deref(), seen.kept), (Some("ena"), false));
+}
+
+/// A device that is back on its driver gets one driver write of its release, the recorded override. Ahead of that
+/// write another function takes the address: the write goes through the directory that the release holds and fails
+/// there, where a write by the address would land on the other function. Behind the write it is the closing read that
+/// meets the other function, which shows the recorded driver and override: release answers `Changed`, where that read
+/// alone would take the one function for the other and end the record.
+#[test]
+fn a_function_that_takes_the_address_around_the_restored_override_gets_no_write_and_the_record_stays()
+ {
+    type Hook = fn(&FakeKernel, &'static str, Box<dyn FnOnce()>);
+    const AHEAD: Hook = |kernel, at, act| {
+        kernel.before_write.replace(Some((at, act)));
+    };
+    const BEHIND: Hook = |kernel, at, act| {
+        kernel.after_write.replace(Some((at, act)));
+    };
+    let controller = (CONTROLLER, "0000:00:1f.0/driver_override");
+    let eni = (ENA, "0000:00:06.0/driver_override");
+    for (device, at) in [controller, eni] {
+        for (row, hook) in [("ahead", AHEAD), ("behind", BEHIND)] {
+            let (bdf, _, driver) = device;
+            let fixture = Fixture::new(4096);
+            let (host, binder) = (fixture.host.clone(), new_binder(&fixture));
+            if driver == "nvme" {
+                recorded_on_vfio(&fixture, ControllerIdentity::EBS).unwrap();
+            } else {
+                bind_eni(&binder, None, &FakeMetadata::new()).unwrap();
+            }
+            let returned = [
+                (host.unbind_file("vfio-pci"), bdf),
+                (host.pci(bdf).join("driver_override"), driver),
+                (host.bind_file(driver), bdf),
+            ];
+            for (path, value) in &returned {
+                binder.kernel.write(path, value).unwrap();
+            }
+            let path = mappings_path(&fixture.state_dir());
+            let (record, root) = (fs::read(&path).unwrap(), fixture.root.clone());
+            let other = if row == "ahead" { "pci-stub" } else { "(null)" };
+            let act = move || exchanged(&root, &host, device, (driver, other));
+            hook(&binder.kernel, at, Box::new(act));
+            let before = binder.kernel.writes.borrow().len();
+            let refused = binder.release(&[]).expect_err(at);
+            let writes = binder.kernel.writes.borrow()[before..].len();
+            let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+            let ended = match refused {
+                BindError::Step {
+                    step: "override",
+                    error: Some(error),
+                    ..
+                } if absent(&error) => "ahead",
+                BindError::Changed => "behind",
+                other => panic!("{at}, {row}: {other}"),
+            };
+            let stated = |function: std::path::PathBuf| {
+                fs::read_to_string(function.join("driver_override")).unwrap()
+            };
+            let left = if row == "ahead" { driver } else { "(null)" };
+            assert_eq!(
+                (ended, writes),
+                (row, 1),
+                "{at}: the release's end and its driver writes"
+            );
+            assert_eq!(
+                stated(fixture.host.pci(bdf)),
+                format!("{other}\n"),
+                "{at}, {row}"
+            );
+            assert_eq!(
+                stated(fixture.root.join("left")),
+                format!("{left}\n"),
+                "{at}, {row}"
+            );
+            assert_eq!(
+                fs::read(&path).ok(),
+                Some(record),
+                "{at}, {row}: the record"
+            );
+        }
+    }
 }

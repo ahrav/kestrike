@@ -7,7 +7,7 @@ use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 
 use super::super::super::cell::binding::{Binder, Host};
-use super::super::super::cell::commands::{Owner, exit_told, opened_by, submitted};
+use super::super::super::cell::commands::{Begun, Owner, exit_told, opened_by, submitted};
 use super::super::super::cell::exercise::{SCAN_ENTRIES, composing, open_record};
 use super::super::super::cell::owner::OpenRecord;
 use super::super::super::cell::rules::{Composition, OPENED_COLD};
@@ -2763,7 +2763,7 @@ fn waited_at(
     );
     Waited {
         reasons: unopened.clone().err().unwrap_or_default(),
-        exit: exit_told(unopened),
+        exit: exit_told(unopened.map(Begun::exit)),
         units,
         released: released.get(),
     }
