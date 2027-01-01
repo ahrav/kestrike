@@ -58,11 +58,14 @@
 //!   ends. The reads then stand still for as long as the clock reads below its old mark, so no minute
 //!   passes by them: the part picks what it issued by no clock and counts its patience in picks, 1,024 in a
 //!   row that return no completion with a command outstanding, from none again at each pick that returns
-//!   one, the case parked a millisecond behind each pick that returns none. At that count it ends the case
-//!   as it does at the minute, with each outstanding command's buffer still the command's. A part of whose
-//!   clock no read fell counts no pick and parks behind none. The run ends with the name of the part the
-//!   read stood in or ahead of, behind the step the
-//!   read stood in, with no command outstanding and none of the part's rows written.
+//!   one, the case parked a millisecond behind each pick that returns none but the one that ends the count.
+//!   At that count it ends the case as it does at the minute: by an unwind that the caller answers with the
+//!   process's abort, ahead of any new use of a buffer that an outstanding command still holds. A part of
+//!   whose clock no read fell counts no pick and parks behind none. The run ends with the name of the part
+//!   the read stood in or ahead of, behind the step the read stood in, with no command outstanding and none
+//!   of the part's rows written. It names the fall ahead of what that step itself ended with: a step that
+//!   met a read that fell ends early, so the prefill's refusal of a failed write, a reading's of a lost
+//!   device and a part's of a refused command each give way to the fall where one stands beside it.
 //! - ROWS: a part holds at most 2^25 rows, the count the tool's reader takes of one part. The rows' storage is one
 //!   allocation of 16 bytes a row, at most 512 MiB, reserved and touched before the attach: room for the open
 //!   section's rows inside `steady_s`, for 300,000 rows a second of `saturation_s` up to the 2^25, and for one
@@ -141,8 +144,10 @@
 //!   ahead of the tape's load: the header's line, the three sections' opening lines, a row of the load and
 //!   of the saturation section for each object of the population, and 2^25 rows of the open section, since
 //!   the plan holds neither the rate nor the open section's count, each line at the widest form the cases'
-//!   readers take. The read of a file inside its bound stays whole, a stated limit: the text of a tape and
-//!   the rows read from it stand in memory together until the tape is read.
+//!   readers take of it, a row's for a class of a plan: the readers read a row's class as a number of the
+//!   host's width, so a row of a class no plan names can be wider. The bound is one on the file's bytes and
+//!   holds them whatever its rows are. The read of a file inside its bound stays whole, a stated limit: the
+//!   text of a tape and the rows read from it stand in memory together until the tape is read.
 //!
 //! The samples file opens with one header line, which repeats the tape header's kind, seed and workload digest,
 //! names the commit under `built_from` and states under `facts` the device's block, the longest command, the
@@ -257,9 +262,9 @@ const PATIENCE_US: u64 = 60_000_000;
 /// case once a clock read fell: the patience such a part can no longer count on its clock. A working value:
 /// it bounds the part against a command that does not complete, and is no measured figure of a device.
 const DRAIN_TURNS: u32 = 1024;
-/// SPAN: how long the rig parks behind each such pick. A pick that returns nothing returns at once, so the
-/// count alone states no time: with the park, [`DRAIN_TURNS`] picks last a second at the least, by the
-/// system's timer and by no read of the case's clock.
+/// SPAN: how long the rig parks behind each such pick but the one that ends the count. A pick that returns
+/// nothing returns at once, so the count alone states no time: with the park, [`DRAIN_TURNS`] picks last a
+/// second at the least, by the system's timer and by no read of the case's clock.
 const DRAIN_PAUSE: Duration = Duration::from_millis(1);
 /// SPAN: what the case says of a clock read that fell, ahead of where it stood.
 const FELL: &str = "a clock read stood below the read before it";
@@ -929,6 +934,9 @@ struct Rig<'d, 'a, D: Disk> {
     heard_us: u64,
     /// HELD: the held read and its counts, and `None` in a run that holds no read.
     held: Option<Held>,
+    /// SPAN: the parks of [`DRAIN_PAUSE`] the rig made, each behind a pick of a [`drain`](Self::drain)
+    /// that returned no completion.
+    parks: u64,
 }
 
 impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
@@ -991,6 +999,7 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             write_at: 0,
             heard_us: 0,
             held: None,
+            parks: 0,
         })
     }
 
@@ -1234,12 +1243,14 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
 
     /// Picks completions once. The clock is read behind a pick that returned a completion, and that reading ends
     /// each row whose last command the pick returned. HELD: a completion of the held read ends no row and is
-    /// counted as the read's, by its status.
+    /// counted as the read's, by its status. SPAN: where the reading behind the pick fell, what the pick
+    /// returned ends untimed, as in a [`drain`](Self::drain), and no patience is judged at that reading.
     ///
     /// # Panics
     ///
     /// As [`patient`](Self::patient) states, judged at `now_us` behind a pick that returned nothing and at the
-    /// pick's own reading behind one that returned a completion; and when a row ends more microseconds behind
+    /// pick's own reading, where it did not fall, behind one that returned a completion; and when a row ends
+    /// at such a reading more microseconds behind
     /// its start than its stamp's `u32` holds, so no row is written with an earlier end than the clock read
     /// behind its last completion.
     fn poll(&mut self, now_us: u64, clock: &impl Clock) {
@@ -1248,6 +1259,10 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
             return;
         }
         let end_us = clock.read();
+        if clock.fell() {
+            self.ended(None);
+            return;
+        }
         if self.ended(Some(end_us)) {
             self.heard_us = end_us;
         }
@@ -1267,7 +1282,8 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     /// the command as ended and is marked where the command failed, and the held read is no longer
     /// outstanding and counts the completion by its status. `end_us` is the clock read behind the pick, which
     /// ends each row whose last command the pick returned and is the held read's last word, or `None` in a
-    /// drain, which reads no clock: a row that ends there is complete with no span, and is written nowhere.
+    /// drain, which reads no clock, and behind a pick whose own read fell: a row that ends there is complete
+    /// with no span, and is written nowhere.
     /// Returns whether the pick returned the completion of a row's command.
     ///
     /// # Panics
@@ -1314,18 +1330,20 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
     /// minute of [`patient`](Self::patient) is judged at the clock's read, which stands still for as long as
     /// the clock reads below its old mark, so the drain reads no clock and counts its patience in picks: the
     /// picks in a row that return no completion, from none again at each pick that returns one. A pick that
-    /// returns nothing returns at once, so the rig parks [`DRAIN_PAUSE`] behind each such pick, and the
-    /// count states a time by the system's timer. Each outstanding command keeps its queue entry and its
-    /// buffer until a pick returns its completion.
+    /// returns nothing returns at once, so the rig parks [`DRAIN_PAUSE`] behind each such pick but the one
+    /// that ends the count, and the count states a time by the system's timer. Each outstanding command
+    /// keeps its queue entry and its buffer until a pick returns its completion.
     ///
     /// # Panics
     ///
     /// When [`DRAIN_TURNS`] picks in a row returned no completion with a command outstanding, a row's or the
-    /// held read: the case ends as it does behind the minute, under the caller's abort. That end hands no
-    /// buffer back. The rig is not dropped with a command outstanding, since the drop returns the command's
-    /// buffer to the arena while the device may still read or write it, so the drain cannot return a refusal
-    /// for a command that does not complete: by [`Rig::new`]'s contract the caller aborts the process on
-    /// the unwind, ahead of any other use of the arena.
+    /// held read: the case ends as it does behind the minute, by an unwind that the caller answers with the
+    /// process's abort. The drain cannot return a refusal for a command that does not complete: behind an
+    /// ordinary return with that command outstanding the caller could drop the rig and go on, and a dropped
+    /// rig hands the command's buffer back to the arena while the device may still read or write it. The
+    /// unwind drops the rig as well, with the command outstanding and in the frame that holds it, which
+    /// hands that buffer back to the arena: by [`Rig::new`]'s contract the caller aborts the process on the
+    /// unwind, before any buffer of the arena is acquired and before the arena is released.
     fn drain(&mut self) {
         let mut quiet = 0;
         while self.free.len() < self.buffers.len() {
@@ -1340,18 +1358,25 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
                 "{FELL}, and {DRAIN_TURNS} picks in a row returned no completion with a command outstanding"
             );
             std::thread::sleep(DRAIN_PAUSE);
+            self.parks += 1;
         }
     }
 
     /// Picks until no command is outstanding: by the minute of [`patient`](Self::patient) while no clock
-    /// read fell, and from a read that fell on by the [`drain`](Self::drain), which reads no clock.
+    /// read fell, and from a read that fell on by the [`drain`](Self::drain), which reads no clock. Each
+    /// turn's read is judged ahead of its pick: a turn whose own read fell makes no pick by the clock, and a
+    /// pick whose own read fell ends what it returned untimed, as [`poll`](Self::poll) states, so what
+    /// completes from a read that fell on ends untimed and under no timed patience.
     ///
     /// # Panics
     ///
     /// As [`poll`](Self::poll) and as [`drain`](Self::drain).
     fn settle(&mut self, clock: &impl Clock) {
         while self.free.len() < self.buffers.len() && !clock.fell() {
-            self.poll(clock.read(), clock);
+            let now_us = clock.read();
+            if !clock.fell() {
+                self.poll(now_us, clock);
+            }
         }
         if clock.fell() {
             self.drain();
@@ -1380,8 +1405,9 @@ impl<'d, 'a, D: Disk> Rig<'d, 'a, D> {
 
 impl<D: Disk> Rig<'_, '_, D> {
     /// Writes the span once, untimed: a queue of longest commands at a time, each queue picked whole. SPAN: a
-    /// prefill in which a clock read fell submits nothing from that read on, picks what it issued, as the
-    /// [`drain`](Self::drain) does, and returns with the span not written whole; the run ends at that fall.
+    /// prefill in which a clock read fell submits nothing from that read on and picks what it issued, as the
+    /// [`drain`](Self::drain) does; the run ends at that fall. How much of the span then stands written is
+    /// not stated: a read that fell while the last queue was picked leaves the span written whole.
     ///
     /// # Errors
     ///
@@ -1475,9 +1501,9 @@ impl<D: Disk> Rig<'_, '_, D> {
     /// over the keys of `section`, which holds a row, in order and from its first key again behind its last.
     /// Returns the part's begin and end, with the rows in `self.rows` in the order they started. A part that
     /// fills the rows' storage starts no further object and returns once its last object ended, with the storage
-    /// [`full`](Self::full). SPAN: so does a part in which a clock read fell, from that read on and whatever
-    /// is left of its time: it picks what it issued, as the [`drain`](Self::drain) does, and
-    /// the run ends at that fall.
+    /// [`full`](Self::full). SPAN: a part in which a clock read fell starts no further object either, from
+    /// that read on and whatever is left of its time or of its storage: it picks what it issued, as the
+    /// [`drain`](Self::drain) does, and the run ends at that fall.
     ///
     /// # Errors
     ///
@@ -1747,7 +1773,8 @@ fn gone(place: &str, refusal: SubmitRefusal) -> String {
 /// population, a write, in a run that writes nothing, each ahead of the first command; what the prefill
 /// refuses, a rate part that filled the storage of its rows, a part in or ahead of which a clock read stood
 /// below the read before it, as [`risen`] holds the reads, refused behind the step the read stood in, the
-/// prefill, a reading or the part's own loop, with none of the part's rows
+/// prefill, a reading or the part's own loop, ahead of what that step itself refused and with none of the
+/// part's rows
 /// written, a driver whose device a reading of the
 /// statistics page or a look found lost, GONE: a data command that the driver refused for a lost device with
 /// no command outstanding, by the prefill or the part it stood in, and a failed write to `out`.
@@ -1783,15 +1810,12 @@ unsafe fn run<D: Disk>(
     // the prefill's or a part's last completion, and on an unwind, ahead of the abort the caller promised.
     let mut rig = unsafe { Rig::new(disk, arena, shape, rows) }?;
     // SPAN: every read of the run's clock, the rig's and the readings', is held to the read before it, and a
-    // read that fell ends the run behind the step it stood in, ahead of the next.
+    // read that fell ends the run behind the step it stood in, ahead of the next: each step's result goes
+    // through `judged`, which tells the fall ahead of what the step itself returned.
     let clock = &Rising {
         clock,
         last_us: std::cell::Cell::new(0),
         fell: std::cell::Cell::new(false),
-    };
-    let falls = |name: &str| match clock.fell() {
-        true => Err(format!("{FELL}, at the part {name} or ahead of it")),
-        false => Ok(()),
     };
     if tape.open.len() > rig.limit {
         return Err(format!(
@@ -1813,8 +1837,7 @@ unsafe fn run<D: Disk>(
             );
         }
     } else {
-        rig.prefill(clock)?;
-        falls("open")?;
+        clock.judged("open", rig.prefill(clock))?;
     }
     let unwritten = |error: std::io::Error| format!("the samples file is not written: {error}");
     let headed = writeln!(out, "{header}").and_then(|()| out.flush());
@@ -1823,13 +1846,13 @@ unsafe fn run<D: Disk>(
         handle: pages.clone(),
         silent: None,
     };
-    let opened = rig.reading(&mut pages, ("open", "open"), clock)?;
-    falls("open")?;
+    let opened = rig.reading(&mut pages, ("open", "open"), clock);
+    let opened = clock.judged("open", opened)?;
     let steady = rig.open(plan.population_objects, &tape.open, clock);
-    let steady = steady.map_err(|refusal| gone("the part open", refusal))?;
-    falls("open")?;
-    let closed = rig.reading(&mut pages, ("open", "close"), clock)?;
-    falls("open")?;
+    let steady = steady.map_err(|refusal| gone("the part open", refusal));
+    let steady = clock.judged("open", steady)?;
+    let closed = rig.reading(&mut pages, ("open", "close"), clock);
+    let closed = clock.judged("open", closed)?;
     let (rows, read) = (&rig.rows, (opened.as_str(), closed.as_str()));
     part(out, ("open", 0), steady, rows, Some(&tape.open), read).map_err(unwritten)?;
     if let Some(held) = rig.held.take() {
@@ -1847,19 +1870,19 @@ unsafe fn run<D: Disk>(
     // READS-ONLY: neither write part runs.
     let parts = rates.into_iter().filter(|rate| !(arm.reads_only && rate.2));
     for (name, section, write, depth) in parts {
-        let opened = rig.reading(&mut pages, (name, "open"), clock)?;
-        falls(name)?;
+        let opened = rig.reading(&mut pages, (name, "open"), clock);
+        let opened = clock.judged(name, opened)?;
         let span = rig.closed(section, write, depth as usize, duration_us, clock);
-        let span = span.map_err(|refusal| gone(&format!("the part {name}"), refusal))?;
-        falls(name)?;
+        let span = span.map_err(|refusal| gone(&format!("the part {name}"), refusal));
+        let span = clock.judged(name, span)?;
         if rig.full() {
             return Err(format!(
                 "the part {name} filled the storage of its {} rows",
                 rig.limit
             ));
         }
-        let closed = rig.reading(&mut pages, (name, "close"), clock)?;
-        falls(name)?;
+        let closed = rig.reading(&mut pages, (name, "close"), clock);
+        let closed = clock.judged(name, closed)?;
         let read = (opened.as_str(), closed.as_str());
         part(out, (name, depth), span, &rig.rows, None, read).map_err(unwritten)?;
     }
@@ -1902,6 +1925,19 @@ impl<C: Fn() -> u64> Clock for Rising<'_, C> {
 
     fn fell(&self) -> bool {
         self.fell.get()
+    }
+}
+
+impl<C> Rising<'_, C> {
+    /// SPAN: what a step of the run ends with: the fall's sentence at the part `name` where a read of
+    /// this clock fell in the step or ahead of it, whatever the step itself returned, and else the step's
+    /// own result. The fall is told first: a step that met a read that fell ends early, and an error of
+    /// its own can come of that end.
+    fn judged<T>(&self, name: &str, step: Result<T, String>) -> Result<T, String> {
+        match self.fell.get() {
+            true => Err(format!("{FELL}, at the part {name} or ahead of it")),
+            false => step,
+        }
     }
 }
 

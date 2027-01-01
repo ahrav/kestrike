@@ -211,13 +211,15 @@
 //!   with an earlier end than the clock read that ended it. The run holds each clock read to the read before
 //!   it: a read that stands below it, which a clock that only rises does not give, counts as that earlier
 //!   read, so no span and no part's time is counted from a later read to an earlier one. From the read that
-//!   fell on the pinger starts no exchange, and the part or the ask that read stood in ends at its next
-//!   turn: the reads then stand still for as long as the clock reads below its old mark, so no second of a
-//!   loss, no minute of the open part and no time of a rate part passes by them. A part ends there with
-//!   each exchange in flight ended as lost, none of its queued datagrams sent and a drain of what the
-//!   responder still sends, as the rule DRAIN states it, and an ask ends with no answer. The run ends with
-//!   the name of the part the read stood in or ahead of, behind that part or that ask and with none of the
-//!   part's rows written: no row is written `ok` with a span the clock did not
+//!   fell on the pinger starts no exchange, sends none of its queued datagrams and ends no exchange as
+//!   complete, and the part or the ask that read stood in takes no further turn: the reads then stand still
+//!   for as long as the clock reads below its old mark, so no second of a loss, no minute of the open part
+//!   and no time of a rate part passes by them. A part ends there once, whichever of its reads fell, a
+//!   turn's, a start's, a receive's or its end read: with each exchange in flight ended as lost and a drain
+//!   of what the responder still sends, as the rule DRAIN states it. An ask ends with no answer, ahead of
+//!   its turn's receive. The run ends with the name of the part the read stood in or ahead of, behind that
+//!   part or that ask, ahead of the part's own refusal and with none of the part's rows written: no row is
+//!   written `ok` with a span the clock did not
 //!   read. The slots, the batch headers and the rows'
 //!   storage are reserved and touched before a part starts, the rows' storage before the port is brought up, and
 //!   a part runs inside that memory.
@@ -334,7 +336,10 @@
 //!   file to, so the plan is read and judged ahead of the tape's load: the header's line, the three
 //!   sections' opening lines, a row of the load and of the saturation section for each object of the
 //!   population, and [`PART_ROWS`] rows of the open section, since the plan holds neither the rate nor the
-//!   open section's count, each line at the widest form the cases' readers take. The read of a file inside
+//!   open section's count, each line at the widest form the cases' readers take of it, a row's for a class
+//!   of a plan: the readers read a row's class as a number of the host's width, so a row of a class no
+//!   plan names can be wider. The bound is one on the file's bytes and holds them whatever its rows are.
+//!   The read of a file inside
 //!   its bound stays whole, a stated limit: the text of a tape and the rows read from it stand in memory
 //!   together until the tape is read.
 //! - DROPS: an end counts each datagram it receives and drops under one of seven reasons: that of the first
@@ -1798,7 +1803,10 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// at its last datagram or at a fill's reply, which then queues nothing. A datagram of no exchange in flight
     /// is dropped, and so is one the transport cut, one of another peer than the responder's, one of another
     /// pinger's word or of other object bytes than its exchange's, and one of another length than its kind's
-    /// and place's, each counted on the end under its reason as the rule DROPS states them.
+    /// and place's, each counted on the end under its reason as the rule DROPS states them. SPAN: a receive
+    /// whose own clock read fell ends no exchange as complete and queues nothing: it ends each exchange in
+    /// flight as lost, as [`lose`](Self::lose) does, and drops its batch's datagrams as ones of no exchange
+    /// in flight.
     ///
     /// # Panics
     ///
@@ -1813,6 +1821,11 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             return;
         }
         let end_us = clock.read();
+        // SPAN: a batch whose own read fell completes no exchange: each exchange in flight ends as lost
+        // ahead of the batch's datagrams, which then are of no exchange in flight and are counted so.
+        if clock.fell() {
+            self.lose(end_us);
+        }
         for (lease, meta) in into.iter_mut().zip(&meta).take(got) {
             let Some(lease) = lease.take() else { continue };
             let read = match stated(lease.bytes(), meta, self.end.slots.len()) {
@@ -1956,30 +1969,39 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         self.end.drops.bounded += 1;
     }
 
-    /// SPAN: ends a part at `now_us`, the turn's clock read that found a read fallen. Each exchange in
-    /// flight ends as lost at that read, which takes what is left of its run out of the sending order, so
-    /// the pinger sends no further datagram of the part; a loss cannot be judged [`LOST_US`] behind a send
-    /// by reads that stand still. The pinger then drains what the responder still sends, as the rule DRAIN
-    /// states: by [`DRAIN_TURNS`] turns at the most and by no clock. The end keeps its transport, its pool
-    /// and its buffers through it.
-    ///
-    /// # Panics
-    ///
-    /// When the transport fails the receive.
-    fn abandon(&mut self, now_us: u64) {
+    /// SPAN: ends each exchange in flight as lost at `now_us`, the run's value of the clock read that fell
+    /// or of a read behind it, which takes what is left of its run out of the sending order and frees its
+    /// slot, so the pinger sends no further datagram of the part. A loss cannot be judged [`LOST_US`] behind
+    /// a send by reads that stand still.
+    fn lose(&mut self, now_us: u64) {
         for slot in 0..self.used {
             if self.end.slots[slot as usize].awaits != 0 {
                 self.close(slot, now_us, true);
             }
         }
+    }
+
+    /// SPAN: the one end of a part in which a clock read fell, whichever read it was: a turn's, a start's,
+    /// a receive's or the part's own end read, `now_us`. Each exchange still in flight ends as lost at that
+    /// read, as [`lose`](Self::lose) ends it, and the pinger then drains what the responder still sends, as
+    /// the rule DRAIN states: by [`DRAIN_TURNS`] turns at the most and by no clock. The end keeps its
+    /// transport, its pool and its buffers through it.
+    ///
+    /// # Panics
+    ///
+    /// When the transport fails the receive.
+    fn abandon(&mut self, now_us: u64) {
+        self.lose(now_us);
         self.drain();
     }
 
     /// Runs the open part: row `i` of `rows` is sent at the first turn at or behind its intended send, the part's
     /// begin plus its offset, on which a slot and the transport take it, a key below `population` as a hit and
     /// any other as a fill. Returns the part's begin and end, with the rows in `self.rows` in the tape's order.
-    /// SPAN: a part in which a clock read fell ends at the first turn whose read finds it so, as
-    /// [`abandon`](Self::abandon) ends it, with the rows still to come unsent, and the run ends at that fall.
+    /// SPAN: a part in which a clock read fell takes no further turn: it leaves its loop at the turn's read
+    /// that finds the fall, and behind a start whose own read fell ahead of that turn's send of queued
+    /// datagrams and of its receive, and it ends once, behind its end read, as [`abandon`](Self::abandon)
+    /// ends it, with the rows still to come unsent. The run ends at that fall.
     ///
     /// # Errors
     ///
@@ -2000,7 +2022,6 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         while next < rows.len() || self.live > 0 {
             let now_us = clock.read();
             if clock.fell() {
-                self.abandon(now_us);
                 break;
             }
             self.expire(now_us);
@@ -2011,6 +2032,9 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
                     break;
                 }
                 next += 1;
+            }
+            if clock.fell() {
+                break;
             }
             if due && self.live == 0 {
                 let since_us = *idle_since.get_or_insert(now_us);
@@ -2026,7 +2050,11 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
             self.flush(now_us);
             self.receive(clock);
         }
-        Ok((begin_us, clock.read()))
+        let end_us = clock.read();
+        if clock.fell() {
+            self.abandon(end_us);
+        }
+        Ok((begin_us, end_us))
     }
 
     /// Runs a rate part: for `duration_us` it starts exchanges toward `depth`, the most it has in flight, each
@@ -2042,8 +2070,8 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
     /// Returns the part's
     /// begin and end, with the rows in `self.rows` in the order they started. A part that fills the rows' storage
     /// starts no further exchange and returns once its last exchange ended, with the storage full. SPAN: a
-    /// part in which a clock read fell ends at the first turn whose read finds it so, whatever is left of its
-    /// time, as [`abandon`](Self::abandon) ends it, and the run ends at that fall.
+    /// part in which a clock read fell takes no further turn, whatever is left of its time, and ends once,
+    /// as the open part does and as [`abandon`](Self::abandon) ends it, and the run ends at that fall.
     fn closed(
         &mut self,
         section: &[Request],
@@ -2059,7 +2087,6 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
         loop {
             let now_us = clock.read();
             if clock.fell() {
-                self.abandon(now_us);
                 break;
             }
             self.expire(now_us);
@@ -2083,12 +2110,19 @@ impl<'e, 'p, 'a, D: Datagrams<'a>> Pinger<'e, 'p, 'a, D> {
                     break;
                 }
             }
+            if clock.fell() {
+                break;
+            }
             if fill {
                 self.flush(now_us);
             }
             self.receive(clock);
         }
-        (begin_us, clock.read())
+        let end_us = clock.read();
+        if clock.fell() {
+            self.abandon(end_us);
+        }
+        (begin_us, end_us)
     }
 }
 
@@ -2277,7 +2311,8 @@ fn run<'a, D: Datagrams<'a>>(
     let headed = writeln!(out, "{header}").and_then(|()| out.flush());
     headed.map_err(unwritten)?;
     // SPAN: every read of the run's clock, the pinger's and the asks', is held to the read before it, and a
-    // read that fell ends the run behind the step it stood in, ahead of the next.
+    // read that fell ends the run behind the step it stood in, ahead of the next and ahead of what the step
+    // itself returned.
     let clock = &Rising {
         clock,
         last_us: std::cell::Cell::new(0),
@@ -2289,8 +2324,9 @@ fn run<'a, D: Datagrams<'a>>(
         )),
         false => Ok(()),
     };
-    let steady = pinger.open(plan.population_objects, &tape.open, clock)?;
+    let steady = pinger.open(plan.population_objects, &tape.open, clock);
     falls("open")?;
+    let steady = steady?;
     let outlasted = |name: &str| {
         format!(
             "a row of the part {name} ended below its send or more than {} microseconds behind it, a span its stamp does not hold",
@@ -2355,8 +2391,8 @@ fn run<'a, D: Datagrams<'a>>(
 }
 
 /// SPAN: a clock as the pinger reads it: its read, in microseconds, and whether a read of it fell. Behind a
-/// read that fell the pinger starts no exchange, and a part and an ask end at their next turn, since the
-/// reads their waits go on by then stand still.
+/// read that fell the pinger starts no exchange, sends no queued datagram and ends no exchange as complete,
+/// and a part and an ask take no further turn, since the reads their waits go on by then stand still.
 trait Clock {
     /// The clock's read.
     fn read(&self) -> u64;
@@ -2437,6 +2473,21 @@ fn admitted(
     Ok((plan, tape, rows))
 }
 
+/// INPUTS: [`admitted`] of the launcher's two files, the plan's at `plan` and the tape's at `tape`, each
+/// loaded as [`loaded`] loads it: the plan's inside [`PLAN_BYTES`], and the tape's inside the bound that
+/// `admitted` hands its loader. The pinger's case reads its inputs through this function alone.
+///
+/// # Errors
+///
+/// As [`admitted`], with what [`loaded`] refuses of each file.
+fn entered(plan: &Path, tape: &Path, commit: &str) -> Result<(Plan, Tape, Vec<Stamp>), String> {
+    admitted(
+        || loaded("KESTRIKE_RAW_PLAN", plan, PLAN_BYTES),
+        |bound| loaded("KESTRIKE_RAW_TAPE", tape, bound),
+        commit,
+    )
+}
+
 /// INPUTS: the most bytes the file of the tape holds that a plan of `population` objects runs, a working
 /// value and the one bound both raw cases hold that file to, this case and the raw volume's:
 /// [`TAPE_LINES_BYTES`], a row of the load and of the saturation section for each object, and
@@ -2465,11 +2516,15 @@ pub(crate) fn tape_bytes(population: u64) -> Result<u64, String> {
 ///
 /// The open waits for no writer and takes no controlling terminal, and the opened file is judged ahead of any
 /// read: a FIFO, a directory or a device at the path is refused by its type, and a file that reports more
-/// bytes than the bound by its length, with none of its bytes read or held. Of a file inside the bound the
-/// loader reads one byte more than the bound at the most, so a file that yields more bytes than it reports,
-/// one that grows under the read among them, costs that memory and no more, and none of its bytes reaches a
-/// reader or a digest. A file inside its bound is read whole and digested whole, so a tape that is refused
-/// behind its load costs the memory of its length.
+/// bytes than the bound by its length, with none of its bytes read or held. Of a file that reports a length
+/// inside the bound the loader reserves that length and reads the bound's bytes and one more at the most,
+/// whatever the file yields. A file that yields more bytes than it reports, one that grows under the read
+/// among them, is loaded whole where what it yields stays inside the bound, and is refused at the first
+/// byte above the bound, with none of its bytes handed on. The bound is one on the bytes read: the vector
+/// that takes bytes above the reported length grows as a vector does, and its capacity can stand above
+/// them. The loader hands a loaded text on and reads none of it: how far a reader takes a tape's text, and
+/// whether it comes to the text's digest, is [`Tape::of`]'s, and a tape that is refused behind its load
+/// costs the memory of its length.
 ///
 /// # Errors
 ///
@@ -2835,7 +2890,7 @@ fn the_owner_answers_prepared_datagrams() {
 /// both ports' allowance counters at the part's bounds, its own port's read by the function the case gives
 /// the run. Before it brings its port up, the case
 /// checks the samples path and the file's second name, paths with no entry below directories no other user owns
-/// or can write, reads its inputs and reserves the rows' storage, as [`admitted`] does, draws its word, and reads
+/// or can write, reads its inputs and reserves the rows' storage, as [`entered`] does, draws its word, and reads
 /// `KESTRIKE_PEER` and the peer's next hop. It creates the samples file under its second name once the port is
 /// started. What ends the run behind that, a samples file that is not created or not synced and each error
 /// that [`run`] states, a rate part whose opening ask got no answer among them, is written to standard
@@ -2863,11 +2918,7 @@ fn the_client_times_prepared_datagrams() {
     let (plan, tape) = (var("KESTRIKE_RAW_PLAN"), var("KESTRIKE_RAW_TAPE"));
     // The tape's file is opened only behind a plan that reads, and each text is dropped inside the call, ahead
     // of the reservation of the rows' storage and of the port's start.
-    let inputs = admitted(
-        || loaded("KESTRIKE_RAW_PLAN", Path::new(&plan), PLAN_BYTES),
-        |bound| loaded("KESTRIKE_RAW_TAPE", Path::new(&tape), bound),
-        &commit,
-    );
+    let inputs = entered(Path::new(&plan), Path::new(&tape), &commit);
     let (plan, tape, rows) = inputs.unwrap_or_else(|reason| panic!("{reason}"));
     let word = pinger_word().unwrap_or_else(|error| panic!("/dev/urandom: {error}"));
     let (mappings, lock) = mappings();

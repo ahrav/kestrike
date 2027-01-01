@@ -271,11 +271,11 @@
   },
   {
    "path": "crates/kestrike/src/net/host_pair_tests/raw_wire.rs",
-   "sha256": "4c2df0d128ce37030c8d735dc300b3180ac95012e80e9b7a87953ae159ef3733"
+   "sha256": "85d001d13ab5cd191e1400dbafdb77c760397d7e2463d36096916cde1759d7ea"
   },
   {
    "path": "crates/kestrike/src/storage/device/spdk/hardware_tests/raw_volume.rs",
-   "sha256": "57de852793630566bfa85dc55e1ad9ef29b9d5a3579f5d262653032ea84c980a"
+   "sha256": "156e1a3db40fc83db4192eeba2a2abdd3187cd52d1fb5ae82ba10cded0a93f5f"
   },
   {
    "path": "verification/measurement/targets/value-rules-io2-served.md",
