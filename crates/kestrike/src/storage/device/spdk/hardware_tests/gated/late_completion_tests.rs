@@ -4307,10 +4307,11 @@ fn largest_filled(exercise: &Exercise, acts: &Acts) -> (u64, u64) {
 
 #[test]
 fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_wire_s_bounds() {
-    // The wire's own wait of 5 s holds both acts. A wait of 1 s ends the get as the wire ends an act past its
-    // wait. The fill behind it ends on the owner's answer that the upload did not publish, ahead of any wait,
-    // or in a rare run at that wait with the wire's error for an upload whose outcome it does not know.
-    for wait_us in [None, Some(1_000_000)] {
+    // The wire's own wait of 5 s holds both acts. A wait of 600 ms ends the get as the wire ends an act past its
+    // wait. The fill behind it sends its commands in three rounds, each behind the terminals of the one before, so
+    // the delay alone keeps it out for 900 ms. It ends at that wait with the wire's error for an upload whose
+    // outcome it does not know. A wait above those 900 ms would leave its end to how late the owner's turns come.
+    for wait_us in [None, Some(600_000)] {
         let given = late(TIMEOUT_US);
         let cycle = Cycle::new();
         let (exercise, acts) = (&cycle.exercise, &cycle.acts);
@@ -4422,9 +4423,9 @@ fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_w
                 let waited = Duration::from_micros(wait_us.unwrap_or_default());
                 let at_wait = |span: Duration| span >= waited - waited / 10;
                 // The fill behind the get is answered with no acknowledgment, in one of two ways that the
-                // wire's log tells apart. Most runs the owner answers that the upload did not publish, ahead
-                // of any wait. In a rare run no reply settles the upload inside the wire's wait, and the wire
-                // answers an outcome it does not know with its error. A failed connection is neither.
+                // wire's log tells apart. Either no reply settles the upload inside the wire's wait, and the
+                // wire answers an outcome it does not know with its error, or the owner answers ahead of that
+                // wait that the upload did not publish. A failed connection is neither.
                 let ended = log.borrow().last().copied();
                 let unpublished = match (&put, ended) {
                     (Ok(Replied::Refused), Some(Wired::Uploaded(UploadOutcome::Failed(_)))) => true,
