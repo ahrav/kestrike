@@ -9886,6 +9886,7 @@
             "storage::store_crash_tests::marklog_replay::a_marklog_that_loses_a_returned_raise_fails_at_the_restart",
             "storage::store_crash_tests::marklog_replay::a_marklog_trace_short_of_its_steps_is_refused",
             "storage::store_crash_tests::marklog_replay::a_perturbed_marklog_trace_fails_at_the_changed_state",
+            "storage::store_crash_tests::marklog_replay::a_slot_of_another_shard_fails_the_reading_of_the_file",
             "storage::store_crash_tests::marklog_replay::committed_marklog_traces_replay",
             "storage::store_crash_tests::parked_bump_across_restart_fails_its_condition",
             "storage::store_crash_tests::restart_enforces_the_recorded_watermark",
