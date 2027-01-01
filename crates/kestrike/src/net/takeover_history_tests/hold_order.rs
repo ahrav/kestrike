@@ -917,3 +917,26 @@ fn a_member_lost_beside_an_entry_left_out_for_an_invalidate_has_no_credit() {
         assert_eq!((account.members, account.omitted), (1, omitted));
     }
 }
+
+/// A key group whose members damage excuses hides no member that the load lost in another group. Three objects
+/// stand on saturated pages, two of them in one key group with damaged payloads. The load left one of that group
+/// out and lost the other and the third object, which stands alone in its group; its row and its report state one.
+/// The decision is taken over all three: the report's counts are one entry against the cut's three, so the load has
+/// no credit, each group judges without the commit row, and the third object is lost, which alone in its group
+/// would stand against the count of one.
+#[test]
+fn a_group_of_damaged_members_hides_no_member_lost_in_another_group() {
+    let mut world = on_saturated_pages(3);
+    let groups = world.key_groups();
+    let [pair, single] = &groups[..] else {
+        panic!("two key groups: {groups:?}");
+    };
+    assert_eq!((pair.len(), single.len()), (2, 1), "{groups:?}");
+    for &n in pair {
+        let (_, unit) = world.units(n);
+        world.events.push(Event::Damaged { unit });
+    }
+    commits_by_hand(&mut world, 1);
+    assert_eq!(world.credited(), BTreeSet::new());
+    assert_eq!(violated(world.judged_history()), LOST);
+}
