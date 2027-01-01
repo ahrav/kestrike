@@ -122,7 +122,8 @@ fn sent(log: &mut SuffixLog, changes: &[Record]) -> Vec<(u64, Unit)> {
         log.seal();
     }
     let mut blocks = Vec::new();
-    while let Some((start, units)) = take_run(log, RUN) {
+    // The buffer holds one block more than a command may, so that the log's own limit ends the command.
+    while let Some((start, units)) = take_run(log, RUN + 1) {
         log.written(start);
         blocks.extend(units.into_iter().map(|unit| (start, unit)));
     }
