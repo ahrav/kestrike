@@ -203,27 +203,33 @@ const LOST: usize = 5;
 
 /// The run of [`lost_behind`]: its report, the two objects whose INVALIDATEs the lost tenure held, the object of each
 /// GET that a later tenure of the shard answered with the exact bytes of one of the object's labels, the object of each
-/// GET that it answered with a miss, each object that such a tenure's index restored with the label of its entry, and the
-/// history oracle's verdict on the shard over the objects that the checkpoint its record named at the loss lists, both
-/// held ones among them. The shard's other objects are the two FILLs of the lost tenure.
+/// GET that it answered with a miss, what each GET of it gave, each object that such a tenure's index restored with the
+/// label of its entry, and the history oracle's verdict on the shard over the objects that the checkpoint its record named
+/// at the loss lists, both held ones among them. The shard's other objects are the two FILLs of the lost tenure.
 struct Lost {
     report: Report,
     held: Vec<u8>,
     hits: Vec<u8>,
     missed: Vec<u8>,
+    /// The object of each GET with the label whose exact bytes answered it, and with none for any other answer.
+    gave: BTreeSet<(u8, Option<u64>)>,
     restored: Vec<(u8, crate::oracle::Label)>,
     listed: Result<(), crate::oracle::Verdict>,
 }
 
 impl Lost {
-    /// The successor dropped object `n`: it restored no entry of it and answers its GET with a miss. An entry that was
-    /// restored and does not read leaves the sweep as short.
+    /// The successor dropped object `n`: it restored no entry of it, answers its GET with a miss and gives no GET the bytes
+    /// of one of its labels. An entry that was restored and does not read leaves the sweep as short.
     fn dropped(&self, n: u8) {
         let Self {
-            restored, missed, ..
+            restored,
+            missed,
+            hits,
+            ..
         } = self;
         assert!(restored.iter().all(|(of, _)| *of != n), "{n}: {restored:?}");
         assert!(missed.contains(&n), "{n}: {missed:?}");
+        assert!(!hits.contains(&n), "{n}: {hits:?}");
     }
 }
 
@@ -256,6 +262,7 @@ fn lost_behind(
     let _guards = super::guards(&config);
     let (mut held, mut hits, mut listed) = (Vec::new(), Vec::new(), Ok(()));
     let (mut missed, mut restored) = (Vec::new(), Vec::new());
+    let mut gave = BTreeSet::new();
     let played = fleet.play_script_with(draws, |fleet, live, slots| {
         let pending = |live: &Live<'_>| {
             let serving = live[LOST].as_ref().expect("the lost shard's tenure");
@@ -300,21 +307,17 @@ fn lost_behind(
         let ran = fleet.run_hosts(live, slots);
         DELTA_REPLAY_PLANT.with(|cell| cell.set(None));
         let world = &fleet.cells[LOST].world;
-        hits.extend(world.events[from..].iter().filter_map(|event| match event {
-            Event::Read {
-                n,
-                answer: Answer::Hit(label, bytes),
-                ..
-            } if *bytes == content(*n, *label) => Some(*n),
-            _ => None,
-        }));
         for event in &world.events[from..] {
             match event {
-                Event::Read {
-                    n,
-                    answer: Answer::Missing,
-                    ..
-                } => missed.push(*n),
+                Event::Read { n, answer, .. } => {
+                    let exact = match answer {
+                        Answer::Hit(label, bytes) if *bytes == content(*n, *label) => Some(label.0),
+                        _ => None,
+                    };
+                    hits.extend(exact.map(|_| *n));
+                    missed.extend(matches!(answer, Answer::Missing).then_some(*n));
+                    gave.insert((*n, exact));
+                }
                 Event::Restore { n, label, .. } => restored.push((*n, *label)),
                 _ => {}
             }
@@ -344,6 +347,7 @@ fn lost_behind(
         held,
         hits,
         missed,
+        gave,
         restored,
         listed,
     }
@@ -447,7 +451,8 @@ fn lost_behind_a_refill(plant: Option<DeltaReplayPlant>) -> (Lost, u8) {
 /// A held object filled again behind its removal record, with the later INSERT durable: the removal ends the entry that
 /// the checkpoint lists and not the object's last one, so the object stays in the retained set. The successor restores
 /// the later entry alone and serves its exact bytes, and the sweep counts six objects. It counts neither FILL of the lost
-/// tenure, so the case asks for an exact hit of each.
+/// tenure, so the case asks what each GET gave: the exact bytes of one label for every object but the two removed ones,
+/// which gave none.
 #[test]
 fn a_successor_that_serves_a_held_object_filled_again_behind_its_removal_record_passes() {
     let (lost, n) = lost_behind_a_refill(None);
@@ -458,9 +463,12 @@ fn a_successor_that_serves_a_held_object_filled_again_behind_its_removal_record_
     let of_n = lost.restored.iter().filter(|(of, _)| *of == n);
     let refill = (n, readmitted::relabelled(n, 1));
     assert!(of_n.eq([&refill]), "{:?}", lost.restored);
-    for n in [n, FILLS[0], FILLS[1]] {
-        assert!(lost.hits.contains(&n), "object {n}: {:?}", lost.hits);
-    }
+    let gave = (1..=FILLS[1]).map(|m| match m {
+        _ if m == n => (m, Some(refill.1.0)),
+        _ if m == BOOT_INVALIDATE || m == lost.held[1] => (m, None),
+        _ => (m, Some(first(m).0)),
+    });
+    assert!(gave.eq(lost.gave.iter().copied()), "{:?}", lost.gave);
 }
 
 /// The same history with a successor whose replay applies no INSERT, so that it drops the later entry: the sweep asks for
