@@ -962,6 +962,30 @@ fn a_case_that_names_the_record_digest_the_lane_sets_is_refused() {
     );
 }
 
+/// The lane names each case its readiness file itself, under `KESTRIKE_HARDWARE_READY`, at a path
+/// of the run's directory. So a case that names the variable among its `inputs`, and a case whose
+/// role's `env` pins it, is refused with the sentence the lane's two other names get, and the
+/// base passes. A check that holds those two names alone passes both copies, and a receipt would
+/// then record as the case's input a path that the case was not given.
+#[test]
+fn a_case_that_names_the_readiness_file_the_lane_names_it_is_refused() {
+    let refused = "malformed hardware manifest: case a names KESTRIKE_HARDWARE_READY, which the \
+                   lane sets itself";
+    let copies = [
+        format!(r#"[["set", {INPUTS}, ["KESTRIKE_HARDWARE_READY"]]]"#),
+        format!(
+            r#"[["set", {}, "/run/a.ready"]]"#,
+            pinned("KESTRIKE_HARDWARE_READY")
+        ),
+        "[]".to_owned(),
+    ];
+    assert_eq!(
+        copies.map(|edits| checked(&edits)),
+        [Some(refused.to_owned()), Some(refused.to_owned()), None],
+        "(the name among the case's inputs, the name in its role's env, the base)"
+    );
+}
+
 /// The lane makes a case's containment channel itself, behind a controller, and sets the two names
 /// of [`CHANNEL`] to the paths it made, for a case whose `inputs` name the channel; the judge asks
 /// an acknowledged exchange of that case. So a role whose `env` holds either name is refused at its

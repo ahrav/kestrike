@@ -69,6 +69,12 @@
 //! `KESTRIKE_EPISODE`: the value is no input of the case, the entry's `inputs` do not hold it, and
 //! a case with no mappings file starts without the variable whatever the lane's own environment
 //! holds under the name.
+//!
+//! Every case starts with [`READY_FILE`] set to the path of its readiness file, `<stem>.ready`
+//! of the run's directory, where the case's two transcripts stand. The lane sets the variable
+//! itself, as it sets `KESTRIKE_EPISODE`, and the entry's `inputs` do not hold it. It makes no
+//! file at the path: a run's directory is new and a role names each of its cases once, so nothing
+//! stands there when the case starts.
 
 use std::ffi::OsString;
 use std::fs::File;
@@ -96,6 +102,11 @@ use crate::text::{Text, text};
 /// name (`crates/kestrike/src/bind/group_hardware_tests.rs`), and the manifest check refuses a case
 /// or a role's `env` that names it.
 const RECORD_SHA256: &str = "KESTRIKE_RECORD_SHA256";
+
+/// The variable under which the lane names each case its readiness file: a path in the run's
+/// directory, beside the case's two transcripts, at which the lane makes no file. The manifest
+/// check refuses a case or a role's `env` that names the variable.
+pub(super) const READY_FILE: &str = "KESTRIKE_HARDWARE_READY";
 
 fn string(value: &Value) -> Text {
     match value {
@@ -443,6 +454,8 @@ impl Execution<'_> {
             }
         }
         crate::environ::set(&mut env, "KESTRIKE_EPISODE", self.args.episode.clone());
+        let ready = dir.join(format!("{stem}.ready"));
+        crate::environ::set(&mut env, READY_FILE, ready.into_os_string());
         if let Some(Value::Object(facts)) = entry.get("mappings")
             && let Some(Value::String(digest)) = facts.get("sha256")
             && let Some(digest) = digest.to_os()

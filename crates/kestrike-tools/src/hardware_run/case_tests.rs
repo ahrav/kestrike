@@ -26,6 +26,7 @@ use super::super::kill::tests::{Cue, Group, fifo, kinds, parsed, until, writer};
 use super::super::lane::tests::Place;
 use super::super::options::Options;
 use super::super::role::{Execution, Halt};
+use super::READY_FILE;
 use crate::environ::Environ;
 use crate::hardware_host::{Kernel, Observer, System};
 use crate::hardware_run::recorded::{COMMIT, INTERPRETER, SCRIPTS};
@@ -690,11 +691,29 @@ fn an_input_that_differs_from_the_role_s_declared_value_fails_the_case_unstarted
     each(&["declared-differs", "declared-absent"]);
 }
 
+/// The recorded row's case writes its environment to a file, and the script's lane gave it four
+/// lines. The tool's case holds those four and one line more, under the head's mark `ready-file`:
+/// [`READY_FILE`], set once, to `<stem>.ready` of the run's directory, where the lane has made
+/// no file. A lane that names the file only to some cases, one that names another path than the
+/// one beside the case's transcripts, and one that makes the file itself each fail here.
 #[test]
-fn a_case_s_environment_holds_its_inputs_and_the_episode_and_no_other_lane_variable() {
+fn a_case_s_environment_holds_its_inputs_the_episode_its_readiness_file_and_no_other_lane_variable()
+{
     let row = recorded("environment");
     assert!(matches!(output(&row, "seen"), Value::Array(lines) if lines.len() == 4));
-    replayed("environment");
+    assert!(!mark(&document(), "ready-file").is_empty());
+    let bench = laid(&row);
+    held_to_row(&row, &bench);
+    let seen = fs::read_to_string(bench.at("seen")).expect("the case wrote its environment");
+    let name = format!("{READY_FILE}=");
+    let named: Vec<&str> = seen
+        .lines()
+        .filter_map(|line| line.strip_prefix(name.as_str()))
+        .collect();
+    let path = format!("{}/the-case.ready", RUN.replace("{root}", bench.root()));
+    assert_eq!(named, [path.as_str()]);
+    let stands = fs::symlink_metadata(&path);
+    assert!(stands.is_err(), "the lane makes no file: {stands:?}");
 }
 
 /// `publish` appends an event of `kind` for `role` to the bench's observer log using profile
@@ -982,6 +1001,21 @@ fn declared(manifest: &mut Value, id: &str, name: &str) -> usize {
 /// case could declare as an input the variable that the lane sets.
 #[test]
 fn the_manifest_check_refuses_the_name_under_which_the_lane_sets_the_record_s_digest() {
+    the_check_refuses_the_lane_s(super::RECORD_SHA256);
+}
+
+/// The manifest check refuses a case that names the variable of the readiness file, under the name
+/// the lane sets that variable by. The check holds this name as a text of its own as well: where
+/// that text and [`READY_FILE`] differ, the check passes the committed manifest with the lane's
+/// name among a case's inputs, and a receipt could record as an input the path that the lane sets.
+#[test]
+fn the_manifest_check_refuses_the_name_under_which_the_lane_names_the_readiness_file() {
+    the_check_refuses_the_lane_s(READY_FILE);
+}
+
+/// The committed manifest passes the check, and the same document with `name` among the inputs of
+/// its one release case is refused with the sentence that names the case and the variable.
+fn the_check_refuses_the_lane_s(name: &str) {
     const RELEASE: &str = "bind::group_hardware_tests::a_device_only_holder_refuses_release";
     let top = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let committed = fs::read_to_string(crate::hardware_lane::manifest_path(&top))
@@ -993,14 +1027,13 @@ fn the_manifest_check_refuses_the_name_under_which_the_lane_sets_the_record_s_di
         "the committed manifest passes: {checked:?}"
     );
     assert_eq!(
-        declared(&mut manifest, RELEASE, super::RECORD_SHA256),
+        declared(&mut manifest, RELEASE, name),
         1,
         "the committed manifest holds the release case once, with a list of inputs"
     );
     let refused = crate::hardware_lane::check_manifest(&manifest).map(drop);
     let sentence = format!(
-        "malformed hardware manifest: case {RELEASE} names {}, which the lane sets itself",
-        super::RECORD_SHA256
+        "malformed hardware manifest: case {RELEASE} names {name}, which the lane sets itself"
     );
     assert!(
         matches!(&refused, Err(crate::hardware_lane::Error::Refused(said)) if *said == sentence.as_str()),
@@ -1784,7 +1817,7 @@ const FAMILIES: [Family; 1] = [Family {
 
 /// The marks of the head's `in_source`, one for each value this file holds in the place of a
 /// recorded one.
-const MARKS: [&str; 9] = [
+const MARKS: [&str; 10] = [
     "after-signal",
     "evidence-closed",
     "integer-bound",
@@ -1792,6 +1825,7 @@ const MARKS: [&str; 9] = [
     "listing-signal",
     "mappings-unchanged",
     "outlived",
+    "ready-file",
     "reaped",
     "witnesses-number",
 ];
@@ -1992,7 +2026,10 @@ fn agrees(row: &Object, ran: &Ran, own: &[&str]) {
 }
 
 /// `ran_on` runs the case of the recorded row `row` on its bench with the row's environment and
-/// registry rows, and holds the lines of the file the row reads to the recorded ones.
+/// registry rows, and holds the lines of the file the row reads to the recorded ones. It leaves
+/// out the shell's own variables, as the recorder does, and the line of [`READY_FILE`], which
+/// the tool sets and the script's lane did not: the case of the row `environment` holds that line
+/// under the head's mark `ready-file`.
 fn ran_on(row: &Object, bench: &Bench) -> Ran {
     let pairs = members(row, "environment");
     let values: Vec<String> = pairs.iter().map(|(_, value)| said(value)).collect();
@@ -2009,13 +2046,11 @@ fn ran_on(row: &Object, bench: &Bench) -> Ran {
     let ran = run(&mut execution, bench);
     if let Some(file) = row.get("reads") {
         let lines = fs::read_to_string(bench.at(&said(file))).expect("the case wrote the file");
+        let named = format!("{READY_FILE}=");
+        let own = ["PWD=", "SHLVL=", "_=", named.as_str()];
         let mut seen: Vec<Value> = lines
             .lines()
-            .filter(|line| {
-                !["PWD=", "SHLVL=", "_="]
-                    .iter()
-                    .any(|own| line.starts_with(own))
-            })
+            .filter(|line| !own.iter().any(|own| line.starts_with(own)))
             .map(text)
             .collect();
         seen.sort_by_key(json::text);
