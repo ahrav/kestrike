@@ -4488,11 +4488,16 @@ lineage registrant set, which C reads from tenure arithmetic:
   issued tenure, the latest record and complete coverage.
 
 For a start of production, `END` is a premise about the whole start sequence
-and not about its preempt: at the fencing boundary every attempt of an
-earlier tenure has ended, by the step of that start's road. At a same-host
-restart behind a killed process the step is the disable of the controller in
-the connect, ahead of the preempt. Behind an orderly end it is the ended
-owner's own drain, which lets go of the device behind a proven stop. At a takeover of a lost host it is the detach and two complete
+and not about its preempt: at the fencing boundary the open writes of the
+preceding tenure have ended, by the step of that road. At a same-host
+restart behind a killed process the step is the first disable of the
+controller behind the kill, by a start's proof under a mark of the boot or
+else by the first connect behind the kill, whether or not its start goes on
+to serve, ahead of the preempt. Behind an orderly end of an owner whose driver
+holds its controller it is the ended owner's own drain, which lets go of the
+device behind a proven stop; the road of a range whose controller another
+thread holds stands in `docs/storage-assumptions.md`, under "END as production
+reaches it". At a takeover of a lost host it is the detach and two complete
 listings ahead of the takeover's write, with END-foreign beside them. At a
 planned transfer it is the outgoing owner's wait for the posted success of
 each of its payload and checkpoint writes, with END-foreign behind it.
@@ -4943,11 +4948,16 @@ takes `warmTakeover`, `chainABC`, `fencedCrash`, `tombCompleted`, `tombLanded`,
 `tombLost`, `faultLocal`, `faultRepaired` and `slotsExhausted` of that model to
 their last state by a registered trace. In that replay the removal record of
 `tombCompleted` is durable and not certified by the store, so the certified one
-of the table is a hand-written history's alone. No registered trace takes
-`faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a `-no-end` twin, a suffix
-run or a mutant of the table to its last state, and for those it remains open;
-the takeover record lists it among the activation blockers. In a hand-written
-history a tenure
+of the table is a hand-written history's alone. The
+[replay through the restarts of a chain](#replay-through-the-restarts-of-a-chain)
+takes `run-tombLost` and `run-wrapRefused` of the suffix model to their last
+state by a registered trace. Its lookups read no payload, it asks the store for
+a reservation that fits, and it makes no call for the append that the model
+refuses: it shows no served byte of the first and neither refusal of the second.
+No registered trace takes `faultLocalRow`, `faultLocalTwo`, `deposedWrites`, a
+`-no-end` twin or a mutant of the table to its last state. For those the replay
+is open, and they no longer hold the readiness gate `trace-replay`, which reads
+`lifted: true`. In a hand-written history a tenure
 writes its payloads and its checkpoint through the volume, the takeover
 sequence runs over the store double, the reconciler's steps designate a fresh
 host, the successor attaches the same simulated media warm, and a client reads
@@ -5413,9 +5423,11 @@ The architecture decision U0 requests, an EBS provider contract for END-self,
 END-foreign and NEW-EXCLUSION or the independent-copy architecture, and the
 obligations the model hands to U1 through U13 are tracked in the provider-contract handoff.
 END-self was measured false on `io2` with one host attached, so no contract
-for it can hold there. A same-host restart takes `END` from the disable in
-its connect behind a killed process, and from the ended owner's drain behind
-an orderly end.
+for it can hold there. A same-host restart takes `END` behind a killed
+process from the first disable of the controller behind the kill, by a
+start's proof under a mark of the boot or else by the first connect behind
+it, and behind an orderly end, where the ended owner's driver holds its
+controller, from that owner's drain.
 
 ## Suffix model
 
@@ -5587,7 +5599,7 @@ terminal ended are lost the same way, durable as they were:
 | `TransferKeepsRecord` | In the phases `sealed` and `transferred` the record's cut, checkpoint and chain, and whether it names a checkpoint, are as the stop of all mutations left them, which the ghost `sealedRecord` holds: the certify behind the stop and the transfer's write change none of the four, and the recovery reads them all. The tenure's own suffix, whose certified end can rise in that interval, is no part of it. The property holds of the schedules of `drainStep`: `landAsked`, which that scheduler leaves out, writes the record in `sealed` where a Publish stands asked and not landed at the stop. `transfer-moves-cut-at-transfer`, `transfer-drops-checkpoint-at-transfer`, `transfer-lowers-standing-cut` and `transfer-drops-chain` break it at the transfer. `certify-moves-sealed-cut` breaks it at the certify behind the stop. |
 | `DrainLossAccountsDamage` | It speaks behind a host loss that ended a drain phase (`fillsStopped`, `published` or `sealed`), until the tenure that opens behind that loss acts in `serving`. The ghost `drainLoss` holds the phase, the cut, the head and the certified end at the loss. On members: where the loss ended `sealed` with the certified end at the head, a warm load that is not refused recovers exactly the live set at the loss. On damage: behind a loss in any drain phase a warm load ends in `refused` exactly when it reports damage, and a `fallBack`, which drops the whole record, has a fault on a block from the cut at the loss up to, and not including, the head that the loss left. `drain-loss-with-open-block` breaks the clause on members, and `drain-loss-drop-without-damage` and `drain-loss-drop-behind-older-damage` the clause on damage. |
 
-[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 280 cases, twelve of them
+[The suffix family](../crates/kestrike-tools/src/quint_check/suffix.rs) declares 281 cases, thirteen of them
 over the second module, `suffixClosed`, and twenty-six over [attempt.qnt](attempt.qnt). `UNCERTIFIED` is 4,
 which never binds inside one tenure of `J = 4` blocks, except in
 `UncertifiedBounded`, the `uncertifiedCap` run and the `cap-skipped` mutant,
@@ -6131,6 +6143,7 @@ not seen still counts as not durable, although a load could read it.
 | `closed-mutant-capture-starts-behind-the-drain` | A capture that starts behind the drain publishes a checkpoint without the drained entry, and the recovery loses it, which breaks `DrainedEntryRetained` in 8 steps. |
 | `closed-gate-unread-writes-nothing` | With the reading under the pool's gate left out, `ClosedReleaseUnclaimed` still holds in all 5,813,994 states up to 10 steps: the grant refuses. |
 | `closed-grant-unread-writes-nothing` | With the reading at the grant left out, `ClosedReleaseUnclaimed` still holds in all 5,824,807 states up to 10 steps: the write refuses. |
+| `closed-replay` | Two committed traces are made again byte for byte and [replay against the storage](#replay-of-two-returns-under-a-closed-admission). |
 
 The controls of `take` and of `grant` leave one reading out each, and the control of
 the write leaves out two. So a defect at one reading alone lets a claim hold a unit it
@@ -6152,16 +6165,21 @@ zero rights, behind its own removal's block, where the code may hold it for a
 later one. For a joined run the one reading at `write` stands for two of the code's,
 at the receive and at the submission. Each reading, the close and the return are
 single steps, so no memory ordering is checked.
-Slot rights, leases, grace and the planned exit's actions are absent. No trace
-ties the module to the code: the records `return-under-closed-admission-recovers-intact` and
+Slot rights, leases, grace and the planned exit's actions are absent. Two committed
+traces tie the return under a closed admission to the code on their two runs alone
+([their replay](#replay-of-two-returns-under-a-closed-admission)). No trace ties the
+model's claims, its placements, the drain's bar on a later capture, a pass in flight at
+the close or at the drain, or its return under an open admission to the code: the
+records `return-under-closed-admission-recovers-intact` and
 `placement-behind-a-close-writes-no-returned-unit` hold the code's histories.
 
 A case over `suffix` takes the text of that module alone, the file up to the line
 that closes it, and so do the digests of its replay traces. Changing the body of
 `suffixClosed` while keeping its opening line therefore moves no copy, digest or
-pinned count of the first module. The traces of capture with suffix and those of a
-pass to its Publish's settlement pin the whole file, so
-a change to `suffixClosed` changes the `suffix_sha256` they must record.
+pinned count of the first module. The traces of capture with suffix, those of a
+pass to its Publish's settlement and the two traces of `suffixClosed` itself pin the
+whole file, so a change to `suffixClosed` changes the digest they must record:
+`suffix_sha256` for the joins' traces and `model_sha256` for the two.
 
 ### Stale attempt at a reused unit
 
@@ -6806,6 +6824,80 @@ are read. A driver that writes no
 transfer fails `handoffCutExact` at state 14 on the record's owner and standby,
 and one that hands the reader the suffix as certified to its start fails
 `handoffCutDamageReported` at state 16 on the damage.
+
+### Replay of two returns under a closed admission
+
+`crates/kestrike/src/storage/closed_replay_fixtures/` holds two traces of the
+unchanged `suffixClosed`, eight steps each from the initial state, with one key
+on payload unit 1:
+
+| Trace | Steps |
+|---|---|
+| `witnessClosedReleaseRecovered` | `fill`, `seal`, `complete`, `evict`, `close`, `service`, `lose`, `recover` |
+| `witnessDrainedReleaseRecovered` | `fill`, `seal`, `complete`, `close`, `drain`, `service`, `lose`, `recover` |
+
+In each the storage returns the entry's slot at step 6 ahead of any durable
+record of the removal, the host is lost, and the load of step 8 gives the entry
+back with its bytes. In the first an eviction recorded the removal in a block
+that is not durable. In the second the close's drain recorded none. Each trace
+carries its recipe, its seed, its step count, the two bounds that the module
+binds and the SHA-256 of the whole of `suffix.qnt`. `suffix_closed_fixtures`
+writes them, and Quint checks in each run that the module is bound to the two
+bounds that the trace records.
+
+`crates/kestrike/src/storage/closed_replay_tests.rs` drives a fresh heap `Storage`
+through each of them over the world of
+[the replay of capture with suffix](#the-replay-of-capture-with-suffix). The
+table in the head of that file names the calls of each step. Besides the `fill` and
+the ticks of `complete`, two steps are several calls. A `service` is one
+certification of the readers' grace and then
+`Storage::service` until the slot returns; one call more reports no further slot,
+partial extent or reclaimed byte. A `drain` is `Storage::close_service` under an
+allowance that grows by one step a call, until a call removes the mapping. The same
+call under a larger allowance goes on to the stage that services the slots, and the
+driver refuses a drain of which any call's report counts a slot-service call.
+
+At each state the replay compares the observations that the record
+`suffix-closed-trace-correspondence` lists, of three kinds. While the tenure serves
+they are of the storage, its index, its log, the units on the medium and the stored
+record. At the loss they are of those units and that record alone, and at the
+recovery of these two and of what the load gives. The suffix model's `payload` is
+compared at none of them. The module's own six are compared at every state:
+
+| Variable | Compared with |
+|---|---|
+| `closed` | `Storage::is_closed` |
+| `retired` | the retired slots: the entry's unit and id, and the block that the slot's position word names, -1 for `NO_RECORD` |
+| `returned` | each slot that a `service` returned at a position outside the durable prefix, with the id of the fill whose record the medium held there then; the allocator's free runs cover the extents of these entries alone |
+| `drained` | each entry whose occupied pair the drain took out of the index |
+| `claim`, `proof` | their initial values, which no step of the two runs moves |
+
+Behind the loss no storage serves, and the replay holds `closed` to false and
+`retired` to none.
+
+In `witnessClosedReleaseRecovered` the close lets the slot return. The same
+certification and the same service procedure, ahead of the close, return no slot and
+leave each compared observation as it stands, and a driver that leaves the close out
+fails at state 6 with `release returned no slot`. State 4 of that run is the one
+state at which a retired slot waits under an open admission. A service judges a
+return there by the prefix that the log published, 1, and by the certified end that
+the volume adopted, 0. The REMOVE stands in block 1, so neither lets the slot return.
+
+In `witnessDrainedReleaseRecovered` the close lets the drain run, and a driver that
+leaves it out fails at state 5 with `drain Open`. The drained slot waits for no
+record, and the rule `reusable` lets such a slot return once no right on it remains,
+whether admission is closed or not. No run takes that return under an open admission.
+
+Another key's record on the returned extent fails at state 8 on the record's bytes,
+and one edit of each of the six variables fails at the edited state.
+
+The `suffix-closed-replay` case makes both traces again, requires each to equal its
+committed fixture byte for byte and replays them. Its result and its receipt state
+under `trace_bounds` the module's `BOUND` of 12 and `UNCERTIFIED` of 4, and the
+eight steps driven of each. The replay is a simulation result for these two
+schedules and no other. It shows nothing of the model's claims, its placements, the
+drain's bar on a later capture, a pass in flight at the close or at the drain, or its
+return under an open admission, and nothing of a takeover or of memory order.
 
 ## Saturation model
 
@@ -17669,7 +17761,7 @@ Each road to a start has an end of its own, and each end is a switch:
 
 | Road | What ends the writes that can still land | What stands behind it |
 |---|---|---|
-| A restart on the same host (`"restart"`) | `DISABLE`, the controller's disable in the connect, for that host's writes. | An assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. In all 331 kills of an owner that were run, one host was attached to the volume. A restart beside a second attached host is not measured. |
+| A restart on the same host (`"restart"`) | `DISABLE`, the controller's disable in the connect, for that host's writes. The model plays the connect's alone: a start's proof under a mark of the boot, which disables an enabled controller and certifies a disabled one with no write, is no step of it. | An assumption, STOPPED-ENDS-LANDING of `docs/storage-assumptions.md`. In all 331 kills of an owner that were run, one host was attached to the volume. A restart beside a second attached host is not measured. |
 | A takeover on the other host (`"takeover"`) | `DETACH`, the holder's detach with its two settled listings. `END_FOREIGN` stands beside it. | An assumption, FENCE-EXCLUSION of `docs/storage-assumptions.md`. A write that a forced detach ends with an error can stand whole on the volume, so that error is no end. |
 | A start on the other host while the displaced one stays attached (`"attached"`): a planned transfer, or a withdrawn tenure that restarts under another host's holder | `END_FOREIGN` alone, the preempt of the holder's key. | An assumption. No change was seen behind another host's preempt in 270 trials with writes open, on `io2`, and no trial ran on a volume with credit. |
 
@@ -18279,7 +18371,7 @@ so none of its roads rests on that premise:
 | Takeover, flip behind the mark | The settle time | The detach | No |
 | Planned transfer | Its withdrawal ahead of the exit | Its completion ahead of the exit | No |
 | Flip that the host asks for | Its withdrawal ahead of the exit | Nothing, and it lands on the former volume alone | No |
-| Restart of the host's process | The end of the process | The disable in the connect | No |
+| Restart of the host's process | The end of the process | The first disable of the controller behind that end | No |
 | Restart of one range in place | The end of the thread | Its completion ahead of the next Report | No |
 | A late attach ahead of the preempt | Nothing | The preempt | Yes |
 

@@ -284,7 +284,7 @@ impl Publishing {
         let through = (&mut self.store, &mut self.client);
         match step {
             Step::Shared(step) => {
-                let states = (&before.shared, &after.shared);
+                let states = (&before.shared.suffix, &after.shared.suffix);
                 let taken = tenure.act(host, step, states)?;
                 return taken.then_some(()).ok_or_else(|| "a refusal".into());
             }
@@ -575,7 +575,7 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
             acts.push((*act).to_owned());
             before = after;
         }
-        let drained = tenure.drained(&mut host, &before.shared);
+        let drained = tenure.drained(&mut host, &before.shared.suffix);
         drained.map_err(at(lost + 1))?;
         publishing
     };
@@ -604,12 +604,14 @@ fn replay(json: &str, driver: Driver) -> Result<Vec<String>, String> {
         let recovers = *step == Step::Shared(super::Step::Recover);
         if recovers {
             let model = suffix::state_under(&trace, i, SUFFIX).map_err(at(i))?;
-            let loaded = host.recovered(&heap(&layout), limits, &after.shared, &model);
+            let loaded = host.recovered(&heap(&layout), limits, &after.shared.suffix, &model);
             publishing.prefix.loaded(loaded.map_err(at(i))?);
+            host.ghosts(&after.shared).map_err(at(i))?;
         }
         publishing.agree(&mut host, &after).map_err(at(i))?;
         if !recovers {
-            host.lost(&after.shared).map_err(at(i))?;
+            host.lost(&after.shared.suffix).map_err(at(i))?;
+            host.ghosts(&after.shared).map_err(at(i))?;
         }
         acts.push((*act).to_owned());
         before = after;
@@ -891,30 +893,7 @@ fn a_pass_trace_of_another_model_text_step_count_or_recipe_is_refused() {
 #[test]
 #[ignore = "generated pass traces; the quint lane runs it with Quint on PATH"]
 fn generated_pass_traces_replay() {
-    use crate::bind::fixture::ReplayScratch;
-
     let mode = ["--pass-publication", "--timeout", "0"];
-    let traces = ReplayScratch::tool("join", "joins_fixtures", &mode);
-    let declared = RUNS.iter().map(|run| run.witness.to_owned()).collect();
-    assert_eq!(
-        crate::replay_trace::written(traces.path()),
-        declared,
-        "regenerated trace names differ from the declaration"
-    );
-    let mut steps = 0;
-    for run in &RUNS {
-        let generated = traces.trace(run.witness);
-        assert!(
-            generated == run.json,
-            "{}: the committed trace differs from the model's",
-            run.witness
-        );
-        let taken = replay(&generated, Driver::Faithful);
-        let taken = taken.unwrap_or_else(|error| panic!("{}: {error}", run.witness));
-        steps += taken.len();
-    }
-    println!(
-        "core replay: traces={} actions={steps} agreement=all",
-        RUNS.len()
-    );
+    let tool = ("join", "joins_fixtures", &mode[..]);
+    regenerated(&RUNS, tool, |json| replay(json, Driver::Faithful));
 }
