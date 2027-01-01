@@ -45,6 +45,20 @@ counts and the worst signal.
 | `--color never\|16\|256\|truecolor` | override color detection |
 | `--ascii` | ASCII glyphs for consoles without Unicode |
 
+The warning that the state filesystem fills within a day compares the
+newest sample with one at least an hour older, and the monitor reads the
+newest 10,000 samples of a history file. The forecast therefore holds up to
+9,999 samples an hour, the newest included: 9,999 / 3,600 s is about 2.8 a
+second. One watch at `--interval 1` records at most 3,600 an hour, and each
+`r` can add one. Three that share a file can record 3 × 3,600 = 10,800; no
+sample the monitor reads is then an hour old, and it gives no forecast and
+no notice of that.
+
+Every watch and `check` of one `--state` source shares its default history
+file. Give each watch its own `--history` when together they record more
+than 9,999 samples an hour. The critical signals for low space and for no free inodes
+need no history.
+
 ## Tabs
 
 | Key | Tab | Shows |

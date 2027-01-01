@@ -33,6 +33,13 @@ use crate::snapshot::Snapshot;
 use crate::source::printable;
 
 /// The most samples [`History::samples`] returns and a compaction keeps.
+/// The forecast of a full disk compares the newest of them with one at
+/// least an hour older, so it holds up to `KEPT - 1` = 9,999 samples an
+/// hour, the newest included: about 2.8 a second. A watch records at most
+/// one a second, 3,600 an hour, beside those `r` asks for. Three that share
+/// a file can record 10,800, and the forecast is then gone without a
+/// notice, so watches that together record more than 9,999 an hour need a
+/// history file each.
 pub const KEPT: usize = 10_000;
 
 /// The longest history line, newline included. Loading skips a longer line
