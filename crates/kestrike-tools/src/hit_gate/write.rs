@@ -71,6 +71,7 @@ pub fn write_receipt(path: &Path, text: &str) -> Result<(), Refusal> {
 
 /// `write_at_mode` is [`write_receipt`] with `mode` as the file's mode, which the open sibling takes
 /// ahead of the rename: the file at `path` has at no time another one than it had or than `mode`.
+/// The sibling is created at mode 0600 and takes `mode` behind its bytes.
 ///
 /// # Errors
 ///
