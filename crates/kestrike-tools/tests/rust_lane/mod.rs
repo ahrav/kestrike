@@ -153,12 +153,14 @@ const UNCHANGED: [&str; 5] = [
 const MOUNTED: &str = "mounted\n";
 
 /// The wrapper of [`Lane::over_mount`], which Bash runs with the lane's command as its words. It
-/// ends at 77 where the bind fails and at 97 where it cannot write [`MOUNTED`] to the descriptor
-/// that `MOUNT_MARK` numbers, so the command starts only behind the mark, and it closes that
-/// descriptor ahead of the command.
-const OVER_MOUNT: &str = r#"mount --bind "$OUTSIDE" "$HELD" || exit 77
+/// ends at 97 where `MOUNT_MARK` is empty or holds a character that is no digit, since Bash takes
+/// such a word behind `>&` for a file's name. It ends at 77 where the bind fails, and at 97 where
+/// it cannot write [`MOUNTED`] to the descriptor that `MOUNT_MARK` numbers or cannot close that
+/// descriptor. So the command starts only behind a written mark and a closed descriptor.
+const OVER_MOUNT: &str = r#"case $MOUNT_MARK in '' | *[!0-9]*) exit 97 ;; esac
+mount --bind "$OUTSIDE" "$HELD" || exit 77
 echo mounted >&"$MOUNT_MARK" || exit 97
-exec {MOUNT_MARK}>&-
+exec {MOUNT_MARK}>&- || exit 97
 unset MOUNT_MARK
 exec "$@"
 "#;
