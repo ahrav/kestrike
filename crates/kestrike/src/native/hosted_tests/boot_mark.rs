@@ -33,6 +33,8 @@ const LIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_stop_is_pro
 const HELD: &str = "native::hosted_tests::boot_mark::a_start_whose_release_holds_at_its_receive_pool_keeps_its_mark";
 const CONTAINED: &str = "native::hosted_tests::boot_mark::a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_record";
 const PARKED: &str = "native::hosted_tests::boot_mark::a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end";
+#[cfg(all(debug_assertions, not(loom)))]
+const REFUSED: &str = "native::hosted_tests::boot_mark::a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused";
 const UNLIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_mark_is_not_lifted_ends_at_one_and_names_the_reboot";
 
 /// The mark's name in the mappings' directory.
@@ -466,9 +468,9 @@ fn a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_r
     });
 }
 
-/// A start that ends with its network function in reach keeps its mark, also behind a release that ran to its end: the environment's initialization fails, the function's clear is not shown, the release runs whole, the end record reads `held=none`, and the starter parks. The mark stands at the park, which the starter reaches behind the polling thread's end.
+/// A start that ends with its network function in reach keeps its mark, also behind a release that ran to its end: the environment's initialization fails, the function's clear is not shown, the release runs whole, and the start, which did not come up, is contained. Its polling thread parks with the notice of a function in reach and its starter with the contained notice, the mark stands at each park, and the state directory holds no `end` record.
 ///
-/// The case rejects a start that lifts its mark wherever its release ran to its end: the process a service manager's stop timeout then ends would leave no mark, and the boot's next start would map its arena.
+/// The case rejects a start that lifts its mark wherever its release ran to its end: the process a service manager's stop timeout then ends would leave no mark, and the boot's next start would map its arena. It rejects a start that publishes an end record for a start that did not come up, and one whose starter parks with the polling thread's notice in place of the containment's.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -482,26 +484,157 @@ fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release
         let given = Arc::clone(&site);
         // The start's thread parks for good, so its handle is kept and never joined.
         let start = std::thread::spawn(move || {
-            let entry = given.entry();
-            crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
-                let _ = told.send((why.to_owned(), held_at(&entry)));
-            })));
+            let witness = |told: mpsc::Sender<(String, Option<Vec<u8>>)>, entry: PathBuf| {
+                Box::new(move |why: &str| {
+                    let _ = told.send((why.to_owned(), held_at(&entry)));
+                })
+            };
+            let polling = witness(told.clone(), given.entry());
+            crate::storage::device::connect::HELD.set(Some(witness(told, given.entry())));
+            let built = move |_: &Process| {
+                crate::storage::device::connect::HELD.set(Some(polling));
+            };
             let unshown = Scene {
                 function: Some(0),
+                built: Mutex::new(Some(Box::new(built))),
                 ..Scene::default()
             };
             let script = (Stage::Environment, None);
             started_over(&given, &given.client.start, unshown, script, Vec::new());
         });
-        let (notice, mark) = parked.recv_timeout(DEADLINE).expect("the start parks");
-        assert_eq!(notice, HELD_IN_REACH, "the park is the runtime's own");
-        assert_eq!(mark, laid(), "the mark at the park");
-        let end = record(&site.client.state, "end");
-        let facts = ["failed", "held"].map(|key| value(&end, key));
-        assert_eq!(facts, ["Environment", "none"], "the release ran to its end");
+        let mut parks = [(); 2].map(|()| parked.recv_timeout(DEADLINE).expect("a thread parks"));
+        parks.sort();
+        let [(contained, behind), (in_reach, at)] = parks;
+        assert_eq!(in_reach, HELD_IN_REACH, "the polling thread's park");
+        assert_eq!(contained, HELD_CONTAINED, "the starter's park");
+        assert_eq!((at, behind), (laid(), laid()), "the mark at each park");
+        let end = site.client.state.join("end");
+        assert!(
+            !end.exists(),
+            "a start that did not come up has no end record"
+        );
         assert!(!start.is_finished(), "the start ended behind its park");
         std::mem::forget(start);
-        // The parked thread keeps the case's site to the end of its process, so the site's directories are removed here.
+        // The parked threads keep the case's site to the end of their process, so the site's directories are removed here.
+        for kept in [&site.client.root, &site.root] {
+            let _ = std::fs::remove_dir_all(kept);
+        }
+    });
+}
+
+/// A failed start whose network function is not shown stopped parks both its threads with nothing asked of the allocator, and publishes no end record. The function is in reach of memory from the environment's native initialization on, so an allocation that fails ends the process over a device that can still write the memory the process hands back. In a child process of the case's own, a `start-fail` runs through the program's own admission and its guarded start, over a function that no port of the start holds and whose register reads bus mastering on. The scripted environment's stage has the test allocator refuse every allocation of the process and refuses the start as a failed initialization, and the refusal stands until both threads have parked. The polling thread releases, asks its function once, is answered that the function is not shown stopped, tells the containment and parks with the notice of a function in reach: its count of allocation calls is the same at the asking's return and at its park. The starter returns on the containment's notice and parks with the contained notice: none of its requests of the allocator was refused, and each one it made under the refusal would have been. The register reads as it stood, the mark stands, and no `end` record does.
+///
+/// The case rejects a polling thread that arms its starter's hold for such a start: it then boxes its refusal and copies the release's list, and the starter publishes an end record, each of which meets the refusal and ends the child. It rejects a reservation on either thread that is tried and whose failure is ignored, which the two counts read.
+#[cfg(all(debug_assertions, not(loom)))]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused() {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::super::bringup_tests::Steps;
+    use super::super::env::EnvError;
+    use super::LIVE;
+    use crate::instrument::{allocations, refusals, refuse_behind, refuse_every};
+    use crate::storage::device::connect::HELD as PARK;
+
+    /// What the start's two threads leave where they park, each in a word, so that a thread under the refusal writes it with nothing asked of the allocator.
+    #[derive(Default)]
+    struct Parks {
+        /// The polling thread's count of allocation calls where its asking returned, and where it parked.
+        answered: AtomicUsize,
+        polled: AtomicUsize,
+        /// The notice of each thread's park, by [`notice`]; zero until the thread parks.
+        polling: AtomicUsize,
+        starter: AtomicUsize,
+        /// The starter's requests of the allocator that were refused, at its park.
+        refused: AtomicUsize,
+        /// The scripted stages' counts.
+        steps: OnceLock<Arc<Steps>>,
+    }
+    /// A park's notice as a number: 1 for a function in reach, 2 for a containment, 3 for another.
+    fn notice(why: &str) -> usize {
+        match why {
+            HELD_IN_REACH => 1,
+            HELD_CONTAINED => 2,
+            _ => 3,
+        }
+    }
+    const ORDER: Ordering = Ordering::SeqCst;
+    crate::exact_child::run(REFUSED, DEADLINE, || {
+        let site = Arc::new(Site::new());
+        let parks = Arc::new(Parks::default());
+        let (given, left) = (Arc::clone(&site), Arc::clone(&parks));
+        // The start's thread parks for good, so its handle is kept and never joined.
+        let start = std::thread::spawn(move || {
+            let starter = Arc::clone(&left);
+            PARK.set(Some(Box::new(move |why: &str| {
+                starter.refused.store(refusals(), ORDER);
+                starter.starter.store(notice(why), ORDER);
+            })));
+            let built = move |process: &Process| {
+                let _ = left.steps.set(Arc::clone(&process.script.counted));
+                let initialization = Box::new(|_: &_| {
+                    refuse_behind(0);
+                    EnvError::Init(-libc::EIO)
+                });
+                process.script.initialization.replace(Some(initialization));
+                let asked = Arc::clone(&left);
+                let at_answer = Box::new(move || asked.answered.store(allocations(), ORDER));
+                process.script.at_answer.replace(Some(at_answer));
+                PARK.set(Some(Box::new(move |why: &str| {
+                    left.polled.store(allocations(), ORDER);
+                    left.polling.store(notice(why), ORDER);
+                })));
+            };
+            let live = Scene {
+                unheld: true,
+                built: Mutex::new(Some(Box::new(built))),
+                ..Scene::default()
+            };
+            let script = (Stage::Environment, None);
+            started_over(&given, &given.client.start, live, script, Vec::new());
+        });
+        let parked = |thread: &AtomicUsize| thread.load(ORDER) != 0;
+        let both = super::reaches(|| parked(&parks.polling) && parked(&parks.starter));
+        // The refusal as it stands behind both parks: a growth that may fail is refused here, on this thread.
+        let stands = Vec::<u8>::new().try_reserve_exact(1).is_err();
+        refuse_every(false);
+        assert!(both, "both threads of the start park");
+        assert!(stands, "the premise: the refusal stands behind both parks");
+        assert_eq!(parks.polling.load(ORDER), 1, "the polling thread's notice");
+        assert_eq!(parks.starter.load(ORDER), 2, "the starter's notice");
+        let answered = parks.answered.load(ORDER);
+        assert_ne!(answered, 0, "the function was asked");
+        assert_eq!(
+            parks.polled.load(ORDER),
+            answered,
+            "the polling thread's allocation calls from its function's answer to its park"
+        );
+        assert_eq!(
+            parks.refused.load(ORDER),
+            0,
+            "the starter's requests of the allocator under the refusal"
+        );
+        let steps = parks.steps.get().expect("the start reached its stages");
+        assert_eq!(steps.clears(), 1, "the function is asked once");
+        assert_eq!(
+            steps.behind_asking(),
+            Some(LIVE),
+            "nothing is written to the function"
+        );
+        assert_eq!(held_at(&site.entry()), laid(), "the mark stands");
+        let end = site.client.state.join("end");
+        assert!(
+            !end.exists(),
+            "a start that did not come up has no end record"
+        );
+        assert!(!start.is_finished(), "the start ended behind its park");
+        std::mem::forget(start);
+        // The parked threads keep the case's site to the end of their process, so the site's directories are removed here.
         for kept in [&site.client.root, &site.root] {
             let _ = std::fs::remove_dir_all(kept);
         }

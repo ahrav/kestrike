@@ -347,13 +347,16 @@
 //!   that its registration or its port's attach refuses is asked for
 //!   that inside its release, ahead of everything the release gives
 //!   back, and where it is not shown its release is held at the port's
-//!   stop, which its end record then names as held; every other end is
+//!   stop; every other end is
 //!   asked where the bring-up's call returns or unwinds. Where
-//!   that is not shown the start makes its attempt at its end record, as
-//!   a start that returns writes it, unless its bring-up's call unwound,
-//!   which makes no attempt at that record, and
+//!   that is not shown, a start that came up makes its attempt at its
+//!   end record, as a start that returns writes it, and
 //!   then parks its starter for good in place of ending, whether or not
-//!   the publication succeeded: the device may still reach memory the
+//!   the publication succeeded; a start whose bring-up's call unwound
+//!   parks its starter with no attempt at that record; and a start that
+//!   did not come up is contained, with its polling thread parked and no
+//!   end record, since the record's attempt asks the allocator and a
+//!   refused allocation ends the process: the device may still reach memory the
 //!   process hands back at its exit. It writes none
 //!   of the lines behind the record either, and keeps its memory and its
 //!   locks, so a `check` beside it reads `check:running`. These bounds
@@ -438,12 +441,15 @@
 //! a watchdog's own, with the process's memory held. The runtime tells the
 //! containment ahead of that park, so the starter's start or stop returns
 //! contained, and the starter then parks for good, with no end record;
-//! a start that ended with no stop of its port proven and whose network
+//! a start that came up and ended with no stop of its port proven and
+//! whose network
 //! function was not shown stopped, its bus mastering off and no request
 //! of its own pending, parks its starter
 //! the same way, behind its attempt at its end record, whether or not
 //! that attempt published the record; one whose polling thread unwound
-//! inside its bring-up parks its starter with no attempt at that record.
+//! inside its bring-up parks its starter with no attempt at that record;
+//! and one that did not come up is contained as above, by its polling
+//! thread, with no end record.
 //! The cases run the same steps over scripted stages, built on the polling
 //! thread, whose rig lends a transport no datagram crosses, and a scripted
 //! count reader.
@@ -2572,16 +2578,14 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// record's publication, so a reader that takes no more of that stream
 /// delays no release and no record.
 ///
-/// A start that the runtime reads as leaving its network function in
-/// reach does not return, whether it stopped or was refused: no stop of a
+/// A start that came up and that the runtime reads as leaving its network
+/// function in reach does not return: no stop of a
 /// port is proven, and the function was not shown stopped where the start
 /// ended, its bus mastering off and no request of its own pending, so the
 /// device may
 /// still reach memory the process hands back at its exit. The attempt at
 /// the end record comes first, with `failed` and `held` as a start that
-/// returns has them, `held` naming the port's stop for a start refused at
-/// its registration or its port's attach whose release is held there with
-/// nothing given back, and the calling thread then parks for good whether or not
+/// returns has them, and the calling thread then parks for good whether or not
 /// that attempt published the record, as the supervisor parks a thread
 /// asked to contain, so the process keeps that memory and its locks. An
 /// unwind of the calling thread behind such a start parks it as well,
@@ -2589,6 +2593,20 @@ fn unmapped(words: &Start, refused: &bringup::StartError<Infallible>) -> Option<
 /// `at_ready`, or a panic of the runtime's polling thread inside its
 /// bring-up, which the runtime's start or stop resumes on this thread
 /// behind the arming of the hold.
+///
+/// A START THAT DID NOT COME UP AND WHOSE FUNCTION IS IN REACH PUBLISHES
+/// NO END RECORD: the runtime's polling thread tells the containment and
+/// parks there, and this call answers `None`, as for every contained
+/// start. That is a start whose initialization failed over a function
+/// that is not shown stopped, and one refused at its registration, at its
+/// port's attach or at its stations whose release is held with no stop of
+/// the port proven. The attempt at the record would ask the allocator,
+/// for the refusal, for the record's pairs and for its writer's names,
+/// with the function in reach, where a refused allocation ends the
+/// process over a device that can still write memory; so the record
+/// gives way to the park. What such a start leaves for its reader is the
+/// park's line and the mark of the boot.
+///
 /// Where the bring-up's call returns, every other start returns: one
 /// that did not enter its environment's native initialization, one whose
 /// port's stop is proven, and one whose function was shown stopped: its
@@ -2636,7 +2654,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     // RECORDS: the rig gets the mappings read under the lock of their directory and that lock, which the starter gave up for it.
     let mappings = mappings.clone();
-    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. A stop of the runtime, and its drop in an unwind, that join the polling thread return behind the arming of the hold. On a containment's notice neither joins. The stop returns with no release, this call returns there with nothing that can unwind between, and this thread pays the contained hold in [`guarded`] on its straight line. The runtime's drop in an unwind parks this thread itself. Behind a stop or a drop that joined a polling thread that returned, the release returned and the function was read: where it reads in reach the half parks this thread, and where it reads stopped the process is free to end, on an unwind as on the straight line. The join of a polling thread that unwound outside a turn gives that thread's panic and no release, which the stop resumes on this thread and the drop leaves with the thread. Only the release is missing there: that thread read the function as well, behind its caught unwind, and armed the half where the function was not shown stopped, so the half parks this thread there too. A port that was still started ran its stop in its own drop as that thread's frames went: it cleared the function's bus mastering and read the clear back, or, where that stop stayed unproven, asked the supervisor, whose containment this thread then meets as above. A port that the release had stopped runs no stop there.
+    // THE HOLD OUTLIVES AN UNWIND: this thread pays the hold of a start that came up, or whose bring-up unwound, and that ends with its network function in reach, and its half of that hold stands ahead of the runtime's start, so it drops behind the runtime on every way out of this call, an unwind among them. A stop of the runtime, and its drop in an unwind, that join the polling thread return behind the arming of the hold. On a containment's notice neither joins. The stop returns with no release, this call returns there with nothing that can unwind between, and this thread pays the contained hold in [`guarded`] on its straight line. The runtime's drop in an unwind parks this thread itself. Behind a stop or a drop that joined a polling thread that returned, the release returned and the function was read: where it reads in reach the half parks this thread, and where it reads stopped the process is free to end, on an unwind as on the straight line. The join of a polling thread that unwound outside a turn gives that thread's panic and no release, which the stop resumes on this thread and the drop leaves with the thread. Only the release is missing there: that thread read the function as well, behind its caught unwind, and armed the half where the function was not shown stopped, so the half parks this thread there too. A port that was still started ran its stop in its own drop as that thread's frames went: it cleared the function's bus mastering and read the clear back, or, where that stop stayed unproven, asked the supervisor, whose containment this thread then meets as above. A port that the release had stopped runs no stop there.
     let (owed, pays) = runtime::starter_hold();
     let rig = move |_: &Config| {
         let bench = bench();
@@ -2728,7 +2746,7 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     };
     let record = end.record(&times);
     let published = record.publish(state, END);
-    // RECORDS: the attempt at the end record comes first, so the exercise reads the start's and the release's results where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned, for a start that stopped as for one that was refused, and it reads the release's own ask for a start that its registration or its port's attach refused; the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops.
+    // RECORDS: the attempt at the end record comes first, so the exercise reads the start's and the release's results where that attempt published the record. Where the runtime read the start's network function as in reach, the process then stays alive behind that attempt, whether or not it published the record, as under containment: the device may still reach memory of the environment's, and an exit would hand that memory back. The reading is the runtime's own, made on the polling thread where the bring-up's call returned. For a start that came up the polling thread armed this thread's half of the hold there, and the half parks the thread where it drops. A start that did not come up and whose function is in reach does not reach this place: its polling thread told the containment and parked, and the call returned `None` above, with no attempt at the record (A START THAT DID NOT COME UP AND WHOSE FUNCTION IS IN REACH PUBLISHES NO END RECORD).
     drop(pays);
     let line = |(Unserved::Unready(line) | Unserved::Failed(line))| line;
     let mut unsaid: Vec<String> = unserved.into_iter().map(line).collect();

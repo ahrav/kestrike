@@ -755,10 +755,18 @@
 //! function's own pending. Where that shows the function stopped, nothing
 //! of the record changes: `failed` names the stage that refused, or
 //! `none`, and `held` the stage where the release held, or `none`. Where
-//! it does not, the start parks the same way in place of exiting: behind
+//! it does not, the start parks the same way in place of exiting. A
+//! start that came up parks behind
 //! its attempt at the same `end` record where its starter did not
 //! unwind, whether or not that record's publication succeeded, and with
-//! no attempt at the record where the starter unwinds. The starter can
+//! no attempt at the record where the starter unwinds. A start that did
+//! not come up, a `start-fail` and a `serve` that a stage refused,
+//! publishes no `end` record: its polling thread parks with the line
+//! below, and its starter parks with the line of a client asked to
+//! contain. The record's attempt asks the allocator, and with the
+//! function in reach a refused allocation would end the process over a
+//! device that can still write memory, so the record gives way to the
+//! park and the custody is the same. The starter can
 //! park so with no attempt at the record and no unwind of its own as
 //! well: where its start or its stop returned on a containment's notice
 //! and the polling thread had armed the hold by then, as it does behind
@@ -771,7 +779,7 @@
 //! killed. A start refused at its registration or its port's attach is
 //! asked for that stop inside its release, ahead of everything the
 //! release gives back: where its stop is not shown the release is held
-//! there, and `held` reads `PortStop`. The start
+//! there, with nothing given back. The start
 //! prints no `END` line and none of the lines behind the record. As it
 //! parks it makes at most one attempt at two lines on the error stream, its
 //! reason below and the line on what ends the custody,

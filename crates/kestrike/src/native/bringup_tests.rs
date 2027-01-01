@@ -522,6 +522,8 @@ struct Scripted {
     inside_release: Option<Box<dyn FnOnce()>>,
     fake: Fake,
     pci: Dir,
+    /// The scripted function's `config`, opened for reading where the stages are built: the read behind an asking's answer goes through it, so a case that refuses every allocation through that answer meets no path formed there.
+    config: Option<std::fs::File>,
     /// The receive pool's mock, made at the view stage, the last ahead of it that gets the arena.
     receive: Option<MockPool>,
     /// The receive pool's state while [`Plant::LatePool`] holds its release back.
@@ -1446,8 +1448,10 @@ impl Stages<TestPlatform> for Scripted {
         if let Some(act) = self.script.at_answer.borrow_mut().as_mut() {
             act();
         }
-        if let Some(command) = self.pci.command_read() {
-            let behind = LEFT | u32::from(command);
+        let mut command = [0; 2];
+        let read = |config: &std::fs::File| config.read_exact_at(&mut command, 4).is_ok();
+        if self.config.as_ref().is_some_and(read) {
+            let behind = LEFT | u32::from(u16::from_le_bytes(command));
             self.script.counted.behind.store(behind, Ordering::SeqCst);
         }
         stopped
@@ -1656,6 +1660,8 @@ impl Process {
 
     fn under(latch: &'static AtomicBool) -> Self {
         let script = Rc::new(Script::default());
+        let pci = Dir::new(PROBED, Some(false));
+        let config = std::fs::File::open(pci.path().join("config")).ok();
         Self {
             stages: Scripted {
                 script: Rc::clone(&script),
@@ -1664,7 +1670,8 @@ impl Process {
                 inside_arena: None,
                 inside_release: None,
                 fake: Fake::iommu(),
-                pci: Dir::new(PROBED, Some(false)),
+                pci,
+                config,
                 receive: None,
                 late: None,
                 armed: 0,

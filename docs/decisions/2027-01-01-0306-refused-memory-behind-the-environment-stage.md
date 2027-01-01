@@ -64,6 +64,74 @@ hosted start claims its function, and its release asks the claim's stop
 in that stop's place. The teardown watchdog of a live and not ready
 environment is armed behind the asking's answer.
 
+## Where the asking answers no: a start that did not come up is contained and publishes no end record
+
+Reaching the asking is half of the rule. Where the function answers that
+it is not shown stopped, the process has to stay, and a refused
+allocation on the way to its park ends it over a device that can still
+write the memory the process hands back. So from the function's answer
+to the park the start asks the allocator for nothing.
+
+A start that did not come up, one whose polling thread had not told its
+starter that the driver stands, is contained where that answer is read:
+the polling thread tells the containment through the shell
+(`Shell::contain`, which allocates nothing by its own rule) and parks
+there with the line of a function in reach. That is the road a start
+with no starter's hold has had, and a start of the client program now
+takes it as well (`crates/kestrike/src/native/hosted/runtime.rs`, the
+arm behind the reading of `in_reach`). The starter reads the
+containment's notice, and the client program parks that thread as it
+does behind every containment.
+
+**What changes for an operator.** A `kestrike-client` start that did not
+come up and whose network function is not shown stopped publishes no
+`end` record: a `start-fail`, and a `serve` that a stage refused, whose
+initialization failed over such a function or whose release is held with
+no stop of its port proven. Before, it made one attempt at that record,
+with `failed` and `held`, and parked behind it. Now the polling thread
+makes its one attempt at
+`kestrike: the client's network function may still reach memory: ...; custody stays held until the host is contained`,
+the starter makes its one attempt at
+`kestrike: a stop of the client's dataplane stayed unproven or passed its deadline; custody stays held until the host is contained`,
+and both park. The custody is the same: the process stays, with its
+locks and its memory, and the mark of the boot stands in the bind
+directory and refuses a later start in that boot. A `check` beside the
+parked process answers `check:running`, and behind its end
+`check:record`, as behind every park that published no record.
+
+The record gives way because its attempt cannot be had on that road
+inside this change. The polling thread boxed its refusal and copied the
+release's list to tell them; the starter copied both, read a third
+count, which lists a directory, formed the record's pairs as owned
+strings and published them through the record writer of
+`crates/kestrike/src/bind/mappings.rs`, which forms a staging name. Each
+of those asks the allocator.
+
+**What stays.** A start that came up and whose stop leaves the function
+in reach still arms its starter's half of the hold and makes its attempt
+at its `end` record ahead of its park. That is the road of a start that
+goes on, decided below, and it is held by the cases of a served start
+(`a_served_start_that_stopped_behind_a_held_pool_and_an_unshown_clear_parks_behind_its_end_record`
+and its neighbours). A start whose bring-up unwound arms that half as
+well and resumes its panic on the starter, as it did.
+
+**The way back** is a writer of the record that asks the allocator for
+nothing, in the bind module's record writer and in the client program's
+record, which returns the record to this road. It is a work of its own.
+Until it lands, the sentence of
+`docs/runbooks/failover/RB-bind-volume.md` that a client "attempts its
+`end` record ahead of this park where its starter did not unwind" holds
+for a start that came up alone; the same runbook already reads a missing
+record as no attempt or a failed publication, with the custody the same.
+
+The case is
+`native::hosted_tests::boot_mark::a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused`:
+through the program's own admission and its guarded start, the refusal
+stands from the environment stage's refusal until both threads have
+parked, the polling thread's count of allocation calls is the same at
+the function's answer and at its park, and the starter made no request
+under the refusal.
+
 ## Two sites that joined: the take of the held lines, and a port's re-initialization
 
 `held` (`crates/kestrike/src/native/env.rs`) takes the lines a hold of
@@ -222,10 +290,11 @@ The cases refuse allocations of the test allocator in a child process,
 over the scripted stages, whose own lists get their room ahead of the
 scripted initialization; no case runs the native libraries under a
 refusal, and what they allocate inside their own calls is theirs. The
-hosted cases' refusal ends where the stages have answered the asking.
-The road from a refused asking to the park asks the allocator for
-nothing by its own text (`Shell::contain` and the park), and no case of
-this change refuses there. The
+hosted cases of the runtime lift their refusal where the stages have
+answered the asking; the client program's case keeps it to both parks.
+The attempt at the park's line itself, a write to the error stream
+through the standard library, is inside that refusal and is the
+standard library's. The
 road of a live and not ready environment behind an asking that answered
 (the teardown watchdog's thread among it) is behind a function shown
 stopped. The hardware cell's own copy of the take of held lines
