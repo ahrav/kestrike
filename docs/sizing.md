@@ -372,7 +372,8 @@ what is read again and again stays below nine tenths of its objects.
   ([How a tenure ends](#how-a-tenure-ends)).
 - **The plan holds units free for the objects an owner removes.** The units
   of an evicted or invalidated object return once the journal block that
-  holds its REMOVE record is durable, and until then they count against the
+  holds its REMOVE record is durable and lies below the end that the record
+  store has acknowledged, and until then they count against the
   retired allowance, at which every fill is refused. The allowance is the
   units of 8 objects of the largest size and one unit, or one payload unit in
   128 where that is more, up to the units of 110 such objects and one unit:
@@ -903,6 +904,14 @@ which no fixed room holds, and a file that omits the key at the most keys of
 the table above has no room at all. So ahead of a wave the target build's
 `kestrike-inspect plan` runs over each owner's values
 ([RB-wave](runbooks/failover/RB-wave.md) step 1).
+
+**Where one owner ends.** Two costs grow with the objects of one owner, and a
+faster volume ends neither. A pass writes a row for each object, and passes
+follow the blocks that the journal takes, so with twice the objects each PUT
+pays twice for its passes. A start reads a row for each object and makes an
+entry of it. So where your rate lies above the rate that the line `journal` of
+`kestrike-inspect plan` prints for your `keys_max`, take more owners, each with
+its part of the objects, and no larger table.
 
 ## What each owner and each standby takes
 
@@ -1689,6 +1698,20 @@ between 16,000 and 256,000 operations was read with two hosts. Read your own
 volume while it is full and evicts, with the second host attached, and plan below
 that reading. Do not use `measure-host run` for this: it writes over the whole drive
 and evicts nothing.
+
+**A new network volume can be slower than its neighbour.** Of `io2` volumes of one
+size and one stated rate, made in the same minute for the same host, some took
+much longer for a single write than others, and with the same number of commands
+open gave fewer operations. Some of the slow ones turned fast within one minute, a
+while after they were made. Others stayed slow for as long as they were watched, and writing
+the whole volume once did not change that. This is what was seen and no promise of
+the provider. To see it, divide the time of the writes by their count in the
+provider's minutes (`VolumeTotalWriteTime` over `VolumeWriteOps`) where it states
+both, or time single writes at a low rate ahead of the owner's first start. In the
+minute in which a volume turned fast the provider also stopped stating its
+`VolumeQueueLength` and its `VolumeIdleTime`. What helps is a second volume: make
+more than you need, let them stand for some hours, and give the owner the
+fastest.
 
 **A slow store ends such a volume while its journal has room.** The bound of 2,048
 blocks above the certified end is the same on every volume of 2,048 keys or more. At
