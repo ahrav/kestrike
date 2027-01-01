@@ -2333,6 +2333,106 @@ fn a_reread_at_the_known_version_that_differs_from_the_known_page_withdraws_as_a
     assert!(!client.withdrawn(), "the answer is the fencing's");
 }
 
+/// Two awaited re-reads come back in one job, and the job's owner ends it at the first refused reply. Page 0 reads
+/// saturated and holds an entry under the tenure's own fence, and its step refuses it as malformed. Page 1 comes back
+/// behind it under the own fence and valid in form, at the version the tenure knows, with the known page's entry and
+/// one more: the store lost the tenure's acknowledged write of that version and took another page at it. That reply
+/// is never applied, so [`Fencing::shown`] alone judges it, and it names page 1's regression as the step would, since
+/// one version holds one value. The page keeps the successor rule over the known one, so a `shown` that asked the
+/// successor rule alone answers none. The fencing keeps page 0's refusal as its answer and both pages' known values,
+/// page 1 still awaits its re-read, and no request follows the two re-reads. The client that fenced the pages carries
+/// every request, and its mark, which holds a page's version and fence, admits both pages.
+#[test]
+fn a_reread_at_the_known_version_behind_a_malformed_one_shows_its_regression() {
+    let store = seeded();
+    let mut client = process(&store, &MemLog::default());
+    let mut fencing = fenced(&mut client, &earlier());
+    let lost = entry(1, 1, 2);
+    store.schedule(Arm::LostWrite);
+    assert_eq!(fencing.cover_page(&mut client, &[lost]), Ok(Progress::Done));
+    let known = [0, 1].map(|at| fencing.known(at).cloned().unwrap());
+    let key = Key::Page(shard(), 1);
+    let stored = store.0.borrow().current(&key).unwrap().version;
+    assert_eq!(
+        stored.next(),
+        Some(known[1].version()),
+        "premise: the store acknowledged page 1's write and holds the version below it"
+    );
+    let other = CoveragePage {
+        entries: super::encode_entries(&[lost, entry(1, 12, 13)]),
+        ..known[1].value().clone()
+    };
+    assert_eq!(
+        (other.fence, other.succeeds(known[1].value())),
+        (earlier().get(), Ok(())),
+        "premise: the other page holds the own fence and keeps the successor rule over the known page"
+    );
+    let write = Write::Exact {
+        expect: stored,
+        value: other.encode(),
+    };
+    assert_eq!(
+        store.clone().write(&key, &write),
+        Outcome::Committed(known[1].version()),
+        "the other page commits at the known version"
+    );
+    plant(&store, &saturated_with_an_entry(earlier().get()));
+    store.0.borrow_mut().limit = page_len(0);
+    let writes = [0, 1].map(|at| fencing.cover_begin(&[entry(at, 5, 9)]).unwrap().unwrap());
+    let mut rereads = Vec::new();
+    for reply in PageRequest::run_all(writes.into(), &mut client) {
+        let Ok(Cover::Next(reread)) = fencing.cover_end(reply) else {
+            panic!("each write is rejected for its size and re-reads its page");
+        };
+        rereads.push(reread);
+    }
+    let before = (commits(&store, 0), commits(&store, 1));
+    let asked = store.0.borrow().asked();
+    let mut replies = PageRequest::run_all(rereads, &mut client).into_iter();
+    let (first, second) = (replies.next().unwrap(), replies.next().unwrap());
+    assert!(
+        matches!(&second.answer, Answer::Reread { saturate: true, read: Ok(read) }
+            if (read.version(), read.value()) == (known[1].version(), &other)),
+        "page 1's re-read returns the other page at the known version: {:?}",
+        second.answer
+    );
+    let malformed = Withdraw::Malformed { page: 0 };
+    assert_eq!(
+        fencing.shown(&first),
+        None,
+        "a malformed page shows no regression"
+    );
+    assert_eq!(fencing.cover_end(first).err(), Some(malformed));
+    let regression = StoreError::Regression(Regression::Value(key));
+    assert_eq!(
+        fencing.shown(&second),
+        Some(Withdraw::Store(regression)),
+        "the reply behind the refused one shows page 1's regression"
+    );
+    assert_eq!([0, 1].map(|at| fencing.known(at).cloned().unwrap()), known);
+    assert!(fencing.coverage().is_none(), "the first refusal latches");
+    assert_eq!(
+        fencing.cover_reread(1).err(),
+        Some(malformed),
+        "the first refusal stays the fencing's answer"
+    );
+    assert_eq!(
+        fencing.shown(&second),
+        Some(Withdraw::Store(regression)),
+        "page 1 still awaits the reply"
+    );
+    assert_eq!(
+        (
+            commits(&store, 0),
+            commits(&store, 1),
+            store.0.borrow().asked()
+        ),
+        (before.0, before.1, asked + 2),
+        "the two re-reads alone reach the store behind the writes"
+    );
+    assert!(!client.withdrawn(), "the answers are the fencing's");
+}
+
 /// A re-read under the tenure's own fence and valid in form, below a version that an earlier re-read returned, is a
 /// store regression, though no write of the tenure was acknowledged at that version. The tenure's fence write is
 /// acknowledged, two commits of the same page raise the version by two, and the re-read behind the tenure's failed

@@ -3064,9 +3064,11 @@ impl Fencing {
     }
 
     /// `shown` reports `StoreError::Regression` from any write or re-read reply, regardless of the awaited step.
-    /// For the awaited re-read of its page it reports a fence above the tenure's session as
-    /// [`Withdraw::NewerFence`], and as `StoreError::Regression` a fence below the tenure's session and a page that
-    /// [`Fencing::regressed`] names.
+    /// For the awaited re-read of its page it answers in the order in which [`Fencing::reread`] applies one. A fence
+    /// below the tenure's session is a `StoreError::Regression` and a fence above it is [`Withdraw::NewerFence`],
+    /// whatever the page's form. A page under the tenure's own fence that fails the form check shows nothing: its
+    /// refusal is the step's own and is no evidence of the store. A page under the own fence that passes the form
+    /// check is a `StoreError::Regression` where [`Fencing::regressed`] names it.
     pub fn shown(&self, reply: &PageReply) -> Option<Withdraw> {
         let read = match &reply.answer {
             Answer::Written {
@@ -3087,9 +3089,12 @@ impl Fencing {
             _ => return None,
         };
         let (page, fence) = (reply.page, read.value().fence);
+        let (pages, limits) = (self.coverage.pages, self.coverage.limits);
+        let regressed =
+            || well_formed(read.value(), page, pages, limits) && self.regressed(page, read);
         match fence.cmp(&self.own) {
             std::cmp::Ordering::Greater => Some(Withdraw::NewerFence { page, fence }),
-            std::cmp::Ordering::Equal if !self.regressed(page, read.value()) => None,
+            std::cmp::Ordering::Equal if !regressed() => None,
             std::cmp::Ordering::Less | std::cmp::Ordering::Equal => {
                 let regression = Regression::Value(Key::Page(self.shard, page));
                 Some(Withdraw::Store(StoreError::Regression(regression)))
@@ -3097,12 +3102,15 @@ impl Fencing {
         }
     }
 
-    /// Whether [`Fencing::reread`] answers `value`, a page under the tenure's own fence, with a regression, the
-    /// successor rule's alone, as the version test's is answered at the step's end: the page is well formed and
-    /// [`weakened`](Fencing::weakened).
-    fn regressed(&self, page: u16, value: &CoveragePage) -> bool {
-        let (pages, limits) = (self.coverage.pages, self.coverage.limits);
-        well_formed(value, page, pages, limits) && self.weakened(page, value)
+    /// Whether `read`, a re-read of page `page` under the tenure's own fence that passed the form check, is a
+    /// regression for its page: it breaks the successor rule over the page's known value ([`Fencing::weakened`]), it
+    /// is below the known version, or it is at the known version and differs from the known page.
+    /// [`Fencing::reread`] asks it of the re-read it applies, and [`Fencing::shown`] of the awaited re-read it judges
+    /// as evidence, so a reply that no step applies is held to its page's known version as an applied one is.
+    fn regressed(&self, page: u16, read: &Read<CoveragePage>) -> bool {
+        self.weakened(page, read.value())
+            || (self.known(page))
+                .is_some_and(|known| read.version() <= known.version() && read != known)
     }
 
     /// Issues the next coverage request, on page `page`, as the one request the fencing awaits. The request carries
@@ -3292,11 +3300,7 @@ impl Fencing {
             return regressed;
         }
         let read = self.checked(page, read)?;
-        if (read.as_ref()).is_some_and(|read| {
-            self.weakened(page, read.value())
-                || (self.known(page))
-                    .is_some_and(|known| read.version() <= known.version() && read != known)
-        }) {
+        if (read.as_ref()).is_some_and(|read| self.regressed(page, read)) {
             return regressed;
         }
         if !saturate {
