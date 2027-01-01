@@ -6,14 +6,16 @@
 //! order than its scenario does not reach that scenario's required outcome, and reads no credit.
 
 use std::collections::BTreeSet;
-use std::ops::Range;
+use std::ops::RangeBounds;
 
 use super::faults::{Action, Episode, Trigger};
 use super::host_tests::{played_over, taken};
 use super::hosts::{self, Up};
 use super::lost_owner_tests::{DUE_ROUNDS, SILENT_ROUNDS};
+use super::reconcile::Repair;
 use super::topology::{DetectorLog, DetectorRow, Knobs, KnobsSet, Placing, TickLog};
 use super::*;
+use crate::failover::standbys::Need;
 use crate::failover::zone_loop::status::Blocker;
 
 pub(super) const H0: u64 = 1001;
@@ -181,6 +183,17 @@ impl Played {
         held.filter(|&round| round >= hosts::REPORT_ROUNDS)
     }
 
+    /// The shards the loop designated a fresh host for, each with the host, in shard order. A shard stands once for
+    /// each such designation, so a second one of a shard shows.
+    pub(super) fn fresh(&self) -> Vec<(u32, u64)> {
+        let named = self.report.recon.designations.iter();
+        let named = named.filter(|d| d.repair == Repair::Need(Need::Fresh));
+        let mut named: Vec<(u32, u64)> = named.map(|d| (d.shard, d.host)).collect();
+        named.sort_unstable();
+        named
+    }
+
+    /// The loop's ticks under the zone's host hold, less those ahead of the hosts' first reports.
     pub(super) fn held_ticks(&self) -> usize {
         self.held().count()
     }
@@ -194,14 +207,14 @@ impl Played {
     }
 
     /// The host's reading as round `round` began.
-    fn ahead(&self, host: u64, round: u64) -> &DetectorRow {
+    pub(super) fn ahead(&self, host: u64, round: u64) -> &DetectorRow {
         let ahead = self.rows(host).filter(|row| row.round < round);
         ahead.last().expect("a turn of the host")
     }
 
     /// The hosts that a turn of `host` in the rounds `span` read dead. While a probe cycle asks about a suspect anew it
     /// reads dead in some turns and not in others, and the census counts it in each.
-    pub(super) fn suspected(&self, host: u64, span: Range<u64>) -> BTreeSet<u64> {
+    pub(super) fn suspected(&self, host: u64, span: impl RangeBounds<u64>) -> BTreeSet<u64> {
         let turns = self.rows(host).filter(|row| span.contains(&row.round));
         turns.flat_map(suspects).collect()
     }
@@ -212,6 +225,33 @@ impl Played {
         counts.dedup();
         let three = counts.iter().position(|count| count.1 >= 3);
         counts.split_off(three.unwrap_or(counts.len()))
+    }
+
+    /// Each turn of the host in `rounds` names dead none but hosts of `lost`. The window close behind a spent probe
+    /// cycle reads its suspect UNKNOWN until the next close, and the suspect stays counted. So a turn can name fewer
+    /// hosts than it counts, and its names are held to `lost` and not to the count.
+    fn names_none_but(&self, lost: &BTreeSet<u64>, host: u64, rounds: impl RangeBounds<u64>) {
+        for row in self.rows(host).filter(|row| rounds.contains(&row.round)) {
+            let (named, round) = (suspects(row), row.round);
+            assert!(
+                named.is_subset(lost),
+                "{host} names {named:?} dead at round {round}, where {lost:?} are lost"
+            );
+        }
+    }
+
+    /// The host names all of `three` dead at its first turn that counts three and at its last turn.
+    fn names_three(&self, three: &BTreeSet<u64>, host: u64) {
+        let first = self.rows(host).find(|row| row.census.suspected >= 3);
+        let first = first.expect("a turn that counts three");
+        for row in [first, self.last(host)] {
+            let round = row.round;
+            assert_eq!(suspects(row), *three, "{host} at round {round}");
+        }
+    }
+
+    fn first_loss(&self) -> u64 {
+        self.report.hosts.fired[0].expect("the first loss")
     }
 
     pub(super) fn second_loss(&self) -> u64 {
@@ -229,26 +269,30 @@ impl Played {
     }
 
     /// Behind the first loss each survivor tracks `tracked` hosts and suspects one, the lost host `named` that a
-    /// record still names. The loss of the two hosts of `partition` makes it three and a demand, to the end. The
-    /// hosts nominated `nominated` times behind the first loss and not once behind the second.
-    pub(super) fn ends_in_self_suspicion(
-        &self,
-        tracked: usize,
-        named: u64,
-        partition: [u64; 2],
-        nominated: u32,
-    ) {
+    /// record still names. The loss of the two hosts of `partition` makes it three and a demand, to the end. No turn
+    /// of a survivor names a host dead that is not lost by then, and behind the second loss none but those three. The
+    /// run's nominations are those of the first loss's takeovers.
+    fn ends_in_self_suspicion(&self, tracked: usize, named: u64, partition: [u64; 2]) {
+        let first = &self.lost - &BTreeSet::from(partition);
         let three = BTreeSet::from([named, partition[0], partition[1]]);
+        let (loss, second) = (self.first_loss(), self.second_loss());
         for host in self.survivors() {
-            let one = self.ahead(host, self.second_loss());
+            let one = self.ahead(host, second);
             assert_eq!(count(one), (tracked, 1, false), "{host}");
             assert_eq!(suspects(one), BTreeSet::from([named]), "{host}");
             assert_eq!(self.since_three(host), [(tracked, 3, true)], "{host}");
-            let read = self.suspected(host, self.second_loss()..u64::MAX);
-            assert_eq!(read, three, "{host}");
+            self.names_none_but(&BTreeSet::new(), host, ..loss);
+            self.names_none_but(&first, host, loss..second);
+            self.names_none_but(&three, host, second..);
+            self.names_three(&three, host);
         }
-        assert_eq!(self.nominated(), [nominated, 0]);
-        assert_eq!(self.report.hosts.nominations, nominated);
+        let published = |loss: usize| -> u32 {
+            let rows = self.report.hosts.published.iter();
+            rows.filter(|row| row.1 == loss).map(|row| row.2).sum()
+        };
+        let takeovers = taken(&self.report).len() as u32;
+        assert_eq!([published(1), published(2)], [takeovers, 0]);
+        assert!(takeovers > 0 && self.report.hosts.nominations == takeovers);
     }
 
     /// The nominations published behind the first loss alone, and those behind the second.
@@ -270,13 +314,13 @@ pub(super) const fn short_of_a_pair(blocker: Blocker) -> End {
     (false, Some(blocker))
 }
 
-/// The hosts the detector's own liveness readings name dead. The census gives their number alone.
+/// The hosts the detector's own liveness readings name dead.
 fn suspects(row: &DetectorRow) -> BTreeSet<u64> {
     let dead = row.tracks.iter().filter(|(_, dead)| *dead);
     dead.map(|(host, _)| *host).collect()
 }
 
-fn count(row: &DetectorRow) -> (usize, usize, bool) {
+pub(super) fn count(row: &DetectorRow) -> (usize, usize, bool) {
     (row.census.tracked, row.census.suspected, row.demand)
 }
 
@@ -345,7 +389,8 @@ fn the_loss_at_the_threshold_recovers_once_a_designation_drops_a_lost_standby() 
 const HELD_OPEN: u64 = 160;
 
 /// The partition (H0, H1, H2) is lost where each of the three owns one shard and stands by for none. The run is held
-/// open to [`HELD_OPEN`]. Every survivor ends with the three counted, and s0, s1 and s2 end under their lost owners.
+/// open to [`HELD_OPEN`]. Every survivor ends with the three counted, and no turn of it names a host dead that is not
+/// lost by then. The shards s0, s1 and s2 end under their lost owners.
 fn three_lost_owners(config: &Config) -> Played {
     let mut script = losses(config, &Placing::TRIO_LOST, &[]);
     script.push(Episode {
@@ -357,8 +402,13 @@ fn three_lost_owners(config: &Config) -> Played {
     });
     let played = play(config, placed_on(Placing::TRIO_OWNERS), script, |_| {});
     assert!(played.report.degraded.end > HELD_OPEN);
+    let three = BTreeSet::from([H0, H1, H2]);
+    let loss = played.first_loss();
     for host in played.survivors() {
         assert_eq!(count(played.last(host)), (7, 3, true), "{host}");
+        played.names_none_but(&BTreeSet::new(), host, ..loss);
+        played.names_none_but(&three, host, loss..);
+        played.names_three(&three, host);
     }
     let lost = short_of_a_pair(Blocker::SelfSuspect);
     assert_eq!(played.ends(), [lost, lost, lost, SERVED, SERVED, SERVED]);
@@ -367,9 +417,9 @@ fn three_lost_owners(config: &Config) -> Played {
     played
 }
 
-/// No record drops a lost owner without a takeover, so every survivor counts the three from their loss to the end and
-/// nominates none of them. The zone loop names no other standby either: a host that suspects itself is no possible
-/// prober, so no standby it could name would gather a quorum.
+/// No record drops a lost owner without a takeover, so from the first turn that counts three every survivor counts
+/// them to the end, and it nominates none of them. The zone loop names no other standby either: a host that suspects
+/// itself is no possible prober, so no standby it could name would gather a quorum.
 #[test]
 fn three_lost_owners_at_the_threshold_keep_every_survivor_in_self_suspicion() {
     let played = three_lost_owners(&Config::partition_repair_at(1));
@@ -397,21 +447,27 @@ fn three_lost_owners_at_the_threshold_keep_every_survivor_in_self_suspicion() {
     }
 }
 
-/// Where the loop counts hosts that suspect themselves as probers it names another standby for each of the three
-/// shards, once the wait for a nomination is over and ahead of [`HELD_OPEN`]. A new standby's detector opens its
-/// observation of the lost owner anew, so for a few turns it counts fewer, and then it suspects itself as before.
+/// Where the loop counts hosts that suspect themselves as probers it names another standby once for each of the three
+/// shards, when the wait for a nomination is over and ahead of [`HELD_OPEN`]. A new standby's detector opens its
+/// observation of the lost owner anew, so behind the designations H5 counts one fewer for s2 and H6 two fewer for s0
+/// and s1, and at the end both suspect themselves as before.
 #[test]
 fn control_with_suspecting_hosts_counted_as_probers_the_loop_names_new_standbys_to_no_avail() {
     let config = Config::partition_repair_at(1).hostile(Plant::LostProbersCounted, 0);
     let played = three_lost_owners(&config);
-    let lost = played.report.hosts.fired[0].expect("the loss");
-    let wait = lost + SILENT_ROUNDS + DUE_ROUNDS;
-    for (shard, placed) in [(1, H3), (2, H5), (3, H4)] {
-        let mut named = played.report.recon.designations.iter();
-        let first = named.find(|named| named.shard == shard);
-        let first = first.expect("a new standby");
-        assert_ne!(first.host, placed, "shard {shard}");
-        assert!((wait..HELD_OPEN).contains(&first.round), "{first:?}");
+    let wait = played.first_loss() + SILENT_ROUNDS + DUE_ROUNDS;
+    let fresh = played.fresh();
+    let shards: Vec<u32> = fresh.iter().map(|named| named.0).collect();
+    assert_eq!(shards, [1, 2, 3], "one new standby a shard: {fresh:?}");
+    for ((shard, host), placed) in fresh.into_iter().zip([H3, H5, H4]) {
+        assert_ne!(host, placed, "shard {shard}");
+    }
+    let named = &played.report.recon.designations;
+    assert_eq!(named.len(), 3, "no designation beside the three: {named:?}");
+    let counted = |host| count(played.ahead(host, named[2].round + 2)).1;
+    assert_eq!([H5, H6].map(counted), [2, 1]);
+    for named in named {
+        assert!((wait..HELD_OPEN).contains(&named.round), "{named:?}");
     }
 }
 
@@ -453,7 +509,7 @@ fn a_stuck_shards_lost_owner_counts_in_the_next_loss() {
     let played = lose(Config::double_loss(1), knobs, &[0, 5], &[2, 3]);
     assert_eq!(taken(&played.report), [(1, H2), (2, H3)]);
     assert_eq!(played.pairs()[2], (H0, Some(H4)));
-    played.ends_in_self_suspicion(4, H0, [H2, H3], 2);
+    played.ends_in_self_suspicion(4, H0, [H2, H3]);
     let lost = short_of_a_pair(Blocker::SelfSuspect);
     let s5 = short_of_a_pair(Blocker::NoEligibleHost);
     assert_eq!(played.ends(), [lost, lost, lost, lost, lost, s5]);
@@ -475,7 +531,7 @@ fn a_lost_standby_that_a_record_still_names_costs_the_next_partitions_takeover()
         played.pairs()[3..],
         [(H5, Some(H7)), (H6, Some(H4)), (H3, None)]
     );
-    played.ends_in_self_suspicion(7, H7, [H5, H6], 1);
+    played.ends_in_self_suspicion(7, H7, [H5, H6]);
     assert_eq!(played.quorum(H4, H6), 2);
 }
 
@@ -504,7 +560,7 @@ fn on_small_a_lost_standby_that_a_record_still_names_costs_the_next_partitions_t
     let played = lose(Config::partition_loss(1), LOGGED, &[0], &[2, 3]);
     assert_eq!(taken(&played.report), [(1, H3), (2, H3), (3, H5)]);
     assert_eq!(played.pairs()[3..5], [(H3, Some(H0)), (H2, Some(H5))]);
-    played.ends_in_self_suspicion(5, H0, [H2, H3], 3);
+    played.ends_in_self_suspicion(5, H0, [H2, H3]);
     assert_eq!(played.quorum(H5, H2), 2);
 }
 

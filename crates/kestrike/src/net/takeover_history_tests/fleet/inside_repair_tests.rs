@@ -14,7 +14,7 @@ use std::ops::Range;
 
 use super::degraded::Kind;
 use super::detector_count_tests::{
-    End, H0, H1, H2, H3, H4, H5, H6, H7, LOGGED, Played, SERVED, lose, losses, play, runs,
+    End, H0, H1, H2, H3, H4, H5, H6, H7, LOGGED, Played, SERVED, count, lose, losses, play, runs,
     short_of_a_pair,
 };
 use super::faults::{Action, Episode, Trigger};
@@ -116,7 +116,14 @@ fn a_partition_lost_inside_a_host_s_repair_is_held_by_the_zone_host_hold_in_self
     let lost = (H0, Some(H3));
     let ahead = [lost, lost, (H5, None)];
     assert_eq!(played.pairs(), [ahead, kept].concat());
-    played.ends_in_self_suspicion(5, H0, [H2, H3], 3);
+    let three = BTreeSet::from([H0, H2, H3]);
+    for host in played.survivors() {
+        assert_eq!(count(played.ahead(host, second)), (5, 1, false), "{host}");
+        assert_eq!(played.since_three(host), [(5, 3, true)], "{host}");
+        assert_eq!(played.suspected(host, second..), three, "{host}");
+    }
+    assert_eq!(played.nominated(), [3, 0]);
+    assert_eq!(report.hosts.nominations, 3);
     let barred: End = (false, None);
     let s2 = short_of_a_pair(Blocker::NoEligibleHost);
     let s4 = short_of_a_pair(Blocker::SelfSuspect);
