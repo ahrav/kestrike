@@ -6,11 +6,14 @@
 //! outside the three directories: of the tools crate's other sources it asks only whether a file stands at a
 //! path.
 //!
-//! Of the adapter's directory, [`ADAPTER`], the cases read the name of each file at every depth and hold
-//! those names to the paths of the list, both ways; [`adapter_held`] states what passes. Of a listed file of
-//! that directory they read each line for the texts `fixture` and `_tests`, and nothing else of its text. They
-//! leave out what the adapter's files name: those files name the cache library, which the list leaves out,
-//! so [`scan`] is not turned on them.
+//! Of the adapter's directory, [`ADAPTER`], the cases read the name and the kind of each entry at every
+//! depth and hold the regular files to the paths of the list, both ways; [`adapter_held`] states what
+//! passes. An entry that is neither a regular file nor a directory, a link among them, is refused by its
+//! own name, and the cases open nothing through it. Of a listed file of that directory they read each line
+//! for the texts `fixture` and `_tests`, and nothing else of its text. They leave out what the adapter's
+//! files name: those files name the cache library, which the list leaves out, so [`scan`] is not turned on
+//! them. [`adapter_present`] holds the directory and the list to a floor: the root of the end-to-end
+//! program, which [`MANIFEST`] names, is a regular file of the directory and has a row.
 //!
 //! [`scan`] states what a file passes. Of the names that reach other code it judges each `use`, each path
 //! written with `::`, each module's declaration, each `extern crate`, the word `super` in a root and the
@@ -59,6 +62,11 @@ const TOOLS: [&str; 3] = ["measure_drive", "measure_pair", "measure_raw_pair"];
 
 /// The directory of the hosted adapter, from the top of the checkout.
 const ADAPTER: &str = "crates/kestrike/benches/end_to_end";
+
+/// The manifest of the cache crate, from the top of the checkout, and the name of its `bin` table whose
+/// `path` is the root of the end-to-end program.
+const MANIFEST: &str = "crates/kestrike/Cargo.toml";
+const PROGRAM: &str = "kestrike-end-to-end";
 
 /// The one file, under `tools/` of [`SOURCES`], whose `use` opens with the name of another crate, and that
 /// name. No other file's `use` opens with it, and this file's `use` opens with no other crate.
@@ -1033,11 +1041,12 @@ fn adapter_test_file(file: &str) -> bool {
     file.ends_with("_tests.rs") || file.starts_with("fixture/")
 }
 
-/// The files that stand under [`ADAPTER`] of the tree at `top`, at every depth, each by its path from the
-/// top. An entry that is no directory is a file: a link counts as a file by its own name, and a linked
-/// directory below [`ADAPTER`] is not walked.
-fn standing(top: &Path) -> BTreeSet<String> {
-    let mut files = BTreeSet::new();
+/// The entries under [`ADAPTER`] of the tree at `top`, at every depth, that are no directories, each by its
+/// path from the top, with whether it is a regular file. An entry's kind is read as its directory gives
+/// it, through no link: a link is no regular file whatever it names, and a linked directory below
+/// [`ADAPTER`] is not walked.
+fn standing(top: &Path) -> BTreeMap<String, bool> {
+    let mut standing = BTreeMap::new();
     let mut directories = vec![ADAPTER.to_owned()];
     while let Some(directory) = directories.pop() {
         let entries = fs::read_dir(top.join(&directory));
@@ -1045,25 +1054,32 @@ fn standing(top: &Path) -> BTreeSet<String> {
             let entry = entry.expect("an entry reads");
             let name = entry.file_name().into_string().expect("a UTF-8 name");
             let path = format!("{directory}/{name}");
-            if entry.file_type().expect("the entry's type reads").is_dir() {
+            let kind = entry.file_type().expect("the entry's type reads");
+            if kind.is_dir() {
                 directories.push(path);
             } else {
-                files.insert(path);
+                standing.insert(path, kind.is_file());
             }
         }
     }
-    files
+    standing
 }
 
 /// The refusals of the adapter's directory of the tree at `top` against the list `listed`, in the order of
 /// the paths, each behind its path from the top. The directory and the list are held to each other by
 /// their paths, and no row's digest is read:
 ///
-/// 1. each file that stands under the directory, at any depth, and is no [`adapter_test_file`] has a row;
-/// 2. each row below the directory names a file that stands there and is no [`adapter_test_file`];
+/// 1. each regular file that stands under the directory, at any depth, and is no [`adapter_test_file`] has
+///    a row;
+/// 2. each row below the directory names a regular file that stands there and is no [`adapter_test_file`];
 /// 3. no line of a file with such a row holds the text `fixture`, and none holds the text `_tests` unless
 ///    the line directly ahead of it is `#[cfg(test)]`: a test file that a listed file reads, or declares as
 ///    a module of every build, would pass as a test file, with no row.
+///
+/// An entry under the directory that is neither a regular file nor a directory, a link among them, is
+/// refused by its own name, with a row or without one and whatever that name is, and is held to none of
+/// the three rules. Nothing is opened through it, so a row that names a link does not pass as the file
+/// that the link names; the tool `workload-inputs` refuses such a row as well.
 ///
 /// The third rule searches each line as text. A comment that names a fixture or a test file is turned down
 /// as well, and so is a module of a test file under a `cfg` of another form, `cfg(all(test, ..))` among
@@ -1078,17 +1094,19 @@ fn adapter_held(top: &Path, listed: &BTreeSet<String>) -> Vec<String> {
     let standing = standing(top);
     let directory = format!("{ADAPTER}/");
     let mut refusals = Vec::new();
-    for path in standing.union(listed) {
+    let paths: BTreeSet<&String> = standing.keys().chain(listed).collect();
+    for path in paths {
         let Some(file) = path.strip_prefix(&directory) else {
             continue;
         };
         let mut refuse = |what: &str| refusals.push(format!("{path}: {what}"));
-        match (standing.contains(path), listed.contains(path)) {
-            (true, false) if adapter_test_file(file) => {}
-            (true, false) => refuse("the list lacks the file"),
-            (false, _) => refuse("the list names the file, which does not stand"),
-            (true, true) if adapter_test_file(file) => refuse("the list names a test file"),
-            (true, true) => {
+        match (standing.get(path), listed.contains(path)) {
+            (Some(false), _) => refuse("neither a regular file nor a directory"),
+            (Some(true), false) if adapter_test_file(file) => {}
+            (Some(true), false) => refuse("the list lacks the file"),
+            (None, _) => refuse("the list names the file, which does not stand"),
+            (Some(true), true) if adapter_test_file(file) => refuse("the list names a test file"),
+            (Some(true), true) => {
                 let text = fs::read(top.join(path)).expect("the listed file reads");
                 let mut gated = false;
                 for (at, line) in String::from_utf8_lossy(&text).lines().enumerate() {
@@ -1108,17 +1126,63 @@ fn adapter_held(top: &Path, listed: &BTreeSet<String>) -> Vec<String> {
     refusals
 }
 
+/// The root of the end-to-end program of the tree at `top`, by its path from the top: the `path` of the
+/// `bin` table of [`MANIFEST`] whose `name` is [`PROGRAM`], below the manifest's directory.
+fn adapter_root(top: &Path) -> String {
+    let text = fs::read_to_string(top.join(MANIFEST)).expect("the manifest reads");
+    let document = toml::de::DeTable::parse(&text).expect("the manifest parses");
+    let bins = document.get_ref().get("bin");
+    let bins = bins.and_then(|bins| bins.get_ref().as_array());
+    let tables = bins.into_iter().flat_map(|bins| bins.iter());
+    let mut roots = tables.filter_map(|bin| {
+        let bin = bin.get_ref().as_table()?;
+        let text = |key: &str| bin.get(key).and_then(|value| value.get_ref().as_str());
+        text("path").filter(|_| text("name") == Some(PROGRAM))
+    });
+    let root = roots.next().expect("the manifest names the program's root");
+    let member = MANIFEST.trim_end_matches("/Cargo.toml");
+    format!("{member}/{root}")
+}
+
+/// The refusals of the floor of the adapter's directory of the tree at `top` against the list `listed`: the
+/// root of the end-to-end program, which [`adapter_root`] reads from the manifest, is a regular file under
+/// [`ADAPTER`] and has a row. [`adapter_held`] holds the directory and the list to each other and passes a
+/// tree in which no measuring file stands and no row names one; the floor refuses that tree.
+fn adapter_present(top: &Path, listed: &BTreeSet<String>) -> Vec<String> {
+    let root = adapter_root(top);
+    let mut refusals = Vec::new();
+    if standing(top).get(&root) != Some(&true) {
+        let what = "is no regular file below the adapter's directory";
+        refusals.push(format!("{root}: the root of {PROGRAM} {what}"));
+    }
+    if !listed.contains(&root) {
+        refusals.push(format!("{root}: the list lacks the root of {PROGRAM}"));
+    }
+    refusals
+}
+
+/// Writes `text` to `file`, a path from the top of `tree`, and makes the directories above it.
+fn written(tree: &Scratch, file: &str, text: &str) {
+    let path = tree.0.join(file);
+    let directory = path.parent().expect("a file stands in a directory");
+    fs::create_dir_all(directory).expect("the directory is made");
+    fs::write(path, text).expect("the file is written");
+}
+
 /// A tree of its own under the scratch root that holds each of `files`, a path below [`ADAPTER`], with its
 /// text. The value's drop removes the tree.
 fn planted(files: &[(&str, &str)]) -> Scratch {
     let scratch = Scratch::within(scratch_root(), "listed-inputs");
     for (file, text) in files {
-        let path = scratch.0.join(ADAPTER).join(file);
-        let directory = path.parent().expect("a file stands in a directory");
-        fs::create_dir_all(directory).expect("the directory is made");
-        fs::write(path, text).expect("the file is written");
+        written(&scratch, &format!("{ADAPTER}/{file}"), text);
     }
     scratch
+}
+
+/// Makes `link`, a path below [`ADAPTER`] of `tree`, a symbolic link that names `target`.
+fn linked(tree: &Scratch, link: &str, target: &str) {
+    let link = tree.0.join(ADAPTER).join(link);
+    std::os::unix::fs::symlink(target, link).expect("the link is made");
 }
 
 /// The rows of `files`, paths below [`ADAPTER`], as a list gives them.
@@ -1127,16 +1191,21 @@ fn rows(files: &[&str]) -> BTreeSet<String> {
     rows.collect()
 }
 
-/// Each file that stands under the adapter's directory of the checkout, at any depth, and is no test file
-/// has a row in the list of the checkout's workload file; each row below the directory names a file that
-/// stands there and is no test file; and no line of a file with such a row holds the text `fixture`, or the
-/// text `_tests` behind no `#[cfg(test)]`. A case that walks the three tool directories alone passes a
-/// measuring file that is added here with no row, and a case that compares the count of the directory's
-/// files with the count of its rows passes a file that takes the place of another.
+/// Each regular file that stands under the adapter's directory of the checkout, at any depth, and is no
+/// test file has a row in the list of the checkout's workload file; each row below the directory names a
+/// regular file that stands there and is no test file; and no line of a file with such a row holds the text
+/// `fixture`, or the text `_tests` behind no `#[cfg(test)]`. No entry under the directory is of another
+/// kind than a regular file or a directory, and the root of the end-to-end program, which the cache
+/// crate's manifest names, is a regular file of the directory with a row. A case that walks the three tool
+/// directories alone passes a measuring file that is added here with no row, a case that compares the count
+/// of the directory's files with the count of its rows passes a file that takes the place of another, and
+/// a case that holds the directory and the list to each other alone passes a tree that has lost both.
 #[test]
 fn the_adapter_s_directory_and_the_list_name_the_same_measuring_files() {
     let top = top();
-    let refusals = adapter_held(&top, &listed(&top));
+    let listed = listed(&top);
+    let mut refusals = adapter_held(&top, &listed);
+    refusals.extend(adapter_present(&top, &listed));
     assert!(
         refusals.is_empty(),
         "the list of {WORKLOAD} and the adapter's directory do not hold each other:\n{}",
@@ -1241,5 +1310,115 @@ fn a_listed_file_that_names_a_test_file_behind_no_cfg_test_is_refused() {
                 "{ADAPTER}/mod.rs: line {line} holds the text _tests behind no line #[cfg(test)]"
             )
         })
+    );
+}
+
+/// An entry under the adapter's directory that is neither a regular file nor a directory is refused by its
+/// own name, and nothing is read through it. A link with a row is refused, where a walk that takes every
+/// entry that is no directory as a file passes the row as the file that the link names. A link with no row
+/// is refused in the same words, where a refusal that a row alone brings names it as a file that the list
+/// lacks, and a link with a test file's name is refused, where a rule that takes the test files first
+/// passes it. A link to a directory is refused and the directory behind it is not walked, where a walk
+/// that reads an entry's kind through the link refuses a file below it instead. A row of a link whose
+/// target does not stand is refused in the same words: a helper that opens the target of a link has
+/// nothing to read there.
+#[test]
+fn a_link_below_the_adapter_s_directory_is_refused_by_its_own_name_and_its_target_is_not_read() {
+    let tree = planted(&[("mod.rs", ""), ("page.rs", ""), ("fixture/plan", "")]);
+    for (link, target) in [
+        ("linked.rs", "page.rs"),
+        ("loose.rs", "page.rs"),
+        ("linked_tests.rs", "page.rs"),
+        ("deeper", "fixture"),
+    ] {
+        linked(&tree, link, target);
+    }
+    let refused = |entry: &str| {
+        format!(
+            "crates/kestrike/benches/end_to_end/{entry}: neither a regular file nor a directory"
+        )
+    };
+    assert_eq!(
+        adapter_held(&tree.0, &rows(&["mod.rs", "page.rs", "linked.rs"])),
+        ["deeper", "linked.rs", "linked_tests.rs", "loose.rs"].map(refused)
+    );
+    linked(&tree, "gone.rs", "absent.rs");
+    let listed = rows(&["mod.rs", "page.rs", "linked.rs", "gone.rs"]);
+    let links = [
+        "deeper",
+        "gone.rs",
+        "linked.rs",
+        "linked_tests.rs",
+        "loose.rs",
+    ];
+    assert_eq!(adapter_held(&tree.0, &listed), links.map(refused));
+}
+
+/// A tree in which no measuring file stands under the adapter's directory and no row names one is refused,
+/// also where test files remain: the directory and the list hold each other there, and the root that the
+/// manifest names for the end-to-end program neither stands nor has a row. A comparison of the directory
+/// with the list alone passes that tree. A tree in which the root stands with its row passes the floor, by
+/// the `bin` table of the program's name and not by the manifest's first table. A root that the manifest
+/// names outside the directory is refused where it stands with a row, where a floor that asks whether the
+/// named file stands passes it.
+#[test]
+fn a_directory_and_a_list_that_are_both_empty_are_refused_by_the_root_that_the_manifest_names() {
+    let manifest = |root: &str| {
+        format!(
+            "[[bin]]\nname = \"kestrike-measure\"\npath = \"src/bin/kestrike-measure.rs\"\n\n\
+             [[bin]]\nname = \"kestrike-end-to-end\"\npath = \"{root}\"\n"
+        )
+    };
+    let inside = manifest("benches/end_to_end/kestrike-end-to-end.rs");
+    let root = "crates/kestrike/benches/end_to_end/kestrike-end-to-end.rs";
+    let absent = "the root of kestrike-end-to-end is no regular file below the adapter's directory";
+
+    let tree = planted(&[("mod_tests.rs", ""), ("fixture/plan", "")]);
+    written(&tree, "crates/kestrike/Cargo.toml", &inside);
+    assert_eq!(adapter_held(&tree.0, &rows(&[])), [""; 0]);
+    assert_eq!(
+        adapter_present(&tree.0, &rows(&[])),
+        [
+            format!("{root}: {absent}"),
+            format!("{root}: the list lacks the root of kestrike-end-to-end"),
+        ]
+    );
+
+    let tree = planted(&[("kestrike-end-to-end.rs", "")]);
+    written(&tree, "crates/kestrike/Cargo.toml", &inside);
+    let listed = rows(&["kestrike-end-to-end.rs"]);
+    assert_eq!(adapter_present(&tree.0, &listed), [""; 0]);
+
+    let outside = "crates/kestrike/src/bin/kestrike-inspect.rs";
+    let tree = planted(&[("mod_tests.rs", "")]);
+    let named = manifest("src/bin/kestrike-inspect.rs");
+    written(&tree, "crates/kestrike/Cargo.toml", &named);
+    written(&tree, outside, "");
+    let listed = BTreeSet::from([outside.to_owned()]);
+    assert_eq!(
+        adapter_present(&tree.0, &listed),
+        [format!("{outside}: {absent}")]
+    );
+}
+
+/// A row below a directory beside the adapter's, whose name the adapter's name opens, is left alone, and a
+/// row whose name the name of a standing file opens is refused as a file that does not stand. A helper
+/// that takes a row for the directory's by the directory's name, with no `/` behind it, refuses the first
+/// as a file that does not stand, and a helper that takes a row as standing where a standing file's path
+/// opens it passes the second.
+#[test]
+fn a_row_below_a_sibling_directory_is_left_alone_and_a_row_that_a_standing_name_opens_is_refused() {
+    let tree = planted(&[("mod.rs", ""), ("page.rs", "")]);
+    let listed = [
+        "crates/kestrike/benches/end_to_end/mod.rs",
+        "crates/kestrike/benches/end_to_end/page.rs",
+        "crates/kestrike/benches/end_to_end/page.rs.old",
+        "crates/kestrike/benches/end_to_end_extra/page.rs",
+    ];
+    assert_eq!(
+        adapter_held(&tree.0, &listed.map(str::to_owned).into()),
+        [
+            "crates/kestrike/benches/end_to_end/page.rs.old: the list names the file, which does not stand"
+        ]
     );
 }
