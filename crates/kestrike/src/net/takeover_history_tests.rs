@@ -16,9 +16,9 @@ use crate::failover::takeover::tests::{
 };
 use crate::oracle::ownership::{self, Step};
 use crate::oracle::{
-    Acceptance, BoundaryEvent, ClientId, CutId, DurableFact, Failure, Hypothesis, Inconclusive,
-    KeyId, Label, LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved, Recorder,
-    Script, Tenure, Verdict, check_clients, preserved,
+    Acceptance, BoundaryEvent, ClientId, Cover, CutId, DurableFact, Failure, Hypothesis,
+    Inconclusive, KeyId, Label, LoadCause, MAX_KEYS, NoInformation, Obligation, Outcome, Preserved,
+    Recorder, Script, Tenure, Verdict, check_clients, preserved,
 };
 use crate::storage::device::sim::{Fault, ScriptReason, ScriptRefusal, SimControl, Stage};
 use crate::storage::gate_fixture::{
@@ -213,10 +213,12 @@ enum Left {
 
 /// One recorded event of a shard's history.
 enum Event {
-    /// An acknowledged publication of an object's label, before the host loss or in a successor's tenure.
+    /// An acknowledged publication of an object's label at cache version `version`, before the host loss or in a
+    /// successor's tenure.
     Publish {
         n: u8,
         label: Label,
+        version: u64,
         tenure: Option<Tenure>,
     },
     /// Cut `cut`'s capture of an object's label on its row and payload units.
@@ -229,8 +231,13 @@ enum Event {
     },
     /// The existence of cut `cut`: the history recorded its capture, whatever entries the cut holds.
     Cut { cut: CutId },
-    /// An acknowledged INVALIDATE of every label of an object, before the host loss or in a successor's tenure.
-    Invalidate { n: u8, tenure: Option<Tenure> },
+    /// An acknowledged INVALIDATE of the versions `covers` of an object, before the host loss or in a successor's
+    /// tenure. It covers a later publication at one of them as well, under whatever label.
+    Invalidate {
+        n: u8,
+        covers: Cover,
+        tenure: Option<Tenure>,
+    },
     /// An INVALIDATE of every label of an object that `tenure`'s owner never acknowledged, with what the store's page
     /// and the media hold of it for the object's `label`; `None` records no evidence.
     Unanswered {
@@ -514,9 +521,16 @@ impl Event {
 
     fn record_by(&self, client: ClientId, script: &mut Script) {
         match self {
-            Self::Publish { n, label, tenure } => {
+            Self::Publish {
+                n,
+                label,
+                version,
+                tenure,
+            } => {
                 script.in_tenure(*tenure);
-                script.publish_sized(KeyId(*n), *label, METADATA, BODY);
+                let mut publish = script.begin_publish_sized(KeyId(*n), *label, (METADATA, BODY));
+                publish.set_version(*version);
+                script.close(publish, Some(ACK));
             }
             Self::Captured {
                 n,
@@ -528,9 +542,11 @@ impl Event {
                 script.captured(EVIDENCE, (KeyId(*n), *label), *cut, *units);
             }
             Self::Cut { cut } => script.cut_recorded(EVIDENCE, *cut),
-            Self::Invalidate { n, tenure } => {
+            Self::Invalidate { n, covers, tenure } => {
                 script.in_tenure(*tenure);
-                script.invalidate(KeyId(*n), ACK);
+                let mut invalidate = script.begin_invalidate(KeyId(*n));
+                invalidate.set_covers(*covers);
+                script.close(invalidate, Some(ACK));
             }
             Self::Unanswered {
                 n,
@@ -984,9 +1000,10 @@ impl World {
                 later: later(n),
             });
         }
-        let published = objects.iter().map(|o| Event::Publish {
+        let published = (objects.iter().zip(&a.entries)).map(|(o, entry)| Event::Publish {
             n: o.n,
             label: first(o.n),
+            version: entry.version,
             tenure: None,
         });
         let captured = (objects.iter().zip(&a.entries)).map(|(o, entry)| Event::Captured {
@@ -1492,7 +1509,11 @@ impl World {
     fn invalidate(&mut self, n: u8) {
         self.fixture_only("invalidate");
         acknowledged_invalidation(&self.records, object_key(n));
-        self.events.push(Event::Invalidate { n, tenure: None });
+        self.events.push(Event::Invalidate {
+            n,
+            covers: cover_of(interval()),
+            tenure: None,
+        });
     }
 
     /// The coverage page key of object `n`.
@@ -2295,6 +2316,7 @@ fn an_unanswered_get_of_an_unlisted_object_asks_no_read_ahead_of_a_damage_row() 
     world.events.push(Event::Publish {
         n: 200,
         label: first(200),
+        version: 0,
         tenure: Some(Tenure { g: 3, a: 12 }),
     });
     world.objects.push(Object {
@@ -2389,6 +2411,7 @@ fn a_whole_history_that_names_an_unlisted_object_is_refused() {
     world.events.push(Event::Publish {
         n,
         label,
+        version: 0,
         tenure: None,
     });
     let (row, payload) = world.units(1);
@@ -2486,6 +2509,7 @@ fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object
             Event::Publish {
                 n: 201,
                 label: first(201),
+                version: 0,
                 tenure: None,
             },
             "a publication of object 201",
@@ -2493,6 +2517,7 @@ fn a_whole_history_is_refused_for_each_kind_of_row_that_names_an_unlisted_object
         (
             Event::Invalidate {
                 n: 202,
+                covers: cover_of(interval()),
                 tenure: None,
             },
             "an invalidation of object 202",
@@ -3526,6 +3551,7 @@ impl<'w> Serving<'w> {
         if !self.owner.fill_progress(&fill).is_ready() {
             return false;
         }
+        let version = fill.version().0;
         let mut budget = crate::storage::WorkBudget::new(1024);
         let published = self
             .owner
@@ -3538,7 +3564,12 @@ impl<'w> Serving<'w> {
         if let Ok(Some(lsn)) = journal {
             world.journaled.push((self.tenure, n, lsn));
         }
-        world.events.push(Event::Publish { n, label, tenure });
+        world.events.push(Event::Publish {
+            n,
+            label,
+            version,
+            tenure,
+        });
         world.members.borrow_mut().set(self.tenure, n, true);
         if label != first(n) {
             return true;
@@ -3849,6 +3880,14 @@ fn interval() -> Interval {
     Interval::new(CacheVersion(0), CacheVersion(0)).expect("an ordered interval")
 }
 
+/// The cover of an acknowledged INVALIDATE of `interval` in the history.
+fn cover_of(interval: Interval) -> Cover {
+    Cover::Range {
+        lo: interval.low().0,
+        hi: interval.high().0,
+    }
+}
+
 /// Holds an INVALIDATE of object `n` in the tenure's coverage. Returns the owner's refusal, rendered, or whether
 /// the INVALIDATE removed a resident entry. A removed entry leaves the tenure's entries in the world's record
 /// ([`Members`]) with this call: the index no longer holds it, whatever becomes of the INVALIDATE's
@@ -3885,9 +3924,12 @@ fn publish<S: Store, L: WatermarkLog>(
         {
             return false;
         }
-        if acknowledged.iter().any(|(of, _)| *of == key) {
-            let tenure = Some(serving.tenure);
-            world.events.push(Event::Invalidate { n, tenure });
+        if let Some(&(_, interval)) = acknowledged.iter().find(|(of, _)| *of == key) {
+            world.events.push(Event::Invalidate {
+                n,
+                covers: cover_of(interval),
+                tenure: Some(serving.tenure),
+            });
             return true;
         }
     }
@@ -5149,6 +5191,7 @@ fn a_read_cut_short_is_judged_in_the_row_its_first_admitted_frame_reserved() {
             let between = match invalidated {
                 true => vec![Event::Invalidate {
                     n: 1,
+                    covers: cover_of(interval()),
                     tenure: Some(c.tenure),
                 }],
                 false => vec![
@@ -5212,6 +5255,7 @@ fn an_owner_s_end_with_no_byte_behind_an_admitted_frame_keeps_the_found_object_i
             let high_water = world.high_water();
             let invalidation = Event::Invalidate {
                 n: 1,
+                covers: cover_of(interval()),
                 tenure: Some(c.tenure),
             };
             let row = match invalidated_ahead {
@@ -6084,13 +6128,19 @@ fn a_drop_behind_a_restore_or_a_read_in_another_key_group_keeps_every_groups_ret
     };
     let invalidated = Event::Invalidate {
         n: 1,
+        covers: cover_of(interval()),
         tenure: Some(tenure),
     };
     // An untagged invalidation belongs to the tenure active when it runs, here the refusing tenure.
-    let untagged = Event::Invalidate { n: 1, tenure: None };
+    let untagged = Event::Invalidate {
+        n: 1,
+        covers: cover_of(interval()),
+        tenure: None,
+    };
     let published = |tenure| Event::Publish {
         n: 200,
         label: first(200),
+        version: 0,
         tenure,
     };
     let uses = [
@@ -6180,6 +6230,7 @@ fn a_drop_behind_a_hit_on_an_uncaptured_key_of_another_group_fails_the_whole_his
         world.events.push(Event::Publish {
             n,
             label,
+            version: 0,
             tenure: None,
         });
         world.objects.push(Object {
@@ -6225,8 +6276,12 @@ fn an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_k
     for recorded in [true, false] {
         let mut world = World::new(4, false);
         let (n, label) = (200, first(200));
-        let tenure = None;
-        world.events.push(Event::Publish { n, label, tenure });
+        world.events.push(Event::Publish {
+            n,
+            label,
+            version: 0,
+            tenure: None,
+        });
         world.objects.push(Object {
             n,
             units: None,
@@ -6512,6 +6567,52 @@ fn control_a_coverage_write_that_drops_an_entry_serves_a_covered_version_and_fai
     }
 }
 
+/// A successor that fills an invalidated version again under a new label, and serves it, is rejected. A publishes
+/// object 2 at version 0 and acknowledges an INVALIDATE of the versions 0 to 0; C loads warm and misses the object. C's
+/// owner refuses a fill of it at version 0, so the rows of that fill and of its hit are written by hand, with the exact
+/// bytes of the new label: the history fails "a hit of a version an acknowledged invalidation covered". The fill at
+/// version 1 is the owner's own, its hit is a client's, and the history passes. A recorder that leaves the version or
+/// the interval out passes the first history, since the cover then names the labels published ahead of it alone.
+#[test]
+fn a_refill_of_an_invalidated_version_fails_under_a_new_label_and_the_next_version_passes() {
+    for version in [0, 1] {
+        let mut world = World::new(4, false);
+        world.invalidate(2);
+        serve_taken(&mut world, c_host(), |world, c, outcome| {
+            assert_eq!(outcome, MetadataOutcome::Open);
+            assert_eq!(c.read_all(world), [1, 3, 4], "the covered object misses");
+            assert!(c.open_suffix(&world.records), "premise: C's suffix opens");
+            let filled = readmitted::fill_as(world, c, 2, version, SECOND);
+            assert_eq!(filled, version == 1, "version {version}: the owner's fill");
+            if filled {
+                assert!(c.read(world, 2, &[SECOND]), "the next version serves");
+                return;
+            }
+            let (tenure, high_water) = (c.tenure, world.high_water());
+            world.events.extend([
+                Event::Publish {
+                    n: 2,
+                    label: SECOND,
+                    version,
+                    tenure: Some(tenure),
+                },
+                Event::Read {
+                    n: 2,
+                    tenure,
+                    high_water,
+                    answer: Answer::Hit(SECOND, content(2, SECOND)),
+                },
+            ]);
+        });
+        if version == 1 {
+            assert_eq!(account(world.judged()).served, 3);
+        } else {
+            let covered = "a hit of a version an acknowledged invalidation covered";
+            assert_eq!(violated(world.judged()), (Obligation::History, covered));
+        }
+    }
+}
+
 /// The control "open FILLs before allocator commit". After a warm takeover reaches `Live` and the tenure opens its
 /// suffix, a fill through the owner places outside the restored extents, and the cut and the new object both serve.
 /// With the warm bootstrap's hold skipping the restore of the restored extents into the allocator,
@@ -6658,6 +6759,7 @@ fn control_a_reused_capture_identity_restores_an_entry_the_cut_never_captured_an
         world.events.push(Event::Publish {
             n: 200,
             label: first(200),
+            version: 0,
             tenure: None,
         });
         world.objects.push(Object {
@@ -6781,6 +6883,7 @@ fn suffixed_of(count: u8, evictions: u8, suffix: Suffix, chain: Chain) -> (World
     world.events.push(Event::Publish {
         n: 2,
         label: SECOND,
+        version: 0,
         tenure: None,
     });
     world.events.push(Event::Captured {

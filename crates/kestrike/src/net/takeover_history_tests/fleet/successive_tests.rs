@@ -262,7 +262,7 @@ fn a_turn_that_acknowledges_the_held_invalidate_and_names_an_exit_reads_as_ackno
             );
             let tenure = Some(serving.tenure);
             let recorded = (world.events[before..].iter())
-                .filter(|event| matches!(event, Event::Invalidate { n: 1, tenure: of } if *of == tenure))
+                .filter(|event| matches!(event, Event::Invalidate { n: 1, tenure: of, .. } if *of == tenure))
                 .count();
             assert_eq!(recorded, 1, "the INVALIDATE's event, once");
         },

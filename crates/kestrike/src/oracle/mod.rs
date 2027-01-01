@@ -81,6 +81,7 @@ pub(crate) use self::clients::Acceptance;
 pub(crate) use self::command::{BoundaryEvent, CommandEvidence, census};
 pub(crate) use self::content::Geometry;
 pub(crate) use self::continuation::{Continuation, Entry, LIMITS, Limits, Pending};
+pub(crate) use self::coverage::Cover;
 pub(crate) use self::custody::{Checkpoint, Custodian};
 pub(crate) use self::evidence::{Decision, DurableFact, Hypothesis};
 pub(crate) use self::golden::BOUNDARY as QUALIFIED_BOUNDARY;

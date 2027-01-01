@@ -1557,6 +1557,7 @@ impl Fleet<'_> {
                 let (n, submitted) = (held.n, held.submitted.clone());
                 let event = super::super::Event::Invalidate {
                     n,
+                    covers: super::super::cover_of(entry.1),
                     tenure: Some(tenure),
                 };
                 self.cells[at].world.events.push(event);

@@ -1841,9 +1841,14 @@ fn a_damaged_unit_stops_counting_only_behind_a_restore_that_read_it_whole() {
     let published = |tenure| Event::Publish {
         n: 1,
         label: first(1),
+        version: 0,
         tenure,
     };
-    let invalidated = |tenure| Event::Invalidate { n: 1, tenure };
+    let invalidated = |tenure| Event::Invalidate {
+        n: 1,
+        covers: cover_of(interval()),
+        tenure,
+    };
     let refused = |tenure| Event::LoadRefused {
         tenure,
         cut: CUT,

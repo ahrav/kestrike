@@ -2853,13 +2853,21 @@ fn windowed(
         }
         match *event {
             Event::Read { .. } | Event::Activate { .. } | Event::Restore { .. } => {}
-            Event::Publish { n, label, .. } => {
-                let tenure = None;
-                Event::Publish { n, label, tenure }.record(&mut script);
+            Event::Publish {
+                n, label, version, ..
+            } => Event::Publish {
+                n,
+                label,
+                version,
+                tenure: None,
             }
-            Event::Invalidate { n, .. } => {
-                Event::Invalidate { n, tenure: None }.record(&mut script)
+            .record(&mut script),
+            Event::Invalidate { n, covers, .. } => Event::Invalidate {
+                n,
+                covers,
+                tenure: None,
             }
+            .record(&mut script),
             _ => event.record(&mut script),
         }
     }

@@ -388,8 +388,12 @@ pub(super) fn filled_as(
     if let Err(refused) = serving.owner.publish_fill(fill, u64::MAX, 2, &mut budget) {
         return Err(FillEnd::Publish(refused));
     }
-    let tenure = Some(serving.tenure);
-    world.events.push(Event::Publish { n, label, tenure });
+    world.events.push(Event::Publish {
+        n,
+        label,
+        version: version.0,
+        tenure: Some(serving.tenure),
+    });
     world.members.borrow_mut().set(serving.tenure, n, true);
     let unit = payloads(serving, &[n])[0].1.unwrap_or(0);
     let later = (label != first(n)).then_some((label, unit));

@@ -2120,8 +2120,12 @@ fn a_cycle_judgment_of_a_world_whose_cut_captured_an_unlisted_object_is_refused(
     use crate::net::takeover_history_tests::{account, violated};
     let mut world = World::new(1, false);
     let (n, label) = (200, first(200));
-    let tenure = None;
-    world.events.push(Event::Publish { n, label, tenure });
+    world.events.push(Event::Publish {
+        n,
+        label,
+        version: 0,
+        tenure: None,
+    });
     let (row, payload) = world.units(1);
     world.events.push(Event::Captured {
         n,

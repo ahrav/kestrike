@@ -511,10 +511,10 @@ impl<'a, 'w> Capturing<'a, 'w> {
             let acknowledged = capturing.duties.acknowledged();
             acknowledged.iter().any(|(of, _)| *of == key)
         });
-        let tenure = Some(self.c.tenure);
         (world.events).push(Event::Invalidate {
             n: drawn.object,
-            tenure,
+            covers: cover_of(interval()),
+            tenure: Some(self.c.tenure),
         });
         // The wait ends on either outcome of the Publish, so a Publish that commits reaches the reading below.
         self.turn_until("the end of its capture pass", |capturing| {
@@ -663,7 +663,7 @@ fn ahead_of_the_fence(
         "each turn of C behind D's fence reports the held write accepted"
     );
     let invalidated = |event: &Event| match event {
-        Event::Invalidate { n, tenure } => (*n, *tenure) == (object, Some(c)),
+        Event::Invalidate { n, tenure, .. } => (*n, *tenure) == (object, Some(c)),
         _ => false,
     };
     let at = (world.events.iter().position(invalidated)).expect("C's INVALIDATE");

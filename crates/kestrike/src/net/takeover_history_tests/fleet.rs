@@ -3750,10 +3750,15 @@ impl Cell {
             excluded.dedup();
             for m in excluded {
                 if self.invalidated.insert(m) {
-                    let tenure = Some(tenure);
-                    self.world
-                        .events
-                        .push(super::Event::Invalidate { n: m, tenure });
+                    let covers = match saturated {
+                        true => crate::oracle::Cover::All,
+                        false => super::cover_of(super::interval()),
+                    };
+                    self.world.events.push(super::Event::Invalidate {
+                        n: m,
+                        covers,
+                        tenure: Some(tenure),
+                    });
                 }
             }
         }
@@ -7890,17 +7895,19 @@ fn duties_acknowledged_each(
         };
         // The turn that ran is read ahead of the break on its exit: a turn may adopt the commit and name an exit.
         let adopted = duties.acknowledged();
-        let committed = |n: &u8| {
-            let key = crate::storage::warm_sim::object_key(*n);
-            adopted.iter().any(|(of, _)| *of == key)
-        };
-        let (now, later): (Vec<u8>, Vec<u8>) = pending.into_iter().partition(committed);
-        pending = later;
-        for n in now {
-            let tenure = Some(serving.tenure);
-            world.events.push(super::Event::Invalidate { n, tenure });
+        pending.retain(|&n| {
+            let key = crate::storage::warm_sim::object_key(n);
+            let Some(&(_, interval)) = adopted.iter().find(|(of, _)| *of == key) else {
+                return true;
+            };
+            world.events.push(super::Event::Invalidate {
+                n,
+                covers: super::cover_of(interval),
+                tenure: Some(serving.tenure),
+            });
             acknowledged.push(n);
-        }
+            false
+        });
         if exited {
             break;
         }

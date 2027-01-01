@@ -114,8 +114,8 @@ use crate::storage::{CaptureEntry, MetadataOutcome, Operation};
 
 use super::fleet::degraded::covers;
 use super::{
-    Answer, Event, Fetched, Left, STRATEGIES, Serving, Source, Status, World, hold, publish,
-    reports, restart_tests, serve, serve_taken,
+    Answer, Event, Fetched, Left, STRATEGIES, Serving, Source, Status, World, cover_of, hold,
+    interval, publish, reports, restart_tests, serve, serve_taken,
 };
 
 /// The named string of [`quiet_after`].
@@ -1219,8 +1219,11 @@ fn lost_beside(
             None => {}
             Some((Beside::Acknowledged | Beside::Filling, read)) => {
                 assert_eq!(read, Left::Covered, "{name}: the page holds object {other}");
-                let tenure = Some(tenure);
-                world.events.push(Event::Invalidate { n: other, tenure });
+                world.events.push(Event::Invalidate {
+                    n: other,
+                    covers: cover_of(interval()),
+                    tenure: Some(tenure),
+                });
             }
             Some((Beside::Landed, read)) => {
                 let removed = matches!(read, Left::Removed { .. });
@@ -1238,6 +1241,7 @@ fn lost_beside(
         world.events.push(match cut {
             Cut::Acknowledged => Event::Invalidate {
                 n,
+                covers: cover_of(interval()),
                 tenure: Some(tenure),
             },
             _ => Event::Unanswered {

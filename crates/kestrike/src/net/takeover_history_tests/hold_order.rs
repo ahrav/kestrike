@@ -22,8 +22,8 @@
 //! version 17, they are the hull [1, 30], which covers version 20. D serves object 9 only when the page write
 //! merges a page's entries in the order they were held, whatever the length of the burst.
 //!
-//! The INVALIDATEs of this history name versions other than the published one and keys of no object, and the
-//! world's history event for an INVALIDATE means the world's own interval [0, 0], so the history handed to the
+//! The INVALIDATEs of this history name versions other than the published one and keys of no object, and no event of
+//! the world's history records them, so the history handed to the
 //! oracle holds none of them; each test also asserts directly that D serves object 9.
 
 use super::*;

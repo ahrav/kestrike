@@ -382,11 +382,20 @@ impl Script {
         self.close(open, Some(Outcome::Acknowledged))
     }
 
-    pub(crate) fn publish_sized(&mut self, key: KeyId, label: Label, metadata: u32, body: u64) {
+    pub(crate) fn begin_publish_sized(
+        &mut self,
+        key: KeyId,
+        label: Label,
+        lengths: (u32, u64),
+    ) -> Open {
         let op = self.fresh();
-        self.fill_rows(op, key, label, (metadata, body), None);
+        self.fill_rows(op, key, label, lengths, None);
         self.written(op, key, label, None);
-        let publish = self.open(op, ActionKind::Publish, key, Some(label));
+        self.open(op, ActionKind::Publish, key, Some(label))
+    }
+
+    pub(crate) fn publish_sized(&mut self, key: KeyId, label: Label, metadata: u32, body: u64) {
+        let publish = self.begin_publish_sized(key, label, (metadata, body));
         self.close(publish, Some(Outcome::Acknowledged));
     }
 

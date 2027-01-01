@@ -1142,11 +1142,11 @@ impl Fleet<'_> {
             };
             let key = crate::storage::warm_sim::object_key(n);
             let acknowledged = (serving.duties.as_ref())
-                .is_some_and(|duties| duties.acknowledged().iter().any(|(of, _)| *of == key));
-            if !acknowledged {
+                .and_then(|duties| duties.acknowledged().iter().find(|(of, _)| *of == key));
+            let Some(&(_, interval)) = acknowledged else {
                 self.cycles.holds.push((at, n, tenure, submitted));
                 continue;
-            }
+            };
             let cell = &mut self.cells[at];
             cell.unsettled
                 .retain(|entry| !(entry.0 == n && entry.2 == tenure));
@@ -1154,6 +1154,7 @@ impl Fleet<'_> {
             if cell.world.objects.iter().any(|object| object.n == n) {
                 let event = super::super::Event::Invalidate {
                     n,
+                    covers: super::super::cover_of(interval),
                     tenure: Some(tenure),
                 };
                 cell.world.events.push(event);
