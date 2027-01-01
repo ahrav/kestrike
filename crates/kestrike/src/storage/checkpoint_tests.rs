@@ -4660,8 +4660,9 @@ fn the_spent_check_reads_the_cut_and_follows_the_tenure_check_and_the_certificat
         checkpoint: Some(named(loaded.slots, 0)),
         ..behind
     };
-    let region = crate::storage::recovery::delta::blocks(&loaded);
-    let long = suffix(SESSION, end - region - 1, end - 2, end);
+    // One block more than the 16 of the set's delta region. This row reaches the chain's check behind a bounds
+    // judgment that it is handed; the case below holds both sides of the bound through the public entry.
+    let long = suffix(SESSION, end - 17, end - 2, end);
     let overlong = ShardRecord {
         ancestry: Ancestry::new(&[long]).unwrap(),
         ..behind
@@ -4702,6 +4703,143 @@ fn the_spent_check_reads_the_cut_and_follows_the_tenure_check_and_the_certificat
     assert_eq!(
         (one_left.0, one_left.3),
         (Ok((chain, true)), Some(LSN_LIMIT))
+    );
+}
+
+/// What an opening through the public entry leaves: its result with the ancestry of the read it returns, its spent
+/// decision, the shard-record requests it sent, the stored ancestry if the stored version moved, and the log's head.
+type PublicOpen = (
+    Result<(crate::failover::records::Ancestry, bool), WriteRefused>,
+    bool,
+    u64,
+    Option<crate::failover::records::Ancestry>,
+    Option<u64>,
+);
+
+/// The opening of the tenure at `E = 4` over `record` through [`super::open_suffix`], the entry that the duties
+/// call, which judges the bounds itself. The storage holds [`suffix_set`]'s layout as the one its attach bound, the
+/// tenure's pair and a block-write verdict; `ends` are the ends that the tenure's warm load raised; and the bounds
+/// are ones that the entry's rule admits over the 16 blocks of that layout's region.
+fn public_open(record: ShardRecord, ends: &[(u64, u64)]) -> PublicOpen {
+    let session = (3 << 32) | 8;
+    let bounds = SuffixBounds {
+        step: 6,
+        margin: 5,
+        ..open_bounds()
+    };
+    let s = suffix_storage();
+    s.set_attached_pair((shard(), session)).unwrap();
+    s.set_block_write(crate::storage::device::BlockWrite::Atomic)
+        .unwrap();
+    let store = Shared::new();
+    crate::storage::store_tests::seed_shard(&store, record);
+    let own = Target {
+        attempts: record.attempts,
+        ..own()
+    };
+    let mut host = client(&store);
+    let layout = *suffix_set(4).layout();
+    let mut possible = PossiblyNamed::new((shard(), session), layout, record.checkpoint);
+    let current = read(&mut host);
+    let version = current.version();
+    let requests = store.0.borrow().requests(&Key::Shard(shard()));
+    let held = (current, own);
+    let (opened, spent) = open_suffix(&mut host, &mut possible, held, (&s, ends), bounds);
+    let opened = opened.map(|(read, opened)| (read.value().ancestry, opened));
+    let sent = store.0.borrow().requests(&Key::Shard(shard())) - requests;
+    let stored = read(&mut client(&store));
+    let moved = (stored.version() != version).then(|| stored.value().ancestry);
+    let head = s.with_suffix(|log| log.head()).ok();
+    (opened, spent, sent, moved, head)
+}
+
+/// The public opening holds every suffix of the chain it is handed to the delta region of the set's layout: the
+/// tenure's own, a first predecessor's and one between two others. The bound is written here from the fixture's own
+/// figures and read from no function of the product: [`suffix_set`]'s layout holds 9 units ahead of its slots, three
+/// slots of four units and 16 units behind them, so a suffix of 16 blocks fits and one of 17 does not.
+///
+/// A chain with a suffix of 17 blocks refuses `Manifest` with the spent decision unset, ahead of every request: the
+/// stored record keeps its version and the log stays unplaced. That holds where the chain ends at the last LSN and
+/// the load raised an end that the record still owes, so neither the certification nor the spent decision comes
+/// first. The same chains with 16 blocks pass the check: at the last LSN the one request certifies the owed end and
+/// the opening answers `Spent` with the decision set; the tenure's own suffix of 16 blocks is reused and its log
+/// opens; and a chain of three sessions with room behind it takes the tenure's reservation of one step.
+#[test]
+fn the_public_opening_holds_each_suffix_of_its_chain_to_the_sixteen_blocks_of_the_sets_region() {
+    use crate::failover::records::Ancestry;
+    use crate::storage::LSN_LIMIT;
+    let loaded = *suffix_set(4).layout();
+    assert_eq!(
+        (loaded.units, loaded.slots, loaded.slot_units),
+        (9 + 3 * 4 + 16, 3, 4),
+        "premise: 16 units behind the slots"
+    );
+    let (first, second, third, own) = (SESSION, SESSION + 2, SESSION + 4, SESSION + 6);
+    let end = LSN_LIMIT + 1;
+    let record_of = |cut, chain: &[crate::failover::records::Suffix]| ShardRecord {
+        attempts: 4,
+        checkpoint: Some(prior()),
+        cut,
+        ancestry: Ancestry::new(chain).unwrap(),
+        ..record()
+    };
+    let refused = (Err(WriteRefused::Manifest), false, 0, None, Some(0));
+    // A first predecessor's suffix that ends at the last LSN, with an end that the load raised and the record owes.
+    let long = record_of(end - 17, &[suffix(first, end - 17, end - 2, end)]);
+    assert_eq!(public_open(long, &[(first, end)]), refused, "17 blocks");
+    let fits = record_of(end - 16, &[suffix(first, end - 16, end - 2, end)]);
+    let certified = Ancestry::new(&[suffix(first, end - 16, end, end)]).unwrap();
+    assert_eq!(
+        public_open(fits, &[(first, end)]),
+        (Err(WriteRefused::Spent), true, 1, Some(certified), Some(0)),
+        "16 blocks: the owed end is certified, and no LSN is left"
+    );
+    // Three sessions of one block, `middle` blocks and one block, which end at the last LSN.
+    let three = |middle: u64| {
+        let from = end - middle - 2;
+        [
+            suffix(first, from, from + 1, from + 1),
+            suffix(second, from + 1, end - 1, end - 1),
+            suffix(third, end - 1, end - 1, end),
+        ]
+    };
+    let long = record_of(end - 19, &three(17));
+    assert_eq!(
+        public_open(long, &[(third, end)]),
+        refused,
+        "17 blocks between two of one block"
+    );
+    let chain = three(16);
+    let fits = record_of(end - 18, &chain);
+    let certified = Ancestry::new(&[chain[0], chain[1], suffix(third, end - 1, end, end)]);
+    assert_eq!(
+        public_open(fits, &[(third, end)]),
+        (Err(WriteRefused::Spent), true, 1, certified, Some(0)),
+        "16 blocks between two of one block"
+    );
+    // The tenure's own suffix, recorded by an earlier opening of the tenure.
+    let long = record_of(40, &[suffix(own, 40, 40, 57)]);
+    assert_eq!(public_open(long, &[]), refused, "its own 17 blocks");
+    let mine = Ancestry::new(&[suffix(own, 40, 40, 56)]).unwrap();
+    let fits = record_of(40, mine.as_slice());
+    assert_eq!(
+        public_open(fits, &[]),
+        (Ok((mine, true)), false, 0, None, Some(40)),
+        "its own 16 blocks are reused"
+    );
+    // Room behind a chain of three sessions: the reservation starts at the chain's end, 104, and asks the step of
+    // 6 blocks, which ends below the floor of 100 plus the region's 16.
+    let short = [
+        suffix(first, 100, 101, 101),
+        suffix(second, 101, 103, 103),
+        suffix(third, 103, 104, 104),
+    ];
+    let reserved = suffix(own, 104, 104, 110);
+    let chain = Ancestry::new(&[short[0], short[1], short[2], reserved]).unwrap();
+    assert_eq!(
+        public_open(record_of(100, &short), &[]),
+        (Ok((chain, true)), false, 1, Some(chain), Some(104)),
+        "a chain with room takes the tenure's reservation"
     );
 }
 
