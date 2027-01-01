@@ -17432,6 +17432,14 @@ fn the_release_s_writes_reach_the_recorded_address_alone_and_its_override_takes_
     turned.ahead.take();
     let left = bound.scratch.path().join("left");
     std::fs::rename(recorded_at, &left).unwrap();
+    for value in [RESTORED, "nvme", "pci-stub"] {
+        let absent = found.written(&bound.restored, value).unwrap_err();
+        assert_eq!(
+            (absent.kind(), absent.to_string().as_str()),
+            (io::ErrorKind::InvalidInput, address),
+            "no function at the recorded address: {value:?}"
+        );
+    }
     on_driver(&bound.host, bdf, "nvme");
     std::fs::write(left.join("driver_override"), "left\n").unwrap();
     refused(

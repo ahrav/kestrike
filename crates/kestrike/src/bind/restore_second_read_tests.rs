@@ -125,16 +125,18 @@ fn release_with_no_other_actor_restores_the_eni() {
 /// Another function takes the address of a device during its release. In the rows `temporary` and `recorded` it does so
 /// ahead of an override write: the driver's name that a device on no driver gets ahead of its bind, and the recorded
 /// override of a device that is back on its driver. The write goes through the directory that the release holds and
-/// fails there, where a write by the address would land on the other function. In the row `closing` it does so between
-/// the closing read, which the function that left still answered, and the comparison of the address behind it: release
-/// answers `Changed`, where that read alone would end the record. Each row ends with the record in place.
+/// fails there, where a write by the address would land on the other function. In the row `written` it does so behind
+/// the recorded override's write and ahead of the closing read, which reads the other function then and passes it. In
+/// the row `closing` it does so behind that read, which the function that left still answered, and ahead of the
+/// comparison of the address. Release answers `Changed` in both, where the closing read alone would end the record. Each
+/// row ends with the record in place.
 #[test]
 fn a_function_that_takes_the_address_around_the_restored_override_gets_no_write_and_the_record_stays()
  {
     let controller = (CONTROLLER, "0000:00:1f.0/driver_override");
     let eni = (ENA, "0000:00:06.0/driver_override");
     for (device, at) in [controller, eni] {
-        for row in ["temporary", "recorded", "closing"] {
+        for row in ["temporary", "recorded", "written", "closing"] {
             let (bdf, _, driver) = device;
             let fixture = Fixture::new(4096);
             let (host, binder) = (fixture.host.clone(), new_binder(&fixture));
@@ -158,11 +160,8 @@ fn a_function_that_takes_the_address_around_the_restored_override_gets_no_write_
             }
             let path = mappings_path(&fixture.state_dir());
             let (record, root) = (fs::read(&path).unwrap(), fixture.root.clone());
-            let other = if row == "closing" {
-                "(null)"
-            } else {
-                "pci-stub"
-            };
+            let seen = matches!(row, "written" | "closing");
+            let other = if seen { "(null)" } else { "pci-stub" };
             let acted = Rc::new(Cell::new(false));
             let act = {
                 let acted = acted.clone();
@@ -171,21 +170,19 @@ fn a_function_that_takes_the_address_around_the_restored_override_gets_no_write_
                     acted.set(true);
                 }
             };
-            let _ahead = if row == "closing" {
-                Some(replay_control::ahead_of("restoreNamed", act))
-            } else {
-                binder
-                    .kernel
-                    .before_write
-                    .replace(Some((at, Box::new(act))));
-                None
-            };
+            let (kernel, mut ahead) = (&binder.kernel, None);
+            match row {
+                "closing" => ahead = Some(replay_control::ahead_of("expectedRead", act)),
+                "written" => drop(kernel.after_write.replace(Some((at, Box::new(act))))),
+                _ => drop(kernel.before_write.replace(Some((at, Box::new(act))))),
+            }
             let before = binder.kernel.writes.borrow().len();
             let refused = binder.release(&[]).expect_err(at);
+            drop(ahead);
             let writes = binder.kernel.writes.borrow()[before..].len();
             let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
             assert!(acted.get(), "{at}, {row}: the exchange");
-            let closing = match refused {
+            let changed = match refused {
                 BindError::Step {
                     step: "override",
                     error: Some(error),
@@ -203,8 +200,8 @@ fn a_function_that_takes_the_address_around_the_restored_override_gets_no_write_
                 _ => "(null)",
             };
             assert_eq!(
-                (closing, writes),
-                (row == "closing", 1),
+                (changed, writes),
+                (seen, 1),
                 "{at}, {row}: the release's end and its driver writes"
             );
             assert_eq!(

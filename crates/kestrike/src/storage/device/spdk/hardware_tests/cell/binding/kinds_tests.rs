@@ -2339,6 +2339,10 @@ fn an_override_write_follows_the_live_driver_of_the_recorded_address_and_the_adm
     );
     let left = sys.join("left");
     std::fs::rename(recorded_at, &left).unwrap();
+    for value in ["\n", "nvme", "vfio-pci"] {
+        let absent = refused(&handed.attribute, value);
+        assert_eq!(absent, unnamed, "no function at the address: {value:?}");
+    }
     on_driver(&handed.cell.host, BDF, "nvme");
     let left = left.join("driver_override");
     std::fs::write(&left, "left\n").unwrap();
