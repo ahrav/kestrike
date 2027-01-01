@@ -382,6 +382,13 @@ pub(crate) const MADE_START: [u8; 32] = [0xA5; 32];
 #[cfg(test)]
 pub(crate) const MADE_ROLLBACK: [u8; 32] = [0xB4; 32];
 
+/// `read` under the digest `digest`, in the place of its file's own.
+#[cfg(test)]
+pub(crate) fn named(mut read: Authorization, digest: [u8; 32]) -> Authorization {
+    read.digest = digest;
+    read
+}
+
 #[cfg(test)]
 impl Statement<'_> {
     /// A decision of `kind` for `release`, issued at `issued_s`, with no end and, for a start, no way back.
@@ -439,9 +446,7 @@ impl Authorization {
         }
         let issued_s = ISSUED.replace(ISSUED.get() + 1);
         let decision = Statement::of(Kind::Start, release, wave, issued_s);
-        let mut read = decision.taken(wave, until_us);
-        read.digest = MADE_START;
-        read
+        named(decision.taken(wave, until_us), MADE_START)
     }
 
     /// The authorization of a rollback decision written for the same release and read back for the same wave and end,
@@ -450,9 +455,7 @@ impl Authorization {
     pub(crate) fn returning(self) -> Self {
         let release = (self.release, self.target, self.descriptor);
         let decision = Statement::toward(Kind::Rollback, release, self.wave, 4_000_000_000);
-        let mut read = decision.taken(self.wave, self.until_us);
-        read.digest = MADE_ROLLBACK;
-        read
+        named(decision.taken(self.wave, self.until_us), MADE_ROLLBACK)
     }
 
     /// The same decision read again for the end `until_us`.

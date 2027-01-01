@@ -1,6 +1,6 @@
 //! The decision file: the one text that the reader takes, the two committed examples, and the reading of its times.
 
-use super::decision::{DecisionRefusal, Kind, Statement, release_text};
+use super::decision::{DecisionRefusal, Kind, MADE_ROLLBACK, Statement, named, release_text};
 use super::*;
 use crate::failover::rollout::print::entries;
 
@@ -198,7 +198,8 @@ fn a_decision_file_reads_in_its_one_form_alone() {
 }
 
 /// The fixture that writes files for the other cases writes this form: each example's own fields give its bytes back,
-/// and the fixture's rollback authorization is the one that its file gives.
+/// and the fixture's rollback authorization is the one that its file gives, but for the one digest under which the
+/// tests' directories name it.
 #[test]
 fn the_tests_writer_writes_the_committed_form() {
     let [(toward, _), (former, _)] = releases();
@@ -217,7 +218,7 @@ fn the_tests_writer_writes_the_committed_form() {
     assert_eq!(written(Kind::Rollback, &former, None, 604_800), ROLLBACK);
     let back = approval(&former, COLOR, 7_000_000).returning();
     let file = Statement::of(Kind::Rollback, &former, COLOR, back.issued_s());
-    assert_eq!(back, file.taken(COLOR, 7_000_000));
+    assert_eq!(back, named(file.taken(COLOR, 7_000_000), MADE_ROLLBACK));
     assert_eq!(back, approval(&former, COLOR, 7_000_000).returning());
 }
 
