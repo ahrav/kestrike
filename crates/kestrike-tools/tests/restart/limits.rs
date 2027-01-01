@@ -661,17 +661,22 @@ const ORPHAN: &str = "restart::limits::a_child_gets_sigkill_when_its_starter_end
 const ORPHAN_AT: &str = "KESTRIKE_TOOLS_ORPHAN";
 
 /// The role's process exits while its sleeper runs, and the watcher of the role then sends the
-/// sleeper `SIGKILL`. The sleeper ignores every signal it can ignore, so SIGKILL alone ends it
-/// ahead of its own end. `env` sets the ignored signal dispositions before the shell publishes
-/// its PID. The case rejects a `bounded` that hands the watcher no descriptor of its child: that
-/// sleeper runs on behind the role.
+/// sleeper `SIGKILL`. The role exits once the case has seen the sleeper and the role's clock has
+/// given its first reading behind the start: `bounded_by` takes that reading once the handoff to
+/// the watcher has returned, so the watcher's socket holds the sleeper's record at the exit. The
+/// sleeper ignores every signal it can ignore, so SIGKILL alone ends it ahead of its own end.
+/// `env` sets the ignored signal dispositions before the shell publishes its PID. The case
+/// rejects a `bounded` that hands the watcher no descriptor of its child: that sleeper runs on
+/// behind the role.
 #[test]
 fn a_child_gets_sigkill_when_its_starter_ends() {
     if let Some(place) = started_again(ORPHAN_AT) {
         let seen = place.join("seen");
+        let (reads, read) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let seen = waited_for(&seen);
-            std::process::exit(if seen.is_some() { 0 } else { 3 });
+            let handed = seen.is_some() && read.recv().is_ok();
+            std::process::exit(if handed { 0 } else { 3 });
         });
         let sleeps = "echo $$ > \"$1\" && exec /usr/bin/sleep \"$2\"";
         let mut sleeper = Command::new("/usr/bin/env");
@@ -679,7 +684,14 @@ fn a_child_gets_sigkill_when_its_starter_ends() {
             .args(["--ignore-signal", "/bin/sh", "-c", sleeps, "sh"])
             .arg(place.join("id"))
             .arg(SLEEPS.to_string());
-        let output = bounded(sleeper, AHEAD);
+        let readings = Cell::new(0);
+        let now = || {
+            if readings.replace(readings.get() + 1) == 1 {
+                reads.send(()).expect("the exit waits for the reading");
+            }
+            Instant::now()
+        };
+        let output = bounded_by(sleeper, AHEAD, &now);
         panic!("the sleeper ended: {output:?}");
     }
     let mut command = restarted(ORPHAN);
