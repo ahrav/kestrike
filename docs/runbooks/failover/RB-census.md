@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 61 |
+| Revision | 65 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -145,21 +145,24 @@
   owner entry of the owner the record names ([reading a host report](README.md#reading-a-host-report)). A report
   holds one entry for each volume, so take the entry whose `entries.shard` is the shard, whose `entries.volume` is
   the record's active volume and whose `entries.tenure` reads the record's `(g, 2E)`, its generation and twice its
-  attempt count. The owner serves where that entry passes the serving check, which reads three of its fields:
-  `entries.serving` reads `serving`, `entries.withheld` reads false and `entries.refusal` reads null.
-  The three fields are a sample taken when the entry was built, and each of them can change inside one tenure.
-  So take the entry from a report observed to advance when the step decides: read the host's report twice then, two
-  sealing periods apart (`report_period_us` in the reconciler's configuration), and take the entry from the
+  attempt count. The owner serves where that entry passes [the serving check](README.md#the-serving-check), which reads four of its fields:
+  `entries.serving` reads `serving`, `entries.withheld` reads false, `entries.refusal` reads null and `entries.phase`
+  neither `held` nor `parked`: an entry of either phase can keep the serving state of the tenure that ended.
+  The four fields are a sample taken when the entry was built, and each of them can change inside one tenure.
+  So take the entry from a report observed to advance when the step decides: read the host's report twice then, spaced
+  and from the host's current writer as step 2 of that check asks, and take the entry from the
   later read where it shows the same `writer.boot` as the earlier one and a `sequence` higher than any already
-  read for that host and boot in this pass. This orders the seals; it does not date them to the read interval.
+  read for that host and boot in this pass, and higher than the earlier one by as many seals as that step asks. The earlier read's entry passes the four fields at the same tenure as
+  well, since one fresh report can carry the last status of a tenure that ended. This orders the seals; it does not date them to the read interval.
   For the first round and the pending round, qualify the spaced pair once per owner host and use the later read
   for that host's shards in that round. Keep the high-water per host and boot; do not reuse an earlier round's pair.
   Share the extra first-round read where due.
   After the deciding report read, on the first pair as on a retry, refresh each shard separately: reread the
   shard record and the record of the active volume it names, both strongly consistent, and reread the row as below.
-  Match the writer host, shard, active volume and `(g, 2E)` against the reread shard record. If the writer is
-  not the owner now named, regroup under that owner: use its qualified report for this round followed by the
-  refresh. Without such a report a required check stays pending within the same per-shard bound.
+  Match the writer host, shard, active volume and `(g, 2E)` against the reread shard record. Where the record now
+  names another owner, active volume, `g` or `E` than the pair was read for, as behind a restart on the same host,
+  regroup under the owner named now: take a new pair of its reports behind this read of the record, and then the
+  refresh. A pair read ahead of it says nothing of that tenure. Without such a pair a required check stays pending within the same per-shard bound.
   Before judging service or nonservice, identify the deciding report by writer host, boot and sequence. For its
   host verdict on a nonretired host with usable instance evidence and a stamped advance, the loop compares time
   since the last such stamp at intake with its fresh window (`report_period_us` times `fresh_periods`).
@@ -175,7 +178,7 @@
   shows another `writer.boot` is no advance by itself: a boot is a nonce with no order, and `sequence` starts
   again with each boot. Begin the comparison again from that read, and take no entry from a boot that an
   earlier read of this pass showed before another boot. Where the first pair of reads shows no advance, read the
-  report once more, two sealing periods on. Where the owner's report still does not advance, or none can be
+  report once more, the same span on. Where the owner's report still does not advance, or none can be
   read, whether
   the owner serves stays pending: such a report passes no check, and it does not show that the owner does not
   serve.
@@ -185,13 +188,15 @@
   report from the recorded owner whose entry for the shard and active volume stands above the tenure read
   before it does not show a missing entry: read the shard record again, the record of the active
   volume it now names even if the volume is unchanged, and the row. Apply the target rule below and take
-  the need again for a shard still in scope. Use the reread owner's report and take the entry at the active volume
+  the need again for a shard still in scope. Where that read names another owner, active volume or tenure than the pair was read for, take
+  a new pair behind it, as above. Take the entry at the active volume
   the shard record now names. Judge it only at the tenure it now names; an entry still above that tenure
   leaves the serving check undecided.
   An entry below the record's tenure is of an earlier tenure: read a later report, and where the entry of
   the then-named owner and active volume stays below, that report holds no entry at that volume and tenure. Where the
-  report holds no entry at the record's volume and tenure, or that entry reads another state, read the owner as
-  not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
+  report holds no entry at the record's volume and tenure, whether the owner serves stays pending, as [an entry that a
+  report leaves out](README.md#an-entry-that-a-report-leaves-out) is unknown. Where that entry reads another state or `entries.phase` `held` or
+  `parked`, read the owner as not serving. Where that entry reads `serving` with `entries.withheld` true, or with a label in
   `entries.refusal`, it has not passed the check: whether the owner serves stays pending until a later report
   reads `entries.withheld` false and `entries.refusal` null. With each later report read the shard record
   again, and the record of the active volume that it names then. Read the row again.
@@ -206,13 +211,14 @@
   current reads leave it so. For a required check, an entry still above the reread tenure is pending. If the
   check is still pending at the bound, it closes as pending, without a pass or RB-blocker.
   Take the entry at the owner, active volume and tenure that the record names then,
-  by the rule above for an entry above or below that tenure, and judge all three fields of the check on that
+  by the rule above for an entry above or below that tenure, and judge all four fields of the check on that
   entry. The wait ends as a pass only on an entry that passes the whole check. An entry that then reads
-  another state, or a report that then holds no entry at that volume and tenure, reads the owner as not
-  serving, as above, and the Deviation applies by the need taken again. The later reads have a bound: for each
+  another state or either phase reads the owner as not
+  serving, as above, and the Deviation applies by the need taken again. A report that then holds no entry at that volume
+  and tenure leaves the check pending. The later reads have a bound: for each
   pending shard, one further pair of reads of its owner's report
-  in this pass. A shard still pending behind them, on a withhold, on a label or on a report that does not
-  advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
+  in this pass. A shard still pending behind them, on a withhold, on a label, on a report with no entry at that volume and
+  tenure or on a report that does not advance, closes this pass as pending. A pending close is no pass and opens no RB-blocker: the kept-cap
   verification stays open for that shard unless its need is fresh. A later pass starts again at this step's reads.
   The pending reading and its later reads apply to a shard whose need is not known to be fresh, a row recorded undecided
   included. A shard whose need is fresh has an owner that counts as lost for that shard; its host's report may
@@ -223,7 +229,7 @@
   serving gate answers each GET that reaches it as a miss. A label in `entries.refusal` names the last recorded
   cause, or reads `admission`
   where none is recorded, and shows that the owner's read gate would refuse a read when the entry was built. The
-  check's three fields are three of the readings that the rollout gate's grade asks of a serving host. The check
+  check's four fields are four of the readings that the rollout gate's grade asks of a serving host. The check
   does not ask the entry's served count `entries.served`: the count is of the tenure's completed reads, so no
   traffic since the tenure began is no failed probe. A hit that an operator observed is no reading of the
   entry: record it apart from the check, which it neither passes nor fails.
@@ -246,14 +252,15 @@
   `item unreadable`, or end behind the `ver:` line with another status than 0, the decoder's or the conversion's, record the printed lines, the `ver:` and
   `val:` lines among them where the commands printed them, and the decoder's message, take no owner from it, and
   follow [the store guide's record that does not decode](RB-route-store.md#a-record-that-does-not-decode). An
-  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, or
-  whose report does not advance, is not this deviation: whether its owner serves stays pending, and this step
+  owner entry that reads `serving` and has not passed the check on `entries.withheld` or `entries.refusal`, an owner
+  whose report holds no entry at the record's volume and tenure, or one whose report does not advance, is not this
+  deviation: whether its owner serves stays pending, and this step
   opens no RB-blocker for it meanwhile, nor at a pending close of the pass.
 - **Retry or reconcile:** a read made again after its fault is corrected, as the Deviation states, twice at
   most for one record; where the third read leaves the record unread, whatever it prints, record the row undecided and escalate to
   `{escalation_owner}` with the printed lines; and the later reads that the Action states for an owner entry pending on the
   serving check, within their bound; record each readable report's `writer.boot` and `sequence` and the entry
-  and the two fields as read, where present. Record where the reads showed no advance or a report could not be read.
+  and the check's four fields as read, where present. Record where the reads showed no advance or a report could not be read.
 - **Rollback or roll-forward:** none.
 - **Evidence:** the records and the entries, with each readable report's `writer.boot` and `sequence` at each
   of the reads that the advance is judged by, even where it holds no matching entry; and, apart from the
@@ -341,9 +348,11 @@
   here, and return once `gate.state` reads `Idle`, or `Done` for the release's last color.
 - **Target proof:** the service's configuration `{config}` for `{zone_name}`. The unit runs:
   `systemctl status kestrike-reconciler` reads active and new documents keep arriving; a `status.json` alone
-  does not show it, since the file stays after the service stops. The directory on disk is the one the loop
-  admitted: under `{directory_lock}`, held until the first document after the restart, the target proof of
-  [editing the directory file](README.md#editing-the-directory-file) holds, by that section's reading, baseline
+  does not show it, since the file stays after the service stops. If publication is known to have stopped since this
+  proof, clear holds and a matching state and `InvocationID` do not suffice for the raise. The directory on disk is
+  the one the loop admitted: under `{directory_lock}`, held until the first document after the restart, the target
+  proof of [editing the directory file](README.md#editing-the-directory-file) holds, by that section's reading,
+  baseline
   and deadline and by no file time. A restart starts the directory succession chain again from the file on disk
   ([the reconciler guide](../../agents/reconciler.md#commands)), so it admits a file with no comparison, but for the bytes that the run ahead of it refused by succession. The
   document shows what the running process loaded and nothing of what the restart
@@ -355,9 +364,13 @@
   which keeps the owner, the group and the mode, where a plain `cp` by root makes a file of root's whose mode
   root's umask cuts. A restart that
   returns the previous value under this lock, and a start behind an exit 2, load that copy, put back with the
-  recorded owner, group and mode. Make the copy ahead of the comparison's last readings: behind that step's readings
-  ahead of a read, make the copy, read `directory` from the copy, show by `sudo cmp -- {config} COPY`, which exits 0,
-  that `{config}` equals it, and then take the two change times and the resolution of the path once more. A file
+  recorded owner, group and mode. A new pass of this step takes this whole proof again, the loaded file and the full
+  path included. A rename over `{config}` and a put-back within one invocation fail it, even where the bytes are equal
+  again. Removing a proposed file that was never renamed did not replace `{config}`; on a file system other than xfs
+  and ext4 the change of its directory counts too. Make the copy ahead of the comparison's last readings: behind that
+  step's readings ahead of a read, make the copy, read `directory` from the copy, show by `sudo cmp -- {config} COPY`,
+  which exits 0, that `{config}` equals it, and then take the two change times and the resolution of the path once
+  more. A file
   put at `{config}` ahead of the copy shows in those last readings, and one put there behind the copy in the
   `cmp` or in them. Where one of these is
   not shown, or the comparison of the proposed file that the Action makes does not hold, `{config}` stays as it
@@ -374,30 +387,79 @@
   unit's lock, behind the read of its holds and behind the wait, which counts from the changes of `{config}` and
   of its parent directories as they stand. Where removing the field is not enough, the proposed file sets the
   explicit value.
+  If new documents are known to have stopped arriving since the Target proof, do not give the raise's restart, even
+  where the holds are clear and the state and `InvocationID` match. Before the rename, remove the proposed file if one
+  was made. After the rename, identify this pass's install, put the kept copy back under the unit's lock and show
+  `{config}` equal to it. If that cannot be shown, escalate to `{escalation_owner}` and do not call the raise
+  withdrawn. The rename itself waits for the comparison of the proposed file with the copy and with the approved cap.
   Only behind that comparison, and under the unit's lock taken ahead of the rename as stated below, give the
   proposed file the owner and the mode of `{config}` and rename it over `{config}`. The unit's next start, whoever
-  makes it, loads what stands at that name. The Target proof's copy stands in a directory that is no parent
-  directory of `{config}`. Then, once `date -u +%s` on `{reconciler_host}`
+  makes it, loads what stands at that name. Before the rename, after setting the proposed file's owner and mode,
+  record its device and inode, digest, owner, group and mode. Before every restore this step owes, show under the
+  locks that `{config}` still names the recorded device and inode with the recorded bytes, owner, group and mode. This
+  applies to a stopped unit, a failed clock wait and a standing hold as well as to the restore for a positive final
+  fence count. If any part differs or cannot be checked, overwrite nothing and issue no start or restart. Record the
+  withheld restore and escalate to `{escalation_owner}`. The Target proof's copy stands in a directory that is no
+  parent directory of `{config}`. Then, once `date -u +%s` on `{reconciler_host}`
   reads 2 or more above the changes of `{config}` and of each parent directory of its path
   (`sudo stat -c '%Z' --` on each), `sudo systemctl restart kestrike-reconciler`. The wait keeps the edit two whole
   seconds below the new run's start, which the comparison of
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
-  asks of a change that it counts as ahead of the start. Each start behind the previous file put back takes the
-  same wait, ahead of its read of the unit's holds. Where the clock does not read so behind `sleep 10`, put
-  the previous file back, start nothing and escalate to `{escalation_owner}`. The service reads
+  asks of a change that it counts as ahead of the start. After the wait, with or without a rename, keep the unit's
+  lock held from the clear read of its holds. Read the state, `Job` and `InvocationID` first. Restart
+  only on `active`, an empty `Job` and the selected `InvocationID`, all in one reply. In this Action use this pass's
+  proved invocation. For an undo under the original directory lock use the invocation that loaded the
+  raise. If the unit reply bars restart, follow its branch without reading a count; wait for no new document and do not
+  return to the Precondition. Otherwise read and record the count once, directly ahead of the restart:
+  `part.owners_ended` in the standing `status.json` with `part.flags.store` reading `true`. Above zero follow the
+  Precondition. If unread, record that and take the branch below for a state reply that cannot be read, with its
+  put-back, its releases and its escalation. For
+  `active` under another `InvocationID`, give no restart and escalate to `{escalation_owner}`. A start after a rename
+  may have loaded the edit; in the no-proposal form a start may already have taken the directory's current shard count
+  from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. On a
+  pass that renamed a proposed file, where that reply reads `inactive` or `failed`, do not restart the unit and do not
+  start it here. `{oncall}` first identifies that file at `{config}`, puts the Target proof's kept copy back with its
+  recorded owner, group and mode, and shows `{config}` equal to the copy. Keep the unit's lock from the clear read of
+  its holds until then. If the lock was released before the restore, take it again and read the holds anew. Where a
+  hold then stands, act as this Action states for a hold and make no referral. Where the lock is not taken, do not
+  restore. Behind the copy shown equal, `{oncall}` releases the unit's lock (`exec 8<&-`), releases `{directory_lock}`
+  and resumes the dispatch from the stop this step set, without waiting for a document. Then `{oncall}` writes the
+  record into `{evidence_store}`. It names `{oncall}` and `{approver}`. It holds the previous and the proposed
+  `population_cap` setting, each as a value or an absence. It holds the unit's state and `InvocationID` and the read
+  of its holds, with their times, and the fence count if it was read. It holds the restore and its comparison, the
+  times of the releases and of the resumption, and the words that this step gave no restart and no start. If a start
+  may have read the edit, record that doubt, do not call the raise withdrawn and escalate to `{escalation_owner}`. If
+  the copy holds no `population_cap`, record that absence, and that a start of the copy takes the directory's shard
+  count. If the restore cannot be shown, or a start of the copy would itself change the cap in force, record that this
+  exit clears no start. Only behind the shown restore, the releases and the record, refer the stopped unit to
+  [RB-control-plane](RB-control-plane.md) step 3, which decides by its exit status within the limit that the Deviation
+  states for each unit referred. Each start behind
+  the previous
+  file put back takes the same wait, ahead of its read of the unit's holds. Where the clock does not read so behind
+  `sleep 10`, put the previous file back, start nothing and escalate to `{escalation_owner}`. If the state reply
+  cannot be read, shows the proved run `active` with a `Job` that is not empty, or shows a state other than `active`,
+  `inactive` and `failed`, as for a unit between two runs, give
+  no restart and no start. Before the rename, remove the proposed file if one was made. After the rename, first
+  identify this pass's install under the unit's lock. If it differs or cannot be read, overwrite nothing. Otherwise
+  put the kept copy back and show `{config}` equal to it. If the restore cannot be shown, record that and escalate to
+  `{escalation_owner}`. Behind the shown restore, or at once where none is owed, release the unit's lock and
+  `{directory_lock}` and resume the dispatch from the stop this step set. In each of these cases send the reply as
+  read to `{escalation_owner}`, and do not treat it as the exit status of a stopped unit. The service reads
   its configuration once, at its start ([the reconciler guide](../../agents/reconciler.md#configuration-file)).
   The restart starts the file that the unit's `ExecStart=` names as it stands on disk and waits for no reader
   check: the status reader entry of
   [RB-activation step 11](RB-activation.md#step-11-each-release-entry-lists-the-format-set-its-artifact-declares)
   gates an install and holds no start. The same holds for each further start that this step issues, the start
   behind an exit 2 with the previous file restored and the restart that returns the previous value among them.
-  Take the unit's lock and read its holds, by the rule of
-  [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1,
-  ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through
+  Time every read of the unit's holds, starting with the read before the rename, whether clear, standing or unread. If
+  the lock is not taken, time the last try instead; it is not a read of the holds. Take the unit's lock and read its
+  holds, by the rule of [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step
+  R1, ahead of the rename over `{config}`, behind `{directory_lock}`, and keep the lock through
   the rename and the restart. Under the lock and ahead of the rename, read
   the unit's state and `InvocationID` once more and compare them with the target proof's reply: where they
   differ, rename nothing, remove the proposed file and stop. Release it, `exec 8<&-`, once the restart's
-  command has returned. Take the lock the same way ahead of each later
+  command has returned. Even the state and invocation sampled after the wait can change before the restart; the unit's
+  lock does not keep the service manager from starting another run. Take the lock the same way ahead of each later
   restore of the previous file and each later start of this step, and keep it through both. The lock excludes its holders alone: the service
   manager's automatic restart takes none. The holder of a lock that is not taken is found by the listing of
   [step R1's Action](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore), which goes into
@@ -413,8 +475,14 @@
   Where this step stops at the unit's lock or at the read of its holds, ahead of the rename over `{config}`,
   `{oncall}` puts the record of that stop into `{evidence_store}` with both settings of `population_cap`: the
   one that stands in `{config}` and the approved one that the proposed file held, each as a value or as the
-  member's absence.
-  Behind each start, read the run's `status_schema=` line and take the running-file record where none names the
+  member's absence. If the state or `InvocationID` differs at the comparison before rename, `{oncall}` records in
+  `{evidence_store}` the Target proof's reply and the comparison reply as read, with their times; the standing and
+  proposed `population_cap` settings, each as a value or an absence; and removal of the proposal without a rename or
+  restart. If no proposal was written, do not claim a removal.
+  After discarding a proposal or putting the file back without a start, do not restart to make the proof pass. A new
+  pass takes the Target proof again, including the loaded-file and path comparison; equality after put-back does not
+  undo the rename in that invocation. Behind each start, read the run's `status_schema=` line and take the
+  running-file record where none names the
   file that runs: that entry states the record with its access, its evidence and its unread outcome.
   Whatever `cap_below` reads, the new value is at least the directory's shard count plus the entries of shards the
   directory does not list that the census keeps. The cap counts every entry, those among them (What the code
@@ -482,8 +550,29 @@
   [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service), which the ticket
   `status-absent` opens as well. Behind the first document of the new run read `cap` and resume the dispatch
   from the stop this step set. The unit is inactive or failed before the restart: do not restart it here; a `restart` starts a
-  stopped unit, and [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it may start.
-  The directory proof fails: stop. Every stop of this step ahead of the restart resumes the deploy dispatch
+  stopped unit. Do not start it here. If this pass owes a put-back, `{oncall}` identifies its install at `{config}`,
+  restores the Target proof's copy with its recorded owner, group and mode, and shows equality. If the undo put it
+  back, use its comparison; do not restore twice. With no rename, report no put-back; in the no-proposal form show
+  `{config}` still equals the copy. Keep the unit's lock from the clear hold read through comparison. If released
+  before restore, retake it and reread the holds. On a hold follow the Action for a hold without referral; without the
+  lock do not restore. After a shown restore, or when a restore is not owed, `{oncall}` releases the unit's lock
+  (`exec 8<&-`) and `{directory_lock}` where held and resumes dispatch from any stop this step set, without waiting
+  for a document. In `{evidence_store}` record `{oncall}`, `{approver}`, both `population_cap` settings (value or
+  absence), state and `InvocationID` and hold read with their times, fence count if read, file disposition and
+  comparison, release and resumption times, and that this exit gave no restart or start. If a start may have read the
+  edit, record that doubt and escalate to `{escalation_owner}`; do not call the raise withdrawn. Record an absent cap
+  in the copy: a start of it takes the directory's shard count. An unshown restore or a start that would change the
+  cap clears no start: record that. Refer a pass that renamed a proposed file only after the shown restore, the
+  releases and the record. Unless a hold stops it, refer every other stopped unit too, after the releases and the
+  record. For each unit referred, pass the cap record with the referral. If the next start would change the cap or its
+  effective cap is unknown, refer for diagnosis only, keep the unit stopped and escalate to `{escalation_owner}`.
+  Otherwise [RB-control-plane](RB-control-plane.md) step 3 decides by its exit status whether it
+  may start. For a transition, another non-active state outside `inactive` and `failed`, or an unreadable reply, do
+  not restart or start. If this pass installed a proposal, first identify that install under the lock, restore the
+  previous `{config}` from the kept copy and show equality. If the install differs or is unreadable, overwrite
+  nothing; escalate any restore not shown. Send the state or failed read to `{escalation_owner}`, not to the
+  stopped-unit referral on an assumed exit. The directory proof fails: stop. Every stop of this step ahead of the
+  restart resumes the deploy dispatch
   from the stop that this step set. The proof's baseline is the first document read under `{directory_lock}` whose
   `run.invocation` equals the `InvocationID` of the `active` reply. One deadline holds for each later reading of
   this proof: three tick periods behind the read of that baseline. At it, and where the unit has started again under
@@ -499,7 +588,9 @@
   `tick` is evidence of the cause and decides nothing. The service exits 2 after the restart: read
   the program's line ahead of that exit in the journal, which stands behind the path of `{config}`, and make
   no read of `status.json` or of any other name in `{state_dir}` behind that exit, as
-  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) rules. An exit
+  [RB-control-plane step 1](RB-control-plane.md#step-1-tell-an-outage-from-a-stopped-service) rules. Before the exit-2
+  restore, identify `{config}` under the lock as this pass's installed file by the Action's comparison. If it differs
+  or cannot be identified, overwrite nothing and start nothing; record that refusal and escalate. An exit
   2 is the refusal of any check of the load, so, under the unit's lock and behind the read of the unit's
   holds that the Action states, restore the previous `{config}` and start
   it behind the Action's wait, only where the
@@ -529,7 +620,24 @@
   directory file runs as a caller that holds the lock, and keep the deploy dispatch stopped, since a stopped
   unit decides no command. Release the lock and resume the dispatch from the stop this step set behind the
   first document of the run that step starts. Where that step ends with the unit stopped, release the lock,
-  leave the dispatch stopped and hand both to `{escalation_owner}` with this step's record. After the raise a row that reads `Enrolling` or
+  leave the dispatch stopped and hand both to `{escalation_owner}` with this step's record. An exit 2 whose line names
+  a check this edit failed can meet two stops. Ahead of the restore, if the unit's lock is not taken, this step leaves
+  `{config}` untouched and starts nothing; report the edit as still installed only if shown. If the lock is taken and
+  a hold stands by step R1's rule, identify this pass's install, put the kept copy back under the lock, show equality
+  and start nothing. The second stop is after the put-back and the wait, at the locked hold read immediately ahead of
+  the start. If a hold stands or the lock is not taken, this step leaves the returned file untouched and gives no
+  start. After either stop, once every hold has ended and no restore is owed, if the unit is still stopped, go to
+  [RB-control-plane](RB-control-plane.md) step 3 by exit status. Before a start it calls for, that step must obtain
+  `Table.TableId` matching the recorded `TableId` for each outstanding `left` run where due. An unidentified run, a
+  missing ID or a failed read does not clear the start. The final locked read immediately ahead of the start must show
+  clear holds, no unchecked outstanding `left` run and the same recorded `TableId` for each run checked. At either of
+  those stops record what the locked read showed, or what could not be read, the restore made, withheld or not owed,
+  which file was left as far as shown, and that no start followed. After a shown restore, or at once if a restore is
+  not owed, `{oncall}` releases the locks this step holds, including `{directory_lock}`, and resumes the dispatch from
+  the stop this step set; record both dispositions and their times in `{evidence_store}`. If the unit's lock was not
+  taken or the comparison failed while a restore is still owed, do not treat it as completed: hand the unresolved
+  restore, the held directory lock and this step's dispatch stop, as applicable, to `{escalation_owner}` and record
+  that handoff. After the raise a row that reads `Enrolling` or
   `Protected` can carry a host-side blocker (What the code does). A row with no blocker is the met reading and
   opens no procedure: a shard with no held restart, no hold on its owner's entry and no standby that suspects
   itself has none (`Zone::host_side`). A row that carries one of the blockers below shows that blocker's reading,
@@ -547,31 +655,66 @@
 - **Retry or reconcile:** none.
 - **Rollback or roll-forward:** none for the census: from the first entry the raised cap admits, the step cannot
   be returned. The previous file and a restart return the configured value alone; each entry the raised cap
-  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. Behind the form with
+  admitted stays listed under the lower cap until `Census::released` frees it by its own rule. If the kept copy omits
+  `population_cap`, a start from it takes the directory's shard count at that start, not necessarily the earlier
+  number. Behind the form with
   no proposed file the previous file holds no `population_cap`, so the earlier cap comes back only as an explicit
   `population_cap`. Behind the release of
   `{directory_lock}` the return of the cap is an edit of its own, since `{config}` and the directory file can have
   changed: under a new lock take the Precondition's deploy checks, the Target proof with a new copy, and the Action
-  from the proposed file to the restart, with the previous value as the approved one. While a hold of
+  from the proposed file to the restart, with the previous value as the approved one. Before an owed restore under the
+  original lock, including a file-only undo, compare `{config}` to this pass's installed file as in the Action. If it
+  differs or cannot be identified, withhold overwrite and start, record the file as read and escalate. While a hold of
   [RB-store-degraded](RB-store-degraded.md#step-r1-stop-the-reconciler-before-the-restore) step R1 stands for
   the unit, read under the unit's lock by that step's rule, this undo restores the file under that lock and starts nothing. It makes no
   restart, so no first document follows one: where the undo holds `{directory_lock}` or a stop of the deploy
   dispatch that this step set, `{oncall}` releases the lock and resumes the dispatch behind the restore of the
   file, and records both with their times. The restored value takes effect at the unit's next start, which
-  waits for the end of step R1's hold.
-  Where the read of the unit's holds shows none standing, you can read the unit's state ahead of the restart that
-  returns the previous value while this step still holds `{directory_lock}`, under the unit's lock that the
-  Action takes ahead of each later start: where it reads inactive or failed, do not restart the unit here,
-  and leave it to the Deviation's first case. A restart resets
+  waits for the end of step R1's hold. For this file-only undo record the `population_cap` value or absence left on
+  disk separately from the cap last shown loaded; mark the latter unknown if not shown. Returning the file without a
+  start does not show that the service loaded it.
+  If the undo cannot take the unit's lock while a restore is owed, withhold the restore and the start. Record the time
+  of the last lock attempt; it gives no verdict on a hold. Record which file was left as far as shown. Hand the
+  outstanding restore to `{escalation_owner}`, with `{directory_lock}` if still held and any dispatch stop this step
+  set. Record that unresolved handoff. If the copy is back already and a hold or a lock not taken blocks the start,
+  leave the copy in place and give no start. Record release and resumption times where due; do not call that stop a
+  withheld restore. Where the read of the unit's holds shows none standing, read the unit's state ahead of the restart
+  that returns the previous value while this step still holds `{directory_lock}`, under the unit's lock that the
+  Action takes ahead of each later start: take `Job` and `InvocationID` from the same reply. If the state is
+  unreadable, reads `active` and fails the Action's condition for a restart, or falls
+  outside `active`, `inactive` and `failed`, including between runs, leave the returned file in place, start and
+  restart nothing and escalate with the reply as read. Where it reads inactive or failed, do not restart the unit
+  here, show that `{config}` already equals the Target proof's kept copy without restoring it again, and leave it to
+  the Deviation's case that opens "The unit is inactive or failed before the restart". Even a final reply with the
+  state and `InvocationID` read together under the original lock cannot show that they will stay the same until the
+  undo's restart. A restart resets
   the service's process memory: follow [RB-control-plane](RB-control-plane.md) step 4 after it.
-- **Evidence:** both configuration values; the readings of the target proof and of the baseline, each as read:
-  the unit's replies, and for each document its `tick`, its `run` and `directory_read` members and its whole
-  seconds with their time in UTC ([the recipe](README.md#reading-the-reconciler-status)).
-  For a stop at the unit's lock or at the read of its holds ahead of the rename over `{config}`: the time of
-  the read, or of the last try at the lock where it was not taken, if timed; any readable file condition that stood as a hold; the words that in this step no rename over `{config}`
+- **Evidence:** both configuration values; for a file-only undo, the setting left on disk (value or absence) and,
+  separately, the cap last shown loaded, marked unknown if not shown; the readings of the target proof and of the
+  baseline, each as read: the unit's replies. Record each document's `.tick` as read. Identify the baseline by its
+  tick and its `.run.invocation` matching the `InvocationID` of the `active` reply. If a document decides the proof,
+  identify it by its own tick. Where the shell's `date -u +%s` count was taken, record it with its UTC time,
+  separately from document time. For each document, even if it decides nothing, record what the read returned of
+  these: its `run` and `directory_read` members
+  and its whole seconds with their time in UTC ([the recipe](README.md#reading-the-reconciler-status)). At a stop
+  before the exit-2 restore or its following start, or when a lock or hold read stops the undo, record a standing hold
+  or readable blocking condition as read; an unreadable `{hold_file}` blocks as a hold but leaves its lines unknown,
+  and a lock not taken gives no hold verdict. State whether the restore was made and shown, withheld or not owed,
+  which file was left (unknown if unshown), and that start was withheld. For `{directory_lock}` and this step's
+  dispatch stop record release and resumption times as applicable, or their unresolved disposition and handoff to
+  `{escalation_owner}`. Record the time and outcome of every hold read: the first read even when clear, the reads
+  before the exit-2 restore and before its start, and the undo's read. Distinguish clear holds, standing lines or a
+  readable condition that blocks start, and a file that could not be read. Where the lock was not taken record the
+  time of the last try and give no verdict on the holds. For a stop at the unit's lock or at the read of its holds
+  ahead of the rename over `{config}`:
+  the time of the read, or of the last try at the lock where it was not taken; any readable file condition
+  that stood as a hold; the words that in this step no rename over `{config}`
   and no restart followed and that the proposed file was removed; each `hold` line that stands, as read, or
-  the words that `{hold_file}` could not be read or that the lock was not taken; and the escalation where
-  this step makes one.
+  the words that `{hold_file}` could not be read or that the lock was not taken, with the holder listing from step
+  R1's Action; and the escalation where
+  this step makes one. For the pre-rename state or `InvocationID` mismatch: both replies as read with their times, the
+  standing and proposed settings (value or absence), removal if a proposal was made, and that no rename or restart
+  followed.
 
 ### Step 4: A cap below the shard count by choice
 

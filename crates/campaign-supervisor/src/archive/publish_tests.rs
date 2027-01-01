@@ -1640,6 +1640,25 @@ fn an_output_prefix_under_a_file_is_rejected() {
     assert_eq!(refused.exit(false), crate::exit::Sim::Rejected);
 }
 
+/// An output whose parent directory is absent is a refused input, exit 2,
+/// that names the parent: the output's own absence is what the caller
+/// asks for, and the check makes no directory. A refusal that names the
+/// output as the unreadable entry fails here.
+#[test]
+fn an_output_with_no_parent_directory_names_the_parent() {
+    let case = Case::new();
+    let absent = case.root.join("absent");
+    let refused = super::vacant(&absent.join("out")).expect_err("the parent is absent");
+    assert!(
+        matches!(&refused, Invalid::Unreadable(named, Unreadable::Io(error))
+            if *named == format!("parent directory {}", absent.display())
+                && error.kind() == std::io::ErrorKind::NotFound),
+        "{refused}"
+    );
+    assert_eq!(refused.exit(false), crate::exit::Sim::Rejected);
+    assert!(!absent.exists());
+}
+
 #[test]
 fn a_publication_goes_through_no_symlink_that_takes_its_parent_s_place() {
     let _processes = processes();
