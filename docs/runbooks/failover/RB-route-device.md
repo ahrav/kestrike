@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 93 |
+| Revision | 94 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -30,18 +30,16 @@ shard, and every shard of the host moves once its heartbeats stop.
 An owner whose recovery line reads `fills-held` or `fills-waiting` above zero holds or delays its fills and serves
 its hits. The line reads the hold as it stood on one turn and does not show when it ends. The hold on every fill
 that reads `until-log-opens` ends where the log opens, or where a Publish of the tenure settles ahead of that
-open. The holds that read `until-first-publish-failed-unit` and `until-first-publish-left-out` end where a
+open. The hold that reads `until-first-publish-failed-unit` ends where a
 Publish of the tenure settles. The line names one cause, and the hold on every fill comes first: a line that
-reads `until-log-opens` does not show whether the load left units out, whose mark stands past the open until a
-Publish settles.
+reads `until-log-opens` does not show whether the load left units out, and the open does not by itself clear
+that mark.
 
 An owner that starts to serve under a hold offers one line to the same standard error,
 `fills-open g <g> a <a> at <tick>`, at the end of a turn that goes on to the next and that finds no hold
 standing where the start of serving or an earlier such turn found one (`serve` in `host/serve.rs`). The line needs
 no GET and no recovery line: where the clients only upload, it is the one line of the two. It names the tenure and
-a tick on the clock of the recovery line's spans. It shows that none of the three holds that a recovery line
-names stood at that turn's end, and shows neither that each unit a load left out is back in use nor that no
-upload waits for another cause. Its place beside the recovery line is not fixed: a recovery line that reads
+a tick on the clock of the recovery line's spans. Its place beside the recovery line is not fixed: a recovery line that reads
 `fills-held 0 none` can stand ahead of it. A turn that ends the tenure offers none, whether or not a hold ended
 on it. The owner offers each of the two lines
 to its sink once: a line that is absent or cut short is unread, and shows neither that a hold stands nor that one
@@ -55,10 +53,10 @@ report, and the log's open ends the hold that reads `until-log-opens`. The count
 the load left out are still marked, and the recovery line does not date a Publish: read
 `entries.publication_due` on the same report, and where it reads true go by the row `publication-stuck` of
 [RB-route-recovery](RB-route-recovery.md). Where the field reads unavailable on each report, the backlog is
-unread and more than one state fits. A store that does not answer the owner's writes is one, which the recovery
-line's `silent-asks`, `slow-store-calls` and `longest-store-call-us` and the entry's `store` counts show: go by
+unread and more than one state fits. A store that does not answer the owner's writes is one: read the recovery
+line's `silent-asks`, `slow-store-calls` and `longest-store-call-us` and the entry's `store` counts as its symptoms, and go by
 [RB-store-degraded](RB-store-degraded.md). An open that loses the log's local lock to the owner's other work at each
-try is another, which sends the store no request and raises none of these counts. A suffix reservation refused for
+try is another. A suffix reservation refused for
 the record's chain, an open that stopped and an open log whose every report lost its try at the backlog are
 others, and none of the three needs a store that fails to answer. So the length of the hold alone shows no fault of
 the store. Record the recovery line and the counts, and where a minute passes with no `fills-open` line, escalate to
