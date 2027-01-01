@@ -2578,13 +2578,21 @@ fn a_placement_behind_a_close_takes_units_of_a_closed_return_and_no_write_of_the
 
 /// Planted defect: a valid record of the promised key lies on the entry's extent, a unit the refused owner's
 /// placement took. Every premise holds, the judgments of steps 4 to 7, of the load, of the bystander's bytes and of
-/// the lookup of the entry's key pass, and the successor does not serve the entry its published bytes, which fails
-/// the judgment of the entry's bytes.
+/// the lookup of the entry's key pass, the successor's read of the entry is refused at the header's key with no byte
+/// delivered, and so the successor does not serve the entry its published bytes, which fails the judgment of the
+/// entry's bytes.
 #[test]
 #[should_panic(expected = "the successor's load serves the removed entry's exact published bytes")]
 fn negative_control_a_record_of_the_promised_key_on_the_returned_extent_fails_the_successors_read()
 {
-    judge_placement(&placement_behind_a_close(true));
+    use crate::storage::record::HeaderMismatch;
+    let seen = placement_behind_a_close(true);
+    assert_eq!(
+        seen.successor.refused,
+        [(ENTRY, ReadStatus::HeaderMismatch(HeaderMismatch::Key), 0)],
+        "the read of the entry, and no other, ends short of complete, at the header's key with no byte delivered"
+    );
+    judge_placement(&seen);
 }
 
 /// A writer of 64 slots under an entry cap of 82 records a key in a slot at or past 41, in its checkpoint or through
