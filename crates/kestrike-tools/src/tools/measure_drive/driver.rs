@@ -72,12 +72,13 @@
 //! that fails or by a sink that took no byte until the process ended, is a missed diagnostic:
 //! the result of a line's write reaches no row, no line of the samples file and no result of
 //! the run. A signal that a write raises is no such result: its action is the process's and
-//! can end or stop the run, as the words of [`drive`] state. Behind the run's last write of
-//! the samples file was tried, the run makes one wait of [`PROGRESS_END`] for the writer's
-//! loop of writes to finish, and returns then: a line that is not written by then is missed,
-//! unless the sink takes it while the process still lives. Where that last write failed, the
-//! run returns its error, and what the file's writer still holds can reach the file where that
-//! writer is dropped, behind the wait.
+//! can end or stop the run, as the words of [`drive`] state. A run that has a writer, and
+//! that a failure of its header did not end, makes one wait of [`PROGRESS_END`] for the
+//! writer's loop of writes to finish and returns then: the wait stands behind the last
+//! explicit output operation on the samples file that was attempted, and a line that is not
+//! written by its end is missed, unless the sink takes it while the process still lives.
+//! Where that operation failed, the run returns its error, and what the file's writer still
+//! holds can reach the file where that writer is dropped, behind the wait.
 //!
 //! The saturation admits at most [`SATURATION_ROWS_MAX`] requests, whatever their outcome, since
 //! the run holds a row for each of them until the phase closes. Where its span is still open as
@@ -111,11 +112,12 @@ pub(super) const LOAD_PLANNED_A_FAILURE: u64 = 1_000;
 pub(super) const LOAD_PROGRESS_FILLS: u64 = 1 << 16;
 
 /// The timeout of the one wait that a run makes at its end for the writer of the load's
-/// progress, a working value. The wait is a best effort and promises no line: it is long
-/// enough for a writer that is run and a standard error that takes each line as it comes. A
-/// slow sink need not have every line inside it, and a write that a sink holds can end later,
-/// fail later or end with the process. The wait's wall time can pass this value where the
-/// waiting thread is not run.
+/// progress, a working value. The wait is a best effort and promises no line: the second is a
+/// chance for the writer to drain the lines it was handed, and no rule makes it long enough.
+/// A sink that takes each line as it comes need not have every line inside it either, since
+/// the writer need not be run in that time, and a write that a sink holds can end later, fail
+/// later or end with the process. The wait's wall time can pass this value where the waiting
+/// thread is not run.
 const PROGRESS_END: Duration = Duration::from_secs(1);
 
 /// The saturation's row budget, a working value: the most requests the saturation admits, each
@@ -728,13 +730,15 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// each line that is due and hands it to that thread where one stands, and never writes one,
 /// so no turn of the load waits for standard error. A run with no such thread, whose tape
 /// plans fewer fills or whose duplicate or thread is refused, writes no line. A line that
-/// standard error does not take is missed and changes nothing of the run, short of a signal
-/// that its write raises. Behind the run's last write of `out` was tried, the call makes one
-/// wait, with a timeout of one second, for that thread's loop of writes to finish, and returns
-/// then. A thread that standard error still holds stays inside its write until the descriptor
-/// takes the line, the write fails or the process ends. Where the last write of `out` failed,
-/// the call returns that error, and what `out` still holds can be written where `out` is
-/// dropped, behind the wait.
+/// standard error does not take is missed: the result of its write is dropped, and reaches no
+/// row, no line of `out` and no result of the call. A signal that the write raises is no such
+/// result, as the next paragraph states. A call that has such a thread, and that a failure of
+/// the header did not end, makes one wait, with a timeout of one second, for that thread's
+/// loop of writes to finish, and returns then: the wait stands behind the last explicit
+/// output operation on `out` that was attempted. A thread that standard error still holds
+/// stays inside its write until the descriptor takes the line, the write fails or the process
+/// ends. Where that operation on `out` failed, the call returns its error, and what `out`
+/// still holds can be written where `out` is dropped, behind the wait.
 ///
 /// A write of a line can raise a signal: `SIGXFSZ` where standard error is a regular file at
 /// the process's file size limit, `SIGTTOU` where it is a terminal that stops the writes of a
@@ -742,11 +746,15 @@ impl<C: Client, W: Write> Run<'_, C, W> {
 /// process has not set that signal to ignore. The driver sets no action for a signal and no
 /// mask, so the signal takes the action of the process: the default action of `SIGXFSZ` and of
 /// `SIGPIPE` ends the process and that of `SIGTTOU` stops it, with every thread. The writing
-/// thread starts with the signal mask of the thread that calls `drive`. Where `SIGXFSZ` or
-/// `SIGPIPE` is caught or ignored for the process, or blocked in the thread that calls
-/// `drive`, ahead of the call, the write returns its error in the signal's place and the line
-/// is missed: the command of this crate catches `SIGXFSZ`. `SIGTTOU` gives no error in its
-/// place: where it is ignored or blocked, the write goes through.
+/// thread starts with the signal mask of the thread that calls `drive`. Where the run goes on
+/// behind a write at the file size limit or to a reader that has gone, that write has
+/// returned `EFBIG` or `EPIPE`, and the line is missed. The run goes on so where the signal
+/// is ignored for the process, and where a handler of the process takes it and returns, as
+/// the handler that the command of this crate sets for `SIGXFSZ` does. A mask that blocks the
+/// signal in the thread that calls `drive`, ahead of the call, is the writing thread's mask
+/// too: it defers the signal for that thread and takes nothing of it away. Where `SIGTTOU`
+/// is ignored for the process or blocked so, the stop does not come. Nothing else follows
+/// from it: the terminal can still hold the write or fail it.
 ///
 /// # Errors
 ///
@@ -814,8 +822,10 @@ pub(super) fn drive_within<C: Client, W: Write>(
         Err(Stop::Client(_) | Stop::Budget(_)) => run.samples.flush(),
         Err(Stop::Write(_)) => Ok(()),
     };
-    // The wait for the writer stands behind the run's last write of the samples file, which
-    // the match above tried, and ahead of the return of that write's error.
+    // Where the run comes here with a writer, the wait for it stands behind the last explicit
+    // output operation on the samples file that was attempted, by a phase or by the match
+    // above, which attempts none on `Stop::Write`. It stands ahead of the return of an error
+    // of the match.
     if let Some(progress) = run.progress.take() {
         progress.end();
     }

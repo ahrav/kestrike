@@ -381,12 +381,12 @@ fn full_pipe() -> (PipeReader, File, usize) {
 /// none of the run's: the case shows that the pipe took nothing, and so that the run did not
 /// end by a line that found room.
 ///
-/// The case rejects a driver whose write of a line on the thread that runs the load blocks on
-/// this pipe, and one that waits with no bound, on the way this run takes, for a writer that
-/// the pipe holds: neither run ends, and [`bounded_started`] stops it at [`WITHIN`]. It
-/// rejects no more. A driver that writes a line on that thread only where the sink is ready
-/// for it passes, and so does one that writes no line, which the case of the two lines
-/// rejects.
+/// Of drivers that differ from the one under test in the one point named, the case rejects
+/// one whose write of a line on the thread that runs the load blocks on this pipe, and one
+/// that waits with no bound, on the way this run takes, for a writer that the pipe holds:
+/// neither run ends, and [`bounded_started`] stops it at [`WITHIN`]. Of such drivers it
+/// passes one that writes a line on that thread only where the sink is ready for it, and one
+/// that writes no line, which the case of the two lines rejects.
 #[test]
 fn a_dry_run_whose_standard_error_takes_no_byte_ends_with_the_samples_file_of_a_read_run() {
     let scratch = Scratch::within(scratch_root(), "measure-drive-unread-progress");
