@@ -47,10 +47,12 @@ mod hosted_model;
 #[cfg(all(test, not(loom)))]
 pub(crate) mod probe;
 
-/// The word of AN EMPTY TURN TAKES NO LOCK. Under Loom it is Loom's atomic, so the model's schedules hold a switch at each read and each write of it.
+/// The word of AN EMPTY TURN TAKES NO LOCK. Under Loom it is Loom's atomic, so the model's schedules hold a switch at each read and each write of it. In the test build it is the probe's word, the standard atomic under a store that notes itself, so a case reads each store of the word its thread made, whichever line of this module made it.
 #[cfg(all(test, loom))]
 type Word = loom::sync::atomic::AtomicBool;
-#[cfg(not(all(test, loom)))]
+#[cfg(all(test, not(loom)))]
+type Word = probe::Word;
+#[cfg(not(test))]
 type Word = AtomicBool;
 
 /// A value alone on two cache lines, so that no adjacent-line prefetch of a neighbour brings its line along: the word and the timer of AN EMPTY TURN TAKES NO LOCK, and the box of the marks of PENDING NEEDS NO LOCK.
@@ -338,12 +340,10 @@ impl<T: Timer> Shared<T> {
         self.parked[entry as usize].load(Relaxed) > 0
     }
 
-    /// AN EMPTY TURN TAKES NO LOCK: writes the word from the table, inside the close's, the stop's, a containment's and the turn's own section, ahead of the section's release: `locked` is the proof. The store is sequentially consistent, as the read behind a turn's time is. The close, the stop and a containment call the storage clock's barrier behind it; the turn's own section calls none, since the polling thread alone reads the word and a thread reads its own stores. The test build tells the lock's probe of each store of the word, this one and the one of [`note_changed`](Self::note_changed), behind the store.
+    /// AN EMPTY TURN TAKES NO LOCK: writes the word from the table, inside the close's, the stop's, a containment's and the turn's own section, ahead of the section's release: `locked` is the proof. The store is sequentially consistent, as the read behind a turn's time is. The close, the stop and a containment call the storage clock's barrier behind it; the turn's own section calls none, since the polling thread alone reads the word and a thread reads its own stores.
     fn note_waiting(&self, locked: &MutexGuard<'_, Table>) {
         let has = locked.waiting();
         self.waiting.store(has, SeqCst);
-        #[cfg(all(test, not(loom)))]
-        probe::stored(has);
     }
 
     /// AN EMPTY TURN TAKES NO LOCK: writes the word inside a section where that section changed the table's answer, from `had`, the answer at the section's start, ahead of the section's release. A section that changed nothing of it makes no store and no read of the word, so a call the table refused leaves the word's line to the turn, and so do a take and a wait but one that ends the last work the table held for the polling side. No barrier stands behind this store: on AArch64 it can stand in its processor's buffer behind the section's release, and the rule claims for it the one order of the stores and the reads alone.
@@ -351,8 +351,6 @@ impl<T: Timer> Shared<T> {
         let has = locked.waiting();
         if has != had {
             self.waiting.store(has, SeqCst);
-            #[cfg(all(test, not(loom)))]
-            probe::stored(has);
         }
     }
 
@@ -496,6 +494,8 @@ impl<T: Timer> Shared<T> {
             attempted_us,
         })?;
         if parked {
+            #[cfg(all(test, not(loom)))]
+            probe::signalled();
             self.polling.notify_one();
         }
         Ok(Submitted {
@@ -578,6 +578,8 @@ impl<T: Timer> Shared<T> {
             self.waiters[ticket.entry as usize].notify_all();
         }
         if polling {
+            #[cfg(all(test, not(loom)))]
+            probe::signalled();
             self.polling.notify_one();
         }
         cancelled
@@ -605,6 +607,8 @@ impl<T: Timer> Shared<T> {
             }
             // The wait below releases the lock, so the polling thread is signalled ahead of it, once.
             if !std::mem::replace(&mut told, true) && self.polling_parked(&table) {
+                #[cfg(all(test, not(loom)))]
+                probe::signalled();
                 self.polling.notify_one();
             }
             table = self.timer.wait(table, &self.rekeying, deadline_us);
@@ -634,6 +638,18 @@ impl<T: Timer> Shared<T> {
         let table = self.lock();
         let polling = self.polling_parked(&table);
         (polling, self.parked[entry as usize].load(Relaxed))
+    }
+
+    /// [`sleepers`](Self::sleepers) by one try of the table's mutex, for a case's bounded wait for a mark: `None` where a thread holds the mutex at this call, so no section of the lock, and no thread that holds the mutex for good, keeps the case's thread from the read of its own bound.
+    #[cfg(all(test, not(loom)))]
+    pub(crate) fn try_sleepers(&self, entry: u32) -> Option<(bool, u32)> {
+        let table = match self.table.try_lock() {
+            Ok(table) => table,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        let polling = self.polling_parked(&table);
+        Some((polling, self.parked[entry as usize].load(Relaxed)))
     }
 
     /// Whether a thread holds the table's mutex at this call, the calling thread among them, for a case's clock that reads by it: one try of the mutex, which is given back at once where the try took it.
@@ -750,6 +766,8 @@ impl<T: Timer> Shared<T> {
         let parked = returned.is_ok() && self.polling_parked(&table);
         drop(table);
         if parked {
+            #[cfg(all(test, not(loom)))]
+            probe::signalled();
             self.polling.notify_one();
         }
         returned
@@ -786,6 +804,8 @@ impl<T: Timer> Shared<T> {
         let parked = self.polling_parked(&table);
         self.rekey_told(table);
         if parked {
+            #[cfg(all(test, not(loom)))]
+            probe::signalled();
             self.polling.notify_one();
         }
     }
@@ -824,6 +844,8 @@ impl<T: Timer> Shared<T> {
         let polling = self.polling_parked(&table);
         self.rekey_told(table);
         if polling {
+            #[cfg(all(test, not(loom)))]
+            probe::signalled();
             self.polling.notify_one();
         }
     }
