@@ -259,9 +259,10 @@ fn host_tmp_takes_a_scratch_tree() -> Result<(), &'static str> {
 
 /// With `TMPDIR` unset or empty the replay makes its scratch tree under `/tmp`, so the case needs a
 /// host whose `/tmp` the replay takes. Where `host_tmp_takes_a_scratch_tree` reads that it refuses
-/// that `/tmp`, each round holds the replay to the refusal, with exit 1, its reason on standard error
-/// and no judge started, prints the reason behind `skipped:`, and asserts nothing of a scratch tree. A
-/// replay that takes a `/tmp` it has to refuse, or refuses one it has to take, fails the case.
+/// that `/tmp`, each round holds the replay to the refusal, with exit 1, nothing on standard output,
+/// its reason on standard error and no mark of a judge that reached its place, prints the reason
+/// behind `skipped:`, and asserts nothing of a scratch tree. A replay that takes a `/tmp` it has to
+/// refuse, or refuses one it has to take, fails the case.
 #[test]
 fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
     let tree = Tree::new(COPY);
@@ -284,7 +285,10 @@ fn an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp() {
                 (Some(1), "", refusal.as_str()),
                 "{set}"
             );
-            assert!(!tree.marked(".where").exists(), "{set}: no judge starts");
+            assert!(
+                !tree.marked(".where").exists(),
+                "{set}: a judge reached its place"
+            );
             eprintln!("skipped: the host's /tmp is not used: {reason}");
             continue;
         }

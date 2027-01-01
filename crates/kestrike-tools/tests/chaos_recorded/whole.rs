@@ -21,15 +21,13 @@
 //! `chaos-run-scenario` through the launcher with a new group of a delegated cgroup as its root.
 //! `systemd-run --user --scope -p Delegate=yes` gives the delegated cgroup. On a host whose
 //! service manager gives no delegated cgroup this case fails with the reason the scope did not
-//! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason. In a
-//! user namespace whose map holds one line that maps one user ID, everything root owns reads as
-//! another account's and the user's service manager is not reached: there a scope that does not
-//! open is no failure. The case reads `/proc/self/uid_map` ahead of the scope, prints one line
-//! that opens with `skipped:`, names that map and gives the reason, and replays no row. A
-//! directory of root's above the scratch root reads there as another account's too, and the
-//! scratch root is then refused ahead of the scope: the case takes that refusal as the reason. A
-//! scope that opens in such a namespace is replayed whole. The control case holds a second start
-//! in such a namespace to that line.
+//! open. With only `sh` on `PATH`, a control case checks for exit code 101 and that reason. One
+//! exception: the case reads `/proc/self/uid_map` ahead of the scope, and where the map holds one
+//! line that maps one user ID and the case's set-up fails, the case prints one line that opens
+//! with `skipped:`, gives the map's line and the reason, and replays no row. The set-up fails
+//! there in one of two ways: the scratch root's lineage is refused, which the case reads as a
+//! value ahead of the scope, or no scope opens. A scope that opens is replayed whole under every
+//! map. The control case holds a second start under a map of one user ID to that line.
 //! `the_harness_gives_each_recorded_whole_run_in_a_process_of_its_own` runs
 //! `chaos_harness::run::run_under` in a process of its own, a second start of this test
 //! executable, with `Root::open_directory` on a scratch directory that holds an empty
@@ -1102,21 +1100,42 @@ fn replayed(arm: &Arm<'_>) {
     assert_eq!((ran, sent), (rows, 10));
 }
 
-/// `one_user` is the one line of `/proc/self/uid_map`, its three fields a space apart, where the
-/// test process stands in a user namespace whose map holds one line that maps one user ID. It is
-/// `None` under every other map and where the file does not read.
-fn one_user() -> Option<String> {
-    let map = fs::read_to_string("/proc/self/uid_map").ok()?;
+/// `one_user_of` judges the text of a user ID map, as `/proc/<pid>/uid_map` holds it. It is the
+/// map's one line, its three fields a space apart, where the map holds one line that maps one user
+/// ID, and `None` for every other text.
+fn one_user_of(map: &str) -> Option<String> {
     let fields: Vec<&str> = map.split_whitespace().collect();
     (fields.len() == 3 && fields[2] == "1").then(|| fields.join(" "))
+}
+
+/// `one_user` is [`one_user_of`] the test process's own map, and `None` where the file does not
+/// read.
+fn one_user() -> Option<String> {
+    one_user_of(&fs::read_to_string("/proc/self/uid_map").ok()?)
+}
+
+/// The judgment of a map's text, held to three texts written out by hand in the kernel's form of
+/// three numbers a line, each ten columns wide. A map of one line that maps one user ID gives that
+/// line. The initial namespace's map, one line of the full range, gives none, and neither does a
+/// map of two lines whose first maps one user ID.
+#[test]
+fn a_map_is_of_one_user_alone_where_it_holds_one_line_that_maps_one_id() {
+    assert_eq!(
+        one_user_of("      2000       2000          1\n"),
+        Some("2000 2000 1".to_owned())
+    );
+    assert_eq!(one_user_of("         0          0 4294967295\n"), None);
+    assert_eq!(
+        one_user_of("         0       1000          1\n         1     100000      65536\n"),
+        None
+    );
 }
 
 #[test]
 fn the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup() {
     let alone = one_user();
-    // `Scope::open` takes the scratch root, which panics where its lineage is refused. In a
-    // namespace of one user ID that refusal is a reason no scope opened, so the case reads it as a
-    // value first.
+    // `Scope::open` takes the scratch root, which panics where its lineage is refused. Under a map
+    // of one user ID that refusal is a set-up that failed, so the case reads it as a value first.
     let opened = match &alone {
         Some(_) => judgment(Path::new(env!("CARGO_TARGET_TMPDIR"))).and_then(|_| Scope::open()),
         None => Scope::open(),
@@ -1136,15 +1155,16 @@ fn the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup() {
 const DELEGATED: &str = "chaos_recorded::whole::\
                          the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup";
 
-/// A second start of the delegated case with only `sh` on its search path opens no scope. Outside
-/// a user namespace that maps one user ID alone it ends at exit code 101 with the reason. In such
-/// a namespace it prints the line of a case that is not run, with the map's line, and passes. The
-/// case holds a second start in the test process's own namespace to the arm that its map names.
-/// From outside such a namespace it also holds a second start that `unshare` puts into a namespace
-/// of the test's user alone to the printed line, on a host that starts one for that user. The
-/// reason behind that line is the host's: where a directory of root's stands above the scratch
-/// root, it reads in that namespace as another account's and the scratch root is refused ahead of
-/// the scope.
+/// A second start of the delegated case with only `sh` on its search path opens no scope. Under
+/// a map of one user ID it prints the line of a case that is not run, with the map's line and a
+/// reason, on standard error, and passes; under every other map it ends at exit code 101 with
+/// the reason. The case holds a second start in the test process's own namespace to the arm that
+/// its map names. Where that map is not of one user ID, it also holds a second start that
+/// `unshare` puts into a namespace of the test's user alone to the printed line, on a host that
+/// starts one for that user. The reason behind that line is the host's, so the case asks only
+/// that it is not empty: where a directory above the scratch root belongs to an account that the
+/// map leaves out, the scratch root is refused ahead of the scope, and otherwise `systemd-run`
+/// does not start.
 #[test]
 fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
     let search = std::env::var_os("PATH").expect("the test process has a search path");
@@ -1193,13 +1213,23 @@ fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
         }
     });
     fs::remove_dir_all(&folder).expect("the scratch directory is removed");
-    let not_run = |said: &str, code: Option<i32>, map: &str, reason: &str| {
+    // The line of a case that is not run stands on a line of its own on standard error, and the
+    // reason behind it is not empty.
+    let not_run = |said: &str, stderr: &[u8], code: Option<i32>, map: &str, reason: &str| {
         assert_eq!(code, Some(0), "{said}");
-        let line = format!(
+        let head = format!(
             "skipped: the test process stands in a user namespace whose map holds one user ID \
-             alone ({map}), and no delegated cgroup opened there, so no row ran: {reason}"
+             alone ({map}), and no delegated cgroup opened there, so no row ran: "
         );
-        assert!(said.contains(&line), "{said}");
+        let stderr = String::from_utf8_lossy(stderr);
+        let given = stderr
+            .lines()
+            .find_map(|line| line.strip_prefix(head.as_str()))
+            .unwrap_or_else(|| panic!("no line of standard error opens with {head:?}: {said}"));
+        assert!(
+            given.starts_with(reason) && !given.trim().is_empty(),
+            "the line gives no reason, or another than {reason:?}: {said}"
+        );
         assert!(
             said.contains("test result: ok. 1 passed; 0 failed"),
             "{said}"
@@ -1209,6 +1239,7 @@ fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
     match &alone {
         Some(map) => not_run(
             said,
+            &ran.output.stderr,
             ran.output.status.code(),
             map,
             "systemd-run does not start: ",
@@ -1226,7 +1257,13 @@ fn the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run() {
     }
     if let Some(ran) = apart.flatten() {
         let map = format!("{user} {user} 1");
-        not_run(&ran.shown, ran.output.status.code(), &map, "");
+        not_run(
+            &ran.shown,
+            &ran.output.stderr,
+            ran.output.status.code(),
+            &map,
+            "",
+        );
     }
 }
 

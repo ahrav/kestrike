@@ -10,22 +10,26 @@ are.
 
 The case of the delegated cgroup,
 `chaos_recorded::whole::the_built_harness_gives_each_recorded_whole_run_under_a_delegated_cgroup`,
-is told as not run where, and only where, its test process stands in a
-user namespace whose map holds one line that maps one user ID and no
-scope opens there. It reads `/proc/self/uid_map` ahead of the scope and
-prints one line that opens with `skipped:`, gives the map's line and the
-reason, and replays no row. A scope that opens in such a namespace is
-replayed whole. Under every other map a host that gives no delegated
-cgroup fails the case, as before, and
+is told as not run where, and only where, the map of its test process's
+user IDs holds one line that maps one user ID and the case's set-up
+fails. It reads `/proc/self/uid_map` ahead of the scope and prints one
+line that opens with `skipped:`, gives the map's line and the reason, and
+replays no row. The set-up fails there in one of two ways, and the reason
+says which: the lineage of the scratch root is refused, or no scope
+opens. A scope that opens is replayed whole under every map. Under every
+other map a host that gives no delegated cgroup fails the case, as
+before, and
 `the_delegated_case_fails_on_a_search_path_that_holds_no_systemd_run`
-holds both arms. This choice was ruled in the owner's place. Reason: in
-such a namespace everything root owns reads as another account's and the
-user's service manager is not reached, so the failure says nothing about
-the change under test; the map is a fact the kernel states, and the rule
-needs no setting that a lane could set or forget. A host outside such a
-namespace that lacks a user service manager still fails, so the recorded
-whole runs are not lost in silence where they can run. The lane in which
-the case has to run to its end is the `workspace` job's suite.
+holds both arms. This choice was ruled in the owner's place. Reason: a
+map of one user ID is the state in which the case failed on right code.
+There an account that the map leaves out reads as another account's, and
+the user's service manager was not reached. The map proves neither, so
+the line is printed only where the set-up failed as well; the map is a
+fact the kernel states, and the rule needs no setting that a lane could
+set or forget. A host under another map that lacks a user service manager
+still fails, so the recorded whole runs are not lost in silence where
+they can run. The lane in which the case has to run to its end is the
+`workspace` job's suite.
 
 The two cases of `/tmp` read it by the rule of the tool each starts.
 `chaos_receipt_replay::runs::an_unset_or_empty_tmpdir_puts_the_scratch_tree_under_tmp`
@@ -64,8 +68,8 @@ or `/home` that a case does not read found one:
 `red_green::children::an_unset_or_empty_temporary_directory_is_tmp` read
 the mode of `/tmp` and not its owner, and now reads both.
 
-What it costs: a run of the target inside a user namespace that maps one
-user ID alone shows nothing about the recorded whole runs under a
+What it costs: a run of the target in which the delegated case prints
+its line shows nothing about the recorded whole runs under a
 delegated cgroup, and on a host whose `/tmp` the tools refuse the two
 cases of `/tmp` show the refusal and not the placement of a scratch tree.
 [The CI guide](../agents/ci.md#fast-tier) lists what each case reads and
