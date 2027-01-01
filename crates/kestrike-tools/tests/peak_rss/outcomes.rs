@@ -69,11 +69,12 @@ fn noisy(dir: &Path) -> std::path::PathBuf {
     program
 }
 
+/// `listed` is what `program` lists for `words`, parsed. The program runs through [`bounded`] under
+/// [`LIMIT`], so a program that never returns fails its case there.
 fn listed(program: &Path, words: &[&str], source: &str) -> Vec<(String, Vec<String>)> {
-    let out = Command::new(program)
-        .args(words)
-        .output()
-        .expect("the program lists");
+    let mut listing = Command::new(program);
+    listing.args(words);
+    let out = bounded(listing, LIMIT);
     assert!(out.status.success(), "{out:?}");
     let header = format!("     Running unittests noisy.rs ({})\n", program.display());
     let text = header + &String::from_utf8(out.stdout).expect("a listing is UTF-8");
