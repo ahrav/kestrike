@@ -1880,30 +1880,83 @@ fn a_panic_under_the_block_sets_the_mask_back() {
     assert!(!before, "the test thread starts with SIGHUP unblocked");
 }
 
-/// A wait whose cutoff has passed reads the leader's state once and returns at once, whatever budget a
-/// fresh clock would grant, so a budget counted from an earlier reading adds no time back. A wait
-/// consults its `ended` predicate behind each read that leaves time and ahead of the pause that
-/// follows, so a wait that returns with the predicate unconsulted made one read and no pause. The
-/// case holds the return to that and to no count of seconds: beside other cases the one read has
-/// taken more than a second. The predicate ends a wait that consults it, and the child sleeps an
-/// hour, so that it outlasts its start and the read.
+/// The times the calling thread has given up its processor to wait, as the kernel counts them. A
+/// sleep of the thread raises the count. A thread that the host takes off its processor while it
+/// can run is counted apart, so the count stands still across code that makes no call that waits.
+fn waits() -> i64 {
+    let mut usage = std::mem::MaybeUninit::<libc::rusage>::zeroed();
+    // SAFETY: `usage` is writable, aligned storage for one `rusage`, and a zero return means
+    // `getrusage` filled it.
+    let usage = unsafe {
+        assert_eq!(libc::getrusage(libc::RUSAGE_THREAD, usage.as_mut_ptr()), 0);
+        usage.assume_init()
+    };
+    usage.ru_nvcsw
+}
+
+/// A wait whose cutoff has passed reads the leader's state once, pauses at no point and returns
+/// what it read, whatever budget a fresh clock would grant, so a budget counted from an earlier
+/// reading adds no time back. The case holds the return to counts and to no count of seconds:
+/// beside other cases the one read has taken more than a second.
+///
+/// The counts are taken on `left_while`, the wait that `leader_left_by` runs, given the time
+/// left to the cutoff and the read of `/proc` as `leader_left_by` gives them, with the read
+/// counted. A pause is a sleep of the calling thread, so the case reads [`waits`] at the entry,
+/// at the start and the end of the read, and at the return: a rise ahead of the read or behind
+/// it is a pause there, and the read's own waits in the kernel stay out of both. The counted
+/// call follows a first call of the same code, so that no page of it is brought in under the
+/// count. The leader runs, so the passed cutoff alone ends the wait.
+///
+/// `leader_left_by` itself then answers `Running` for that leader with its predicate
+/// unconsulted: a wait that consults `ended` went on past its first read. The case ends the
+/// leader and holds it unreaped, where `leader_left_by` answers `Exited`: that answer comes from
+/// a read alone, and a wait that answers a passed cutoff with no read says `Running`.
 #[test]
 fn a_wait_to_a_passed_cutoff_returns_at_once() {
-    use std::os::unix::process::CommandExt;
-    let mut child = Command::new("sleep")
-        .arg("3600")
-        .process_group(0)
-        .spawn()
-        .expect("the child starts");
+    let mut child = group_leader("exec sleep 3600");
+    let (pid, own) = (child.id(), std::process::id());
     let cutoff = Instant::now().checked_sub(Duration::from_secs(1));
+    let counted = || {
+        let reads = std::cell::Cell::new(0);
+        let read = std::cell::Cell::new(None);
+        let consulted = std::cell::Cell::new(false);
+        let ended = || {
+            consulted.set(true);
+            true
+        };
+        let entered = waits();
+        let state = super::left_while(&super::until(cutoff), PAUSE, &ended, || {
+            let began = waits();
+            reads.set(reads.get() + 1);
+            let state = super::leader_under(Path::new("/proc"), pid, own);
+            read.set(Some((began, waits())));
+            state
+        });
+        let returned = waits();
+        let (began, done) = read.get().expect("the wait reads the leader");
+        let pauses = (began - entered, returned - done);
+        (state.ok(), reads.get(), pauses, consulted.get())
+    };
+    let _ = counted();
+    let counts = counted();
     let consulted = std::cell::Cell::new(false);
-    let state = super::leader_left_by(child.id(), cutoff, PAUSE, &|| {
+    let ended = || {
         consulted.set(true);
         true
-    });
+    };
+    let running = super::leader_left_by(pid, cutoff, PAUSE, &ended);
     child.kill().expect("the child is killed");
+    let held = waitable(libc::pid_t::try_from(pid).expect("a process id"), true);
+    let exited = super::leader_left_by(pid, cutoff, PAUSE, &ended);
     child.wait().expect("the child is reaped");
-    assert_eq!(state.expect("the state reads"), super::Leader::Running);
+    assert_eq!(
+        counts,
+        (Some(super::Leader::Running), 1, (0, 0), false),
+        "the state, the reads, the pauses ahead of the read and behind it, and the predicate"
+    );
+    assert_eq!(running.expect("the state reads"), super::Leader::Running);
+    assert_eq!(held, Some(true), "the case holds the ended leader unreaped");
+    assert_eq!(exited.expect("the state reads"), super::Leader::Exited);
     assert!(
         !consulted.get(),
         "the wait went on past its first read of a passed cutoff"
