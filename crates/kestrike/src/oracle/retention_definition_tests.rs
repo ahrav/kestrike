@@ -9,6 +9,7 @@ use super::action::ActionKind;
 use super::checker::check;
 use super::golden::{J, K};
 use super::history::History;
+use super::ids::Tenure;
 use super::obligation::Obligation;
 use super::retention_alphabet::{each, each_edit};
 use super::retention_definition::{
@@ -19,6 +20,7 @@ use super::retention_notation::{Step, line, rows, steps, stored};
 use super::row::Row;
 use super::verdict::{Verdict, Violation};
 use std::collections::HashSet;
+use std::panic::catch_unwind;
 
 /// The definition's word on both keys: the first key that fails gives the fault.
 fn defined(rows: &[Row]) -> Option<Fault> {
@@ -175,6 +177,39 @@ fn a_mark_of_another_operation_makes_no_history() {
         }
     }
     assert!(rows(&steps("A1 0<A 0'T<0")).is_none());
+}
+
+#[test]
+fn a_mark_that_another_one_overwrites_or_behind_a_closing_token_is_refused() {
+    let overwrites = "a mark overwrites another one";
+    let refused = [
+        ("A1w? 0<A!? A2? 1<A T<1 rA", overwrites),
+        ("A1ww", overwrites),
+        ("A1??", overwrites),
+        ("A1?!", overwrites),
+        ("A1~~", overwrites),
+        ("0<A++", overwrites),
+        ("m@5@5", overwrites),
+        ("A1@-@5", overwrites),
+        ("A1<5<9", overwrites),
+        ("(1x1? )1!", "a mark behind a closing token"),
+    ];
+    for (history, text) in refused {
+        let panic = catch_unwind(|| steps(history)).expect_err(history);
+        let said = panic.downcast::<String>().expect(history);
+        assert!(said.contains(text), "{history}: {said}");
+    }
+}
+
+#[test]
+fn the_mark_of_a_tenure_ahead_of_a_capture_stands_in_its_row() {
+    let history = "A1 0<A T<0 0'1<A";
+    let steps = steps(history);
+    assert_eq!(line(&steps), history);
+    let rows = rows(&steps).expect(history);
+    let captures = rows.iter().filter(|row| row.kind == ActionKind::Captured);
+    let tenures: Vec<_> = captures.map(|row| row.tenure).collect();
+    assert_eq!(tenures, [None, Some(Tenure::INITIAL)]);
 }
 
 #[test]
