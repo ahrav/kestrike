@@ -3858,16 +3858,16 @@ campaign file's fields and the schedule, statistics, pacing, recovery and
 campaign safety rules. `bash scripts/tool.sh hit-gate check` lists what keeps
 the committed protocol from passing. A campaign on an unsupported row is
 research evidence and credits no obligation. The client prints the line that
-opens `observe: hit-gate samples` once its drive has ended and the samples
-file is written and synced. Under an observer log the lane appends the line to
-the log and copies the appended event into the case's `observed` list of the
-lane receipt. That entry is the relay's observation: its `monotonic_ns` and
-`wall_diagnostic` are the lane host's clocks, read as the lane appends the
-line, and they date that append. The run's client windows come from the
-samples file, whose sample times are offsets on the client's run clock. The
-lane host's clocks and the client's run clock share no zero, so neither time
-is subtracted from the other. The entry dates no window's end, no arrival at a
-collector and no reading by a person.
+opens `observe: hit-gate samples` once the measured open-loop phase of its
+drive has ended and the samples file is written and synced. Under an observer
+log the lane appends the line to the log and copies the appended event into
+the case's `observed` list of the lane receipt. That entry is the relay's
+observation: its `monotonic_ns` and `wall_diagnostic` are the lane host's
+clocks, read as the lane appends the line, and they date that append. The
+run's client windows come from the samples file, whose sample times are
+offsets on the client's run clock. The lane host's clocks and the client's run
+clock share no zero, so neither time is subtracted from the other. The entry
+dates no window's end, no arrival at a collector and no reading by a person.
 
 A row of the product's own owner on one device is measured by hand, with the
 binary `kestrike-measure` under `KESTRIKE_CELL_OWNER=product`.
