@@ -1,0 +1,25 @@
+# 2027-01-01. An INVALIDATED takes part in its peer's pacing turn, and the owner's reply cursor does not yield behind a send that took nothing
+
+- In `ServeCore` (`crates/kestrike/src/net/serve.rs`) an INVALIDATED takes
+  part in its peer's pacing turn as a PARKED answer does. Reason: the owner
+  keeps one that a full ring refused and offers it again behind each send,
+  so a backlog of them took every token ahead of the peer's ready frame.
+- Behind a prefix of replies alone the next poll stages requests first only
+  for a frame of a peer with no INVALIDATED of its own among the frames the
+  send left. The other side, that another peer's frame still leads, is held by
+  `kept_answers_and_another_peer_s_data_share_a_transport_that_takes_one_datagram_a_turn`.
+- An ERROR reply, a replay and a PUT reply stay outside the turn: each
+  answers one frame of the peer, so the owner refills no backlog of them;
+  `crates/kestrike/src/net/read_answer_tests.rs` holds that rule.
+- The reply cursor does not yield behind a send that took nothing. Reason,
+  a walk with the yield: A and B each have a reply queued, and the
+  transport takes one frame in each odd poll and none in each even one, for
+  no peer's cause. Poll 1 stages A, B and takes A; poll 2 stages B, A and
+  takes none, and the yield moves the cursor to A; poll 3 stages A, B and
+  takes A. B never leaves; without the yield B leaves in poll 3.
+- The sender sees a count and no cause, so a transport that stops at one
+  destination holds back the other peers' replies; that and the data
+  round's cursor are left to a change of its own, in which the transport
+  says why a take was short. The burst transport stops for no destination.
+
+This replaces no decision.

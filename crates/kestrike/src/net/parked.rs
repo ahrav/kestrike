@@ -201,8 +201,9 @@
 //!   bound that remains is the pacer's own. Where it
 //!   frees fewer tokens inside a reader's ladder than the peer's ready
 //!   request frames and its parked GETs' answers both need there, one of
-//!   them ends by its reader's wait on a healthy owner. A reply of another
-//!   kind takes no part in the turn: it takes its token in its ring's
+//!   them ends by its reader's wait on a healthy owner. An INVALIDATED
+//!   takes part in the turn as an answer does, and a reply of any other
+//!   kind takes no part in it: it takes its token in its ring's
 //!   order, ahead of an answer queued behind it, a frame that was owed
 //!   the token stays owed the next, and a frame that finds no token behind
 //!   such a reply is owed the next one where the last of the peer's

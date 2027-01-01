@@ -1395,64 +1395,6 @@ fn an_invalidate_whose_session_was_replaced_takes_no_place_in_its_peer_s_reply_r
     });
 }
 
-/// Two peers on two links, at reply rings of one. Peer 1's first INVALIDATED leaves, the second, which the owner kept, takes its place in the ring, and from there peer 1's link takes no frame: one poll offers that INVALIDATED and leaves it in the ring. Peer 0, whose link takes each frame it is offered, then sends two INVALIDATEs, and one page write acknowledges both, so its ring takes the first INVALIDATED and the owner keeps the second. Both are looked for on peer 0's link through the turns of `max_wait_us`, the longest the owner lets a request run, which stands for the deadline of peer 0's caller: an INVALIDATE names none on the wire. It rejects an owner whose reply round starts each batch at the reply the last send left, so that a transport that takes a prefix is offered peer 1's reply ahead of peer 0's in every batch and takes neither.
-#[test]
-fn a_peer_whose_link_takes_no_frame_holds_back_no_other_peer_s_invalidated() {
-    use crate::net::owner_drain_tests::wire_invalidate_over;
-    use crate::net::owner_tests::key;
-    use crate::storage::store_tests::record;
-    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
-        let ((_store, mut client), blocked) = keep_answers(&mut scene, 2);
-        scene.turns(1);
-        assert_eq!(
-            (
-                invalidated(&left_toward(&mut scene, 1)),
-                scene.owner.serve.replies_full(PeerId(1)),
-                scene.owner.kept_invalidated().len()
-            ),
-            (vec![blocked[0].1.request], true, 0),
-            "premise: peer 1's first INVALIDATED left, and the kept one took its place in the ring"
-        );
-        set_refusing(&scene, 1, true);
-        let offered = refused(&scene, 1);
-        scene.turns(1);
-        assert_eq!(
-            refused(&scene, 1) - offered,
-            1,
-            "premise: one poll offers peer 1's INVALIDATED, and its link takes no frame"
-        );
-        let pages = record().pages;
-        let names = (2..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
-        let asked: Vec<u64> = (1..=2)
-            .zip(names.skip(blocked.len()))
-            .map(|(slot, name)| wire_invalidate_over(&mut scene, 0, slot, name, (3, 5)).request)
-            .collect();
-        let mut acknowledged = Vec::new();
-        (scene.owner)
-            .cover_pending(&mut client, &mut acknowledged, 0)
-            .unwrap();
-        assert_eq!(
-            (acknowledged.len(), scene.owner.kept_invalidated().len()),
-            (2, 1),
-            "premise: one page write acknowledges peer 0's two entries, and the owner keeps its second INVALIDATED"
-        );
-        let (start, before) = (scene.turn, refused(&scene, 1));
-        let deadline = start + ONE_REPLY_RING.serve.max_wait_us / 100;
-        let mut left = Vec::new();
-        while scene.turn < deadline && left.len() < asked.len() {
-            scene.turns(1);
-            left.extend(invalidated(&left_toward(&mut scene, 0)));
-        }
-        assert_eq!(
-            (left, left_toward(&mut scene, 1)),
-            (asked, vec![]),
-            "each INVALIDATED of peer 0 leaves ahead of its deadline while peer 1's link takes no frame; {} turns ran, and peer 1's link refused {} sends in them",
-            scene.turn - start,
-            refused(&scene, 1) - before
-        );
-    });
-}
-
 /// [`ONE_REPLY_RING`] under a pacer that holds one token of a peer and gains one in each turn of 100 us.
 fn one_token_a_turn() -> OwnerConfig {
     let serve = ServeConfig {
@@ -1531,6 +1473,95 @@ fn an_invalidated_that_stands_aside_for_a_ready_get_leaves_on_the_token_behind_i
                 0
             ),
             "the last INVALIDATED stands aside once for the DATA and leaves in the turn behind it, and no reply is lost"
+        );
+    });
+}
+
+/// The first reply keeps the first place until a send takes it. Two peers at reply rings of one each hold one INVALIDATED in the ring and one with the owner, so each has a reply queued at every poll, under the fixture's pacer of 64 tokens. The transport takes one datagram of the first poll, none of the second and one of the third, for a cause that names no peer. The first poll sends peer 0's first INVALIDATED; the second stages peer 1's first and then peer 0's second and sends nothing; the third sends peer 1's first, which led both batches. It rejects an owner whose reply cursor leaves a reply that led a batch of which the send took nothing: its third poll sends peer 0's second INVALIDATED, and under such takes peer 1's never leaves.
+#[test]
+fn a_reply_that_led_a_send_that_took_nothing_keeps_the_first_place() {
+    use crate::net::owner_drain_tests::wire_invalidate_over;
+    use crate::net::owner_tests::key;
+    use crate::net::put_tests::fenced_coverage;
+    use crate::storage::store_tests::record;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let pages = record().pages;
+        let mut names = (2..=u8::MAX).filter(|&n| page_of(&key(n), pages) == 0);
+        let mut asked = [Vec::new(), Vec::new()];
+        for peer in [0, 1] {
+            for (slot, name) in (1..=2).zip(names.by_ref()) {
+                let frame = wire_invalidate_over(&mut scene, peer, slot, name, (3, 5));
+                asked[peer].push(frame.request);
+            }
+        }
+        let mut acknowledged = Vec::new();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        let polls = [1, 0, 1].map(|room| {
+            scene.owner.transport.room = Some(room);
+            scene.turns(1);
+            [0, 1].map(|peer| invalidated(&left_toward(&mut scene, peer)))
+        });
+        assert_eq!(
+            polls,
+            [
+                [vec![asked[0][0]], vec![]],
+                [vec![], vec![]],
+                [vec![], vec![asked[1][0]]]
+            ],
+            "the INVALIDATED each poll sends, by peer: peer 1's first leaves in the third poll, behind the send that took nothing"
+        );
+    });
+}
+
+/// A request frame that the send leaves behind its peer's INVALIDATED, which the send left as well, does not lead the next poll. Peer 1's GET has its DATA ready and unsent, behind two sends that took nothing, when one page write queues its INVALIDATED and peer 0's GET, whose grant lies one above the session's window, draws an ERROR reply. The transport then takes one datagram a poll. The first batch holds the ERROR, the INVALIDATED and the DATA, and the send takes the ERROR alone; the second poll sends the INVALIDATED and the third the DATA. It rejects an owner that stages requests first behind a prefix of replies alone though the batch held an INVALIDATED: its second poll sends the DATA ahead of the INVALIDATED that stood ahead of it.
+#[test]
+fn a_request_frame_the_send_leaves_behind_an_invalidated_it_left_too_does_not_lead_the_next_poll() {
+    use crate::net::owner_drain_tests::wire_invalidate_over;
+    use crate::net::owner_tests::key;
+    use crate::net::put_tests::fenced_coverage;
+    use crate::storage::store_tests::record;
+    scene_with(ONE_REPLY_RING, &PRINCIPALS, |mut scene| {
+        let store = crate::storage::store_tests::seeded_under(scene.owner.tenure());
+        let (fencing, mut client) = fenced_coverage(&store, scene.owner.tenure());
+        scene.owner.install_coverage(fencing).unwrap();
+        let name = (2..=u8::MAX).find(|&n| page_of(&key(n), record().pages) == 0);
+        let asked = wire_invalidate_over(&mut scene, 1, 1, name.unwrap(), (3, 5)).request;
+        let get = scene.get(1, request(0, 8), 1);
+        scene.inject(1, &get);
+        for _ in 0..2 {
+            scene.owner.transport.room = Some(0);
+            scene.turns(1);
+        }
+        let refused = Header {
+            grant: ONE_REPLY_RING.caps.window + 1,
+            ..scene.get(0, request(0, 8), 1)
+        };
+        scene.inject(0, &refused);
+        let mut acknowledged = Vec::new();
+        (scene.owner)
+            .cover_pending(&mut client, &mut acknowledged, 0)
+            .unwrap();
+        let polls = [(); 3].map(|()| {
+            scene.owner.transport.room = Some(1);
+            scene.turns(1);
+            let left = [0, 1].map(|peer| left_toward(&mut scene, peer));
+            let left = left.iter().flatten();
+            left.map(|(header, _)| (header.kind, header.request))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(
+            polls,
+            [
+                vec![(Kind::Error, refused.request)],
+                vec![(Kind::Invalidated, asked)],
+                vec![(Kind::Data, get.request)]
+            ],
+            "the frame each poll sends: the INVALIDATED that the first send left leaves ahead of the DATA that stood behind it"
         );
     });
 }

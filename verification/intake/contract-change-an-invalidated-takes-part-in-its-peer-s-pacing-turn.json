@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-an-invalidated-takes-part-in-its-peer-s-pacing-turn",
+  "kind": "contract-change",
+  "changed": "One item of crates/kestrike/src/net/serve.rs that verification/models/links.json cites for tla/Identity.tla: ServeCore::settle, cited for the action Unbind. In its walk over the frames that the send left, the guard of the arm that leaves a peer's pacing turn as it stands no longer holds for an INVALIDATED, so an INVALIDATED that the send left gives the turn back as a PARKED answer does. And behind a prefix of replies alone settle has the next poll stage requests first only where the send left a request frame of a peer with no INVALIDATED of its own among the frames it left; before, any request frame that it left sufficed. Both stand outside the loop over the prefix that the send took. The row of Unbind records the item's new digest, and its note stands as it was. ServeCore::stage_reply, which counts an INVALIDATED with the PARKED answers in the turn, is an item that no row cites. No invariant of verification/obligations.json changes, and no rule text and no model changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The row pairs the model's Unbind with Namespace::unbind and its callers, and for settle with the loop over the prefix that the send took, where a sent reply or a sent ERROR frees its request's wire binding; its note adds that settle puts a GET of one fragment at the end of the core's list by age. That loop has no changed line, so the pairing stands and the note is as it was. The model holds no staging order and no pacing turn: which of a peer's frames takes its next pacing token, and whether a poll stages replies or requests first, are outside it, and the cases of crates/kestrike/src/net/owner_reply_round_tests.rs hold them."
+  }
+}
