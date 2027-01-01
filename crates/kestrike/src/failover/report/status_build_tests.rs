@@ -680,8 +680,8 @@ fn silent_shards(
 }
 
 /// Forty shards outside the served class in one zone keep thirty-two rows, oldest first and then by shard, and
-/// count eight omitted; a row's age counts from the first tick that observed the shard in its class and restarts
-/// when the class changes.
+/// count eight omitted. The returned row buffer takes the same space as at the row limit. A row's age counts
+/// from the first tick that observed the shard in its class and restarts when the class changes.
 #[test]
 fn forty_shards_outside_the_served_class_keep_thirty_two_rows_oldest_first() {
     let hosts = [host_view(
@@ -690,17 +690,18 @@ fn forty_shards_outside_the_served_class_keep_thirty_two_rows_oldest_first() {
         Some(reported(11, vec![])),
     )];
     let mut memory = Memory::default();
-    build(&hosts, &silent_shards(1..=20), &mut memory, &wide(), 100);
+    let full = build(&hosts, &silent_shards(21..=52), &mut memory, &wide(), 100);
     let all = silent_shards(1..=40);
     let part = build(&hosts, &all, &mut memory, &wide(), 300);
     assert_eq!((part.rows.len(), part.omitted), (MAX_ROWS, 8));
+    assert_eq!(part.rows.capacity(), full.rows.capacity());
     assert_eq!(part.classes[at_code(CLASSES, Class::Silent)], 40);
     let order: Vec<(u64, u32)> = (part.rows.iter())
         .map(|row| (row.age_us, row.shard.get()))
         .collect();
-    let expected: Vec<(u64, u32)> = (1..=20)
+    let expected: Vec<(u64, u32)> = (21..=40)
         .map(|n| (200, n))
-        .chain((21..=32).map(|n| (0, n)))
+        .chain((1..=12).map(|n| (0, n)))
         .collect();
     assert_eq!(order, expected);
     let mut changed = all;
@@ -711,6 +712,28 @@ fn forty_shards_outside_the_served_class_keep_thirty_two_rows_oldest_first() {
     assert_eq!(blocked, None, "a new class restarts the age");
     assert_eq!(part.classes[at_code(CLASSES, Class::Blocked)], 1);
     assert_eq!(part.omitted, 8);
+}
+
+/// A full batch displaces the first rows. Eight still older shards then enter the result, ahead of a tail of
+/// new exceptions that count as omitted.
+#[test]
+fn older_shards_still_enter_after_a_full_batch_replaces_the_first_rows() {
+    let (mut memory, bounds) = (Memory::default(), wide());
+    build(&[], &silent_shards(97..=104), &mut memory, &bounds, 100);
+    build(&[], &silent_shards(65..=104), &mut memory, &bounds, 200);
+    let part = build(&[], &silent_shards(1..=120), &mut memory, &bounds, 300);
+
+    let rows: Vec<_> = part
+        .rows
+        .iter()
+        .map(|row| (row.shard.get(), row.age_us))
+        .collect();
+    let expected: Vec<_> = (97..=104)
+        .map(|n| (n, 200))
+        .chain((65..=88).map(|n| (n, 100)))
+        .collect();
+    assert_eq!(rows, expected);
+    assert_eq!(part.omitted, 88);
 }
 
 /// The volume-record gauges, a reclaim outcome and a `Closed` cause each count once under their own name: the v3

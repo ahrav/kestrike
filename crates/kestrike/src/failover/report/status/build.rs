@@ -45,6 +45,7 @@
 //! - The [`Memory`] also keeps, per stale host and shard, the loop time of the last tick whose fresh report showed
 //!   its claim. The stale age ends at that time.
 
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::MAX_ROWS;
@@ -258,12 +259,20 @@ pub struct Builder<'a> {
     unlisted: bool,
     unread: bool,
     uncounted: bool,
-    rows: Vec<ExceptionRow>,
     /// The highest attempt counter, generation and next LSN over the shard records read, `None` before the first.
     highest: Option<Highest>,
     /// Recorded pairs and the pair caps summed over the active volumes.
     pairs_used: u64,
     pairs_limit: u64,
+}
+
+fn rank(row: &ExceptionRow) -> (Reverse<u64>, Shard) {
+    (Reverse(row.age_us), row.shard)
+}
+
+fn keep_oldest(rows: &mut Vec<ExceptionRow>) {
+    rows.sort_by_key(rank);
+    rows.truncate(MAX_ROWS);
 }
 
 /// `Highest` tracks the maximum attempt counter, generation, and next LSN across the shard records a tick reads.
@@ -427,7 +436,6 @@ impl<'a> Builder<'a> {
             unlisted: false,
             unread: false,
             uncounted: false,
-            rows: Vec::new(),
             highest: None,
             pairs_used: 0,
             pairs_limit: 0,
@@ -541,7 +549,7 @@ impl<'a> Builder<'a> {
             self.carry_stale(status.shard);
         }
         if excepted {
-            self.rows.push(ExceptionRow {
+            self.exception(ExceptionRow {
                 shard: status.shard,
                 class,
                 standby,
@@ -613,6 +621,27 @@ impl<'a> Builder<'a> {
         }));
         self.stale(record);
         class
+    }
+
+    /// On overflow the first `MAX_ROWS` rows are in report order. Their last rank is the cutoff for the
+    /// incoming batch: a later row at or beyond it already has `MAX_ROWS` predecessors. Each full batch
+    /// competes with that prefix for the next one.
+    fn exception(&mut self, row: ExceptionRow) {
+        let rows = &mut self.part.rows;
+        if rows.len() < MAX_ROWS {
+            rows.push(row);
+            return;
+        }
+        if self.part.omitted == 0 {
+            rows.sort_by_key(rank);
+        }
+        count_one(&mut self.part.omitted);
+        if rank(&row) < rank(&rows[MAX_ROWS - 1]) {
+            rows.push(row);
+            if rows.len() == 2 * MAX_ROWS {
+                keep_oldest(rows);
+            }
+        }
     }
 
     fn unfenced(&self, shard: Shard, record: &ShardRecord) -> bool {
@@ -857,11 +886,10 @@ impl<'a> Builder<'a> {
             standing.retain(|_, stood| stood.stands(part.tick));
         }
         part.events = self.memory.events;
-        self.rows
-            .sort_by_key(|row| (core::cmp::Reverse(row.age_us), row.shard));
-        part.omitted = self.rows.len().saturating_sub(MAX_ROWS) as u32;
-        self.rows.truncate(MAX_ROWS);
-        part.rows = self.rows;
+        if part.omitted == 0 || part.rows.len() > MAX_ROWS {
+            keep_oldest(&mut part.rows);
+        }
+        part.rows.shrink_to(MAX_ROWS);
         self.stale.extend(self.unread_stale);
         let dwelled = (self.stale.values())
             .map(|claim| claim.seen.saturating_sub(claim.since))
