@@ -925,9 +925,14 @@ several that follow one another (below). The window counts statuses and no time:
 94 statuses span 93 intervals, 930 s at the default tick of 10 s (`tick_us`), a tick can overrun and a status can
 be skipped. It is a working value, taken from the loop's own bounds at the default times: the ticks that the loss
 stage's bound holds, 90 (three times `detach_settle_us` by `tick_us`), plus the loss run's count, 2
-(`loss_ticks`), plus one tick for the clock's two readings, plus one. Every schedule in which a running loop
-withdraws the attempt by those bounds leaves 93 statuses or fewer that count the receipt, so the row stays silent
-on each of them and fires on the first status that such a loop cannot leave. A zone that sets `tick_us`,
+(`loss_ticks`), plus one tick for the clock's two readings, plus one. A running loop that withdraws the attempt
+on a clean schedule leaves 93 statuses or fewer that count the receipt: its ticks come on time, the run of healthy
+readings of the active volume breaks at most once at the bound, and the actuation that withdraws succeeds. The
+row stays silent on each such schedule and fires on the first status beyond them. That is no bound on every run
+that withdraws in the end: each reading of the active volume that is not available on a complete view starts the
+run of healthy readings again (`Healthy::read` in `failover/zone_loop/replace.rs`), and a withdrawal whose
+actuation fails comes a tick later, so such a run can count the receipt on 94 statuses or more and raise the
+ticket ahead of its own withdrawal. A zone that sets `tick_us`,
 `detach_settle_us` or `loss_ticks` restates the window as the stage's ticks plus the loss run plus two. A status
 under the warm-up hold, the zone host hold or the operator hold is held and
 moves the run neither way, and so is a status that counts none while `zones.flags.store` reads false. A status
@@ -976,15 +981,19 @@ its row is `replacement-held` and its procedure step 1; where each status of its
 three holds, which the row's `guard` holds: a hold pauses the row and does not stop every write of a receipt,
 since under the zone host hold and the operator hold the loop still writes the start of a held receipt and the
 latch of a due hold for a shard of shared reach and advances no other replacement there (`fn replacements`),
-and for a shard record of single reach it still claims a replacement, which writes the receipt at `Open` with
-its `judged:` line, and runs none (`succession` in `failover/zone_loop/plan.rs`); where a receipt that no step
+and for a shard record of single reach it still claims a replacement and runs none (`succession` in
+`failover/zone_loop/plan.rs`): a new claim writes the receipt at `Open` with its `judged:` line, and a claim over
+the receipt of the same request marks it again or latches its hold and keeps its phase (`Reconciler::claim` in
+`failover/reconcile.rs`), so that a receipt can read held at `Created` behind a tick under such a hold; where a
+receipt that no step
 advances, as one
 behind a retirement request or one whose listing stops it over a volume that reads lost, already keeps the run
 past the window, so that the row stands fired and a later receipt of another shard that stays created raises
 nothing; where the receipt read `Issued` on fewer statuses than the
 window of `replacement-issued` and `Created` on fewer than this row's, since `Builder::shard` counts it under one
 phase a status; and where the directory no longer lists its shard, since the status counts the receipts of the
-shards it lists, so that the count reads none and the run ends.
+shards it lists: that shard adds none to the count, and the run ends where no other listed shard holds a counted
+receipt.
 
 The row can fire beside a page in one run of the loop. Where one loop process has read the created receipt
 through the loss stage's bound and does not withdraw it, a wait of the receipt's step can raise the fence's
@@ -1040,7 +1049,11 @@ that count.
   So read the receipt `replacement#<shard>` and the shard record `shard#<shard>` of each shard the document lists,
   as step 2 reads them ([reading a store record](README.md#reading-a-store-record)). Leave out a receipt whose
   `generation:` is at or below its shard record's, one whose `phase:` does not read `created` and, under schema 11
-  or a later one, one whose `held:` line reads `true`: the count takes none of them. Name each receipt that is left by its
+  or a later one, one whose `held:` line reads `true`: the count takes none of them. A shard whose receipt and
+  whose shard record both answer `no item:` at its first read, each behind the shared read's proof of the table,
+  holds no pair and is no candidate: a shard that the directory lists with no census slot and no shard record
+  reads `Initial` (`plan` in `failover/zone_loop/plan.rs`), and the count takes no receipt of it; record both
+  replies. Name each receipt that is left by its
   shard, its row's `state`, its `generation:`, its `attempt:`, its `phase:` with the volume, `held:`, `released:`
   and `cause:`, and its shard record's `reach:`, `generation:` and `active:`. Record with each read of an item the
   `table:`, `region:` and `instance:` lines that the shared read prints ahead of it, and its `ver:`. Where the
@@ -1090,8 +1103,9 @@ that count.
   made, and each named receipt keeps its end, as one that a hold latched between the reads, which that document
   counts under `held` and which goes to step 1. The observation is the
   document's own and shows no status that the monitor accepted. Where `part.flags["warm-up"]`,
-  `part.flags["zone-host"]` or `part.flags.operator` reads true beside it, the row holds the status of that tick,
-  so the zero ends no run and the row stays fired: record the flag with the observation. It reads 0 beside
+  `part.flags["zone-host"]` or `part.flags.operator` reads true beside it, the row holds the status of that tick:
+  the evaluator's state stays as it stood ahead of that status, fired or cleared by an earlier status that the
+  monitor accepted, which the document does not show; record the flag with the observation. It reads 0 beside
   `part.flags.store` false, which can stand beside `complete.store` true (`Builder::finish` in
   `failover/report/status/build.rs`): the row holds such a status, and the count takes no receipt of a shard that
   the tick did not read, so take the next document, and the one behind it where the next gives no end. A document
@@ -1114,8 +1128,11 @@ that count.
   A named receipt's shard reads `Unobserved` in the document, at either reach: the tick held no records of the
   shard, its count took no receipt of it, and the receipt stands outside the comparison that follows. Take the
   shard's row from the next document, and from the one behind it where the next reads `Unobserved` as well. A
-  row of another state shows a survey that held the shard's records, and the receipt goes on as the other named
-  receipts do; where both read `Unobserved`, record that the survey holds no records of the shard and escalate
+  row that reads `Initial` beside `no item:` for the shard record is the absent pair of the Action and shows no
+  survey that held records. A row of any other state shows a survey that held the shard's records, and the
+  receipt goes on as the other named receipts do. Where the next document lists the shard no longer, record it
+  as unlisted: the count takes the receipts of the shards that a document lists, and the wait for its row ends
+  there. Where both read `Unobserved`, record that the survey holds no records of the shard and escalate
   to `{escalation_owner}` with the three rows and the reads of the receipt and of the shard record.
   The receipts named, without those marked as not counted, number more or fewer than the document's count, or a
   row of the document prints another phase or another volume than the store's read of its receipt: a
@@ -1193,9 +1210,12 @@ that count.
   reads and that reading, or with the reads it lacks named as unread. A receipt that prints no `cause:` line, or
   another word in it: escalate to `{escalation_owner}` with both documents and both reads, and judge nothing by
   the volume. No step of this procedure ends, abandons or releases an unheld receipt, and the release of a held one
-  stays step 4's. A read of a receipt that ends with neither the item's fields nor `no item:`, and a read of a
-  shard record that ends without the item's fields, leave that shard unread: record the output and escalate to
-  `{escalation_owner}` with it.
+  stays step 4's. A reply for a receipt or a shard record that ends with neither the item's fields nor `no item:`
+  is a read that failed and leaves that shard unread: record the output and escalate to `{escalation_owner}` with
+  it. `no item:` for the shard record beside a receipt that prints its fields is a receipt without its shard:
+  escalate to `{escalation_owner}` with both replies. `no item:` for a shard record that an earlier read of this
+  step showed is a record that disappeared, and goes as a receipt's does at its second read. `no item:` for both
+  at a shard's first read is the absent pair of the Action, and no fault.
 - **Retry or reconcile:** none beyond the second read and the one further pass that the Action gives a receipt
   of the later document.
 - **Rollback or roll-forward:** none.
