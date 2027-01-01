@@ -413,9 +413,9 @@ impl Claimed {
     ///
     /// # Errors
     ///
-    /// The error of [`reset_behind`]: a command register or a device register that does not read fit for the reset, with nothing written; a reset that the device does not show begun, or does not show ended, through the pauses of its wait, a budget taken from the reset timeout the device states; and a read-back that does not show the device ready, its queue addresses gone, its bus mastering off and no request of its own pending.
+    /// The error of [`reset_behind`]: a command register or a device register that does not read fit for the reset, with nothing written; a reset that the device does not show begun, or does not show ended, through the pauses of its wait, a budget taken from the reset timeout the device states; and a read-back that does not show the device ready, its queue addresses gone, its bus mastering off and no request of its own pending. The error is its kind alone, `Other`, and takes nothing of the allocator: the release asks this with the function in reach, where a refused allocation ends the process over a device that can still write memory.
     pub(crate) fn reset(&self, registers: &impl DeviceRegisters) -> io::Result<()> {
-        reset_behind(&self.command, registers)
+        reset_behind(&self.command, registers).map_err(|_| io::ErrorKind::Other.into())
     }
 }
 

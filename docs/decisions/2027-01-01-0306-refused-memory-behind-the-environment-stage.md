@@ -58,12 +58,15 @@ Place by place:
     return: `probed` answers no for it, so the place is called and the
     record holds `noview=<count>`, as before;
   - an environment that came back live and not ready, whose function
-    was shown stopped and whose finish then returned `Ok`: the release
-    ran the port's stop and the environment's finish, so the place is
-    called, behind the asking's answer, and the record holds
-    `noview=<count>`, as before. Where the finish did not run, as
-    behind a teardown watchdog that could not be armed, or returned an
-    error, the release is held and the place gets no call.
+    was shown stopped and then reset through the port that holds it,
+    with the reset read back, and whose finish then returned `Ok`: the
+    release ran the port's stop and the environment's finish, so the
+    place is called, behind the asking's answer, and the record holds
+    `noview=<count>`, as before. Where the reset is not shown, as for a
+    function that no port of the start holds, where the finish did not
+    run, as behind a teardown watchdog that could not be armed, or
+    where it returned an error, the release is held and the place gets
+    no call.
 
   `stop` and `check` parse the field with the rest of the record: a
   record that holds both keys, or a count the writer does not write, is
@@ -82,7 +85,8 @@ lift of a lent mark (`lifted`) needs the port's stop stage among the
 stages of a release that ran to its end. The release of a failed
 initialization never holds that stage. The release of an environment
 that came back live and not ready does report it, where the function
-was shown stopped: the lift then stands behind the asking's answer, on
+was shown stopped and its reset was read back: the lift then stands
+behind the asking's answer and the reset, on
 a function that is stopped, and a hosted start lends no mark. The stop of the
 allowed functions is the asking of a start that claimed no function; a
 hosted start claims its function, and its release asks the claim's stop
@@ -568,11 +572,15 @@ over the scripted stages, whose own lists get their room ahead of the
 scripted initialization; no case runs the native libraries under a
 refusal, and what they allocate inside their own calls is theirs. The
 hosted cases of the runtime lift their refusal where the stages have
-answered the asking; the client program's case keeps it to both parks.
+answered the asking, and the case of a live and not ready environment
+whose function no port holds where its thread enters its containment,
+behind the reset that the release asks; the client program's case keeps
+it to both parks.
 The attempt at the park's line itself, a write to the error stream
 through the standard library, is inside that refusal and is the
 standard library's. The
 road of a live and not ready environment behind an asking that answered
+and a reset that was read back
 (the teardown watchdog's thread among it) is behind a function shown
 stopped. The hardware cell's own copy of the take of held lines
 (`crates/kestrike/src/storage/device/spdk/hardware_tests/cell/binding/held_log.rs`)

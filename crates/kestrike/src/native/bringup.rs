@@ -239,8 +239,8 @@ use super::dataplane::{
 };
 use super::dma::{DmaObserved, DmaPolicy, DmaReport};
 use super::ena::{
-    EnaPort, PortError, PortReading, Unclosed, identified, registers_at, unkept, unmarked,
-    unported, unreset, unstopped,
+    EnaPort, PortError, PortReading, Unclosed, identified, registers_at, registers_of, unkept,
+    unmarked, unported, unreset, unstopped,
 };
 use super::ena_reset::DeviceRegisters;
 use super::env::{
@@ -1215,7 +1215,7 @@ impl Custody {
     ///
     /// # Errors
     ///
-    /// `NotFound` where nothing was claimed; `Other` where no control is shown; the error of `registers`; and the error of the claim's `reset`.
+    /// `NotFound` where nothing was claimed; `Other` where no control is shown; the error of `registers`; and the error of the claim's `reset`. Each of this call's own errors is its kind alone and takes nothing of the allocator, as the claim's `stop` gives its own: the release asks both with the function in reach.
     pub(crate) fn reset<R: DeviceRegisters>(
         &self,
         registers: impl FnOnce(&str) -> std::io::Result<R>,
@@ -1223,9 +1223,7 @@ impl Custody {
         let claimed = self.claimed.as_ref();
         let claimed = claimed.ok_or(std::io::ErrorKind::NotFound)?;
         if !self.held {
-            let unported =
-                "no port of the start's environment holds the function, so nothing resets it";
-            return Err(std::io::Error::other(unported));
+            return Err(std::io::ErrorKind::Other.into());
         }
         claimed.reset(&registers(claimed.bdf())?)
     }
@@ -1670,7 +1668,9 @@ impl<P: Platform> Stages<P> for Native {
     }
 
     fn reset_function(&mut self) -> std::io::Result<()> {
-        self.custody.reset(registers_at)
+        // NOTHING IS ASKED OF THE ALLOCATOR WITH THE FUNCTION IN REACH: a port that is not found at the address gives its kind alone here, where the text of its refusal would be formed on the heap.
+        let missing = |_| std::io::ErrorKind::NotFound.into();
+        self.custody.reset(|bdf| registers_of(bdf).map_err(missing))
     }
 
     fn native_log(&mut self) -> Option<String> {
