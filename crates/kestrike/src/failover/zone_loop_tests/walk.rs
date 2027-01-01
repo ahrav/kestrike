@@ -32,7 +32,7 @@ use crate::failover::zone_loop::plan::Survey;
 use crate::failover::zone_loop::slot::{MOVE_WINDOW_US, MOVES_MAX, UNCOUNTED};
 use crate::failover::zone_loop::status::{Blocker, Moved, ShardState};
 use crate::host::HostGate;
-use crate::host::agent::tests::{boot_of, planted, slices};
+use crate::host::agent::tests::{boot_of, fired, planted, slices};
 use crate::host::agent::{Agent, HostSample, Inputs, Keys, RESTART_GRACE_US, Synced};
 use crate::host::lane::admits_transfer;
 use crate::host::link::tests::run;
@@ -505,6 +505,25 @@ fn one_move(load_us: u64) -> Moved1 {
     one_move_of(Walk::new(load_us))
 }
 
+/// The agent of `moved.from`, which starts from `start` on and never serves, turns its host unhealthy at the eleventh
+/// start. `moved.to` nominates 3 to 10 windows behind that, in a turn that hears the owner, and then takes over.
+fn declared(walk: &Walk, start: u64, moved: Move) {
+    let fall = start_at(start, 11);
+    assert_eq!(fall, start + 68 * S);
+    assert_eq!(fall - start_at(start, 10), 8 * S + TURN);
+    assert!(start_at(start, 10) - start <= RESTART_GRACE_US);
+    assert_eq!(walk.fell[index(moved.from)], Some(fall));
+    let (nominated, by, heard) = walk.nominated[0];
+    assert_eq!(by, moved.to);
+    assert!(
+        heard,
+        "the first nomination follows a heartbeat of the owner"
+    );
+    let windows = fall + 3 * WINDOW..=fall + 10 * WINDOW;
+    assert!(windows.contains(&nominated), "nominated at {nominated}");
+    assert!(moved.at > nominated);
+}
+
 fn one_move_of(mut walk: Walk) -> Moved1 {
     let (start, first) = (walk.now, walk.owner.host);
     let second = walk.cell.shard(1).standby.expect("the zone's standby");
@@ -513,21 +532,8 @@ fn one_move_of(mut walk: Walk) -> Moved1 {
         walk.tick();
     }
     let one = walk.moves[0];
-    let first_fall = start_at(start, 11);
-    assert_eq!(first_fall, start + 68 * S);
-    assert_eq!(first_fall - start_at(start, 10), 8 * S + TURN);
-    assert!(start_at(start, 10) - start <= RESTART_GRACE_US);
-    assert_eq!(walk.fell[index(first)], Some(first_fall));
-    let (nominated, by, heard) = walk.nominated[0];
-    assert_eq!(by, second);
-    assert!(
-        heard,
-        "the first nomination follows a heartbeat of the owner"
-    );
-    let windows = first_fall + 3 * WINDOW..=first_fall + 10 * WINDOW;
-    assert!(windows.contains(&nominated), "nominated at {nominated}");
+    declared(&walk, start, one);
     assert_eq!((one.from, one.to), (first, second));
-    assert!(one.at > nominated);
     let last_us = (one.at / TICK + 1) * TICK;
     Moved1 {
         walk,
@@ -708,7 +714,7 @@ fn the_control_that_reads_no_takeover_mark_moves_the_shard_a_second_time_inside_
             "the successor's host reads unhealthy inside its first load: {:?}",
             walk.fell[index(second)]
         );
-        (walk.moves, crate::host::agent::tests::fired())
+        (walk.moves, fired())
     });
     let violation = "with the takeover's mark unread the shard moves a second time inside the hour";
     let [one, two] = moves[..] else {
@@ -859,16 +865,20 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         assert!(walk.now < handed + MOVE_WINDOW_US, "no return in an hour");
         walk.tick();
     }
-    let road: Vec<(Host, Host)> = walk.moves.iter().map(|one| (one.from, one.to)).collect();
-    assert_eq!(road, [(first, second), (second, first)]);
+    let [handed, back] = walk.moves[..] else {
+        panic!("{:?}", walk.moves)
+    };
+    assert_eq!((handed.from, handed.to), (first, second));
+    assert_eq!((back.from, back.to), (second, first));
+    declared(&walk, handed.at + TURN, back);
     let &(_, by, target) = walk.sent.last().unwrap();
     let read = Target {
         owner: first,
         attempts: target.attempts + 1,
         ..target
     };
-    let synced = (walk.moves[1].at + TURN, read);
-    assert_eq!((by, walk.synced.last()), (first, Some(&synced)));
+    let synced = walk.synced.last();
+    assert_eq!((by, synced), (first, Some(&(back.at + TURN, read))));
     walk.cell.list(other, DirectoryState::Active);
     let pinned = |walk: &Walk| -> Vec<Host> {
         let held = walk.cell.volume(1);
