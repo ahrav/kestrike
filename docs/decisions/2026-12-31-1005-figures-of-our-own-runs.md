@@ -43,8 +43,9 @@ on. Below the tip the tool names only text that the tip no longer holds, so a
 figure stands in one line of the report and a mark that a later commit adds
 still frees it. The tip's copy of a table row counts only under the same head
 and behind the same introducing sentence, since the same cells say another thing
-in another table. A tip with no comparison base has no free text: a scan that was
-left out there would let a whole `docs/` pass unread.
+in another table. A figure of a parent counts only under the mark it had there,
+so one that lost its mark is named. A tip with no comparison base has no free
+text: a scan that was left out there would let a whole `docs/` pass unread.
 
 Limits: the tool misses a figure written in words or in a code span, a count
 that a run read, a figure in a picture, and a sentence that tells of a run by

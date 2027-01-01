@@ -286,6 +286,30 @@ fn a_copy_that_no_scan_judges_frees_no_figure_of_a_commit_on_the_way() {
 }
 
 #[test]
+fn a_marked_figure_of_a_parent_frees_no_figure_that_has_lost_its_mark() {
+    let table =
+        "Times by operation:\n\nMARK| Operation | Median (ms) |\n| --- | --- |\n| GET | 11 |\n";
+    for (text, line) in [
+        (table, "7: | GET | 11 |"),
+        ("MARKThe pass took 11 ms.\n", "3: The pass took 11 ms."),
+    ] {
+        let repo = Repo::new("figures-lost-mark");
+        let inputs = text.replace("MARK", "<!-- figures: input -->\n");
+        let parent = repo.commit(&[(PAGE, format!("## Inputs\n\n{inputs}"))]);
+        let results = text.replace("MARK", "");
+        let at = repo.commit(&[(PAGE, format!("## Drive results\n\n{results}"))]);
+        repo.commit(&[(PAGE, "One.\n")]);
+        let judged = |at: &str| {
+            let args = ["--base", &repo.base, "--at", at];
+            finished(spawn_with_input(&mut tool(&repo, &args), ""))
+        };
+        let run = judged(&parent);
+        assert_eq!(run.code, Some(0), "premise: marked: {}", run.stdout);
+        refused(judged(&at), &format!("refused figure {PAGE}:{line}\n"));
+    }
+}
+
+#[test]
 fn a_mark_that_a_later_commit_adds_to_the_same_table_or_sentence_frees_the_figure() {
     let table =
         "The lookups took these times:\n\nMARK| Case | Time |\n| --- | --- |\n| GET | 11 ms |\n";

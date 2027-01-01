@@ -152,8 +152,8 @@ fn compare(environ: &Environ, range: &Range<'_>) -> Result<Compared, String> {
         return compared(&start, &free, &head);
     };
     let at = commit(&start, "--at", at)?;
-    free.judged = parents(&start, &at)?;
-    free.judged.push(head);
+    free.parents = parents(&start, &at)?;
+    free.tip = Some(head);
     compared(&start, &free, &at)
 }
 
