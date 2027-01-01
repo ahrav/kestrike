@@ -4114,14 +4114,21 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
          the standing check missed it, so the cycle fails and the report names the key"
     );
     // The same key where an earlier check of the start read its miss and recorded it, and this check's own
-    // read found it. `at` gives the count of the ledger's rows that the earlier check read: at the pass's last
-    // row the miss was read behind the pass, and at its first count ahead of it.
-    let recorded = |at: fn(&super::crash::Reused) -> u64| {
+    // read found it. The pass's span is the one that the ledger holds: the five fills of the interrupted
+    // session stand ahead of it, and the row of its one refill is the sixth. `at` is the count of the ledger's
+    // rows that the earlier check read.
+    let recorded = |at: u64| {
         let none = std::collections::BTreeSet::new();
         let result = json!({"ok": true, "reason_code": "opened warm"});
         let report = json!({"missed_fills": 0, "result": result});
-        let (record, ledger) = (crediting(4), rows(4));
-        let earlier = [(4, at(&record))].into();
+        let (mut record, ledger) = (crediting(4), rows(4));
+        record.pass = [5, 6];
+        assert_eq!(
+            ledger.lines.len(),
+            6,
+            "premise: the pass's refill is the sixth row"
+        );
+        let earlier = [(4, at)].into();
         let opens = [(cycle.ordinal, SESSION), (cycle.ordinal + 1, SESSION + 1)];
         let (report, verdict) = ruled(
             (std::slice::from_ref(&cycle), &opens),
@@ -4135,20 +4142,24 @@ fn behind_late_a_credited_key_that_the_standing_check_missed_fails_the_cycle_and
         let counts = counts.map(|member| report[member].clone());
         (verdict, counts, report.get("missed_refilled").cloned())
     };
-    assert_eq!(
-        recorded(|record| record.pass[1]),
-        (fails(), [json!(0), json!(1), json!(0)], Some(json!([4]))),
-        "key 4 where the record of the start's checks names a miss that was read behind the pass and this \
-         check's read found it: the cycle fails as it failed at the check that read the miss"
-    );
+    // At the pass's last row and later the miss was read behind the pass.
+    for behind in [6, 7] {
+        assert_eq!(
+            recorded(behind),
+            (fails(), [json!(0), json!(1), json!(0)], Some(json!([4]))),
+            "key 4 where the record of the start's checks names a miss that was read at {behind} rows, \
+             behind the pass, and this check's read found it: the cycle fails as it failed at the check \
+             that read the miss"
+        );
+    }
     // A miss that a check read ahead of the pass is the one that the pass refilled: the acknowledged refill
     // came behind it, so nothing was lost behind that refill. A rule that charges each recorded key that the
     // pass credits fails this cycle, which passed ahead of the record.
     assert_eq!(
-        recorded(|record| record.pass[0]),
+        recorded(5),
         (passes(), [json!(0), json!(0), json!(1)], None),
-        "key 4 where the recorded miss was read ahead of the pass: the pass's refill answers it, the miss \
-         passes and the report names no key"
+        "key 4 where the recorded miss was read one row ahead of the pass's last: the pass's refill answers \
+         it, the miss passes and the report names no key"
     );
     assert_eq!(
         judged(3, &[4]),
@@ -4346,6 +4357,118 @@ fn checks_behind_a_distant_last_start() {
         ),
         "the mark of start 1 is named across the gap to the judged start: {marked:?}"
     );
+}
+
+/// A connection to an owner whose open dropped the entries of earlier processes: the first read of each key
+/// is answered as a miss, and every later request is the owner's own answer.
+struct Dropped<C>(C, std::collections::BTreeSet<u64>);
+
+impl<C: Call> Call for Dropped<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.0.call(request)?;
+        if request.op == Op::Get && self.1.insert(request.key) {
+            reply.replied = Replied::Miss;
+        }
+        Ok(reply)
+    }
+}
+
+/// A clean restart whose open dropped its old entries passes, also beside the record of the keys that its
+/// check refilled. Start 1 fills the pattern and stops clean. Start 2 stands behind no interrupted start, and
+/// its open reads as a warm load under an untrusted reading of the segment clock that installed none of the
+/// entries and omitted them all, so the standing check refills each key of start 1's session that misses. The
+/// first check's connection answers the first read of each key as a miss, as an owner whose open dropped the
+/// entries does: the check records the keys, refills them and passes. The second
+/// check reads a hit of each and passes as well, with the record on disk: the fills that the keys missed were
+/// of start 1's session, and a tenure behind no interruption is charged for the fills of its own session
+/// alone. A judgment that charges such a tenure with each fill of the clean tenures below it fails both
+/// checks with `check:missed-fill`.
+#[test]
+fn a_clean_restart_whose_open_dropped_its_old_entries_passes_twice_beside_the_record_of_its_refill()
+{
+    use super::super::cell::exercise::{Ended, end_record};
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let exercise = &cycle.exercise;
+    let (dir, base) = (cycle.dir(), cycle.base());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let delay = Delay::of(LATENCY);
+    let started = |ordinal: u64| Started {
+        ordinal,
+        given: &given,
+        boot: None,
+        counts: None,
+    };
+    let (first, sent) = tenure(&cycle, (&mut rig, &mut doubled), started(1), &delay, |_| {
+        fill(exercise, &given)
+    });
+    assert_eq!(
+        (first.open, &first.stopped, sent),
+        (Opened::Cold, &Stopped::Clean, (0, String::new())),
+        "start 1 fills and stops clean: {first:?}"
+    );
+    let end = end_record(base, 1, Ended::Clean);
+    state::publish(dir, &record_name("end", 1), end.as_bytes()).unwrap();
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let read = |(exit, result): (i32, Value)| (exit, result["ok"].clone(), check_report(dir, 2));
+    let (second, (key, rows, checks, noted)) =
+        tenure(&cycle, (&mut rig, &mut doubled), started(2), &delay, |_| {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let ledger = held.expect("the fill's ledger").0;
+            let (keys, rows) = (filled(&ledger), ledger.lines.len());
+            // The cycle's records as a cycle under the segment clock states them: the clock's mark, the cold
+            // open of start 1 with a reading that was not taken, and the open of start 2 as a warm load under
+            // an untrusted reading that omitted each entry.
+            let clocked = |ordinal: u64, reading: &str, reason: Option<&str>, load: Value| {
+                let name = record_name("open", ordinal);
+                let text = state::read(dir, &name).unwrap().expect("the open record");
+                let mut open: Value = serde_json::from_str(text.trim_end()).unwrap();
+                open["clock"] =
+                    json!({"provider": "segment", "reading": reading, "reason": reason});
+                open["load"] = load;
+                state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+            };
+            let mark = super::super::cell::rules::Clock::mark();
+            state::publish(dir, super::super::cell::rules::CLOCK_MARK, mark.as_bytes()).unwrap();
+            clocked(1, "unread", None, Value::Null);
+            let load =
+                json!({"installed": 0, "omitted": keys.len(), "cause": null, "reason": null});
+            clocked(2, "untrusted", Some("UnorderedWriter"), load);
+            let key: Vec<u64> = keys.iter().map(|(key, _)| *key).collect();
+            let first = read(check_through(exercise, |exercise, acts, opening| {
+                let call = commands::remote(exercise, acts, opening)?;
+                Ok(Dropped(call, std::collections::BTreeSet::new()))
+            }));
+            let noted = state::read(dir, &record_name("missed", 2)).unwrap();
+            let (exit, out) = check(exercise);
+            let result = tagged(&out, "RESULT").unwrap_or(Value::Null);
+            (key, rows, [first, read((exit, result))], noted)
+        });
+    assert_eq!(
+        (second.open, &second.stopped),
+        (Opened::Warm, &Stopped::Clean),
+        "{second:?}"
+    );
+    let noted: Value =
+        serde_json::from_str(noted.expect("the record of the missed keys").trim_end())
+            .expect("a record");
+    let recorded: std::collections::BTreeMap<u64, usize> =
+        serde_json::from_value(noted["keys"].clone()).expect("the keys with their rows");
+    assert_eq!(
+        recorded,
+        key.iter().map(|key| (*key, rows)).collect(),
+        "premise: the first check recorded each key of start 1's session, which it missed and refilled"
+    );
+    for (which, (exit, ok, report)) in ["first", "second"].into_iter().zip(&checks) {
+        assert_eq!(
+            (*exit, ok, report.get("missed_carried")),
+            (0, &json!(true), None),
+            "the {which} check of a clean restart that dropped its old entries: {report}"
+        );
+    }
 }
 
 #[test]
@@ -8190,7 +8313,8 @@ fn behind_a_refused_lookup() -> (Unruled, Judged, Unruled) {
             &Reads::default(),
             (&handed, &printed),
             (&ledger, ledger.lines.len()),
-        );
+        )
+        .map_err(|unjudged| unjudged.why);
         drop(held);
         let tapped = checked(Some(key));
         state::publish(dir, &reuse, named.as_bytes()).unwrap();
@@ -8286,6 +8410,7 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
             (&stood, &printed),
             (&ledger, ledger.lines.len()),
         )
+        .map_err(|unjudged| unjudged.why)
         .err();
         if let Ok(report) = voided(exercise, 2, &stood, "the case voids the report") {
             state::publish(dir, &name, format!("{report}\n").as_bytes()).unwrap();
@@ -8303,6 +8428,7 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
         (&stood, &printed),
         (&ledger, ledger.lines.len()),
     )
+    .map_err(|unjudged| unjudged.why)
     .map(judges);
     let mut altered = report.clone();
     altered["result"]["reason_code"] = "another".into();
@@ -8315,7 +8441,8 @@ fn refused_reports(exercise: &Exercise) -> (Vec<Refused>, Result<bool, String>, 
         &none,
         (&stood, &printed),
         (&ledger, ledger.lines.len()),
-    );
+    )
+    .map_err(|unjudged| unjudged.why);
     // The judgment publishes nothing: the entry under the report's name holds the text that the case put
     // there, and the report that the judgment returns states the result that the standing check printed.
     assert_eq!(
@@ -8572,7 +8699,8 @@ fn a_hit_with_other_bytes_in_the_first_start_s_reuse_record_fails_a_cycle_that_n
         &none,
         (&handed, &printed),
         (&ledger, ledger.lines.len()),
-    );
+    )
+    .map_err(|unjudged| unjudged.why);
     let (report, verdict) = ruling
         .unwrap()
         .expect("a judgment behind an interrupted start");

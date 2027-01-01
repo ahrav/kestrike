@@ -419,6 +419,13 @@ fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check
             format!("\"started\":\"{launch}\""),
             format!("\"started\":\"{relaunched}\""),
         );
+        // A count past the ledger's rows, also behind the row of the first check's refill.
+        let beyond = stated(
+            format!("\"keys\":{{\"{key}\":{read}}}"),
+            format!("\"keys\":{{\"{key}\":{}}}", read + 100),
+        );
+        let unplaced =
+            format!("names key {key} at a count of rows at which the ledger holds no fill of it");
         let texts = [
             (
                 "no record of its form",
@@ -446,13 +453,26 @@ fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check
                     format!("\"keys\":{{\"{key}\":{read},\"{}\":{read}}}", exercise.keys),
                 ),
             ),
+            (
+                "a count of more rows than the ledger holds",
+                unplaced.clone(),
+                beyond.clone(),
+            ),
+            (
+                "a count of no row",
+                unplaced,
+                stated(
+                    format!("\"keys\":{{\"{key}\":{read}}}"),
+                    format!("\"keys\":{{\"{key}\":0}}"),
+                ),
+            ),
         ];
         let rows = texts.map(|(what, rule, text)| {
             state::publish(dir, &name, text.as_bytes()).unwrap();
             let (exit, out) = check(exercise);
             (what, rule, exit, out, standing_under(dir, 2))
         });
-        let unsent = ["{}\n".to_owned(), another].map(|text| {
+        let unsent = ["{}\n".to_owned(), another, beyond].map(|text| {
             state::publish(dir, &name, text.as_bytes()).unwrap();
             let before = ledger().lines.len();
             let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
@@ -485,9 +505,9 @@ fn a_record_of_the_missed_keys_that_does_not_read_is_no_result_at_a_second_check
         assert_eq!(
             ended,
             ((1, String::new()), 0, true),
-            "a check that would refill over a record that does not read, or over another launch's, ends \
-             ahead of its refill: its exit and lines, the rows it appended, and whether the text under the \
-             record's name kept its bytes"
+            "a check that would refill over a record that does not read, over another launch's, or over \
+             one of a count that the ledger does not hold ends ahead of its refill: its exit and lines, the \
+             rows it appended, and whether the text under the record's name kept its bytes"
         );
     }
 }

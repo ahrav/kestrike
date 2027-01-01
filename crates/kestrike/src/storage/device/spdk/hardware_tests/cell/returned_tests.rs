@@ -871,6 +871,88 @@ fn each_other_open_of_the_former_disk_behind_the_change_reads_check_5() {
     }
 }
 
+/// The verdict of a return does not take the place of a failure that the scan proved, where the note of the
+/// check's refills refuses. The successor took the disk over, wrote nothing and did not stop. The former disk
+/// then opens cold under a later tenure of its own generation, which is no return, and its
+/// owner serves one key alone, at a version that the ledger's last row of that key removed. Every other
+/// filled key misses, and the check hands its caller's note the keys that it is about to refill. Where the
+/// note refuses, no refill is sent, and the check reads `check:2`: the hit at the removed version. Where the
+/// note takes the keys, the refills go out and the return's verdict stands, `check:5`, as in the rows of the
+/// case above. A check that lays the return's verdict over every result reads `check:5` beside the refused
+/// note as well, and the hit at the removed version goes unsaid.
+#[test]
+fn a_return_s_verdict_does_not_cover_a_failure_that_the_scan_proved_where_the_note_of_the_refills_refuses()
+ {
+    use super::commands::{Put, Seam};
+    use super::exercise::Started;
+    let _quiet = super::binding::spawn_quiet();
+    let pattern = pattern();
+    for reach in REACHES {
+        // The tenure of the former disk's open: its session rises behind the ledger's last row, which is the
+        // former's own, so the check refills behind it.
+        let later = (1, reach.former().1 + 1);
+        let cycle = replaced(reach);
+        // The former disk's start with no clean stop of the successor ahead of it: a cold open behind it owes
+        // no warm one, so the check refills what misses.
+        cycle.identify(reach.a.0);
+        cycle.start(reach.recorded() + 1, &cold(later), None);
+        // A key whose last row removes it, with the version of the fill that the removal covers.
+        let ledger = cycle.ledger();
+        let last = |key: u64| ledger.lines.iter().rev().find(|line| line.key == key);
+        let gone = (0..KEYS).find(|&key| last(key).is_some_and(|line| line.op == Op::Invalidate));
+        let gone = gone.expect("a key that the ledger's last row of it removes");
+        let filled = ledger.lines.iter().rev();
+        let filled = filled
+            .into_iter()
+            .find(|line| line.key == gone && line.op == Op::Fill);
+        let held: HashMap<u64, u64> = [(gone, filled.expect("the key's fill").version)].into();
+        let checked_under = |refuses: bool| {
+            let mut owner = Owner {
+                held: held.clone(),
+                ..owner(&pattern, later)
+            };
+            let mut served = Some(&mut owner);
+            let listening = |_: &Path| -> Result<bool, String> { Ok(true) };
+            let connect = |_: &Exercise, _: &Pattern, _: &Opening| {
+                served.take().ok_or_else(|| "no owner answers".to_owned())
+            };
+            let seen = Seen {
+                boot: Some(BOOT.to_owned()),
+                host_time: true,
+            };
+            let (mut out, mut clock) = (Vec::new(), || Some(3_000_000));
+            let mut publish = |_: &Path, _: &str, _: &[u8], _: Put| Ok(());
+            let mut kept = None;
+            let noted = Cell::new(0);
+            let mut note = |_: (u64, &Started), _: (u64, &Ledger), keys: &[u64]| {
+                noted.set(keys.len());
+                match refuses {
+                    true => Err("the note of the refills refuses".to_owned()),
+                    false => Ok(()),
+                }
+            };
+            let seam = Seam::keeping(&mut publish, &mut kept).noting(&mut note);
+            let exercise = cycle.judging(Event::Return, Arm::Event);
+            let seams = (listening, connect);
+            let exit = checked(&exercise, &seen, seams, &mut clock, &mut out, seam);
+            let out = String::from_utf8(out).unwrap();
+            let result = out.lines().find_map(|line| line.strip_prefix("RESULT "));
+            let result: Option<Value> = result.map(|line| serde_json::from_str(line).unwrap());
+            (exit, verdict(&result).1.to_owned(), noted.get() > 0)
+        };
+        assert_eq!(
+            checked_under(true),
+            (0, "check:2".to_owned(), true),
+            "the note refuses, {reach:?}: the hit at the removed version stands"
+        );
+        assert_eq!(
+            checked_under(false),
+            (0, "check:5".to_owned(), true),
+            "the note takes the keys, {reach:?}: the refills go out and the return's verdict stands"
+        );
+    }
+}
+
 #[test]
 fn a_store_s_refusal_that_the_records_of_the_cycle_do_not_hold_reads_check_5() {
     let _quiet = super::binding::spawn_quiet();

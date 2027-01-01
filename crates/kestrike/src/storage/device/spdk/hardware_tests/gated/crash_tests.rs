@@ -28,10 +28,10 @@ use super::super::cell::units::{Live, Units, stated_over};
 use super::commands::counted;
 use super::commands_tests::{FIRST_BOOT, Raised, SPAN, based, rebooted, unhooked};
 use super::crash::{
-    AHEAD, Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted, Reused,
-    STOOD, Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking, filled,
-    filling, filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled, settled,
-    streamed, unplaced, unreached, watched,
+    AHEAD, ATTRIBUTED, Handed, Interrupted, JUDGED, Lacking, MARKED, NO_IDENTITY, NODE_LATE, Noted,
+    Reused, STOOD, Shared, Signals, StateDir, Stream, Timing, UNPROVEN_STOP, Word, checking,
+    filled, filling, filling_with, kill_run, kill_words, misses, owing, reported, reusing, ruled,
+    settled, streamed, unplaced, unreached, watched,
 };
 use super::hold::Arming;
 use super::instant_tests::heard;

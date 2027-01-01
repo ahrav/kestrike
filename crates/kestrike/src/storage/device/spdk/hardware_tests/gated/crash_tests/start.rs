@@ -1,9 +1,9 @@
 //! The cases of the start that a `check` judges. The standing check selects a start by one read of that
 //! start's record, which gives it its clock too, and the crash exercise's check publishes under that start
-//! alone, by the digest of those bytes. Each case changes the state directory at up to four places of one
+//! alone, by the digest of those bytes. Each case changes the state directory at up to five places of one
 //! command: ahead of the command, ahead of its standing check through [`AHEAD`], inside the standing check
-//! behind its selection through [`SELECTED`], and between the standing check and the judgment, at the drop
-//! of the standing check's connection.
+//! behind its selection through [`SELECTED`], between the standing check and the judgment, at the drop
+//! of the standing check's connection, and inside the judgment ahead of its own selection through [`ATTRIBUTED`].
 
 use super::super::super::cell::commands::SELECTED;
 use super::*;
@@ -234,5 +234,55 @@ fn a_check_whose_start_record_is_written_again_behind_the_standing_check_s_selec
     assert_eq!(
         after, earlier,
         "no report and no void is published, and the earlier report keeps its bytes"
+    );
+}
+
+/// The judgment selects the last start once more, and that selection reads the start's record. Another
+/// launch's record is written under the ordinal of start 2 behind the judgment's hold of the start to the
+/// handed digest and ahead of that selection, and stays there. The judgment then reads the other launch's
+/// record: nobody knows whose answers the standing check read, so the command exits 1 with no `RESULT`,
+/// publishes no verdict and writes no void, and the report of the earlier check keeps its bytes. A judgment
+/// that drops the record of its own selection judges the first launch's answers and publishes their verdict
+/// and the first launch's clock under the second launch's record.
+#[test]
+fn a_check_whose_start_record_is_written_again_behind_the_handoff_and_ahead_of_the_judgment_s_selection_publishes_nothing()
+ {
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let name = record_name("start", 2);
+    let (checked, [earlier, after], planted) = behind_a_kill(&cycle, || {
+        let whole = check(exercise);
+        assert_eq!(
+            whole.0, 0,
+            "premise: the earlier check of start 2: {}",
+            whole.1
+        );
+        let earlier = standing_under(dir, 2);
+        let own = state::read(dir, &name).unwrap();
+        let own = own.expect("the record of start 2");
+        let other = Stands::Relaunched.bytes(exercise, &own);
+        let (held, at) = (dir.to_owned(), name.clone());
+        ATTRIBUTED.set(Some(Box::new(move || {
+            state::publish(&held, &at, &other).unwrap();
+        })));
+        let checked = check(exercise);
+        let planted = ATTRIBUTED.take().is_none();
+        let after = standing_under(dir, 2);
+        state::publish(dir, &name, own.as_bytes()).unwrap();
+        (checked, [earlier, after], planted)
+    });
+    assert!(
+        planted,
+        "premise: the record was written again behind the judgment's hold of the start to the handed digest"
+    );
+    assert_eq!(
+        checked,
+        (1, String::new()),
+        "the judgment's selection read another launch's record: no RESULT"
+    );
+    assert!(earlier.is_some(), "premise: the earlier check's report");
+    assert_eq!(
+        after, earlier,
+        "no verdict and no void is published, and the earlier report keeps its bytes"
     );
 }

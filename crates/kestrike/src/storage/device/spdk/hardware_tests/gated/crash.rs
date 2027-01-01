@@ -1638,25 +1638,55 @@ impl Missed {
         Ok(record.keys)
     }
 
-    /// `noted` writes the record of start `ordinal` with `keys`, each at `rows`, the count of the ledger's
-    /// rows that the calling check read, beside the keys that the record already names, by one replacing
-    /// publication. A key that the record names already takes `rows`, the count at its latest miss. The
-    /// standing check calls it under the ledger's lock, so one writer at a time reads the record and writes it.
+    /// `placed` holds each count of `keys`, the keys of the record of start `ordinal`, to `ledger`: the count
+    /// lies between 1 and the ledger's rows, and the ledger cut at it ends for the key with a fill. A check
+    /// records a key only where the key's last row is a fill, at the count of the rows that it read, so a
+    /// count that the ledger cannot hold, or at which the key was no filled key, is no count of a check.
     ///
     /// # Errors
     ///
-    /// The error of [`Missed::read`] for a record that stands, a record of another launch among them, and the
-    /// kind of the publication's error with the record's name. Behind an error of the read the record that
-    /// stood is the one that stands.
+    /// An error that names the record and the first such key.
+    fn placed(keys: &BTreeMap<u64, u64>, ledger: &Ledger, ordinal: u64) -> Result<(), String> {
+        for (key, rows) in keys {
+            let rows = usize::try_from(*rows).ok();
+            let rows = rows.filter(|rows| (1..=ledger.lines.len()).contains(rows));
+            let last = rows.and_then(|rows| {
+                let read = ledger.lines[..rows].iter().rev();
+                read.into_iter().find(|line| line.key == *key)
+            });
+            if !last.is_some_and(|line| line.op == Op::Fill) {
+                return Err(format!(
+                    "{} names key {key} at a count of rows at which the ledger holds no fill of it",
+                    record_name(instants::MISSED, ordinal)
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// `noted` writes the record of start `ordinal` with `keys`, each at the count of the rows of `ledger`,
+    /// the ledger as the calling check read it, beside the keys that the record already names, by one
+    /// replacing publication. A key that the record names already takes that count, the one at its latest
+    /// miss. The standing check calls it under the ledger's lock, so one writer at a time reads the record and
+    /// writes it.
+    ///
+    /// # Errors
+    ///
+    /// The error of [`Missed::read`] for a record that stands, a record of another launch among them, the
+    /// error of [`Missed::placed`] for a count that `ledger` does not hold, and the kind of the publication's
+    /// error with the record's name. Behind an error of the read or of a count the record that stood is the
+    /// one that stands.
     fn noted(
         exercise: &Exercise,
         (ordinal, launch): (u64, &str),
-        (session, rows): (u64, usize),
+        (session, ledger): (u64, &Ledger),
         keys: &[u64],
     ) -> Result<(), String> {
         let base = &exercise.base;
         let mut all = Self::read(exercise, (ordinal, launch), session)?;
-        all.extend(keys.iter().map(|key| (*key, rows as u64)));
+        let rows = ledger.lines.len() as u64;
+        all.extend(keys.iter().map(|key| (*key, rows)));
+        Self::placed(&all, ledger, ordinal)?;
         let record = Self {
             form: FORM,
             run: base.run.clone(),
@@ -3404,6 +3434,24 @@ pub(super) fn owing(
 /// `Ok` pairs the `RESULT` object with the `CLOCK` text to print. `Err` carries [`ruled`]'s reason.
 pub(super) type Verdict = Result<(Value, String), String>;
 
+/// Why [`judged`] gives no judgment: `why`, and whether the judgment's own selection read another start
+/// record than the one that the standing check handed over. Behind such a selection the judged start is
+/// unknown, and the command publishes nothing; every other refusal is one of a known start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Unjudged {
+    pub(super) relaunched: bool,
+    pub(super) why: String,
+}
+
+impl From<String> for Unjudged {
+    fn from(why: String) -> Self {
+        Self {
+            relaunched: false,
+            why,
+        }
+    }
+}
+
 /// The report of the standing check as that check handed it to the publisher [`checking`] holds: the record's
 /// name and the report's text. It stands under no name of the state directory.
 pub(super) struct Handed {
@@ -3812,9 +3860,8 @@ fn ran_under(dir: &Path, start: u64, base: &Base, loaded: &str) -> Result<(), St
     }
 }
 
-/// `unserved_alone` counts the keys whose miss fails among `missed`, the keys that a record of start
-/// `recovery` names as missed: its admitted reuse record, or the record of its checks ([`Missed`]). The start
-/// opened under `session`, and no interruption stands ahead of it
+/// `unserved_alone` counts the keys whose miss fails among `missed`, the keys that the admitted reuse record
+/// of start `recovery` names as missed. The start opened under `session`, and no interruption stands ahead of it
 /// ([`uninterrupted`]). Each start of `opens` up to it stopped clean or is the record's own, so every fill of
 /// those sessions binds the tenure: a clean stop settles each act that its owner acknowledged, and the
 /// tenure's own owner serves what it acknowledged. A filled key that misses there was lost by an owner that
@@ -3850,32 +3897,41 @@ fn unserved_alone(
 }
 
 /// `recorded_alone` counts the keys whose miss fails among `earlier`, the keys that the record of the checks
-/// of start `last` names, where that start stands behind no interrupted start. It opened under `session`.
-/// Such a tenure owes its own fills and those of the clean tenures below it, as [`unserved_alone`] counts
-/// the misses that a reuse record of such a tenure names, and a check that refilled the key leaves the next
-/// check a hit of it. Where a start below `last` ended in no clean stop, no rule judges a miss of that
-/// tenure, as for its reuse record, and the count is 0. A record that names no key asks no read.
+/// of the judged start names with the count of the ledger's rows at each key's latest miss, where that start
+/// stands behind no interrupted start. It opened under `session`. Such a tenure owes the fills of its own
+/// session: a key counts where the ledger, cut at the count of rows that the record holds for the key, ends
+/// for that key with a fill under `session`. Its owner acknowledged that fill in this tenure and missed the
+/// key, and a check that refilled the key leaves the next check a hit of it. A refill behind the miss lies
+/// past that count and makes no debt. A fill of an earlier session makes none here either: what a clean stop
+/// and the open behind it owe of earlier sessions stays with the standing check's own rules, which know what
+/// the open was to drop. The pattern's first act with no row in the cut ledger, where it is an invalidation,
+/// is taken as one that may have been applied, and excuses the miss of its key. A record that names no key
+/// asks no read.
 ///
 /// # Errors
 ///
-/// The errors of [`accepted_opens`], of [`uninterrupted`] and of [`unserved_alone`].
+/// The refusal of a ledger that has left its name, and the error of [`in_flight`].
 fn recorded_alone(
     held: &Held<'_>,
     pattern: &Pattern,
-    (last, session): (u64, u64),
+    session: u64,
     earlier: &BTreeMap<u64, u64>,
 ) -> Result<u64, String> {
     if earlier.is_empty() {
         return Ok(0);
     }
-    let base = &held.exercise.base;
-    let dir = base.state.as_path();
-    let opens = accepted_opens(dir, base, last)?;
-    if !uninterrupted(dir, base, (last, &opens))? {
-        return Ok(0);
+    let ledger = held.ledger()?;
+    let mut failing = 0;
+    for (key, rows) in earlier {
+        let mut read = ledger.clone();
+        read.lines
+            .truncate(usize::try_from(*rows).unwrap_or(usize::MAX));
+        let last = read.lines.iter().rev().find(|line| line.key == *key);
+        let own = last.is_some_and(|line| line.op == Op::Fill && line.session == session);
+        let excused = in_flight(pattern, &read, &[])?.is_some_and(|(_, flown)| flown == *key);
+        failing += u64::from(own && !excused);
     }
-    let missed = earlier.keys().copied().collect();
-    unserved_alone(held, pattern, (last, session, &opens), &missed)
+    Ok(failing)
 }
 
 /// What the reuse records of a cycle's starts carry to a `check`, as [`changed`] reads them.
@@ -4343,7 +4399,9 @@ fn binding(interrupted: &[Interrupted], opens: &[(u64, u64)]) -> Vec<(u64, u64)>
 ///
 /// # Errors
 ///
-/// `judged` returns an outer `Err`, with no report, in the following cases: that the cycle's last start is
+/// `judged` returns an outer `Err`, with no report, in the following cases: that its own selection of the last
+/// start read another start record than the one of the digest `launch`, which the standing check handed
+/// over, so that the judged start is unknown ([`Unjudged`]); that the cycle's last start is
 /// another than `read`, or answered under another session than its accepted open names (behind a refused open
 /// the standing check adopts an owner, whose session is not compared); where it reads the standing report
 /// (every path but the `None` above, which hands the report's text through behind [`read_start`]'s check of
@@ -4371,19 +4429,31 @@ pub(super) fn judged(
     reads: &Reads,
     (handed, printed): (&Handed, &str),
     (ledger, rows): (&Ledger, usize),
-) -> Result<Option<(Value, Verdict)>, String> {
+) -> Result<Option<(Value, Verdict)>, Unjudged> {
     let (base, dir) = (&exercise.base, exercise.base.state.as_path());
     let missed = &reads.missed;
     let workload = exercise.snapshot()?;
     let (pattern, _) = exercise.shaped(&workload, None)?;
-    let (last, opening) = last_open(exercise, &workload)?;
+    let (last, opening, selected) = commands::selected(exercise, &workload)?;
     let accepted = matches!(opening.open, Opened::Warm | Opened::Cold);
     let answered = reads.session.is_some() && reads.session != opening.session;
     let another = read != last || (accepted && answered);
     if another {
-        return Err(format!(
+        let why = format!(
             "start {last} is another start than start {read}, which the standing check read"
-        ));
+        );
+        return Err(why.into());
+    }
+    // The judgment's own selection read the judged start's record once more. Where it is another record
+    // than the one that the standing check handed over, nobody knows whose answers the standing check read.
+    if selected.launch != launch {
+        return Err(Unjudged {
+            relaunched: true,
+            why: format!(
+                "the record of start {last} at the judgment is another than the one that the standing \
+                 check selected"
+            ),
+        });
     }
     let halved = |start: &Interrupted| start.halved(exercise.keys);
     // The start that the judged start stands behind takes its settle record, which stands only
@@ -4423,14 +4493,15 @@ pub(super) fn judged(
     // of the ledger's rows at its latest miss. Behind a refused open the standing check refills no key and
     // writes no record.
     let earlier = match opening.session.filter(|_| accepted) {
-        Some(session) => Missed::read(exercise, (last, launch), session),
+        Some(session) => Missed::read(exercise, (last, launch), session)
+            .and_then(|keys| Missed::placed(&keys, ledger, last).map(|()| keys)),
         None => Ok(BTreeMap::new()),
     };
     // Behind no interrupted start the rules of `ruled` judge no miss, and the tenure owes its own fills: the
     // count of the recorded keys whose miss fails by that rule, or what withheld the count, the record that
     // does not read among it.
     let alone = match (&earlier, opening.session, lone) {
-        (Ok(keys), Some(session), true) => recorded_alone(&held, &pattern, (last, session), keys),
+        (Ok(keys), Some(session), true) => recorded_alone(&held, &pattern, session, keys),
         (Err(why), _, true) => Err(why.clone()),
         _ => Ok(0),
     };
@@ -4664,7 +4735,7 @@ pub(super) fn judged(
                     .ok()
                     .filter(|_| !adrift.is_empty());
                 let Some(mut report) = report else {
-                    return Err(why);
+                    return Err(why.into());
                 };
                 let why = unattributed(why, &adrift);
                 (report["result"], report["no_result"]) = (Value::Null, why.as_str().into());
@@ -5442,6 +5513,9 @@ thread_local! {
     /// `JUDGED` runs once in [`checking`] with the ledger that the crash's rules judge, ahead of their first
     /// read and under the ledger's lock.
     pub(super) static JUDGED: RefCell<Option<Judging>> = const { RefCell::new(None) };
+    /// `ATTRIBUTED` runs once in [`concluded`], behind the answer of [`read_start`] and ahead of the
+    /// judgment's own selection of the start.
+    pub(super) static ATTRIBUTED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
 }
 
 /// `checking` runs the standing check under its own hold of the state directory, with its connection inside a
@@ -5628,7 +5702,7 @@ pub(crate) fn checking<C: Call>(
     // The standing check records the misses that it is about to refill, under the ledger's lock and ahead of
     // its first refill's send. What refused a note is kept for the report of a failure that stands beside it.
     let unnoted = RefCell::new(None::<String>);
-    let mut note = |(start, read): (u64, &Started), held: (u64, usize), keys: &[u64]| {
+    let mut note = |(start, read): (u64, &Started), held: (u64, &Ledger), keys: &[u64]| {
         let noted = Missed::noted(&exercise, (start, &read.launch), held, keys);
         if let Err(why) = &noted {
             *unnoted.borrow_mut() = Some(why.clone());
@@ -5714,7 +5788,9 @@ fn exited(lines: std::io::Result<()>, exit: i32) -> i32 {
 /// kept also names the start it selected with the digest of the record that gave it its clock, and
 /// [`read_start`] holds the judged start to both. Every publication
 /// goes under the name the report was handed under, which
-/// [`read_start`] holds to the judged start.
+/// [`read_start`] holds to the judged start. The judgment's own selection reads the start's record once
+/// more: where it reads another than the handed one, `concluded` publishes nothing, as for a start that
+/// [`read_start`] does not name.
 ///
 /// The `Book` of `kept` holds the ledger's lock, which the standing check took for its read of the ledger and never let go.
 /// The judgment and the one publication run under it, and `concluded` drops it behind that publication's
@@ -5736,6 +5812,10 @@ fn concluded(
     } = kept;
     let witnesses = (reads.session, reads.adopted);
     let read = read_start(exercise, (start, &launch), witnesses, handed);
+    #[cfg(test)]
+    if let Some(between) = ATTRIBUTED.take() {
+        between();
+    }
     if let Ok(read) = &read
         && let Err(why) = takeover::judges(&exercise.base, *read, taking.map(|taking| taking.form))
     {
@@ -5768,7 +5848,12 @@ fn concluded(
                 None => (report, verdict),
             }))
         });
-        judged.map_err(|why| (Some(read), why))
+        // A judgment that selected another start record than the handed one knows no judged start, so nothing
+        // is published for it: no verdict and no void.
+        judged.map_err(|unjudged| match unjudged.relaunched {
+            true => (None, unjudged.why),
+            false => (Some(read), unjudged.why),
+        })
     });
     let name = &handed.name;
     let mut book = Some(book);
