@@ -44,8 +44,9 @@ pub(crate) enum End {
     /// The incarnation ended, or left its park, on a fault: a park that a failed turn clock's own stop ended
     /// is left on the clock's fault.
     Fault = 6,
-    /// The records name this host standby or in no role, and its wait ended. A standby's line says what its pair
-    /// states then. This build runs no takeover, and no recovery ran.
+    /// This host's wait ended, and no recovery ran: this build runs no takeover. Where the last role read gave a
+    /// role, the records name this host standby or in no role, and a standby's line says what its pair states
+    /// then. Where no last read gave one, the line names the mark of a removed owner or what is known of the pair.
     Waits = 7,
     /// A line of the run was not written whole: the last line on standard error names the two handoffs'
     /// tallies, and the line ahead of it the end.
@@ -106,9 +107,9 @@ pub(crate) const ENDS: [(End, u8, &str); 13] = [
     (
         End::Waits,
         End::Waits.status(),
-        "the records name this host standby or in no role; the wait of a standby ended, and the run's line \
-         says whether its pair states the limits of the process; this build runs no takeover, and no \
-         recovery ran",
+        "where the last read of the records gave a role, they name this host in no role, or standby, and the \
+         line says whether its pair states the limits of the process; where it gave none, the line says that \
+         the wait ended and what is known of the pair; this build runs no takeover, and no recovery ran",
     ),
     (
         End::Unwritten,

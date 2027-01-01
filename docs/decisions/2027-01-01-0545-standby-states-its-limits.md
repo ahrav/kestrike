@@ -3,9 +3,10 @@
 On 2027-01-01 we chose to let the lab build's `run` hold a named
 standby's wait open until its pair in the volume record states the
 limits of its plan's storage, for three turns at the most, each with one
-role read. The run then ends with status 7, as before, or with status 3
-where the last role read finds this host the owner. It serves nothing,
-connects no driver and takes no shard over.
+role read. The run then ends with status 7, as before; with status 3
+where the last role read finds this host the owner; and with status 6 or 9
+where the wait ended on another refusal or the store's cycle did not end
+whole. It serves nothing, connects no driver and takes no shard over.
 
 Reason: a planned transfer toward a pair that states no limits goes on
 with no comparison. Its refusal needs a build ahead of it whose program
@@ -28,13 +29,16 @@ makes a standby state its limits, and no program did.
 - A store write of unknown outcome or an unavailable read ends a standby's
   run with the cycle's status, 9, where a waiting role's status hid it. The
   role read behind the wait counts among them. Behind status 7 the last line
-  says what that read showed, or that the turn was refused at the mark;
-  behind status 9 the line of the end names the cycle.
-- A standby's attach needs an assignment whose incarnation is one above the
-  attach's number. `init` signed 1 for every host, which fits an attach of
-  number 0 alone. It now takes the attach from the volume record where
-  the state directory's store holds one, and refuses to keep an assignment
-  of another incarnation.
+  names the role that the read gave and, for a standby, what its pair states.
+  With no role read it says that the turn was refused at the mark, that the
+  records were not read or that the process states no limits; behind status 9
+  the line of the end names the cycle.
+- `init` signs the incarnation that the volume record asks for: that of the
+  pair it holds for the host's live attach, and else one above the attach's
+  number. It signed 1 for every host, which fits an attach of number 0 with
+  no pair alone. Where the state directory's store holds no record that gives
+  such a number, it signs 1. Where the record gives one, `init` refuses to
+  keep an assignment of another incarnation, and the file keeps its bytes.
 
 A start of a named standby writes the shard record back with the same bytes:
 once as a rule, twice where a later turn renews a pair whose renewal an
