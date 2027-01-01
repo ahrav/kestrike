@@ -552,6 +552,21 @@ fn a_record_of_other_stretches_counts_or_pass_than_the_run_s_is_refused() {
     let other = set(&whole, "/samples_sha256", json!("0".repeat(64)));
     let twice = "the record names two digests of the samples file at the cell's name";
     assert_eq!(refused(&other), twice);
+
+    // The boundary is the capture span's alone: blocks that its pass's start sealed, or the word of a reading that failed, and never nothing; the load and the span "journal" state none.
+    let boundary = |stretch: usize| format!("/journal_run/stretches/{stretch}/boundary_sealed");
+    let unread = set(&whole, &boundary(2), json!("unread"));
+    assert_eq!(read(&unread), result(None), "a boundary that was not read");
+    let unbounded = "journal-capture: its count of boundary_sealed does not add up";
+    for other in [Value::Null, json!("unknown"), json!(-1)] {
+        assert_eq!(refused(&set(&whole, &boundary(2), other)), unbounded);
+    }
+    for (stretch, phase) in [(0, "load"), (1, "journal")] {
+        let stated = format!("{phase}: its count of boundary_sealed does not add up");
+        for other in [json!(1), json!("unread")] {
+            assert_eq!(refused(&set(&whole, &boundary(stretch), other)), stated);
+        }
+    }
 }
 
 /// The variables of the case for the cases' run in `state`, with `cycle` as the cycle: the run, the cycle and the state directory, and for the case's own judge the tools binary that the cases' program runs, the checkout it is handed and `workload`, the run's workload file.

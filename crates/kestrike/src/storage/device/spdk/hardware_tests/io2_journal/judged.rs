@@ -78,7 +78,9 @@ sealed, whose rows are not the mix that a stretch which closed held (a get or a 
 in the load, another count of completed rows than the load's acknowledged fills, or than a span's hits and two
 rows for each acknowledged fill), whose microseconds in flight and released pass its length, which states a
 microsecond under a word beside no poll that read that word or more such polls than its polls and one closing
-read, or whose most sealed blocks read unwritten lie below either of its two readings; and a member measures
+read, or whose most sealed blocks read unwritten lie below either of its two readings, or which states blocks
+sealed at its boundary with no pass's start there, or with one neither a count nor the word unread; and a
+member measures
 that differs from the count of the ids its three groups state;
 where the stretches are not the run's own, the load, the span journal and the span journal-capture, each once
 and in that order as far as the run closed them, or where a stretch holds other counts than its workload's:
@@ -156,7 +158,7 @@ fn unsummed(phase: &str, of: &str) -> String {
     format!("{phase}: its count of {of} does not add up")
 }
 
-/// Reads one stretch of the record's `stretches` and holds its counts to each other: `records`, `sealed` and `written` are the differences of the log's two readings, neither reading of the log states more blocks written than sealed and the closing one states no less than the opening one, the rows are the mix that a stretch which closed held, the microseconds in flight and released are no more than the length, a microsecond under a word stands beside a poll that read that word, the polls by their word are no more than the stretch's polls and its one closing read, and the most sealed blocks that a reading found unwritten lie at or above each of the two readings. The mix: a stretch closes only where no get was refused or failed and no fill refused or failed; the load's rows are its acknowledged fills and no hit; and a span's rows are its hits and two rows for each acknowledged fill, the get that missed and the fill it queued.
+/// Reads one stretch of the record's `stretches` and holds its counts to each other: `records`, `sealed` and `written` are the differences of the log's two readings, neither reading of the log states more blocks written than sealed and the closing one states no less than the opening one, the rows are the mix that a stretch which closed held, the microseconds in flight and released are no more than the length, a microsecond under a word stands beside a poll that read that word, the polls by their word are no more than the stretch's polls and its one closing read, the most sealed blocks that a reading found unwritten lie at or above each of the two readings, and the boundary is stated by the capture span alone, as a count or as the word of a reading that failed. The mix: a stretch closes only where no get was refused or failed and no fill refused or failed; the load's rows are its acknowledged fills and no hit; and a span's rows are its hits and two rows for each acknowledged fill, the get that missed and the fill it queued.
 fn stretch(value: &Value) -> Result<Stretch, String> {
     let phase = stated(value, "phase")?.as_str();
     let phase = phase.ok_or("the record's phase is no text")?.to_owned();
@@ -176,8 +178,15 @@ fn stretch(value: &Value) -> Result<Stretch, String> {
     if counted(value, "sealed_unwritten_sampled_most")? < behind[0].max(behind[1]) {
         return Err(unsummed(&phase, "sealed_unwritten_sampled_most"));
     }
-    if !stated(value, "boundary_sealed")?.is_null() {
-        counted(value, "boundary_sealed")?;
+    // The load and the span "journal" have no pass's start at their boundary and state none; the capture span has one, and states the blocks that it sealed or that a reading beside it failed.
+    let started = phase == "journal-capture";
+    let bounded = match stated(value, "boundary_sealed")? {
+        Value::Null => !started,
+        Value::String(word) => started && word == "unread",
+        blocks => started && blocks.as_u64().is_some(),
+    };
+    if !bounded {
+        return Err(unsummed(&phase, "boundary_sealed"));
     }
     let mut unmet = 0u64;
     for name in ["refused", "failed", "fills_refused", "fills_failed"] {

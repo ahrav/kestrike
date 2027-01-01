@@ -46,7 +46,7 @@ use super::super::io2::tenure::{
     SHARE_PERCENT, Stand as Io2Stand, Stretch, UNHELD, held_form, identity,
 };
 use super::layout::POLLS_A_NS;
-use super::run::{self, Arm, Closed, Measured, Rows, Stand};
+use super::run::{self, Arm, Boundary, Closed, Measured, Rows, Stand};
 use super::tenure::{CheckPolls, OPENING};
 use super::tenure_form;
 use crate::storage::warm_cycle;
@@ -413,10 +413,15 @@ fn target(line: &str) -> Option<&str> {
     rest.split_once('"').map(|(id, _)| id)
 }
 
-/// One stretch of the run as `RECORD` states it: its phase and length; the rows it sampled, by outcome as the io2 case's record states a span's; `fills`, its acknowledged fills; `records`, `sealed` and `written`, the journal records the log appended and the blocks it sealed and the volume wrote between the stretch's two readings of the log, with both readings under `log`; `boundary_sealed`, the blocks that the log sealed at the stretch's boundary, between a reading ahead of the pass's start and the stretch's opening reading, which `sealed` does not count and whose write `written` can, null for a stretch with no pass's start at its boundary; the microseconds under a poll that read a pass in flight and released; `polls`, the steps of the paced rig inside it, each counted in the tenure's clock, and of those polls and the stretch's closing read the ones that read a pass in flight, that read one released and that could not read the storage's word; the serving thread's processor microseconds; and `sealed_unwritten_sampled_most`, the most blocks the log read sealed and not yet written at the stretch's two ends and at its settles that ended published fills, which is a sample of the sealed blocks at those readings and counts no record of the log's open block.
+/// One stretch of the run as `RECORD` states it: its phase and length; the rows it sampled, by outcome as the io2 case's record states a span's; `fills`, its acknowledged fills; `records`, `sealed` and `written`, the journal records the log appended and the blocks it sealed and the volume wrote between the stretch's two readings of the log, with both readings under `log`; `boundary_sealed`, the blocks that the log sealed at the stretch's boundary, between a reading ahead of the pass's start and the stretch's opening reading, which `sealed` does not count and whose write `written` can: null for a stretch with no pass's start at its boundary, and the word `unread` for a stretch with one where a reading of the log on one side of that start failed, so that a boundary that was not read is not stated as a run without one; the microseconds under a poll that read a pass in flight and released; `polls`, the steps of the paced rig inside it, each counted in the tenure's clock, and of those polls and the stretch's closing read the ones that read a pass in flight, that read one released and that could not read the storage's word; the serving thread's processor microseconds; and `sealed_unwritten_sampled_most`, the most blocks the log read sealed and not yet written at the stretch's two ends and at its settles that ended published fills, which is a sample of the sealed blocks at those readings and counts no record of the log's open block.
 fn stretch(closed: &Closed) -> Value {
     let read = |log: super::tenure::Logged| json!({"records": log.records, "sealed": log.sealed, "written": log.written});
     let (opened, ended, rows) = (closed.opened, closed.closed, closed.span.rows);
+    let boundary = match closed.boundary_sealed {
+        Boundary::Unstarted => Value::Null,
+        Boundary::Unread => "unread".into(),
+        Boundary::Sealed(blocks) => blocks.into(),
+    };
     json!({
         "phase": closed.span.phase,
         "length_us": closed.span.length_us,
@@ -431,7 +436,7 @@ fn stretch(closed: &Closed) -> Value {
         "sealed": ended.sealed.saturating_sub(opened.sealed),
         "written": ended.written.saturating_sub(opened.written),
         "log": {"opened": read(opened), "closed": read(ended)},
-        "boundary_sealed": closed.boundary_sealed,
+        "boundary_sealed": boundary,
         "in_flight_us": closed.span.flight.in_flight_us,
         "released_us": closed.span.flight.released_us,
         "cpu_us": closed.span.cpu_us,

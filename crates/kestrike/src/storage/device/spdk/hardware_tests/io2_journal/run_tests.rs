@@ -21,7 +21,7 @@ use super::super::io2::pass::{Flight, GAP_S, pace_us};
 use super::super::io2::tenure::{Counted, SHARE_PERCENT, Spanned, Stretch};
 use super::layout::FIRST_NS;
 use super::pass::Polled;
-use super::run::{Arm, Closed, Measured, Rows, Stand, measured};
+use super::run::{Arm, Boundary, Closed, Measured, Rows, Stand, measured};
 use super::tenure::Logged;
 use super::tenure_tests::Dir;
 use crate::storage::device::sim::{Fault, SimControl, Stage};
@@ -384,10 +384,27 @@ fn the_run_fills_new_keys_alone_and_records_each_fill_of_the_load_and_both_spans
         ..Polled::default()
     };
     assert_eq!(seen, [Polled::default(), Polled::default(), under]);
-    let boundary: Vec<Option<u64>> = (ran.closed.iter())
+    let boundary: Vec<Boundary> = (ran.closed.iter())
         .map(|closed| closed.boundary_sealed)
         .collect();
-    assert_eq!(boundary, [None, None, Some(1)], "the start's seal");
+    let sealed = [
+        Boundary::Unstarted,
+        Boundary::Unstarted,
+        Boundary::Sealed(1),
+    ];
+    assert_eq!(boundary, sealed, "the start's seal");
+    // A boundary whose reading of the log failed on either side is named so, and not as a stretch with no pass's start at its boundary.
+    let read = |sealed: u64| {
+        Some(Logged {
+            records: 8,
+            sealed,
+            written: 0,
+        })
+    };
+    assert_eq!(Boundary::across(read(3), read(5)), Boundary::Sealed(2));
+    for (ahead, behind) in [(None, read(5)), (read(3), None), (None, None)] {
+        assert_eq!(Boundary::across(ahead, behind), Boundary::Unread);
+    }
     let spans = polls[1] + polls[2];
     assert!(ran.checked.read > 0, "the check's read: {:?}", ran.checked);
     assert!(
@@ -769,7 +786,7 @@ fn each_condition_withholds_the_lines_of_its_own_stretch_and_no_other() {
         closed: logged(closed),
         polls: 0,
         seen: Polled::default(),
-        boundary_sealed: None,
+        boundary_sealed: Boundary::Unstarted,
         unwritten: 0,
     };
     let flown = |in_flight_us, released_us| Flight {

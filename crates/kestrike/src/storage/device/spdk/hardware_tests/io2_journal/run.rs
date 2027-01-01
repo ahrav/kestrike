@@ -59,10 +59,31 @@ pub(crate) struct Closed {
     pub(crate) polls: u64,
     /// The reads of the storage's word inside the stretch by the word each gave: one for each poll of a span and one at its close. The load reads no word.
     pub(crate) seen: Polled,
-    /// The blocks that the log sealed between a reading ahead of the pass's start and the stretch's opening reading, which the stretch's own two readings do not count: the open block that the start seals where it holds a record. `None` for a stretch with no pass's start at its boundary, the load and the span "journal", and where the log did not read open ahead of that start.
-    pub(crate) boundary_sealed: Option<u64>,
+    /// The blocks that the log sealed at the stretch's boundary, between a reading ahead of the pass's start and the stretch's opening reading, which the stretch's own two readings do not count: the open block that the start seals where it holds a record.
+    pub(crate) boundary_sealed: Boundary,
     /// The most blocks the log read sealed and not yet written at the stretch's two ends and at each settle of the stretch that ended published fills: a sample of the sealed blocks at those readings. A record in the log's open block, which no reading counts as sealed, is none of them.
     pub(crate) unwritten: u64,
+}
+
+/// What the log sealed at a stretch's boundary, where a pass's start stands between a reading of the log ahead of it and the stretch's opening reading behind it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Boundary {
+    /// No pass's start stands at the stretch's boundary: the load and the span "journal".
+    Unstarted,
+    /// A pass's start stands there, and a reading of the log on one side of it failed: the blocks that the start sealed are not known, which is another thing than a stretch with no boundary.
+    Unread,
+    /// The blocks that the log sealed between the two readings.
+    Sealed(u64),
+}
+
+impl Boundary {
+    /// The boundary of a stretch whose pass's start stands between `ahead` and `behind`, two readings of the log, each `None` where the reading failed.
+    pub(crate) fn across(ahead: Option<Logged>, behind: Option<Logged>) -> Self {
+        match ahead.zip(behind) {
+            Some((ahead, behind)) => Self::Sealed(behind.sealed.saturating_sub(ahead.sealed)),
+            None => Self::Unread,
+        }
+    }
 }
 
 /// The lines of a run, by the stretch that carries them.
@@ -431,7 +452,7 @@ impl Arm<'_> {
             closed,
             polls: 0,
             seen: Polled::default(),
-            boundary_sealed: None,
+            boundary_sealed: Boundary::Unstarted,
             unwritten: settled.max(behind(opened)).max(behind(closed)),
         };
         Ok((closed, end_us))
@@ -546,8 +567,7 @@ impl Arm<'_> {
         let started_us = self.now()?;
         pass.borrow_mut().resume(started_us);
         let behind = logged(volume.storage());
-        let boundary = ahead.zip(behind);
-        let boundary = boundary.map(|(ahead, behind)| behind.sealed.saturating_sub(ahead.sealed));
+        let boundary = Boundary::across(ahead, behind);
         let replay = Mode::Open {
             begin_us,
             until_us: None,

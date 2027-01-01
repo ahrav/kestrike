@@ -11,7 +11,7 @@ use super::super::io2::pass::{Flight, Turn, Unit, Word, pace_us};
 use super::layout::{AGED_NS, FIRST_NS, POLLS_A_NS, Planned, blocks};
 use super::ops::Journaled;
 use super::ops_tests::{SEED, fill, framed, get, get_at, over, sent};
-use super::pass::{Paced, Pass, Polled, Seen};
+use super::pass::{Paced, Pass, Polled, Seen, probed};
 use super::tenure::{AGED, Logged, SPENT, tenured};
 use super::tenure_tests::{Dir, shape};
 use crate::storage::checkpoint::PossiblyNamed;
@@ -19,7 +19,7 @@ use crate::storage::device::sim::{Fault, Stage};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::warm_cycle::{Captured as Checkpointed, Patience, Rig, RigVolume};
 use crate::storage::{
-    DeviceStatus, ReadEvent, RefusalReason, ServingAuthority, Storage, SubmitRefusal,
+    CaptureError, DeviceStatus, ReadEvent, RefusalReason, ServingAuthority, Storage, SubmitRefusal,
 };
 
 const FIRST_US: u64 = 5_000_000;
@@ -728,6 +728,40 @@ fn a_span_counts_the_reads_that_saw_a_pass_and_those_that_could_not_read_the_wor
         let closed = pass.borrow_mut().closed(now.get());
         assert_eq!(closed, (flown, polled(7, 0, 3)), "nine polls and the close");
     });
+}
+
+/// A read that could not take the storage's word counts as unread, in each of its forms. The probe of a started pass reads in flight where the storage passes it and released where the storage refuses it as released. Where its access fails it gave no word of the pass: at a capture mutex that the one try did not take, at a poisoned one and at a storage that is no longer live, each reads unread. A superseded, an idle and an abandoned pass are the storage's word that no such pass is running, and read out. Through the storage: a started pass whose capture mutex is poisoned reads unread, where the io2 case's word reads out, and a span that is closed under it counts the closing read as one that could not read the word. A span that counted a poisoned read as out would state a capture span with no unread poll beside a pass that no read could see.
+#[test]
+fn a_read_that_could_not_take_the_storage_s_word_counts_as_unread_in_each_of_its_forms() {
+    use CaptureError::{Abandoned, Closed, Idle, Poisoned, Released, Superseded, Unavailable};
+    assert_eq!(probed(Ok(())), Seen::InFlight);
+    assert_eq!(probed(Err(Released)), Seen::Released);
+    for failed in [Unavailable, Poisoned, Closed] {
+        assert_eq!(probed(Err(failed)), Seen::Unread, "{failed:?}");
+    }
+    for absent in [Superseded, Idle, Abandoned] {
+        assert_eq!(probed(Err(absent)), Seen::Out, "{absent:?}");
+    }
+
+    let plan = planned(8);
+    let ended = framed(&plan, |_, tenure| {
+        let (volume, set, clock) = tenure.pass_parts().expect("the log is open");
+        let storage = volume.storage();
+        let mut pass = Pass::new(volume, set, clock, u64::MAX / 2).unwrap();
+        pass.start(FIRST_US).unwrap();
+        assert_eq!((pass.seen(), pass.word()), (Seen::InFlight, Word::InFlight));
+        pass.open(FIRST_US);
+        super::tenure_form::membership(storage.pool())
+            .unwrap()
+            .poison();
+        assert_eq!((pass.seen(), pass.word()), (Seen::Unread, Word::Out));
+        let unread = Polled {
+            unread: 1,
+            ..Polled::default()
+        };
+        assert_eq!(pass.closed(FIRST_US + STEP_US), (Flight::default(), unread));
+    });
+    assert!(ended.session.is_some(), "premise: the tenure opened");
 }
 
 /// A span sums the time between its reads under the word each read finds: in flight up to the last read ahead of an unrecorded insertion, and released from that read on. The released pass ends early at its next unit write, with no proof, ahead of any unit write, so its slot goes free in the tenure's set.

@@ -29,7 +29,7 @@ use super::measure::{
     lines, published, recorded, reserved, roled, sealed_turned, staged_at, stale, taken,
     tenure_concluded, unsealed, words,
 };
-use super::run::{Measured, Rows};
+use super::run::{Boundary, Measured, Rows};
 use super::run_tests::{FIRST_US, Hooked, TAPE, clocked, held, plan, played};
 use super::tenure_form;
 use super::tenure_tests::Dir;
@@ -473,6 +473,12 @@ fn a_whole_run_prints_its_five_rows_in_their_order_under_the_ceilings_ids() {
         .map(|span| &span["boundary_sealed"])
         .collect();
     assert_eq!(boundary, [&Value::Null, &Value::Null, &json!(1)]);
+    // A boundary whose reading of the log failed is stated by its own word, and not as a stretch with no boundary.
+    let mut unread = played(&plan(), TAPE).0;
+    unread.closed[2].boundary_sealed = Boundary::Unread;
+    let unread = stated(Some(&unread), &wide).record;
+    let named = &unread["journal_run"]["stretches"][2]["boundary_sealed"];
+    assert_eq!(named, &json!("unread"));
     assert!(stretches[0].get("sealed_unwritten_sampled_most").is_some());
     assert!(stretches[0].get("unwritten_most").is_none(), "the old name");
     let opening = &run["opening"];
