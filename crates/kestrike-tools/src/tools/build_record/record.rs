@@ -28,6 +28,7 @@ use std::path::Path;
 use super::outputs::Output;
 use super::{INSPECTOR, OWNER};
 use crate::guest_binder::sha256;
+use crate::host_stop::{Files, sync_directory};
 
 /// The record of `outputs`, which stand in the order of their names, at the revision `commit`,
 /// with `prints`, the whole print of each output that printed, in the same order
@@ -60,25 +61,43 @@ pub(super) fn text(commit: &str, outputs: &[Output], prints: &[(&str, String)]) 
 const WRITING: &str = "build-record.writing";
 
 /// Writes `text` as the record at `path` and returns the SHA-256 of the text. The text is
-/// written to a new file of the name [`WRITING`] in the record's directory, that file is given
-/// the record's name by a hard link, which refuses a name at which an entry stands, and the
-/// first name is removed: the record's name stands only behind a whole write.
+/// written to a new file of the name [`WRITING`] in the record's directory and synced there,
+/// that file is given the record's name by a hard link, which refuses a name at which an entry
+/// stands, the first name is removed, and the directory is synced: the record's name stands
+/// only behind a whole write whose bytes were synced, and a call that returns the digest has
+/// synced the directory with the record's name in it. Each sync holds as far as the file
+/// system keeps what was synced, and nothing above the record's directory is synced. A power
+/// loss ahead of the directory's sync can leave the first name beside no record, or neither
+/// name; a record that it leaves is whole, beside the first name or alone. The file's sync is
+/// [`Files::fsync`] of `files`, and the directory's open and sync are those of
+/// [`sync_directory`] through `files`; the first name's open, the write, the link and the
+/// removal are the system's own.
 ///
 /// # Errors
 ///
 /// The error of the first name's open, an entry that stands there among its causes, of the
-/// write, of the link, an entry that stands at `path` among its causes, and of the removal. A
-/// failed write can leave the first name with a part of the text or with all of it, and a
-/// failed removal leaves it beside the whole record.
-pub(super) fn write(path: &Path, text: &str) -> io::Result<String> {
+/// write, of the file's sync, of the link, an entry that stands at `path` among its causes, of
+/// the removal, and of the directory's open or sync. A failed write or a failed sync of the
+/// file can leave the first name with a part of the text or with all of it, a failed removal
+/// leaves it beside the whole record, and a failed open or sync of the directory leaves the
+/// whole record alone, its name not known to be synced.
+pub(super) fn write(files: &impl Files, path: &Path, text: &str) -> io::Result<String> {
     let writing = path.with_file_name(WRITING);
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&writing)?;
     file.write_all(text.as_bytes())?;
+    files.fsync(&file)?;
     drop(file);
     fs::hard_link(&writing, path)?;
     fs::remove_file(&writing)?;
+    // A path of one name lies in the working directory.
+    let above = path.parent().filter(|above| !above.as_os_str().is_empty());
+    sync_directory(files, above.unwrap_or(Path::new(".")))?;
     sha256(text.as_bytes())
 }
+
+#[cfg(test)]
+#[path = "record_tests.rs"]
+mod tests;

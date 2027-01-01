@@ -1,13 +1,15 @@
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
-use std::os::unix::fs::{OpenOptionsExt, symlink};
-use std::path::Path;
+use std::os::unix::fs::{FileExt, OpenOptionsExt, symlink};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::super::case::tests::{Bench, locked, log, opened_twice, profile, run};
+use super::super::case::tests::{
+    Bench, PASSED, Ran, locked, log, opened_twice, profile, publish, run,
+};
 use super::super::controller::Left;
 use super::super::kill::tests::{fifo, parsed, until};
 use super::{Ending, Execution, relative};
@@ -174,13 +176,15 @@ fn a_fatal_end_writes_its_message_and_no_receipt() {
 /// What a role left whose one case ran and passed and which the lane then finished as a role
 /// that ended clean: the exit status, the lines on standard output, the `hardware` section of
 /// the receipt in the run directory, where a regular file holds one, the exit event the case
-/// records and the role's `end` events in the observer's log.
+/// records, the role's `end` events in the observer's log and every event of that log in its
+/// order.
 struct Ended {
     code: u8,
     out: String,
     section: Option<Object>,
     exit: Object,
     ends: Vec<Object>,
+    events: Vec<Object>,
 }
 
 impl Ended {
@@ -233,17 +237,32 @@ fn ended(
     let directory = execution.prepared.run.dir().expect("the run is open");
     let directory = directory.to_owned();
     let lock = arrange(&bench, &mut execution, &directory);
+    finished(&bench, execution, Ok(0), exit, lock)
+}
+
+/// `finished` ends the role with `ended` and reads what the end left in the run directory and
+/// in the observer's log, with `exit` as the exit event the role's case records. Where `lock`
+/// holds the log's lock, a second thread frees it as [`ended`] states.
+fn finished(
+    bench: &Bench,
+    execution: Execution<'_>,
+    ended: Result<u8, Ending>,
+    exit: Object,
+    lock: Option<File>,
+) -> Ended {
+    let directory = execution.prepared.run.dir().expect("the run is open");
+    let directory = directory.to_owned();
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let code = thread::scope(|scope| {
         if let Some(lock) = lock {
-            let (log, interrupt) = (log(&bench), &bench.interrupt);
+            let (log, interrupt) = (log(bench), &bench.interrupt);
             scope.spawn(move || {
                 until("the lane waits for the log's lock", || opened_twice(&log));
                 interrupt.record(libc::SIGTERM);
                 drop(lock);
             });
         }
-        execution.finish(Ok(0), &mut out, &mut err)
+        execution.finish(ended, &mut out, &mut err)
     });
     let code = code.expect("the lines are written");
     let receipt = fs::read_to_string(directory.join("receipt.json")).ok();
@@ -251,15 +270,16 @@ fn ended(
         Some(Value::Object(section)) => section.clone(),
         other => panic!("the receipt holds its section, not {other:?}"),
     });
-    let events = fs::read_to_string(log(&bench)).expect("the observer's log reads");
-    let events = events.lines().map(parsed);
-    let ended = |event: &Object| event.get("kind") == Some(&Value::String(Text::from("end")));
+    let events = fs::read_to_string(log(bench)).expect("the observer's log reads");
+    let events: Vec<Object> = events.lines().map(parsed).collect();
+    let ended = |event: &&Object| event.get("kind") == Some(&Value::String(Text::from("end")));
     Ended {
         code,
         out: String::from_utf8(out).expect("UTF-8"),
         section,
         exit,
-        ends: events.filter(ended).collect(),
+        ends: events.iter().filter(ended).cloned().collect(),
+        events,
     }
 }
 
@@ -471,4 +491,366 @@ fn a_save_writes_a_new_file_and_renames_it_over_what_stands_at_the_receipt_s_nam
     let later = Value::String(Text::from("a later failure"));
     assert_eq!(held(&receipt), Some(later));
     assert!(fs::symlink_metadata(&new).is_err(), "no new file is left");
+}
+
+/// What a role left whose one case the lane ran and then ended: the code by which the case
+/// halted the role ahead of that end, where it did, the case's entry as the receipt holds it,
+/// the role's end, and the path of the observer's log.
+struct Behind {
+    halt: Option<u8>,
+    entry: Object,
+    ended: Ended,
+    log: PathBuf,
+}
+
+impl Behind {
+    /// The member `name` of the case's entry, a null where the entry holds none.
+    fn stored(&self, name: &str) -> Value {
+        self.entry.get(name).cloned().unwrap_or(Value::Null)
+    }
+
+    /// The events of the kind `kind` in the observer's log, in the log's order.
+    fn logged(&self, kind: &str) -> Vec<Value> {
+        let kind = Value::String(Text::from(kind));
+        let of_kind = |event: &&Object| event.get("kind") == Some(&kind);
+        let events = self.ended.events.iter().filter(of_kind);
+        events.cloned().map(Value::Object).collect()
+    }
+
+    /// The kind of each event of the observer's log, in the log's order.
+    fn kinds(&self) -> Vec<String> {
+        let kind = |event: &Object| match event.get("kind") {
+            Some(Value::String(kind)) => kind.to_string(),
+            other => panic!("an event holds its kind, not {other:?}"),
+        };
+        self.ended.events.iter().map(kind).collect()
+    }
+}
+
+/// `behind` runs the bench's one case under a lane whose observer unlocks its log through
+/// `unlock`, and then ends the role as [`Execution::execute`] ends a role behind its cases:
+/// by the halt's code where the case halted the role, and otherwise with the code 0 where no
+/// failure stands and 1 where one does. `arrange` is given the bench ahead of the run.
+fn behind(
+    label: &str,
+    declared: Object,
+    unlock: fn(&File) -> io::Result<()>,
+    arrange: impl FnOnce(&Bench),
+) -> Behind {
+    let bench = Bench::new(label, declared);
+    arrange(&bench);
+    let host = bench.host();
+    let mut execution = bench.execution(&host, &[], Path::new("/proc"));
+    let lane = execution.lane.as_mut().expect("the bench makes the lane");
+    lane.observer = lane.observer.clone().unlocking(unlock);
+    let ran: Ran = run(&mut execution, &bench);
+    let code = match ran.halt {
+        Some(code) => Err(Ending::Halt(code)),
+        None => Ok(u8::from(ran.failure.is_some())),
+    };
+    let exit = match ran.get("end") {
+        Value::Object(exit) => exit,
+        _ => Object::new(),
+    };
+    let halt = ran.halt;
+    let ended = finished(&bench, execution, code, exit, None);
+    let cases = ended.section.as_ref().and_then(|held| held.get("cases"));
+    let entry = match cases {
+        Some(Value::Array(cases)) => match cases.as_slice() {
+            [Value::Object(entry)] => entry.clone(),
+            other => panic!("the receipt holds one case, not {other:?}"),
+        },
+        other => panic!("the receipt holds its cases, not {other:?}"),
+    };
+    Behind {
+        halt,
+        entry,
+        ended,
+        log: log(&bench),
+    }
+}
+
+/// An unlock that fails with `ENOLCK` where the last line of the log open at `file` is an
+/// event of the kind `kind`, as it is behind the append that wrote that event's line, and
+/// that unlocks as [`File::unlock`] does otherwise.
+fn refused_behind(file: &File, kind: &str) -> io::Result<()> {
+    let length = usize::try_from(file.metadata()?.len()).expect("the log's length fits");
+    let mut text = vec![0; length];
+    file.read_exact_at(&mut text, 0)?;
+    let text = String::from_utf8(text).expect("the log is UTF-8");
+    let kind = Value::String(Text::from(kind));
+    let last = text.lines().last().map(parsed);
+    if last.is_some_and(|event| event.get("kind") == Some(&kind)) {
+        refused(file)
+    } else {
+        file.unlock()
+    }
+}
+
+/// What the end of a role that the lane credits leaves: the exit status 0, one `end` event
+/// of the status 0, and a receipt that reads credited with no failure.
+fn whole() -> (u8, Vec<Value>, [Value; 2]) {
+    (0, vec![status(0)], [Value::Bool(true), Value::Null])
+}
+
+/// A part of a line with no line feed behind it, as a write that failed within the line can
+/// leave one at the log's end: the observer refuses an append behind it and writes nothing.
+const TORN: &str = r#"{"kind":"torn"}"#;
+
+/// What a role leaves whose case's append found a part of a line at the log's end: the case
+/// halts the role with the status 2 ahead of the role's end, the role's first failure is the
+/// observer's refusal of that append, and the role ends with the status 2, an uncredited
+/// receipt and no `end` event, since the append of that event is refused too. For the exit
+/// event's control alone, a lane that goes on behind the refused append halts nothing and
+/// still ends the role with the status 2, by its `end` event's refusal, whose sentence
+/// closes with the same words: there the halt and the whole sentence tell the two apart.
+fn refused_whole(left: &Behind) {
+    let refusal = format!(
+        "the observer log {} ends in a line that no line feed ends",
+        left.log.display()
+    );
+    let failure = Value::String(Text::from(refusal.as_str()));
+    assert_eq!(
+        (left.halt, left.ended.left()),
+        (Some(2), (2, Vec::new(), [Value::Bool(false), failure])),
+        "{}",
+        left.ended.out
+    );
+}
+
+/// The exit event of a case whose append wrote its whole line and then failed at its unlock
+/// is an event the lane recorded. The entry's `end` is the log's one exit event in every
+/// member, the lane reads the case's transcripts behind it, and the role ends credited: its
+/// `end` event of the status 0 names that exit event, the receipt reads credited and the role
+/// exits 0. A lane that takes the failed append for an event it could not record halts the
+/// role with the status 2 beside the exit event in the log, and its entry holds no `end`; a
+/// lane that appends the event again leaves two exit events.
+#[test]
+fn an_exit_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
+{
+    let behind_exit = |file: &File| refused_behind(file, "exit");
+    let left = behind("role-exit-unlock", profile("{}", "{}"), behind_exit, |_| ());
+    assert_eq!(
+        (left.logged("exit"), left.ended.left()),
+        (vec![left.stored("end")], whole()),
+        "{}",
+        left.ended.out
+    );
+    assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
+    assert_eq!(left.kinds(), ["start", "exit", "end"]);
+    let read = [
+        "summary",
+        "executed",
+        "witness_counts",
+        "missing_witnesses",
+        "closed",
+    ];
+    for member in read {
+        assert!(
+            left.entry.get(member).is_some(),
+            "{member}: {:?}",
+            left.entry
+        );
+    }
+}
+
+/// An exit event whose append leaves no whole line is no event the lane recorded. The case
+/// leaves a part of a line at the log's end, as a write that failed within a line can: the
+/// append of the exit event writes nothing, the case halts the role with the status 2 by the
+/// observer's refusal, and the entry holds `exit` and neither `end` nor `summary`, since no
+/// transcript is read. A lane that takes every failed append of the exit event for a
+/// recorded one stores an `end`, and one that leaves `end` out and goes on to the
+/// transcripts halts nothing and stores a `summary`; each ends the role with the status 2
+/// all the same, by the refusal of the role's `end` event.
+#[test]
+fn an_exit_event_whose_append_left_no_whole_line_halts_the_role_with_no_end_in_the_entry() {
+    let plain = profile("{}", "{}");
+    let torn = behind("role-exit-torn", plain, File::unlock, |bench| {
+        let log = log(bench);
+        let then = format!("printf '%s' '{TORN}' >> '{}'\nexit 0\n", log.display());
+        bench.set("then", &then);
+    });
+    refused_whole(&torn);
+    assert_eq!(torn.kinds(), ["start", "torn"]);
+    assert_eq!(torn.stored("exit"), status(0));
+    let names = ["end", "summary"].map(|name| torn.entry.get(name));
+    assert_eq!(names, [None, None], "{:?}", torn.entry);
+}
+
+/// The `killed` event of a kill whose append wrote its whole line and then failed at its
+/// unlock is an event the lane recorded. The entry's `killed` is the log's one `killed`
+/// event in every member, with no `unrecorded`, the case exits -9, and the role ends
+/// credited by its `end` event of the status 0. A lane that takes the failed append for a
+/// kill it could not record stores the append's error as `unrecorded` and fails the role
+/// beside the `killed` event in the log; a lane that appends the event again leaves two.
+#[test]
+fn a_killed_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
+{
+    let killing = profile(
+        r#"{"ready":"READY","kill":0}"#,
+        r#"{"witnesses":["READY"]}"#,
+    );
+    let behind_kill = |file: &File| refused_behind(file, "killed");
+    let left = behind("role-killed-unlock", killing, behind_kill, |bench| {
+        bench.set("out", "READY\n");
+        bench.set("then", &format!("read line < '{}/cue'\n", bench.root()));
+    });
+    assert_eq!(
+        (left.logged("killed"), left.ended.left()),
+        (vec![left.stored("killed")], whole()),
+        "{}",
+        left.ended.out
+    );
+    assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
+    assert_eq!(left.kinds(), ["start", "ready", "killed", "exit", "end"]);
+    let sigkill = super::super::case::integer(-i64::from(libc::SIGKILL));
+    assert_eq!(left.stored("exit"), sigkill);
+}
+
+/// An observation whose relayed event's append wrote its whole line and then failed at its
+/// unlock is an observation the lane relayed. The entry's `observed` holds the log's one
+/// `observed` event in every member, the entry holds no `stop`, and the role ends credited
+/// by its `end` event of the status 0. A lane that takes the failed append for an
+/// observation it could not record fails the role and leaves the entry without the event
+/// that the log holds; a lane that appends the event again leaves two.
+#[test]
+fn an_observation_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
+{
+    let behind_observed = |file: &File| refused_behind(file, "observed");
+    let plain = profile("{}", "{}");
+    let left = behind("role-observed-unlock", plain, behind_observed, |bench| {
+        bench.set("err", "observe: x y\n");
+    });
+    assert_eq!(
+        (Value::Array(left.logged("observed")), left.ended.left()),
+        (left.stored("observed"), whole()),
+        "{}",
+        left.ended.out
+    );
+    assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
+    assert_eq!(left.kinds(), ["start", "observed", "exit", "end"]);
+    assert_eq!(left.entry.get("stop"), None, "{:?}", left.entry);
+}
+
+/// The start event of a case whose append wrote its whole line and then failed at its unlock
+/// is an event the lane recorded. The entry's `start` is the log's one start event in every
+/// member, the case starts and runs to its exit event, and the role ends credited by its
+/// `end` event of the status 0. A lane that takes the failed append for an event it could
+/// not record halts the role with the status 2 ahead of the case, beside a start event in
+/// the log; a lane that appends the event again leaves two start events.
+#[test]
+fn a_start_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
+{
+    let behind_start = |file: &File| refused_behind(file, "start");
+    let left = behind(
+        "role-start-unlock",
+        profile("{}", "{}"),
+        behind_start,
+        |_| (),
+    );
+    assert_eq!(
+        (left.logged("start"), left.ended.left()),
+        (vec![left.stored("start")], whole()),
+        "{}",
+        left.ended.out
+    );
+    assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
+    assert_eq!(left.kinds(), ["start", "exit", "end"]);
+}
+
+/// A start event whose append leaves no whole line is no event the lane recorded. A part of
+/// a line stands at the log's end ahead of the case, as a write that failed within a line
+/// can leave one: the append of the start event writes nothing, the entry holds no `start`
+/// and no `exit`, and the role halts with the status 2 and no `end` event. A lane that takes
+/// every failed append of the start event for a recorded one starts the case.
+#[test]
+fn a_start_event_whose_append_left_no_whole_line_halts_the_role_ahead_of_the_case() {
+    let plain = profile("{}", "{}");
+    let torn = behind("role-start-torn", plain, File::unlock, |bench| {
+        fs::create_dir_all(&bench.place.observer).expect("the observer directory is made");
+        fs::write(log(bench), TORN).expect("the log is written");
+    });
+    refused_whole(&torn);
+    assert_eq!(torn.kinds(), ["torn"]);
+    let names = ["start", "exit"].map(|name| torn.entry.get(name));
+    assert_eq!(names, [None, None], "{:?}", torn.entry);
+}
+
+/// The readiness event of a case whose append wrote its whole line and then failed at its
+/// unlock is an event the lane recorded. The entry's `ready` is the log's one `ready` event
+/// of the role in every member, the entry holds no `stop`, and the role ends credited by
+/// its `end` event of the status 0. A lane that takes the failed append for a readiness it
+/// could not record stops the case and fails the role beside a `ready` event in the log,
+/// which a role that waits for this one acknowledges; a lane that appends the event again
+/// leaves two.
+#[test]
+fn a_ready_event_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
+{
+    let behind_ready = |file: &File| refused_behind(file, "ready");
+    let readying = profile(r#"{"ready":"READY"}"#, "{}");
+    let left = behind("role-ready-unlock", readying, behind_ready, |bench| {
+        bench.set("out", &format!("READY\n{PASSED}"));
+    });
+    assert_eq!(
+        (left.logged("ready"), left.ended.left()),
+        (vec![left.stored("ready")], whole()),
+        "{}",
+        left.ended.out
+    );
+    assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
+    assert_eq!(left.kinds(), ["start", "ready", "exit", "end"]);
+    assert_eq!(left.entry.get("stop"), None, "{:?}", left.entry);
+}
+
+/// The acknowledgement of a predecessor's readiness whose append wrote its whole line and
+/// then failed at its unlock is an event the lane recorded. The entry's `ack` is the log's
+/// one `ack` event in every member and acknowledges the predecessor's `ready` event, the
+/// case starts behind it, and the role ends credited by its `end` event of the status 0. A
+/// lane that takes the failed append for an error halts the role with the status 2 ahead of
+/// the case, beside an `ack` event in the log; a lane that appends the event again leaves
+/// two.
+#[test]
+fn an_acknowledgement_whose_append_failed_behind_its_whole_line_stands_in_the_entry_of_a_credited_role()
+ {
+    let behind_ack = |file: &File| refused_behind(file, "ack");
+    let following = profile(r#"{"after":"first"}"#, "{}");
+    let left = behind("role-ack-unlock", following, behind_ack, |bench| {
+        publish(bench, "first", "ready");
+    });
+    assert_eq!(
+        (left.logged("ack"), left.ended.left()),
+        (vec![left.stored("ack")], whole()),
+        "{}",
+        left.ended.out
+    );
+    assert!(left.ended.names_its_exit(), "{:?}", left.ended.events);
+    assert_eq!(left.kinds(), ["ready", "ack", "start", "exit", "end"]);
+    let ready = left.ended.events[0].get("ordinal");
+    let Value::Object(ack) = left.stored("ack") else {
+        panic!("the entry holds its acknowledgement: {:?}", left.entry)
+    };
+    assert_eq!(ack.get("acknowledges"), ready, "{ack:?}");
+}
+
+/// An acknowledgement whose append leaves no whole line is no event the lane recorded, and
+/// no absence of the predecessor's readiness. The predecessor's `ready` event stands in the
+/// log with its ordinal and no final line feed: the lane's snapshot finds it, and the
+/// observer refuses the append of the `ack`, which would join that line. The case halts the
+/// role with the status 2 by that refusal, ahead of its start: the entry holds no `ack` and
+/// no `start`. A lane that turns the append's error into a wait that found no readiness
+/// stores a null `ack` and fails the role by `started without the first role's readiness`,
+/// with no halt.
+#[test]
+fn an_acknowledgement_whose_append_left_no_whole_line_halts_the_role_ahead_of_the_case() {
+    let following = profile(r#"{"after":"first"}"#, "{}");
+    let torn = behind("role-ack-torn", following, File::unlock, |bench| {
+        publish(bench, "first", "ready");
+        let log = log(bench);
+        let text = fs::read_to_string(&log).expect("the log reads");
+        fs::write(&log, text.trim_end_matches('\n')).expect("the log is written");
+    });
+    refused_whole(&torn);
+    assert_eq!(torn.kinds(), ["ready"]);
+    let names = ["ack", "start"].map(|name| torn.entry.get(name));
+    assert_eq!(names, [None, None], "{:?}", torn.entry);
 }

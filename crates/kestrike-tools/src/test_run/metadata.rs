@@ -1,6 +1,6 @@
 use std::ffi::OsString;
 
-use super::run::{Run, decoded, exited, read};
+use super::run::{OUTPUT_BYTES, Run, decoded, exited, read};
 use super::{REJECTED, Stop};
 use crate::json::{self, Value};
 use crate::text::{Text, text};
@@ -24,7 +24,8 @@ pub struct Package {
 /// A nonzero status yields `cargo metadata exited <status>`. At status 0, a `packages` error yields
 /// `cargo metadata exited 0: <reason>`. Both refusals use [`REJECTED`]. A required member with a
 /// non-string value gives the reason `a package lacks a name, version or manifest_path`. A Cargo that
-/// cannot start, a run before [`Run::open`] and an unreadable output file are faults.
+/// cannot start, a run before [`Run::open`] and an unreadable output file are faults; an output
+/// that is no regular file, and one longer than [`OUTPUT_BYTES`], is such a file.
 pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
     let mut argv = vec![
         run.request().cargo.clone(),
@@ -42,7 +43,7 @@ pub fn metadata(run: &Run<'_>) -> Result<Vec<Package>, Stop> {
             text!("cargo metadata exited ", status),
         ));
     }
-    let output = decoded(&read("metadata", &out)?);
+    let output = decoded(&read("metadata", &out, OUTPUT_BYTES)?);
     packages(&output).map_err(|reason| {
         Stop::refused(
             REJECTED,

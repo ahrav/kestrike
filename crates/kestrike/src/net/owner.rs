@@ -3469,7 +3469,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 .map(crate::failover::report::wide_count),
             exceeded: device.statistics.as_ref().map(Exceeded::of),
             grown_bytes: device.notes.grown.map(|grown| grown.now),
-            unanswered: None,
+            unanswered: observed.unanswered,
             get_refusals: GetRefusals::of(&self.serve.report(), &self.parked.report()),
         })
     }
@@ -3596,6 +3596,21 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
 
     pub(crate) fn loss_word(&self) -> Option<crate::storage::LossWord> {
         self.volume.loss_word()
+    }
+
+    /// The commands the volume's device owes an answer, by token in slot order, and whether the turn's tick proved
+    /// the device's completion queue empty; see [`Volume::owed`](crate::storage::Volume::owed) and
+    /// [`Volume::queue_empty`](crate::storage::Volume::queue_empty). The serving duties age the tokens at their
+    /// status turn. A turn that ended behind a recovery of the transport ran no tick and proves nothing: the
+    /// volume's bit is then an earlier turn's.
+    pub(crate) fn owed_commands(
+        &self,
+    ) -> (
+        impl ExactSizeIterator<Item = Option<crate::storage::CommandToken>> + '_,
+        bool,
+    ) {
+        let ticked = !self.ended_behind_recovery;
+        (self.volume.owed(), ticked && self.volume.queue_empty())
     }
 
     pub(crate) fn closing(&self) -> bool {
@@ -6794,7 +6809,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
     ///
     /// # Errors
     ///
-    /// After [`Owner::close`], when the volume is lost ([`Owner::lost`]), or during [`DrainStage::Mutations`], `invalidate` preserves the mapping and returns `Closed`. Otherwise, if the owner has refused mutations via [`Owner::refuse_mutations`], `invalidate` returns `Closed` if storage is closed, `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases. In all remaining cases, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
+    /// After [`Owner::close`], when the volume is lost ([`Owner::lost`]), or during [`DrainStage::Mutations`], `invalidate` preserves the mapping and returns `Closed`. Otherwise, if the owner has refused mutations via [`Owner::refuse_mutations`], `invalidate` returns `Closed` if storage is closed, `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases. Otherwise, while readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap, `invalidate` removes nothing and returns `Contended`: the load can still install and publish a restored binding of the key after the removal. In all remaining cases, including during [`DrainStage::Fills`], `invalidate` follows the contract of [`Storage::invalidate`](crate::storage::Storage::invalidate).
     /// With `mutations_refused` set, `invalidate` returns `Closed` if admission is `Closed` or the volume is lost ([`Owner::lost`]), `draining()` is `Some(DrainStage::Mutations)`, or storage is closed. Otherwise, `invalidate` returns `Withdrawn` if the authority is `Withdrawn` or `Closed`, and `History` in all other cases.
     pub fn invalidate(
         &mut self,
@@ -6803,6 +6818,11 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         budget: &mut WorkBudget,
     ) -> Result<Invalidation, InvalidateError> {
         self.remove(key, None, tries, budget)
+    }
+
+    /// Whether the attach can still install and publish a restored binding: readiness reads `Detached` or `Loading` and the attach restores bindings through a warm bootstrap. The load publishes over an earlier removal, so the owner acknowledges none in that time.
+    fn may_restore(&self) -> bool {
+        self.readiness().initializing() && self.volume.warms()
     }
 
     /// When both `coverage` and `interval` are present, `remove` preserves any resident or fill whose cache version [`Fencing::spares`] accepts for `(key, interval)`.
@@ -6833,6 +6853,9 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
                 return Err(InvalidateError::Withdrawn);
             }
             return Err(InvalidateError::History);
+        }
+        if self.may_restore() {
+            return Err(InvalidateError::Contended);
         }
         let fencing = self.coverage.as_ref().zip(interval);
         let spares = |version| {
@@ -7158,7 +7181,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         ) {
             return Err(InvalidateError::Withdrawn);
         }
-        if self.readiness().initializing() && self.volume.warms() {
+        if self.may_restore() {
             return Err(InvalidateError::Contended);
         }
         if self.mutations_refused {

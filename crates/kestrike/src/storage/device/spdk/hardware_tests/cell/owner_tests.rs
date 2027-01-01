@@ -1666,7 +1666,9 @@ super::binding::head_form! {
     }
 
     /// The crate's rule admits a private directory in a root of this fixture, and the selection returns that
-    /// directory's canonical form whether or not a home stands. So `selected`, handed a link to the directory and
+    /// directory's canonical form whether or not a home stands. Where the root stands directly below a sticky
+    /// directory that its group or others can write, the rule admits the two only where `statx` reports the mount
+    /// IDs of the root and that directory and they name one mount. So `selected`, handed a link to the directory and
     /// no home, makes its root under the directory itself, and so does `Scratch::new` in a child whose temporary
     /// directory is the link and whose environment holds no `HOME`. A fixture that kept the temporary directory as
     /// spelled, always or where `HOME` is unset, would make its root under the link.
@@ -6420,8 +6422,18 @@ fn a_store_cleanup_holds_each_record_and_the_state_directory_to_the_store_owners
     }
     let kept = || ["watermark", "shard-1"].map(|name| std::fs::read(store.join(name)).ok());
     let whole = [Some(b"kept".to_vec()), Some(b"kept".to_vec())];
-    for open in [0o644, 0o640, 0o700] {
+    // A directory can hand its group down to a file made in it, and a change of mode clears the set-group-ID bit on a file whose group the caller is no member of, so the record takes the process's effective group first.
+    // SAFETY: `getegid` takes no argument and cannot fail.
+    let group = unsafe { libc::getegid() };
+    std::os::unix::fs::chown(store.join("shard-1"), None, Some(group)).unwrap();
+    for open in [0o644, 0o640, 0o700, 0o1600, 0o2600, 0o4600] {
         mode(&store.join("shard-1"), open);
+        let set = std::fs::metadata(store.join("shard-1")).unwrap();
+        assert_eq!(
+            set.permissions().mode() & 0o7777,
+            open,
+            "premise: the record's mode is set"
+        );
         let cut = remove_store_with(dir, &free).unwrap_err();
         let refused = "soak-store holds shard-1, which is no record of the store";
         assert_eq!(

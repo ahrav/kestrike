@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i5-ebs-state-of-an-earlier-generation-is-refused",
+    "mode": "mutant",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i5-ebs-state-of-an-earlier-generation-is-refused",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/recovery/corruption_tests.rs": "34f5a286876e45a4644b7c281c68ccf4457956aa5bdb66bd77e6f97ec4f9a6f4"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "mismatch",
+    "detail": "storage::recovery::corruption_tests::every_matrix_case_ends_in_its_declared_refusal_and_action FAILED: unit 0 of session 0x300000004 decoded alone by a reader of session 0x400000004"
+  },
+  "run": {
+    "started": "2026-12-31T17:28:05Z",
+    "seconds": 288.625,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+  }
+}

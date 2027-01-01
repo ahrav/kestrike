@@ -464,6 +464,11 @@ pub(super) const ROWS: &[Row] = &[
         change: |config| config.clients[0].fetch.boxes = config.clients[0].fetch.window - 1,
     },
     Row {
+        bound: "fetch boxes one above the receive pool's count less the reserve",
+        field: "clients.fetch.boxes",
+        change: |config| config.clients[0].fetch.boxes = 33,
+    },
+    Row {
         bound: "bootstrap resends at the engine's CONFIRM repeats",
         field: "clients.bootstrap_attempts",
         change: |config| config.clients[0].bootstrap_attempts = CONFIRM_REPEATS,
@@ -1909,17 +1914,24 @@ fn a_batch_is_refused_at_load_only_where_the_burst_cannot_size_its_retained_stat
     }
 }
 
-/// The client's fetch boxes are refused at load below its fetch window as the fetch core clamps that window, naming `clients.fetch.boxes`, and by no other bound. Each row is a fetch window, a count of boxes and the refusal the load gives them, or none, written here: a window of four passes with four boxes and is refused with three; a window of zero, which the core holds as one, is refused with no box and passes with one; a window one above the largest, which the core holds as the largest, passes with the largest count of boxes and is refused with one less. Each refusal is held whole, with the boxes found and the window as clamped. The first failing check decides: resends under the ladder's low end beside too few boxes name the resends, and too few boxes beside too few bootstrap resends name the boxes. Boxes one above the receive pool's data capacity pass the load: that bound needs the receive view and stays the request driver's.
+/// The client's fetch boxes are refused at load below its fetch window as the fetch core clamps that window, naming `clients.fetch.boxes`. Each row is a fetch window, a count of boxes and the refusal the load gives them, or none, written here: a window of four passes with four boxes and is refused with three; a window of zero, which the core holds as one, is refused with no box and passes with one; a window one above the largest, which the core holds as the largest, passes with the largest count of boxes and is refused with one less. Each row's receive pool holds the row's boxes above the reserve, under a budget that holds its backing, so the boxes' other bound at load, the pool's count less the reserve, refuses none of them and the low end alone decides. Each refusal is held whole, with the boxes found and the window as clamped. The first failing check decides: resends under the ladder's low end beside too few boxes name the resends, and too few boxes beside too few bootstrap resends name the boxes.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
-fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window_alone() {
+fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window() {
     let loaded = |window: u32, boxes: u32| {
         let mut config = config();
         let fetch = &mut config.clients[0].fetch;
         (fetch.window, fetch.boxes) = (window, boxes);
+        let held = boxes + config.dataplane.reserve;
+        let receive = |pool: &&mut PoolSpec| pool.kind == PoolKind::PacketReceive;
+        let pool = config.dataplane.pools.iter_mut().find(receive);
+        let pool = pool.expect("a receive pool");
+        pool.count = pool.count.max(held);
+        // The largest such pool is 4,098 buffers, whose backing the fixture's budget does not hold.
+        config.dataplane.engine_bytes = 1 << 30;
         config.validate().map(drop)
     };
     let short = |found: u32, window: u32| Some(FetchBoxesError { found, window });
@@ -1973,17 +1985,69 @@ fn fetch_boxes_are_refused_at_load_below_the_clamped_fetch_window_alone() {
         "clients.fetch.boxes",
         "boxes and bootstrap resends both short: {boxes:?}"
     );
-    let fixture = config();
-    let receive = |pool: &&PoolSpec| pool.kind == PoolKind::PacketReceive;
-    let pool = fixture.dataplane.pools.iter().find(receive);
-    let data_cap = pool.expect("a receive pool").count - fixture.dataplane.reserve;
-    let window = fixture.clients[0].fetch.window;
-    assert!(data_cap >= window, "premise: the window fits the data cap");
+}
+
+/// The clients' fetch boxes together are refused at load above the receive pool's count less the reserve, naming `clients.fetch.boxes`, by the request driver's own predicate asked with that difference. The fixture's receive pool holds 34 buffers of which the reserve keeps 2, so 32 serve data: 32 boxes pass the load, and 33 and 34 are refused, by a line that names the pool and the reserve. The refusal is no client's own, so it stands under no client's index: over the 38 buffers of a slot of two, 36 for data, the owner's 4 boxes beside a standby's 32 pass and beside a standby's 33 are refused, each client's boxes within the 36. The first failing check decides: a client's own check stands ahead of the boxes together, so the standby's too few bootstrap resends name those resends under its index, and a silence floor under the retry interval names the floor; the boxes together stand ahead of the `ReadResponse` pool, so too many boxes beside no buffer a put can send from name the boxes. The case rejects a load that holds the boxes to the pool's count with no reserve taken off, which passes 33 boxes over 34 buffers; a load that holds each client's boxes alone, which passes 4 and 33 over 36; and a load that reads no boxes against the pool, which leaves both to the start's driver stage.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn the_clients_fetch_boxes_together_are_refused_at_load_above_the_receive_pool_s_count_less_the_reserve()
+ {
+    let received = |config: &Config| {
+        let receive = |pool: &&PoolSpec| pool.kind == PoolKind::PacketReceive;
+        let pool = config.dataplane.pools.iter().find(receive);
+        (
+            pool.expect("a receive pool").count,
+            config.dataplane.reserve,
+        )
+    };
+    assert_eq!(received(&config()), (34, 2), "premise: the fixture");
+    let loaded = |boxes: u32, change: fn(&mut Config)| {
+        let mut config = config();
+        config.clients[0].fetch.boxes = boxes;
+        change(&mut config);
+        config.validate().map(drop)
+    };
+    let line = "clients.fetch.boxes: the clients' fetch boxes together pass the data capacity of the receive pool, the count of the `PacketReceive` pool of `dataplane.pools` less `dataplane.reserve`";
+    assert_eq!(loaded(32, |_| {}), Ok(()), "32 boxes over 32 data buffers");
+    for boxes in [33, 34] {
+        let refused = loaded(boxes, |_| {}).expect_err("boxes above the 32 data buffers");
+        assert_eq!(refused, ConfigError::Boxes, "{boxes} boxes");
+        assert_eq!(refused.field(), "clients.fetch.boxes", "{boxes} boxes");
+        assert_eq!(refused.to_string(), line, "{boxes} boxes");
+    }
+    let pair = |standby: u32, change: fn(&mut Config)| {
+        let mut config = config();
+        paired(&mut config);
+        assert_eq!(received(&config), (38, 2), "premise: the slot of two");
+        config.clients[1].fetch.boxes = standby;
+        change(&mut config);
+        config.validate().map(drop)
+    };
+    assert_eq!(pair(32, |_| {}), Ok(()), "36 boxes over 36 data buffers");
+    let together = pair(33, |_| {});
+    assert_eq!(together, Err(ConfigError::Boxes), "no client's index");
+    // The first failing check decides: each client's own checks stand ahead of the boxes together, and the boxes ahead of the `ReadResponse` pool.
+    let resends = pair(33, |config| {
+        config.clients[1].bootstrap_attempts = CONFIRM_REPEATS;
+    });
+    let standby = ConfigError::Client {
+        index: 1,
+        refusal: Box::new(ConfigError::BootstrapAttempts),
+    };
     assert_eq!(
-        loaded(window, data_cap + 1),
-        Ok(()),
-        "boxes above the receive pool's data capacity pass the load"
+        resends,
+        Err(standby),
+        "the standby's own check stands ahead"
     );
+    let floor = loaded(33, |config| config.silence_floor_us -= 1);
+    assert_eq!(floor, Err(ConfigError::SilenceFloor));
+    let sources = loaded(33, |config| {
+        (config.dataplane.pools).retain(|pool| pool.kind != PoolKind::ReadResponse);
+    });
+    assert_eq!(sources, Err(ConfigError::Boxes), "ahead of the sources");
 }
 
 /// The closed set's one member names the request driver's key number. Under a count of one slot every first byte goes to slot 0, where this runtime's one slot stands, so the member places each key where a runtime of one slot places it. Under a count of three the first bytes 99, 100 and 104 go to slots 0, 0 and 1: their key numbers, the byte less 100 wrapping within a byte, are 255, 0 and 4, and the slots are those numbers modulo three, worked by hand.

@@ -10,6 +10,8 @@ mod case;
 mod claims;
 #[cfg(target_os = "linux")]
 pub mod command;
+#[cfg(target_os = "linux")]
+pub mod compiled;
 pub(crate) mod coverage;
 pub(crate) mod creation;
 mod custody;
@@ -52,7 +54,7 @@ mod rewrite;
 #[cfg(target_os = "linux")]
 mod run;
 mod run_table;
-mod saturation;
+pub(crate) mod saturation;
 pub(crate) mod session;
 pub(crate) mod session_argv;
 mod session_cases;
@@ -107,4 +109,4 @@ pub use run_table::RUN_TABLE;
 pub use settings::{ProjectionSettings, Settings};
 pub(crate) use traces::LIMIT as FIXTURE_LIMIT;
 pub(crate) use traces::first_module;
-pub use traces::{Declaration, Trace, Traces, verify_fixtures};
+pub use traces::{Declaration, Source, Trace, Traces, verify_fixtures};
