@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-host-report-schema-3-bounds-labels-and-readers-missed-leaves-out-the-withheld-gets",
+  "kind": "contract-change",
+  "changed": "In host-report-schema-3-bounds-labels-and-readers the clause on a serving status read \"missed, the ERROR frames of status missing that the serve core's send call consumed\" and now leaves out the frames that answer a GET which the owner ended because it withheld its reads. The wire keeps its bytes: the client still reads Missing, and the serve core's count by status still takes every ERROR frame that was sent, one under a withhold among them. Schema 16 and the field's label and layout stay; the unit of entries.missed in the report's contract changes in place, since no production build has sealed a report.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "host-report-schema-3-bounds-labels-and-readers",
+    "reason": "An owner that withholds its reads can answer missing for an object that it still holds, and a count of that answer lowers its share of hits with no object lost. net::owner_entry_tests::gets_answered_under_a_withhold_stand_out_of_missed read Some(1) where it asks Some(0) ahead of the cure. host::duties::status_tests::a_status_counts_a_get_that_ends_whole_in_served_and_each_answer_of_missing_in_missed still counts two for two GETs that miss with no withhold."
+  }
+}
