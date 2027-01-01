@@ -903,12 +903,17 @@ mod deployed_tests {
         assert_eq!(slots, 600_000 + 256 + 129_371 / 2 + 13_546, "the pool");
     }
 
-    /// The host's plan is made from the members of the shape, each read where it stands. The case changes one member at a time
-    /// and reads the storage of that plan: the volume's bytes, the count of its slots, which holds each key, and the largest
-    /// body that it admits, with one byte more refused. So a form that states one of the three itself fails here, also one
-    /// that states the workload's largest body, which each other case of this form has as its own.
+    /// The host's plan is made from the members of the shape, each read where it stands and handed over as it is. The case
+    /// changes one member at a time and holds the plan to figures that the form takes no part in: the layout that the host's
+    /// public sizing gives for the same bytes, keys and largest body, whose entries are the storage's slots, the empty
+    /// payload that the storage counts behind that layout's prefix, and the largest body that the storage admits, with one
+    /// byte more refused. So a form that states one of the three itself fails here, also one that states the workload's
+    /// largest body, which each other case of this form has as its own, and one that hands over a key more than the shape
+    /// has. The bytes are held to within one charge of the largest object, which the storage counts its payload in.
     #[test]
     fn the_host_s_plan_is_made_from_each_member_of_the_shape() {
+        use super::super::super::cell::owner::ENGINE_BUDGET;
+        use crate::host::plan::sizing::Sizing;
         let base = small(24, &[(48, 241_011)], RECORD).unwrap();
         for (bytes, keys, body) in [
             (64 << 20, 24, 241_011),
@@ -924,16 +929,25 @@ mod deployed_tests {
             };
             let host = planned(&shape, &asked());
             let storage = host.storage(TestPlatform::heap(4096)).unwrap();
-            let layout = host.layout();
+            let sized = Sizing::of(bytes, keys, body as u64, ENGINE_BUDGET as u64).unwrap();
             // The ceiling counts the empty payload in whole charges of the largest object, each under 64 units.
-            let payload = bytes / 4096 - layout.units;
+            let payload = bytes / 4096 - sized.layout.units;
             let ceiling = storage.floor_terms().unwrap().ceiling;
             let counted = (payload - 64..=payload).contains(&ceiling);
             assert!(counted, "{ceiling} units of {bytes} bytes");
+            assert_eq!(
+                sized.placed_bytes,
+                body as u64 + 64,
+                "premise: the sizing's body"
+            );
+            assert_eq!(host.layout(), sized.layout, "{keys} keys of {body} bytes");
             let slots = storage.pool().records().len() as u64;
-            assert!(
-                (keys + 64..2 * keys + 1_024).contains(&slots),
-                "{slots} slots of {keys} keys"
+            assert_eq!(slots, u64::from(sized.layout.entries), "{keys} keys");
+            let one_more = Sizing::of(bytes, keys + 1, body as u64, ENGINE_BUDGET as u64);
+            assert_ne!(
+                one_more.unwrap().layout,
+                sized.layout,
+                "premise: a key moves it"
             );
             let admits = |body| {
                 let decision = storage.decide_admission(Some(48), Some(body));
