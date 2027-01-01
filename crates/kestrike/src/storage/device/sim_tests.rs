@@ -11,7 +11,7 @@ use super::super::test_platform::TestPlatform;
 use super::super::volume_fixture::{BUFFER, Unit, device_with};
 use super::loss_pairing;
 use super::sim::{
-    Captured, Effect, Event, Fault, Injection, Mode, Origin, QuiesceMode, Run, SCRIPT,
+    Captured, Effect, Event, Fault, Injection, Mode, Origin, PART, QuiesceMode, Run, SCRIPT,
     ScriptCapacity, ScriptKind, ScriptReason, ScriptRefusal, SimConfig, SimControl, SimDisk, Stage,
     StatusForm, sim,
 };
@@ -1887,6 +1887,51 @@ fn a_submit_reusing_an_injected_token_breaks_the_precondition() {
         Injection::Foreign,
     );
     let _ = submit(&mut disk, Operation::Read, 1, block(0), &a);
+}
+
+/// A completion posted under the name that the second part of the next split submit takes is refused at its post,
+/// ahead of the submit that gives the name. A device that admits the post panics inside that submit, behind a
+/// queued first part that no parent names.
+#[test]
+fn a_foreign_completion_under_the_name_of_a_coming_part_is_refused_at_its_post() {
+    let arena = arena();
+    let (mut disk, control) = modeled(45);
+    control.set_part(LEN / 2);
+    // A new device numbers parts from ordinal 0, so the second part of its first split submit takes ordinal 1.
+    let second = token(PART | 1);
+    let foreign = Completion {
+        token: second,
+        status: DeviceStatus::Kernel(LEN as i32),
+    };
+    assert_eq!(
+        control.try_inject(foreign, Injection::Foreign),
+        harness(ScriptKind::Injection, ScriptReason::Part(second)),
+        "the device gives this name itself, so no completion is posted under it"
+    );
+    let a = arena.acquire(PoolKind::ReadResponse).unwrap();
+    read(&mut disk, 1, &a);
+    assert_eq!(
+        control.parts(token(1)),
+        [token(PART), second],
+        "the split submit behind the refused post gives its second part that name"
+    );
+    stop(&mut disk, &control);
+    drop(a);
+    assert!(arena.release().is_ok());
+}
+
+/// A foreign completion posted under a caller's token is admitted and delivered. The token is the largest without
+/// the part mark, so a refusal that reads more of a token than the mark fails here.
+#[test]
+fn a_foreign_completion_under_a_callers_token_is_admitted_and_delivered() {
+    let (mut disk, control) = modeled(46);
+    control.set_part(LEN / 2);
+    let foreign = Completion {
+        token: token(PART - 1),
+        status: DeviceStatus::Kernel(LEN as i32),
+    };
+    assert_eq!(control.try_inject(foreign, Injection::Foreign), Ok(()));
+    assert_eq!(pick(&mut disk, 1), (vec![foreign], 0));
 }
 
 /// A length that is no multiple of the device's block breaks the

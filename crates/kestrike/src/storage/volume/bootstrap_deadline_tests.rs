@@ -2251,7 +2251,7 @@ fn a_stale_entry_alone_in_the_pick_behind_the_overdue_reading_defers_the_hold() 
     let seen = overdue_at_the_reading(|device, _, _| {
         device.inject(
             crate::storage::device::Completion {
-                token: CommandToken::from_raw(u64::MAX - 1),
+                token: CommandToken::from_raw((u64::MAX >> 1) - 1),
                 status: DeviceStatus::Kernel(0),
             },
             super::super::device::sim::Injection::Foreign,
@@ -3177,7 +3177,7 @@ fn a_pick_of_stale_work_alone_leaves_the_wanted_terminal_queued_and_the_bound_wa
         volume.scratch = Vec::with_capacity(1);
         control.inject(
             crate::storage::device::Completion {
-                token: CommandToken::from_raw(u64::MAX - 1),
+                token: CommandToken::from_raw((u64::MAX >> 1) - 1),
                 status: DeviceStatus::Kernel(0),
             },
             super::super::device::sim::Injection::Foreign,
@@ -3235,7 +3235,7 @@ fn a_pick_of_stale_work_alone_with_room_and_a_true_word_defers_the_expiry() {
         first_check(volume, control);
         control.inject(
             crate::storage::device::Completion {
-                token: CommandToken::from_raw(u64::MAX - 1),
+                token: CommandToken::from_raw((u64::MAX >> 1) - 1),
                 status: DeviceStatus::Kernel(0),
             },
             super::super::device::sim::Injection::Foreign,
@@ -3462,7 +3462,7 @@ fn a_full_pick_of_stale_work_fills_no_stamp_and_the_sibling_counts_from_the_next
         volume.scratch = Vec::with_capacity(1);
         control.inject(
             crate::storage::device::Completion {
-                token: CommandToken::from_raw(u64::MAX - 1),
+                token: CommandToken::from_raw((u64::MAX >> 1) - 1),
                 status: DeviceStatus::Kernel(0),
             },
             super::super::device::sim::Injection::Foreign,

@@ -348,6 +348,8 @@ pub(crate) enum ScriptReason {
     NotPending(CommandToken),
     /// The named command is pending, so a table holding its buffer could return it while the device may still write it.
     Pending(CommandToken),
+    /// The token carries the part mark, under which the device itself names the parts of a split submit.
+    Part(CommandToken),
     /// The pending command already carries a fault.
     Faulted(CommandToken),
     /// The pending command's bytes already moved, so a fault could no longer apply.
@@ -772,7 +774,7 @@ struct Long {
 }
 
 /// Part tokens set bit 63, which a command table's tokens reach only at generation `1 << 47`.
-const PART: u64 = 1 << 63;
+pub(crate) const PART: u64 = 1 << 63;
 
 /// [`SimControl::host_id_wait_us`] returns `None` for `attach == None`. With a rule, it returns `Some(u64::MAX)`
 /// if `doublings > first_us.leading_zeros()`; otherwise it evaluates `first_us << doublings` for the wait. With an
@@ -3394,7 +3396,7 @@ impl SimControl {
     ///
     /// # Errors
     ///
-    /// `try_inject` returns `Gone` if the device is gone. It returns `Pending` if the device holds the command pending or [`SimDisk::hold_outer`] has an active registration for its token: a table would then return a buffer the command may still write. It returns `Full` if in-flight injections fill the [`ScriptCapacity`].
+    /// `try_inject` returns `Part` if the token carries the part mark: a later split submit can give that name to a part, and would find it outstanding. It returns `Gone` if the device is gone. It returns `Pending` if the device holds the command pending or [`SimDisk::hold_outer`] has an active registration for its token: a table would then return a buffer the command may still write. It returns `Full` if in-flight injections fill the [`ScriptCapacity`].
     pub(crate) fn try_inject(
         &self,
         completion: Completion,
@@ -3402,7 +3404,9 @@ impl SimControl {
     ) -> Result<(), ScriptRefusal> {
         let mut core = self.0.borrow_mut();
         let capacity = core.config.script.injections;
-        let refused = if core.gone {
+        let refused = if completion.token.raw() & PART != 0 {
+            Some(ScriptReason::Part(completion.token))
+        } else if core.gone {
             Some(ScriptReason::Gone)
         } else if core.position(completion.token).is_some()
             || core.outer.contains(&completion.token)
