@@ -418,7 +418,7 @@ fn two_held_reads_on_the_two_pairs_stay_unsent_behind_a_withdrawn_registration()
 
 /// Every place of both pairs of a local drive's attach holds a kept read of the largest transfer, and the scripted layer refuses a submit that finds no request left of those its own pair was allocated with. It would split a longer command and take a request for each part, which no kept read makes it do.
 ///
-/// A third turn takes one request from one pair alone, so the two counts differ by one: that pair refuses its last read, and the other finds a request for each. A refusal ends the turn's sends, and the read kept first is sent last, so that one stands on the short pair. Where that is the second pair, a read of the first has left ahead of it and is still out.
+/// A third turn takes one request from one pair alone, so the two counts differ by one: that pair refuses its last read, and the other finds a request for each. A refusal ends the turn's sends, and the read kept first is sent last, so that one stands on the short pair. Where that is the second pair, a read of the first has left ahead of it and is still out. The refusal is the controller's loss, and the driver keeps all twelve reads, the refused one among them, up to its stop.
 #[test]
 fn on_nvme_a_kept_read_in_each_place_of_each_pair_finds_its_request() {
     for short in [0, 1] {
@@ -449,7 +449,7 @@ fn on_nvme_a_kept_read_in_each_place_of_each_pair_finds_its_request() {
             let (mut taken, mut refuses) = ([6, 6], Vec::new());
             if turn == 3 {
                 taken[short] -= 1;
-                refuses.push(live[short]);
+                refuses.push((live[short], -libc::ENOMEM));
                 SCRIPT.with_borrow_mut(|script| {
                     *script.requests.get_mut(&live[short]).unwrap() -= 1;
                 });
@@ -479,16 +479,25 @@ fn on_nvme_a_kept_read_in_each_place_of_each_pair_finds_its_request() {
                 SCRIPT.with_borrow(|script| {
                     (script.submits[sent..].iter())
                         .filter(|submitted| (submitted.rc != 0) == refused)
-                        .map(|submitted| submitted.qpair)
+                        .map(|submitted| (submitted.qpair, submitted.rc))
                         .collect::<Vec<_>>()
                 })
             };
             let (found, refused) = (of(false), of(true));
-            let found = live.map(|pair| found.iter().filter(|at| **at == pair).count());
+            let found = live.map(|pair| found.iter().filter(|sent| sent.0 == pair).count());
             assert_eq!(
-                (found, refused, disk.lost()),
-                (taken, refuses, turn == 3),
-                "short {short}, turn {turn}: the reads that found a request on each pair, and the pair of a refused one"
+                (found, refused),
+                (taken, refuses),
+                "short {short}, turn {turn}: the reads that found a request on each pair, and a refused one"
+            );
+            let (loss, out) = match turn {
+                3 => (Some(ControllerEvent::Reset), depth as usize),
+                _ => (None, 0),
+            };
+            assert_eq!(
+                (disk.controller_event(), disk.witness().accepted),
+                (loss, out),
+                "short {short}, turn {turn}: the loss, and the reads that are still out"
             );
         }
         stop(disk, registration);
