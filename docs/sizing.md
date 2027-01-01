@@ -755,10 +755,16 @@ nearly half the region, a restart asked at the middle of the walk or at the firs
 simulation. The third restart in a row that is asked inside the first pass of its
 tenure meets a record of four suffixes, and it waits for that pass at each load.
 
-A restart that starts between two passes, more than half of the region above
-the cut, stops fills for its certify alone, on each kind: the simulated case
+A restart that starts between two passes stops fills for its certify alone where
+the log stands within the restart's reach of the checkpoint that the record names:
+the region less the blocks that one pass lets in, or less a quarter of it where a
+pass lets in more (`Duties::reach_of`, with the checkpoints that the list above
+admits). That can lie past half of the region, and being past the half shows
+nothing by itself: past the reach the restart runs a pass of its own or ends
+`resumed-deadline`, as the list states. The simulated case
 `host::plan::tests::first_pass::a_restart_at_rest_past_half_of_the_region_ends_planned_with_no_fill_stopped_on_each_kind_at_its_plan`
-holds it. A pass of the restart's own would hold them for the
+asks once inside the reach past the half on each kind. A pass of the restart's
+own would hold them for the
 pass's length. The next start reads the blocks above the cut, and a start answers
 nothing meanwhile.
 
