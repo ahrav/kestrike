@@ -4647,17 +4647,17 @@ stands in DIR, which the judge names by its last component and opens following n
   injection/abort.json      {cause, guardrail, time, detail}: `cause` one of CAUSES, `guardrail` one of GD-2's guardrail
                              texts when `cause` is "guardrail" and null otherwise, `detail` a text or null. Optional.
   injection/restoration.json {instance, state, time, reviewed_sha256}: the instance `stop.json` names (the target's
-                             with no `stop.json`), `state` "running", `time` the earliest time at which that
-                             instance may have run again, at or after the stop request, the abort
+                             with no `stop.json`), `state` "running", `time` at or after the stop request, the abort
                              mark and a stopped report of that instance read inside the run window, where they stand,
                              and the SHA-256 of the
                              operator's record that GD-2's abort steps were done before the start: 64 hex digits when
-                             `abort.json` stands, null when it does not. The controller's `restore` dates `time` from
-                             the instance's launch record; the time of the status read that found the instance running
-                             is no field; the witness rows date when the client sent each GET, and this mark does not.
-                             A `time` at or after the run window's start and
+                             `abort.json` stands, null when it does not. `time` is the earliest time at which that
+                             instance may have run again, and the drill's observation is cut at that time less
+                             `clock_error_seconds`. A `time` at or after the run window's start and
                              less than `clock_error_seconds` after its end ends observation (the rules' common part
-                             below): the drill's observation is cut at that time less `clock_error_seconds`. Optional.
+                             below). The controller's `restore` dates `time` from the instance's launch record; the
+                             time of the status read that found the instance running is no field; the witness rows
+                             date when the client sent each GET, and this mark does not. Optional.
   injection/watch.json      {instance, state, from, to, reads, launch}: the controller's reads of the target's status
                              behind
                              its stop, `instance` the target's, `state` "stopped", `from` and `to` the times of the
