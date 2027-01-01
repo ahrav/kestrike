@@ -162,17 +162,21 @@ fn bounded(mut case: impl FnMut(u64) -> bool) {
 
 /// `missed` holds an attempt whose event stayed out to what a slow start alone does to it: the
 /// command ran to its limit and refused with the limit's sentence, whole, alone or with the
-/// words for a child that it killed there, and its record holds that sentence. A command that
-/// refused ahead of its limit, for another cause or with a second cause behind the limit's is no
-/// attempt to run again.
-fn missed(cell: &Cell, limit: u64, took: Duration, refusal: &str) {
+/// words for a child that it killed there, and its record ends 1 with that sentence. A command
+/// that refused ahead of its limit, for another cause or with a second cause behind the limit's
+/// is no attempt to run again. `missed` returns the record, which it read ahead of the discard,
+/// for what else the case holds of a missed attempt.
+fn missed(cell: &Cell, limit: u64, took: Duration, refusal: &str) -> Value {
     let reached = format!("the command reached its {limit} s");
     let whole = refusal == reached || refusal == format!("{reached} and killed fio");
     assert!(
         took >= Duration::from_secs(limit) && whole,
         "{refusal:?} behind {took:?} is no limit of {limit} s that passed ahead of its event"
     );
-    assert_eq!(*of(&cell.record(), "refusal"), text(refusal));
+    let record = cell.record();
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+    assert_eq!(*of(&record, "refusal"), text(refusal));
+    record
 }
 
 /// `written` reads a file that a stand-in or a check writes at an event. An absent file is
@@ -1307,7 +1311,9 @@ fn the_command_s_limit_ends_fio_and_leaves_no_process() {
         let refusal = ran.expect_err("a run past the limit");
         assert!(childless, "the command reaps each child it started");
         if !running {
-            missed(&cell, limit, took, &refusal);
+            // A point whose fio was not seen running ahead of the limit left no rung.
+            let record = missed(&cell, limit, took, &refusal);
+            assert!(items(of(&record, "rungs")).is_empty());
             return false;
         }
         let within = Duration::from_secs(limit)..Duration::from_secs(limit + 40 - room);
@@ -1378,8 +1384,18 @@ fn a_point_that_finished_ahead_of_the_limit_stands_in_a_record_that_ends_1() {
         // command had that fio's output by then, so the point finished ahead of the limit,
         // whenever the check of the drive's number ran behind it. An attempt with that note
         // is taken and held to its rung.
-        if !TIMED.get().is_some_and(|finished| finished < end) {
-            missed(&cell, limit, took, &refusal);
+        let finished = TIMED.get();
+        if !finished.is_some_and(|finished| finished < end) {
+            // A discarded attempt is held to its record as well: a point whose fio the command
+            // read to its end, behind the limit's end, left its one start and its rung, and a
+            // point whose fio it did not read left no rung.
+            let record = missed(&cell, limit, took, &refusal);
+            let rungs = items(of(&record, "rungs"));
+            assert_eq!(rungs.len(), usize::from(finished.is_some()));
+            if let [rung] = rungs {
+                assert_eq!(cell.starts(), 1);
+                assert_eq!(*of(rung, "requests_per_s"), Value::Integer(2_000));
+            }
             return false;
         }
         assert_eq!(refusal, format!("the command reached its {limit} s"));

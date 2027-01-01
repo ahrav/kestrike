@@ -646,7 +646,8 @@ impl Drop for Deaf {
 /// whether fio's stand-in wrote `ready` ahead of the limit's end, on the clock from which the
 /// command counts that limit. The stand-in writes `ready` behind its trap for SIGINT, so a
 /// mark that stands ahead of the limit's end shows a fio that took the command's signal as it
-/// came, and an attempt without one is none to take.
+/// came, and an attempt without one is none to take. `limited` reads the attempt's record ahead
+/// of any discard: it ends 1 with the refusal.
 fn limited(cell: &Cell, line: &str, limit: u64, grace: Duration) -> (String, bool) {
     let mut asked = asked(cell, Word::Point, "spdk", line);
     asked.spdk.as_mut().expect("the road through SPDK").grace = grace;
@@ -656,7 +657,11 @@ fn limited(cell: &Cell, line: &str, limit: u64, grace: Duration) -> (String, boo
         begun + Duration::from_secs(limit),
         || done(&cell.host, Word::Point, &asked, begun),
     );
-    (ran.expect_err("a run past the limit"), ready)
+    let refusal = ran.expect_err("a run past the limit");
+    let record = cell.record();
+    assert_eq!(*of(&record, "exit"), Value::Integer(1));
+    assert_eq!(*of(&record, "refusal"), text(&refusal));
+    (refusal, ready)
 }
 
 #[test]
@@ -1188,6 +1193,9 @@ fn a_point_that_reaches_its_limit_in_a_bind_starts_no_further_bind() {
         }
         assert_eq!(refusal, format!("the command reached its {limit} s"));
         assert_eq!(order, ["bind wc-manifest", "bind release"]);
+        let record = cell.record();
+        assert_eq!(*of(&record, "exit"), Value::Integer(1));
+        assert_eq!(*of(&record, "refusal"), text(&refusal));
         true
     });
 }
