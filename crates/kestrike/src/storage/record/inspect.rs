@@ -505,16 +505,18 @@ another header version than this inspector reads, as another build's format writ
 none of that record's bytes, so it shows no damage there and rules none out, and an inspector's --version \
 prints the version it reads behind family=RecordHeader";
 
-fn kind(key: &[u8; 32]) -> &'static str {
+/// The kind of record `key` names, and the words of its allocation word's high and low halves: the capture and the unit
+/// of a checkpoint unit, and `slot` and `incarnation` for every other record.
+fn kind(key: &[u8; 32]) -> (&'static str, &'static str, &'static str) {
     let shaped = key[8..12] != [0; 4] && key[12..].iter().all(|&byte| byte == 0);
     let named =
         |prefixes: &[[u8; 8]; 2]| shaped && prefixes.iter().any(|prefix| key.starts_with(prefix));
     if named(&checkpoint::KEY_PREFIXES) {
-        "checkpoint-unit"
+        ("checkpoint-unit", "capture", "unit")
     } else if named(&delta::KEY_PREFIXES) {
-        "delta-block"
+        ("delta-block", "slot", "incarnation")
     } else {
-        "object"
+        ("object", "slot", "incarnation")
     }
 }
 
@@ -616,13 +618,14 @@ impl std::fmt::Display for Finding {
             write!(f, " len {len}")?;
         }
         if let Some(identity) = self.identity {
-            write!(f, " kind {} key ", kind(&identity.key))?;
+            let (kind, high, low) = kind(&identity.key);
+            write!(f, " kind {kind} key ")?;
             for byte in identity.key {
                 write!(f, "{byte:02x}")?;
             }
             write!(
                 f,
-                " slot {} incarnation {} session {} version {}",
+                " {high} {} {low} {} session {} version {}",
                 identity.allocation >> 32,
                 identity.allocation & u64::from(u32::MAX),
                 identity.session,
