@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 117 |
+| Revision | 118 |
 | Status | DRAFT |
 | Outcome | The operator confirms that ownership kept its static behavior, the reconciler service runs and publishes again, and provider operations it left unknown are reconciled by the loop from its listings and receipts; or the procedure ends at an act marked `TBD - BLOCKS EXECUTION` or at an escalation, with the service as it was, except after step 3's stop of the unit (its Deviation): that path ends at its escalation with the unit stopped, also where step 3 found it restarting, and with `status.json` the last document a run published; and except where a hold stands, or the unit's lock is not taken, behind a repair that step 3 made: that path ends at its escalation with the repair as made, no start of that step behind it and the unit as found. For a host report the loop refused for its tag: the directory's key for the host is corrected and the host's next report is accepted, or the procedure ends at such an act or at an escalation to `{escalation_security}`. |
 | Applies to / excludes | An EC2 control plane that fails or denies its describe calls, an owner whose attachment listing fails, a reconciler service that stopped or stopped publishing, a running reconciler that the row `moved-unserved` sends here for a restart, and a host report the loop refused for its tag. Excludes a store outage ([RB-store-degraded](RB-store-degraded.md)). |
@@ -1110,7 +1110,17 @@
     that one is gone. Where no `ClientWithdrawn` line stands between the two, the ending is an unread alarm, whatever
     a later run printed: issue no start, and record and
     escalate it with any kept label to `{escalation_store}` as the branch for exit 3 does. Only a recorded clearance of
-    `{escalation_store}` for that run lifts this stop, and the other checks of a start still apply. Where the read
+    `{escalation_store}` for that run lifts this stop, and the other checks of a start still apply. The same output,
+    read with `-o short-iso-precise` as the journal read above prints it, shows whether the journal reaches back to the
+    start of the oldest run in question. That run is the one begun by the last start that this step's evidence shows to
+    have met this start rule in full, and where it shows none, the unit's first run on this host. The journal reaches
+    back to it where the output prints that run's `Started` line, at the time that the record of its start gives; for the
+    first run that is the record of the unit's deployment on this host. Where the
+    output prints `Started` lines and either none of them is that one or no record gives its time, the stretch that is
+    missing can hold an ending that nobody read, and it stands as an unread alarm: issue
+    no start, and record and escalate it to `{escalation_store}` with the first line that the output prints and the
+    start that was looked for. Only a recorded clearance of `{escalation_store}` for that stretch lifts this stop, and
+    the other checks of a start still apply. Where the read
     fails, issue no
     start and send `{escalation_owner}` its result with any kept label and its source. Where a read that succeeded
     prints no `Started` line, or a `Log` withdrawal in it has no `Started` line ahead of it, or a kept `log` label
@@ -2139,7 +2149,11 @@
   or a failed credential read, the line and the escalation; for
   a named fault of the name service or the network path, the line, the two readings and the escalation.
   For a stop by this step's Deviation, its time, both runs' replies and the escalation, and for a start
-  that `{escalation_owner}` gave behind it, its time and who gave it.
+  that `{escalation_owner}` gave behind it, its time and who gave it. For each start that this step issued, the output
+  of the start rule's read, the `Started` line of the oldest run in question where the output holds it, and the new
+  run's own `Started` line, whole, or the words that none was read. By the new line a later start finds how far back it
+  has to read. For a stretch that the journal no longer holds, the first line
+  printed, the start that was looked for, the escalation and the clearance where one came.
 
 ### Step 4: Reconcile provider operations left unknown
 
