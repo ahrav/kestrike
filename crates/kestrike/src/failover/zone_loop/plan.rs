@@ -695,6 +695,9 @@ thread_local! {
     /// [`Stated::of`] counts two visits per host view, and [`keyed`] adds one for each statement it compares with
     /// the wanted host or instance.
     pub(crate) static STATEMENT_VISITS: core::cell::Cell<u64> = const { core::cell::Cell::new(0) };
+    /// The stuck set ([`ZoneLoop::stuck`]) that the last survey on this thread planned from.
+    pub(crate) static STUCK: core::cell::RefCell<BTreeSet<(VolumeId, u32)>> =
+        const { core::cell::RefCell::new(BTreeSet::new()) };
 }
 
 /// BIND-STATED for one plan: the statements of a survey's host views (`HostView::stated`), read once and held
@@ -5597,6 +5600,8 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
         self.recall(&observation, (started_us, now_us), sources);
         let (silent, orphaned, due, taking) = self.silent(&observation, now_us);
         let stuck = self.stuck(&observation, now_us);
+        #[cfg(test)]
+        STUCK.set(stuck.clone());
         let overdue = self.overdue(&observation, now_us);
         let failed = self.slots(&observation, now_us);
         let withheld = super::deploy::held(self.deploy.as_ref(), &observation, &silent);

@@ -27,7 +27,7 @@ use crate::failover::sim::on_threads;
 use crate::failover::standbys::{Census, Need};
 use crate::failover::zone_loop::actuate::Verdict;
 use crate::failover::zone_loop::evidence::HostEvidence;
-use crate::failover::zone_loop::plan::{ShardPlan, Step, Survey, Unit};
+use crate::failover::zone_loop::plan::{STUCK, ShardPlan, Step, Survey, Unit};
 use crate::failover::zone_loop::status::{Blocker, EnrollPhase, Limit, ShardState};
 use crate::storage::store::Key;
 use crate::storage::store::sim::Arm;
@@ -1453,7 +1453,7 @@ struct TickRead {
     /// Whether each of the five shards' slots holds a unit.
     held: [bool; 5],
     inflight: usize,
-    /// The slots in flight of shards 1 to 4 whose entry stands in the loop's stuck set.
+    /// The slots in flight of shards 1 to 4 whose entry stands in the stuck set that the survey planned from.
     stuck: usize,
     /// The slots in flight of shards 1 to 4.
     slots: [Option<(Host, Option<Entry>)>; 4],
@@ -1573,7 +1573,7 @@ fn silence(departure: Departure) -> Silence {
             }
         }
         let survey = cell.survey();
-        let mut read = read_tick(&mut cell, &survey, owner);
+        let mut read = read_tick(&cell, &survey, owner);
         if !read.live && unread_at.is_none() {
             unread_at = Some(tick);
         }
@@ -1596,8 +1596,8 @@ fn silence(departure: Departure) -> Silence {
     Silence { ticks, unread_at }
 }
 
-/// Reads `survey` and the store ahead of the tick's actuation, and no attach call.
-fn read_tick(cell: &mut Cell, survey: &Survey, owner: Host) -> TickRead {
+/// Reads `survey`, the cell's last, and the store ahead of the tick's actuation, and no attach call.
+fn read_tick(cell: &Cell, survey: &Survey, owner: Host) -> TickRead {
     let plan = survey.plan();
     let hosts = &survey
         .observation()
@@ -1618,14 +1618,16 @@ fn read_tick(cell: &mut Cell, survey: &Survey, owner: Host) -> TickRead {
         events.map(move |event| (held.volume, event.seq))
     });
     let ended = ended.collect();
-    let stuck = cell.zone.stuck(survey.observation(), cell.now_us);
     let own = || (plan.steps.iter()).filter(|step| step.shard().get() <= 4);
     TickRead {
         live: seen.is_some_and(|seen| seen.verdict == HostEvidence::Live),
         starts: [1, 2, 3, 4].map(|number| start_of(cell, number)),
         held: [0, 1, 2, 3, 4].map(|at: usize| plan.shards[at].unit == Unit::Held),
         inflight: plan.inflight,
-        stuck: entries.iter().filter(|entry| stuck.contains(entry)).count(),
+        stuck: STUCK.with_borrow(|stuck| {
+            let stands = |entry: &&Entry| stuck.contains(entry);
+            entries.iter().filter(stands).count()
+        }),
         slots,
         ended,
         steps: own()
