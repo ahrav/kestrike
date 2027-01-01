@@ -1453,20 +1453,24 @@ fn a_peer_whose_link_takes_no_frame_holds_back_no_other_peer_s_invalidated() {
     });
 }
 
-/// One peer on a link that takes each frame it is offered, at a reply ring of one, under a pacer that holds one token and gains one a turn, in batches of eight. The peer holds one INVALIDATED in its ring and the other answers with the owner, and sends a GET of the fixture's object that gives the owner 2 ms, twenty turns. The DATA of that GET is looked for on the link in the turns ahead of its deadline. With one answer the DATA leaves on the token behind the answer's, so the read is served well inside the deadline. With thirty-two, a kept answer takes the ring's place behind each send, and kept answers still wait when the DATA leaves. It rejects an owner whose request frame is owed nothing where an INVALIDATED took its peer's one token, so that each new token goes to the ring's next INVALIDATED until the GET's deadline ends the request.
-#[test]
-fn a_get_s_data_leaves_ahead_of_its_deadline_while_its_peer_s_kept_invalidated_refill_the_ring() {
+/// [`ONE_REPLY_RING`] under a pacer that holds one token of a peer and gains one in each turn of 100 us.
+fn one_token_a_turn() -> OwnerConfig {
     let serve = ServeConfig {
         rate_per_sec: 10_000,
         burst: 1,
         ..ONE_REPLY_RING.serve
     };
-    let config = OwnerConfig {
+    OwnerConfig {
         serve,
         ..ONE_REPLY_RING
-    };
+    }
+}
+
+/// One peer on a link that takes each frame it is offered, at a reply ring of one, under a pacer that holds one token and gains one a turn, in batches of eight. The peer holds one INVALIDATED in its ring and the other answers with the owner, and sends a GET of the fixture's object that gives the owner 2 ms, twenty turns. The DATA of that GET is looked for on the link in the turns ahead of its deadline. With one answer the DATA leaves on the token behind the answer's, so the read is served well inside the deadline. With thirty-two, a kept answer takes the ring's place behind each send, and kept answers still wait when the DATA leaves. It rejects an owner whose request frame is owed nothing where an INVALIDATED took its peer's one token, so that each new token goes to the ring's next INVALIDATED until the GET's deadline ends the request.
+#[test]
+fn a_get_s_data_leaves_ahead_of_its_deadline_while_its_peer_s_kept_invalidated_refill_the_ring() {
     for answers in [1, 32] {
-        scene_with(config, &PRINCIPALS, |mut scene| {
+        scene_with(one_token_a_turn(), &PRINCIPALS, |mut scene| {
             let (_covered, asked) = keep_answers(&mut scene, answers);
             let get = Header {
                 remaining_ms: 2,
@@ -1496,4 +1500,37 @@ fn a_get_s_data_leaves_ahead_of_its_deadline_while_its_peer_s_kept_invalidated_r
             );
         });
     }
+}
+
+/// An INVALIDATED that stands aside for a ready request frame is not lost: it leaves on the token behind that frame. One peer on a link that takes each frame it is offered, at a reply ring of one, under a pacer that holds one token and gains one a turn. The peer holds three INVALIDATED, one in its ring and two with the owner, and sends a GET of the fixture's object. The first turn sends the ring's INVALIDATED while the GET's read starts. The second finds the DATA ready: the INVALIDATED that took the ring's place takes the token, the DATA finds none and is owed the next, and the owner still keeps one INVALIDATED. In the third turn that last INVALIDATED reaches the owed token, stands aside, and the DATA takes it; the fourth turn sends the INVALIDATED. Nothing leaves in the two turns behind, each INVALIDATED left once under its own request, and no reply counts as dropped. It rejects an owner that drops the reply it sets aside, whose fourth turn sends nothing, and one whose INVALIDATED stands aside for no frame, whose third turn sends the last INVALIDATED and whose fourth the DATA.
+#[test]
+fn an_invalidated_that_stands_aside_for_a_ready_get_leaves_on_the_token_behind_its_data() {
+    scene_with(one_token_a_turn(), &PRINCIPALS, |mut scene| {
+        let (_covered, asked) = keep_answers(&mut scene, 3);
+        let get = scene.get(1, request(0, 8), 1);
+        scene.inject(1, &get);
+        let turns: Vec<Vec<(Kind, u64)>> = (0..6)
+            .map(|_| {
+                scene.turns(1);
+                let left = left_toward(&mut scene, 1);
+                let left = left.iter().map(|(header, _)| (header.kind, header.request));
+                left.collect()
+            })
+            .collect();
+        let answer = |at: usize| vec![(Kind::Invalidated, asked[at].1.request)];
+        let data = vec![(Kind::Data, get.request)];
+        assert_eq!(
+            (
+                turns,
+                scene.owner.kept_invalidated().len(),
+                scene.owner.serve_report().dropped_replies
+            ),
+            (
+                vec![answer(0), answer(1), data, answer(2), vec![], vec![]],
+                0,
+                0
+            ),
+            "the last INVALIDATED stands aside once for the DATA and leaves in the turn behind it, and no reply is lost"
+        );
+    });
 }
