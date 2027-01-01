@@ -3197,12 +3197,32 @@ fn each_planted_row_fails_validation() {
             let at = row_at(c, "read-failed-byte");
             c["rows"][at]["guard"][0]["known"] = false.into();
         }),
+        ("read-failed-byte", "known holds true alone", &|c| {
+            let at = row_at(c, "read-failed-byte");
+            c["rows"][at]["guard"][0]["known"] = Value::Null;
+        }),
+        ("read-failed-byte", "known holds true alone", &|c| {
+            let at = row_at(c, "read-failed-byte");
+            c["rows"][at]["guard"][0]["known"] = "true".into();
+        }),
+        ("read-failed-byte", "known holds true alone", &|c| {
+            let at = row_at(c, "read-failed-byte");
+            c["rows"][at]["guard"][0]["known"] = 1.into();
+        }),
         (
             "read-failed-byte",
             "known on entries.serving, which is no number",
             &|c| {
                 let at = row_at(c, "read-failed-byte");
                 c["rows"][at]["guard"][0]["field"] = "entries.serving".into();
+            },
+        ),
+        (
+            "read-failed-byte",
+            "known on entries.flip, which is no number",
+            &|c| {
+                let at = row_at(c, "read-failed-byte");
+                c["rows"][at]["guard"][0]["field"] = "entries.flip".into();
             },
         ),
         (
