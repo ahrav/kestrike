@@ -836,12 +836,17 @@ fn a_member_that_is_absent_at_its_turn_of_the_walk_is_refused_by_its_name() {
 /// are counted. A private directory of this user or of root passes beside another overflow id and
 /// on a host that has none. It is refused where its owner is another account or reads as the id,
 /// and where its group or others can write it, sticky or not. An error in the status's place is
-/// returned behind the member's name. The walk's own status is this user and the mode 0700 for a
-/// directory that the case made so.
+/// returned behind the member's name.
+///
+/// The walk's own [`owner_and_mode`] then stands in the status's place. It gives this user and the
+/// whole mode of each directory that the case made with mode 0700, 0755, 0775 and 0757; of the last
+/// three the first passes, and the two that the group or others can write are refused. A member that
+/// stands nowhere is refused by the system's error.
 #[test]
 fn one_read_of_a_member_judges_its_owner_its_mode_and_the_overflow_id() {
     let own = Own::new();
-    let made = owner_and_mode(&own.0).expect("the directory's status reads");
+    let made =
+        owner_and_mode(&own.directory("status", 0o700)).expect("the directory's status reads");
     assert_eq!(made, (user(), 0o40700));
     let member = own.0.join("absent");
     let judged = |answer: io::Result<(u32, u32)>, overflow| {
@@ -882,6 +887,74 @@ fn one_read_of_a_member_judges_its_owner_its_mode_and_the_overflow_id() {
     let denied = || io::Error::from_raw_os_error(libc::EACCES);
     let unread = format!("{}: {}", member.display(), denied());
     assert_eq!(judged(Err(denied()), None), Err(unread));
+    for (mode, passes) in [(0o755, true), (0o775, false), (0o757, false)] {
+        let real = own.directory(&format!("{mode:o}"), mode);
+        let status = owner_and_mode(&real).expect("the directory's status reads");
+        assert_eq!(status, (user(), 0o40000 | mode), "the mode {mode:o}");
+        assert_eq!(
+            read_once(&real, user(), None, owner_and_mode),
+            if passes { Ok(()) } else { Err(refusal(&real)) },
+            "a directory of mode {mode:o}"
+        );
+    }
+    let missing = io::Error::from_raw_os_error(libc::ENOENT);
+    assert_eq!(
+        read_once(&member, 7, None, owner_and_mode),
+        Err(format!("{}: {missing}", member.display()))
+    );
+}
+
+/// [`owner_and_mode`] takes the owner and the mode from one read of a status. A descriptor's link
+/// under `/proc/self/fd` names a directory of this user and `/proc` by turns, without a pause, and
+/// the two differ in both: each answer for the link is the owner and the mode of one of them.
+///
+/// Beside each answer the case reads the owner and the mode by two reads of its own. It ends once
+/// twenty of those pairs held the owner of one directory and the mode of the other, so an answer
+/// made of two reads had as many turns to hold such a pair, and it fails where a minute does not
+/// bring the twenty. Where this user owns `/proc`, as in a run by root, no owner tells the two
+/// apart: the case prints a line and judges nothing.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_owner_and_the_mode_of_a_member_are_of_one_read_of_its_status() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    const TURNS: u32 = 20;
+    let own = Own::new();
+    let mine = own.directory("mine", 0o700);
+    let [mine, proc] =
+        [&*mine, Path::new("/proc")].map(|path| File::open(path).expect("the directory opens"));
+    let stands = proc.metadata().expect("the status of /proc reads");
+    if stands.uid() == user() {
+        println!("skipped: this user owns /proc");
+        return;
+    }
+    let whole = [(user(), 0o40700), (stands.uid(), stands.mode())];
+    let mut held = std::os::fd::OwnedFd::from(mine.try_clone().expect("the directory is held"));
+    let link = PathBuf::from(format!("/proc/self/fd/{}", held.as_raw_fd()));
+    let done = AtomicBool::new(false);
+    let (torn, split) = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !done.load(Ordering::Relaxed) {
+                for next in [&proc, &mine] {
+                    rustix::io::dup3(next, &mut held, rustix::io::DupFlags::CLOEXEC)
+                        .expect("the descriptor takes the next directory");
+                }
+            }
+        });
+        let (limit, mut torn, mut split) = (Instant::now() + Duration::from_secs(60), None, 0);
+        while torn.is_none() && split < TURNS && Instant::now() < limit {
+            let answer = owner_and_mode(&link).ok();
+            torn = (!whole.map(Some).contains(&answer)).then_some(answer);
+            let owner = fs::metadata(&link).map(|status| status.uid());
+            let mode = fs::metadata(&link).map(|status| status.mode());
+            let pair = owner.ok().zip(mode.ok());
+            split += u32::from(pair.is_some_and(|pair| !whole.contains(&pair)));
+        }
+        done.store(true, Ordering::Relaxed);
+        (torn, split)
+    });
+    assert_eq!(torn, None, "an answer that is neither of {whole:?}");
+    assert_eq!(split, TURNS, "the case's own pairs of two reads");
 }
 
 /// A directory whose owner reads as the kernel's overflow id is refused, also where that id is
