@@ -3848,9 +3848,12 @@ suffix, and, for a refused load, entries that it installed.
 `Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and
 the next start's entry states no refusal. Beside such a status, ended, of the phase `Starting`, with no entry and with
 no tenure, shard record or ending stated,
-the check therefore holds the open record to `refused`, the reason code above and `dropped`, and the second start's
-entry to no refusal and no warm load. Where all of that stands the report's `account` reads `open record, counts
-unread`: that the damage was one block is the step's word alone. `account` is null for every other cycle, one that
+the open record stands for the entry where it states `refused`, the reason code above and `dropped`, and the second
+start's entry states no refusal and no warm load. All of that is evidence: where a part of it lacks, the cycle gets no
+verdict. Two failures stand beside such a status all the same: another `fallback` word than `dropped`, which the
+store's answer to the drop can leave there, and a second start that is not cold. A cycle that passes on this road reads
+`open record, counts unread` as the report's `account`: that the damage was one block is the step's word alone.
+`account` is null for every other cycle, one that
 fails on that road among them. Where the refused start's status holds an entry, that entry has to state the metadata
 `Unloadable`, the refusal, its cause, one damaged suffix and none of the other losses above, and the second start's
 entry has to state the cold fallback: open metadata, that refusal and that cause, and no warm load. On either road
@@ -3874,7 +3877,8 @@ starts it judges:
 - the cycle holds another record of the step, too few starts for the word, or a start ahead of the step that opened
   nothing as the cache's owner;
 - a judged start's status is absent, does not decode or holds no entry of the volume, but for a refused start's
-  status that is bare as above. A status or an entry of another shard or volume than the step's record names is none,
+  status that is bare, with all that stands for its entry or one of the two failures beside it, as above. A status or
+  an entry of another shard or volume than the step's record names is none,
   and so is an entry of another tenure than the start's, and one that is not its status's own by the host agent's rule
   (`own_entry` in `crates/kestrike/src/host/agent.rs`). An accepted open names its session. The refused start's
   tenure is the one behind the accepted open ahead of the step;
