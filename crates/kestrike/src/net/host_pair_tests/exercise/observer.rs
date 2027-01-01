@@ -65,7 +65,11 @@
 //!   default. The seconds count from the reader's first reading of the clock behind its first
 //!   session's opening, and a GET and an opening wait no longer than what is left of them. The last
 //!   GET or opening of a reader that ends at its time can so wait less than the floor of the wait's
-//!   word, and counts once all the same.
+//!   word, and counts once all the same. The end is one instant of the boot clock, that first
+//!   reading and the seconds. What is left of it is read on that clock ahead of each GET and each
+//!   opening and counts from the pump's reading there, and the reading behind an answer is held to
+//!   it once more: an answer that reads behind the end is taken into no row and no count, and
+//!   decides no end word but `time`.
 //! - `KESTRIKE_OPEN_LINE_AHEAD`, where set, is the carried copy of the owner's open file as it stood
 //!   ahead of a kill. `check` then prints `TENURE {...}` behind its `RESULT` line, in the same write:
 //!   `ahead`, that file's tenure, `carried`, the tenure of `KESTRIKE_OPEN_LINE`, and `answered`, the
@@ -116,8 +120,9 @@
 //! was answered, exact or as a miss, at one tenure later than the first that answered, and passes
 //! there alone. It ends failed at `other-bytes`, a complete read that is not the key's object; at
 //! `earlier-tenure-again`, an answer of a tenure below the last that answered; and at `time`, once
-//! its longest time has passed. No signal ends it: it runs under the parent's handler and reads no
-//! flag. `every-key` and its `status=pass` hold no exact read: a miss is an answer at every tenure,
+//! its longest time has passed or an answer read behind it, exact, a miss or of other bytes. No
+//! signal ends it: it runs under the parent's handler and reads no flag. `every-key` and its
+//! `status=pass` hold no exact read: a miss is an answer at every tenure,
 //! and a run reads `exact` and `missed` of each tenure itself. A GET that ends otherwise than
 //! complete or missing prints `read: key N at G.E: OUTCOME` to standard error in one write, as an
 //! owner's turn-down under pressure does and a GET that its client ended behind its first bytes
@@ -126,7 +131,9 @@
 //! none, one that drew a PARKED frame alone among them. The reader tells that GET by its client's
 //! count of the GETs it ended so, `outcomes.timed_out` of its fetch report, and not by the status, so
 //! an owner that answers with either status gets its line. Both count under `no_answer`. The end
-//! `earlier-tenure-again` prints `read: key N at G.E: an earlier tenure behind a later one`.
+//! `earlier-tenure-again` prints `read: key N at G.E: an earlier tenure behind a later one`, and an
+//! answer that reads behind the reader's end prints `read: key N at G.E: its answer came behind the
+//! reader's end: READ`, with `exact`, `other` or `miss` for how it read.
 //!
 //! Each entry point's last line says what ended, that the socket is closed, and the socket's counts:
 //! datagrams sent, full datagrams sent whole, answers taken and those by source port, datagrams from
@@ -1030,15 +1037,18 @@ fn clocks() -> Pair {
 /// client's own `get` and the standing `fetch`, and no PUT. `now` is read right ahead of each GET's
 /// first send and right behind its answer. Behind a GET that ended with no answer, and where the
 /// client holds no session or routes none, it asks the client for a new session, which counts as not
-/// opened where it is not active inside `wait_us`, and goes on with the next key. A GET and an
-/// opening wait no longer than what is left of `life_us`, which counts on the boot clock of `now`
-/// from its first reading, behind the first session's opening. `say` gets one line for each GET
-/// that took bytes and is not complete or that ended otherwise than complete, missing or by its
-/// client's own wait, one for the answer of an earlier tenure, and the `close` line of the session's
-/// report. `tell` gets the `READER BEGAN` line at the first answer and the
-/// `READER ENDED` line at the end, which is one of four: `every-key` ([`Seen::took`]), the one that
-/// passes; `other-bytes`, at a complete read that is not the key's object; `earlier-tenure-again`;
-/// and `time`, once none of `life_us` is left.
+/// opened where it is not active inside `wait_us`, and goes on with the next key. The reader's end
+/// is one instant of the boot clock of `now`: its first reading, behind the first session's opening,
+/// and `life_us`. What is left of it is read ahead of each GET and each opening and counts from the
+/// pump's reading there, and neither waits longer. An answer, a miss and a complete read of other
+/// bytes among them, whose reading of `now` stands behind the end is not taken. `say` gets one line
+/// for each GET that took bytes and is not complete or that ended otherwise than complete, missing
+/// or by its client's own wait, one for the answer of an earlier tenure, one for an answer behind
+/// the end, and the `close` line of the session's report. `tell` gets the `READER BEGAN` line at
+/// the first answer and the `READER ENDED` line at the end, which is one of four: `every-key`
+/// ([`Seen::took`]), the one that passes; `other-bytes`, at a complete read inside the end that is
+/// not the key's object; `earlier-tenure-again`; and `time`, once none of `life_us` is left or an
+/// answer came behind the end.
 fn read_over<'m>(
     (who, pid): (Who, u32),
     (view, releases, _): Memory<'m>,
@@ -1060,18 +1070,21 @@ fn read_over<'m>(
             };
         }
     };
-    let (mut seen, mut serves, mut turn, begun) = (Seen::default(), true, 0, now().1);
+    let (mut seen, mut serves, mut turn) = (Seen::default(), true, 0);
+    // The reader's one end, on the boot clock of `now`: its start and its life.
+    let until = now().1.saturating_add(life_us);
     let end = loop {
         let ahead = now();
-        let left = life_us.saturating_sub(ahead.1.saturating_sub(begun));
+        let left = until.saturating_sub(ahead.1);
         if left == 0 {
             break "time";
         }
-        let (n, wait) = ((load.first + turn) as u8, wait_us.min(left));
+        // What is left of the reader's time counts on the pump's clock from its reading here.
+        let (n, wait, from) = ((load.first + turn) as u8, wait_us.min(left), pump.now_us());
         let session = client.observe().active.filter(|_| serves);
         let got = session.ok_or(GetRefused::NoSession).and_then(|active| {
             let tenure = (active.tenure.generation.get(), active.tenure.epoch.get());
-            let got = client.get(key(n), 0, BODY_CAP as u32, pump.now_us(), wait);
+            let got = client.get(key(n), 0, BODY_CAP as u32, from, wait);
             got.map(|id| (tenure, id))
         });
         let (tenure, id) = match got {
@@ -1079,7 +1092,6 @@ fn read_over<'m>(
             Err(refused @ (GetRefused::NoSession | GetRefused::Unrouted)) => {
                 // A session at a tenure that the client's route turns down counts as not opened.
                 seen.no_session += u64::from(refused == GetRefused::Unrouted);
-                let from = pump.now_us();
                 client.session(from);
                 while client.state() == SessionState::Opening && pump.now_us() - from < wait {
                     pump.turn(&mut client);
@@ -1098,8 +1110,23 @@ fn read_over<'m>(
         let fetched = fetch(&mut client, id, pump);
         let (behind, at) = (now(), format!("{}.{}", tenure.0, tenure.1));
         turn = (turn + 1) % load.keys;
+        // An answer whose reading stands behind the reader's end is taken into no row and decides
+        // no end but the reader's time. Its line says how it read.
+        let whole = fetched.outcome == Outcome::Complete;
+        let exact = whole && fetched.bytes == object(n, load.generation, load.bytes);
+        if (whole || fetched.outcome == Outcome::Missing) && behind.1 > until {
+            let read = match (whole, exact) {
+                (_, true) => "exact",
+                (true, false) => "other",
+                (false, false) => "miss",
+            };
+            say(format!(
+                "read: key {n} at {at}: its answer came behind the reader's end: {read}"
+            ));
+            break "time";
+        }
         let exact = match fetched.outcome {
-            Outcome::Complete if fetched.bytes == object(n, load.generation, load.bytes) => true,
+            Outcome::Complete if exact => true,
             Outcome::Complete => {
                 seen.other = Some((n, tenure));
                 break "other-bytes";
@@ -2334,4 +2361,33 @@ fn a_step_of_the_wall_clock_stands_in_the_pairs_as_read() {
     let tenures = [first_two(), tenure("1.4", later, (0, 2))];
     let scene = ((5, 10), Some(None), (0, 2, 7), 13);
     held_to(scene, &tenures, (1, 3), ("null", "every-key"));
+}
+
+/// The owner is heard again at a later tenure at the reading 37. The later tenure's second answer
+/// is asked for at the reading 40, inside the reader's time, and the reading behind it stands a
+/// second later, behind the reader's end. The reader takes no such answer: it ends at its time,
+/// failed, the later tenure's row holds its first answer alone, and one line names the key, the
+/// tenure, that the answer came behind the end and that it read exact. A reader that held its time
+/// at the reading ahead of a GET alone would take the answer, end `every-key` and pass.
+#[test]
+fn an_answer_behind_the_reader_s_end_is_not_taken_and_ends_the_reader_at_its_time() {
+    let one = answer(1, "exact", 38, 0);
+    let tenures = [first_two(), tenure("1.4", [one.clone(), one], (1, 0))];
+    let scene = ((5, 37), Some(Some(7)), (0, 2, 7), NEVER);
+    let (told, _) = held_to(scene, &tenures, (1, 30), ("null", "time"));
+    let late = "read: key 0 at 1.4: its answer came behind the reader's end: exact";
+    assert!(told.iter().any(|line| line == late), "{told:?}");
+}
+
+/// The later owner holds the keys at another generation and is heard at the reading 39, so its
+/// first answer is asked for at the reading 40 and reads behind the reader's end. The reader ends
+/// at its time, with no key and tenure of other bytes in its record, and its line says that the
+/// answer read as other bytes. A reader that judged the bytes ahead of the end would end
+/// `other-bytes` on a read behind its bound.
+#[test]
+fn a_read_of_other_bytes_behind_the_reader_s_end_decides_no_end_word() {
+    let scene = ((5, 39), Some(Some(8)), (0, 2, 7), NEVER);
+    let (told, _) = held_to(scene, &[first_two()], (1, 32), ("null", "time"));
+    let late = "read: key 1 at 1.4: its answer came behind the reader's end: other";
+    assert!(told.iter().any(|line| line == late), "{told:?}");
 }
