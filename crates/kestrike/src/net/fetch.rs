@@ -296,6 +296,14 @@ impl Releases {
         self.next_wire.set(next);
     }
 
+    /// Sets the number of the board's latest attachment, at least the one it holds, so a test reaches the last number at its actual width.
+    #[cfg(test)]
+    pub(super) fn start_board_at(&self, core: u64) {
+        assert!(!self.in_use.get(), "a request namespace uses the board");
+        assert!(core >= self.core.get(), "number {core} rewinds the board");
+        self.core.set(core);
+    }
+
     pub(super) fn check(&self, slots: u32) -> Result<(), FetchCoreError> {
         if self.in_use.get() {
             return Err(FetchCoreError::BoardInUse);
@@ -307,8 +315,18 @@ impl Releases {
         Ok(())
     }
 
+    /// Attaches the next namespace under the next number. The number rises by a checked addition and never comes round, so a number that a core or a lease keeps past its namespace names no later one: the cores' pairing checks and [`release`](Self::release) compare it with the board's.
+    ///
+    /// # Panics
+    ///
+    /// Where the board's number stands at `u64::MAX`, in every profile. At one attachment a nanosecond that takes over five hundred years to reach.
     pub(super) fn attach(&self) {
-        self.core.set(self.core.get() + 1);
+        let next = self
+            .core
+            .get()
+            .checked_add(1)
+            .expect("a release board numbers at most u64::MAX attachments");
+        self.core.set(next);
         self.in_use.set(true);
         self.marks.clear();
     }

@@ -87,6 +87,10 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     /// # Errors
     ///
     /// `BoardInUse` when another live namespace holds `releases`, `Board` when it numbers fewer slots than `table`, or `Budget`; `budget` is unchanged on every error.
+    ///
+    /// # Panics
+    ///
+    /// Where `releases` already numbered `u64::MAX` attachments and no error above comes first: a board in use, a board of too few slots and a budget too short are each refused ahead of the attachment, at that number too. The board's attachment number never comes round. `budget` is unchanged behind the panic as well: the charge is staged and published once the namespace is built.
     pub fn new(
         table: RequestTable<R>,
         releases: &'p Releases,
@@ -94,11 +98,14 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     ) -> Result<Self, FetchCoreError> {
         debug_assert_eq!(table.census().live(), 0, "a namespace starts empty");
         releases.check(table.slots())?;
-        budget
+        // The board's check and the charge refuse ahead of the attachment, so a refusal leaves the board as it was. The attachment alone can panic, and the charge is published behind it, once the namespace is built.
+        let mut staged = *budget;
+        staged
             .charge(Self::charge(&table).unwrap_or(usize::MAX))
             .map_err(FetchCoreError::Budget)?;
         releases.attach();
         let wires = Wires::new(table.peers(), Wires::width(table.peer_cap(), table.slots()));
+        *budget = staged;
         Ok(Self {
             table,
             wires,
@@ -200,6 +207,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
         self.wires.succeed(peer, wire);
     }
 
+    /// Ends `left`'s GET as received and keeps `receipt`, whose final ACK waits until `due_us` at the latest: [`ripen`](Self::ripen) ends the wait and makes the ACK due at the first tick at or behind that time, unless one of these has ended the wait first: an admission of the peer while the ended request still holds its wire slot, a DATA frame that names the ended request while the table retains the receipt, the hand-out of a later GET's first GET frame on the wire slot or a transport call that reaches the first control frame of a later upload on it, the fetch core's cleanup where it ends a session's requests, at the session's end or where the shard route withholds the session's tenure, which clears every wait of the namespace, or the client's close, whose tick at `u64::MAX` makes every waiting ACK due. The receipt table takes every time but the last: a `due_us` of `u64::MAX`, the word of a slot where no final ACK waits, waits at [`LAST_ACK_US`], one microsecond ahead, and its wait is counted once like any other.
     pub(super) fn leave_received(&mut self, left: Left, receipt: Receipt, due_us: u64) {
         self.wires.leave(left);
         self.wires.wait(left, receipt, due_us);
@@ -403,14 +411,16 @@ struct Wires {
     uploads: Box<[u64]>,
     dues: u32,
     receipts: Box<[Option<Receipt>]>,
+    /// Each slot's final ACK time while one waits, at most [`LAST_ACK_US`], and `u64::MAX` while none does.
     ack_at: Box<[u64]>,
-    /// `kept` uses the same bit layout as `busy`. A bit is set exactly while `ack_at` holds a final ACK time below [`SUCCEEDED`] for its slot.
+    /// `kept` uses the same bit layout as `busy`. A bit is set exactly while a final ACK waits in its slot and no later request holds the slot.
     kept: Box<[u64]>,
     waits: u32,
     ack_floor: u64,
 }
 
-const SUCCEEDED: u64 = 1 << 63;
+/// The last time `ack_at` keeps for a final ACK: `u64::MAX` is its word for a slot where none waits.
+const LAST_ACK_US: u64 = u64::MAX - 1;
 
 fn of(operation: Operation) -> usize {
     match operation {
@@ -542,8 +552,8 @@ impl Wires {
         }
         let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
         self.routes[place] = table;
+        // A final ACK that waits in the slot keeps its time and leaves `kept` while the request that takes the slot holds it.
         if self.ack_at[place] != u64::MAX {
-            self.ack_at[place] |= SUCCEEDED;
             self.kept[at] &= !(1 << (slot % 64));
         }
     }
@@ -577,7 +587,6 @@ impl Wires {
         self.busy[at] &= !(1 << (slot % 64));
         let place = usize::from(peer.0) * self.width as usize + usize::from(slot);
         if self.ack_at[place] != u64::MAX {
-            self.ack_at[place] &= !SUCCEEDED;
             self.kept[at] |= 1 << (slot % 64);
         }
     }
@@ -672,6 +681,8 @@ impl Wires {
     }
 
     fn wait(&mut self, left: Left, receipt: Receipt, due_us: u64) {
+        // The one time that equals the empty word waits a microsecond ahead of it, so the slot reads as waiting.
+        let due_us = due_us.min(LAST_ACK_US);
         let slot = RequestId::from_wire(left.wire).slot();
         if let Some((at, word, bit)) = self.place(left.peer, slot) {
             self.unwait(at);
@@ -710,11 +721,10 @@ impl Wires {
     fn ripen(&mut self, now_us: u64) -> bool {
         let (width, mut raised, mut floor) = (self.width as usize, false, u64::MAX);
         for at in 0..self.ack_at.len() {
-            let kept = self.ack_at[at];
-            if kept == u64::MAX {
+            let due_us = self.ack_at[at];
+            if due_us == u64::MAX {
                 continue;
             }
-            let due_us = kept & !SUCCEEDED;
             if due_us > now_us {
                 floor = floor.min(due_us);
                 continue;

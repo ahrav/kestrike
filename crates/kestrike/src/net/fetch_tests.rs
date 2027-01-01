@@ -3791,6 +3791,100 @@ fn a_kept_core_hands_out_nothing_from_a_successor() {
     let _ = core.take(&mut successor.requests, id);
 }
 
+/// The board's number rises to `u64::MAX` and no further. The attachment that takes the last number pairs its core as any other does, and the rights of the attachment before it drain under it as under any other: a lease that outlives the attachment of the last number but one stays reserved as an orphan, its drop discharges the orphan and credits nothing to the request that took its table slot, and a lease of the last attachment is released to its own request. The next attachment stops with the check's own words and leaves the number as it stood and the board free: a further number would come round toward the numbers that earlier cores and leases may still hold.
+#[test]
+fn a_board_at_its_last_number_attaches_no_further_namespace() {
+    let crc = Crc32c::detect();
+    let pool = pool8();
+    let releases = Releases::new(1, &mut EngineBudget::new(1 << 20)).unwrap();
+    releases.start_board_at(u64::MAX - 2);
+    let mut before = client(&releases, 1, 2, 2);
+    let old = before
+        .fetch(SESSION, [7; 32], 0, 1 << 20, 0, 1_000_000)
+        .unwrap();
+    let get = last_sent(&mut before, 0);
+    deliver(
+        &mut before,
+        &pool,
+        crc,
+        SESSION,
+        &hit_for(&get, 4 * 8192),
+        0,
+    );
+    let outliving = before.take(old).expect("fragment 0");
+    drop(before);
+    let mut last = client(&releases, 1, 2, 2);
+    assert_eq!(
+        releases.board(),
+        u64::MAX,
+        "the attachment took the last number"
+    );
+    // The pairing check passes for the namespace attached under the last number.
+    last.tick(0);
+    assert_eq!(
+        last.reserved(),
+        1,
+        "the lease of the attachment before stays reserved as an orphan"
+    );
+    let one = Admitted {
+        caps: Caps {
+            slots: 8,
+            window: 1,
+        },
+        ..SESSION
+    };
+    let new = last.fetch(one, [7; 32], 0, 1 << 20, 0, 1_000_000).unwrap();
+    assert_eq!(
+        new, old,
+        "premise: the request takes the handle of the outliving lease's request, so the board's number alone tells the two apart"
+    );
+    let get = last_sent(&mut last, 0);
+    deliver(&mut last, &pool, crc, one, &hit_for(&get, 4 * 8192), 0);
+    let ack = last_sent(&mut last, 0);
+    assert_eq!((ack.index, ack.grant), (1, 1));
+    assert_eq!(
+        last.reserved(),
+        2,
+        "premise: the orphan and the request's window of one"
+    );
+    drop(outliving);
+    assert_eq!(last.reserved(), 1, "the drop discharged the orphan");
+    assert_eq!(
+        last.poll(0, 4, |_| true),
+        0,
+        "the old lease's drop granted the request on its table slot nothing"
+    );
+    drop(last.take(new).expect("fragment 0"));
+    let ack = last_sent(&mut last, 0);
+    assert_eq!(
+        (ack.index, ack.grant),
+        (1, 2),
+        "the release of a lease of the last attachment grants its request one more"
+    );
+    drop(last);
+    let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(client(&releases, 1, 2, 2));
+    }));
+    let payload = refused.expect_err("the board attached a namespace behind its last number");
+    let words = payload
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| payload.downcast_ref::<&str>().copied());
+    assert_eq!(
+        words,
+        Some("a release board numbers at most u64::MAX attachments")
+    );
+    assert_eq!(
+        releases.board(),
+        u64::MAX,
+        "the refused attachment left the number as it stood"
+    );
+    assert!(
+        matches!(releases.check(1), Ok(())),
+        "the refused attachment left the board free"
+    );
+}
+
 #[test]
 fn every_namespace_taking_method_refuses_another_namespace() {
     let pool = pool8();
@@ -5321,6 +5415,65 @@ fn a_tick_at_the_last_timestamp_leaves_decided_and_free_slots() {
         cancels, expected,
         "the decided request's CANCEL stays due beside the live request's"
     );
+    client.check_timers();
+}
+
+/// A GET that completes within one gap wait of the clock's last value schedules its final ACK at a time that saturates to `u64::MAX`, the word the receipt table keeps for a slot where no final ACK waits. The table keeps that ACK one microsecond ahead, at `u64::MAX - 1`: `deadline` names that time, the tick at it makes the ACK due and no earlier tick does, and the ACK goes once.
+#[test]
+fn a_get_completed_at_the_clock_s_last_values_sends_its_final_ack_once() {
+    let crc = Crc32c::detect();
+    let pool = super::packet::test_pool(16, 2).unwrap();
+    let releases = Releases::new(4, &mut EngineBudget::new(1 << 20)).unwrap();
+    let mut client = limited(&releases, u64::MAX, 3);
+    let now = u64::MAX - 100;
+    let id = client
+        .fetch(SESSION, [7; 32], 0, 1 << 20, now, u64::MAX)
+        .unwrap();
+    let get = last_sent(&mut client, now);
+    deliver_at(
+        &mut client,
+        &pool,
+        crc,
+        SESSION,
+        &hit_for(&get, 8192),
+        0,
+        now,
+    );
+    assert_eq!(client.outcome(id), Some(Outcome::Complete));
+    drop(client.take(id).unwrap());
+    assert!(client.close(id));
+    let acks = |client: &mut Fetcher<'_>, now: u64| {
+        let mut acks = Vec::new();
+        client.poll(now, 4, |ask| {
+            acks.push((ask.header.kind, ask.header.index));
+            true
+        });
+        acks
+    };
+    assert_eq!(acks(&mut client, now), [], "the final ACK waits");
+    assert_eq!(
+        client.deadline(),
+        Some(u64::MAX - 1),
+        "the final ACK waits one microsecond ahead of the time that reads as none"
+    );
+    client.tick(u64::MAX - 2);
+    assert_eq!(acks(&mut client, u64::MAX - 2), [], "not ahead of its time");
+    assert!(!client.due(), "no frame is due ahead of that time");
+    client.tick(u64::MAX - 1);
+    assert!(
+        client.due(),
+        "the tick at its time marks the final ACK for the next poll"
+    );
+    client.check_timers();
+    assert_eq!(
+        acks(&mut client, u64::MAX - 1),
+        [(Kind::Ack, 1)],
+        "the tick at its time makes the final ACK due"
+    );
+    assert!(!client.due(), "the poll took the final ACK");
+    assert_eq!(client.deadline(), None, "the wait was counted once");
+    client.tick(u64::MAX);
+    assert_eq!(acks(&mut client, u64::MAX), [], "the final ACK goes once");
     client.check_timers();
 }
 

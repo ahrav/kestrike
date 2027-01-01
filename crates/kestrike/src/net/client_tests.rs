@@ -1507,6 +1507,10 @@ struct Limits {
     fail_next: Cell<bool>,
     /// When set, the calls that still succeed or refuse before one call fails before taking anything.
     fail_after: Cell<Option<usize>>,
+    /// The end refuses each send as [`DatagramError::RecoveryDue`] until its next reclaim, which ends the refusals. The end models the refusal alone: its `recovered` stays the link's, which reports no recovery behind that reclaim.
+    recovery_due: Cell<bool>,
+    /// The kind, request and sequence of each frame a call refused so was given, in the order of its datagrams, read ahead of the refusal: a datagram with a payload as one whole frame, and one without as a whole number of 192-byte frames.
+    refused: RefCell<Vec<Vec<(Kind, u64, u64)>>>,
     /// The lengths of the datagrams each call was given, a failed or refused call included.
     offered: RefCell<Vec<Vec<usize>>>,
 }
@@ -1549,6 +1553,7 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     }
 
     fn reclaim(&mut self) {
+        self.limits.recovery_due.set(false);
         self.end.reclaim();
     }
 
@@ -1559,6 +1564,11 @@ impl<'a> Datagrams<'a> for Throttled<'a> {
     fn send(&mut self, batch: &[Outgoing<'_, 'a>]) -> Result<usize, DatagramError> {
         let lengths = batch.iter().map(Outgoing::len).collect();
         self.limits.offered.borrow_mut().push(lengths);
+        if self.limits.recovery_due.get() {
+            let frames = batch.iter().flat_map(offered_frames).collect();
+            self.limits.refused.borrow_mut().push(frames);
+            return Err(DatagramError::RecoveryDue);
+        }
         let scripted = match self.limits.fail_after.get() {
             Some(0) => {
                 self.limits.fail_after.set(None);
@@ -4623,6 +4633,20 @@ fn kind_request_sequence(datagram: &[u8]) -> (Kind, u64, u64) {
         .expect("one canonical frame")
         .header();
     (header.kind, header.request, header.sequence)
+}
+
+/// The kind, request and sequence of each frame of a datagram the client offers: a datagram with a payload is one frame, read whole with its payload, and one without is a whole number of 192-byte frames.
+fn offered_frames(datagram: &Outgoing<'_, '_>) -> Vec<(Kind, u64, u64)> {
+    if datagram.payload.iter().all(Payload::is_empty) {
+        return datagram
+            .header
+            .chunks(HEADER_LEN)
+            .map(kind_request_sequence)
+            .collect();
+    }
+    let pieces = datagram.payload.iter().flat_map(Payload::bytes);
+    let bytes: Vec<u8> = datagram.header.iter().chain(pieces).copied().collect();
+    vec![kind_request_sequence(&bytes)]
 }
 
 /// A pinned client whose session with the test owner is active, its link and owner, and the turn reached; nothing is in flight toward the owner.

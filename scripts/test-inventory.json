@@ -6556,6 +6556,7 @@
             "net::envelope_tests::every_declared_configuration_is_checked_on_its_own",
             "net::fetch::close_tests::close_drops_untaken_fragments_before_the_slot_serves_another_request",
             "net::fetch_tests::a_board_at_its_actual_last_wire_generation_issues_it_once_then_refuses",
+            "net::fetch_tests::a_board_at_its_last_number_attaches_no_further_namespace",
             "net::fetch_tests::a_board_past_its_last_wire_generation_refuses_fetches",
             "net::fetch_tests::a_clock_jump_advances_no_wire_generation",
             "net::fetch_tests::a_lease_outliving_its_request_credits_no_later_generation",

@@ -37017,6 +37017,7 @@
         "net::serve_tests::generations_end_in_counter_exhaustion_and_older_ones_drop",
         "net::put_tests::typed_refusals_precede_admission_and_a_wrong_serial_conflicts",
         "net::fetch_tests::a_board_at_its_actual_last_wire_generation_issues_it_once_then_refuses",
+        "net::fetch_tests::a_board_at_its_last_number_attaches_no_further_namespace",
         "storage::device::nic_tests::incarnations_retire_before_they_wrap",
         "net::memory_tests::a_retired_buffer_comes_out_of_the_data_cap_not_the_control_reserve",
         "net::auth_tests::counter_exhaustion_retires_without_panic",
