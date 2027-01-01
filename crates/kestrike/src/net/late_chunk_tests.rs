@@ -1,6 +1,8 @@
 //! A GET whose first device read outlasts the owner's retry interval is served with every frame sent once and no retry counted, where the reader's acknowledgements return inside the interval.
 //!
 //! The case runs `Client` and an owner over the simulated link and device, with the fixtures of `net::owner_tests`. The device holds the GET's first read for [`HELD_TURNS`] turns of 100 µs: longer than the owner's retry interval, far below the 100 ms after which the owner answers a resent GET of a request that waits on its read, and returned between the reader's first resend of the GET and its second, so no resent GET arrives behind the first fragment and stages it again. The reader polls again [`UNREAD_TURNS`] turns behind the read's return, so its acknowledgements reach the owner behind the owner's next tick and inside one retry interval of the frames they acknowledge. The link loses, delays and repeats nothing.
+//!
+//! The reader decides its outcome at the last fragment and leaves its last receipt due one gap wait later, and the owner completes the request on that receipt. So the case stops [`RECEIPT_TURNS`] turns behind the reader's outcome and reads the owner's counts there, the completed request among them: the reader's delay and those turns together are shorter than the owner's retry interval, so the receipt arrives inside the interval of the frames it acknowledges.
 
 use crate::storage::EngineBudget;
 use crate::storage::owner_fixture::{arena, storage};
@@ -9,7 +11,8 @@ use super::adapters::FRAGMENT;
 use super::fetch::{Outcome, Releases};
 use super::link::{Faults, network};
 use super::owner_tests::{
-    OWNER, client, client_config, collect, drive, hold_next_read, key, open, payload, pool, start,
+    OWNER, RECEIPT_TURNS, client, client_config, collect, drive, hold_next_read, key, open,
+    payload, pool, start,
 };
 
 /// Fragments of the object, within the reader's window, so the owner needs no further grant to send them all.
@@ -32,6 +35,8 @@ struct Served {
     sent: u64,
     /// Retries the owner counted.
     retries: u64,
+    /// GETs the owner completed, each on the receipt that names every fragment.
+    completed: u64,
 }
 
 #[test]
@@ -86,7 +91,7 @@ fn a_chunk_whose_read_outlasts_the_retry_interval_is_sent_once_and_counts_no_ret
         |_| false,
     );
     let mut bytes = Vec::new();
-    drive(
+    let turn = drive(
         &mut [&mut client],
         &mut owner,
         &control,
@@ -98,6 +103,15 @@ fn a_chunk_whose_read_outlasts_the_retry_interval_is_sent_once_and_counts_no_ret
             clients[0].outcome(id).is_some()
         },
     );
+    drive(
+        &mut [&mut client],
+        &mut owner,
+        &control,
+        &nets,
+        turn,
+        RECEIPT_TURNS,
+        |_| false,
+    );
     let serve = owner.serve_report();
     let served = Served {
         outcome: client.outcome(id),
@@ -108,10 +122,12 @@ fn a_chunk_whose_read_outlasts_the_retry_interval_is_sent_once_and_counts_no_ret
         ),
         sent: owner.report().sent - before.0,
         retries: serve.retries - before.1.retries,
+        completed: serve.completed - before.1.completed,
     };
-    let (held_us, unread_us, retry_us, resend_us) = (
+    let (held_us, unread_us, receipt_us, retry_us, resend_us) = (
         HELD_TURNS * 100,
         UNREAD_TURNS * 100,
+        RECEIPT_TURNS * 100,
         OWNER.serve.retry_us,
         client_config(0).fetch.retry_us,
     );
@@ -124,8 +140,8 @@ fn a_chunk_whose_read_outlasts_the_retry_interval_is_sent_once_and_counts_no_ret
         "premise: the read is held for {held_us} us, past the owner's retry interval of {retry_us} us and the reader's first resend at {resend_us} us, and returns ahead of the reader's second resend and of the owner's first answer"
     );
     assert!(
-        100 < unread_us && unread_us < retry_us,
-        "premise: the reader acknowledges {unread_us} us behind the read's return, behind the owner's next turn and inside its retry interval of {retry_us} us"
+        100 < unread_us && unread_us + receipt_us < retry_us,
+        "premise: the reader acknowledges {unread_us} us behind the read's return, behind the owner's next turn, and that delay and the {receipt_us} us the owner is given for the last receipt together stay inside its retry interval of {retry_us} us"
     );
     assert_eq!(
         held,
@@ -140,7 +156,8 @@ fn a_chunk_whose_read_outlasts_the_retry_interval_is_sent_once_and_counts_no_ret
             resent_gets: (1, 1),
             sent: FRAGMENTS,
             retries: 0,
+            completed: 1,
         },
-        "a chunk whose read took {held_us} us under a retry interval of {retry_us} us goes out once: the owner sends {FRAGMENTS} fragments and counts no retry"
+        "a chunk whose read took {held_us} us under a retry interval of {retry_us} us goes out once: the owner sends {FRAGMENTS} fragments, counts no retry and completes the request on the reader's last receipt"
     );
 }
