@@ -101,7 +101,7 @@ pub enum Kind {
     PutBegin = 12,
     /// Owner to client: the fill attempt the owner holds for the request, named by its serial.
     PutAuthority = 13,
-    /// Client to owner: the object's lengths and time to live under the granted serial.
+    /// Client to owner: the object's lengths and time to live, under the serial or ahead of it.
     PutPrepare = 14,
     /// Owner to client: storage is reserved and primed; carries the first cumulative grant.
     PutReady = 15,
@@ -1425,7 +1425,7 @@ fn put_grant(grant: u32, base: u32, count: u32) -> bool {
     base <= grant && grant <= count && grant - base <= MAX_WINDOW
 }
 
-/// A PUT kind after BEGIN names its fill attempt by a nonzero serial in the allocation field.
+/// The kinds that call this name their fill attempt by a nonzero serial in the allocation field.
 #[inline(always)]
 fn serial(header: &Header) -> Result<(), Field> {
     require(header.allocation != 0, Field::Allocation)
