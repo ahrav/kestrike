@@ -43,16 +43,25 @@ A second entry promised what the tree does not keep, the entry of
 file it read publishes by an exchange". Of a log that a crash leaves at
 the watermark's displaced name it said that the reload removes it only
 where the record meets its every mark, "so no mark is lost". The reload
-removes such a log where `Watermark::covers` passes it (`FileLog::clears`
-of `crates/kestrike/src/storage/store/watermark.rs`), and `covers`
-compares a mark's version, value and adopted checkpoint and not the
-checkpoint presence the client last observed, which a log of format 3
-stores. A displaced log that alone holds an observed presence is removed
-with it. This clause does not keep its words, since a reader who acts on
-them loses what they promise: the entry now says what the removal
-compares and what it can lose. The removal gets a change of its own,
-which holds it back unless the live log accounts for each observation of
-the displaced one.
+unlinks the displaced name where `Watermark::covers` passes the log it
+opened there (`FileLog::clears` and `cleared` of
+`crates/kestrike/src/storage/store/watermark.rs`), and `covers` compares
+a mark's version, value and adopted checkpoint and not the checkpoint
+presence the client last observed, which a log of format 3 stores. Where
+that unlink succeeds, a displaced log that alone holds an observed
+presence is gone with it. This clause does not keep its words, since a
+reader who acts on them loses what they promise: the entry now says what
+the removal compares and what it can lose. The entry of 2026-12-26 that
+opens "A reload of the watermark log publishes the log's file again", to
+which the clause sends its reader, said the same of the same removal. It
+is none of the entries this reading covered, and it gains a sentence at
+its end all the same, since a correction cannot name a sentence that
+says the opposite. The code gets a change of its own for both uses of
+the comparison: the removal, which it holds back unless the live log
+accounts for each observation of the displaced one, and the join of a
+live client over a shared log (`SharedLog::reload` of
+`crates/kestrike/src/soak/store.rs`), which takes the log's marks in the
+live ones' place where `covers` passes.
 
 Reason: as for the first reading, a clause that says more than the code
 misleads the reader who acts on it, and an entry is dated and is not
