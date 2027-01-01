@@ -507,14 +507,16 @@ fn lined(
     None
 }
 
-/// `status_stated` is the device's status that a line states in one of its two forms: `None` for another.
+/// `status_stated` is the driver's status that a line states in one of its three forms: the device's own in
+/// NVMe's or the kernel's, and `unsent` for a write of which the device took a prefix of the parts and no more,
+/// which no device answered whole. `None` for another.
 fn status_stated(status: &Value) -> Option<DeviceStatus> {
-    let status = status.as_object()?;
-    match (status.get("nvme"), status.get("kernel"), status.len()) {
-        (Some(raw), None, 1) => Some(DeviceStatus::Nvme(u16::try_from(raw.as_u64()?).ok()?)),
-        (None, Some(result), 1) => {
-            Some(DeviceStatus::Kernel(i32::try_from(result.as_i64()?).ok()?))
-        }
+    let status = status.as_object().filter(|status| status.len() == 1)?;
+    let (form, stated) = status.iter().next()?;
+    match form.as_str() {
+        "nvme" => Some(DeviceStatus::Nvme(u16::try_from(stated.as_u64()?).ok()?)),
+        "kernel" => Some(DeviceStatus::Kernel(i32::try_from(stated.as_i64()?).ok()?)),
+        "unsent" => (stated.as_bool()?).then_some(DeviceStatus::Unsent),
         _ => None,
     }
 }

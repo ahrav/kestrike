@@ -1402,6 +1402,49 @@ fn polled<D: Disk>(disk: D, control: &SimControl, armed: &Cell<bool>) -> Vec<(bo
         .collect()
 }
 
+/// The record of a write that the device took in part replays. SPDK can send a prefix of a split write's parts and
+/// no more, and the driver then ends the write as unsent: the wrapper states that status and `ok` false, and the
+/// reader takes the line as the write's failure. The write is of two units, which no profile qualifies, so its
+/// pieces are read and judged by nothing. A line that states the same status beside `ok` true, one that states
+/// it as false and one with a second form beside it are none of the wrapper's.
+#[test]
+fn a_write_that_was_sent_in_part_leaves_a_record_that_replays() {
+    let Wrapped {
+        mut held,
+        control,
+        kept,
+        ..
+    } = wrapped(config_for(11));
+    let arena = arena();
+    let buffer = arena.acquire(PoolKind::ReceiveWrite).unwrap();
+    let memory = buffer.range(2 * UNIT as u32).unwrap();
+    // SAFETY: the simulated device reaches the buffer only on this thread inside driver and control calls, and the buffer outlives the pick of its completion.
+    unsafe { held.submit_write(token(1), units(11, 2), memory) }.unwrap();
+    control.fault(token(1), Fault::Status(DeviceStatus::Unsent));
+    control.tick(64);
+    let mut out = Vec::with_capacity(4);
+    held.pick_completions(&mut CompletionSink::new(&mut out, 4));
+    let statuses: Vec<_> = out.iter().map(|completion| completion.status).collect();
+    assert_eq!(statuses, [DeviceStatus::Unsent]);
+    let mut record = header().line();
+    record.push_str(std::str::from_utf8(&kept.bytes.borrow()).unwrap());
+    let replay = super::reading::replay(record.as_bytes()).expect("the wrapper's own record");
+    let counts = (replay.plan.len(), replay.compared, replay.unjudged);
+    assert_eq!(counts, (2, 0, 2), "two pieces read and judged by nothing");
+    let unsent = "\"status\":{\"unsent\":true}";
+    assert_eq!(record.matches(unsent).count(), 1, "{record}");
+    for (own, other) in [
+        ("\"ok\":false", "\"ok\":true"),
+        (unsent, "\"status\":{\"unsent\":false}"),
+        (unsent, "\"status\":{\"nvme\":2,\"unsent\":true}"),
+    ] {
+        let altered = record.replace(own, other);
+        assert_ne!(altered, record);
+        let refused = super::reading::replay(altered.as_bytes());
+        assert!(refused.is_err(), "{other}");
+    }
+}
+
 /// A hold's line states the SHA-256 of the lines between the header and it, and the wrapper's own record
 /// replays by it, under a kept hold and a landed one, behind two writes with their completions. With any one of
 /// those lines taken out the record does not replay, whatever else the replay makes of the line's absence.
