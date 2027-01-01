@@ -55,19 +55,20 @@
 //!
 //! A case that forks runs its body through [`run_body`], in a fresh child
 //! of the test executable, where it is the one test with open descriptors
-//! and locks. The parent waits for the child for [`CHILD_DEADLINE`] from
-//! its spawn: the deadline bounds that wait, and not the kill, the reap
-//! and the drains of the child's streams behind a wait that ran out. On a
+//! and locks. The parent waits for the child for [`CHILD_DEADLINE`], a
+//! budget that starts once the spawn has returned and bounds that wait
+//! alone: not the spawn ahead of it, and not the kill, the reap and the
+//! drains of the child's streams behind a wait that ran out. On a
 //! credited completion, a one-case run that passed, the parent prints
 //! that the body ran where the child's body returned with no call of
 //! [`not_run`], and reports the case as not run itself where the child
 //! called it. A child whose assertion fails, that a signal ends or that
-//! outlasts the deadline earns no credit: the parent's case fails there,
-//! with neither report.
+//! still runs when the parent enforces the budget earns no credit: the
+//! parent's case fails there, with neither report.
 
 use std::ffi::{CStr, CString};
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -173,15 +174,21 @@ impl Copy {
 
 impl Drop for Copy {
     fn drop(&mut self) {
-        // The drop can run while a case unwinds, so it reports a failure
-        // on standard error and does not panic.
+        // The drop can run while a case unwinds, so it must not panic: it
+        // reports a failure with `writeln!` and drops that write's result,
+        // where `eprintln!` panics on a standard error that refuses the
+        // write.
         // SAFETY: `self.0` is this process's child, and `kill` takes its
         // arguments by value.
         if unsafe { libc::kill(self.0, libc::SIGKILL) } != 0 {
             // A copy that was not killed may live, and a wait for it would
             // not return: the drop makes none.
             let refused = io::Error::last_os_error();
-            eprintln!("the copy {} was not killed: {refused}", self.0);
+            let _ = writeln!(
+                io::stderr(),
+                "the copy {} was not killed: {refused}",
+                self.0
+            );
             return;
         }
         // A wait that a signal's handler interrupts leaves the copy
@@ -196,7 +203,7 @@ impl Drop for Copy {
             }
             let failed = io::Error::last_os_error();
             if failed.kind() != io::ErrorKind::Interrupted {
-                eprintln!("the copy {} was not reaped: {failed}", self.0);
+                let _ = writeln!(io::stderr(), "the copy {} was not reaped: {failed}", self.0);
                 return;
             }
         }

@@ -1243,10 +1243,11 @@ fn the_capture_takes_an_altname_that_ends_in_a_backslash_of_its_own_whole() {
 /// A rule whose device no link holds, and which the kernel does not mark
 /// as detached, refuses the capture with `rules`. The kernel resolves the
 /// name a rule selects by to a device's index once and matches by that
-/// index from then on. Where no device holds the name it marks the rule as
-/// detached, which the tool prints as the member `iif_detached` or
-/// `oif_detached` behind the name. A rule made by an alternative name of
-/// the ENI therefore still selects the ENI once that name is taken off the
+/// index from then on. Where the rule is attached to no device by a
+/// selector, it marks that selector as detached, which the tool prints as
+/// the member `iif_detached` or `oif_detached` behind the name. The mark
+/// says nothing of the name: a rule made by an alternative name of
+/// the ENI still selects the ENI once that name is taken off the
 /// device, prints with no mark, and names a device of no listing: the
 /// capture cannot tell whose the name was, the bind would detach the rule,
 /// and no release attaches it again.

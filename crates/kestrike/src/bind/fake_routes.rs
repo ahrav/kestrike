@@ -269,7 +269,8 @@ pub(super) struct Rule {
     oif: Option<String>,
     /// Whether the kernel marks each device the rule selects by as
     /// detached, which the tool prints as the member `iif_detached` or
-    /// `oif_detached` behind the device's name: no device holds the name.
+    /// `oif_detached` behind the device's name: the rule is attached to
+    /// no device by that selector.
     /// The member's value as it prints: `null`, as the tool prints it, or
     /// the value a case gives it.
     detached: Option<&'static str>,

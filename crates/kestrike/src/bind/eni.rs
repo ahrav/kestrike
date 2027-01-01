@@ -3175,7 +3175,8 @@ fn shows(line: &str, rule: &listing::Rule<'_>) -> bool {
 /// is no link's name or alternative name. The kernel resolves the name a
 /// rule selects by to a device's index when the rule is made and matches
 /// by that index from then on. Its mark of a detached name says that the
-/// rule is attached to no device, and not that no device holds the name:
+/// rule is attached to no device by that selector, and not that no
+/// device holds the name:
 /// a rule made by an alternative name stays attached to its device once
 /// that name is taken off, with no mark, and the listing then shows no
 /// device for it. That device may be the ENI: the bind would then detach

@@ -3,10 +3,14 @@
 A request that waits for the route-step lock runs on a thread of its own
 (`waited` of `crates/kestrike/src/bind/lock.rs`). Where the caller's
 bound runs out, the caller answers `TimedOut` and leaves the thread in
-its request. When the lock comes to that thread later, the thread now
-unlocks the file ahead of closing it. Its answer is a grant (`Granted`)
-that unlocks as it drops, and a caller that receives the grant inside
-its bound takes the locked file out of it.
+its request. When the lock comes to that thread later, the lock is now
+given back by an unlock, ahead of the close of the file. The thread's
+answer is a grant (`Granted`) that unlocks as it drops. A grant that
+nobody takes drops at the thread's failed send, or with the channel in
+which the answer stood unread, which can be behind the thread's end. A
+caller that receives the grant inside its bound takes the locked file
+out of it. An unlock that fails leaves the release to the last close of
+the open file.
 
 The invariant: the route-step lock is held by a request whose caller
 still waits for it, and a request whose caller gave up holds it no
@@ -16,10 +20,10 @@ Reason: the lock belongs to the open file and not to one descriptor. A
 close of the thread's descriptor ends the lock only where no other
 descriptor of that open file stands. A child forked from the process
 while the request waited holds one until its exec or its exit. The lock
-then stood with that child and under no guard, and every later request
-for it, of this process or of another, waited out its bound until the
-child closed the file. A bind's hold already unlocks for the same cause
-(`RouteStepHold`).
+then stood with that child and under no guard, and a later request for
+it, of this process or of another, waited for that child's close of the
+file and could time out while the child kept it. A bind's hold already
+unlocks for the same cause (`RouteStepHold`).
 
 What a caller sees: a bind or a release whose wait ran out answers as
 before, `TimedOut` under its `network` step. A request that takes its

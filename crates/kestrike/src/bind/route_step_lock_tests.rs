@@ -538,9 +538,12 @@ fn a_wait_for_the_route_step_lock_ends_at_its_bound_and_leaves_the_lock_to_its_h
 /// the lock with that child.
 ///
 /// A bind's hold has the lock. A request under a bound of two seconds
-/// waits for it, and the case forks a copy of its process while
-/// `/proc/locks` shows that request waiting, so the copy holds the
-/// request's open file. The bound runs out and the request answers
+/// waits for it, and the case forks a copy of its process once
+/// `/proc/locks` has shown that request waiting: a request that waits
+/// keeps its file open until the lock comes to it, so the copy holds the
+/// request's open file. Where no read of the lock table showed the
+/// request waiting ahead of the fork, the case fails at that premise. The
+/// bound runs out and the request answers
 /// `TimedOut`. The hold is let go, which ends its lock for the copy's
 /// descriptor of the hold's file as well; the thread the wait left in its
 /// request then takes the lock and ends. A second request, on an open
@@ -577,19 +580,23 @@ fn a_request_that_outlasted_its_wait_leaves_the_route_step_lock_to_no_copy_of_it
         let hold = RouteStepLock::acquire(&locks)
             .map(RouteStepLock::unlocked_at_drop)
             .map_err(kind);
-        let (outlasted, copy, waited_at_the_fork) = thread::scope(|scope| {
+        let (outlasted, copy, waited_ahead_of_the_fork) = thread::scope(|scope| {
             let request = scope.spawn(|| {
                 RouteStepLock::acquire_within(&locks, OUTLASTED)
                     .map(drop)
                     .map_err(kind)
             });
+            // A request seen waiting holds its file open from then on, its thread through the
+            // bound and behind it, so a copy forked behind that sight holds a descriptor of it.
+            // A loop that ends at its deadline with no such sight leaves the premise unmet: the
+            // request may then open its file behind the fork.
             let until = Instant::now() + OUTLASTED;
-            while !waits() && Instant::now() < until {
+            let mut waited = waits();
+            while !waited && Instant::now() < until {
                 thread::sleep(Duration::from_millis(2));
+                waited = waits();
             }
             let copy = Sleeper::forked();
-            // A request that still waits behind the fork had its file open ahead of it.
-            let waited = waits();
             let outlasted = request.join().expect("the request's thread ends");
             (outlasted, copy, waited)
         });
@@ -608,7 +615,7 @@ fn a_request_that_outlasted_its_wait_leaves_the_route_step_lock_to_no_copy_of_it
         assert_eq!(
             (
                 held,
-                waited_at_the_fork,
+                waited_ahead_of_the_fork,
                 outlasted,
                 left_in_its_request,
                 request_ended,
@@ -624,7 +631,8 @@ fn a_request_that_outlasted_its_wait_leaves_the_route_step_lock_to_no_copy_of_it
                 Ok(()),
                 true
             ),
-            "(the hold's acquisition; premise: the first request waited when the copy was forked; that \
+            "(the hold's acquisition; premise: the first request was seen waiting ahead of the fork \
+             of the copy; that \
              request's answer; premise: its thread stood in the request behind that answer; that thread \
              ended once the hold was let go; a second request behind that; premise: the copy lived \
              until the case killed it behind the second request)"

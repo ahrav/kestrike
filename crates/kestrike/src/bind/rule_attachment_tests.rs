@@ -3,8 +3,8 @@
 //!
 //! The kernel resolves the name a rule selects by, its `iif` or `oif`,
 //! to a device's index when the rule is made, matches by that index from
-//! then on, and marks the rule as detached where it is attached to no
-//! device. The mark says nothing of the name: a rule made by an
+//! then on, and marks a selector as detached where the rule is attached
+//! to no device by it. The mark says nothing of the name: a rule made by an
 //! alternative name of a device still selects the device once the name
 //! is taken off it, and lists with no mark, though no link holds the
 //! name. A run on Linux 6.1.193 with iproute2 6.10.0 shows it for an
