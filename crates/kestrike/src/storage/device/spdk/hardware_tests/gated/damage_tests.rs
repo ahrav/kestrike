@@ -1080,6 +1080,7 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
     let undropped = refused(|open| open["fallback"] = Value::Null);
     let held = refused(|open| open["fallback"] = "held".into());
     let unknown = refused(|open| open["fallback"] = "unknown".into());
+    let unlogged = refused(|open| open["fallback"] = "dropped-log-error".into());
     let limit = refused(|open| open["reason_code"] = "LoadRefusal::StaleWrite cause=Limit".into());
     let unread = refused(|open| open["reason_code"] = "LoadRefusal::Unreadable cause=Saved".into());
     for word in [Word::JournalCertified, Word::JournalUncertified] {
@@ -1096,23 +1097,63 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             "{word:?}: the variable's word is {other:?}"
         );
         let judged = |changes: &[Change<'_>]| behind.changed(changes, &behind.served);
-        for (what, change, rule) in [
-            ("another cause", &limit as &dyn Fn(&str) -> _, "damage-open"),
-            ("another refusal", &unread, "damage-open"),
-            ("no drop", &undropped, "damage-fallback"),
-            ("a held checkpoint", &held, "damage-fallback"),
-            ("an unknown drop", &unknown, "damage-fallback"),
+        let own = status::last(behind.cycle.dir(), behind.cycle.base(), 3).unwrap();
+        let own = refusing(own.0.entry.expect("the cold start's entry"));
+        let stated = |_: &str| behind.status(2, |status, _| owned(status, own));
+        // Beside the bare status the open record stands for the entry, so one that states another ending is no evidence of
+        // the refusal. Beside an entry it is a failed recovery. Another fallback word than the drop fails beside both.
+        let (none, open, fallback) = ((2, None), failed("damage-open"), failed("damage-fallback"));
+        for (what, change, bare, entered) in [
+            ("another cause", &limit as &dyn Fn(&str) -> _, &none, &open),
+            ("another refusal", &unread, &none, &open),
+            ("no drop", &undropped, &none, &fallback),
+            ("a held checkpoint", &held, &fallback, &fallback),
+            ("an unknown drop", &unknown, &fallback, &fallback),
+            ("a drop whose log failed", &unlogged, &fallback, &fallback),
         ] {
             let start = judged(&[("open", 2, change)]);
-            assert_eq!(start, failed(rule), "{word:?}: the first start with {what}");
+            assert_eq!(start, *bare, "{word:?}: {what} beside the bare status");
+            let start = judged(&[("open", 2, change), ("status", 2, &stated)]);
+            assert_eq!(start, *entered, "{word:?}: {what} beside an entry");
             let start = judged(&[("open", 2, change), ("status", 2, &|_| None)]);
             assert_eq!(start, (2, None), "{word:?}: {what} beside no status");
         }
         let published = refused(|gated| {
             gated["first_publish"] = json!({"cause": "time-ceiling", "turn_us": 1});
         });
-        let first = judged(&[("open", 2, &warm), ("gated", 2, &published)]);
-        assert_eq!(first, failed("damage-open"), "{word:?}: a warm first start");
+        let first = [
+            ("open", 2, &warm as &dyn Fn(&str) -> _),
+            ("gated", 2, &published),
+        ];
+        assert_eq!(
+            judged(&first),
+            none,
+            "{word:?}: a warm first start beside the bare status"
+        );
+        let opened = |text: &str| {
+            edited(&warm(text).unwrap(), |open| {
+                open["session"] = ((1_u64 << 32) | 4).into();
+            })
+        };
+        let warmed = |_: &str| {
+            let entry = VolumeEntry {
+                metadata: Some(Metadata::Open),
+                load_refusal: None,
+                load_cause: None,
+                retention: Some(CLEAN),
+                ..own
+            };
+            behind.status(2, |status, _| owned(status, entry))
+        };
+        assert_eq!(
+            judged(&[
+                ("open", 2, &opened),
+                ("gated", 2, &published),
+                ("status", 2, &warmed)
+            ]),
+            open,
+            "{word:?}: a warm first start and its entry"
+        );
         let second = judged(&[("open", 3, &warm)]);
         assert_eq!(
             second,
@@ -1149,11 +1190,9 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
         });
         assert_eq!(
             kept,
-            failed("damage-account"),
-            "{word:?}: a warm load of the cold start"
+            (2, None),
+            "{word:?}: a cold start whose entry states a warm load, beside the bare status"
         );
-        let report = behind.cycle.report(3);
-        assert_eq!(report["damage"]["account"], Value::Null, "{report}");
         let restored = status(3, |status, _| {
             let times = &mut status.entry.as_mut().unwrap().times;
             times.retained_us = times.live_us;
@@ -1163,6 +1202,8 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             failed("damage-account"),
             "{word:?}: bindings that the cold start restored"
         );
+        let report = behind.cycle.report(3);
+        assert_eq!(report["damage"]["account"], Value::Null, "{report}");
         assert_eq!(
             judged(&[("gated", 3, &naming(true))]),
             failed("damage-open"),
@@ -1203,6 +1244,8 @@ fn a_damaged_journal_refuses_the_load_drops_the_checkpoint_and_opens_cold() {
             .insert(last.key, revived.acts.content(last.key, last.version));
         let served = behind.changed(&[], &revived);
         assert_eq!(served, failed("damage-revived"), "{word:?}");
+        let report = behind.cycle.report(3);
+        assert_eq!(report["damage"]["account"], Value::Null, "{report}");
         let killed = |served: &Served| behind.changed(&[("end", 1, &|_| None)], served);
         let forgetting = Served {
             forgets: Some(last.key),
@@ -1308,6 +1351,26 @@ fn owned(status: &mut Status, entry: VolumeEntry) {
     status.entry = Some(entry);
 }
 
+/// The entry that a start behind the step of a journal word gives of its refused load, from the entry `own` of the start
+/// behind it. The product publishes none behind a committed drop.
+fn refusing(own: VolumeEntry) -> VolumeEntry {
+    VolumeEntry {
+        tenure: tenure(4),
+        metadata: Some(Metadata::Unloadable),
+        load_refusal: Some(LoadRefusal::StaleWrite),
+        load_cause: Some(LoadCause::Saved),
+        retention: Some(Retention {
+            installed: Some(0),
+            held_units: 0,
+            suffix_damage: 1,
+            suffix_tails: 0,
+            suffix_dropped: 3,
+            ..CLEAN
+        }),
+        ..own
+    }
+}
+
 /// A change of one member of an entry.
 type Changed = fn(&mut VolumeEntry);
 
@@ -1360,25 +1423,10 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
     let behind = Behind::of(Left::Suffix, Word::JournalCertified);
     let own = status::last(behind.cycle.dir(), behind.cycle.base(), 3).unwrap();
     let own = own.0.entry.expect("the cold start's entry");
-    let stale = (Some(LoadRefusal::StaleWrite), Some(LoadCause::Saved));
-    let refused = VolumeEntry {
-        tenure: tenure(4),
-        metadata: Some(Metadata::Unloadable),
-        load_refusal: stale.0,
-        load_cause: stale.1,
-        retention: Some(Retention {
-            installed: Some(0),
-            held_units: 0,
-            suffix_damage: 1,
-            suffix_tails: 0,
-            suffix_dropped: 3,
-            ..CLEAN
-        }),
-        ..own
-    };
+    let refused = refusing(own);
     let fell = VolumeEntry {
-        load_refusal: stale.0,
-        load_cause: stale.1,
+        load_refusal: refused.load_refusal,
+        load_cause: refused.load_cause,
         ..own
     };
     assert!(fell.fell_back().is_some(), "{fell:?}");
@@ -2275,6 +2323,57 @@ fn the_step_s_bind_takes_the_admission_of_a_gated_start_s_bind() {
     // A child process of another case can hold its copy of the released lock until its `exec`.
     awaited("a bind with the admission free", || {
         bound() == (false, true)
+    });
+}
+
+/// Beside a bare status of the refused start the check judges by what stands in the place of its entry, and where a part
+/// of that lacks it ends with 2 and no report, as for each other status with no entry. Its line names the status and the
+/// part: another refusal or cause of the open record, an open record that states no drop, and a second start whose own
+/// entry states a refusal or a warm load.
+///
+/// Rejects a check that publishes a failed verdict there, and one whose line does not tell the three apart.
+#[test]
+fn a_bare_status_with_a_part_of_its_evidence_missing_gives_no_verdict_and_names_the_part() {
+    let id = "storage::device::spdk::hardware_tests::gated::damage_tests::a_bare_status_with_a_part_of_its_evidence_missing_gives_no_verdict_and_names_the_part";
+    crate::exact_child::run(id, Duration::from_secs(120), || {
+        let behind = Behind::of(Left::Suffix, Word::JournalCertified);
+        let ended = |changes: &[Change<'_>], names: &str| {
+            let (judged, told) = heard(|| behind.changed(changes, &behind.served));
+            assert_eq!(judged, Some((2, None)), "{names}: {told}");
+            let last = told.lines().last().unwrap_or_default();
+            let lacks = "no verdict: cell-status.2, of phase Starting, holds no entry, and ";
+            let line = format!("cell: refused with 2: {lacks}{names}");
+            assert!(last.starts_with(&line), "{line}: {last}");
+        };
+        let opened = |change: fn(&mut Value), names: &str| {
+            let change = |text: &str| edited(text, change);
+            ended(&[("open", 2, &change)], names);
+        };
+        let cause = "LoadRefusal::StaleWrite cause=Limit";
+        opened(
+            |open| open["reason_code"] = "LoadRefusal::StaleWrite cause=Limit".into(),
+            &format!("the open record in its place reads refused as {cause}"),
+        );
+        opened(
+            |open| open["fallback"] = Value::Null,
+            "the open record in its place states no drop",
+        );
+        let entered = |edit: fn(&mut VolumeEntry), names: &str| {
+            let change =
+                |_: &str| behind.status(3, |status, _| edit(status.entry.as_mut().unwrap()));
+            ended(&[("status", 3, &change)], names);
+        };
+        entered(
+            |entry| entry.retention = Some(CLEAN),
+            "the entry of start 3 states ",
+        );
+        entered(
+            |entry| {
+                let stale = refusing(*entry);
+                (entry.load_refusal, entry.load_cause) = (stale.load_refusal, stale.load_cause);
+            },
+            "the entry of start 3 states ",
+        );
     });
 }
 
