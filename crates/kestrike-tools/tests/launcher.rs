@@ -246,7 +246,6 @@ exit 3
 use rustix::fs::{CWD, FileType, Mode, OFlags, fcntl_getfl, fcntl_setfl, mknodat};
 use rustix::process::{getpgrp, setpgid};
 
-use crate::chaos_receipt_replay::collected;
 use crate::pre_push_checks::push::{self, waited};
 use crate::process_support::{
     Pinned, Stat, answering, continued, failure, hearing, leg, own_leg, raw, report, started,
@@ -315,7 +314,13 @@ fn kill_group(_: u32, leader: &Pinned) {
 /// reads as its end, and `finish` would return that stop as the call's status.
 #[track_caller]
 fn finish(command: Command, stdin: &[u8]) -> Output {
-    finish_within(command, stdin, LIMIT, kill_group)
+    limited(command, stdin, LIMIT)
+}
+
+/// [`finish`] with `limit` in the place of [`LIMIT`].
+#[track_caller]
+fn limited(command: Command, stdin: &[u8], limit: Duration) -> Output {
+    finish_within(command, stdin, limit, kill_group)
 }
 
 /// One `waitid` call for the end of the child of `handle` (`WEXITED`), through the handle's pidfd
@@ -396,9 +401,8 @@ fn status((code, status): (i32, i32)) -> ExitStatus {
     })
 }
 
-/// [`finish`] with `limit` in the place of [`LIMIT`] and `signal` in the place of [`kill_group`]: at
-/// the limit `signal` takes the group's number, which is the child's id, for what it reads, and the
-/// leader's handle, for what it sends.
+/// [`limited`] with `signal` in the place of [`kill_group`]: at the limit `signal` takes the group's
+/// number, which is the child's id, for what it reads, and the leader's handle, for what it sends.
 ///
 /// The helper takes its handle from the child and opens no process by a number. By
 /// [`handing_itself`] the child opens a handle on itself ahead of its program and sends it over a
@@ -737,37 +741,6 @@ fn pending(pid: libc::pid_t) -> io::Result<u64> {
         })
 }
 
-/// Ends `process` by `SIGKILL` through its pin and polls until it has ended, within the budget of
-/// [`waited`]. The parent of an orphan is the nearest subreaper above it, and cases of other
-/// modules make the test process one: [`collected`] then takes the ended orphan's status through the
-/// pin, which names that process alone, so that no entry of it is left. Where another process is
-/// the parent, the entry stands until that parent's own wait. `adopted` says which of the two the
-/// caller read.
-///
-/// # Panics
-///
-/// The send fails, no process takes the signal, the poll's last read still finds the process
-/// running, or the status is taken where `adopted` is false or left where it is true.
-fn killed(process: &Pinned, adopted: bool) {
-    let took = process.signal(libc::SIGKILL);
-    assert!(
-        took.expect("the process is signalled"),
-        "the process {} stands ahead of its SIGKILL",
-        process.pid
-    );
-    assert!(
-        waited(|| process.ended()),
-        "the process {} runs on behind its SIGKILL",
-        process.pid
-    );
-    assert_eq!(
-        collected(process),
-        adopted,
-        "the test process takes the status of the process {} where it is its parent",
-        process.pid
-    );
-}
-
 /// The limit's group signal finds an ended leader unreaped. The leader of [`LEAVER`] ends at once
 /// while its sleeper, outside the leader's group, holds open the stream that one of the helper's
 /// three threads waits on, so that thread runs to the limit: the writer, on a pipe that is full and
@@ -924,7 +897,7 @@ fn kills(met: &AtomicUsize, from: usize) -> (usize, bool, usize) {
 }
 
 /// The rows of the case below, each with the name of its leg.
-const ROWS: [(&str, fn()); 8] = [
+const ROWS: [(&str, fn()); 9] = [
     ("opens", opens_no_process_by_its_number),
     ("kills", kills_through_the_handle),
     ("waits", waits_through_the_handle),
@@ -935,6 +908,7 @@ const ROWS: [(&str, fn()); 8] = [
     }),
     ("a kill that is not sent", a_kill_that_is_not_sent_is_named),
     ("group's signal", signals_the_group_through_the_handle),
+    ("a call's own signal", ends_the_group_of_a_call_at_its_limit),
 ];
 
 /// [`finish_within`] opens no process by its number, kills and waits through its handle, and sends
@@ -1196,11 +1170,11 @@ fn waits_name_the_handle() {
 /// on the helper's thread, which refuses each `kill` call, meets none, neither of the thread nor of a
 /// program that it starts. Each call has a limit of zero, and its signal function waits for the
 /// leader's end. In the last two calls another thread's wait then takes the leader, behind the
-/// helper's look and ahead of the signal, as a wait of another case can. From there the leader's
-/// number names the call's group only while the group has a member, and may name another group behind
-/// that. The signal ends the sleeper of [`STAYER`] in the leader's group, also behind that wait, and
-/// leaves the sleeper of [`LEAVER`] running, which leads a group of its own. Behind the calls the row
-/// makes one `kill` call of its own, which the count must show.
+/// helper's look and ahead of the signal. From there the leader's number names the call's group only
+/// while the group has a member, and may name another group behind that. The signal ends the sleeper of
+/// [`STAYER`] in the leader's group, also behind that wait, and leaves the sleeper of [`LEAVER`]
+/// running, which leads a group of its own. The leg is the sleepers' reaper, so it reads the signal that
+/// ended one. Behind the calls the row makes one `kill` call of its own, which the count must show.
 fn signals_the_group_through_the_handle() {
     push::subreaper();
     let tree = Tree::new(workflow_text("\n").as_bytes());
@@ -1231,9 +1205,7 @@ fn signals_the_group_through_the_handle() {
                 seen = Some((read, taken, sleeper));
             })
         }));
-        let said = ended
-            .err()
-            .and_then(|payload| payload.downcast_ref::<String>().cloned());
+        let said = words(ended);
         let (read, taken, sleeper) =
             seen.unwrap_or_else(|| panic!("{row}: the limit calls the signal function: {said:?}"));
         let sleeper =
@@ -1249,11 +1221,7 @@ fn signals_the_group_through_the_handle() {
             "{row}"
         );
         if reaches {
-            assert!(
-                waited(|| collected(&sleeper)),
-                "{row}: the group's signal ends the sleeper {}",
-                sleeper.pid
-            );
+            ended_by_the_signal(u32::try_from(sleeper.pid).expect("an id is positive"), row);
         } else {
             let sent = pending(sleeper.pid).ok();
             assert_eq!(
@@ -1262,15 +1230,58 @@ fn signals_the_group_through_the_handle() {
                 "{row}: the signals sent to the sleeper {}, and whether it has ended",
                 sleeper.pid
             );
-            killed(&sleeper, true);
         }
     }
-    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
-    let count = || met.load(Ordering::SeqCst);
     assert_eq!(
-        (count(), !push::alive(own), count()),
+        kills(&met, 0),
         (0, true, 1),
         "the `kill` calls of the helper's calls, whether the filter refuses one of the row's own, and the calls it has then met"
+    );
+}
+
+/// Requires that `SIGKILL` ends the sleeper `id`, which the calling process adopts as a subreaper and
+/// has not waited for, and takes its status.
+fn ended_by_the_signal(id: u32, row: &str) {
+    let mut read = None;
+    waited(|| {
+        read = report(id, libc::WEXITED).ok().flatten();
+        read.is_some()
+    });
+    assert_eq!(
+        read,
+        Some((libc::CLD_KILLED, libc::SIGKILL)),
+        "{row}: the end of the sleeper {id} by the group's signal"
+    );
+}
+
+/// The row of the signal that each call of [`finish`] has: [`limited`] gives the helper [`kill_group`].
+/// The sleeper of [`STAYER`] stays in the leader's group and would sleep for a minute. The helper's own
+/// kill reaches the leader alone, so a call whose signal function sends nothing, or ends the leader
+/// alone, leaves the sleeper running. [`at_the_limit`] holds the limit's look until the leader has
+/// written the sleeper's id.
+fn ends_the_group_of_a_call_at_its_limit() {
+    push::subreaper();
+    let mut command = Command::new(bash());
+    command
+        .args(["-c", &STAYER.replace("@REST@", ">/dev/null"), "bash"])
+        .env_clear()
+        .env("PATH", PATH_TAIL);
+    let mut ids = handing(&mut command);
+    let (tell, told) = std::sync::mpsc::channel();
+    let met = at_the_limit(move || {
+        waited(|| ids.read().is_ok_and(|id| tell.send(id).is_ok()));
+    });
+    let ended = catch_unwind(AssertUnwindSafe(|| limited(command, b"", Duration::ZERO)));
+    let sleeper = told.try_recv().expect("premise: the leader writes the id");
+    assert_eq!(
+        words(ended),
+        Some(format!("the call ran past {:?}", Duration::ZERO))
+    );
+    ended_by_the_signal(u32::try_from(sleeper).expect("an id is positive"), "a call");
+    assert_eq!(
+        kills(&met, 0),
+        (0, true, 1),
+        "the `kill` calls of the call, and one of the row's own"
     );
 }
 
