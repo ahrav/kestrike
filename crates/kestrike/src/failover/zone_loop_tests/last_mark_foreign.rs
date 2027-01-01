@@ -247,3 +247,49 @@ fn another_shard_s_gone_write_waits_on_a_survey_that_omits_the_named_shard_s_sta
 fn another_shard_s_gone_write_is_refused_on_a_last_listing_that_omits_the_named_shard_s_standby() {
     waits_for_the_named_shard_s_standby_row(false, Verdict::Wait(Reason::Moved));
 }
+
+/// A lost standby of the named shard ends no wait under the asking shard. Shard 1's standby reads lost, its row
+/// is gone, and every other host drains, so the loop names no other standby. With the whole plan, shard 2's
+/// release of the last host waits `Unlisted` on every tick, and shard 1's own release of the same entry, which
+/// keeps the end at a lost standby, writes the mark while shard 1's record still names that standby.
+#[test]
+fn a_lost_standby_of_the_named_shard_holds_another_shard_s_gone_write_and_its_own_release_lands() {
+    use crate::failover::zone_loop::evidence::HostEvidence;
+    let mut crossed = Crossed::due();
+    let (marked, standby, last) = (crossed.marked, crossed.standby, crossed.last);
+    let attached = instance(standby.get());
+    crossed.cell.fixture.world.detach(volume(1), attached);
+    crossed.cell.lose(standby.get());
+    let roles = [marked, standby, last];
+    let hosts = (1..=6).filter_map(Host::new);
+    for other in hosts.filter(|host| !roles.contains(host)) {
+        crossed.cell.drain(other);
+    }
+    let config = crossed.cell.bounds.config();
+    let rounds = 2 * config.detach_settle_us / config.tick_us;
+    let own = |number: u32| Step::ReleaseAttach {
+        shard: shard(number),
+        host: last,
+    };
+    let mut landed = None;
+    for tick in 0..rounds {
+        let entries = nominating(&crossed.cell, standby);
+        let survey = crossed.cell.survey_of(entries);
+        let view = survey.observation().zone.as_ref().unwrap();
+        let read = view.hosts.iter().find(|host| host.entry.host == standby);
+        let lost = read.unwrap().verdict == HostEvidence::Lost;
+        let (_, outcomes) = crossed.actuated(&survey);
+        let ran = |step: Step| outcomes.iter().find(|of| of.step == step);
+        let asking = ran(own(LATER)).map(|of| of.verdict);
+        let waits = Some(Verdict::Wait(Reason::Unlisted));
+        assert_eq!(asking, waits, "tick {tick}, lost {lost}: {outcomes:?}");
+        if crossed.cell.volume(1).fenced(last) {
+            landed = Some((lost, ran(own(1)).map(|of| of.verdict)));
+            break;
+        }
+    }
+    let by_the_named_shard = Some((true, Some(Verdict::Advance)));
+    assert_eq!(landed, by_the_named_shard, "the mark and its writer");
+    assert_eq!(crossed.cell.shard(1).standby, Some(standby));
+    crossed.cell.clean();
+}

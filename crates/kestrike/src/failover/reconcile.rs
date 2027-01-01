@@ -2721,7 +2721,10 @@ impl<S: Store, L: WatermarkLog> Reconciler<S, L> {
     /// `release_attach` reads the stored shard record, and a standby it names that differs from `record`'s standby
     /// is the awaited standby. On a volume whose record names another shard that names it active, the fence that
     /// the write can complete is that shard's: its owner and its standby, as `Reconciler::entry_exits` read them,
-    /// decide the wait in the place of `record`'s and of `awaited`, and no reading of the caller's ends it.
+    /// decide the wait in the place of `record`'s and of `awaited`, and no reading of the caller's ends it. There
+    /// the call does not read the stored record of `record`'s shard, also where the write can complete the fence,
+    /// so it refuses neither `Conflict` nor `SingleReach` for what that record holds by then; the census read of
+    /// `Reconciler::entry_exits`, the two settled listings and the last listing stand as on every such volume.
     /// [`ReconcileError::SingleReach`] for a shard record of `Instance` or `Attached` reach, and
     /// [`ReconcileError::Conflict`] if the shard record names another active volume or `awaited` names a host other
     /// than `record`'s standby, each ahead of the volume read.

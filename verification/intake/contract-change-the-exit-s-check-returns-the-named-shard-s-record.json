@@ -1,9 +1,9 @@
 {
   "id": "contract-change-the-exit-s-check-returns-the-named-shard-s-record",
   "kind": "contract-change",
-  "changed": "An item that a row of verification/models/links.json cites changed: Reconciler::end of crates/kestrike/src/failover/reconcile.rs, the anchor of the action End of tla/LossFence.tla. Reconciler::entry_exits now returns the record of the shard that the volume's record names, where that is another shard and the exit passes, and Reconciler::release_attach reads that record for the fence that a gone mark on such a volume can complete. The one arm of Reconciler::end that calls entry_exits drops the returned record. end reads, writes and refuses as before. The row keeps its pairing and its note, and its digest is recorded again.",
+  "changed": "An item that a row of verification/models/links.json cites changed: Reconciler::end of crates/kestrike/src/failover/reconcile.rs, the anchor of the action End of tla/LossFence.tla. Reconciler::entry_exits now returns the record of the shard that the volume's record names, where that is another shard and the exit passes, and Reconciler::release_attach reads that record for the fence that a gone mark on such a volume can complete. The one arm of Reconciler::end that calls entry_exits drops the returned record. end reads, writes and refuses as before. That row of links.json keeps its pairing and its note, and its digest is recorded again.",
   "property_action": {
     "action": "none",
-    "reason": "The action End stands for the end of a host's live entry and the write-back of the acting shard's record, which Reconciler::end makes as before. The record that the exit's check returns is read by the gone mark alone, and no row of the registry anchors Reconciler::release_attach or the loop's release step, whose wait for the named shard's standby row is what changed."
+    "reason": "The action End stands for Reconciler::end's end of a host's live entry; the model leaves the write-back of the acting shard's record out, as the row's note states. Reconciler::end makes both as before. The record that the exit's check returns is read by the gone mark alone, and no row of the registry anchors Reconciler::release_attach or the loop's release step, whose wait for the named shard's standby row is what changed."
   }
 }

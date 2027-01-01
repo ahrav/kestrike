@@ -17384,6 +17384,8 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
     let gate = &StandbyGate::qualified();
     let active = record().active;
     let (third, marked) = (host(SPARE), host(SPARE + 1));
+    // The volume that the other shard's record names active: `active`, until the last row names another.
+    let elsewhere = std::cell::Cell::new(active);
     let world = |named: Option<Shard>| {
         let store = standby_world(&[SPARE, SPARE + 1], &[SPARE + 1]);
         let seq = latest_seq(&store, SPARE);
@@ -17402,6 +17404,7 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
             owner: marked,
             standby: Some(host(OWNER)),
             spare: None,
+            active: elsewhere.get(),
             ..shard_held(&store)
         };
         crate::storage::store_tests::seed_shard(&store, other);
@@ -17473,6 +17476,13 @@ fn a_gone_write_beside_a_live_owner_lists_last_where_the_volume_names_another_sh
         let released = release(&store, &shows, Err(Unlisted));
         assert_eq!(released, (Ok(()), 0, 1, true), "the record names {named:?}");
     }
+    // The fence is the named shard's only where that shard's record names the volume active: under a record
+    // of it that names another volume, the asking shard's live owner decides, and the write goes out.
+    elsewhere.set(vol("vol-0e"));
+    let store = world(another_shard());
+    let released = release(&store, &clean, Ok(Vec::new()));
+    let row = "the named shard names another volume active, its standby omitted last";
+    assert_eq!(released, (Ok(()), 1, 1, true), "{row}");
 }
 
 #[test]
