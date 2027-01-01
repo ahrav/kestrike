@@ -246,13 +246,13 @@ extern "C" {
 /* a client's `bootstrap_attempts`: 3 or more */
 #define KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_ATTEMPTS 117
 /*
- * a client's `bootstrap_retry_us`: zero, or so large that its product with
- * `bootstrap_attempts` plus one passes 64 bits
+ * a client's `bootstrap_retry_us`: zero, or so large that
+ * (`bootstrap_attempts` + 1) * `bootstrap_retry_us` passes 64 bits
  */
 #define KESTRIKE_START_CONFIG_CLIENTS_BOOTSTRAP_RETRY_US 118
 /*
- * `backoff_ceiling_us`: below a client's `bootstrap_attempts` plus one, times
- * its `bootstrap_retry_us`
+ * `backoff_ceiling_us`: below a client's
+ * (`bootstrap_attempts` + 1) * `bootstrap_retry_us`
  */
 #define KESTRIKE_START_CONFIG_BACKOFF_CEILING_US 119
 /*
@@ -531,9 +531,10 @@ extern "C" {
 /*
  * One pool of the arena: `count` buffers of `buffer_len` bytes each. A
  * `buffer_len` is a power of two of 4096 or more that divides the size of
- * `page`. A put is sent from a KESTRIKE_POOL_READ_RESPONSE buffer, which holds
- * a fragment of 8192 bytes or more, and a KESTRIKE_POOL_PACKET_RECEIVE buffer
- * holds a whole frame around one, so its least `buffer_len` is 16384.
+ * `page`. One buffer of KESTRIKE_POOL_READ_RESPONSE holds up to 8192 bytes of
+ * a put, so its least `buffer_len` is 8192. One of KESTRIKE_POOL_PACKET_RECEIVE
+ * holds the frame around them, so its least `buffer_len` is 16384. A body may
+ * be shorter than either.
  */
 typedef struct kestrike_pool {
 	uint32_t kind; /* a KESTRIKE_POOL_* value */
