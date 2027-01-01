@@ -53,7 +53,7 @@
 //! client keeps an upload's source slot while a link holds a device
 //! reference to it, and its driver retires an ended request in a turn of
 //! its own. The judgment of a probed owner asks each driver whether every
-//! collected operation left its table, and asks the engines themselves:
+//! collected GET and upload left its table, and asks the engines themselves:
 //! each client's engine at that owner for a live request and a receive
 //! reservation, and client 0's for an upload and a source slot. An entry
 //! that left a driver's table says nothing of a slot its engine holds. So
@@ -68,18 +68,23 @@
 //! The drivers send each key's operations to the owner their key function
 //! names, which is the owner the checker's contract names; the wrong-owner
 //! control gives them a function that sends key 0's to the next owner. The
-//! checker takes the owner that served an operation from the driver's
-//! report of the endpoint whose reply decided it. A publication or an
+//! checker takes the owner that decided an operation from the driver's
+//! report of the endpoint whose reply decided it. A read whose terminal
+//! names no such endpoint is judged under the endpoint whose engine
+//! handed it bytes, or, with neither, under the partition that tracks it.
+//! A publication or an
 //! acknowledged INVALIDATE that another owner than the contract names for
-//! its key decided fails the routing rule where its terminal is collected,
-//! and raises no floor and earns no count. Every uploaded object's
+//! its key decided, or whose terminal names no owner of the run, fails the
+//! routing rule where its terminal is collected, and raises no floor and
+//! earns no count. Every uploaded object's
 //! bytes name its key, version and
 //! the owner it was sent to, and the checker matches each completed GET
 //! against the uploads it recorded. A complete GET whose bytes are not
 //! exactly one upload of its key at its uploaded length, an incomplete GET
 //! whose exposed bytes are not a prefix of one such upload, a read of an
-//! upload its owner reported as not published, a key served from an owner
-//! the contract does not name, or a version older than the newest
+//! upload its owner reported as not published, a complete read of a key
+//! served from an owner the contract does not name, or a version older
+//! than the newest
 //! publication collected or read before the GET was issued, or one an
 //! invalidation completed before the GET was issued removed, is a
 //! violation. So are an incomplete GET that exposed no bytes; an owner
@@ -110,15 +115,22 @@
 //! A GET with outcome `Missing`, `Pressure` or `Failed` exposes zero bytes.
 //! A driver's terminal carries a complete object alone and names `Failed`
 //! and `Incomplete` alike, so the checker takes two things from the
-//! driver's test record, each noted apart from the other in the driver's
-//! own step: the outcome the engine gave the GET, as the step read it
-//! ahead of the terminal, and the bytes of the fragments the step took.
-//! It judges a GET an engine decided under the engine's own outcome
-//! against those bytes. A GET its driver ended alone, at its deadline, by
-//! the caller's cancel or where no endpoint of its slot admitted it, is
-//! named the driver's ([`Ended::Driver`]): no engine gave it an outcome
-//! and the checker makes none up, and holds the bytes an engine handed it,
-//! if any, to a prefix of one upload the GET could read. A turn's
+//! driver in test builds, each kept apart from the other where the
+//! driver's own step makes it: the outcome the engine gave the GET, which
+//! stands with the GET's operation as the step read it ahead of the
+//! terminal, and the bytes of the fragments the step took, which the
+//! driver's test record holds. It judges a GET whose terminal an engine's
+//! outcome supplied under that outcome against those bytes. A GET whose
+//! terminal the driver wrote with no outcome of an engine, at its
+//! deadline, by the caller's cancel or where no endpoint of its slot
+//! admitted it, is named the driver's ([`Ended::Driver`]): the checker
+//! makes no outcome up for it, and holds the bytes its steps took, if
+//! any, to a prefix of one upload the GET could read. The bytes the
+//! checker judges have these two sources: a complete GET's are its
+//! terminal's, and every other GET's are the record of the fragments its
+//! steps took. Where the driver's mark says a step took a fragment of a
+//! GET that did not end complete and the record holds no byte of it, the
+//! read fails as an incomplete GET that exposed none. A turn's
 //! observation has no variant for such a GET and keeps the layout
 //! [`laid_out`] states; the checker reads no outcome of the observation.
 //!
@@ -129,10 +141,12 @@
 //! the owner removes the key's object when it first holds the frame's
 //! entry, a cover event writes the coverage page, and the owner then sends
 //! INVALIDATED.
-//! The turn of client 0's driver that receives it raises the key's floor past those
-//! versions, so a GET issued later that returns one of them is a stale
-//! read. It also marks each upload of the key to that owner up to those
-//! versions as covered. The owner's index that binds one binds a version
+//! Where the owner that acknowledged is the one the key's contract
+//! names, the turn of client 0's driver that receives the acknowledgment
+//! raises the key's floor past those versions, so a GET issued later that
+//! returns one of them is a stale read, and marks each upload of the key
+//! to that owner up to those versions as covered. Another owner's
+//! acknowledgment does neither: it is the routing rule's violation. The owner's index that binds one binds a version
 //! an acknowledged invalidation covered. The binding is judged when the
 //! acknowledgment arrives, when an upload's publication is collected and
 //! at each stopped boundary, while the checker carries the upload. An
@@ -1228,7 +1242,8 @@ const _: () = assert!(
 /// What a run reached, for its minima and its coverage event.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Reached {
-    /// Generated uploads whose collected outcome was published.
+    /// Generated uploads whose collected outcome was a publication by the
+    /// owner their key's contract names.
     pub(crate) published: u64,
     /// Generated GETs that read one upload exactly and passed every check.
     pub(crate) hits: u64,
@@ -1239,7 +1254,8 @@ pub(crate) struct Reached {
     /// out or was cancelled, or it ended after a partial transfer.
     pub(crate) refused: u64,
     /// Invalidations that removed a bound object, and under versioned
-    /// sessions the invalidates client 0's driver ended acknowledged.
+    /// sessions the invalidates client 0's driver ended acknowledged by
+    /// the owner their key's contract names.
     pub(crate) invalidated: u64,
     /// Cancels of an undecided GET.
     pub(crate) cancelled: u64,
@@ -1986,8 +2002,8 @@ struct Put {
 /// status, and `Failed` under the engine's `Failed` or `Incomplete` of its
 /// status, which the terminal does not tell apart. The driver alone ended
 /// every other GET: one with the terminal `Expired`, `Cancelled` or
-/// `OwnerUnavailable`, which no engine decided, and one an engine
-/// completed that the driver failed for its manifest.
+/// `OwnerUnavailable`, which no outcome of an engine supplied, and one an
+/// engine completed that the driver failed for its manifest.
 fn ended(terminal: &Terminal, engine: Option<Fetched>) -> Ended {
     match (terminal.outcome, terminal.status, engine) {
         (Outcome::Complete, None, Some(Fetched::Complete)) => Ended::Engine(Fetched::Complete),

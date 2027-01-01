@@ -435,8 +435,9 @@ cancellation, delayed transmit returns, idle gaps and window compaction
 run. A fault phase holds its faults for no invalidate. The healthy phase
 behind it turns the faults off and holds its probes until the outcome of
 every GET and upload was collected and every invalidate that a client's
-driver accepted has ended; an INVALIDATE that the links lost ends at its
-deadline, so that wait can last one request's deadline and its turns
+driver accepted has ended; an INVALIDATE that the links lost can end as
+late as its deadline, and sooner where a later session's READY ends it
+as failed, so that wait can last one request's deadline and its turns
 count toward the run's limits. Its links lose, duplicate, reorder,
 delay, replay and truncate datagrams and make send and receive calls return
 would-block or fail, and its devices fail write and read commands with an
@@ -458,18 +459,21 @@ only faults are
 loss, duplication, reordering and delay, and its seed draws the owner
 count, the key count and the hot key inside it.
 
-The cluster checker judges each collected GET under the outcome that the
-client's engine gave it, which the driver's test record keeps ahead of the
-driver's own terminal, against the bytes that engine handed out. A GET that
-its driver ended alone, at its deadline, by a cancel or where no endpoint
-admitted it, has no outcome of an engine, and the checker holds the bytes
-an engine handed it to a prefix of one upload. A publication or an
-acknowledged INVALIDATE that another owner than the key's routing contract
-names decided fails the routing rule where it is collected, and raises no
-floor and earns no count. A healthy phase's probe of an owner passes once
-each client's engine at that owner holds no request and no receive
-reservation, beside the drivers' word that every collected operation left
-its table and the uploading client's source slots and uploads.
+The cluster checker judges each collected GET whose terminal an engine's
+outcome supplied under that outcome, which the driver keeps in test builds
+ahead of its own terminal, against the bytes the GET's steps took from the
+engine. A GET whose terminal the driver wrote with no outcome of an engine,
+at its deadline, by a cancel or where no endpoint admitted it, is judged as
+the driver's: the checker makes up no outcome for it and holds the bytes
+its steps took to a prefix of one upload. A GET that took a fragment, did
+not end complete and left no record of the bytes it took fails the run. A
+publication or an acknowledged INVALIDATE that another owner than the key's
+routing contract names decided, or whose terminal names no owner, fails the
+routing rule where it is collected, and raises no floor and earns no count.
+A healthy phase's probe of an owner passes once each client's engine at
+that owner holds no request and no receive reservation, beside the drivers'
+word that every collected GET and upload left its table and the uploading
+client's source slots and uploads.
 
 ### Controls in a sweep
 
@@ -643,8 +647,9 @@ included. Link draws and the turn controller's clock rule decide when a
 read or the publication report becomes ready. A GET accepted before P
 completes with version 0 when the owner serves its read after the
 publication, as when the links delay the read past it. In one probe of these three controls, roots 1 to 300 of each
-at generator version 6 and the default counts, the plant acted in 41, 21
-and 12 runs, and each of those runs was caught under the rule; at
+at generator version 6, run in process under the counts of the crate's
+sample manifest, which are not the supervisor's defaults, the plant acted
+in 41, 21 and 12 runs, and each of those runs was caught under the rule; at
 generator version 4 it acted in 14, 5 and 3 runs, and each of those was
 caught under the rule as well.
 
