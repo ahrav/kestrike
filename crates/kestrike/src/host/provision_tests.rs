@@ -3025,6 +3025,104 @@ fn a_reset_whose_log_is_renamed_and_not_synced_ends_with_the_error_over_a_log_th
     assert_eq!(opened, Ok(()), "the log that stands opens");
 }
 
+/// A reset empties no record of the table, so behind a wipe and a reset alone a shard that has served is
+/// refused at its next start. The cycle's first reset and its seed stand; the served tenure is stood in for
+/// by its two marks, the shard's record above `E = 0` and a local record in the state directory. The reset
+/// that follows removes the local record and writes the table nothing, and the next start's session opens
+/// over the new log and reads the shard's record as it stood: the start's role is the same-host restart,
+/// and that restart is refused for the absent local record with no flip, ahead of every device command, so
+/// what the wipe left on the volume is never read. A reset that emptied the table's records, or a start that
+/// read a served shard without its local record as a first one, would format the volume here.
+#[test]
+fn a_shard_that_has_served_is_refused_at_its_next_start_behind_a_wipe_and_a_reset_alone() {
+    use crate::failover::records::{Layout, Record, ShardRecord, VolumeId};
+    use crate::failover::restart::{Check, Local};
+    use crate::host::fencer_tests::{commands, fencer_of, host};
+    use crate::host::owner_store::{Seed, opened, seeded};
+    use crate::host::recover::{Role, role};
+    use crate::storage::gate_fixture::{Ticking, arena, registry};
+    use crate::storage::store::{Key, Store, Write};
+    let (rig, provision) = reset_rig();
+    let mut lock = rig.lock();
+    let nvme = sample(None).nvme.expect("the sample's controller");
+    let store = Shared::new();
+    let owner = crate::failover::records::Host::new(7).unwrap();
+    let instance = crate::failover::attachments::InstanceId::new(INSTANCE).unwrap();
+    let seed = Seed {
+        owner: (owner, instance),
+        layout: Layout {
+            units: 64,
+            slots: 3,
+            slot_units: 3,
+            entries: 64,
+        },
+        keys: 1024,
+    };
+    assert_eq!(provision.reset(&mut lock), Ok(1), "the cycle's first reset");
+    seeded(&mut lock, &nvme, store.clone(), &seed).expect("the cycle's seed");
+    let (view, mut client, (shard, _)) = opened(&mut lock, &nvme, store.clone()).unwrap();
+    let holder = crate::failover::poll::Holder {
+        volume: VolumeId::new(VOLUME).unwrap(),
+        host: owner,
+        instance,
+    };
+    let first = role(&mut client, shard, &holder);
+    assert_eq!(
+        first,
+        Ok(Role::Fresh),
+        "premise: the seeded shard starts as a first one"
+    );
+    drop((view, client));
+    // The served tenure's two marks.
+    let key = Key::Shard(shard);
+    let mut table = store.clone();
+    let held = table
+        .read(&key)
+        .expect("a read")
+        .expect("the shard's record");
+    let mut record = ShardRecord::decode(&held.value).expect("a shard record");
+    record.attempts = 1;
+    let served = Write::Exact {
+        expect: held.version,
+        value: record.encode(),
+    };
+    let written = table.write(&key, &served);
+    let committed = crate::storage::store::Outcome::Committed(held.version.next().unwrap());
+    assert_eq!(written, committed, "the served tenure's bump");
+    fs::write(rig.state.path("authority"), b"a local record").unwrap();
+    // The reset alone.
+    let keys = [key, Key::Page(shard, 0), Key::Volume(holder.volume)];
+    let commits = |store: &Shared| keys.map(|key| store.0.borrow().commit_count(&key));
+    let stood = commits(&store);
+    assert_eq!(
+        provision.reset(&mut lock),
+        Ok(2),
+        "the local record and the log"
+    );
+    assert_eq!(commits(&store), stood, "a reset writes the table nothing");
+    assert!(!fs::exists(rig.state.path("authority")).unwrap());
+    // The next start.
+    let (view, mut client, _) = opened(&mut lock, &nvme, store.clone()).expect("the session");
+    assert_eq!(role(&mut client, shard, &holder), Ok(Role::Restart));
+    let wiped = registry();
+    let own = crate::failover::restart::tests::own();
+    let (disk, _control) = host(&wiped, own, 1);
+    let (arena, clock) = (arena(), Ticking::default());
+    let mut fencer = fencer_of(disk, own, &arena, &clock);
+    let restart = crate::failover::restart::tests::restart_of(shard, holder);
+    let refused = restart.run(&mut client, view, &mut fencer).unwrap_err();
+    assert_eq!(
+        (refused.check, refused.flip),
+        (Check::Local(Local::Absent), None)
+    );
+    assert_eq!(commands(&wiped), [""; 0], "no device command");
+    assert_eq!(
+        commits(&store),
+        stood,
+        "the refused start writes the table nothing"
+    );
+}
+
 /// The drive that the owners' cases divide, and the names of its two ranges.
 const DRIVE: &str = "vol-0123456789abcd";
 const RANGES: [&str; 2] = ["vol-0123456789abcd20", "vol-0123456789abcd21"];
