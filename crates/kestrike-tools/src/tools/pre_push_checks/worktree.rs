@@ -31,10 +31,11 @@
 //! group or every user can write takes entries of other accounts than its owner's: of its group's
 //! members by the one bit, of every user by the other. A mount over such an entry shows the walk the
 //! mount's root in its place. So, for either bit, [`scratch`] refuses a directory that the path looks up
-//! in such a directory where the two read different mount ids or either reads none. Any user can make a
-//! link in such a directory and replace it later, so [`scratch`] also refuses a parent whose path passes
-//! through a link that a user other than the real user and root owns in a directory its group or every
-//! user can write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
+//! in such a directory where the two read different mount ids or either reads none. An account with write
+//! and search permission in such a directory can also make a link there and replace it later. [`scratch`]
+//! asks for no account's permission and takes either write bit for enough, so it also refuses a parent
+//! whose path passes through a link that a user other than the real user and root owns in a directory its
+//! group or every user can write. In a directory writable only by its owner, the directory owner's trust extends to links in that directory.
 //! The tool checks each entry's ownership using the UID that `stat` reports for the entry.
 //! On Linux, [`finish_walk`] opens each entry of the path once and reads its status, its mount id, its
 //! filesystem and a link's text through that descriptor. [`finish_walk`] holds each descriptor
