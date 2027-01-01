@@ -231,11 +231,14 @@ fn settled_or_waiting<'a>(context: &'a Context) -> impl Iterator<Item = &'a (&'a
         .filter(|(job, _)| matches!(job.state, JobState::Settled | JobState::Waiting))
 }
 
-/// The held-record detector reports findings with unrecognized kinds.
+/// The domain of each finding kind that the supervisor writes. The
+/// held-record detector reports a finding with any other kind.
 fn kind_domain(kind: &str) -> Option<Domain> {
     Some(match kind {
-        "violation" => Domain::Service,
-        "panic" | "abort" | "harness" => Domain::Simulator,
+        "violation" | "unsuccessful" => Domain::Service,
+        "panic" | "abort" | "harness" | "engine" | "inconclusive" | "incomplete" => {
+            Domain::Simulator
+        }
         "watchdog" => Domain::Host,
         "truncated" => Domain::Campaign,
         _ => return None,

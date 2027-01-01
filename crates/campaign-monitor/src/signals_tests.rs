@@ -878,6 +878,50 @@ fn the_declared_failures_of_a_calibration_raise_no_service_warning() {
     assert_eq!(signals[0].title, "oom in 1 job(s)");
 }
 
+/// The ten names are the kinds that the supervisor's finding record writes.
+/// Rejects a list that lacks a kind, whose sound records then read as failing
+/// the read rule, and a signal that outlives the `resolved` disposition.
+#[test]
+fn every_finding_kind_the_supervisor_writes_is_a_failure_group_until_it_is_resolved() {
+    let mut missed = Vec::new();
+    for (kind, domain) in [
+        ("engine", Domain::Simulator),
+        ("unsuccessful", Domain::Service),
+        ("inconclusive", Domain::Simulator),
+        ("incomplete", Domain::Simulator),
+        ("violation", Domain::Service),
+        ("panic", Domain::Simulator),
+        ("abort", Domain::Simulator),
+        ("truncated", Domain::Campaign),
+        ("watchdog", Domain::Host),
+        ("harness", Domain::Simulator),
+    ] {
+        for resolved in [false, true] {
+            let shown = snapshot(json!({
+                "findings": [{"id": "a-0001", "resolved": resolved, "triage": null,
+                              "verified": {"kind": kind,
+                                           "admission": {"job": {"experiment": {"profile": "get"}}}}}],
+                "failure_groups": [{"kind": kind, "identity": null, "findings": ["a-0001"],
+                                    "profiles": ["get"], "runs": [0],
+                                    "unresolved": u64::from(!resolved)}],
+            }));
+            let signals: Vec<_> = detect(&shown, &[])
+                .iter()
+                .map(|signal| (signal.detector, signal.severity, signal.domain))
+                .collect();
+            let wanted = if resolved {
+                Vec::new()
+            } else {
+                vec![("failure-group", Severity::Critical, domain)]
+            };
+            if signals != wanted {
+                missed.push(format!("{kind}, resolved {resolved}: {signals:?}"));
+            }
+        }
+    }
+    assert!(missed.is_empty(), "{}", missed.join("\n"));
+}
+
 #[test]
 fn the_new_marker_waits_while_a_history_sample_is_newer_than_the_snapshot() {
     let shown = snapshot(json!({"failure_groups": [group(Some("02aa"))]}));

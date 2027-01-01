@@ -133,7 +133,9 @@ Findings.
    `campaign triage --state … --cgroup-root "${CAMPAIGN_CGROUP_ROOT:?}" --from-run <id> --step replay`.
 3. Run it in the delegated shell on the campaign host once `dispatch` has
    exited; `triage` needs the state directory's lock.
-4. Record the decision with the `dispose` command the pane shows.
+4. Record the decision with the `dispose` command the pane shows. A group of
+   any kind is a critical signal until each of its findings is disposed
+   `resolved`.
 
 ## Scripted checks
 
