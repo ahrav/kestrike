@@ -17,9 +17,11 @@ A statement that the fleet is closed rests on what was read. Step R1 holds
 the table it reads to the endpoint and the `TableId` that the reconcilers
 opened. The store's contact names the recovery point and an unused
 destination, and then the destination's ARN, its `TableId` and the finished
-status. An unchanged `TableId` of the source ends no hold by itself. A list
-of processes that is not shown complete, or a process configured for the
-destination, makes the statement "not shown closed".
+status. An unchanged `TableId` of the source ends no hold by itself. Step R3
+makes one statement on the source and one on the destination. A list of
+processes that is not shown complete keeps the source from "closed, stopped"
+and takes nothing from the destination. A process configured for the
+destination leaves the one "not shown closed" and the other not shown apart.
 
 Reason: the branch rested on a list of every process that had the name
 open and on a stop of each one, and no command of this tree shows either.
