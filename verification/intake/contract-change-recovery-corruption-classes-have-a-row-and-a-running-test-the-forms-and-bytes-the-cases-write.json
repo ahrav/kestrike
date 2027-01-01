@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-recovery-corruption-classes-have-a-row-and-a-running-test-the-forms-and-bytes-the-cases-write",
+  "kind": "contract-change",
+  "changed": "The invariant of the record recovery-corruption-classes-have-a-row-and-a-running-test reads otherwise in two clauses. On the resealed unit 0 of a slot: \"or whose payload names a form above 1 at offset 20 or holds a nonzero byte from offset 24 gives Content of unit 0\" reads \"or whose payload names form 3 at offset 20 or holds a nonzero last byte gives Content of unit 0\". On the intact unit 0 of a compact slot: \"an intact unit 0 of form 2, a form word above 1, a nonzero byte after its form,\" reads \"an intact unit 0 of form 3, a form word above 2, a word above 3 at offset 24, a nonzero byte of a part that word leaves out or behind the hand's part, a hand's slot past 32 bits,\". No other word of the invariant changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The two clauses said more than their cases compare: the decoder reads form 2 in unit 0 and the parts that the word at offset 24 states, so neither alone gives Content. every_matrix_case_ends_in_its_declared_refusal_and_action of storage/recovery/corruption_tests.rs writes form 3 at offset 20 and a nonzero last payload byte. a_compact_unit_0_of_another_form_or_counts_out_of_range_loads_the_slot_cold of storage/recovery/compact_unit_tests.rs writes form 3, a form word above 2, a word above 3 at offset 24, a nonzero byte of a part that word leaves out, one behind the hand's part, and a hand's slot past 32 bits. No promise of the product changes, and no test, control, judgment or test outcome does."
+  }
+}

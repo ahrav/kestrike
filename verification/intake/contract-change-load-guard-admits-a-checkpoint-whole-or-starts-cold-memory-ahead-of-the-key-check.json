@@ -1,0 +1,9 @@
+{
+  "id": "contract-change-load-guard-admits-a-checkpoint-whole-or-starts-cold-memory-ahead-of-the-key-check",
+  "kind": "contract-change",
+  "changed": "The invariant of the record load-guard-admits-a-checkpoint-whole-or-starts-cold reads otherwise in one clause. On the order of the refusals: \"the refusal is the first failing rule in the order limits, entry cap, entry shape, key\" reads \"a budget short of the guard's scratch words refuses Memory behind the entry shape, and with them in hand the refusal is the first failing rule in the order limits, entry cap, entry shape, key\". No other word of the invariant changes.",
+  "property_action": {
+    "action": "none",
+    "reason": "The clause said something else than its case compares: it named the order of the rules and left out the refusal for memory that stands inside it. load_guard_refuses_scratch_exhaustion_and_unrepresentable_extents of storage/recovery/capture_tests.rs gives the guard one entry of one extent, which a budget of 23 bytes refuses as Memory and one of 24 bytes admits. That the guard charges its scratch words behind the entry shape and ahead of the key check is read in load_guard of storage/recovery/load_guard.rs. No promise of the product changes, and no test, control, judgment or test outcome does."
+  }
+}
