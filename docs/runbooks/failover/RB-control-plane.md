@@ -1120,9 +1120,11 @@ Read [the watermark rules](#watermark-rules) before taking any branch of this st
     memory alone. Tell `{escalation_owner}`, the party that settles the file and the party that deploys that
     the scheduled start is unbarred. Use the wait of the unit's own restart and the unit and journal reads
     above, and issue no stop, start or restart over the known write, in the Deviation and the Rollback as well.
-    Account for the runs from the write through the present reply: name each `Started` line that can stand for
-    a load of the changed file, the recorded run's among them where it started behind the write, with its
-    ending where it ended, and give both parties those records. Leave an active run running; the bar and the
+    List every run that could have loaded the changed file through the present reply. Begin with the run
+    spanning the write even if its `Started` precedes the write. Exclude that run from the list of possible
+    loads only if its `opened, TableId` or first status line is shown to precede the write. List every later
+    `Started`, with its ending if it ended. Give both parties the records, including any run visible only in
+    the unit reply; mark a gap or doubtful ordering as unknown. Leave an active run running. The bar and the
     disable below have checks of their own. Send a stopped unit to step W1 only on `inactive` or `failed` with
     an empty `Job` and with the history matched without a gap through its last ending, also where a stop was
     already sent. On a failed read, a gap, a doubtful match or a wait that ran out, leave the unit as found,
