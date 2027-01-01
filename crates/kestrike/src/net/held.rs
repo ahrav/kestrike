@@ -236,6 +236,14 @@ impl HeldPairs {
         }
     }
 
+    /// The run of `page`'s writable pairs that one write carries, in writable-run order: every pair, or the pairs
+    /// ahead of a cut. The count that sets the cut passes over twins, the pairs that repeat a held entry, and
+    /// takes each other pair whose key shares its first eight bytes with the key of a pair held ahead of it in the
+    /// run; the first pair of such a head spends nothing of the count. The cut stands ahead of the pair that
+    /// brings the count to [`REPEATED_KEYS`] and one, the sixty-fifth. The count compares those eight bytes alone,
+    /// so distinct keys that share them count as one key, and a write can end ahead of a pair whose key is new to
+    /// it. A pair behind the cut waits for a later write of the page, or ends with this write where its commit
+    /// saturates the page.
     fn write_of(&mut self, page: u16) -> Range<usize> {
         let run = self.run(page);
         if run.len() <= REPEATED_KEYS {
@@ -268,7 +276,7 @@ impl HeldPairs {
     }
 
     /// The entries the write of `page` carries, and the count of the page's held pairs that write covers. Each
-    /// entry goes in with the page it was placed on at its hold, so the write asks no page.
+    /// entry goes in with the page it was placed on at its hold, and the write routes it by that page.
     pub(super) fn carry(&mut self, page: u16) -> (&Carried, usize) {
         let run = self.write_of(page);
         let count = run.len();

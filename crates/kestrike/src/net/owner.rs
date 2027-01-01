@@ -46,7 +46,7 @@ use crate::storage::checkpoint::{StagedCheckpoint, UnitTerms, Units};
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, Fencing, Interval, PageReply, PageRequest, Placed, Withdraw,
 };
-// The cases of this module ask a key's page; the owner itself asks it through `Placed::new` alone.
+// The cases of this module ask a key's page; the owner itself places a key through `Placed::new` alone.
 #[cfg(test)]
 use crate::storage::page_coverage::page_of;
 use crate::storage::store::StoreError;
@@ -7177,7 +7177,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
         };
         // A wire asker joins the row of its own session ahead of a row under no asker, so no session holds two rows of one entry.
         let own = |held: &Pair| asker.is_some() && joins(held) && held.asker.is_some();
-        // The hold's one ask of the key's page: the placed entry carries it to the coverage, to the held list and to the page write.
+        // The hold's one placement of its key: the placed entry carries the page to the coverage, to the held list and to the page write. Behind it the lookup asks the key's page once more while a page of the shard is saturated, the probe for a repeat asks it where it runs, and the removal asks it for a resident or a fill above the interval.
         let placed = Placed::new(entry, pages);
         let page = placed.page();
         // HELD-COVERED: The coverage must cover `entry.1.low()` for `entry.0` whenever `held.placed.entry() == entry`.
@@ -7365,7 +7365,7 @@ impl<'s, 'a, 'm, P: Platform, D: Disk, T: Datagrams<'a>> Owner<'s, 'a, 'm, P, D,
             && (self.coverage.as_ref()).is_some_and(|fencing| fencing.awaits(request))
     }
 
-    /// Starts the coverage page write of the first held page above `after`, in page order, and returns its request; the caller runs it on the shard's store client and passes the reply to [`Owner::cover_commit`], then each `Cover::Next` request in turn, until the step ends. At most one write per page is in flight: from the returned request until [`Owner::cover_commit`] ends its step, `cover_begin` passes over that page and starts the write of the next held page with no write in flight, so the writes of several pages are in flight together. Its entries are those held on the page behind their removal when it starts, in the order they were held, up to the first one behind 64 whose key the write already carries; the page's other held entries, and an entry held on the page later, wait for a later write or for this write's commit of a saturated page. The write's entries, hull and saturation enter the coverage before the call returns (COVER-BEFORE-SUBMIT).
+    /// Starts the coverage page write of the first held page above `after`, in page order, and returns its request; the caller runs it on the shard's store client and passes the reply to [`Owner::cover_commit`], then each `Cover::Next` request in turn, until the step ends. At most one write per page is in flight: from the returned request until [`Owner::cover_commit`] ends its step, `cover_begin` passes over that page and starts the write of the next held page with no write in flight, so the writes of several pages are in flight together. Its entries are those held on the page behind their removal when it starts, in writable-run order, one payload per distinct entry, up to a cut: the cut stands ahead of the sixty-fifth entry, twins not counted, whose key shares its first eight bytes with the key of an entry held ahead of it on the page behind its removal; the first entry of such a head spends nothing of that count, and the count compares those eight bytes alone, so distinct keys that share them count as one key and the write can end ahead of an entry whose key is new to it; the page's other held entries, and a new entry held on the page after the start, wait for a later write or for this write's commit of a saturated page; a new asker of a carried entry ends with the write's commit. The write's entries, hull and saturation enter the coverage before the call returns (COVER-BEFORE-SUBMIT).
     ///
     /// `Ok(None)` when [`Owner::cover_open`] is `false`, no held page without a write in flight lies above `after`, no fencing is installed, or the fencing has a page unfenced, which issues no request.
     ///
