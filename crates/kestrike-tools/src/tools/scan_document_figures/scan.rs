@@ -26,6 +26,8 @@ pub struct Line {
     pub path: Vec<u8>,
     pub line: usize,
     pub verdict: Verdict,
+    /// As [`Part::under`].
+    pub under: String,
     pub text: String,
 }
 
@@ -39,7 +41,8 @@ pub struct Compared {
 
 /// The commits whose text is free. Of `fork` that is each sentence and row under `docs/` or in any `.md`
 /// file. Of each commit of `judged` it is each sentence and row under `docs/` that has a verdict there, so
-/// that a copy which no scan judges frees nothing.
+/// that a copy which no scan judges frees nothing. There a row frees a row under the same [`Part::under`]
+/// alone, since the same cells say another thing in another table.
 #[derive(Debug, Default)]
 pub struct Free {
     pub fork: Option<String>,
@@ -51,32 +54,43 @@ fn placeholder(text: &str) -> bool {
     PLACEHOLDERS.iter().any(|word| read.contains(word))
 }
 
-/// `texts_of` adds to `held` the text of each part that `kept` takes, and of each untaken mark, from the pages
-/// that `listed` names.
+/// `texts_of` adds to `held` the text of each part that `kept` takes behind its [`Part::under`], and of each
+/// untaken mark, from the pages that `listed` names.
 fn texts_of<'a>(
     start: Start<'_>,
     listed: impl Iterator<Item = &'a Entry>,
     kept: fn(&Part) -> bool,
-    held: &mut HashSet<String>,
+    held: &mut HashSet<(String, String)>,
 ) -> Result<(), String> {
     let ids: BTreeSet<&str> = listed.map(|entry| entry.id.as_str()).collect();
     let ids: Vec<&str> = ids.into_iter().collect();
     texts(start, &ids, &mut |_, bytes| {
         let read = page(&String::from_utf8_lossy(bytes));
-        held.extend(read.parts.into_iter().filter(kept).map(|part| part.text));
-        held.extend(read.untaken.into_iter().map(|(_, text)| text));
+        let parts = read.parts.into_iter().filter(kept);
+        held.extend(parts.map(|part| (part.under, part.text)));
+        let untaken = read.untaken.into_iter();
+        held.extend(untaken.map(|(_, text)| (String::new(), text)));
     })
 }
 
-/// `standing` reads the free text from the listings of the commits that [`Free`] names.
-fn standing(start: Start<'_>, fork: &[Entry], judged: &[Entry]) -> Result<HashSet<String>, String> {
+/// `freed` takes out of `lines` the free text of the commits that [`Free`] names, read from their listings.
+fn freed(
+    start: Start<'_>,
+    (fork, judged): (&[Entry], &[Entry]),
+    lines: &mut Vec<Line>,
+) -> Result<(), String> {
     let page = |entry: &&Entry| entry.path.starts_with(PAGES);
     let texted = |entry: &&Entry| page(entry) || entry.path.ends_with(b".md");
     let mut held = HashSet::new();
     texts_of(start, fork.iter().filter(texted), |_| true, &mut held)?;
+    let words: HashSet<String> = held.drain().map(|(_, text)| text).collect();
     let told = |part: &Part| part.reading || placeholder(&part.text);
     texts_of(start, judged.iter().filter(page), told, &mut held)?;
-    Ok(held)
+    lines.retain(|line| {
+        let placed = (line.under.clone(), line.text.clone());
+        !words.contains(&line.text) && !held.contains(&placed)
+    });
+    Ok(())
 }
 
 pub fn compared(start: Start<'_>, free: &Free, head: &str) -> Result<Compared, String> {
@@ -106,16 +120,17 @@ pub fn compared(start: Start<'_>, free: &Free, head: &str) -> Result<Compared, S
         let path = &changed[at].path;
         let page = page(&String::from_utf8_lossy(bytes));
         let mut found: Vec<Line> = Vec::new();
-        let mut push = |line, verdict, text| {
+        let mut push = |line, verdict, under, text| {
             found.push(Line {
                 path: path.clone(),
                 line,
                 verdict,
+                under,
                 text,
             });
         };
         for (line, text) in page.untaken {
-            push(line, Verdict::Untaken, text);
+            push(line, Verdict::Untaken, String::new(), text);
         }
         for part in page.parts {
             let verdict = match (placeholder(&part.text), part.mark) {
@@ -124,7 +139,7 @@ pub fn compared(start: Start<'_>, free: &Free, head: &str) -> Result<Compared, S
                 (false, Some(kind)) => Verdict::Marked(kind),
                 (false, None) => Verdict::Reading,
             };
-            push(part.line, verdict, part.text);
+            push(part.line, verdict, part.under, part.text);
         }
         found.sort_by_key(|line| line.line);
         compared.lines.extend(found);
@@ -136,8 +151,7 @@ pub fn compared(start: Start<'_>, free: &Free, head: &str) -> Result<Compared, S
         .map(|(entry, _)| entry.path.clone())
         .collect();
     if !compared.lines.is_empty() {
-        let standing = standing(start, &fork, &judged)?;
-        compared.lines.retain(|line| !standing.contains(&line.text));
+        freed(start, (&fork, &judged), &mut compared.lines)?;
     }
     Ok(compared)
 }

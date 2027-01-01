@@ -7947,7 +7947,8 @@ judged whole, with no text free. A push publishes each commit it sends, so the
 tool also judges each sent commit below the tip that changes a path under
 `docs/`, for the figures that neither its parents nor the base nor the tip holds:
 one that a commit adds and a later one takes out fails the push, and the
-cure is to rewrite the commit. A sent commit that `refs/remotes/origin/main`
+cure is to rewrite the commit. A parent or the tip holds a table row only where
+it stands under the same head and behind the same introducing sentence. A sent commit that `refs/remotes/origin/main`
 holds is not judged, as where a clone of a fork pushes to a remote that is
 behind the fork's `main`. The tool prints
 `pre-push: TIP: tool.sh scan-document-figures --base BASE` before a tip's scan
