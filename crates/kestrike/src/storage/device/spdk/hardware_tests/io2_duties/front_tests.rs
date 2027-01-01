@@ -3,6 +3,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::RangeInclusive;
 use std::rc::Rc;
 
 use super::super::cell::ops::{Class, Op, Outcome, Request, key_bytes};
@@ -73,22 +74,34 @@ fn ends(frame: &Header) -> bool {
     }
 }
 
+/// A request of the client, as its first frame on the link shows it.
+struct Asked {
+    op: Op,
+    key: [u8; 32],
+    /// The version that a fill's BEGIN names. A get names none.
+    version: Option<u64>,
+    /// The readings of the clock in the step that sent the frame, from its first to its last.
+    sent_us: RangeInclusive<u64>,
+}
+
 /// What the frames in the link show of a client's requests, by their wire IDs: those that it asked and those whose end
-/// the owner sent.
+/// the owner sent. It keeps a kind for each request that was answered, and looks through those that stand alone.
 #[derive(Default)]
 struct Wired {
-    /// Each asked request's operation and key.
-    asked: BTreeMap<u64, (Op, [u8; 32])>,
+    /// The requests that were asked and not answered.
+    standing: BTreeMap<u64, Asked>,
     /// The requests that the owner has taken up: a fill by its authority, and a get by a fragment of its reply ahead of
     /// the object's last one.
     taken: BTreeSet<u64>,
-    /// The requests whose end was seen.
-    answered: BTreeSet<u64>,
-    /// The key of each fill whose `PutResult` was seen, once for each such fill.
-    acked: Vec<[u8; 32]>,
-    /// The requests whose end was first seen ahead of this call of the watch, each with the kind of the frame. Each gives
-    /// its sample in this call.
-    due: BTreeMap<u64, Kind>,
+    /// The requests whose end was seen, each with the kind of the frame.
+    answered: BTreeMap<u64, Kind>,
+    /// The key and the version of each fill whose `PutResult` was seen, once for each such fill.
+    acked: Vec<([u8; 32], Option<u64>)>,
+    /// The requests whose end was first seen ahead of this call of the watch, each with the kind of the frame. The step of
+    /// this call reads each of them.
+    due: BTreeMap<u64, (Asked, Kind)>,
+    /// The keys of the requests that were asked ahead of the first end.
+    first: BTreeSet<[u8; 32]>,
     /// The most requests that stood asked and not answered behind a turn of the client.
     most: usize,
     /// The requests that the owner had taken up when it sent the first end.
@@ -97,18 +110,24 @@ struct Wired {
 
 impl Wired {
     /// Reads the frames that stand toward the client, ahead of the turn that can take them. The owner can send the end of
-    /// an earlier request again, of a load's among them, so a frame counts for a request that was seen asked alone. A get
+    /// an earlier request again, of a load's among them, so a frame counts for a request that was seen asked alone. Each
+    /// frame of such a request names its key, and a second end of it is of the kind of the first. A get
     /// of these cases that ends on an error frame missed. The owner can refuse a fill where its publication cannot record
     /// it with `ObjectPressure`, and with `Contended` where the publication meets a hold of another thread. While the log is
     /// not open yet, the start commit's owner answers the first of the two and this tree's the second. Each status has other
     /// causes too. A refusal of any other status fails the case.
     fn ahead(&mut self, net: &RefCell<Net<'_>>) {
-        self.due.clear();
         for frame in frames(net, 0) {
             let id = frame.request;
-            if !self.asked.contains_key(&id) {
+            if let Some(&kind) = self.answered.get(&id) {
+                let same = !ends(&frame) || frame.kind == kind;
+                assert!(same, "{:?} behind the {kind:?} of one request", frame.kind);
                 continue;
             }
+            let Some(asked) = self.standing.get(&id) else {
+                continue;
+            };
+            assert_eq!(frame.key, asked.key, "{:?} of another key", frame.kind);
             let begun = frame.kind == Kind::Data && frame.index + 1 < frame.count;
             if begun || frame.kind == Kind::PutAuthority {
                 self.taken.insert(id);
@@ -124,37 +143,50 @@ impl Wired {
                 if self.answered.is_empty() {
                     self.together = self.taken.len();
                 }
-                if self.answered.insert(id) {
-                    self.due.insert(id, frame.kind);
-                    let acked = (frame.kind == Kind::PutResult).then(|| self.asked[&id].1);
-                    self.acked.extend(acked);
-                }
+                self.answered.insert(id, frame.kind);
+                let asked = self.standing.remove(&id).expect("a request that stands");
+                let acked = (frame.kind == Kind::PutResult).then_some((asked.key, asked.version));
+                self.acked.extend(acked);
+                self.due.insert(id, (asked, frame.kind));
             }
         }
     }
 
-    /// Reads the requests that stand toward the owner, behind the turn that sent them. No two of one operation and key stand
-    /// at once, so a sample's operation and key name one request: a case that asks a key twice asks it apart.
-    fn behind(&mut self, net: &RefCell<Net<'_>>) {
+    /// Reads the requests that stand toward the owner, behind the step that sent them, whose readings of the clock are
+    /// `sent_us`. No two of one operation and key stand at once, so a sample's operation and key name one request: a case
+    /// that asks a key twice asks it in two stretches.
+    fn behind(&mut self, net: &RefCell<Net<'_>>, sent_us: &RangeInclusive<u64>) {
         for frame in frames(net, 1) {
-            let op = match frame.kind {
-                Kind::Get => Op::Get,
-                Kind::PutBegin => Op::Fill,
+            let (op, version) = match frame.kind {
+                Kind::Get => (Op::Get, None),
+                Kind::PutBegin => (Op::Fill, Some(frame.offset)),
                 _ => continue,
             };
-            let (id, asked) = (frame.request, (op, frame.key));
-            let other = |(other, stands): (&u64, &_)| {
-                *stands == asked && *other != id && !self.answered.contains(other)
+            let (id, key) = (frame.request, frame.key);
+            if self.standing.contains_key(&id) || self.answered.contains_key(&id) {
+                continue;
+            }
+            let mut stand = self.standing.values();
+            let twice = stand.any(|other| (other.op, other.key) == (op, key));
+            assert!(!twice, "two of {op:?} {key:?} at once");
+            if self.answered.is_empty() {
+                self.first.insert(key);
+            }
+            let asked = Asked {
+                op,
+                key,
+                version,
+                sent_us: sent_us.clone(),
             };
-            assert!(!self.asked.iter().any(other), "two of {asked:?} at once");
-            self.asked.insert(id, asked);
+            self.standing.insert(id, asked);
         }
-        self.most = self.most.max(self.asked.len() - self.answered.len());
+        self.most = self.most.max(self.standing.len());
     }
 
     /// Holds `sample`, which a turn hands over, to the one frame that ended its request: a frame that stood in the link
     /// ahead of this call of the watch and of no earlier one, stands there no more, is of the kind that the outcome asks
-    /// for, and gave no sample yet. The request is the one of the sample's operation and key ([`behind`](Self::behind)).
+    /// for, and gave no sample yet. The request is the one of the sample's operation and key ([`behind`](Self::behind)), and
+    /// the sample's start is a reading of the step that sent it.
     fn sampled(&mut self, net: &RefCell<Net<'_>>, sample: &Sample) {
         let asked = (sample.op, key_bytes(sample.key));
         let kind = match sample.outcome {
@@ -164,20 +196,41 @@ impl Wired {
             _ => host_form::hit_end(),
         };
         let stands = frames(net, 0);
-        let read = |id: &u64| {
-            !stands
-                .iter()
-                .any(|frame| (frame.request, frame.kind) == (*id, kind))
-        };
-        let ended = self
-            .due
-            .iter()
-            .find(|&(id, ended)| self.asked[id] == asked && *ended == kind && read(id));
+        let ended = self.due.iter().find(|(id, (request, ended))| {
+            (request.op, request.key) == asked && *ended == kind && !unread(&stands, **id, kind)
+        });
         let id = *ended
             .unwrap_or_else(|| panic!("no frame ended {sample:?}"))
             .0;
-        self.due.remove(&id);
+        let (request, _) = self.due.remove(&id).expect("the request that ended");
+        let sent_us = request.sent_us;
+        let started = sent_us.contains(&sample.start_us);
+        assert!(started, "{sample:?} was sent in {sent_us:?}");
     }
+
+    /// Holds what a step of a load counted, from `before` to `after`, to the frames that ended its requests: each one that
+    /// stood in the link ahead of the step was read in it and is counted once, a refusal as one.
+    fn counted(&mut self, net: &RefCell<Net<'_>>, (before, after): (Counted, Counted)) {
+        let stands = frames(net, 0);
+        let mut refused = 0;
+        for (id, (_, kind)) in &self.due {
+            assert!(!unread(&stands, *id, *kind), "the load left a {kind:?}");
+            refused += u64::from(*kind == Kind::PutError);
+        }
+        let counted = (
+            after.completed - before.completed,
+            after.fills_refused - before.fills_refused,
+        );
+        let ended = (self.due.len() as u64, refused);
+        assert_eq!(counted, ended, "the ends and the refusals of a step");
+        self.due.clear();
+    }
+}
+
+/// Whether the frame of `kind` that ended request `id` is among those that stand in the link.
+fn unread(stands: &[Header], id: u64, kind: Kind) -> bool {
+    let mut stands = stands.iter();
+    stands.any(|frame| (frame.request, frame.kind) == (id, kind))
 }
 
 /// One stretch of a tape as its front played it.
@@ -206,7 +259,9 @@ struct Played {
 ///
 /// # Panics
 ///
-/// Where the load hands out a sample, or ends without one `PutResult` for a fill of each key or with one for another key.
+/// Where the load hands out a sample, or ends without one `PutResult` for a fill of each key at version 1 or with one for
+/// another object. Where a step of it leaves an end that stood in the link unread, or counts another number of ends or of
+/// refusals than stood there ([`Wired::counted`]).
 /// Where a sample is handed over that [`Wired::sampled`] refuses, or in a call in which the client received nothing, or that
 /// ends at another reading than the clock's last, or at one that the clock gave ahead of the client's receive. Where a
 /// sample is handed over behind the duties' turn: the client's batch is the owner's, so it receives in a poll all that the
@@ -247,6 +302,7 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
             "a duties' turn ahead of the first call"
         );
         newest = newest.max(capture);
+        let before_us = clock.last_us.get();
         let wired = &mut left.wired[usize::from(!left.stretches.is_empty())];
         let net = Rc::clone(&client.net);
         wired.ahead(&net);
@@ -259,7 +315,10 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
         let ended = match left.stretches.last_mut() {
             None => {
                 let none = &mut |sample| panic!("a load's sample: {sample:?}");
-                front.step(&mut client, read, none).unwrap()
+                let before = front.counts();
+                let ended = front.step(&mut client, read, none).unwrap();
+                wired.counted(&net, (before, front.counts()));
+                ended
             }
             Some(stretch) => {
                 left.checkpoints += usize::from(fresh);
@@ -273,12 +332,16 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
                     Ok(())
                 };
                 let ended = front.step(&mut client, read, take).unwrap();
-                let due = &wired.due;
+                let due: Vec<_> = wired
+                    .due
+                    .values()
+                    .map(|(asked, kind)| (asked.key, kind))
+                    .collect();
                 assert!(due.is_empty(), "ends read with no sample: {due:?}");
                 ended
             }
         };
-        wired.behind(&net);
+        wired.behind(&net, &(before_us + 1..=clock.last_us.get()));
         if !ended {
             return false;
         }
@@ -289,8 +352,10 @@ fn played(flights: u32, (keys, population): (u64, u64), tape: &[Vec<Row>]) -> Pl
                 assert_eq!((counts.hits, counts.fills_failed), (0, 0));
                 let acked = &mut left.wired[0].acked;
                 acked.sort_unstable();
-                let asked: Vec<_> = (0..population).map(key_bytes).collect();
-                assert_eq!(*acked, asked, "the keys that the owner acknowledged");
+                let asked: Vec<_> = (0..population)
+                    .map(|key| (key_bytes(key), Some(1)))
+                    .collect();
+                assert_eq!(*acked, asked, "the objects that the owner acknowledged");
             }
             Some(stretch) => {
                 stretch.counts = front.counts();
@@ -947,8 +1012,9 @@ fn a_refusal_that_a_load_reads_at_its_deadline_fails_the_fill_and_is_not_sent_ag
 
 /// Nine gets of the largest class are due at once. The frames in the link show eight of them asked and unanswered
 /// together, and never a ninth, and that the owner has sent a part of each of the eight objects ahead of the first end
-/// that it sends. The eight are the first eight rows of the tape, by their keys, and the one that waits is the ninth. It
-/// starts behind the first end of the eight, and its sample holds its wait: it keeps the intended
+/// that it sends. The eight that the link shows ahead of that end are the first eight rows of the tape, by their keys, and
+/// the one that waits is the ninth. It starts behind the first end of the eight, at a reading of the step that sent it as
+/// [`played`] asserts, and its sample holds its wait: it keeps the intended
 /// time that it shares with them. The load's first eight fills stand at the owner together in the same way, by the owner's
 /// authority for each. The load starts its fills of one fragment last for that, since an owner that takes such a fill ahead
 /// of its READY sends no authority for it. A pressure error to a get fails the case, and all nine gets hit in the end. One
@@ -969,6 +1035,8 @@ fn eight_flights_stand_at_the_owner_together_and_a_ninth_row_waits_inside_its_sa
     let (eight, ninth) = samples.split_at(8);
     let started: BTreeSet<u64> = eight.iter().map(|sample| sample.key).collect();
     let due = [2, 6, 10, 14, 18, 22, 26, 30];
+    let asked = BTreeSet::from(due.map(key_bytes));
+    assert_eq!(left.wired[1].first, asked, "asked ahead of the first end");
     assert_eq!((started, ninth[0].key), (BTreeSet::from(due), 34));
     let first_end = eight.iter().map(|sample| sample.end_us).min().unwrap();
     let last_start = eight.iter().map(|sample| sample.start_us).max().unwrap();
