@@ -1,13 +1,13 @@
 //! Cases of a start whose allocator refuses behind the return of its native initialization. That initialization's bus probe has by then turned the network function's bus mastering on, so a start that ends there ends by a road that asks the function to show itself stopped, or parks: a refused allocation that ends the process is neither. Each case runs the environment's own initialization over scripted steps whose initialization writes its report under the capture, keeps the log in the slot of a start that keeps its native log, and refuses allocations from the scripted initialization's return on: a hosted start's case until the stages have answered the start's asking, and the case of the environment's stage alone until that stage returns. A refusal in the environment's stage loses text of the kept log and nothing else, and one behind it changes nothing of a start's road to its asking.
 
 use std::ffi::CStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use super::super::runtime::{Failure, Observer, Stage, StageRefusal, StartError};
 use super::{HELD_IN_REACH, PROMPT, QUIET, config};
-use crate::instrument::{refusals, refuse_behind, refuse_every, refuse_next};
+use crate::instrument::{allocations, refusals, refuse_behind, refuse_every, refuse_next};
 use crate::native::bringup::{self, KeptLog};
 use crate::native::bringup_tests::{
     Script, Steps, hosted_start_observed, process_latch, run_in_scratch,
@@ -105,14 +105,35 @@ fn filled(
     })
 }
 
-/// What a case's start does on its polling thread where its asking returned: it reads whether the allocator still refuses there, by a growth that may fail, keeps the answer in `held`, and lifts the refusal.
-fn lift_at_answer(script: &Script, held: &Arc<AtomicBool>) {
-    let held = Arc::clone(held);
+/// The polling thread's count of allocation calls where its environment's stage returned, and where its asking answered.
+type Calls = Arc<[AtomicUsize; 2]>;
+
+/// What a case's start does on its polling thread where its environment's stage returned and where its asking returned. At each it keeps the thread's count of allocation calls in `calls`. At the asking's return it then reads whether the allocator still refuses there, by a growth that may fail, keeps the answer in `held`, and lifts the refusal.
+fn lift_at_answer(script: &Script, held: &Arc<AtomicBool>, calls: &Calls) {
+    let returned = Arc::clone(calls);
+    script.at_exit.replace(Some(Box::new(move || {
+        returned[0].store(allocations(), Ordering::SeqCst);
+    })));
+    let (held, calls) = (Arc::clone(held), Arc::clone(calls));
     script.at_answer.replace(Some(Box::new(move || {
+        calls[1].store(allocations(), Ordering::SeqCst);
         let refused = Vec::<u8>::new().try_reserve_exact(1).is_err();
         refuse_every(false);
         held.store(refused, Ordering::SeqCst);
     })));
+}
+
+/// Asserts that the polling thread of `row`'s start asked the allocator for nothing from its environment stage's return to its asking's answer: its count of allocation calls, which counts a call whether or not it is granted, reads the same at both.
+fn asked_nothing(calls: &Calls, row: &str) {
+    let [returned, answered] = [&calls[0], &calls[1]].map(|count| count.load(Ordering::SeqCst));
+    assert_ne!(
+        returned, 0,
+        "{row}: the premise: the environment's stage returned"
+    );
+    assert_eq!(
+        answered, returned,
+        "{row}: the polling thread's allocation calls from the stage's return to the asking's answer"
+    );
 }
 
 /// The observer of a case's start, which keeps what the start's release gave it as the environment's native log, and whether the start called its place ahead of the arena's release.
@@ -128,9 +149,9 @@ impl Observer for Released {
     }
 }
 
-/// A hosted start whose allocator refuses every allocation from its native initialization's return to the return of its asking ends with that initialization's result and with its function asked. In a child process of the case's own, the start runs over the scripted stages, whose environment stage runs the environment's own initialization over scripted steps: the scripted initialization writes a report of two lines under the capture, the second with no line feed, and fails, behind a probe that called a driver for a device the start is allowed. From that initialization's return on, through the return of the environment's stage, the release and the bring-up's return, until the stages have answered the start's asking to show its function stopped, the test allocator refuses every allocation of the process. The start returns its refusal at the environment's stage with the initialization's own result, behind a release that ran to its end; its stages were asked once to show the network function stopped, with the allocator still refusing where they answered; and its release gives, as the native log, the one line that stands in a lost log's place, since the capture's copy was refused. One arm runs with no hold of the native log, as a hosted start does, and one under a hold, with a line held ahead of the initialization.
+/// A hosted start whose allocator refuses every allocation from its native initialization's return to the return of its asking ends with that initialization's result and with its function asked. In a child process of the case's own, the start runs over the scripted stages, whose environment stage runs the environment's own initialization over scripted steps: the scripted initialization writes a report of two lines under the capture, the second with no line feed, and fails, behind a probe that called a driver for a device the start is allowed. From that initialization's return on, through the return of the environment's stage, the release and the bring-up's return, until the stages have answered the start's asking to show its function stopped, the test allocator refuses every allocation of the process. The start returns its refusal at the environment's stage with the initialization's own result, behind a release that ran to its end; its stages were asked once to show the network function stopped, with the allocator still refusing where they answered; and its release gives, as the native log, the one line that stands in a lost log's place, since the capture's copy was refused. On every arm the polling thread's count of allocation calls reads the same where the environment's stage returned and where the stages answered: the release and the bring-up's return ask the allocator for nothing, granted or not. One arm runs with no hold of the native log, as a hosted start does, and one under a hold, with a line held ahead of the initialization.
 ///
-/// The case rejects a start that allocates infallibly anywhere in that stretch. Ahead of the environment stage's return: the capture's copy of its log, the held lines, the append of the report to the kept log, the address a failed initialization's log is read for, or the kept log's last line feed. Behind it: a release whose list of stages grows at its first push, where the arena's release completes. Each meets the refusal, which ends the child with nothing asked. It also rejects a start that calls its observer's place ahead of the arena's release, which stands ahead of the asking and where the client program reads a directory. The control arm of each pair, with an allocator that refuses nothing, keeps the report whole, behind the held line under a hold, with a line feed added where the report ended with none.
+/// The case rejects a start that allocates infallibly anywhere in that stretch. Ahead of the environment stage's return: the capture's copy of its log, the held lines, the append of the report to the kept log, the address a failed initialization's log is read for, or the kept log's last line feed. Behind it: a release whose list of stages grows at its first push, where the arena's release completes. Each meets the refusal, which ends the child with nothing asked. It rejects a reservation that is tried between the stage's return and the asking's answer and whose failure is ignored, as one at the arena's release, which the count reads. It also rejects a start that calls its observer's place ahead of the arena's release, which stands ahead of the asking and where the client program reads a directory. The control arm of each pair, with an allocator that refuses nothing, keeps the report whole, behind the held line under a hold, with a line feed added where the report ended with none.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -158,8 +179,10 @@ fn a_start_refused_every_allocation_behind_its_initialization_s_return_ends_with
             let released = Arc::new(Mutex::new(None));
             let stood = Arc::new(AtomicBool::new(false));
             let placed = Arc::new(AtomicBool::new(false));
+            let calls = Calls::default();
             let prepare = {
                 let (steps, stood) = (Arc::clone(&steps), Arc::clone(&stood));
+                let calls = Arc::clone(&calls);
                 move |script: &Script| {
                     *steps.lock().unwrap() = Some(Arc::clone(&script.counted));
                     script.fail.set(Some(bringup::Stage::Environment));
@@ -169,7 +192,7 @@ fn a_start_refused_every_allocation_behind_its_initialization_s_return_ends_with
                         let started = filled(slot, held, REPORT, FAILED, refused);
                         started.expect_err("the scripted initialization failed")
                     })));
-                    lift_at_answer(script, &stood);
+                    lift_at_answer(script, &stood, &calls);
                     Box::new(|_| {}) as Box<dyn FnMut(u64)>
                 }
             };
@@ -201,6 +224,7 @@ fn a_start_refused_every_allocation_behind_its_initialization_s_return_ends_with
             let refusing = matches!(refused, Refused::Behind(_));
             let stood = stood.load(Ordering::SeqCst);
             assert_eq!(stood, refusing, "{arm}: the refusal at the asking's return");
+            asked_nothing(&calls, &arm);
             let placed = placed.load(Ordering::SeqCst);
             assert!(
                 !placed,
@@ -342,7 +366,7 @@ fn a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_l
     });
 }
 
-/// A hosted start whose allocator refuses every allocation from its native initialization's return to the return of its asking, and whose function is not shown stopped, is contained, and its polling thread parks. In a child process of the case's own, the start runs as the start of the case above with no hold, over the fixture's live function: its command register reads bus mastering on, and the start, refused at its environment's stage, holds no port that shows it to control the function. So the stages write nothing to the function and answer the asking with their refusal, under the allocator's refusal, which the case lifts where that answer returned. The start returns contained, naming the one stage it completed; its polling thread parks with the notice of a function in reach; the stages were asked once; and the function's register reads as it stood.
+/// A hosted start whose allocator refuses every allocation from its native initialization's return to the return of its asking, and whose function is not shown stopped, is contained, and its polling thread parks. In a child process of the case's own, the start runs as the start of the case above with no hold, over the fixture's live function: its command register reads bus mastering on, and the start, refused at its environment's stage, holds no port that shows it to control the function. So the stages write nothing to the function and answer the asking with their refusal, under the allocator's refusal, which the case lifts where that answer returned. The start returns contained, naming the one stage it completed; its polling thread parks with the notice of a function in reach; the stages were asked once; the function's register reads as it stood; and the polling thread's count of allocation calls reads the same where the environment's stage returned and where the stages answered.
 ///
 /// The case rejects an asking whose refusal takes memory of the allocator, as a message on the heap does: it meets the allocator's refusal, which ends the child with the function in reach and nothing parked.
 #[cfg_attr(
@@ -356,9 +380,11 @@ fn a_start_refused_every_allocation_to_its_asking_s_return_whose_function_is_not
         harness_waits();
         let steps: Arc<Mutex<Option<Arc<Steps>>>> = Arc::default();
         let held = Arc::new(AtomicBool::new(false));
+        let calls = Calls::default();
         let (told, parked) = mpsc::channel();
         let prepare = {
             let (steps, held) = (Arc::clone(&steps), Arc::clone(&held));
+            let calls = Arc::clone(&calls);
             move |script: &Script| {
                 // The park's notice is written on the polling thread.
                 crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
@@ -370,7 +396,7 @@ fn a_start_refused_every_allocation_to_its_asking_s_return_whose_function_is_not
                     let started = filled(slot, None, REPORT, FAILED, Refused::Behind(0));
                     started.expect_err("the scripted initialization failed")
                 })));
-                lift_at_answer(script, &held);
+                lift_at_answer(script, &held, &calls);
                 Box::new(|_| {}) as Box<dyn FnMut(u64)>
             }
         };
@@ -388,14 +414,15 @@ fn a_start_refused_every_allocation_to_its_asking_s_return_whose_function_is_not
         assert_eq!(steps.clears(), 1, "the function is asked once");
         let held = held.load(Ordering::SeqCst);
         assert!(held, "the refusal at the asking's return");
+        asked_nothing(&calls, "a function that is not shown stopped");
         let left = steps.behind_asking();
         assert_eq!(left, Some(LIVE), "nothing is written to the function");
     });
 }
 
-/// A hosted start whose environment came back live and not ready asks its function with nothing asked of the allocator from the environment stage's return to the asking's answer. The environment's probe ran, so the function's bus mastering is on where the stage returns, and the release asks the claim's stop at its port's stop stage, inside the bring-up's call, behind the reading that shows whether the start controls the function. In a child process of the case's own, the start runs over the made kernel and library on a host with no guest IOMMU, which refuse the hold of the first page the library takes inside the initialization: the scripted initialization returns 0 and the environment goes back live and not ready. No port of the start holds the function, whose register reads bus mastering off. Where the environment's stage returns, the test allocator refuses every allocation of the process, and the polling thread's count of allocation calls is read; it is read again where the asking answered, ahead of the growth that reads whether the refusal still stands and of the refusal's lift. The start ends with the page hold's refusal as the environment's, its release runs the port's stop, the environment's finish and the arena's release, the function is asked once and reads as it stood, the refusal stood at the answer, and the two counts are the same.
+/// A hosted start whose environment came back live and not ready asks its function with nothing asked of the allocator from the environment stage's return to the asking's answer. The environment's probe ran, so the function's bus mastering is on where the stage returns, and the release asks the claim's stop at its port's stop stage, inside the bring-up's call, behind the reading that shows whether the start controls the function. In a child process of the case's own, the start runs over the made kernel and library on a host with no guest IOMMU, which refuse the hold of the first page the library takes inside the initialization: the scripted initialization returns 0 and the environment goes back live and not ready. No port of the start holds the function, whose register reads bus mastering off, through an access that takes no write. Where the environment's stage returns, the test allocator refuses every allocation of the process, and the polling thread's count of allocation calls is read; it is read again where the asking answered, ahead of the growth that reads whether the refusal still stands and of the refusal's lift. The start ends with the page hold's refusal as the environment's, its release runs the port's stop, the environment's finish and the arena's release, the function is asked once and reads as it stood, the refusal stood at the answer, and the two counts are the same.
 ///
-/// The case rejects a diagnostic that is formed on the heap between the stage's return and the answer, at the reading or at the stop of what the environment was allowed, which meets the refusal and ends the child; and a reservation that is tried there and whose failure is ignored, which the count reads.
+/// The case rejects a diagnostic that is formed on the heap between the stage's return and the answer, at the reading or at the stop of what the environment was allowed, which meets the refusal and ends the child; a reservation that is tried there and whose failure is ignored, which the count reads; and a stop that writes the register of a function the start is not shown to control, also where it writes what the register reads, which fails at the access.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -403,9 +430,6 @@ fn a_start_refused_every_allocation_to_its_asking_s_return_whose_function_is_not
 #[test]
 fn a_start_whose_environment_came_back_live_and_not_ready_is_asked_with_nothing_asked_of_the_allocator()
  {
-    use std::sync::atomic::AtomicUsize;
-
-    use crate::instrument::allocations;
     use crate::native::bringup::ReleaseStage;
     use crate::native::dma::DmaPolicy;
     use crate::native::pin::{PinError, PinStep};
@@ -414,8 +438,7 @@ fn a_start_whose_environment_came_back_live_and_not_ready_is_asked_with_nothing_
         harness_waits();
         let steps: Arc<Mutex<Option<Arc<Steps>>>> = Arc::default();
         let stood = Arc::new(AtomicBool::new(false));
-        // The polling thread's count of allocation calls where the environment's stage returned, and where the asking answered.
-        let calls = Arc::new([AtomicUsize::new(0), AtomicUsize::new(0)]);
+        let calls = Calls::default();
         let mut made = Made::new();
         // The second hold the start asks for is the first page its library takes inside the initialization.
         made.refuse = Some((2, libc::ENOMEM));
@@ -428,6 +451,8 @@ fn a_start_whose_environment_came_back_live_and_not_ready_is_asked_with_nothing_
                 script.made.replace(Some(made));
                 script.unheld.set(true);
                 script.function.set(Some(QUIET));
+                // The access the start claims to the register takes no write: a stop that wrote the register it was not shown to control would fail there.
+                script.unwritable.set(true);
                 let returned = Arc::clone(&calls);
                 script.at_exit.replace(Some(Box::new(move || {
                     refuse_behind(0);
@@ -485,11 +510,6 @@ fn a_start_whose_environment_came_back_live_and_not_ready_is_asked_with_nothing_
             stood.load(Ordering::SeqCst),
             "the refusal at the asking's answer"
         );
-        let [returned, answered] = [&calls[0], &calls[1]].map(|count| count.load(Ordering::SeqCst));
-        assert_ne!(returned, 0, "the premise: the environment's stage returned");
-        assert_eq!(
-            answered, returned,
-            "the polling thread's allocation calls from the stage's return to the asking's answer"
-        );
+        asked_nothing(&calls, "an environment that is live and not ready");
     });
 }

@@ -270,6 +270,8 @@ pub(super) struct Steps {
     downs: AtomicUsize,
     /// The registrations the release undid: the calls of the registration's undo that returned unregistered.
     undone: AtomicUsize,
+    /// The arenas the release gave back: the calls of the arena's release that returned complete, the kernel having taken the unmap. A release whose unmap the kernel refused returns with the mapping retained and counts as none.
+    given_back: AtomicUsize,
     /// How often a start asked the stages to show the scripted function stopped, its bus mastering off and no request of its own pending, which it owes where it ends with no stop of a port proven.
     clears: AtomicUsize,
     /// One more than the release steps recorded where a start first asked that; zero until then.
@@ -305,6 +307,11 @@ impl Steps {
     /// The registrations the release undid.
     pub(super) fn undone(&self) -> usize {
         self.undone.load(Ordering::SeqCst)
+    }
+
+    /// The arenas the release gave back: zero while an arena's release has not run, and where its unmap was refused.
+    pub(super) fn given_back(&self) -> usize {
+        self.given_back.load(Ordering::SeqCst)
     }
 
     /// The platform log of the hosted start's arena: its maps and unmaps, and the mappings that stand.
@@ -1381,6 +1388,10 @@ impl Stages<TestPlatform> for Scripted {
             overlap();
         }
         let released = arena.release();
+        if matches!(released, Ok(Released::Complete)) {
+            let given_back = &self.script.counted.given_back;
+            given_back.fetch_add(1, Ordering::SeqCst);
+        }
         if let Some(state) = self.late.take() {
             self.script.down(ReleaseStage::ReceivePool);
             state.pool().end_served();
@@ -1862,11 +1873,14 @@ fn bench(
     move || {
         let process = Process::under(latch);
         let hooks = prepare(&process);
+        let platform = TestPlatform::heap(4096);
+        // The platform's log goes to the script's counts, for a case that reads what the start's arena mapped and unmapped, and gets its room with the script's lists.
+        process.script.give_room(platform.log());
         let recording: Arc<dyn Supervisor> = process.supervisor;
         hosted::Bench {
             placed: Ok(()),
             stages: process.stages,
-            platform: TestPlatform::heap(4096),
+            platform,
             supervisor: hooks.supervisor.unwrap_or(recording),
             // The scripted stages' port has no device behind it, and a service of it calls into native libraries that never started.
             wire: hosted::runtime::Wire::Silent,
@@ -1942,6 +1956,8 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     let declared = "the test on this thread declares another ID";
     assert_eq!(caller.name(), Some(id), "{declared}");
     if is_child(id) {
+        // THE BODY RUNS IN A PROCESS OF ONE CASE ALONE, as a body of `exact_child::run` does. A marker names a case and no process: a process that inherits it and runs several cases would run the body beside them, and a body that parks a thread for good, or refuses every allocation of its process, fails the cases beside it.
+        crate::exact_child::child_only();
         report(&entered(id));
         return body();
     }
@@ -1957,6 +1973,48 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     let removed = std::fs::remove_dir_all(&root);
     assert!(credited(id, &outcome), "{id} in a fresh child: {outcome:?}");
     removed.unwrap_or_else(|error| panic!("remove {}: {error}", root.display()));
+}
+
+/// A body of [`run_in_scratch`] runs in a process of one case alone. The case starts its own test executable twice on this case, each time with the case's marker and a probe's word, under which the case calls [`run_in_scratch`] with a body that reports a word: once as the one case of its process, and once beside a second case, which a shell appends to the command line and which returns at once under another case's marker. The process of one case reports its entry and the body's word and passes. The process of two reports neither, fails this case and says on its error stream that the start belongs in a one-case child.
+///
+/// The case rejects a child's side that trusts the marker it inherits, which stands in both processes: a body that refuses every allocation of its process, or parks a thread for good, would then run beside another case.
+#[test]
+fn run_in_scratch_enters_its_body_in_a_process_of_one_case_and_in_none_of_two() {
+    use crate::exact_child::{ExactChild, Outcome, entered, report};
+    const ID: &str = "native::bringup_tests::run_in_scratch_enters_its_body_in_a_process_of_one_case_and_in_none_of_two";
+    const PROBE: &str = "KESTRIKE_SCRATCH_CHILD_PROBE";
+    const BODY: &str = "the body ran";
+    /// A case that returns at once in a process whose marker names another case.
+    const BESIDE: &str = "exact_child_tests::a_control_child";
+    if std::env::var_os(PROBE).is_some() {
+        return run_in_scratch(ID, CHILD, || report(BODY));
+    }
+    let env = [(PROBE, OsStr::new("set"))];
+    let until = || std::time::Instant::now() + CHILD;
+    let alone = ExactChild::spawn(ID, &env).expect("the process of one case starts");
+    let alone = alone.finish(until());
+    let whole = [entered(ID), BODY.to_owned()];
+    assert!(
+        matches!(&alone, Outcome::Completed { reports } if *reports == whole),
+        "alone: {alone:?}"
+    );
+    let appended = ["-c", r#"exec "$@" "$0""#, BESIDE];
+    let beside = ExactChild::spawn_under("sh", &appended, ID, &env);
+    let beside = beside.expect("the process of two cases starts");
+    let (beside, stderr) = beside.finish_observed(until());
+    let Outcome::Failed { stdout, .. } = &beside else {
+        panic!("beside a second case: {beside:?}");
+    };
+    let reported = |line: &String| line.contains("exact child: ");
+    assert!(
+        !stdout.iter().any(reported),
+        "beside a second case: {beside:?}"
+    );
+    let refusal = |line: &String| line.contains("belongs in a one-case child");
+    assert!(
+        stderr.iter().any(refusal),
+        "beside a second case: {beside:?}"
+    );
 }
 
 /// Runs `body`, then runs test `id` again in a fresh child. The child's mode-0777 `TMPDIR` triggers the scratch-base fallback under `HOME`. Tests that compare a fixture root's parent with the checked base can therefore detect a root created under `TMPDIR`.

@@ -40,7 +40,7 @@ use super::hosted::{
     within,
 };
 use crate::bind::fixture::{Live, StandInOverflow};
-use crate::bind::record_step::{RecordStep, SCRIPT, Script};
+use crate::bind::record_step::{RecordStep, SCRIPT, Script, Scripted as Outcome};
 use crate::bind::{HeldDirectory, Host, Mappings, OwnerLock, Trusted};
 use crate::net::serving::Serving;
 use crate::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
@@ -432,6 +432,8 @@ struct Scene {
     sized: Option<(u32, u32)>,
     /// What the case does on the polling thread where that thread has built its scripted process, once: the place where a case gives that thread its park's witness, or scripts what the process's stages run.
     built: Mutex<Option<Built>>,
+    /// The outcomes the case scripts for the steps of the records its starter writes, each taken by the next occurrence of its step: the ready record's steps stand ahead of the end record's.
+    records: Vec<(RecordStep, Outcome)>,
 }
 
 /// A case's act on its start's polling thread, over the scripted process that thread built ([`Scene::built`]).
@@ -1553,7 +1555,7 @@ enum Ended {
 /// this runs its body in a process of its own; a parked starter's handle
 /// is never dropped, so nothing detaches it.
 fn started_over(
-    given: Scene,
+    mut given: Scene,
     gone: bool,
     step: &'static str,
     state: &Path,
@@ -1579,6 +1581,7 @@ fn started_over(
         if gone {
             std::fs::remove_dir(&served).unwrap();
         }
+        let outcomes = std::mem::take(&mut given.records);
         let scene = Arc::new(given);
         // The polling thread's park: that thread is given its witness where it has built its process, and the witness reads the scene only while the case's start still holds it.
         let (seen, stands) = (Arc::downgrade(&scene), end.clone());
@@ -1610,7 +1613,7 @@ fn started_over(
         let at_create = Rc::new(std::cell::Cell::new(None));
         let read = Rc::clone(&at_create);
         let steps = Script {
-            outcomes: Vec::new(),
+            outcomes,
             reached: Vec::new(),
             observe: Box::new(move |step| {
                 if step == RecordStep::Create {
@@ -2202,7 +2205,7 @@ fn a_failed_start_that_stopped_no_port_clears_its_function_s_bus_mastering_once_
 )]
 #[test]
 fn a_start_whose_function_s_clear_cannot_be_shown_is_contained_and_parks_with_no_end_record() {
-    crate::exact_child::run(UNSHOWN, DEADLINE, || {
+    run_in_scratch(UNSHOWN, DEADLINE, || {
         let start = "start-fail";
         // A contained start reads no count behind its release: its starter returns on the containment's notice, ahead of the count a start that publishes an end record reads last. One whose release is held at the port's stop reads no second count either: its observer is told that the release begins only behind that stage. So such a start reads at the most the three counts ahead of its release, the first, the arena's and the environment's.
         let unread = |counts: &[Option<Free>]| counts[..(counts.len() - 1).min(3)].to_vec();
@@ -2394,7 +2397,9 @@ fn a_start_whose_function_s_clear_cannot_be_shown_is_contained_and_parks_with_no
 
 /// A served start that came up and stopped parks as a refused one does where its function is in reach. The `serve` comes up over a live function and is stopped; the port's own stop clears bus mastering and reads the clear back; the release then holds at the header pool, ahead of the undo, so no stop of the port is proven; and the start's own clear fails at its write. The ready record stands, the end record names no stage that refused and the header pool as held, the start made one attempt at its clear, and the starter parks with the runtime's notice behind that record.
 ///
-/// The case rejects a park that is decided for a refused start alone, and a rule that takes the port's own clear for the proof where the release held ahead of the undo.
+/// A second start is the control of a publication that fails. It is the same start, and the create step of its end record alone fails, behind a ready record that stands. The starter made its attempt at the end record, no end record is published, and the starter parks with the same notice: the hold is owed whatever the attempt gave.
+///
+/// The case rejects a park that is decided for a refused start alone, and a rule that takes the port's own clear for the proof where the release held ahead of the undo. The second start rejects a starter that pays its hold only behind an end record that was published, which returns here over a function in reach.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -2418,9 +2423,46 @@ fn a_served_start_that_stopped_behind_a_held_pool_and_an_unshown_clear_parks_beh
         };
         assert!(state.join("ready").exists(), "the start came up");
         assert!(parked.stood, "the end record stands at the park");
+        assert_eq!(
+            parked.creates, 2,
+            "the ready record's attempt and the end's"
+        );
         assert_eq!(parked.clears, 1, "one attempt at the clear");
         assert_eq!(parked.command, Some(QUIET), "the port's own clear");
         assert_eq!(failed_and_held(&state), ["none", "HeaderPool", "false"]);
+        let _ = std::fs::remove_dir_all(&state);
+
+        // The control of a publication that fails: the same start, whose end record's create alone fails, behind a ready record that stands. The hold is owed whatever the attempt gave.
+        let state = scratch("unshown-serve-unpublished");
+        let unpublished = Scene {
+            unwritable: true,
+            records: vec![
+                (RecordStep::Create, Outcome::Pass),
+                (RecordStep::Create, Outcome::Errno(libc::EIO)),
+            ],
+            ..Scene::default()
+        };
+        let ended = started_over(
+            unpublished,
+            false,
+            "serve",
+            &state,
+            ROUTED,
+            held_pool,
+            &counts,
+        );
+        let Ended::Parked(parked) = ended else {
+            panic!("a served start whose end record fails: the start ended in place of parking");
+        };
+        assert!(state.join("ready").exists(), "the start came up");
+        assert_eq!(parked.notice, HELD_IN_REACH, "the starter's own park");
+        assert_eq!(
+            parked.creates, 2,
+            "the ready record's attempt and the end's"
+        );
+        assert!(!parked.stood, "no end record is published");
+        assert!(!state.join("end").exists(), "no end record is published");
+        assert_eq!(parked.clears, 1, "one attempt at the clear");
         let _ = std::fs::remove_dir_all(&state);
     });
 }

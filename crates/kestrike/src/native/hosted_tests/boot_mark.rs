@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use super::super::bringup::{ReleaseStage, Stage};
 use super::super::bringup_tests::{
-    Hooks, Plant, Process, hosted_native, hosted_started, process_latch,
+    Hooks, Plant, Process, hosted_native, hosted_started, process_latch, run_in_scratch,
 };
 use super::super::dataplane_tests::{BOOT, COVERS, MOUNTS, OTHER_BOOT, host, mappings};
 use super::super::hosted::runtime::HELD_IN_REACH;
@@ -42,10 +42,13 @@ const LIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_stop_is_pro
 const HELD: &str = "native::hosted_tests::boot_mark::a_start_whose_release_holds_at_its_receive_pool_keeps_its_mark";
 const CONTAINED: &str = "native::hosted_tests::boot_mark::a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_record";
 const PARKED: &str = "native::hosted_tests::boot_mark::a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end";
+const PARKED_HELD: &str = "native::hosted_tests::boot_mark::a_start_that_parks_with_its_function_in_reach_behind_a_held_unmap_shows_no_arena_given_back";
 #[cfg(all(debug_assertions, not(loom)))]
 const REFUSED: &str = "native::hosted_tests::boot_mark::a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused";
 #[cfg(all(debug_assertions, not(loom)))]
 const REFUSED_ATTACH: &str = "native::hosted_tests::boot_mark::a_refused_attach_over_a_live_function_parks_both_its_threads_with_every_allocation_refused";
+#[cfg(all(debug_assertions, not(loom)))]
+const SWEPT: &str = "native::hosted_tests::boot_mark::a_case_whose_start_parks_leaves_no_directory_in_its_parent_s_scratch_base";
 const UNLIFTED: &str = "native::hosted_tests::boot_mark::a_start_whose_mark_is_not_lifted_ends_at_one_and_names_the_reboot";
 
 /// The mark's name in the mappings' directory.
@@ -479,9 +482,79 @@ fn a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_r
     });
 }
 
-/// A start that ends with its network function in reach keeps its mark, also behind a release that ran to its end: the environment's initialization fails, the function's clear is not shown, the release runs whole, and the start, which did not come up, is contained. Its polling thread parks with the notice of a function in reach and its starter with the contained notice, the mark stands at each park, and the state directory holds no `end` record.
+/// The thread of a start that a park's witness stands on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Thread {
+    Polling,
+    Starter,
+}
+
+/// What one thread of a start showed where it parked: the park's notice, and the mark there.
+type Park = (String, Option<Vec<u8>>);
+
+/// One `start-fail` on a site of its own, whose environment's initialization fails over a function whose clear is not shown, with `fault` as what the script plants. Each thread's park is told by a witness that names its thread. Returns the polling thread's park and the starter's, and the arenas the start's release had given back where the function answered the start's asking, by the stages' count of the releases whose unmap was taken. Asserts that the state directory holds no `end` record behind both parks.
+fn parked_in_reach(fault: Option<Plant>) -> ([Park; 2], usize) {
+    use crate::storage::device::connect::HELD as PARK;
+    let site = Arc::new(Site::new());
+    let (told, parked) = mpsc::channel();
+    let (answered, at_answer) = mpsc::channel();
+    let given = Arc::clone(&site);
+    // The start's thread parks for good, so its handle is kept and never joined.
+    let start = std::thread::spawn(move || {
+        let witness = |thread: Thread, told: mpsc::Sender<(Thread, Park)>, entry: PathBuf| {
+            Box::new(move |why: &str| {
+                let _ = told.send((thread, (why.to_owned(), held_at(&entry))));
+            })
+        };
+        let polling = witness(Thread::Polling, told.clone(), given.entry());
+        PARK.set(Some(witness(Thread::Starter, told, given.entry())));
+        let built = move |process: &Process| {
+            PARK.set(Some(polling));
+            let steps = Arc::clone(&process.script.counted);
+            let at_answer = Box::new(move || {
+                let _ = answered.send(steps.given_back());
+            });
+            process.script.at_answer.replace(Some(at_answer));
+        };
+        let unshown = Scene {
+            function: Some(0),
+            built: Mutex::new(Some(Box::new(built))),
+            ..Scene::default()
+        };
+        let script = (Stage::Environment, fault);
+        started_over(&given, &given.client.start, unshown, script, Vec::new());
+    });
+    let parks = [(); 2].map(|()| parked.recv_timeout(DEADLINE).expect("a thread parks"));
+    let of = |thread: Thread| {
+        let mut told = parks.iter().filter(|(at, _)| *at == thread);
+        let (_, park) = told.next().expect("each thread parks");
+        assert!(told.next().is_none(), "{thread:?} parks once");
+        park.clone()
+    };
+    let parks = [of(Thread::Polling), of(Thread::Starter)];
+    let given_back = at_answer.recv_timeout(DEADLINE);
+    let given_back = given_back.expect("the function answered the start's asking");
+    let end = site.client.state.join("end");
+    assert!(
+        !end.exists(),
+        "a start that did not come up has no end record"
+    );
+    assert!(!start.is_finished(), "the start ended behind its park");
+    std::mem::forget(start);
+    (parks, given_back)
+}
+
+/// The polling thread's park and the starter's of a start that is contained with its function in reach, each with the mark as the fixtures' boot lays it.
+fn parked_with_the_mark() -> [Park; 2] {
+    [
+        (HELD_IN_REACH.to_owned(), laid()),
+        (HELD_CONTAINED.to_owned(), laid()),
+    ]
+}
+
+/// A start that ends with its network function in reach keeps its mark, also behind a release that ran to its end: the environment's initialization fails, the function's clear is not shown, the release runs whole, and the start, which did not come up, is contained. Its polling thread parks with the notice of a function in reach and its starter with the contained notice, each told by its own thread's witness, the mark stands at each park, and the state directory holds no `end` record. That the release ran to its end is read where the function answered the asking: the stages had by then given the start's arena back, its unmap taken.
 ///
-/// The case rejects a start that lifts its mark wherever its release ran to its end: the process a service manager's stop timeout then ends would leave no mark, and the boot's next start would map its arena. It rejects a start that publishes an end record for a start that did not come up, and one whose starter parks with the polling thread's notice in place of the containment's.
+/// The case rejects a start that lifts its mark wherever its release ran to its end: the process a service manager's stop timeout then ends would leave no mark, and the boot's next start would map its arena. It rejects a start that publishes an end record for a start that did not come up, and one whose starter parks with the polling thread's notice in place of the containment's. The case below is the control of its reading of the release.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
@@ -489,47 +562,37 @@ fn a_start_contained_at_its_port_s_refused_stop_parks_with_its_mark_and_no_end_r
 #[test]
 fn a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end()
  {
-    crate::exact_child::run(PARKED, DEADLINE, || {
-        let site = Arc::new(Site::new());
-        let (told, parked) = mpsc::channel();
-        let given = Arc::clone(&site);
-        // The start's thread parks for good, so its handle is kept and never joined.
-        let start = std::thread::spawn(move || {
-            let witness = |told: mpsc::Sender<(String, Option<Vec<u8>>)>, entry: PathBuf| {
-                Box::new(move |why: &str| {
-                    let _ = told.send((why.to_owned(), held_at(&entry)));
-                })
-            };
-            let polling = witness(told.clone(), given.entry());
-            crate::storage::device::connect::HELD.set(Some(witness(told, given.entry())));
-            let built = move |_: &Process| {
-                crate::storage::device::connect::HELD.set(Some(polling));
-            };
-            let unshown = Scene {
-                function: Some(0),
-                built: Mutex::new(Some(Box::new(built))),
-                ..Scene::default()
-            };
-            let script = (Stage::Environment, None);
-            started_over(&given, &given.client.start, unshown, script, Vec::new());
-        });
-        let mut parks = [(); 2].map(|()| parked.recv_timeout(DEADLINE).expect("a thread parks"));
-        parks.sort();
-        let [(contained, behind), (in_reach, at)] = parks;
-        assert_eq!(in_reach, HELD_IN_REACH, "the polling thread's park");
-        assert_eq!(contained, HELD_CONTAINED, "the starter's park");
-        assert_eq!((at, behind), (laid(), laid()), "the mark at each park");
-        let end = site.client.state.join("end");
-        assert!(
-            !end.exists(),
-            "a start that did not come up has no end record"
+    run_in_scratch(PARKED, DEADLINE, || {
+        let (parks, given_back) = parked_in_reach(None);
+        assert_eq!(
+            parks,
+            parked_with_the_mark(),
+            "the polling thread's park and the starter's"
         );
-        assert!(!start.is_finished(), "the start ended behind its park");
-        std::mem::forget(start);
-        // The parked threads keep the case's site to the end of their process, so the site's directories are removed here.
-        for kept in [&site.client.root, &site.root] {
-            let _ = std::fs::remove_dir_all(kept);
-        }
+        assert_eq!(
+            given_back, 1,
+            "the arena's unmap ahead of the asking's answer"
+        );
+    });
+}
+
+/// The control of the case above: a start whose arena's unmap is refused parks as that one does, and its arena stands mapped. The environment's initialization fails over the same function, and the release is held at the arena. Each thread parks with the notice the case above reads, the mark stands at each park, and the state directory holds no `end` record; where the function answered the asking, the stages had given no arena back.
+///
+/// The case rejects a reading of a release that ran to its end by what a held release gives as well: the two notices, the two marks and the absent record. Each of them stands here beside an arena that was not given back.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_parks_with_its_function_in_reach_behind_a_held_unmap_shows_no_arena_given_back() {
+    run_in_scratch(PARKED_HELD, DEADLINE, || {
+        let (parks, given_back) = parked_in_reach(Some(Plant::Unmappable));
+        assert_eq!(
+            parks,
+            parked_with_the_mark(),
+            "it parks as a start does whose release ran to its end"
+        );
+        assert_eq!(given_back, 0, "a held unmap gives no arena back");
     });
 }
 
@@ -560,14 +623,16 @@ fn notice(why: &str) -> usize {
     }
 }
 
-/// Runs a `start-fail` through the program's own admission and its guarded start, over a function that no port of the start holds and whose register reads bus mastering on, with `script` as the stage that refuses and what the script plants. `armed` runs on the polling thread where it has built its scripted process, and sets the place at which the case refuses every allocation of the process; the refusal then stands until both threads have parked. The start's function answers that it is not shown stopped, so the start is contained. Asserts what the claim of such a start is: the polling thread parks with the notice of a function in reach and the starter with the contained notice; the polling thread's count of allocation calls is the same where the refusal was set, where its asking returned and where it parked; none of the starter's requests was refused, and each one it made under the refusal would have been; the function was asked once and reads as it stood; the mark stands; and no `end` record does.
+/// Runs a `start-fail` through the program's own admission and its guarded start, over a function that no port of the start holds and whose register reads bus mastering on, with `script` as the stage that refuses and what the script plants. `armed` runs on the polling thread where it has built its scripted process, and sets the place at which the case refuses every allocation of the process; the refusal then stands until both threads have parked. The start's function answers that it is not shown stopped, so the start is contained. Asserts what the claim of such a start is: the polling thread parks with the notice of a function in reach and the starter with the contained notice; the polling thread's count of allocation calls is the same where the refusal was set, where its asking returned and where it parked; none of the starter's requests was refused, and each one it made under the refusal would have been; the function was asked once and reads as it stood; the mark stands; and no `end` record does. `whole` says what the release gave back by then, read from the stages' record of their release steps and from the platform of the start's arena: with it, the release ran to its end ahead of the asking, the arena given back and no range of it left mapped; without it, the release is held at its port's stop, with no release step of the stages recorded, so no finish of the environment, no arena given back, no unmap taken, and the arena mapped.
 #[cfg(all(debug_assertions, not(loom)))]
 fn parks_under_a_refusal(
     script: (Stage, Option<Plant>),
     armed: impl FnOnce(&Process, Box<dyn FnMut()>) + Send + 'static,
+    whole: bool,
 ) {
     use crate::instrument::{allocations, refusals, refuse_behind, refuse_every};
     use crate::storage::device::connect::HELD as PARK;
+    use crate::storage::test_platform::Op;
     const ORDER: Ordering = Ordering::SeqCst;
     let site = Arc::new(Site::new());
     let parks = Arc::new(Parks::default());
@@ -636,6 +701,25 @@ fn parks_under_a_refusal(
         Some(LIVE),
         "nothing is written to the function"
     );
+    // What the release gave back: the release steps the stages recorded, the arenas they gave back, the unmaps the arena's platform took and the ranges of the arena that stand mapped.
+    let memory = steps.memory();
+    let (downs, given_back) = (steps.read().1, steps.given_back());
+    let (unmaps, live) = (memory.calls(Op::Unmap).len(), memory.live());
+    if whole {
+        assert_eq!(
+            steps.asked_at(),
+            Some(downs),
+            "the release ran to its end ahead of the asking"
+        );
+        assert_eq!((given_back, live), (1, 0), "the arena is given back");
+    } else {
+        assert_eq!(
+            (downs, given_back, unmaps),
+            (0, 0, 0),
+            "the release is held at the port's stop: no finish and no unmap"
+        );
+        assert_ne!(live, 0, "the arena stands mapped");
+    }
     assert_eq!(held_at(&site.entry()), laid(), "the mark stands");
     let end = site.client.state.join("end");
     assert!(
@@ -644,13 +728,9 @@ fn parks_under_a_refusal(
     );
     assert!(!start.is_finished(), "the start ended behind its park");
     std::mem::forget(start);
-    // The parked threads keep the case's site to the end of their process, so the site's directories are removed here.
-    for kept in [&site.client.root, &site.root] {
-        let _ = std::fs::remove_dir_all(kept);
-    }
 }
 
-/// A failed start whose network function is not shown stopped parks both its threads with nothing asked of the allocator, and publishes no end record. The function is in reach of memory from the environment's native initialization on, so an allocation that fails ends the process over a device that can still write the memory the process hands back. In a child process of the case's own, a `start-fail` runs as [`parks_under_a_refusal`] runs it. The scripted environment's stage has the test allocator refuse every allocation of the process and refuses the start as a failed initialization. The polling thread releases, asks its function once, is answered that the function is not shown stopped, tells the containment and parks; the starter returns on the containment's notice and parks.
+/// A failed start whose network function is not shown stopped parks both its threads with nothing asked of the allocator, and publishes no end record. The function is in reach of memory from the environment's native initialization on, so an allocation that fails ends the process over a device that can still write the memory the process hands back. In a child process of the case's own, a `start-fail` runs as [`parks_under_a_refusal`] runs it. The scripted environment's stage has the test allocator refuse every allocation of the process and refuses the start as a failed initialization. The polling thread releases, asks its function once, is answered that the function is not shown stopped, tells the containment and parks; the starter returns on the containment's notice and parks. The release ran to its end ahead of the asking: the arena was given back and no range of it stands mapped.
 ///
 /// The case rejects a polling thread that arms its starter's hold for such a start: it then boxes its refusal and copies the release's list, and the starter publishes an end record, each of which meets the refusal and ends the child. It rejects a reservation on either thread that is tried and whose failure is ignored, which the counts read.
 #[cfg(all(debug_assertions, not(loom)))]
@@ -660,7 +740,7 @@ fn parks_under_a_refusal(
 )]
 #[test]
 fn a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused() {
-    crate::exact_child::run(REFUSED, DEADLINE, || {
+    run_in_scratch(REFUSED, DEADLINE, || {
         let armed = |process: &Process, mut refuse: Box<dyn FnMut()>| {
             let initialization = Box::new(move |_: &_| {
                 refuse();
@@ -668,13 +748,13 @@ fn a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocat
             });
             process.script.initialization.replace(Some(initialization));
         };
-        parks_under_a_refusal((Stage::Environment, None), armed);
+        parks_under_a_refusal((Stage::Environment, None), armed, true);
     });
 }
 
-/// A start whose port's attach is refused over a function that is not shown stopped parks both its threads with nothing asked of the allocator from the attach's refusal on. Behind a refused attach the release's first stage is the caller's own stop, which stands ahead of the stop of the function, and the client program's observer reads its second count where it is told that the release begins: the hugepage count's directory names, a map's inserts and a copy, each asked of the allocator with the function in reach. In a child process of the case's own, a `start-fail` runs as [`parks_under_a_refusal`] runs it, with the setup granted: the scripted attach has the test allocator refuse every allocation of the process where it refuses, for a port whose identity the environment does not show. The release asks the function once, inside its port's stop stage, is answered that the function is not shown stopped and is held there; the polling thread tells the containment and parks, and the starter parks.
+/// A start whose port's attach is refused over a function that is not shown stopped parks both its threads with nothing asked of the allocator from the attach's refusal on. Behind a refused attach the release's first stage is the caller's own stop, which stands ahead of the stop of the function, and the client program's observer reads its second count where it is told that the release begins: the hugepage count's directory names, a map's inserts and a copy, each asked of the allocator with the function in reach. In a child process of the case's own, a `start-fail` runs as [`parks_under_a_refusal`] runs it, with the setup granted: the scripted attach has the test allocator refuse every allocation of the process where it refuses, for a port whose identity the environment does not show. The release asks the function once, inside its port's stop stage, is answered that the function is not shown stopped and is held there, with the refusal standing through both parks: the polling thread tells the containment and parks, and the starter parks. Nothing is given back under a function in reach: the stages record no release step, so the environment is not finished, and the arena's platform took no unmap and holds the arena mapped.
 ///
-/// The case rejects a caller's stage that tells its observer of the release ahead of the port's stop for a start that did not come up: the second count meets the refusal and ends the child with the function in reach and nothing parked.
+/// The case rejects a caller's stage that tells its observer of the release ahead of the port's stop for a start that did not come up: the second count meets the refusal and ends the child with the function in reach and nothing parked. It rejects a port's stop stage that forms its claim's refusal on the heap, which ends the child the same way, and a release that goes on to the environment's finish or the arena's unmap behind a stop that is not shown.
 #[cfg(all(debug_assertions, not(loom)))]
 #[cfg_attr(
     miri,
@@ -682,12 +762,61 @@ fn a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocat
 )]
 #[test]
 fn a_refused_attach_over_a_live_function_parks_both_its_threads_with_every_allocation_refused() {
-    crate::exact_child::run(REFUSED_ATTACH, DEADLINE, || {
+    run_in_scratch(REFUSED_ATTACH, DEADLINE, || {
         let armed = |process: &Process, refuse: Box<dyn FnMut()>| {
             process.script.at_refused_attach.replace(Some(refuse));
         };
         let identity = Some(Plant::Attach(PortError::Identity));
-        parks_under_a_refusal((Stage::PortAttach, identity), armed);
+        parks_under_a_refusal((Stage::PortAttach, identity), armed, false);
+    });
+}
+
+/// A case whose start parks leaves no directory in its parent's scratch base. A parked thread never drops what it holds: the scripted process's function and host directories, which its case cannot name, stay where the child made them. So each such case runs its start in a child whose scratch base is a directory of that child's own, which the case's parent removes once it has reaped the child ([`run_in_scratch`]). In a child process of this case's own, whose scratch base holds nothing else, each of those cases runs as its parent's side, on a thread that bears its name: it makes its child's directory under this base, runs its child there and removes the directory. Behind each of them the base holds no entry.
+///
+/// The case rejects a parked case that runs its child over its parent's own scratch base, as a plain child of one case does: the directories of the parked threads then outlive that child in the base.
+#[cfg(all(debug_assertions, not(loom)))]
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_case_whose_start_parks_leaves_no_directory_in_its_parent_s_scratch_base() {
+    run_in_scratch(SWEPT, 6 * DEADLINE, || {
+        let base = crate::bind::fixture::temp_base();
+        let stands = || {
+            let entries = std::fs::read_dir(&base).expect("the case's own scratch base");
+            let names = entries.map(|entry| entry.expect("an entry of the base").file_name());
+            names.collect::<Vec<_>>()
+        };
+        assert_eq!(stands(), [""; 0], "premise: the base holds nothing else");
+        let cases: [(&str, fn()); 5] = [
+            (
+                PARKED,
+                a_start_that_parks_with_its_function_in_reach_keeps_its_mark_behind_a_release_that_ran_to_its_end,
+            ),
+            (
+                PARKED_HELD,
+                a_start_that_parks_with_its_function_in_reach_behind_a_held_unmap_shows_no_arena_given_back,
+            ),
+            (
+                REFUSED,
+                a_failed_start_over_a_live_function_parks_both_its_threads_with_every_allocation_refused,
+            ),
+            (
+                REFUSED_ATTACH,
+                a_refused_attach_over_a_live_function_parks_both_its_threads_with_every_allocation_refused,
+            ),
+            (
+                super::UNSHOWN,
+                super::a_start_whose_function_s_clear_cannot_be_shown_is_contained_and_parks_with_no_end_record,
+            ),
+        ];
+        for (id, case) in cases {
+            let named = std::thread::Builder::new().name(id.to_owned());
+            let ran = named.spawn(case).expect("a thread of the case's name");
+            assert!(ran.join().is_ok(), "{id}: the case over this base");
+            assert_eq!(stands(), [""; 0], "{id}: what its child left in this base");
+        }
     });
 }
 
