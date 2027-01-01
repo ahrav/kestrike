@@ -146,17 +146,22 @@ fn settled(content: &str) -> String {
     ANCHOR.replace_all(&ended, " ").into_owned()
 }
 
-/// `judged` returns `content` without each line that is a mark of a figure by [`marks`]. Such a line names how the
-/// figure below it came about, and a page shows nothing of it. Every other comment stays.
-pub(super) fn judged(content: &str) -> Cow<'_, str> {
+/// `judged` returns `content` with no line that is a mark of a figure by [`marks`]. Such a line names how the
+/// figure below it came about, and a page shows nothing of it. Where `numbered` is true a blank line stands in
+/// its place, so every line keeps its number. Where it is false the line goes, so a header below a mark stands
+/// on the third line, where its readers look for it. Every other comment stays.
+pub(super) fn judged(content: &str, numbered: bool) -> Cow<'_, str> {
     let taken = marks(content);
     if taken.is_empty() {
         return content.into();
     }
     let lines = content.split_inclusive('\n').enumerate();
     lines
-        .filter(|(at, _)| !taken.contains(at))
-        .map(|(_, line)| line)
+        .map(|(at, line)| match taken.contains(&at) {
+            true if numbered => &line[line.trim_end_matches(['\r', '\n']).len()..],
+            true => "",
+            false => line,
+        })
         .collect()
 }
 
@@ -178,7 +183,7 @@ pub(super) fn judged(content: &str) -> Cow<'_, str> {
 /// `stated_effect` returns the fault of [`decoded`] and of [`plainly`]; [`decoded`] runs only when
 /// `RISKY` misses `content`, and on [`settled`] only when it also misses the decoded form.
 pub fn stated_effect(content: &str) -> Result<Option<Effect>, Refusal> {
-    let content = &*judged(content);
+    let content = &*judged(content, false);
     if RISKY.is_match(content)
         || RISKY.is_match(&decoded(content, false)?)
         || RISKY.is_match(&decoded(&settled(content), false)?)
@@ -406,7 +411,7 @@ pub fn routed<'f>(
     alarm: &Text,
     files: impl IntoIterator<Item = &'f Text>,
 ) -> Result<BTreeSet<Text>, Refusal> {
-    let content = &*judged(content);
+    let content = &*judged(content, true);
     let (lines, read, plain) = read_lines(content)?;
     let Some(id) = alarm.to_str().filter(|_| plain && is_slug(alarm)) else {
         return Ok(files.into_iter().cloned().collect());
