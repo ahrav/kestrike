@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 65 |
+| Revision | 66 |
 | Status | DRAFT |
 | Outcome | A shard that needs only a standby keeps serving without one, in a named state. For a fresh need the loop counts the owner as lost; the need does not show whether the shard is served. The census admits each once the cap is raised or an entry is released by its recorded rule; no entry is evicted. A shard whose candidates fail another of the planner's checks then reads that blocker, which the full census had masked, and the procedure the Verification row names for that blocker takes it from there. A shard whose enrollment names no blocker shows its host-side blocker where it has one, which the full census had masked as well, and the procedure step 3's Deviation opens for that blocker takes it from there. A shard whose owner reads lost and that the raise leaves `Protected` with `QuorumUnreachable` goes by the procedure step 3's Deviation opens for that blocker. |
 | Applies to / excludes | A zone whose standby census lists `population_cap` shards; a cap below the zone's shard count, configured or left there by a shard that an edit added behind the unit's start; and a census that is full under a cap at or above the directory's shard count, where `cap_below` reads null because entries of shards the directory does not list hold places (step 3). Excludes a shard with a slot that cannot attach ([RB-attach-slots](RB-attach-slots.md)). |
@@ -400,9 +400,9 @@
   applies to a stopped unit, a failed clock wait and a standing hold as well as to the restore for a positive final
   fence count. If any part differs or cannot be checked, overwrite nothing and issue no start or restart. Record the
   withheld restore and escalate to `{escalation_owner}`. The Target proof's copy stands in a directory that is no
-  parent directory of `{config}`. Then, once `date -u +%s` on `{reconciler_host}`
-  reads 2 or more above the changes of `{config}` and of each parent directory of its path
-  (`sudo stat -c '%Z' --` on each), `sudo systemctl restart kestrike-reconciler`. The wait keeps the edit two whole
+  parent directory of `{config}`. Then wait until `date -u +%s` on `{reconciler_host}` reads 2 or more above the
+  changes of `{config}` and of each parent directory of its path (`sudo stat -c '%Z' --` on each), and give no restart
+  yet. The wait keeps the edit two whole
   seconds below the new run's start, which the comparison of
   [RB-control-plane step 2](RB-control-plane.md#step-2-confirm-static-behavior-during-a-control-plane-outage)
   asks of a change that it counts as ahead of the start. After the wait, with or without a rename, keep the unit's
@@ -416,28 +416,15 @@
   put-back, its releases and its escalation. For
   `active` under another `InvocationID`, give no restart and escalate to `{escalation_owner}`. A start after a rename
   may have loaded the edit; in the no-proposal form a start may already have taken the directory's current shard count
-  from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. On a
-  pass that renamed a proposed file, where that reply reads `inactive` or `failed`, do not restart the unit and do not
-  start it here. `{oncall}` first identifies that file at `{config}`, puts the Target proof's kept copy back with its
-  recorded owner, group and mode, and shows `{config}` equal to the copy. Keep the unit's lock from the clear read of
-  its holds until then. If the lock was released before the restore, take it again and read the holds anew. Where a
-  hold then stands, act as this Action states for a hold and make no referral. Where the lock is not taken, do not
-  restore. Behind the copy shown equal, `{oncall}` releases the unit's lock (`exec 8<&-`), releases `{directory_lock}`
-  and resumes the dispatch from the stop this step set, without waiting for a document. Then `{oncall}` writes the
-  record into `{evidence_store}`. It names `{oncall}` and `{approver}`. It holds the previous and the proposed
-  `population_cap` setting, each as a value or an absence. It holds the unit's state and `InvocationID` and the read
-  of its holds, with their times, and the fence count if it was read. It holds the restore and its comparison, the
-  times of the releases and of the resumption, and the words that this step gave no restart and no start. If a start
-  may have read the edit, record that doubt, do not call the raise withdrawn and escalate to `{escalation_owner}`. If
-  the copy holds no `population_cap`, record that absence, and that a start of the copy takes the directory's shard
-  count. If the restore cannot be shown, or a start of the copy would itself change the cap in force, record that this
-  exit clears no start. Only behind the shown restore, the releases and the record, refer the stopped unit to
-  [RB-control-plane](RB-control-plane.md) step 3, which decides by its exit status within the limit that the Deviation
-  states for each unit referred. Each start behind
-  the previous
-  file put back takes the same wait, ahead of its read of the unit's holds. Where the clock does not read so behind
-  `sleep 10`, put the previous file back, start nothing and escalate to `{escalation_owner}`. If the state reply
-  cannot be read, shows the proved run `active` with a `Job` that is not empty, or shows a state other than `active`,
+  from the unchanged configuration. Do not treat the different active run as stopped or the raise as withdrawn. Where
+  that reply reads `inactive` or `failed`, with or without a rename, give no restart and no start here: take the
+  Deviation's case that opens "The unit is inactive or failed before the restart", which holds the put-back, the
+  releases, the record and the referral. Only behind the matching `active` reply, and a count that reads 0 with
+  `part.flags.store` `true`, give the restart: `sudo systemctl restart kestrike-reconciler`. Each start behind the
+  previous file put back takes the same wait, ahead of its read of the unit's holds. Where the clock does not read so
+  behind `sleep 10`, put the previous file back, start nothing and escalate to `{escalation_owner}`. If the state
+  reply cannot be read, shows the proved run `active` with a `Job` that is not empty, or shows a state other than
+  `active`,
   `inactive` and `failed`, as for a unit between two runs, give
   no restart and no start. Before the rename, remove the proposed file if one was made. After the rename, first
   identify this pass's install under the unit's lock. If it differs or cannot be read, overwrite nothing. Otherwise
@@ -709,7 +696,8 @@
   ahead of the rename over `{config}`:
   the time of the read, or of the last try at the lock where it was not taken; any readable file condition
   that stood as a hold; the words that in this step no rename over `{config}`
-  and no restart followed and that the proposed file was removed; each `hold` line that stands, as read, or
+  and no restart followed, and "no proposal written" or that the proposed file was removed, whichever happened; each
+  `hold` line that stands, as read, or
   the words that `{hold_file}` could not be read or that the lock was not taken, with the holder listing from step
   R1's Action; and the escalation where
   this step makes one. For the pre-rename state or `InvocationID` mismatch: both replies as read with their times, the
