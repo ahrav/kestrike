@@ -33,8 +33,8 @@ A change that sets a row to `open` again leaves its three receipts beside the
 ledger, as the record of the commit that they name; the next credit takes them
 out.
 
-Limit: the admission of this tree reads no receipt, so it notices neither a
-wrong one nor a deleted one.
+Limit: at the freeze commit the admission read no receipt, so it noticed
+neither a wrong one nor a deleted one.
 
 **`formal/project.yaml` pins the same commit and another build of the judge.**
 Its `commit` was `dbee3ba01443cd20daa2788bdaa2d5b55b6e7398`, which the owners
@@ -43,9 +43,10 @@ older commit than the ledgers beside it would let a reader take a verdict on
 that commit for one on this tree. Its `judge_builds` line named a build whose
 sha256 begins `ea3cdb37` and names
 `sha256:b19b286f6e32af94e3b05195b25d0a0662371273954be10f546526b2be2af6d4`, the
-build that read this tree at exit 0. Reason: the judge's own rule is that a
-check by a build which the file does not pin is no verdict, and no host that
-reads the tree has the former build. Both name themselves `formal 0.1.0` for
+build that validated `formal/ledger.json` at exit 0 while that file held no
+property. Reason: the judge's own rule is that a
+check by a build which the file does not pin is no verdict, and no host at
+hand had the former build. Both name themselves `formal 0.1.0` for
 `aarch64-unknown-linux-gnu`. The new one is built by `rustc 1.99.0` and states
 no release of the plugin whose crate it comes from. What else parts the two
 builds was not established.
@@ -56,12 +57,11 @@ page that says "The pinned commit is
 verdict in the entry of 2026-12-28 there, that the pinned commit "holds neither
 module": the freeze commit holds `quint/suffix.qnt` and `quint/attempt.qnt`.
 The other causes of that entry were read on the former build. One check with
-the new build gave no verdict either. It ran on the module `attempt` of
-`quint/attempt.qnt`, through a wrapper that sets the model's bound and with a
-witness of its own, since the target itself can not run unchanged on
-this tree.
-It ended after 17 seconds with `tool-failure`: that build starts `quint verify`
-and names no backend, so Quint 0.33.0 takes Apalache 0.62.1, which refused the
+the new build gave no verdict either. It was adapted from an
+earlier form of the target, of 12 steps: it ran on the module `attempt` of
+`quint/attempt.qnt`, through a wrapper that sets the model's bound, and with
+another witness than the one that the target names now. It ended after 17
+seconds with `tool-failure`: that build starts `quint verify` and names no backend, so Quint 0.33.0 takes Apalache 0.62.1, which refused the
 model ahead of any search, since a string that it is handed is longer than the
 20,000,000 characters it reads. The other model was not run with the new build.
 `formal/ledger.json` held no property when that build validated it. Its two
