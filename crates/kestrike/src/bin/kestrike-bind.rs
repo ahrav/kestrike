@@ -2026,7 +2026,8 @@ fn kernel_slip(fault: &KernelFault, arguments: &Arguments) -> Option<Slip> {
             ),
             format!(
                 "run kestrike-bind in the host's own mount namespace, where \
-                 /proc/sys/kernel/osrelease reads the running release, {again}"
+                 /proc/sys/kernel/osrelease reads the running release, on a kernel and under a \
+                 system call policy that admit openat2, {again}"
             ),
         ),
         KernelFault::Release { running, approved } => Slip::of(
@@ -4855,6 +4856,7 @@ mod tests {
                 &[
                     "host's own mount namespace",
                     "where /proc/sys/kernel/osrelease reads the running release",
+                    "on a kernel and under a system call policy that admit openat2",
                 ],
             ),
             (

@@ -10292,8 +10292,8 @@ fn a_lookup_through_a_descriptor_link_is_refused_on_the_kernel_s_word() {
 /// `NotFound` as absence reads none. The rule makes one `openat2` call for an entry that stands under `proc`, a
 /// second for one that both lookups find absent, and none for the asset tag, which reads under each answer: an
 /// entry under `sys` is not opened, for the reason `Host::shown` states. A name of two components that is not
-/// absolute and is absent with each name above it passes behind three calls, one for each component and the
-/// last for `.` from the working directory, where the probe's walk up such a name ends.
+/// absolute and is absent with each name above it passes behind three calls, one for the name, one for the name
+/// above it and the last for `.` from the working directory, where the probe's walk up such a name ends.
 ///
 /// The rows of a refusing answer on the boot ID cannot tell that answer from an absence, since the plain lookup
 /// finds the boot ID under either reading. So each such answer is also given for an absent name, on the rule's
@@ -10458,7 +10458,7 @@ fn an_entry_under_proc_whose_lookup_the_kernel_does_not_vouch_for_counts_as_cove
                 fs::symlink_metadata(nowhere.parent().unwrap()).is_err(),
                 "premise: the working directory holds no entry of the first name"
             );
-            let memory = File::open("/proc/self/mem").unwrap();
+            let memory = File::open("/proc/self/mem").expect("this process's memory");
             let here = (Word::from(libc::AT_FDCWD).cast_unsigned(), *b".\0");
             let (mut asked, mut last) = (0, (0, [0; 2]));
             let probed = super::fixture::answered(
