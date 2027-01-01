@@ -8556,7 +8556,11 @@ fn a_keep_cut_at_any_sync_beside_an_earlier_kept_store_never_lets_that_store_be_
 #[test]
 fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_and_keeps_the_marker()
  {
-    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    // The marker reads as no mount point, so the refusal under this reader is the side entry's, in `names`.
+    let unknown = |root: &std::fs::File| match root.metadata()?.is_dir() {
+        true => Err(std::io::ErrorKind::Unsupported.into()),
+        false => Ok(false),
+    };
     let sides = [
         (owner::KEPT, "the kept soak-store"),
         ("soak-store.removed", "the removed soak-store"),
@@ -8597,7 +8601,11 @@ fn a_side_entry_that_is_a_mount_point_or_no_directory_refuses_the_marker_s_read_
 /// A draw's read of the marker holds the entry at the live name to the rule of the side entries. A live store that is a mount point, or whose mount state does not read, refuses the read whether or not the marker holds its identity, since a mount covers the directory the marker may name. Read as a directory that is no mount point, the live store reads as named where the marker holds its identity and as unnamed where it holds another, and the marker stands in both.
 #[test]
 fn a_live_store_that_is_a_mount_point_refuses_a_draw_s_read_of_the_marker() {
-    let unknown = |_: &std::fs::File| Err(std::io::ErrorKind::Unsupported.into());
+    // The marker reads as no mount point, so the refusal under this reader is the live store's, in `names`.
+    let unknown = |root: &std::fs::File| match root.metadata()?.is_dir() {
+        true => Err(std::io::ErrorKind::Unsupported.into()),
+        false => Ok(false),
+    };
     let scratch = Scratch::new();
     let dir = scratch.path();
     let live = dir.join(crate::soak::STORE_DIR);
