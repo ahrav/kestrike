@@ -86,10 +86,12 @@ one shard on them
 
 The same hold bounds a build that, some time behind a host's restart, takes out the owners that the host stands by
 for. The gate stops the wave once such an owner has been out for longer than one observation window, so the build
-stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. A host
-states its `health` unhealthy where an owner on it, with a standby on another host, holds or stays silent past the
-restart grace: count those statements and not the owners that are out. A standby whose detector reads three of them
-or more nominates no owner on a statement alone. A host that fell silent can still be nominated, unless that
+stands by then on each host restarted ahead of it: with a fault 300 seconds behind the restart, on four hosts. Count
+the hosts that declare themselves unhealthy, not the owners that are out. A held or grace-expired process for a synced
+owned shard with a remote standby can turn its host unhealthy. A role that the agent knows as taken over on its own
+nomination does not count until the agent has seen it serve, or the role is lost. At one observer, three different
+hosts with a declaration standing, its own among them, turn declared evidence gray, and probes of hosts alone cannot
+nominate on that. A host that fell silent can still be nominated, unless the observer's
 detector suspects itself: during that dwell it makes no new nomination. An earlier nomination that is still current
 at the loop can start a fence, and once the attach is ended the fence can finish without it. A takeover still
 requires the marks. With the hold kept 400 seconds behind the first restart it stood on one host in

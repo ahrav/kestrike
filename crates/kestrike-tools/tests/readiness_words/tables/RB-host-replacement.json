@@ -877,7 +877,7 @@
   {"case": "a_committed_host_change_keeps_the_old_hosts_instance_running_until_each_release",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"step": "1", "field": "Precondition"}],
-   "in": ["Ahead of the drain look at step 4's last round of checks, one for each shard that the host owns now or has handed off ahead of this drain. Hold point 5 of the serving check over that whole round: the oldest seal that it needs can still be inside the age that the check admits at the stop, behind the later seals, the last reads of the records and the checks of the other shards. The seals of the shards overlap, so add no spans up. Where the site cannot show it, start no drain and escalate to `{escalation_owner}`."]},
+   "in": ["Ahead of the drain look at step 4's last round of checks, one for each shard that the host owns now or has handed off ahead of this drain. Hold point 5 of the serving check over that whole round: the oldest seal that it needs can still be inside the age that the check admits at the stop, behind the later seals, the last reads of the records and the checks of the other shards. The seal intervals of different shards can overlap: do not sum them as a mandatory duration of the round. Where the site cannot show it, start no drain and escalate to `{escalation_owner}`."]},
   {"case": "a_committed_host_change_keeps_the_old_hosts_instance_running_until_each_release",
    "document": "docs/runbooks/failover/RB-host-replacement.md",
    "region": [{"step": "4"}, {"after": "**Action:**"}, {"before": "- **Expected invariant:**"}],

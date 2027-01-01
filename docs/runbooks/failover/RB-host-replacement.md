@@ -82,7 +82,8 @@
   step 4's last round of checks, one for each shard that the host owns now or has handed off ahead of this drain. Hold
   point 5 of the serving check over that whole round: the oldest seal that it needs can still be inside the age that
   the check admits at the stop, behind the later seals, the last reads of the records and the checks of the other
-  shards. The seals of the shards overlap, so add no spans up. Where the site cannot show it, start no drain and
+  shards. The seal intervals of different shards can overlap: do not sum them as a mandatory duration of the round.
+  Where the site cannot show it, start no drain and
   escalate to `{escalation_owner}`.
 - **Target proof:** the host's number and instance in `{directory_file}`, and the proof
   [editing the directory file](README.md#editing-the-directory-file) asks, in which the file's `zone` is
