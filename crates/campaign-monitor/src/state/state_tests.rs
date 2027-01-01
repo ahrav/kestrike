@@ -1583,6 +1583,66 @@ fn a_signal_keeps_its_selection_and_its_search_when_a_poll_changes_its_key() {
     }
 }
 
+/// One job has two findings of its children, in two failure groups, and a
+/// third group names another job. The signal of the second group is selected,
+/// opened and returned to, or left by a search that selects the third. Two
+/// polls each add a finding to that group, which changes the key of its
+/// signal, and the second brings a group that sorts ahead; or the second of
+/// them takes the group away. Rejects the first group as its successor, since
+/// both name the one job, and the saved row for a group that is there.
+#[test]
+fn a_failure_group_s_signal_is_followed_to_its_own_group_alone() {
+    let (child, other) = (format!("{}-0001-b", id(1)), format!("{}-0001", id(3)));
+    let shown = |findings: usize| {
+        let mut second = vec![child.clone()];
+        second.extend((1..findings).map(|n| format!("{}-000{n}", id(2))));
+        let mut third = group("violation", "02cc", std::slice::from_ref(&other));
+        third["profiles"] = json!(["q"]);
+        let mut groups = vec![
+            group("violation", "02aa", &[format!("{}-0001-a", id(1))]),
+            group("violation", "02bb", &second),
+            third,
+        ];
+        if findings == 0 {
+            groups.remove(1);
+        }
+        if findings == 3 {
+            let mut ahead = group("violation", "02dd", &[format!("{}-0009", id(3))]);
+            ahead["profiles"] = json!(["o"]);
+            groups.push(ahead);
+        }
+        let jobs = (1..4).map(|n| settled(n, "p", "violation")).collect();
+        with_groups(jobs, groups)
+    };
+    for (polls, wanted) in [([2, 3], &child), ([2, 0], &other)] {
+        for route in ["selection", "return", "search"] {
+            let mut app = Monitor::new();
+            app.feed(shown(1), Duration::ZERO);
+            app.tab = Tab::Signals;
+            app.select(1);
+            if route == "return" {
+                press(&mut app, KeyCode::Enter);
+            }
+            if route == "search" {
+                press(&mut app, KeyCode::Char('/'));
+                keys(&mut app, "in q");
+                assert_eq!(app.selected(), 2);
+            }
+            for findings in polls {
+                app.feed(shown(findings), Duration::ZERO);
+            }
+            if route == "return" {
+                control(&mut app, 'o');
+            }
+            if route == "search" {
+                press(&mut app, KeyCode::Esc);
+            }
+            let selected = &app.signals()[app.selected()];
+            assert_eq!(&selected.subjects[0], wanted, "{route}, {polls:?}");
+        }
+    }
+}
+
 #[test]
 fn n_on_the_last_matching_row_wraps_to_the_first_match() {
     let mut app = profiles(5);

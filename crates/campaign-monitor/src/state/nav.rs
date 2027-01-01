@@ -134,7 +134,7 @@ impl App {
     /// Gives `mark` the key that its signal has in the snapshot shown, where
     /// `before` is the snapshot that `mark` was last resolved against. A mark
     /// on another tab stays as it is, and so does one whose signal kept its
-    /// key, is gone, or names no job to find it by.
+    /// key, is gone, or names nothing to find it by.
     pub(super) fn follow(&self, tab: Tab, mark: &mut Mark, before: Option<&Derived>) {
         let (Some(d), Some(before), Some(key)) = (self.derived(), before, &mark.identity) else {
             return;
@@ -146,10 +146,10 @@ impl App {
         let Some(old) = keys.iter().position(|row| row == key) else {
             return;
         };
-        let detector = before.signals[old].detector;
+        let signal = &before.signals[old];
         let jobs = before.named[old].iter();
         let jobs = jobs.map(|&job| &before.snapshot.jobs[job].id);
-        if let Some(row) = d.successor(detector, jobs) {
+        if let Some(row) = d.successor(signal.detector, &signal.subjects, jobs) {
             mark.identity = self.identity(tab, row).map(str::to_owned);
         }
     }

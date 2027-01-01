@@ -49,9 +49,13 @@ pub(crate) enum Target {
         build: String,
         variant: String,
     },
-    /// A signal, by [`Signal::key`], which can change with its subjects,
+    /// A signal, by [`Signal::key`], which can change with its `subjects`,
     /// and its detector.
-    Signal { key: String, detector: &'static str },
+    Signal {
+        key: String,
+        detector: &'static str,
+        subjects: Vec<String>,
+    },
     /// A failure group, by [`crate::snapshot::FailureGroup::key`].
     Group { key: String },
 }
@@ -110,14 +114,15 @@ impl App {
 
     /// Resolves the active focus and every focus on the back stack against
     /// the snapshot shown. Each snapshot that is shown has to pass through
-    /// here: where a signal's key is gone, the jobs of the last match choose
-    /// the row that takes its place.
+    /// here: where a signal's key is gone, the jobs of the last match, or the
+    /// findings of a failure group, choose the row that takes its place.
     ///
     /// At most `2 * BACK_DEPTH + 1` focuses are resolved. A match copies its
-    /// job ids. A signal whose key is gone first marks each focused job
-    /// once, in a mask over the snapshot's jobs, so no focused job is looked
-    /// up again at each signal. The jobs that its detector's signals name
-    /// are still read, each signal's list once, up to the first marked job.
+    /// job ids and its subjects. A signal whose key is gone first marks each
+    /// focused job once, in a mask over the snapshot's jobs, so no focused job
+    /// is looked up again at each signal. The jobs that its detector's signals
+    /// name are still read, each signal's list once, up to the first marked
+    /// job.
     pub(super) fn refocus_all(&mut self) {
         let mut active = self.focus.take();
         let mut back = std::mem::take(&mut self.back);
@@ -132,24 +137,29 @@ impl App {
     }
 
     /// Resolves `focus` against the snapshot shown: its jobs, the label of a
-    /// signal or a group, and a signal's key. Where a signal's key is gone, the
-    /// first row of its detector that names one of the jobs of the last
-    /// match takes its place; where none does, the focus keeps its key, its
-    /// label and its jobs.
+    /// signal or a group, and a signal's key. Where a signal's key is gone, its
+    /// [successor](Derived::successor) by the last match takes its place; where
+    /// there is none, the focus keeps its key, its label and its jobs.
     fn refocus(&self, focus: &mut Focus) {
         let Some(d) = self.derived() else {
             return;
         };
-        if let Target::Signal { key, detector } = &mut focus.target {
+        if let Target::Signal {
+            key,
+            detector,
+            subjects,
+        } = &mut focus.target
+        {
             let keys = &d.keys[Tab::Signals.index()];
             let row = keys
                 .iter()
                 .position(|row| row == key)
-                .or_else(|| d.successor(detector, &focus.jobs));
+                .or_else(|| d.successor(detector, subjects, &focus.jobs));
             let Some(row) = row else {
                 return;
             };
             key.clone_from(&keys[row]);
+            subjects.clone_from(&d.signals[row].subjects);
             focus.label.clone_from(&d.signals[row].title);
         }
         if let Target::Group { key } = &focus.target {
@@ -267,6 +277,7 @@ impl App {
                     Target::Signal {
                         key: d.keys[Tab::Signals.index()][selected].clone(),
                         detector: signal.detector,
+                        subjects: signal.subjects.clone(),
                     },
                 )
             }),

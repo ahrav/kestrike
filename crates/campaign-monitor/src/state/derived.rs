@@ -318,18 +318,27 @@ impl Derived {
 
     /// The row that takes the place of a signal whose key is gone: a key
     /// changes with the subjects of its signal, so it is the first row of the
-    /// same `detector` that names one of its `jobs`.
+    /// same `detector` that names one of its `jobs`. A job can have findings in
+    /// several failure groups, and a finding stands in one, so the signal of a
+    /// group is found by its `subjects`, the findings of the group, alone.
     pub(crate) fn successor<'a>(
         &self,
         detector: &str,
+        subjects: &[String],
         jobs: impl IntoIterator<Item = &'a String>,
     ) -> Option<usize> {
         let jobs = self.job_mask(jobs);
+        let findings: Option<BTreeSet<&String>> =
+            (detector == "failure-group").then(|| subjects.iter().collect());
         self.signals
             .iter()
             .zip(&self.named)
             .position(|(signal, named)| {
-                signal.detector == detector && named.iter().any(|&job| jobs[job])
+                signal.detector == detector
+                    && match &findings {
+                        Some(findings) => signal.subjects.iter().any(|id| findings.contains(id)),
+                        None => named.iter().any(|&job| jobs[job]),
+                    }
             })
     }
 
