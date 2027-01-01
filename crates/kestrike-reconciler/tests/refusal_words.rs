@@ -516,7 +516,7 @@ fn each_word_that_loads_the_files_states_the_rule_a_slip_failed_in_one_line() {
             "zone configuration refused: Bounds(Zero(Window)): `owner.window` must be above 0",
         ),
     ];
-    let directory: [(Edit, &str); 6] = [
+    let directory: [(Edit, &str); 7] = [
         (
             host("host", json!(0)),
             "host 0: expected a host number above 0",
@@ -532,6 +532,13 @@ fn each_word_that_loads_the_files_states_the_rule_a_slip_failed_in_one_line() {
             "the state of host 11: expected `active`, `draining` or `retired`",
         ),
         (
+            Box::new(|directory| {
+                directory["disks"] =
+                    json!([{"host": 11, "volume": "vol-0", "reach": "attched", "units": 1}]);
+            }),
+            "the reach of a disk of host 11: expected `instance` or `attached`",
+        ),
+        (
             Box::new(|directory| directory["shards"] = json!([])),
             "`shards` lists no shard, and a configuration with no `population_cap` takes the count of `shards` \
              as its census cap, which must be above 0",
@@ -540,7 +547,8 @@ fn each_word_that_loads_the_files_states_the_rule_a_slip_failed_in_one_line() {
     let scratch = Scratch::new("refusal-rules");
     let listed = scratch.path().join("directory.json");
     let mut held = 0;
-    let mut hold = |config: &Path, line: &str| {
+    let mut hold = |config: &Path, place: &str, cause: &str| {
+        let line = format!("{place}{cause}");
         let expected = format!("kestrike-reconciler: {}: {line}\n", config.display());
         for word in ["init", "run", "verdict", "sealed", "report"] {
             assert_eq!(
@@ -551,22 +559,25 @@ fn each_word_that_loads_the_files_states_the_rule_a_slip_failed_in_one_line() {
             held += 1;
         }
         assert!(!line.starts_with("expected "), "{line}");
+        // The cause is the program's own text. The paths ahead of it are the scratch directory's, whose
+        // name the host gives, so they are held by the comparison above and not scanned.
         for word in ["invalid type", "invalid value", "unknown variant"] {
-            assert!(!expected.contains(word), "{expected}");
+            assert!(!cause.contains(word), "{cause}");
         }
     };
     for (edit, line) in configuration {
-        hold(&scratch.config(|config| edit(config)), line);
+        hold(&scratch.config(|config| edit(config)), "", line);
     }
     let config = scratch.config(|_| {});
     for (edit, cause) in directory {
         scratch.directory(|directory| edit(directory));
         hold(
             &config,
-            &format!("directory file: {}: {cause}", listed.display()),
+            &format!("directory file: {}: ", listed.display()),
+            cause,
         );
     }
-    assert_eq!(held, 80);
+    assert_eq!(held, 85);
 }
 
 /// `run` over a configuration whose state directory does not stand names `init`, as its line over an empty
