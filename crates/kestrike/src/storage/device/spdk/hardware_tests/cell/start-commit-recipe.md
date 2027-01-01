@@ -249,6 +249,12 @@ of `cell/mod.rs`. `ahead` is named by `cell/peer.rs`, `cell/peer_tests.rs` and o
 `cell/shipped.rs`, `cell/shipped_tests.rs` and the same case of `cell/loads_tests.rs`. No file names
 `memory_tests` or `peer_tests`. Each of those lines stands in a body of the macro: the files beside the five
 hold their items in it, and the case of `cell/loads_tests.rs` stands in a body of its own.
+`cell/medium.rs`, the device of a rig with no volume attached, stands whole in the macro in the same way: it
+reads the two root slots through the recovery's `probe` and that function's answer `Probe`, and the start
+commit's recovery holds neither. Of the cell's Rust files the `mod` line of `cell/mod.rs` alone names `medium`
+as a module's path. Beside it, the hardware tests name the module in two imports, of
+`hardware_tests/gated/damage.rs` and `hardware_tests/gated/damage_tests.rs`. The start tree holds
+no module `gated`, so it compiles `medium` empty and no line of it names the module.
 `cell/arrival_tests.rs` stands whole in the macro in the same way, so that the cell start
 scan reads the file's cases as items and credits the one start among them to the crate's spawner. Its macro
 `over` is defined in `cell/mod.rs`, under `cfg(test)`: the test selector admits no macro's definition among the
@@ -299,7 +305,8 @@ The case `binding_tests::the_soak_items_the_start_commit_lacks_stand_behind_the_
 `cell/device.rs`, six in `cell/device_tests.rs`, one in `cell/exercise_tests.rs`, one in
 `cell/holds_tests/gone.rs`, one in `cell/journal_tests.rs`, one in `cell/lent.rs`, two in
 `cell/loads_tests.rs`, three in `cell/measure.rs`, two in `cell/measure_steps_tests.rs`, five in
-`cell/measure_tests.rs`, one in `cell/memory.rs`, one in `cell/memory_tests.rs`, two in `cell/merge_tests.rs`,
+`cell/measure_tests.rs`, one in `cell/medium.rs`, one in
+`cell/memory.rs`, one in `cell/memory_tests.rs`, two in `cell/merge_tests.rs`,
 ten in `cell/owner_tests.rs`, one in `cell/owner_tests/program_lock.rs`, one in `cell/owner_tests/reach.rs`,
 one in `cell/owners.rs`, one in `cell/owners_tests.rs`, one in `cell/peer.rs`, one in `cell/peer_tests.rs`, one
 in `cell/phases.rs`, seven in `cell/phases_tests.rs`, two in `cell/plan_tests/composed/fragments_tests.rs`,

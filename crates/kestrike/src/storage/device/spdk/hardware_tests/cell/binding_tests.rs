@@ -422,7 +422,7 @@ fn the_soak_scan_reads_single_paths_and_brace_grouped_imports() {
     );
 }
 
-/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit` and `hold_full`; the suffix limits' `rest_ns`; the `Disk` methods `long_write`, `service_waits` and `statistics_handle`; the volume config's `payload_parts`, behind any receiver, and its `kept_bytes`; the crate's `KeptBytes` and `Rest` by their paths; the body checker's module and `HEADER_TAG_LEN`; the host plan's `tests`, `sizing` and `planned_shape` and the host's `config`; the owner's `MAINTAIN_PASS_` constants by their path; `History(`, a publication's refusal with its shortage; the volume's `cpus_tests`; the calls `seat_current`, `lend_ahead`, `certify_to`, `capture_key_pair`, `index_key_pair`, `invalidate_sparing`, `rest_until_certified` and `returning`; the members `lends_checked`, `rx_drawn` and `filling_slots`; the simulated drive's `Unwind::Pushed`; the volume config's `shared_tails`; the calls `capture_walk`, `push_captured` and `drop_pending`; the spawner's `executable_blocks` by its path; and the volume fixture's `arena_classed`. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. The walk finds no listed item: outside the two binding files, the files under `binding/` and the bodies of `head_form`, no text of the cell names one, since a tree whose start form builds leaves no line out.
+/// In `cell`, a direct reference to an item of `HEAD_ONLY` belongs in a `head_form` macro body, a binding form or a file under `binding/`. The walk reads the binding cases as it reads every other file of the cell: the listed texts they hold stand in literals, which the walk blanks. The list holds the volume's `write_members`, `write_join`, `checkpoint_run`, `stage_unit_run` and `UnitDone::Written`; the watermark members `apart_units`, `read_units` and `spare_rights`; the attach shape and the queue grant, with the driver config's `queue_pairs` and the identify data's `queue` and `grant`; the platform's `lock_program`, with the arena's `platform` and the test platform's `LockProgram`; a path into the module `io2`; the crate's `DmaObserved`; the volume's `waiting_runs` and `ring`; the `Disk` methods `ring`, `submit_write_list` and `write_lane`; the gate double's `with_medium_open`; the host plan's `keeping`; the volume config's `best_fit` and `hold_full`; the suffix limits' `rest_ns`; the `Disk` methods `long_write`, `service_waits` and `statistics_handle`; the volume config's `payload_parts`, behind any receiver, and its `kept_bytes`; the crate's `KeptBytes` and `Rest` by their paths; the body checker's module and `HEADER_TAG_LEN`; the host plan's `tests`, `sizing` and `planned_shape` and the host's `config`; the owner's `MAINTAIN_PASS_` constants by their path; `History(`, a publication's refusal with its shortage; the volume's `cpus_tests`; the calls `seat_current`, `lend_ahead`, `certify_to`, `capture_key_pair`, `index_key_pair`, `invalidate_sparing`, `rest_until_certified` and `returning`; the members `lends_checked`, `rx_drawn` and `filling_slots`; the simulated drive's `Unwind::Pushed`; the volume config's `shared_tails`; the calls `capture_walk`, `push_captured` and `drop_pending`; the spawner's `executable_blocks` by its path; the volume fixture's `arena_classed`; and the recovery's `Probe` by its variants `Probe::Decoded` and `Probe::Read`, with its `probe` called by its path. The case reads the listed texts alone: a file that names an unlisted item the start commit lacks passes it, and only a build of the start form refuses that file. No text tells the two members `kind`, of the recorded NVMe entry and of the attach facts, from the cell's own `kind` members: they stand in no row, and a build of the start form is what holds them. Nor does a text tell a call of the recovery's `probe` behind an import from the cell's own functions of that name. The walk finds no listed item: outside the two binding files, the files under `binding/` and the bodies of `head_form`, no text of the cell names one, since a tree whose start form builds leaves no line out.
 #[test]
 fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file() {
     let held = outside_head_form(concat!(
@@ -685,6 +685,19 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
             "let arena = arena_classed((8, 262_144), (1, 16_384));\n".to_owned(),
             "arena_classed",
         ),
+        (
+            "let whole = matches!(probed, Probe::Decoded(Ok(_)));\n".to_owned(),
+            "Probe::Decoded",
+        ),
+        (
+            "let wider = matches!(probed, Probe::Read(_));\n".to_owned(),
+            "Probe::Read",
+        ),
+        (
+            "let probed = crate::storage::recovery::probe(crc, area, &block, slot, false);\n"
+                .to_owned(),
+            "recovery::probe(",
+        ),
     ];
     for (source, item) in direct {
         assert_eq!(head_only(&source), [item], "{source}");
@@ -784,7 +797,7 @@ fn the_run_s_volume_items_the_start_commit_lacks_stand_behind_the_binding_file()
     }
 }
 
-const HEAD_ONLY: [&str; 67] = [
+const HEAD_ONLY: [&str; 70] = [
     ".write_members",
     ".write_join =",
     "volume.write_join",
@@ -852,6 +865,9 @@ const HEAD_ONLY: [&str; 67] = [
     ".drop_pending(",
     "exact_child::executable_blocks",
     "arena_classed",
+    "Probe::Decoded",
+    "Probe::Read",
+    "recovery::probe(",
 ];
 
 /// `head_only` returns the `HEAD_ONLY` items in `source` outside comments, literal text and `head_form` bodies. An item that ends in ` =` counts as an assignment unless a second `=` follows it.
@@ -1075,6 +1091,7 @@ fn the_soak_items_the_start_commit_lacks_stand_behind_the_binding_file() {
         ("measure.rs".to_owned(), 3),
         ("measure_steps_tests.rs".to_owned(), 2),
         ("measure_tests.rs".to_owned(), 5),
+        ("medium.rs".to_owned(), 1),
         ("memory.rs".to_owned(), 1),
         ("memory_tests.rs".to_owned(), 1),
         ("merge_tests.rs".to_owned(), 2),

@@ -8,6 +8,7 @@
 //! - ONE-COMMAND: a command is submitted behind the terminal of the one ahead of it, so a command that did not end
 //!   is the medium's last.
 
+super::binding::head_form! {
 use std::time::Instant;
 
 use super::owner::{CellRig, Cut, variant};
@@ -198,4 +199,5 @@ fn ending(terminal: &Terminal<'_>) -> String {
         } => format!("failed {failure:?} {status:?}"),
         other => variant(other),
     }
+}
 }
