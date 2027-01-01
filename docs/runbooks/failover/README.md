@@ -2067,7 +2067,14 @@ Parts 4 and 5 send standard error to `$refusal`, a new file of the operator's ow
 counts, each of the lines with one fixed opening. Where `mktemp` gives no such file, leave the part out and stop.
 
 - `candidate` 1: the line names the failed check or the refusal, with a line and a column, a field's name or a number
-  of the file, and copies no text of a key. Read `$refusal`, record the line and remove the file.
+  of the file, and copies no text of a key. Such a line is the program's first line in the capture: print the
+  program's first line where it opens so, with
+  `grep -a -m 1 '^kestrike-reconciler: ' -- "$refusal" | grep -a '^kestrike-reconciler: candidate '`, which shows
+  that line or nothing and no other line of the file, whether or not a line of `sudo` stands ahead of it. Where
+  it shows nothing, the counted line stands behind the program's first line, where an earlier build can print a
+  text of the file that `{config}` names: print no line of the file, keep `$refusal` unread, and take the rule of
+  the last case below with its fixed label `diagnostic withheld`. Where it shows the line, read it and record
+  it, and only then remove `$refusal`, with its other lines unread.
 - `unknown command` 1: the executable holds no command of that name, so it read no file and put nothing in place.
   Record the exit status and the counts, remove `$refusal` unread, and escalate.
 - `expected` 1: the executable refused the words of the command line ahead of every read, for a word that is missing,
@@ -2080,13 +2087,15 @@ counts, each of the lines with one fixed opening. Where `mktemp` gives no such f
   it shows the line, read it: it names the first word the executable refused, by
   the usage's name for it and its place, as
   ``expected `--sha256` behind the value of `--candidate`, where another word stands``. An executable built
-  before that naming prints one sentence for the whole command there. With another count than 1, print no line of
-  the file. Record the exit status, the counts and the line read, and remove `$refusal` with its other lines unread.
-  Correct a slip in a new run of the parts. A word that the usage of `--help` does not name is one that this build
-  does not take: escalate.
+  before that naming prints one sentence for the whole command there.
   Where the count is 1 and the command shows nothing, the counted line stands behind the program's first line,
   where an earlier build can print a text of the file that `{config}` names: print no line of the file, keep
   `$refusal` unread, and take the rule of the last case below with its fixed label `diagnostic withheld`.
+  With another count than 1, print no line of
+  the file. Behind a line read, or behind another count than 1, record the exit status, the counts and the line
+  read, and only then remove `$refusal` with its other lines unread.
+  Correct a slip in a new run of the parts. A word that the usage of `--help` does not name is one that this build
+  does not take: escalate.
 - `standard output` 1, by a fourth count that an exit 1 of part 5 asks for,
   `grep -c '^kestrike-reconciler: standard output: ' -- "$refusal"`: `install` put the file in place, and standard
   output refused its report. The line copies no text of a key: read it. It names the installed file, the kept copy

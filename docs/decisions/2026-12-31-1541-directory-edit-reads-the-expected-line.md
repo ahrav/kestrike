@@ -53,3 +53,13 @@ line's end in it, and so a line with this opening behind its first line,
 with a text of the file in it. Such a line counts 1 and is not the
 program's first line: the operator's command prints nothing for it, and
 the capture is withheld.
+
+The one `candidate` line. The branch of the same procedure for a count
+of exactly 1 for `candidate` had the operator read `$refusal` whole, as
+it stood before this change. It now reads by the same form: the
+program's first line in the capture where that line opens with
+`kestrike-reconciler: candidate `, and where the command prints nothing
+the capture takes the rule of the withheld diagnostic. In both branches
+the file is removed only behind a line read or a count other than 1,
+never ahead of the branch that keeps it. One procedure cannot read one
+of its two lines by the first line and the other whole.
