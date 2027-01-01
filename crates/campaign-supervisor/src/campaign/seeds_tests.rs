@@ -7187,7 +7187,7 @@ fn a_replay_returns_once_the_thread_that_read_its_standard_error_has_ended() {
         "premise: a process of the worker left the pen with the standard error open"
     );
     assert!(
-        !left || kept >= Some(Duration::from_secs(1)),
+        kept.map_or(!left, |kept| kept >= Duration::from_secs(1)),
         "the replay returned before the thread that read its standard error had ended"
     );
 }

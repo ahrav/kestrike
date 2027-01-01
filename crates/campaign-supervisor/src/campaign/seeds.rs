@@ -957,11 +957,12 @@ const ERRORS_WAIT: Duration = Duration::from_secs(1);
 /// thread, and nothing would order that detach ahead of the thread's end.
 fn error_line(reader: std::thread::JoinHandle<String>) -> String {
     const POLL: Duration = Duration::from_millis(1);
-    let deadline = Instant::now() + ERRORS_WAIT;
+    let begun = Instant::now();
+    let deadline = begun + ERRORS_WAIT;
     while !reader.is_finished() {
         if Instant::now() >= deadline {
             #[cfg(test)]
-            KEPT_BEHIND.set(Some((deadline - ERRORS_WAIT).elapsed()));
+            KEPT_BEHIND.set(Some(begun.elapsed()));
             keep_late(reader);
             return String::new();
         }
