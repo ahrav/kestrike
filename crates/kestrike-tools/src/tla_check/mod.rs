@@ -39,8 +39,7 @@ pub use configuration::{
     unchecked, uncommented, words,
 };
 pub use definitions::{
-    Definition, Definitions, definitions, identifiers, names, reached, safety, safety_conjuncts,
-    unquoted,
+    Definition, Definitions, definitions, identifiers, names, reached, safety, unquoted,
 };
 pub use error::Error;
 pub use kill::{kill_basis, module_lines, read_definitions};

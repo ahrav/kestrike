@@ -151,27 +151,7 @@ pub fn judge(
     let files = batch_files(planned.len());
     let run = check_run(evidence, profile, planned.len())?;
     check_provenance(evidence, &run, revision)?;
-    let entries = match member(&run, "runs")? {
-        Value::Array(entries) => entries.clone(),
-        _ => return Err(Error::Type("the run record's runs is no list".to_owned())),
-    };
-    check_batch_files(evidence, profile, &files[..entries.len()])?;
-    let workers = member(&run, "workers")?;
-    let mut recorded = Vec::new();
-    for (at, entry) in entries.iter().enumerate() {
-        let read = read_batch(evidence, expected, &planned[at], &files[at], entry, workers);
-        recorded.push(located(read, at + 1, files.len())?);
-    }
-    let codes: Vec<Option<u64>> = recorded.iter().map(|(code, _)| Some(*code)).collect();
-    if let Some(stopped) = check_stop(&run, &codes, profile, files.len())? {
-        return Err(Error::Refusal(stopped));
-    }
-    if member(&run, "complete")? != &Value::Bool(true) {
-        return Err(tool_failure(format!(
-            "the {profile} run record is not marked complete: the lane stopped before its last \
-             batch exited"
-        )));
-    }
+    let recorded = recorded_batches(evidence, expected, &planned, &files, profile, &run)?;
     let version = match member(record, "version")? {
         Value::String(version) => version.clone(),
         _ => {
@@ -191,6 +171,45 @@ pub fn judge(
     }
     results.sort_by(|(left, _), (right, _)| left.cmp(right));
     Ok(results)
+}
+
+/// `recorded_batches` returns the exit code and the output text of each batch of the run that `run` records:
+/// every one of `planned`, in the files of `files`, with no other batch's file beside them.
+///
+/// # Errors
+///
+/// The first refusal of [`check_batch_files`], [`read_batch`] and [`check_stop`], and a tool failure for a
+/// record that is not marked complete.
+pub(super) fn recorded_batches(
+    evidence: &Evidence,
+    expected: &Declaration,
+    planned: &[Vec<String>],
+    files: &[BatchFiles],
+    profile: &str,
+    run: &Value,
+) -> Result<Vec<(u64, String)>, Error> {
+    let entries = match member(run, "runs")? {
+        Value::Array(entries) => entries.clone(),
+        _ => return Err(Error::Type("the run record's runs is no list".to_owned())),
+    };
+    check_batch_files(evidence, profile, &files[..entries.len()])?;
+    let workers = member(run, "workers")?;
+    let mut recorded = Vec::new();
+    for (at, entry) in entries.iter().enumerate() {
+        let read = read_batch(evidence, expected, &planned[at], &files[at], entry, workers);
+        recorded.push(located(read, at + 1, files.len())?);
+    }
+    let codes: Vec<Option<u64>> = recorded.iter().map(|(code, _)| Some(*code)).collect();
+    if let Some(stopped) = check_stop(run, &codes, profile, files.len())? {
+        return Err(Error::Refusal(stopped));
+    }
+    if member(run, "complete")? != &Value::Bool(true) {
+        return Err(tool_failure(format!(
+            "the {profile} run record is not marked complete: the lane stopped before its last \
+             batch exited"
+        )));
+    }
+    Ok(recorded)
 }
 
 fn check_build(evidence: &Evidence, listed: &Built, files: &BatchFiles) -> Result<(), Error> {
@@ -214,7 +233,11 @@ fn check_build(evidence: &Evidence, listed: &Built, files: &BatchFiles) -> Resul
 
 /// `located` strips every trailing `.` from a refusal's reason and appends the batch's place,
 /// `number` of `count`; the refusal keeps its code and completion.
-fn located<T>(outcome: Result<T, Error>, number: usize, count: usize) -> Result<T, Error> {
+pub(super) fn located<T>(
+    outcome: Result<T, Error>,
+    number: usize,
+    count: usize,
+) -> Result<T, Error> {
     outcome.map_err(|error| match error {
         Error::Refusal(refusal) => {
             let reason = refusal.reason().trim_end_matches('.');
@@ -542,4 +565,4 @@ pub fn receipt(
 
 #[cfg(test)]
 #[path = "judge_tests.rs"]
-mod tests;
+pub(crate) mod tests;

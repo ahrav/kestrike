@@ -20,7 +20,7 @@ use super::hunks::{Hunk, line_changes, named_bounds, path_hunks};
 use super::inventory::{INVENTORY, inventory_changes, inventory_text};
 use super::models::{TLC, dropped, listed, model, quint, tla};
 use super::patterns::{ASSERT, Pattern, rust_budgets, timeouts};
-use super::statements::{Changed, emptied};
+use super::statements::{Changed, KANI, emptied, fewer};
 use super::tree::{directory, files};
 use super::{Change, Class, Failure, Finding, Shown};
 
@@ -95,6 +95,7 @@ fn findings(environ: &Environ, base: &str, head: &str) -> Result<Vec<Finding>, F
     let mut checked = diffed.clone();
     checked.extend(&models);
     checked.extend(stated.then_some(TLC));
+    checked.extend(paths.contains(&KANI).then_some(KANI));
     for path in std::iter::once(INVENTORY).chain(TIMEOUT_FILES) {
         if !checked.contains(&path) {
             checked.push(path);
@@ -160,6 +161,13 @@ fn findings(environ: &Environ, base: &str, head: &str) -> Result<Vec<Finding>, F
             change,
         }));
     };
+    if paths.contains(&KANI) {
+        let texts = blob_texts(
+            environ,
+            &[format!("{base}:{KANI}"), format!("{head}:{KANI}")],
+        )?;
+        push(KANI, fewer(&texts[0], &texts[1])?);
+    }
     for path in TIMEOUT_FILES.iter().filter(|path| paths.contains(path)) {
         let changes = hunks_of(path);
         push(
@@ -209,7 +217,7 @@ fn models_emptied(
     for (path, pair) in paths.iter().zip(texts.chunks(2)) {
         let changes = match *path {
             TLC => dropped(&old, &new),
-            path if path.ends_with(".tla") => tla(&pair[0], &pair[1], &named),
+            path if path.ends_with(".tla") => tla(path, &pair[0], &pair[1], &named)?,
             _ => quint(&pair[0], &pair[1]),
         };
         found.extend(changes.into_iter().map(|change| Finding {

@@ -222,7 +222,14 @@ pub(crate) fn command(
             };
             derive_document(top, &evidence, &revision, &profile)
         }
-        Command::Counts => Ok(Done::Exit(counts(top, &evidence()?)?.into_bytes(), 0)),
+        Command::Counts => {
+            let counted = counts(top, &evidence()?)?;
+            let (left, declared) = counted.left;
+            let note = (left > 0).then(|| {
+                format!("{left} of the {declared} declared harnesses did not run here and are not printed")
+            });
+            Ok(Done::Judged(counted.member.into_bytes(), 0, note))
+        }
         Command::Compare => {
             let (text, code) = compare(top, &evidence()?)?;
             Ok(Done::Exit(text.into_bytes(), code))
@@ -281,7 +288,8 @@ pub(crate) fn command(
 
 enum Done {
     Exit(Vec<u8>, u8),
-    /// A judgment's report line, its code and the reason a refused judgment writes on standard error.
+    /// A report, its code and the words that standard error takes: the reason of a refused judgment, or what
+    /// a report of `counts` leaves out.
     Judged(Vec<u8>, u8, Option<String>),
 }
 

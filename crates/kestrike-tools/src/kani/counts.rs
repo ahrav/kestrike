@@ -1,73 +1,120 @@
-//! The count of checks of each harness, read from the terse output of a run: the numbers that the
-//! declaration's `checks` member holds.
+//! The count of checks of each harness that one whole run measured: the numbers that the declaration's
+//! `checks` member holds.
 
-use super::declaration::declaration_with_unlisted;
-use super::evidence::{Entry, Evidence};
-use super::is_batch_file;
-use super::output::{blocks, summaries};
-use crate::genmc::refusal::{Error, tool_failure};
-use crate::json::Integer;
 use std::path::Path;
 
-/// The output of a comparison's run under the CBMC arguments, the arguments of the lane's own runs.
-const COMPARED: &str = "compare-with.txt";
+use super::RUN_RECORD;
+use super::compare::compared_run;
+use super::declaration::{Declaration, batch_files, batches, declaration_with_unlisted};
+use super::evidence::{Entry, Evidence};
+use super::judge::{located, recorded_batches};
+use super::output::{HarnessResult, judge_batch};
+use super::run::check_run;
+use crate::genmc::refusal::{Error, lookup, tool_failure};
+use crate::json::{self, Value};
+use crate::text::Text;
 
-/// `counts` prints the `checks` member of the declaration under `top`, a harness a line, with the count
-/// that a run recorded in `evidence` reports in place of the stored one. It reads the batch outputs of the
-/// lane `kani` and the output of `kani-compare` under the CBMC arguments, also where the run's judgment
-/// refused a count.
+/// The command and the output of a comparison's run under the CBMC arguments, the arguments of the lane's
+/// own runs.
+const COMPARED: [&str; 2] = ["compare-with.argv", "compare-with.txt"];
+
+/// The counts of the harnesses that a run measured.
+#[derive(Debug)]
+pub struct Counted {
+    /// The `checks` member with the measured harnesses alone, one a line.
+    pub member: String,
+    /// How many declared harnesses the run did not measure, and how many are declared.
+    pub left: (usize, usize),
+}
+
+/// `counts` reads the counts of one whole run in `evidence`: a run of the lane `kani`, by its run record, or
+/// the run of `kani-compare` under the CBMC arguments, by its command and exit. The run passes each check of
+/// the judge that reads its output, but the one of the stored counts, so a run that this one check refused
+/// gives its counts. It does not say at which revision the run was made.
 ///
 /// # Errors
 ///
-/// `counts` propagates the errors of the declaration's reader, of the evidence's reads and of [`blocks`]
-/// and [`summaries`]. It gives a tool failure for evidence with no such output, for an output that is not
-/// UTF-8, for a harness the declaration lacks and for a harness without one check summary or with a failed
-/// check.
-pub fn counts(top: &Path, evidence: &Path) -> Result<String, Error> {
-    let expected = declaration_with_unlisted(top)?;
-    let evidence = Evidence::new(evidence);
-    let mut counted = expected.harnesses;
-    let mut read = false;
-    let mut names = evidence.names()?;
-    names.sort();
-    for name in names.iter().filter_map(|name| name.to_str()) {
-        if name != COMPARED && !(is_batch_file(name) && name.ends_with(".txt")) {
-            continue;
-        }
-        let Some(entry) = evidence.file(name)? else {
-            continue;
-        };
-        let Entry::File { bytes, .. } = &*entry else {
-            continue;
-        };
-        let text = std::str::from_utf8(bytes)
-            .map_err(|error| tool_failure(format!("{name} is not UTF-8: {error}")))?;
-        for (harness, lines) in blocks(text)?.found {
-            let checks = summaries(&lines, "failed", &harness, "check summary")?;
-            let &[[0, total, ..]] = checks.as_slice() else {
-                return Err(tool_failure(format!(
-                    "{harness} has no one summary of checks that all hold in {name}"
-                )));
-            };
-            let Some(declared) = counted.get_mut(&harness) else {
-                return Err(tool_failure(format!(
-                    "{name} reports {harness}, which the declaration lacks"
-                )));
-            };
-            declared.checks = Some(Integer::from(total));
-            read = true;
-        }
+/// `counts` gives a tool failure for evidence with neither record or with both, and propagates the errors of
+/// the declaration's reader, of the run's or the comparison's records and of [`judge_batch`].
+pub fn counts(top: &Path, evidence: &Path) -> Result<Counted, Error> {
+    let mut expected = declaration_with_unlisted(top)?;
+    for harness in expected.harnesses.values_mut() {
+        harness.checks = None;
     }
-    if !read {
-        return Err(tool_failure(
-            "the evidence holds no result of a Kani run".to_owned(),
-        ));
-    }
-    let lines: Vec<String> = counted
+    let held = Evidence::new(evidence);
+    let results = match (
+        held.file(RUN_RECORD)?.is_some(),
+        held.file(COMPARED[0])?.is_some(),
+    ) {
+        (true, false) => of_the_lane(&held, &expected)?,
+        (false, true) => of_a_comparison(evidence, &held, &expected)?,
+        (recorded, _) => {
+            let words = if recorded { "both" } else { "neither" };
+            return Err(tool_failure(format!(
+                "the evidence holds {words} of {RUN_RECORD} and {}; counts reads one run",
+                COMPARED[0]
+            )));
+        }
+    };
+    let lines: Vec<String> = results
         .iter()
-        .filter_map(|(name, harness)| Some(format!("    \"{name}\": {}", harness.checks.as_ref()?)))
+        .map(|(name, result)| {
+            let name = json::line(&Value::String(Text::from(name.as_str())));
+            format!("    {name}: {}", result.checks)
+        })
         .collect();
-    Ok(format!("  \"checks\": {{\n{}\n  }},\n", lines.join(",\n")))
+    let declared = expected.harnesses.len();
+    Ok(Counted {
+        member: format!("  \"checks\": {{\n{}\n  }},\n", lines.join(",\n")),
+        left: (declared - results.len(), declared),
+    })
+}
+
+type Results = Vec<(String, HarnessResult)>;
+
+fn of_the_lane(evidence: &Evidence, expected: &Declaration) -> Result<Results, Error> {
+    let record = evidence.json(RUN_RECORD)?;
+    let profile = match lookup(&record, "profile") {
+        Ok(Some(Value::String(profile))) => profile.to_string(),
+        _ => return Err(tool_failure(format!("{RUN_RECORD} names no profile"))),
+    };
+    let planned = batches(expected, Some(&profile))?;
+    let files = batch_files(planned.len());
+    let run = check_run(evidence, &profile, planned.len())?;
+    let recorded = recorded_batches(evidence, expected, &planned, &files, &profile, &run)?;
+    let mut results = Results::new();
+    for (at, (names, (code, text))) in planned.iter().zip(&recorded).enumerate() {
+        let judged = judge_batch(expected, &version(expected), names, *code, text);
+        results.extend(located(judged, at + 1, files.len())?);
+    }
+    results.sort_by(|(left, _), (right, _)| left.cmp(right));
+    Ok(results)
+}
+
+fn of_a_comparison(
+    directory: &Path,
+    evidence: &Evidence,
+    expected: &Declaration,
+) -> Result<Results, Error> {
+    let (names, _) = compared_run(directory, expected, "with")?;
+    let entry = evidence.file(COMPARED[1])?;
+    let Some(Entry::File { bytes, .. }) = entry.as_deref() else {
+        return Err(tool_failure(format!(
+            "the evidence holds no regular file {}",
+            COMPARED[1]
+        )));
+    };
+    let text = String::from_utf8_lossy(bytes);
+    let results = judge_batch(expected, &version(expected), &names, 0, &text)?;
+    Ok(results.into_iter().collect())
+}
+
+/// The line that the declared Kani writes ahead of its output.
+fn version(expected: &Declaration) -> Text {
+    Text::from(format!(
+        "Kani Rust Verifier {} (cargo plugin)",
+        expected.kani
+    ))
 }
 
 #[cfg(test)]

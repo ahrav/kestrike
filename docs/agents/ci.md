@@ -2522,12 +2522,18 @@ when the step's test selection or the nightly pin changes.
   time. The judge refuses a declared harness that is in neither list or in
   both. The change also gives the harness its count in `checks` of that file,
   the checks that its run under the argument makes:
-  `bash scripts/tool.sh judge-kani counts --evidence DIR` prints the whole member
-  from the evidence directory of `kani-compare` or of a run of the lane. The judge
+  `bash scripts/tool.sh judge-kani counts --evidence DIR` prints the member with the
+  harnesses that one whole run measured, from the evidence directory of
+  `kani-compare` or of a run of the lane. It refuses a run that was cut short, one
+  with a failed check or cover, and a directory with the records of two runs. On
+  standard error it says how many declared harnesses the run left out. Take each
+  printed line into `checks`. A new harness of `argument_only` has no comparison that
+  ends: state a count of 1 for it and run its profile, and the refusal and `counts`
+  both name the number. A wrong number credits nothing. The judge
   refuses a declared harness with no count, and a run of a harness that makes
   another number of checks. A count that falls says that an assertion is gone or
-  that the code under proof holds fewer checks, and a change that means it states
-  the new count with its reason. The count does not see a narrower assumption, nor
+  that the code under proof holds fewer checks. `scan-weakened-tests` blocks a change
+  that lowers one until a `Weakens-Test` line gives the reason. The count does not see a narrower assumption, nor
   an assertion whose condition is weaker or compares a value with itself: each
   makes as many checks as before. A comparison holds for the harness and the code it reached when it
   was made; a paired run of both arms over the lane covers a later change
@@ -8893,13 +8899,18 @@ keeps its name and states less passes its lane.
   same proof that asserts. An assertion of `true`, and one that compares a text
   with the same text, count as none. A count that falls blocks, and so does a
   function that leaves, unless a changed file gains one of its name that asserts
-  as much.
+  as much; one such arrival stands for one departure. A count in `checks` of
+  `verification/kani/expected.json` that falls blocks as well.
 - **TLC.** It counts the conjuncts of each name that `verification/tlc/expected.json`
-  lists for a case at the merge base, and of each name that such a one joins. A
-  body of `TRUE` counts as none. A name that a case of that registry no longer
-  checks blocks as well.
-- **Quint.** It counts the conjuncts of each `val` and `temporal` that a module
-  of `quint/` declares at its top. A body of `true` counts as none.
+  lists for a case at the merge base, and of each operator of the module that such a
+  one reaches. A body of `TRUE` counts as none. A name that a case of that registry no
+  longer checks blocks as well, and so does each name of a case that leaves. A
+  module that states such a name at the merge base and that the tool's reader refuses
+  at the head ends the scan with exit 2 and its path.
+- **Quint.** It counts the conjuncts of each `val`, `pure val` and `temporal` that a
+  module of `quint/` declares at its top. A body of `true` counts as none.
+
+An ordinary test meets the class only inside a module that holds a proof.
 
 A conjunct or an assertion that moves to another statement of the same proof is a
 right change, and the class blocks it: the reason of the `Weakens-Test` line names
@@ -8907,6 +8918,17 @@ the statement that took it. The class reads counts and no meaning. It passes a
 narrower assumption, a smaller set under a quantifier, another order of the
 threads and a weaker condition in a standing assertion. No check of the
 repository holds those, so a review reads each changed line of a proof for them.
+
+The class is a reading of text, and five forms pass it:
+
+- a lost call from another file, as a kernel's line in the `main.rs` of its package;
+- a wrapper that a macro writes. In the lane `kani` the harness's count of checks
+  holds it, and elsewhere nothing does;
+- a check that moves between two definitions of one name under two settings, which
+  are one sum, and an assertion behind a setting, which still counts;
+- a comparison of two reads of one atomic, which reads as one text compared with
+  itself and so counts as none from the start;
+- a declaration of a Quint module whose name and `=` stand on two lines.
 
 A loss is seen only where the merge base that the scan compares holds the case.
 The hook compares with the old remote tip, or with the merge base with

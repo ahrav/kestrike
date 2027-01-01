@@ -971,7 +971,7 @@ under one, and a run that drew none delayed neither a round nor a message;
 the row's line for one root takes a 0 there, as the lines of
 `single-reach-replacements` and `single-reach-replacements-attached` do for one
 seed, since one tape can draw none of an event, and each row's closing line
-refuses a 0 over all of them;
+refuses a 0 in each total that it names;
 under a link delay the untouched-shards check can read unrun, so that row
 witnesses no pass of it. Two more rows of the lane run a set of their own:
 `fleet-cycles-errors` adds a window of device errors to the drawn set on

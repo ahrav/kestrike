@@ -12,8 +12,8 @@ its profile was credited.
 - Fewer checks are refused, and so are more. A count that rises unseen would let a
   later fall back to the old number pass.
 - The number is a fact of a run, so no one writes it by hand:
-  `judge-kani counts` prints the member from the evidence of a run, a refused one
-  as well.
+  `judge-kani counts` prints it from the evidence of one whole run, also of one that
+  the judge refused for a count, and refuses a run that is not whole.
 - A change of the code under proof can move the count with no change of a harness.
   Its author states the new number in the same change. That is the cost of the
   rule.

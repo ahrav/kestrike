@@ -1019,6 +1019,7 @@ EXTENDS Naturals
 ReuseTwoProofs ==
     /\ \A rec \in Admissible : Durable(rec)
     /\ \A u \in vol.reused : \A rec \in Admissible : ~Holds(u, rec)
+Durable(rec) == rec.lsn <= vol.durable
 ====
 "#;
 
@@ -1052,6 +1053,21 @@ const CUSTODY: &str = r#"module custody {
   }
 }
 "#;
+
+/// The module's last value stands ahead of the brace that closes the module.
+const OVERLAP: &str = r#"module overlap {
+  pure val CLOCKS = BOUND <= 9
+  val withinBound = turn <= BOUND - 1
+}
+"#;
+
+const DECLARED: &str = r#"{"kani": "0.68.0", "checks": {
+  "failover::records::verification::prefix_floor_formula": 56,
+  "geometry::verification::a_lowered_row": 40
+}}
+"#;
+
+const ORDINARY: &str = "#[test]\nfn first() {\n    assert_eq!(sum(1, 2), 3);\n}\n";
 
 /// Each row is a path, its text at the base, the weakened text and the finding's line behind the path.
 /// The weakened text keeps every name, so the lane that runs it stays green.
@@ -1182,6 +1198,37 @@ fn a_statement_that_leaves_its_proof_by_another_way_blocks() {
             format!("{harness}: 5 -> absent"),
         ),
         (
+            HARNESSES,
+            PREFIX_FLOOR.to_owned(),
+            PREFIX_FLOOR.replace(
+                "        assert!(ceiling * UNIT_ENTRIES >= entries);\n",
+                "        fn bounded(ceiling: u64, entries: u64) {\n            \
+                 assert!(ceiling * UNIT_ENTRIES >= entries);\n        }\n",
+            ),
+            format!("{harness}: 5 -> 4"),
+        ),
+        (
+            HARNESSES,
+            PREFIX_FLOOR.to_owned(),
+            PREFIX_FLOOR.replace(
+                "assert!(ceiling * UNIT_ENTRIES >= entries)",
+                "assert!(/* ceiling * UNIT_ENTRIES >= entries */ true)",
+            ),
+            format!("{harness}: 5 -> 4"),
+        ),
+        (
+            "verification/kani/expected.json",
+            DECLARED.to_owned(),
+            DECLARED.replace(": 56", ": 16"),
+            "failover::records::verification::prefix_floor_formula checks: 56 -> 16".to_owned(),
+        ),
+        (
+            "tla/Recovery.tla",
+            RECOVERY.to_owned(),
+            RECOVERY.replace("rec.lsn <= vol.durable", "TRUE"),
+            "Durable conjuncts: 1 -> 0".to_owned(),
+        ),
+        (
             "tla/Lifecycle.tla",
             LIFECYCLE.to_owned(),
             LIFECYCLE.replace(" /\\ Landed", ""),
@@ -1192,6 +1239,24 @@ fn a_statement_that_leaves_its_proof_by_another_way_blocks() {
             TLC_REGISTRY.to_owned(),
             TLC_REGISTRY.replace("\"TypeOK\", \"Safety\"", "\"TypeOK\""),
             "Write Safety: checked -> absent".to_owned(),
+        ),
+        (
+            "verification/tlc/expected.json",
+            TLC_REGISTRY.to_owned(),
+            TLC_REGISTRY.replace("\"Reuse\"", "\"Reused\""),
+            "Reuse ReuseTwoProofs: checked -> absent".to_owned(),
+        ),
+        (
+            "quint/overlap.qnt",
+            OVERLAP.to_owned(),
+            OVERLAP.replace("turn <= BOUND - 1", "true"),
+            "overlap::withinBound conjuncts: 1 -> 0".to_owned(),
+        ),
+        (
+            "quint/overlap.qnt",
+            OVERLAP.to_owned(),
+            OVERLAP.replace("BOUND <= 9", "true"),
+            "overlap::CLOCKS conjuncts: 1 -> 0".to_owned(),
         ),
         (
             "quint/shell.qnt",
@@ -1221,6 +1286,52 @@ fn a_statement_that_leaves_its_proof_by_another_way_blocks() {
 }
 
 #[test]
+fn one_arrival_stands_for_one_departure() {
+    let repo = Repo::new("statements-arrivals");
+    repo.prove(&[(GRACE, GRACE_RUN), (TERMINAL, GRACE_RUN)]);
+    let base = repo.git(&["rev-parse", "HEAD"]);
+    let gone = "fn maintain() {}\n";
+    let head = repo.prove(&[
+        (GRACE, gone),
+        (TERMINAL, gone),
+        ("crates/kestrike/src/other.rs", GRACE_RUN),
+    ]);
+    assert_blocks(
+        &repo.scan_parent(&head),
+        &format!("statement-emptied:{TERMINAL} run assertions: 2 -> absent"),
+    );
+    repo.reset(base.trim());
+    let moved = |name: &str| format!("verification/genmc/packages/kernels/src/{name}.rs");
+    let (first, second) = (moved("first"), moved("second"));
+    let head = repo.prove(&[
+        (GRACE, gone),
+        (TERMINAL, gone),
+        (&first, GRACE_RUN),
+        (&second, GRACE_RUN),
+    ]);
+    let run = repo.scan_parent(&head);
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    assert!(!run.stdout.contains("statement-emptied"), "{}", run.stdout);
+}
+
+/// The base's text is one that the reader refuses, and that alone stops no scan.
+#[test]
+fn a_head_s_model_that_the_reader_refuses_exits_two_with_its_path() {
+    let repo = Repo::new("statements-unread");
+    let unread = RECOVERY.replace("Durable(rec) ==", "LOCAL Durable(rec) ==");
+    repo.prove(&[
+        ("tla/Recovery.tla", &unread),
+        ("verification/tlc/expected.json", TLC_REGISTRY),
+    ]);
+    let run = repo.scan_parent(&repo.prove(&[("tla/Recovery.tla", RECOVERY)]));
+    assert_eq!(run.code, Some(0), "{}{}", run.stdout, run.stderr);
+    let run = repo.scan_parent(&repo.prove(&[("tla/Recovery.tla", &unread)]));
+    assert_eq!(run.code, Some(2), "{}{}", run.stdout, run.stderr);
+    let words = "tla/Recovery.tla: module line 'LOCAL Durable(rec) == rec.lsn <= vol.durable'";
+    assert!(run.stderr.contains(words), "{}", run.stderr);
+}
+
+#[test]
 fn a_change_that_keeps_what_a_proof_states_is_no_emptied_statement() {
     let moved = PREFIX_FLOOR.replace("mod verification", "mod formula");
     let rest = PREFIX_FLOOR.split("#[cfg(kani)]").next().expect("a text");
@@ -1236,23 +1347,25 @@ fn a_change_that_keeps_what_a_proof_states_is_no_emptied_statement() {
         (
             "an assertion of the production code beside the harness",
             PREFIX_FLOOR,
-            vec![(HARNESSES, PREFIX_FLOOR.replace("    assert!(units > 0);\n", ""))],
+            vec![(
+                HARNESSES,
+                PREFIX_FLOOR.replace("    assert!(units > 0);\n", ""),
+            )],
         ),
         (
-            "an assertion more, written over two lines",
+            "an assertion written over two lines",
             PREFIX_FLOOR,
             vec![(
                 HARNESSES,
                 PREFIX_FLOOR.replace(
                     "        assert!(ceiling * UNIT_ENTRIES >= entries);\n",
-                    "        assert!(\n            ceiling * UNIT_ENTRIES >= entries\n        );\n        \
-                     assert!(ceiling < entries + 1);\n",
+                    "        assert!(\n            ceiling * UNIT_ENTRIES >= entries\n        );\n",
                 ),
             )],
         ),
         (
             "an ordinary test that asserts less",
-            PREFIX_FLOOR,
+            ORDINARY,
             vec![("src/a_tests.rs", "#[test]\nfn first() {}\n".to_owned())],
         ),
         (
@@ -1260,10 +1373,7 @@ fn a_change_that_keeps_what_a_proof_states_is_no_emptied_statement() {
             SHELL,
             vec![(
                 "quint/shell.qnt",
-                SHELL.replace(
-                    "not(st.ended) and st.holds",
-                    "st.holds",
-                ),
+                SHELL.replace("not(st.ended) and st.holds", "st.holds"),
             )],
         ),
         (
@@ -1288,6 +1398,7 @@ fn a_change_that_keeps_what_a_proof_states_is_no_emptied_statement() {
         let path = match text {
             SHELL => "quint/shell.qnt",
             LIFECYCLE => "tla/Lifecycle.tla",
+            ORDINARY => "src/a_tests.rs",
             _ => HARNESSES,
         };
         repo.prove(&[
