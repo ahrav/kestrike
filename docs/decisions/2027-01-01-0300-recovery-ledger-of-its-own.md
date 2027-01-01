@@ -39,10 +39,14 @@ tests, which
   statement nor its mutant names;
 - `texts`: the traces, models, contracts and sources that a test reads as text.
 
-Four files that belong to no one row came later: `lib.rs`, `net_unit.rs`,
-`failover_unit.rs` and `storage_unit.rs` of `crates/kestrike/src/`, the roots of
-the targets that hold the rows' tests. Their macros choose the tests that a
-target keeps, so a change there can take a row's test away.
+Eight files that belong to no one row came later. Four are the roots of the
+targets that hold the rows' tests, `lib.rs`, `net_unit.rs`, `failover_unit.rs`
+and `storage_unit.rs` of `crates/kestrike/src/`: their macros choose the tests
+that a target keeps. Two hand each test on to its target, `mod.rs` of that
+directory and `crates/unit-test-attribute/src/lib.rs`. A change of one of the
+six can take a row's test away. The last two, `rows.rs` and `lane.rs` of
+`crates/kestrike-tools/src/selector/`, judge the lines that a run of the lane
+`long-run` prints.
 
 A change that adds a row, or changes what a row's tests are built from, updates
 that table and computes the list again. The list changes only where the set
