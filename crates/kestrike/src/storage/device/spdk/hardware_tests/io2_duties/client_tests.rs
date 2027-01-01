@@ -27,7 +27,7 @@ use crate::host::Exit;
 use crate::net::link::{Faults, Net};
 use crate::net::{
     Caps, FRAGMENT_LEN, GetRefused, HEADER_LEN, Header, KIND_AT, Kind, MAX_DATAGRAM,
-    Outcome as Fetched, OwnerConfig, PrepareRefused, PutRefused, Status, SupplyRefused,
+    Outcome as Fetched, OwnerConfig, PrepareRefused, PutConfig, PutRefused, Status, SupplyRefused,
     UploadOutcome, parse,
 };
 use crate::storage::owner_fixture::TestPlatform;
@@ -452,6 +452,26 @@ fn a_client_with_more_buffers_than_it_can_number_is_refused_ahead_of_its_arenas(
     assert_eq!(batched(u32::MAX - 3), Ok((3, u32::MAX - 3)));
     let why = Cut::new("client: the buffers of 3 slots of 1 fragments");
     assert_eq!(batched(u32::MAX - 2), Err(why));
+}
+
+/// A client's places are its share of the owner's places for PUTs. The endpoint of a fixture's owner counts every PUT as a
+/// large one and gives its one client all eight. Where an endpoint sorts its PUTs into two classes, the places are the
+/// lesser of the client's two shares, since a fill of either class can come: of eight, 2 small ones beside 6 large ones give
+/// 2, 7 beside 1 give 1, and a client with no place of one class has none.
+#[test]
+fn a_client_s_places_are_its_share_of_the_owner_s_places_for_puts() {
+    let endpoint = endpoint(&planned(&mixed(4)));
+    let unclassed = (endpoint.put.small_puts, endpoint.put.peer_puts);
+    assert_eq!((unclassed, places(&endpoint)), ((0, 8), 8));
+    let classed = |peer_small_puts: u32| {
+        let put = PutConfig {
+            small_puts: 8,
+            peer_small_puts,
+            ..endpoint.put
+        };
+        places(&OwnerConfig { put, ..endpoint })
+    };
+    assert_eq!([2, 7, 8, 0].map(classed), [2, 1, 0, 0]);
 }
 
 /// A request that no tape holds starts no flight and is a cut that names it: one of a class that the objects lack, and an
