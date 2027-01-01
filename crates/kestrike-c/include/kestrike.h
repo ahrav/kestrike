@@ -173,11 +173,14 @@ extern "C" {
  * enables and resets the function, and touched no function.
  * KESTRIKE_START_STAGE_ENVIRONMENT: this call did not enter that
  * initialization, or the function's bus mastering read off with no
- * request of its own pending: by the library's own clear read back where
- * that initialization returned and the start then refused its
- * environment, with the function's reset read back as well where that
- * refusal is a page hold that left the environment live and not ready,
- * and otherwise by reads where the library made no write.
+ * request of its own pending: by the library's own clear and the
+ * function's reset, each read back, where that initialization returned
+ * and a refused page hold then left the environment live and not ready,
+ * and otherwise by reads where the library made no write. Among the
+ * others is a start whose timers or whose core refused it behind an
+ * initialization that returned: the environment's finalizers ran ahead
+ * of that read, and they stop no function and give back no memory that
+ * one writes.
  * KESTRIKE_START_STAGE_REGISTRATION through
  * KESTRIKE_START_STAGE_DRIVER, by their numbers: the function's bus
  * mastering read off with no request of its own pending, by a proven stop
@@ -978,13 +981,14 @@ uint32_t kestrike_version(void);
  *                               initialization, or the network function's
  *                               bus mastering read off with no request of
  *                               its own pending: by the library's own
- *                               clear read back where that initialization
- *                               returned and the start then refused its
- *                               environment, with the function's reset
- *                               read back as well where that refusal is
- *                               a page hold that left the environment
- *                               live and not ready, and otherwise by
- *                               reads where the library made no write.
+ *                               clear and the function's reset, each read
+ *                               back, where that initialization returned
+ *                               and a refused page hold then left the
+ *                               environment live and not ready, and
+ *                               otherwise by reads where the library made
+ *                               no write, as behind timers or a core
+ *                               that refused the start behind an
+ *                               initialization that returned.
  *                               Where neither
  *                               holds, the call returns
  *                               KESTRIKE_START_CONTAINED

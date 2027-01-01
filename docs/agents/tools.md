@@ -916,7 +916,9 @@ makes, `pure val J = 4` by `pure val J = 3` and by `pure val J = 5`, took the SH
 module behind it. `blobs` of the two suffix heads names the blob of that module, and `PROVENANCE` of
 `tests/quint_suffix.rs` holds the second head whole. The tool `suffix_fixtures` wrote the 40 replay traces
 at that commit. The cases that the family adds, those of the ring and of the journal command among them,
-stand in `added_cases.json` and take no row of these recordings.
+stand in `added_cases.json` and take no row of these recordings. Behind that commit, the mutations of
+`suffix-mutant-transfer-unsealed` and `suffix-mutant-transfer-with-open-block` in `suffix_recorded.json`
+lost the line feed at the end of each text, which leaves the copy of the model as it was.
 The preservation model that holds the committed coverage, with the `quint/joins.qnt` whose projection
 `coveragePreserve` commits it, was laid this way under four recordings. In `preserve_recorded.json` and
 `preserve_cli_recorded.json`: the pin and each digest of a copy of the model, mutated or not. In
@@ -6341,6 +6343,15 @@ for an ask with no answer and what the command owes, which the program cannot ch
 form: among it that the command ends at status 0 at the open only with no work of the open left
 for the span, leaves no other writer of its standard output, ends its own processes and writes
 nothing into its lines that its operator protects.
+Through the interface's ninth operation the driver asks its client, ahead of each turn, whether
+something asks the run to stop. At a name it takes no further turn and stops: the file holds the
+open phase's opening line and the rows that had ended, and neither last line. The stand-in keeps
+the provided answer of none. The adapter of `kestrike-end-to-end` answers with the name of the
+signal that asked its program to stop, `SIGTERM`, or `SIGINT` or `SIGHUP` where the program was
+not started with it ignored. The program then stops its client and ends at status 1 where that
+stop's report holds a release; where the report holds none, the program stays and gives no exit
+status. The module text of `program.rs` states where else that program reads the signal and
+where it reads none.
 The tool takes no `--help`: a
 command line it cannot read, that word among them, prints its cause and the whole usage text on
 standard error and exits 2.
@@ -6348,7 +6359,7 @@ standard error and exits 2.
 The driver's own files are `client.rs`, `closed.rs`, `content.rs`, `driver.rs`, `plan.rs`,
 `samples.rs`, `steady.rs` and `tape.rs` of `crates/kestrike-tools/src/tools/measure_drive/`, and
 `mod.rs`, `command.rs` and `stand_in.rs` are the tool around the driver. Each file's own text states
-its rules: the client interface of eight operations (`client.rs`), a key's content (`content.rs`), the
+its rules: the client interface of nine operations (`client.rs`), a key's content (`content.rs`), the
 plan and the tape's reader (`plan.rs`, `tape.rs`), the run with its three phases, its read-back and
 its stops (`driver.rs`, with the open loop of the steady phase in `steady.rs` and the closed loops in
 `closed.rs`), the writer of the samples file (`samples.rs`), the stand-in client (`stand_in.rs`) and
