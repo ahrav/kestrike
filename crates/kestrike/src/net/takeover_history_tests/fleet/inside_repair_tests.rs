@@ -116,10 +116,14 @@ fn a_partition_lost_inside_a_host_s_repair_is_held_by_the_zone_host_hold_in_self
     let lost = (H0, Some(H3));
     let ahead = [lost, lost, (H5, None)];
     assert_eq!(played.pairs(), [ahead, kept].concat());
+    let first = played.first_loss();
+    let one = BTreeSet::from([H0]);
     let three = BTreeSet::from([H0, H2, H3]);
     for host in played.survivors() {
         assert_eq!(count(played.ahead(host, second)), (5, 1, false), "{host}");
         assert_eq!(played.since_three(host), [(5, 3, true)], "{host}");
+        assert_eq!(played.suspected(host, ..first), BTreeSet::new(), "{host}");
+        assert_eq!(played.suspected(host, first..second), one, "{host}");
         assert_eq!(played.suspected(host, second..), three, "{host}");
     }
     assert_eq!(played.nominated(), [3, 0]);

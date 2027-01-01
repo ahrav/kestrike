@@ -250,7 +250,7 @@ impl Played {
         }
     }
 
-    fn first_loss(&self) -> u64 {
+    pub(super) fn first_loss(&self) -> u64 {
         self.report.hosts.fired[0].expect("the first loss")
     }
 
