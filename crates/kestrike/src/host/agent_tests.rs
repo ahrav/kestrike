@@ -4129,6 +4129,64 @@ fn a_parked_owners_kept_serving_entry_refuses_a_move_of_its_standby_s_host() {
     );
 }
 
+/// Whether `entry` reads the serving state `Serving` under the phase `Parked` or `Held`. A reader that takes
+/// the serving state for present service and reads no phase takes such an entry for an owner in service,
+/// while its process holds no device or serves nothing.
+pub(crate) fn serves_under_a_park_or_a_hold(entry: &VolumeEntry) -> bool {
+    matches!(entry.phase, Some(Phase::Parked | Phase::Held))
+        && entry.serving == Some(State::Serving)
+}
+
+/// The control of the cases that drive a producer of a parked or a held status and hold each entry it
+/// publishes to [`serves_under_a_park_or_a_hold`]. The entry is built by hand here, as the case above builds
+/// it: a serving owner's status, parked with its entry kept whole, which the agent seals under the phase
+/// `Parked`. The comparison names that sealed entry, and the same entry under the phase `Held`. It names
+/// neither the entry of the same status ahead of the park, sealed under the phase `Serving`, nor a parked
+/// entry whose state reads `Withdrawn`: a comparison of the serving state alone would name the first, and one
+/// of the phase alone the second.
+#[test]
+fn control_a_serving_entry_parked_by_hand_is_the_entry_the_comparison_names() {
+    let records = [record(1, OWN, Some(11))];
+    let last = reporting_status(1);
+    let state = |state| Status {
+        entry: last.entry.map(|entry| VolumeEntry {
+            serving: Some(state),
+            ..entry
+        }),
+        ..last
+    };
+    let serving = state(State::Serving);
+    let withdrawn = state(State::Withdrawn).parked(&Exit::Retired);
+    let parked = serving.parked(&Exit::Retired);
+    let sealed = [serving, parked, withdrawn].map(|status| {
+        let mut agent = synced(&records, &[status]);
+        let out = at(&mut agent, REPORT_US, &[]);
+        let report = Reader::default()
+            .accept(out.report.as_ref().unwrap(), reader_key)
+            .unwrap();
+        assert_eq!(report.entries.len(), 1, "the owner's one entry");
+        report.entries[0]
+    });
+    let read = sealed.map(|entry| (entry.phase, entry.serving));
+    assert_eq!(
+        read,
+        [
+            (Some(Phase::Serving), Some(State::Serving)),
+            (Some(Phase::Parked), Some(State::Serving)),
+            (Some(Phase::Parked), Some(State::Withdrawn)),
+        ]
+    );
+    let held = VolumeEntry {
+        phase: Some(Phase::Held),
+        ..sealed[1]
+    };
+    let named = [sealed[0], sealed[1], sealed[2], held];
+    assert_eq!(
+        named.map(|entry| serves_under_a_park_or_a_hold(&entry)),
+        [false, true, false, true]
+    );
+}
+
 #[test]
 fn a_report_before_any_accepted_sync_reads_its_producer_gauge_unavailable_and_a_held_host_unhealthy()
  {
