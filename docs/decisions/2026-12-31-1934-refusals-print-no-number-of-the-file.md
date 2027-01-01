@@ -44,9 +44,10 @@ its cases, and `config.rs` of the reconciler with its cases.
 callers are the reconciler's loader and a fixture of `kestrike-aws` that
 unwraps the result.
 
-Reason: the service's start and the commands `init`, `run`, `verdict`
-and `check` print a refused configuration's line on standard error, and
-under the unit that line goes to the journal. The entry of 2026-12-24 in
+Reason: the service's start and the commands `check`, `install`, `init`,
+`run`, `verdict`, `sealed` and `report` print a refused configuration's
+line on standard error, and under the unit that line goes to the
+journal. The entry of 2026-12-24 in
 [Decisions](../DECISIONS.md) that opens "The reconciler's loaders print
 no value of an input file" took the parser's quoted values out of that
 line. A number stayed in three places: the `format` of a file that may
