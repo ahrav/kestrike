@@ -68,6 +68,8 @@ them. The binary's search goes over the same model and bound as the lane's.
   commit holds both modules.
 - The entry of 2026-12-31 there on the two properties that return as work that
   is owed: that no verdict stands on either.
+- The entry of 2026-12-31 there on the pin: the commit `a131ec793089` and its
+  reason. The entry of 2027-01-01 behind it says the same on that page.
 - `2026-12-31-2105-ledgers-credited.md`: that the formal contract pins the
   freeze commit, that no verdict of any build stands for either property, and
   the sentence "What else parts the two builds was not established", of which

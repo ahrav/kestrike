@@ -6213,6 +6213,14 @@ as Quint wrote them, and nobody edits them. A change of `suffix.qnt` or
 bash scripts/tool.sh quint-check compiled --quint "$(command -v quint)" --output DIR
 ```
 
+The same change sets properties of `formal/ledger.json` back to `unchecked`, until
+the `formal` binary has checked them again. A change of `suffix.qnt` does so to both,
+one of `attempt.qnt` or of `tla/suffixAttempt/` to
+`d-stale-payload-attempt-serves-no-hit`, and one of `tla/suffixClosed/` to
+`d-closed-release-takes-no-claim`. No check asks for it, as
+[the decision on the two verdicts](../docs/decisions/2027-01-01-0500-suffix-properties-judged-by-tlc.md)
+says.
+
 The command needs the programs that [the cases](#cases) need, the `jar` of a JDK on
 `PATH`, and `QUINT_HOME` as an absolute path. A `--quint` that holds a `/` is absolute
 as well.
