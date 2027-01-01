@@ -1012,6 +1012,45 @@ fn the_listings_of_one_call_stay_under_one_total_and_a_root_past_it_names_both_f
     fixture.remove();
 }
 
+/// The command that a row past the total advises gives a shell the program and the state directory as
+/// one word each. The state directory here holds spaces and a word that a shell expands, and a shell
+/// splits the advised text, whose words the case compares with the paths themselves. The advice is
+/// given to `set` and is not run. A path with a quote of its own is held beside it.
+#[test]
+fn the_command_that_lists_one_root_keeps_each_path_one_word_for_a_shell() {
+    let fixture = Fixture::new("retire $HOME files", NO_FINDINGS);
+    let roots = ['1', '2'].map(|digit| root(digit, INSTANCE, &fixture.build));
+    fixture.record(Some(&fixture.copy), None, &roots);
+    let states = ['1', '2'].map(|digit| fixture.confirm_state(&key(digit, INSTANCE)));
+    let checked = moved(&fixture.state, &fixture.build, INSTANCE).expect("the checks pass");
+    // The stand-in prints 38 bytes for each root.
+    let (document, _) = listed(&checked, 75);
+    let error = document["roots"][1]["error"].as_str().expect("an error");
+    let (_, advice) = error.split_once("by itself with ").expect("an advice");
+    let split = |words: &str| {
+        let shell = std::process::Command::new("/bin/sh")
+            .args(["-c", &format!("set -- {words}; printf '%s\\n' \"$@\"")])
+            .output()
+            .expect("a shell");
+        let words = String::from_utf8(shell.stdout).expect("text");
+        words.lines().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let program = build::campaign(&fixture.state, &fixture.build);
+    assert_eq!(
+        split(advice),
+        [
+            program.to_str().expect("a text path"),
+            "findings",
+            "--state",
+            states[1].to_str().expect("a text path"),
+        ],
+        "{error}"
+    );
+    let quoted = "/data/it's here/*";
+    assert_eq!(split(&word(Path::new(quoted))), [quoted]);
+    fixture.remove();
+}
+
 #[test]
 fn a_listing_that_is_rejected_for_its_shape_takes_no_bytes_of_the_total() {
     let bare = "1".repeat(32);
