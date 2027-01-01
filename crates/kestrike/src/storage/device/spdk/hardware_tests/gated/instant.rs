@@ -23,23 +23,32 @@
 //!   it refuses a word of a crash's instant ([`Word::Crash`]): read as no instant, the word would leave the
 //!   check with no hold and no reading, and the cell's pass would stand as an event check's verdict.
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::io::Write;
 use std::path::Path;
 
-use super::super::cell::binding::{Host, Manifest};
+use super::super::cell::binding::{Host, Manifest, OwnerLock, Recorded};
 use super::super::cell::channel::Call;
 use super::super::cell::commands::{
-    self, Owner, Var, once_each, opened_by, own_euid, stated_as, submitted, usage,
+    self, BUSY, LIFECYCLE, Owner, Var, admitted_start, exit_told, exited, held_or_kept,
+    idle_with_room, launch_of, lifecycle, once_each, opened_by, own_euid, pinned, prelaunch,
+    released, spelled, stated_as, submitted, usage, within,
 };
-use super::super::cell::exercise::{Exercise, acted};
-use super::super::cell::inputs::{Base, Reader};
+use super::super::cell::exercise::{Exercise, acted, record_name, start_record};
+use super::super::cell::inputs::{Base, Launch, Reader};
 use super::super::cell::ledger::Book;
-use super::super::cell::measure::clock_us;
+use super::super::cell::measure::{
+    bind_by, carried, clock_us, handed_serial, held_to, reused_under, tagged,
+};
 use super::super::cell::pattern::Pattern;
 use super::super::cell::rules::{Arm, Opening};
-use super::super::cell::tools::Printed;
-use super::super::cell::units::Runner;
+use super::super::cell::tools::{Clock, Printed, PrintedWithin, window};
+use super::super::cell::units::{Live, Runner, Stopped, Units, Unlaunched, unit_name};
+use super::super::cell::{binding, measure, replace, returned, said, state};
+use super::crash::failed;
+use super::hold;
+use super::point;
 
 pub(crate) const ARM: &str = "ARM";
 pub(crate) const INSTANT: &str = "INSTANT";
@@ -310,9 +319,19 @@ pub(crate) fn beside(crash: &str) -> String {
 }
 
 /// `held_at` is the state at which the owner of a start holds ahead of its open, which makes the start a
-/// held one. No start is one.
-pub(super) fn held_at(_: &dyn Owner, _: &Path) -> Option<Instant> {
-    None
+/// held one: the unit the start launches is handed a state whose write the open issues
+/// ([`Instant::opens`]), and no writes record stands in `dir`, so that unit's tenure is the cycle's first
+/// and arms the hold. `binder` is the start's owner object, whose pairs are the ones its unit takes. The
+/// start read its words once to make that object, and this function reads no word again.
+///
+/// It is `None` for every other start: one whose unit is handed no state or a state of a fill, and one
+/// that finds the cycle's writes record, whose tenure arms nothing.
+pub(super) fn held_at(binder: &dyn Owner, dir: &Path) -> Option<Instant> {
+    let word = Reader::name(INSTANT);
+    let passed = binder.passed();
+    let (_, state) = passed.iter().find(|(name, _)| *name == word)?;
+    let instant = Instant::worded(state).filter(|instant| instant.opens())?;
+    matches!(hold::standing(dir), Ok(None)).then_some(instant)
 }
 
 /// The readings a start's record states of the monotonic clock, the boot clock and the wall clock, in
@@ -320,7 +339,7 @@ pub(super) fn held_at(_: &dyn Owner, _: &Path) -> Option<Instant> {
 type Clocks = (Option<u64>, Option<u64>, Option<u64>);
 
 /// `launched` is the launch of a gated start of the network-disk kind: the cell's launch
-/// ([`commands::launched`]).
+/// ([`commands::launched`]) for every start but a held one ([`held_at`]), and [`held_launched`] for that.
 pub(super) fn launched<U: Runner>(
     var: Var<'_>,
     held: &std::fs::File,
@@ -330,26 +349,261 @@ pub(super) fn launched<U: Runner>(
     clocks: (Clocks, bool),
     caller: (u32, &Host),
 ) -> i32 {
-    commands::launched(var, held, binder, given, units, clocks, caller)
+    match held_at(binder, &pinned(held)) {
+        Some(instant) => held_launched(var, held, binder, given, (units, instant), clocks, caller),
+        None => commands::launched(var, held, binder, given, units, clocks, caller),
+    }
 }
 
-/// `held_submitted` submits the owner of the start `ordinal` as the cell's [`submitted`] does, and ends as
-/// the cell's start does ([`opened_by`]).
+/// `held_launched` launches the owner of a held start. Up to the unit's submit it takes the steps of the
+/// cell's launch in their order: the lifecycle lock, the admission, the start record, the bind and the
+/// custody. The cell's launch hands those steps to no caller, so they are stated again here, and a case
+/// holds the two texts equal. The unit is then submitted by the cell's own [`submitted`] under the held
+/// start's wait and ending ([`held_submitted`]), in the place of the cell's wait for an open record alone.
+fn held_launched(
+    var: Var<'_>,
+    held: &std::fs::File,
+    binder: &dyn Owner,
+    (exercise, manifest, workload_sha256): (&Exercise, &Manifest, &str),
+    (units, instant): (&mut impl Runner, Instant),
+    ((first, booted, wall), host_time): (Clocks, bool),
+    (owner, host): (u32, &Host),
+) -> i32 {
+    let Some(first) = first else {
+        return usage("the clock");
+    };
+    let _said = said::Deferred::begin();
+    let base = &exercise.base;
+    let Some((_, boot)) = host.instance_and_boot() else {
+        return usage("the host's boot id is unreadable");
+    };
+    let Some(executable) = spelled(std::env::current_exe()) else {
+        return failed("the test executable's path is unreadable or not UTF-8");
+    };
+    let launch = match launch_of(held) {
+        Ok(launch) => launch,
+        Err(reason) => return failed(&reason),
+    };
+    let launched = Base {
+        state: pinned(held),
+        launch: Some(launch),
+        ..base.clone()
+    };
+    let (base, dir) = (&launched, launched.state.as_path());
+    let cycle = match lifecycle(&within(held)) {
+        Ok(cycle) => cycle,
+        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            return usage(BUSY);
+        }
+        Err(error) => return failed(&format!("{LIFECYCLE}: {:?}", error.kind())),
+    };
+    let cycle = match idle_with_room(cycle, units, base) {
+        Ok(cycle) => cycle,
+        Err(exit) => return exit,
+    };
+    #[cfg(test)]
+    let replaced = std::cell::Cell::new(None);
+    let probe = |lock: &OwnerLock| measure::device_started(base, binder, lock);
+    let admission = admitted_start(base, owner, |lock| {
+        let probed = probe(lock);
+        #[cfg(not(test))]
+        let probed = probed.and_then(|device| replace::unfinished(base).map(|()| device));
+        #[cfg(test)]
+        let probed = {
+            let parks = (binder.case() == binding::PARKS, binder.stated_volume());
+            let held = || binding::shard_held(&lock.0);
+            replace::slotted(probed, (base, exercise.event), parks, &held, &replaced)
+        };
+        #[cfg(test)]
+        let probed = returned::readmitted(probed, (base, exercise.event), &replaced);
+        probed
+    });
+    #[cfg(test)]
+    if let Some((exit, reason)) = replaced.take() {
+        return exited(exit, &reason);
+    }
+    let (device, lock, ordinal) = match admission {
+        Ok(admitted) => admitted,
+        Err((1, reason)) => return failed(&reason),
+        Err((_, reason)) => return usage(&reason),
+    };
+    let record = start_record(base, ordinal, &boot, (first, booted, wall), host_time);
+    if let Err(error) = state::publish(dir, &record_name("start", ordinal), record.as_bytes()) {
+        return failed(&format!("the start record: {:?}", error.kind()));
+    }
+    let Some(limit) = window(&mut clock_us, base.limit_s) else {
+        return failed("the clock");
+    };
+    let clock: (&mut dyn FnMut() -> Option<u64>, u64) = (&mut clock_us, limit);
+    let bound = bind_by(&device, manifest, binder, lock, clock, base, probe);
+    let custody = || reused_under(carried(dir, &boot)?, device.clone()).map(drop);
+    let handed = |serial: &str, whole: Option<&Recorded>| {
+        window(&mut clock_us, base.limit_s).is_some_and(|limit| {
+            released(binder, serial, whole, (&mut clock_us, limit), base.limit_s).0
+        })
+    };
+    let wrote = held_to(device.step, device.bound.as_ref(), bound.as_ref().ok()).cloned();
+    let release = |made: Option<&Recorded>| {
+        let hand = |whole: Option<&Recorded>| handed(handed_serial(&device.serial, made), whole);
+        held_or_kept(made.or(wrote.as_ref()), hand)
+    };
+    let admitted = match prelaunch(bound, custody, release) {
+        Ok(admitted) => admitted,
+        Err(reason) => {
+            drop(cycle);
+            return failed(&reason);
+        }
+    };
+    let unopened = {
+        let mut timed = clock_us;
+        let out = &mut PrintedWithin {
+            clock: &mut timed,
+            limit_s: base.limit_s,
+        };
+        let release = |limit| {
+            let clock: Clock<'_> = (&mut clock_us, limit);
+            released(
+                binder,
+                admitted.serial(),
+                Some(&admitted),
+                clock,
+                base.limit_s,
+            )
+            .0
+        };
+        let given = (base, ordinal, executable.as_str(), workload_sha256);
+        held_submitted(
+            var,
+            binder,
+            given,
+            units,
+            &clock_us,
+            (instant, out),
+            release,
+        )
+    };
+    drop(cycle);
+    exit_told(unopened)
+}
+
+/// `held_submitted` submits the owner of the held start `ordinal` as the cell's [`submitted`] does, with one
+/// wait and one ending more. While the wait for the open record runs, the units it lists leave the start's
+/// own unit out from the look at which the confirmed trip record of that start and of `instant` stands
+/// ([`point::held`]): the cell's wait takes a unit it does not list as ended and hands the ending no open
+/// record. The ending then reads the trip record again ([`held_or_opened`]): it writes `HELD` with the
+/// state's name to `out` and leaves the unit at its hold, with no open record and nothing released, so the
+/// start exits 0. Every other ending is the cell's ([`opened_by`]): an owner that opened with no hold
+/// prints its `OPEN` line, and a unit that ended with neither record, or left none inside the limit, is
+/// stopped and its device handed back by `release`, as at every start. From the ending on, the units are
+/// listed as they stand, so the unwind of a failed ending waits for the unit's real end.
 ///
 /// # Errors
 ///
-/// As [`submitted`].
+/// As [`submitted`], and the refusal of a trip record of another run, cycle, start or state.
 pub(super) fn held_submitted(
     var: Var<'_>,
     binder: &dyn Owner,
     given: (&Base, u64, &str, &str),
     units: &mut impl Runner,
     clock: &dyn Fn() -> Option<u64>,
-    (_, out): (Instant, &mut impl Write),
+    (instant, out): (Instant, &mut impl Write),
     release: impl FnOnce(u64) -> bool,
 ) -> Result<(), Vec<String>> {
-    let write_open = |opened| opened_by(opened, out);
-    submitted(var, binder, given, units, clock, write_open, release)
+    let (base, ordinal) = (given.0, given.1);
+    let stands = || point::held(&base.state, (base, ordinal), instant).map(|line| line.is_some());
+    let waiting = Cell::new(true);
+    let mut parked = Parked {
+        units,
+        unit: unit_name(base, ordinal),
+        waiting: &waiting,
+        stands: &stands,
+    };
+    let write_open = |opened| {
+        waiting.set(false);
+        held_or_opened(opened, stands, instant, out)
+    };
+    submitted(var, binder, given, &mut parked, clock, write_open, release)
+}
+
+/// `held_or_opened` is the ending of a held start's wait, which gave `opened`. Where the wait gave no open
+/// record and `stands` reads the start's trip record as confirmed, it writes `HELD` with the state's name.
+/// Every other ending is the cell's ([`opened_by`]).
+///
+/// # Errors
+///
+/// As [`opened_by`]; the refusal of `stands`, where the wait gave no open record; and the failure of the
+/// line's write.
+fn held_or_opened(
+    opened: Result<Option<(Opening, String)>, String>,
+    stands: impl FnOnce() -> Result<bool, String>,
+    instant: Instant,
+    out: &mut impl Write,
+) -> Result<(), Option<String>> {
+    match opened {
+        Ok(None) => match stands() {
+            Ok(true) => lined("HELD", instant, out).map_err(Some),
+            Ok(false) => opened_by(Ok(None), out),
+            Err(why) => Err(Some(why)),
+        },
+        opened => opened_by(opened, out),
+    }
+}
+
+/// `lined` writes the line `tag` with the state's name to `out`.
+fn lined(tag: &str, instant: Instant, out: &mut impl Write) -> Result<(), String> {
+    tagged(out, tag, instant.name()).map_err(|error| format!("standard output: {:?}", error.kind()))
+}
+
+/// The units of a held start's wait: `units`, with the start's own unit left out of a listing while
+/// `waiting` is set and `stands` reads the start's trip record as confirmed.
+struct Parked<'p, U> {
+    units: &'p mut U,
+    unit: String,
+    waiting: &'p Cell<bool>,
+    stands: &'p dyn Fn() -> Result<bool, String>,
+}
+
+impl<U: Runner> Units for Parked<'_, U> {
+    fn active(&mut self, prefix: &str, limit_us: u64) -> Result<Vec<Live>, String> {
+        let mut live = self.units.active(prefix, limit_us)?;
+        if self.waiting.get() && (self.stands)()? {
+            live.retain(|live| !live.may_be(&self.unit));
+        }
+        Ok(live)
+    }
+
+    fn stop(&mut self, unit: &str, limit_us: u64) -> Result<Stopped, String> {
+        self.units.stop(unit, limit_us)
+    }
+
+    fn launched_over(
+        &mut self,
+        unit: &str,
+        state: (u64, u64),
+        limit_us: u64,
+    ) -> Result<(), String> {
+        self.units.launched_over(unit, state, limit_us)
+    }
+}
+
+impl<U: Runner> Runner for Parked<'_, U> {
+    fn run(&mut self, words: &[String]) -> Result<(), Unlaunched> {
+        self.units.run(words)
+    }
+
+    fn deadline(&self) -> Result<u64, String> {
+        self.units.deadline()
+    }
+
+    fn shows(
+        &mut self,
+        unit: &str,
+        state: &Path,
+        ordinal: u64,
+        launch: Option<&Launch>,
+    ) -> Result<bool, String> {
+        self.units.shows(unit, state, ordinal, launch)
+    }
 }
 
 /// The gated fill's command: [`fill_under`] as root on this host, over the cell's connection.
