@@ -11879,6 +11879,52 @@ fn a_command_behind_a_hash_that_opens_a_word_answers_for_no_keeper() {
     assert_eq!(found, rows);
 }
 
+/// Bash runs a Cargo command that stands on a line only where the words ahead of `cargo` run what
+/// follows them. With the registry's rows of the keeper of [`CHURN_CASE`] gone, each line names a test
+/// of it behind such words.
+/// - Run, with no problem: behind assignments; behind the script's `step` or `judged` with a name,
+///   its `deadline` with a limit and an `env` with its operands; and behind the operator that ends
+///   another command.
+/// - Not run, so that the name is refused and the keeper keeps its problem: as the words that `printf`
+///   formats and `echo` prints, where `cargo` is the value of `env`'s `-u` or the file of a
+///   redirection, and behind an assignment that `step` takes for the command's name.
+#[test]
+fn a_command_that_the_words_ahead_of_it_do_not_run_answers_for_no_keeper() {
+    const COMMAND: &str = "cargo test -p kestrike --lib -- --exact";
+    let run = [
+        "FLAG=on ",
+        "step extra deadline 1m env -u RUSTFLAGS FLAG=on ",
+        "judged seen ",
+        "true && ",
+    ];
+    let refused = vec![
+        format!("the module storage::churn_tests:: of storage{NO_LANE}"),
+        format!(
+            "scripts/rust-lane.sh names {CHURN_CASE} outside a Cargo test command and a declaration that this check reads"
+        ),
+    ];
+    let not_run = [
+        "printf -v recipe '%s ' ",
+        "echo ",
+        "step extra env -u ",
+        "echo x >& ",
+        "step extra FLAG=on ",
+    ];
+    let rows: Vec<_> = (run.iter().map(|ahead| (*ahead, vec![])))
+        .chain(not_run.iter().map(|ahead| (*ahead, refused.clone())))
+        .collect();
+    let found: Vec<_> = rows
+        .iter()
+        .map(|(ahead, _)| {
+            (
+                *ahead,
+                sole_line(&format!("{ahead}{COMMAND} {CHURN_CASE}\n")),
+            )
+        })
+        .collect();
+    assert_eq!(found, rows);
+}
+
 /// Two ends of a segment whose last character continues a Rust identifier and is no letter, no
 /// number and no `_`: the middle dot U+00B7 and the Devanagari vowel sign U+093E.
 const CONTINUED: [&str; 2] = ["a\u{b7}", "\u{915}\u{93e}"];

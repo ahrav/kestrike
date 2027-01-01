@@ -6161,6 +6161,14 @@ struct Word {
     marks: Vec<usize>,
 }
 
+impl Word {
+    /// `closes` is true where the word's last character is one of `operators`, outside quotes and
+    /// behind no backslash.
+    fn closes(&self, operators: &[char]) -> bool {
+        self.shell.ends_with(operators) && self.marks.last() == Some(&(self.range.end - 1))
+    }
+}
+
 /// `shell_words` splits `code`, the code of one line of a shell script, at each blank that stands
 /// outside quotes and behind no backslash. It follows quotes and backslashes as [`shell_code`]
 /// does, and judges the line alone.
@@ -6374,9 +6382,7 @@ fn keeps(behind: &str) -> bool {
         return false;
     }
     let words = shell_words(behind);
-    let joined = words.last().is_some_and(|last| {
-        last.shell.ends_with(['&', '|']) && last.marks.last() == Some(&(last.range.end - 1))
-    });
+    let joined = words.last().is_some_and(|last| last.closes(&['&', '|']));
     let mut rest = words.iter();
     while let Some(word) = rest.next() {
         let written = &behind[word.range.clone()];
@@ -6552,9 +6558,46 @@ const VALUED: [&str; 6] = [
     "--shuffle-seed",
 ];
 
-/// `cargo_test` reads `words`, the words of one line's code, as a Cargo test command that is
+/// `runs` is true where Bash runs the command behind `ahead`, the words of `code`, one line's code,
+/// ahead of it. It reads the words behind the last one that ends another command, which ends in `;`,
+/// `&` or `|` and in no redirection's `<&`, `>&` or `>|`. Each of them
+/// is text alone. They stand in this order, and each part can be left out: assignments;
+/// the lane script's `step` or `judged` with a name; its `deadline` with a limit; and `env` with
+/// operands, which are options `-u NAME` and assignments. Every other word, as `printf` and `echo`,
+/// takes the command for its own operands, or runs it in a form that the lane script does not use, as
+/// `exec` and `then`: the function answers no for both. It judges the line alone, so it sees no
+/// command that an earlier line leaves open.
+fn runs(code: &str, ahead: &[Word]) -> bool {
+    let ends = |word: &Word| {
+        let redirection = ["<&", ">&", ">|"]
+            .iter()
+            .any(|open| word.shell.ends_with(open));
+        word.closes(&[';', '&', '|']) && !redirection
+    };
+    let own = ahead.iter().rposition(ends);
+    let own = &ahead[own.map_or(0, |at| at + 1)..];
+    let mut rest = own.iter().peekable();
+    while rest.next_if(|word| assigns(code, word)).is_some() {}
+    for starts in [&["step", "judged"][..], &["deadline"]] {
+        let start = rest.next_if(|word| starts.contains(&word.text.as_str()));
+        if start.is_some() && rest.next().is_none() {
+            return false;
+        }
+    }
+    if rest.next_if(|word| word.text == "env").is_some() {
+        while let Some(word) = rest.next_if(|word| word.text == "-u" || assigns(code, word)) {
+            if word.text == "-u" && rest.next().is_none() {
+                return false;
+            }
+        }
+    }
+    rest.next().is_none() && own.iter().all(|word| word.shell.is_empty())
+}
+
+/// `cargo_test` reads `words`, the words of `code`, one line's code, as a Cargo test command that is
 /// written out on the line, and returns `None` for any other line. The command starts at the
-/// first word `cargo`, and the reader takes no word ahead of it. The word `test` stands directly
+/// first word `cargo`, and the words ahead of it are ones that run it, by [`runs`]. The word `test`
+/// stands directly
 /// behind that word, or behind one toolchain word, which opens with `+`: where another word
 /// stands between them, `cargo` can be an operand of the command the shell runs, as in
 /// `env -u cargo -u test`, and the reader takes no command. Every word from `cargo` on is text
@@ -6613,9 +6656,9 @@ const VALUED: [&str; 6] = [
 /// lists no default targets of a package: on a command that names
 /// no target, a name that another unit-test target alone builds is refused, though Cargo would
 /// run it there.
-fn cargo_test(words: &[Word]) -> Option<CargoTest> {
+fn cargo_test(code: &str, words: &[Word]) -> Option<CargoTest> {
     let cargo = words.iter().position(|word| word.text == "cargo")?;
-    if words[cargo..].iter().any(|word| !word.shell.is_empty()) {
+    if !runs(code, &words[..cargo]) || words[cargo..].iter().any(|word| !word.shell.is_empty()) {
         return None;
     }
     let toolchain = |word: &Word| word.text.starts_with('+');
@@ -6851,8 +6894,8 @@ fn script_names(top: &Path) -> Result<(Vec<ScriptName>, Vec<Text>), Error> {
         let ahead = words.partition_point(|word| word.range.end <= *kept);
         let open = |found: &Listing| found.close.is_none_or(|close| place < close);
         let inside = listing.as_ref().is_some_and(open);
-        let command = cargo_test(&words[..ahead]).filter(|_| !inside);
-        let command = command.filter(|command| cargo_test(words).as_ref() == Some(command));
+        let command = cargo_test(code, &words[..ahead]).filter(|_| !inside);
+        let command = command.filter(|command| cargo_test(code, words).as_ref() == Some(command));
         let written: Vec<_> = placed_tests(code).collect();
         for (at, word) in words.iter().enumerate() {
             let spot = (place, word.range.end);

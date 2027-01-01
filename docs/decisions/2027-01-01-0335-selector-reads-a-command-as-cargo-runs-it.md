@@ -75,3 +75,24 @@ and the test executable gets the skip. So the reader takes the command ahead
 of such a `#` only where the words behind it change nothing of its reading.
 A comment there that holds the word `--skip` or `--ignored` is refused with
 the line's names.
+
+**A Cargo command counts only behind words that run it.** The entry says that
+the reader "starts at the first word `cargo` and takes no word ahead of it",
+that it "tells a `cargo` that the shell runs from an operand in no other
+way", and names as its third limit that it "takes no word ahead of `cargo`".
+All three end. `runs` reads the words behind the last operator ahead of
+`cargo`, each of them text alone, in this order: assignments, the script's
+`step` or `judged` with a name, its `deadline` with a limit, and `env` with
+options `-u NAME` and assignments. Each part can be left out. Reason:
+`printf -v recipe '%s ' cargo test ... NAME` formats a text and runs nothing,
+`env -u cargo test ... NAME` runs the program `test`, `echo x >& cargo ...
+NAME` writes a file `cargo`, and each gave the
+name's keeper a witness. A test of each word for the ones that print was not
+taken: any program can take the words for its own.
+
+The lane script hands no test's name to a command in another form, so each
+other word is refused by the name that the command holds, also one that
+would run it, as `exec`, `then` and an array ahead of `cargo`. The reader
+still judges each line alone. It sees no `printf` that an earlier line leaves
+open with a backslash, no here-document, and no list of a variable outside
+`DECLARED` that goes on over several lines.
