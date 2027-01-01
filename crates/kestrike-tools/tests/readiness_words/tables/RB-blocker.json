@@ -2728,6 +2728,6 @@
    "out": ["start cold"]},
   {"case": "the_committed_blocker_runbook_lists_the_rows_of_class_blocked_and_says_what_an_empty_list_does_not_show",
    "document": "docs/runbooks/failover/README.md",
-   "region": [{"section": "### Reading the reconciler status"}],
+   "region": [{"section": "### Reading the reconciler status"}, {"before": "### Reading a host report"}],
    "in": ["Where `directory_version` is compared with a `version`, both are unsigned 64-bit integers: compare their digits, taking `directory_version` at a read by these lines from the output of the first line's `dd` without `jq`, in the same read as the document's other fields, and `version` from the file read under the lock; where either cannot be read, do not rely on the comparison."]}
 ]}
