@@ -2794,20 +2794,85 @@ fn a_reread_below_a_version_an_earlier_reread_returned_withdraws_as_a_regression
 }
 
 /// A page that a re-read behind a size rejection returned is the page's known value while the saturated write that
-/// follows it is unresolved, so a later re-read is held to that version and not to the last acknowledged one.
+/// follows it is unresolved, so a later re-read is held to that version and not to the last acknowledged one. The
+/// store takes, behind the tenure's fence write, a page under the own fence with one entry, and rejects the tenure's
+/// coverage write for its size. The re-read, applied by itself, answers the saturated write as the next request and
+/// no rebase, and the known read is then the returned one whole: the planted page at its version. The request that
+/// follows is one exact write of the saturated page on that version. It times out with no commit, its step is
+/// unresolved, and the planted read remains the basis over a store that holds the planted page.
 #[test]
 fn a_reread_behind_a_size_rejection_is_the_known_value_ahead_of_the_saturated_write() {
     let store = seeded();
     let mut client = process(&store, &MemLog::default());
     let mut fencing = fenced(&mut client, &earlier());
-    plant(&store, &page(&store, 0));
+    let fence_write = fencing.known(0).unwrap().version();
+    let planted = with_an_entry(earlier().get());
+    plant(&store, &planted);
     store.0.borrow_mut().limit = page_len(0);
-    for arm in [Arm::Pass, Arm::Pass, Arm::Timeout { commit: false }] {
-        store.schedule(arm);
-    }
+    let trace = Recorder::new(&store);
+    let mut lane = Client::open(trace.clone(), MemLog::default()).unwrap();
+    let reply = refused_then_reread("", &mut fencing, &mut lane, entry(0, 1, 2), || {});
+    let Answer::Reread {
+        saturate: true,
+        read: Ok(returned),
+    } = &reply.answer
+    else {
+        panic!(
+            "the re-read ahead of the saturated write returns a page: {:?}",
+            reply.answer
+        );
+    };
+    let returned = returned.clone();
     assert_eq!(
-        fencing.cover_page(&mut client, &[entry(0, 1, 2)]),
-        Ok(Progress::Unresolved)
+        (Some(returned.version()), returned.value()),
+        (fence_write.next(), &planted),
+        "the re-read returns the planted page one version above the fence write"
+    );
+    assert_eq!(fencing.shown(&reply), None);
+    let Ok(Cover::Next(saturating)) = fencing.cover_end(reply) else {
+        panic!("the re-read's step answers the saturated write as the next request, and no rebase");
+    };
+    assert_eq!(
+        fencing.known(0),
+        Some(&returned),
+        "the returned read is the known value ahead of the saturated write"
+    );
+    let key = Key::Page(shard(), 0);
+    assert!(
+        matches!(
+            trace.take()[..],
+            [Request::Write(written, Write::Exact { expect, .. }), Request::Read(read)]
+                if [written, read] == [key; 2] && expect == fence_write
+        ),
+        "the store received the rejected write on the fence write's version and then its re-read"
+    );
+    let committed = commits(&store, 0);
+    store.schedule(Arm::Timeout { commit: false });
+    let timed_out = saturating.run(&mut lane);
+    let saturated = CoveragePage {
+        saturated: true,
+        entries: Vec::new(),
+        ..planted.clone()
+    };
+    assert!(
+        matches!(
+            &trace.take()[..],
+            [Request::Write(written, Write::Exact { expect, value })]
+                if *written == key && *expect == returned.version() && *value == saturated.encode()
+        ),
+        "one exact write of the saturated page follows, on the version of the returned read"
+    );
+    let applied = fencing.cover_end(timed_out);
+    assert!(matches!(applied, Ok(Cover::Unresolved)), "{applied:?}");
+    assert_eq!(
+        fencing.known(0),
+        Some(&returned),
+        "the returned read remains the basis behind the timed-out write"
+    );
+    assert_eq!(
+        (commits(&store, 0), page(&store, 0)),
+        (committed, planted),
+        "the saturated write did not commit"
     );
     assert_eq!(fencing.known(0).unwrap().version(), stored_version(&store));
 }
