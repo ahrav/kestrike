@@ -118,7 +118,9 @@
 //! complete, missing or at its client's own wait prints `read: key N at G.E: OUTCOME` to standard
 //! error in one write, as an owner's turn-down under pressure does; a GET that drew no answer, which
 //! its client ends at its wait (`Failed(TimedOut)`) or behind its last resend
-//! (`Failed(OwnerUnavailable)`), prints none. Both count under `no_answer`. The end
+//! (`Failed(OwnerUnavailable)`), prints none. The reader tells that GET by its client's own count of
+//! the GETs it ended so, `outcomes.timed_out` of the client's fetch report, and not by the status, so
+//! an owner that answers with either status gets its line. Both count under `no_answer`. The end
 //! `earlier-tenure-again` prints `read: key N at G.E: an earlier tenure behind a later one`.
 //!
 //! Each entry point's last line says what ended, that the socket is closed, and the socket's counts:
@@ -2204,7 +2206,8 @@ fn an_answer_of_an_earlier_tenure_behind_a_later_one_ends_a_reader() {
 /// owner misses the key, goes deaf at the reading 3, and the second hears from the reading 6: each
 /// of its twelve GETs ends as too large and prints its line with the key and the tenure, where the
 /// GET that the deaf owner left with no answer prints none. A reader that printed no line would
-/// show an owner that turns each GET down as one that is away.
+/// show an owner that turns each GET down as one that is away. An object with metadata is the one
+/// turn-down that the engine's owner can be scripted to give with no change outside this file.
 #[test]
 fn a_get_that_the_owner_turns_down_prints_its_line() {
     let miss = answer(9, "miss", 1, 0);
