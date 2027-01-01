@@ -21,12 +21,12 @@ before the 33 rows came, with one path more, 25 in all:
 change of it opens each credited row of the older ledger.
 
 At its first landing, with 33 rows, the new contract froze 195 paths, and with
-the rows that followed, 61 in all, it freezes 326. Fifteen of the 195 belonged
+the rows that followed, 61 in all, it freezes 336. Fifteen of the 195 belonged
 to no one row: the row judge with its launcher and its lane, the tool
 `reproduce-test` by which it runs a row's test again under the mutant, the
 readers of that test's outcome and of its text, the files of the toolchain with
 the manifest that names the test targets, and the contract's own policy and
-project file. They are 23 today, by the eight that are named below. The other
+project file. They are 33 today, by the eighteen that are named below. The other
 180, which are 303 today, come from the rows: the file of each row's statement
 and of its mutant, which the ledger names, and the files that were found under
 the row's tests, which
@@ -41,15 +41,27 @@ the row's tests, which
   statement nor its mutant names;
 - `texts`: the traces, models, contracts and sources that a test reads as text.
 
-Eight files that belong to no one row came later. Four are the roots of the
+Eighteen files that belong to no one row came later. Four are the roots of the
 targets that hold the rows' tests, `lib.rs`, `net_unit.rs`, `failover_unit.rs`
 and `storage_unit.rs` of `crates/kestrike/src/`: their macros choose the tests
 that a target keeps. Two route the attributed unit tests among these four
 targets, `mod.rs` of that directory and `crates/unit-test-attribute/src/lib.rs`.
 A change of one of the six can take a row's test away. The cases of the long-run
-worker are routed by `worker.rs` itself, which its rows name. The last two,
-`rows.rs` and `lane.rs` of `crates/kestrike-tools/src/selector/`, judge the
-lines that a run of the lane `long-run` prints.
+worker are routed by `worker.rs` itself, which its rows name. A route outside
+the list, such as a `mod` line or a macro between one of these roots and a test,
+can take a test out of its target as well: then the lane's listing refuses the
+run, and not this list.
+
+The other twelve judge a run of the lane `long-run`, all under
+`crates/kestrike-tools/src/`. Nine are of `selector/`: `command.rs`, which reads
+the run and refuses it for a row that is not credited; `judges.rs`, which judges
+the run as a whole; `rows.rs`, `lane.rs` and `fleet_scenarios.rs`, which judge
+the lines of a row and read its members; `pattern.rs`, which matches a witness
+or a member in a line; and `input.rs`, `listing.rs` and `report.rs`, which read
+the run's text and the names of its cases. Three are what those read a line by:
+`classes.rs`, `python.rs` and `text.rs`. A change of one of the twelve can give
+the same output another verdict. The reader of the inventory's JSON is left out,
+as the inventory is.
 
 A change that adds a row, or changes what a row's tests are built from, updates
 that table and computes the list again. The list changes only where the set
@@ -64,7 +76,7 @@ cd verification/recovery-and-handoff && jq -r -n --slurpfile l ledger.json --slu
 The list is this wide since width costs little. Of the last 470 landings on
 `main` ahead of the first landing, 135 touched one of the 53 paths that the
 statements, the mutants, the traces and the judge alone would give, and 200
-touched one of the 195. Of the same 470, 221 touched one of the 326.
+touched one of the 195. Of the same 470, 221 touched one of the 336.
 
 A row of either ledger states one of the six invariants of the entry of
 2026-12-15 in [Decisions](../DECISIONS.md) which opens "The agreed properties of
@@ -106,4 +118,7 @@ a credit says what ran at its own commit.
 Left out by name are `scripts/test-inventory.json`,
 `scripts/test-registry.json` and `verification/atomics/census.json`, which the
 row judge reads: a later change of a row's own entry there opens nothing by
-itself.
+itself. A row over a record of the lane `long-run` is the exception: with a
+base, `admit` compares the inventory's entry of that lane, its shared fields and
+the rows that hold a test of the record or of its controls, and refuses a change
+of them under a credit.
