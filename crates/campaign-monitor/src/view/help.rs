@@ -15,16 +15,20 @@ use crate::tui::theme::Theme;
 /// Columns of one key entry in the help overlay.
 pub(super) const HELP_COLUMN: u16 = 52;
 
-/// The help overlay: the keys of the tab shown, then those after `g` and
-/// `z`, in a search and in help on a list tab, read from the binding table and set
-/// in two columns when the popup is wide enough, then the severity, domain
-/// and glyph legends.
+/// The help overlay: the keys of the tab shown, then those after `g`, and
+/// on a list tab those after `z`, in a search and in help, then the
+/// severity, domain and glyph legends. Overview has no rows, so there the
+/// keys after `g` are the ones the footer of a pending `g` offers. The keys
+/// are read from the binding table and set in two columns when the popup is
+/// wide enough.
 pub(super) fn help(frame: &mut Frame, area: Rect, app: &App, keymap: &Keymap, t: &Theme) {
     let tab = Context::of(app.tab);
-    let mut sections = vec![(format!("Keys on {}", tab.name()), tab)];
+    let mut sections = vec![
+        (format!("Keys on {}", tab.name()), tab),
+        ("After g".to_owned(), Context::PendingG),
+    ];
     if tab != Context::Overview {
         sections.extend([
-            ("After g".to_owned(), Context::PendingG),
             ("After z".to_owned(), Context::PendingZ),
             ("In a search".to_owned(), Context::Search),
             ("In help".to_owned(), Context::Help),
@@ -40,7 +44,9 @@ pub(super) fn help(frame: &mut Frame, area: Rect, app: &App, keymap: &Keymap, t:
         lines.push(Line::from(heading).style(t.heading));
         let entries: Vec<String> = keymap
             .entries(context, |binding| {
-                context == tab || binding.scope == Scope::In(context)
+                context == tab
+                    || binding.scope == Scope::In(context)
+                        && (tab != Context::Overview || app.can(binding.action))
             })
             .iter()
             .map(|entry| {
@@ -75,25 +81,23 @@ pub(super) fn help(frame: &mut Frame, area: Rect, app: &App, keymap: &Keymap, t:
         Line::from(format!("  {}", LEGEND[0])),
         Line::from(format!("  {}", LEGEND[1])),
     ]);
-    // The popup fits the help text and its borders when the screen allows.
+    // The popup fits the help text, wrapped to its width, and its borders
+    // when the screen allows.
     let widest = lines.iter().map(Line::width).max().unwrap_or(0);
     let width = area
         .width
         .min(u16::try_from(widest + 2).unwrap_or(u16::MAX));
+    let total = rows_of(&lines, usize::from(width.saturating_sub(2)));
     let height = area
         .height
-        .min(u16::try_from(lines.len() + 2).unwrap_or(u16::MAX));
+        .min(u16::try_from(total + 2).unwrap_or(u16::MAX));
     let popup = Rect {
         x: area.x + (area.width - width) / 2,
         y: area.y + (area.height - height) / 2,
         width,
         height,
     };
-    let (inner_height, inner_width) = (
-        usize::from(height.saturating_sub(2)),
-        usize::from(width.saturating_sub(2)),
-    );
-    let total = rows_of(&lines, inner_width);
+    let inner_height = usize::from(height.saturating_sub(2));
     let offset = app
         .help_scroll
         .get()
