@@ -153,8 +153,8 @@ struct Seconds {
     /// of that wait served, so no unplanned end stands behind the core there.
     core: Core,
     next: Option<Due>,
-    /// The starts of A that met the attach error.
-    refused: Vec<u64>,
+    /// The starts of A that met the attach error, each with the exit label that its `Starting` status carries.
+    refused: Vec<(u64, Option<Label>)>,
     /// The start of A behind its take-back that served: its second and its end.
     served: Option<(u64, Ends)>,
     /// The start of A that found the record naming another host: its second, and the view periods that it waited.
@@ -323,7 +323,7 @@ impl Seconds {
     /// The start of A that falls on this second. The first behind the take-back meets Reservation Conflict at its
     /// own preempt, behind its bump, unless A's connect refuses from the take-back on. A start on a second of
     /// `answers` serves, says that it serves one second on, and publishes up to the last of them, where a serving turn
-    /// ends it in [`fault`]. Each other start calls its connector once, meets the attach error there, writes no bump
+    /// ends it in a fault. Each other start calls its connector once, meets the attach error there, writes no bump
     /// and holds within its second. The supervisor's core takes the statuses and the exit of each and gives the next.
     ///
     /// A start that finds the record naming another host leaves the stored item at its version and its bytes, issues
@@ -354,7 +354,7 @@ impl Seconds {
         }
         if self.laid.answers.contains(&at) {
             let begins = Begins {
-                exit: Some(fault()),
+                exit: Some(Exit::Fault("a fault of a serving turn".to_owned())),
                 ..Begins::under(due.ended)
             };
             let (ends, statuses) = comes_up(&self.world, begins);
@@ -388,7 +388,9 @@ impl Seconds {
         self.feed.run(&statuses, due.run, (at, at), at);
         self.ended(due.run, at, &ends.exit, &statuses);
         if !bumps {
-            self.refused.push(at);
+            let starting = |status: &&Status| status.phase == Phase::Starting;
+            let label = statuses.iter().find(starting).and_then(|says| says.ended);
+            self.refused.push((at, label));
         }
         let attempts = from.2 + u32::from(bumps);
         let recovery = target(a_host(), attempts);
@@ -653,8 +655,8 @@ struct Left {
     served: Option<(u64, Ends)>,
     /// The start of A behind B's takeover: its second, and the view periods that it waited.
     displaced: Option<(u64, u32)>,
-    /// The starts of A that met the attach error.
-    refused: Vec<u64>,
+    /// The starts of A that met the attach error, each with the exit label that its `Starting` status carries.
+    refused: Vec<(u64, Option<Label>)>,
     /// The reports that A's agent sealed behind the take-back, each with its second.
     reports: Vec<(u64, Vec<u8>)>,
 }
@@ -704,11 +706,6 @@ fn changes<T: PartialEq>(read: &[Second], of: impl Fn(&Second) -> T) -> Vec<(u64
         }
     }
     changes
-}
-
-/// The exit in which a serving turn ends the tenure of A's start that serves.
-fn fault() -> Exit {
-    Exit::Fault("a fault of a serving turn".to_owned())
 }
 
 /// The first second on which B's agent sent a nomination.
@@ -845,8 +842,9 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
 ///   row. The report of 101 counts none, and that of 111 is the first beside the later hold.
 /// - 96, the start that serves: the supervisor's backoff of 8 seconds stands behind the hold of 87.
 /// - 101, the first report with the owner's entry. The start says that it serves on 97 and holds an entry from 98 on.
-/// - 106, the bit falls. The start of 104 holds under the exit label that the product gives the tenure's fault, which
-///   its `Starting` row keeps, and the start of 106 carries the exit label `held` (HOST-HEALTH in `host::agent`).
+/// - 106, the bit falls. The start of 104 says that it starts under the exit label `fault`, which the product gives the
+///   tenure's end and which the start's row keeps, and the start of 106 carries the exit label `held` (HOST-HEALTH in
+///   `host::agent`).
 /// - 112, B's agent nominates, six seconds behind the bit as in the case of the late read.
 ///
 /// The control plants the mark out of the agent's reading, over the same timeline. The bit falls with the first start
@@ -866,7 +864,12 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
     };
     let (left, read) = run();
     let refused = [19, 24, 33, 42, 51, 60, 69, 78, 87];
-    let met = [&refused[..], &[104, 106, 109, 114]].concat();
+    let met = [
+        &refused.map(|at| (at, Some(Label::Held)))[..],
+        &[(104, Some(Label::Fault))],
+        &[106, 109, 114].map(|at| (at, Some(Label::Held))),
+    ]
+    .concat();
     assert_eq!(left.refused, met, "the starts that meet the refusal");
     let span_us = (refused[refused.len() - 1] - refused[0]) * STATUS_US;
     assert!(span_us > RESTART_GRACE_US, "past one restart grace");
@@ -877,7 +880,7 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
     assert_eq!(first, Some(112), "the first nomination of B's agent");
     let beside: Road = (a_host(), Some(b_host()), 8);
     let serves = Ends {
-        exit: fault(),
+        exit: Exit::Fault("a fault of a serving turn".to_owned()),
         ..Ends::serves(beside, RecoveryKind::Restart, Label::Held)
     };
     assert_eq!(left.served, Some((96, serves)), "the start that serves");
