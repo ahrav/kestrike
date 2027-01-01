@@ -24,8 +24,8 @@ use serde_json::Value;
 
 use super::controls::{self, STEP, Step};
 use super::{
-    Deltas, Fired, Input, accepted, catalog, evaluate, firing_times, report, row, row_at, validate,
-    with_value,
+    Deltas, Fired, Input, accepted, at, catalog, evaluate, firing_times, rate_steps, report,
+    retime, row, row_at, validate, with_value,
 };
 use crate::failover::report::{Recovery, RecoveryNext, VolumeEntry};
 use crate::net::ownership::ActivatedEpoch;
@@ -463,6 +463,38 @@ fn a_clear_record_outside_the_row_s_filter_ends_a_firing_whatever_the_again_coun
     }
 }
 
+/// A firing that has ended gives the next one no rise: `store-unknown-rate`, whose number is three, fires on a rise of
+/// three, and one rise of one alone, more than the window behind it, fires nothing.
+#[test]
+fn one_rise_below_the_row_s_number_fires_nothing_behind_an_ended_firing() {
+    let id = "store-unknown-rate";
+    let rate = row(&catalog(), id);
+    assert_eq!(rate["condition"]["at_least"], 3);
+    let mut inputs = accepted(id, &rate_steps(id, &[0, 3, 4]));
+    let burst = at(&inputs[1]);
+    retime(
+        &mut inputs[2],
+        burst + rate["window"]["us"].as_u64().unwrap() + 1,
+    );
+    let fired = evaluate(&rate, &inputs, Deltas::ResetAware);
+    let times: Vec<u64> = fired.iter().map(|fired| fired.at_us).collect();
+    assert_eq!(times, [burst]);
+}
+
+/// A run that a clear report ended gives the next one no report: `handoff-due`, whose window is three reports, fires
+/// once over three holds, one clear report and two holds, and a second time on the third hold behind that report.
+/// `an_ended_firing_fires_again_only_behind_its_row_s_count_of_clear_reports` brackets the `again` count itself, at
+/// 29 and 30 clear reports.
+#[test]
+fn a_run_behind_a_clear_report_counts_from_its_own_first_hold() {
+    let row = row(&catalog(), "handoff-due");
+    assert_eq!(row["window"]["reports"], 3);
+    let shape = Shape::of(&row);
+    let shows = [Hold, Hold, Hold, Clear, Hold, Hold, Hold];
+    assert_eq!(shape.fired(&shows[..6]).len(), 1);
+    assert_eq!(shape.fired(&shows).len(), 2);
+}
+
 /// The judge refuses a standing series that fires twice: `load-refused` over a hold that one clean record cuts.
 #[test]
 fn a_standing_hold_cut_by_one_clean_record_is_refused() {
@@ -494,28 +526,32 @@ fn a_tenure_row_judged_as_one_that_fires_at_each_start_is_refused() {
 
 /// The judge refuses a firing that names a sibling row, and one at another severity than the row's, where the count
 /// of firings is the one the row's shape gives: each of the two pages of `report-forged` over a returning hold in its
-/// turn, since a judge that reads one position of the firings alone passes a corruption of the other.
+/// turn, since a judge that reads one position of the firings alone passes a corruption of the other, and the third
+/// of its six pages over its flips, since a judge that reads the first and the last one alone passes both of those.
 /// It reads the firings ahead of their count, so a sibling's firing alone is refused by its row.
 #[test]
 fn a_firing_of_another_row_or_severity_is_refused_at_the_expected_count() {
     let row = row(&catalog(), "report-forged");
     let shape = Shape::of(&row);
-    let fired = shape.fired(&shape.shows(Over::Returning));
-    assert_eq!(fired.len(), 2);
-    assert_eq!(shape.judge(Over::Returning, &fired), None);
     let mut corrupt = Vec::new();
-    for at in [0, 1] {
-        let (mut sibling, mut ticket) = (fired.clone(), fired.clone());
+    for (over, count, at) in [
+        (Over::Returning, 2, 0),
+        (Over::Returning, 2, 1),
+        (Over::Flipping, 6, 2),
+    ] {
+        let fired = shape.fired(&shape.shows(over));
+        assert_eq!(fired.len(), count);
+        assert_eq!(shape.judge(over, &fired), None);
+        let (mut sibling, mut ticket) = (fired.clone(), fired);
         sibling[at].row = "report-schema".to_owned();
         ticket[at].severity = "ticket";
-        corrupt.push((sibling, "a firing of report-schema at page"));
-        corrupt.push((ticket, "a firing of report-forged at ticket"));
+        corrupt.push((over, sibling, "a firing of report-schema at page"));
+        corrupt.push((over, ticket, "a firing of report-forged at ticket"));
     }
-    let mut alone = vec![fired[1].clone()];
-    alone[0].row = "report-schema".to_owned();
-    corrupt.push((alone, "a firing of report-schema at page"));
-    for (at, (fired, names)) in corrupt.iter().enumerate() {
-        let refusal = shape.judge(Over::Returning, fired).unwrap_or_default();
+    let (over, sibling, names) = &corrupt[0];
+    corrupt.push((*over, vec![sibling[0].clone()], *names));
+    for (at, (over, fired, names)) in corrupt.iter().enumerate() {
+        let refusal = shape.judge(*over, fired).unwrap_or_default();
         assert!(refusal.contains(names), "corruption {at}: {refusal:?}");
     }
 }
