@@ -277,6 +277,8 @@ fn lived(
             connects: 0,
             turns: Vec::new(),
             life: None,
+            unwinds: false,
+            contained: Vec::new(),
         },
         volume: Volume {
             stalls: stalls.to_vec(),

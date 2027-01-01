@@ -36,7 +36,7 @@ use crate::host::duties::capture_tests::waiting_for_its_write;
 use crate::host::fencer::Kept;
 use crate::net::put_turn_tests::taking_one_verdict_each;
 use crate::storage::device::connect::{Compared, ConnectError, FreshAdmission, SingleConnected};
-use crate::storage::device::sim::{Media, SimDisk};
+use crate::storage::device::sim::{Media, SimDisk, Unwind};
 use crate::storage::owner_fixture::TestPlatform;
 use crate::storage::portable::scripted::ScriptedClock;
 use crate::storage::volume_fixture::facts_for;
@@ -107,6 +107,10 @@ pub(super) struct Simulated<'a> {
     /// The monotonic instant of each turn of the owner's clock.
     pub(super) turns: Vec<u64>,
     pub(super) life: Option<(&'a Control, u64)>,
+    /// Whether the last driver call of the owner's teardown unwinds.
+    pub(super) unwinds: bool,
+    /// The size of each value that the life's end gave [`Device::contain`].
+    pub(super) contained: Vec<usize>,
 }
 
 impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
@@ -163,11 +167,25 @@ impl<'a, 'x> Device<'a, TestPlatform> for Simulated<'x> {
         }
         self.turns.extend(monotonic_ns());
         self.sim.service();
+        // The teardown reads the clock, closes the volume by one pick and releases it by the next, so the last reading
+        // arms the pick of the release.
+        if self.unwinds
+            && let Some((life, _)) = self.life
+            && life.stop.load(Ordering::Acquire)
+            && let Some(driver) = self.sim.control()
+        {
+            driver.unwind_after(1, Some(Unwind::Pick));
+        }
         self.platform.ticks(&[Some(ticks_ns)]);
     }
 
     fn stop(&mut self, disk: Capped<SimDisk>) -> Result<(), Cut> {
         self.sim.stop_driver(disk)
+    }
+
+    fn contain<T>(&mut self, held: T) {
+        self.contained.push(std::mem::size_of_val(&held));
+        std::mem::forget(held);
     }
 }
 
@@ -180,6 +198,8 @@ pub(super) struct Ground {
     media: Option<Media>,
     turns: Vec<u64>,
     pub(super) slows_ns: u64,
+    unwinds: bool,
+    contained: Vec<usize>,
 }
 
 fn monotonic_ns() -> Option<u64> {
@@ -217,6 +237,8 @@ pub(super) fn ground_on(recovery: CpuSet, kind: DeviceKind, store_ms: u64) -> Gr
         media: None,
         turns: Vec::new(),
         slows_ns: 0,
+        unwinds: false,
+        contained: Vec::new(),
     }
 }
 
@@ -262,6 +284,8 @@ pub(super) fn lived_keeping(
         connects: 0,
         turns: Vec::new(),
         life: Some((&control, ground.slows_ns)),
+        unwinds: ground.unwinds,
+        contained: Vec::new(),
     });
     let (card, far, wires) = Card::laid(&ground.plan);
     control.kill.store(kill, Ordering::Relaxed);
@@ -300,7 +324,8 @@ pub(super) fn lived_keeping(
     );
     let (tenure, rounds) = tenure.expect("the load's thread returns");
     assert_eq!(device.borrow().connects, 1, "{:?}", tenure.report);
-    ground.turns = device.into_inner().turns;
+    let device = device.into_inner();
+    (ground.turns, ground.contained) = (device.turns, device.contained);
     Lived {
         tenure,
         rounds,
@@ -510,6 +535,21 @@ fn a_life_on_a_simulated_drive_stores_fills_and_serves_them_warm_behind_a_clean_
             .find(|(name, member)| &record[*name] != *member);
         assert_eq!(changed, None, "a member of the run took the life's place");
     }
+}
+
+/// The last shutdown of an owner closes its volume once more, by a pick of the driver. Where that pick unwinds, its frame
+/// drops the owner with the driver and the transport, and no stop of the driver is proven. The life's end then asks the
+/// device for its mark with no value to keep, whose size is 0. An owner that a contained unwind left has a size.
+#[test]
+fn a_release_that_unwinds_with_the_disk_held_marks_the_driver_s_stop_unproven() {
+    let kind = DeviceKind::Nvme;
+    let _supplied = crate::storage::device::assume_supplies(kind);
+    let (mut ground, mut load) = (ground(kind, 0), load());
+    ground.unwinds = true;
+    let tenure = lived(&mut ground, 1, &mut load, (&[Ask::Standing], false));
+    let kept = "the owner kept its transport";
+    assert_eq!(tenure.report.err().as_deref(), Some(kept));
+    assert_eq!(ground.contained, [0]);
 }
 
 /// The owner behind the
