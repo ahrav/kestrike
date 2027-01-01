@@ -981,7 +981,8 @@ fn roomy() -> SuffixBounds {
 /// it leaves that ask standing, since the reserved end stands already, and a step by need serves it: one commit
 /// raises the reserved end to the head plus 16, 41. Once the clock moves and the block is written, the log's
 /// certified end stands at 26 with no further commit. Duties that owe nothing for a lost continuation leave the
-/// reserved end at 39, and duties that end the debt at the first try that lands leave the certified end at 25.
+/// reserved end at 39; duties that end the debt at the first try that lands leave the certified end at 25; and
+/// duties whose owed apply extends on every try clear the ask, so no step extends for it.
 #[test]
 fn a_continuation_s_ends_behind_a_lost_apply_land_the_reserved_end_at_once_and_the_cut_once_its_block_is_written()
  {
