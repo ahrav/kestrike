@@ -12,6 +12,7 @@
 //! - THE TABLE'S ENTRIES ARE THE START'S FIRST CHARGE, IN ONE DEBIT: behind that check [`Config::validate`] builds the start's one budget from the stated limit, `dataplane.engine_bytes`, and debits it once with the bytes of the completion table's entries, ahead of any allocation of the table or of its lock and of any native step. The debit is formed by checked arithmetic in this order: the buffers' product, `entries × (metadata_cap + body_cap)` bytes; then the entries' fixed bytes, for each entry its record in the table and its waiter in the table's lock, at the sizes this build gives the two ([`RECORD_BYTES`] and [`WAITER_BYTES`]); then their sum. A debit that cannot be formed is refused as the configuration's, naming `entries`; one that passes the limit is refused naming `dataplane.engine_bytes`, with `entries` as the first part past it, whether the buffers or the fixed bytes pass it. The budget's use is unchanged and nothing is allocated either way. A start builds the table only behind the debit, through [`Valid::table`], and the lock only over that table. The bring-up's stages, the client's memory and the driver charge the same budget behind it, and nothing charges an entry's bytes a second time: the request driver's own records are the driver's charge. The one block a runtime and its handles share for each start belongs to no entry and stays outside the debit. The budget limits what the runtime charges, not the memory of the process.
 //! - A [`Valid`] value exists only behind every check, and each refusal names its field through [`ConfigError::field`].
 //! - A REFUSAL'S LINE OPENS WITH ITS FIELD AND STATES ITS BOUND: a [`ConfigError`] prints as one line that opens with the path [`ConfigError::field`] gives and a colon, so the field stands in a log that holds the line alone, and then states what the check holds that field to. A bound between two fields names both by their paths: `field` names one, and the edit that corrects the refusal may be the other's. Where a constant of the engine, the request driver or the dataplane states the bound's number the line reads that constant, and it prints the value an error carries: the line copies no number, as the checks copy no comparison. A kind that carries no value states its bound alone, since the service's own configuration holds the value. One kind carries a value its line does not print: [`ConfigError::EntryBytes`] carries the mark of a count of bytes that cannot be formed, a request of `usize::MAX`, so its line states the overflow and no number.
+//! - A REFUSED MAPPINGS PATH HOLDS ITS KIND: [`ConfigError::Mappings`] holds a [`MappingsRefusal`], the kind of the state that refused the path beside the sentence that states it. Each place that builds one names one kind where it builds it: this module's check of the path's form, and the start's steps in the runtime's module. The kind changes no printed form: the refusal's line and its `Debug` form read the sentence alone.
 //! - A WATCHED DEADLINE IS POSITIVE: the dataplane's recovery and teardown deadlines are refused at zero, which the bring-up's watchdogs read as a deadline already passed. The check holds the zero value alone: a positive deadline is no promise that a recovery or a release ends within it. [`watchable`] states the rule once.
 //! - THE CREDENTIAL IS NO OBJECT KEY: [`PrincipalKey`] is a type of its own over the credential's 32 bytes, so no call that takes an object's key takes it. Its one public constructor changes no byte and refuses no value; the bytes are read back in this crate alone, for the engine's key entry; and it compares with nothing and prints no byte, so [`Config`] compares with nothing either and its printed form holds no key.
 //!
@@ -298,6 +299,161 @@ impl std::fmt::Debug for Config {
     }
 }
 
+/// The state a start refused its mappings path in, as a value a caller matches: one kind for each state that asks an operator for another act. The sentence beside it, [`MappingsRefusal::sentence`], states which cause of the kind the start met. The kinds may grow: a later build may name a state of its own or tell two causes of one kind apart, so a match outside this crate keeps a wildcard arm.
+///
+/// A service matches the kind and prints the sentence. The configuration below is the one of [`start`](super::start)'s first program but for its mappings path, which is relative: the configuration's own check refuses it, and the sizing call runs that check.
+///
+/// ```
+/// # use std::net::Ipv4Addr;
+/// # use std::time::Duration;
+/// use std::path::PathBuf;
+///
+/// # use kestrike::native::DmaPolicy;
+/// # use kestrike::native::hosted::{Config, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision};
+/// use kestrike::native::hosted::{ConfigError, MappingsKind};
+/// # use kestrike::net::{Caps, ClientConfig, FetchConfig, UploadConfig};
+/// # use kestrike::storage::{HugepageSize, NodeMask, PoolKind, PoolSpec};
+/// #
+/// # let fetch = FetchConfig {
+/// #     retry_us: FetchConfig::DEFAULT_RETRY_US,
+/// #     attempts: FetchConfig::DEFAULT_ATTEMPTS,
+/// #     window: 64,
+/// #     boxes: 64,
+/// # };
+/// # let client = ClientConfig {
+/// #     endpoint: 1,
+/// #     principal: 7,
+/// #     caps: Caps { slots: 64, window: 64 },
+/// #     fetch,
+/// #     upload: UploadConfig { retry_us: 10_000, attempts: 5 },
+/// #     bootstrap_retry_us: 10_000,
+/// #     bootstrap_attempts: 5,
+/// #     batch: 16,
+/// # };
+/// # let dataplane = Dataplane {
+/// #     pools: vec![
+/// #         PoolSpec { kind: PoolKind::ReadResponse, count: 1, buffer_len: 16_384 },
+/// #         PoolSpec { kind: PoolKind::PacketReceive, count: 1_024, buffer_len: 16_384 },
+/// #         PoolSpec { kind: PoolKind::PacketHeader, count: 508, buffer_len: 4_096 },
+/// #     ],
+/// #     page: HugepageSize::TwoMiB,
+/// #     nodes: NodeMask::from_nodes(&[0]).expect("node 0 is a node"),
+/// #     reserve: 600,
+/// #     descriptors: 256,
+/// #     batch: 8,
+/// #     port: 9_000,
+/// #     hugepage_dir: PathBuf::from("/dev/hugepages"),
+/// #     dma: DmaPolicy { allow_no_iommu: false },
+/// #     recovery: Duration::from_secs(30),
+/// #     teardown: Duration::from_secs(60),
+/// #     peers: vec![(Ipv4Addr::new(10, 0, 2, 7), 9_000)],
+/// #     engine_bytes: 64 << 20,
+/// # };
+/// let config = Config {
+/// #     dataplane,
+///     // A path that is no absolute path of a `mappings` file.
+///     mappings: PathBuf::from("kestrike/mappings"),
+/// #     principal: 7,
+/// #     key: PrincipalKey::from_bytes([0x5a; 32]),
+/// #     key_epoch: 1,
+/// #     clients: vec![client],
+/// #     slots: vec![Slot { shard: 1, endpoints: vec![0] }],
+/// #     key_function: KeyFunction::KeyNumber,
+/// #     entries: 64,
+/// #     metadata_cap: 1_024,
+/// #     body_cap: 65_536,
+/// #     idle_sleep_us: 0,
+/// #     backoff_ceiling_us: 1_000_000,
+/// #     silence_floor_us: 1_000_000,
+/// #     supervisor: Supervision::Parking,
+///     // ... and every other field as the first program states it.
+/// };
+///
+/// match config.engine_bytes_needed() {
+///     Err(ConfigError::Mappings(refusal)) => match refusal.kind() {
+///         MappingsKind::Path => assert_eq!(
+///             refusal.sentence(),
+///             "\"kestrike/mappings\" is no absolute path of a `mappings` file"
+///         ),
+///         // The kinds may grow, so a match outside the crate keeps this arm.
+///         other => panic!("{other:?}: {refusal}"),
+///     },
+///     other => panic!("{other:?}"),
+/// }
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MappingsKind {
+    /// The path is relative or names no `mappings` file. The configuration's own check refuses it, ahead of the start: the configuration's value is corrected.
+    Path,
+    /// The mappings' directory or a directory above it fails the rule the start holds it to: it does not stand, cannot be opened, judged or resolved, stands on a file system of a type outside the local list, is owned by another user than root and the starting thread's user or by the kernel's overflow user, can be written by another user, or came to lead to another directory between the start's walk of it and its lock. The directory is corrected, in its place, its owner or its mode.
+    Directory,
+    /// The directory's path, or the file's entry as pinned under the lock, is an entry of a proc file system, which reads as another entry to another process. The file is named by a path outside proc.
+    Proc,
+    /// The lock of the mappings' directory is held by another holder or cannot be taken. The start is tried again once that holder has given the lock back.
+    Lock,
+    /// The file fails the rule the start holds it to: it is no regular file that root or the starting thread's user owns and no other user can write, or its entry as pinned under the lock stands on a file system of a type outside the local list or on one whose type cannot be read. The file is corrected, in its owner, its mode or its place.
+    File,
+    /// The file cannot be read, as where its directory holds none. `kestrike-bind` writes the file when it binds this host's network device.
+    Unread,
+    /// The file reads and is no inventory of a format this build reads: it holds no line of such a format, or a field of it is missing, repeated, unknown, malformed or refused by this read, a file that records no device among them. `kestrike-bind` writes a current one.
+    Format,
+    /// The inventory is no client's: it records a storage controller or no network interface, it stands in an owner's directory of a shared drive, or the record above its directory did not read, so the start cannot tell an owner's interface from a client's. A client binds a network interface of its own.
+    Role,
+    /// The inventory is not this host's from this boot: it was written on another instance, or the boot identity it names differs from the one the host reads now. A bind writes a current one; for a record of another boot the sentence names the runbook whose entry conditions say when this host takes one.
+    NotCurrent,
+    /// A read of the host that the rule of owner needs failed: of the starting thread's user or of the kernel's overflow user ID. The host is corrected so that the starting thread reads both.
+    RuleUnread,
+    /// The running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so no inventory can be held to this host and this boot. It is a state of the host, which a new bind does not correct.
+    HostUnread,
+    /// The file is a record of a format that another build wrote. No release and no bind of this host follows on this boot: the host is withheld and the refusal escalated, and the build that wrote the record releases it.
+    OtherFormat,
+    /// The function at the recorded address does not show the mark that the record states of the function it bound: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read. The way on is a reboot and a bind behind it.
+    OtherFunction,
+    /// The claim of the recorded network function is refused: the function does not stand on `vfio-pci`, shows another device than an ENA by its PCI id, or refuses the open of its `config`, as the function of a record that no completed bind left. The bind is completed.
+    Claim,
+    /// A mark of the boot stands in the mappings' directory and refuses the start: it holds the running boot's ID or no boot's ID, or it stands and the host's boot ID is malformed or cannot be read. The host is rebooted before the next start.
+    Marked,
+    /// The mark of the boot could not be read, listed for, removed or laid, as at the process's file size limit. The cause the sentence names is corrected, and the start may be tried again in this process.
+    MarkStep,
+}
+
+/// A refused mappings path: the kind of the state the start met, and the sentence that states it. It prints as the sentence alone, which [`ConfigError`]'s line writes behind the field. Its `Debug` form is the sentence's own, as the variant's `String` printed it, so a line that holds the error's `Debug` form, as the client program's line of a refused start does, reads as it read; [`kind`](Self::kind) alone gives the kind.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MappingsRefusal {
+    kind: MappingsKind,
+    sentence: String,
+}
+
+impl MappingsRefusal {
+    /// A refusal of `kind` that reads as `sentence`. A start builds each of its refusals where it meets the state, with that state's kind; a caller builds one where it exercises its own handling of a kind.
+    pub fn new(kind: MappingsKind, sentence: String) -> Self {
+        Self { kind, sentence }
+    }
+
+    /// The state the path was refused in.
+    pub fn kind(&self) -> MappingsKind {
+        self.kind
+    }
+
+    /// The sentence that states the refusal, with the path or the file it names.
+    pub fn sentence(&self) -> &str {
+        &self.sentence
+    }
+}
+
+impl std::fmt::Display for MappingsRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.sentence)
+    }
+}
+
+impl std::fmt::Debug for MappingsRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.sentence, f)
+    }
+}
+
 /// Why a configuration was refused; [`field`](Self::field) names the field.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConfigError {
@@ -315,8 +471,8 @@ pub enum ConfigError {
     HugepageDir,
     /// The burst cannot form its retained state for the dataplane's batch, the peers and the arena's `ReadResponse` buffers: the burst's own charge, `Burst::charge`, which its construction calls, gives no size for them. No width of the batch is judged here, and a batch of zero passes this check: the bring-up's check of its values refuses it on the polling thread.
     DataplaneBatch,
-    /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, its directory or a directory above it stands on a file system of a type outside the local list (the types that `LOCAL` of `crates/kestrike/src/bind/local_fs.rs` names) or on one whose kind cannot be read, the lock of its directory could not be taken, the directory's path led to another directory once the lock was held, the file's entry as pinned under the lock stands on a proc file system, on a file system of a type outside that list or on one whose kind cannot be read, the file could not be read (as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address), it is no client's inventory, recording a storage controller or no network interface, the host's instance or boot ID could not be read or stands under a mount, the mount table that would show it could not be read or fails its check, it records another host's or another boot's devices, or the network interface it records does not stand on `vfio-pci`, shows another device than an ENA by its PCI id or refuses the open of its `config`, or the mark of the boot in its directory refuses the start or could not be laid, as the text says. A directory of the path that does not stand is refused with the directories another user owns or can write, each by the sentence of the check it failed; and a read of the host that the rule needs and that fails, of the starting thread's user or of the kernel's overflow user ID, refuses the start by what could not be read.
-    Mappings(String),
+    /// The mappings path is relative or names no `mappings` file; or, at the start, its directory, a directory above it or the file is one that another user than root and the starting thread's user owns or can write, its path reads an entry of a proc file system, its directory or a directory above it stands on a file system of a type outside the local list (the types that `LOCAL` of `crates/kestrike/src/bind/local_fs.rs` names) or on one whose kind cannot be read, the lock of its directory could not be taken, the directory's path led to another directory once the lock was held, the file's entry as pinned under the lock stands on a proc file system, on a file system of a type outside that list or on one whose kind cannot be read, the file could not be read (as where its `eni.next_hops` names a next hop under an all-zero or a group MAC or two MACs for one hop address, its `eni.ipv4` names no one station, lies outside the subnet its `eni.cidr` records or is none of the addresses its `eni.addresses` saves, or its `eni.mac` is all zeros or a group address), it is no client's inventory, recording a storage controller or no network interface, the host's instance or boot ID could not be read or stands under a mount, the mount table that would show it could not be read or fails its check, it records another host's or another boot's devices, or the network interface it records does not stand on `vfio-pci`, shows another device than an ENA by its PCI id or refuses the open of its `config`, or the mark of the boot in its directory refuses the start or could not be laid, as the text says. A directory of the path that does not stand is refused with the directories another user owns or can write, each by the sentence of the check it failed; and a read of the host that the rule needs and that fails, of the starting thread's user or of the kernel's overflow user ID, refuses the start by what could not be read. The refusal holds the kind of the state it names, [`MappingsRefusal::kind`], beside its sentence.
+    Mappings(MappingsRefusal),
     /// The controller's endpoint id is no id of the containment channel: empty, of more than one line, or too long for the channel's frames, by the controller supervisor's own rule, which its construction runs again.
     Supervisor(EndpointError),
     /// The client list is not the one the slot's endpoints name. The slot list stands, by the request driver's own rule, over the dataplane's peers and not over the clients: an endpoint the slot lists has no client, the list of no client among them, or a client stands that the slot does not list. One client stands for each endpoint of the runtime's one slot.
@@ -458,7 +614,7 @@ impl ConfigError {
             Self::DataplaneBatch => f.write_str(
                 "the burst cannot size its retained state for this batch, the peers of `dataplane.peers` and the `ReadResponse` buffers of `dataplane.pools`",
             ),
-            Self::Mappings(refusal) => f.write_str(refusal),
+            Self::Mappings(refusal) => f.write_str(refusal.sentence()),
             Self::Supervisor(refused) => f.write_str(match refused {
                 EndpointError::Empty => {
                     "the controller's endpoint id is empty, so a request of the containment channel would name nothing"
@@ -775,7 +931,10 @@ impl Config {
                 "{:?} is no absolute path of a `mappings` file",
                 self.mappings
             );
-            return Err(ConfigError::Mappings(refusal));
+            return Err(ConfigError::Mappings(MappingsRefusal::new(
+                MappingsKind::Path,
+                refusal,
+            )));
         }
         // CALLED, NOT COPIED: the controller supervisor's own rule judges its endpoint's id, which its construction runs again on the polling thread.
         if let Supervision::Controller(controller) = &self.supervisor {

@@ -6728,7 +6728,7 @@ fn the_public_start_refuses_an_inventory_that_is_not_a_client_s_ahead_of_every_s
     assert_eq!(client_inventory(&neither), Err(interface.to_owned()));
     let refused = |what: &str, line: &str| match scene.public(bound.config()).0.err() {
         Some(StartError::Config(ConfigError::Mappings(cause))) => {
-            assert_eq!(cause, format!("{entry:?}: {line}"), "{what}");
+            assert_eq!(cause.sentence(), format!("{entry:?}: {line}"), "{what}");
         }
         other => panic!("{what}: refused as the configuration's: {other:?}"),
     };
@@ -6795,7 +6795,7 @@ fn the_public_start_refuses_the_record_of_an_owner_s_interface_ahead_of_every_st
     match scene.public(config).0.err() {
         Some(StartError::Config(ConfigError::Mappings(cause))) => {
             let line = format!("{entry:?}: the record stands in an owner's directory of the drive");
-            assert!(cause.starts_with(&line), "{cause}");
+            assert!(cause.sentence().starts_with(&line), "{cause}");
         }
         other => panic!("refused as the configuration's: {other:?}"),
     }

@@ -126,7 +126,7 @@ fn refused_by(held: &str, what: &str, plant: Option<Plant>) {
     let Some(StartError::Config(ConfigError::Mappings(said))) = refused else {
         panic!("a mark that holds {what}: refused as the mappings': {refused:?}");
     };
-    assert!(said.contains(REBOOT), "{what}: {said}");
+    assert!(said.sentence().contains(REBOOT), "{what}: {said}");
     assert_eq!(scene.steps().read(), (0, 0), "{what}: no stage called");
     let stood = Some(held.as_bytes().to_vec());
     assert_eq!(mark(&bound), stood, "{what}: the mark stands");
@@ -391,7 +391,7 @@ fn a_start_whose_lay_meets_the_file_size_limit_is_refused_and_its_process_lives(
         let Some(StartError::Config(ConfigError::Mappings(said))) = refused else {
             panic!("a lay at the limit: refused as the mappings': {refused:?}");
         };
-        assert!(said.contains("cell-unstopped: write:"), "{said}");
+        assert!(said.sentence().contains("cell-unstopped: write:"), "{said}");
         assert_eq!(scene.steps().read(), (0, 0), "no stage called");
         assert_eq!(mark(&bound), None, "no mark stands");
         assert!(!bound.held(), "the lock is given back");

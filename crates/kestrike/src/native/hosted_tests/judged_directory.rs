@@ -668,7 +668,7 @@ fn linked_start(config: &Config) -> Result<Rig<Native, LinuxPlatform>, String> {
     let rig = public(config, native_stages(), LinuxPlatform, Arc::new(Unasked));
     WALKED.set(None);
     rig.map_err(|refused| match refused {
-        StartError::Config(ConfigError::Mappings(cause)) => cause,
+        StartError::Config(ConfigError::Mappings(cause)) => cause.to_string(),
         other => panic!("refused as the configuration's mappings: {other:?}"),
     })
 }

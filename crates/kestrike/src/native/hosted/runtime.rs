@@ -68,7 +68,7 @@ use super::super::registration::{ArenaRegistration, DeviceStopped, Unregistered}
 use super::super::watchdog::Supervisor;
 use super::super::write_signals_blocked;
 use super::HELD_CONTAINED;
-use super::config::{Charged, Config, ConfigError, Valid};
+use super::config::{Charged, Config, ConfigError, MappingsKind, MappingsRefusal, Valid};
 use super::contained;
 #[cfg(test)]
 use super::handle::LeftBehind;
@@ -661,23 +661,40 @@ where
     S: Stages<P>,
     P: Platform,
 {
-    let refused = |cause: String| StartError::Config(ConfigError::Mappings(cause));
     let directory = config.mappings.parent().unwrap_or(&config.mappings);
     // ONE RULE OF OWNER: the inventory names the devices and the peers' next hops, so its directory and every directory above it are held to the rule ahead of the lock, and under the lock the pinned entry to a local file system type and the file to the rule on the descriptor whose bytes are decoded.
-    let trusted = trust().map_err(refused)?;
-    let admitted = private(directory, trusted)
-        .map_err(|cause| refused(format!("the mappings' directory: {cause}")))?;
+    let trusted = trust().map_err(|cause| mappings_refused(MappingsKind::RuleUnread, cause))?;
+    let admitted = private(directory, trusted).map_err(|faulted| {
+        let kind = match faulted.proc {
+            true => MappingsKind::Proc,
+            false => MappingsKind::Directory,
+        };
+        mappings_refused(kind, format!("the mappings' directory: {faulted}"))
+    })?;
     let entry = admitted.path.join(MAPPINGS_NAME);
     let guard = admitted
         .held
         .and_then(|held| OwnerLock::acquire_held(&held, directory));
-    let guard = guard.map_err(|error| {
-        refused(match OtherDirectory::of(&error) {
-            Some(other) => format!("the mappings' directory: {}", elsewhere(directory, other)),
-            None => format!("the lock of {directory:?}: {error}"),
-        })
+    let guard = guard.map_err(|error| match OtherDirectory::of(&error) {
+        Some(other) => {
+            let moved = elsewhere(directory, other);
+            mappings_refused(
+                MappingsKind::Directory,
+                format!("the mappings' directory: {moved}"),
+            )
+        }
+        None => mappings_refused(
+            MappingsKind::Lock,
+            format!("the lock of {directory:?}: {error}"),
+        ),
     })?;
-    let pin = pinned(&guard, &entry).map_err(refused)?;
+    let pin = pinned(&guard, &entry).map_err(|faulted| {
+        let kind = match faulted.proc {
+            true => MappingsKind::Proc,
+            false => MappingsKind::File,
+        };
+        mappings_refused(kind, faulted.into())
+    })?;
     let mut ruled = true;
     let admit = |entry: &std::fs::Metadata| {
         ruled = owned(entry, trusted);
@@ -689,19 +706,35 @@ where
     if !ruled {
         let rule =
             "is to be a regular file that root or this user owns and no other user can write";
-        return Err(refused(format!("{:?} {rule}", config.mappings)));
+        return Err(mappings_refused(
+            MappingsKind::File,
+            format!("{:?} {rule}", config.mappings),
+        ));
     }
     let mappings = mappings.map_err(|error| {
         let path = &config.mappings;
         // A record of another format gets no word of the binder: its sentence says that no bind follows on this boot.
-        refused(match error {
-            MappingsError::OtherVersion { .. } => format!("{path:?}: {error}"),
-            _ => format!("{path:?}: {error}; {BIND_WRITES}"),
-        })
+        match error {
+            MappingsError::OtherVersion { .. } => {
+                mappings_refused(MappingsKind::OtherFormat, format!("{path:?}: {error}"))
+            }
+            MappingsError::Io(_) => mappings_refused(
+                MappingsKind::Unread,
+                format!("{path:?}: {error}; {BIND_WRITES}"),
+            ),
+            _ => mappings_refused(
+                MappingsKind::Format,
+                format!("{path:?}: {error}; {BIND_WRITES}"),
+            ),
+        }
     })?;
     // A CLIENT'S INVENTORY: the role is held here, on the mappings this start decoded, ahead of the rig's return and so of every stage.
-    client_record(&guard, &mappings)
-        .map_err(|cause| refused(format!("{:?}: {cause}", config.mappings)))?;
+    client_record(&guard, &mappings).map_err(|cause| {
+        mappings_refused(
+            MappingsKind::Role,
+            format!("{:?}: {cause}", config.mappings),
+        )
+    })?;
     Ok(Rig {
         stages,
         platform,
@@ -1129,17 +1162,44 @@ const BIND_WRITES: &str =
 /// The clause behind the line of a file whose record names another boot identity than the one the host reads now, in the start's refusal and in the client program's own line of it alike. The line names no program that writes the file: whether this host may release or bind is the runbook's to say, by its entry conditions, and the line clears neither.
 pub(super) const CLEARS_NOTHING: &str = "this line clears no release and no bind: the Entry conditions of docs/runbooks/failover/RB-bind-volume.md say when this host takes them";
 
-/// A refusal of an inventory, the claim's or the bring-up's, as the text behind the file's path. The check of the running host names one of three states. The file was written on another instance: it reads as the mappings' own sentence of it, with the sentence on the program that writes the file. The boot identity the record names differs from the one the host reads now: it reads as the mappings' own sentence of it, with [`CLEARS_NOTHING`] and no word of the binder. Or the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. The claim names a fourth state, which a record of mappings format 5 adds: the record states the mark of the function it bound, the inode number of that function's directory under `/sys/bus/pci/devices`, and the function at the recorded address does not show that mark: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read. It reads as a sentence of its own, with the way on as `docs/client-host.md` states it, a reboot and a bind behind it, and no word that a bind writes the file: no bind follows on this boot. Any other refusal keeps the check's own form. The client program reads a start's refusal of another instance's or another boot's file by this text.
-pub(super) fn unheld(error: &DataplaneError) -> String {
+/// A refusal of an inventory, the claim's or the bring-up's, as the kind of its state and the text behind the file's path. The check of the running host names one of three states. The file was written on another instance: it reads as the mappings' own sentence of it, with the sentence on the program that writes the file. The boot identity the record names differs from the one the host reads now: it reads as the mappings' own sentence of it, with [`CLEARS_NOTHING`] and no word of the binder. Or the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so no file can be held to this host and this boot: a state of the host, which a new bind does not correct, so that sentence stands alone. The claim names a fourth state, which a record of mappings format 5 adds: the record states the mark of the function it bound, the inode number of that function's directory under `/sys/bus/pci/devices`, and the function at the recorded address does not show that mark: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read. It reads as a sentence of its own, with the way on as `docs/client-host.md` states it, a reboot and a bind behind it, and no word that a bind writes the file: no bind follows on this boot. Any other refusal keeps the check's own form. The client program reads a start's refusal of another instance's or another boot's file by this text.
+pub(super) fn unheld(error: &DataplaneError) -> (MappingsKind, String) {
     match error {
-        DataplaneError::Inventory("instance") => {
-            format!("{}; {BIND_WRITES}", MappingsError::Instance)
-        }
-        DataplaneError::Inventory("boot") => format!("{}; {CLEARS_NOTHING}", MappingsError::Boot),
-        DataplaneError::Inventory("host") => "the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot".to_owned(),
-        DataplaneError::Inventory("function") => "the record states the inode number of the bound function's directory under /sys/bus/pci/devices, and the function at the recorded address does not show it: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read; the way on is a reboot and a bind behind it, since this start bars every release and bind on this boot".to_owned(),
-        other => format!("{other:?}"),
+        DataplaneError::Inventory("instance") => (
+            MappingsKind::NotCurrent,
+            format!("{}; {BIND_WRITES}", MappingsError::Instance),
+        ),
+        DataplaneError::Inventory("boot") => (
+            MappingsKind::NotCurrent,
+            format!("{}; {CLEARS_NOTHING}", MappingsError::Boot),
+        ),
+        DataplaneError::Inventory("host") => (MappingsKind::HostUnread, "the running host's own instance ID or boot ID cannot be read or stands under a mount, or the mount table cannot be read or fails its check, so the file cannot be held to this host and this boot".to_owned()),
+        DataplaneError::Inventory("function") => (MappingsKind::OtherFunction, "the record states the inode number of the bound function's directory under /sys/bus/pci/devices, and the function at the recorded address does not show it: it shows another, as where the interface was exchanged at that address inside the boot, or none that can be read; the way on is a reboot and a bind behind it, since this start bars every release and bind on this boot".to_owned()),
+        other => (MappingsKind::Claim, format!("{other:?}")),
     }
+}
+
+/// The kind of a refusal by the mark of the boot, at its name, where a removal set it aside or in a directory above: `Marked` where a standing mark refuses the start, which a reboot ends, and `MarkStep` where a step on the mark or its lay failed, which the start may be tried again behind.
+fn mark_kind(refused: &BootMarkRefusal) -> MappingsKind {
+    match refused {
+        BootMarkRefusal::Aside(_, refused) | BootMarkRefusal::Above(_, refused) => {
+            mark_kind(refused)
+        }
+        BootMarkRefusal::Current
+        | BootMarkRefusal::Malformed
+        | BootMarkRefusal::Unbooted
+        | BootMarkRefusal::Unread => MappingsKind::Marked,
+        BootMarkRefusal::Unformed
+        | BootMarkRefusal::Taken
+        | BootMarkRefusal::Displaced
+        | BootMarkRefusal::Unlinked
+        | BootMarkRefusal::Step(..) => MappingsKind::MarkStep,
+    }
+}
+
+/// The start's refusal of its mappings path in the state `kind` names, which reads as `sentence`.
+fn mappings_refused(kind: MappingsKind, sentence: String) -> StartError {
+    StartError::Config(ConfigError::Mappings(MappingsRefusal::new(kind, sentence)))
 }
 
 /// The polling thread: builds the rig, runs the bring-up with the runtime's body under the start's `reservation`, tells the starter once, and returns the release's outcome. Behind a held release the lock of the mappings' directory stays with the process: the port may keep its device. It stays with the process as well where the bring-up, a stage, a hook or the body unwinds: the bring-up then runs no release stage and leaves the port, the pools and the arena held, and this thread's caller outlives the unwind. The hook ahead of the arena's release is the exception among them: an unwind out of it stands behind every release stage but the arena's, so the arena stays mapped, and the lock stays with the process as well. AN UNWIND TAKES THE ASKING A REFUSAL TAKES: an unwind of the bring-up's call is caught here, asked for as a refusal is, and resumed behind the answer, so this function unwinds with the bring-up's own payload only behind a function shown stopped, a start that probed nothing, or the arming of its starter's half of the hold; with no such starter it tells the containment and parks where the function is in reach.
@@ -1164,8 +1224,8 @@ where
     // THE FUNCTION IS CLAIMED AHEAD OF THE BRING-UP: a refused claim is the mappings' refusal, told ahead of every stage. The rig drops here with its lock, and the reservation with it, unspent.
     if let Err(error) = Stages::<P>::claim(&mut rig.stages, &rig.mappings) {
         let path = &charged.config.mappings;
-        let refusal = format!("{path:?}: {}", unheld(&error));
-        tell.send(Err(StartError::Config(ConfigError::Mappings(refusal))));
+        let (kind, cause) = unheld(&error);
+        tell.send(Err(mappings_refused(kind, format!("{path:?}: {cause}"))));
         return Ok(ReleaseReport::default());
     }
     // THE BOOT IS MARKED AHEAD OF THE ARENA: the claim held the inventory to the running boot, so the inventory's boot ID is the one a standing mark is read against and the start's own mark holds. The thread blocked its write signals as the first act of its body (THE THREAD'S WRITE SIGNALS ARE BLOCKED), so the lay's write at the process's file size limit fails as a step of the lay. A mark the admission refuses and a lay that fails are the mappings' refusal, told ahead of every stage. The rig drops here with its lock, and the reservation with it, unspent.
@@ -1181,7 +1241,7 @@ where
         Ok(laid) => laid,
         Err(refused) => {
             let refusal = format!("{:?}: {refused}", charged.config.mappings);
-            tell.send(Err(StartError::Config(ConfigError::Mappings(refusal))));
+            tell.send(Err(mappings_refused(mark_kind(&refused), refusal)));
             return Ok(ReleaseReport::default());
         }
     };
@@ -1319,8 +1379,8 @@ where
         // The inventory is the mappings' own content, judged ahead of every stage; the bring-up gave the start's reservation back behind it.
         Err(bringup::StartError::Inventory(error)) => {
             let path = &charged.config.mappings;
-            let refusal = format!("{path:?}: {}", unheld(&error));
-            tell.send(Err(StartError::Config(ConfigError::Mappings(refusal))));
+            let (kind, cause) = unheld(&error);
+            tell.send(Err(mappings_refused(kind, format!("{path:?}: {cause}"))));
             None
         }
         Err(error) => {

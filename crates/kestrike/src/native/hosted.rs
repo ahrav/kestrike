@@ -516,7 +516,8 @@ mod words;
 pub(crate) use words::ACCEPTS;
 
 pub use config::{
-    Config, ConfigError, Controller, Dataplane, KeyFunction, PrincipalKey, Slot, Supervision,
+    Config, ConfigError, Controller, Dataplane, KeyFunction, MappingsKind, MappingsRefusal,
+    PrincipalKey, Slot, Supervision,
 };
 pub use handle::{
     Completion, Counters, Handle, Lent, Outcome, PeerRow, Refusal, Refused, Rekeyed, Submitted,
@@ -2523,8 +2524,8 @@ fn stale(words: &Start, refused: &StartError) -> Option<String> {
     let file = &words.mappings;
     // The hosted start words its refusal of another instance's or another boot's file, and this reads those words.
     let told = |tag: &'static str| {
-        let words = runtime::unheld(&DataplaneError::Inventory(tag));
-        *said == format!("{file:?}: {words}")
+        let (_, words) = runtime::unheld(&DataplaneError::Inventory(tag));
+        said.sentence() == format!("{file:?}: {words}")
     };
     if told("instance") {
         let written = MappingsError::Instance;

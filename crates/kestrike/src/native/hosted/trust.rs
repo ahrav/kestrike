@@ -58,6 +58,25 @@ pub(super) struct Admitted {
     pub(super) held: std::io::Result<HeldDirectory>,
 }
 
+/// A refusal of the walk or of the pinned entry. It prints as its sentence, and a caller that returns a line takes it as one.
+pub(super) struct Faulted {
+    /// Whether the refused entry is one of a proc file system, the one fault that the linked start names as a kind of its own.
+    pub(super) proc: bool,
+    sentence: String,
+}
+
+impl std::fmt::Display for Faulted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.sentence)
+    }
+}
+
+impl From<Faulted> for String {
+    fn from(faulted: Faulted) -> Self {
+        faulted.sentence
+    }
+}
+
 #[cfg(test)]
 type Walked = Box<dyn FnMut(&Path)>;
 
@@ -83,7 +102,7 @@ fn followed(directory: &Path) -> std::io::Result<()> {
 /// The walk requires that only owners admitted by `trusted` own or can write `directory` or any of its ancestors.
 /// The walk rejects proc file system entries because paths such as `/proc/self/cwd` can resolve to different directories for different processes.
 /// It reads each entry's file system type from the descriptor it opened for that entry.
-pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, String> {
+pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, Faulted> {
     let admitted = trusted.judged_outside_proc(directory);
     let admitted = admitted.map(|(path, judged)| Admitted {
         path,
@@ -98,7 +117,11 @@ pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, St
             None => line,
         };
         let absent = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
-        match refused.fault {
+        let proc = matches!(
+            refused.fault,
+            PathFault::Proc | PathFault::FileSystem(libc::PROC_SUPER_MAGIC)
+        );
+        let sentence = match refused.fault {
             PathFault::Proc | PathFault::FileSystem(libc::PROC_SUPER_MAGIC) => format!(
                 "{entry:?} is an entry of a proc file system, which names another directory to another process"
             ),
@@ -119,7 +142,8 @@ pub(super) fn private(directory: &Path, trusted: Trusted) -> Result<Admitted, St
             PathFault::Unresolved => unexamined(format!(
                 "{entry:?} could not be resolved: its canonical form, the current directory or a link's target is unreadable, or the path passes more links than the kernel follows"
             )),
-        }
+        };
+        Faulted { proc, sentence }
     })
 }
 
@@ -142,16 +166,17 @@ fn foreign(entry: &Path, kind: Magic) -> String {
 }
 
 /// The directory walk and `pinned` enforce the same local file system requirement. `pinned` checks the type reported for the mappings descriptor it returns.
-pub(super) fn pinned(lock: &OwnerLock, entry: &Path) -> Result<std::io::Result<File>, String> {
+pub(super) fn pinned(lock: &OwnerLock, entry: &Path) -> Result<std::io::Result<File>, Faulted> {
     let (pin, kind) = match lock.mappings_pin() {
         Ok(pinned) => pinned,
         Err(error) => return Ok(Err(error)),
     };
+    let faulted = |proc, sentence| Err(Faulted { proc, sentence });
     match kind {
-        Ok(libc::PROC_SUPER_MAGIC) => Err(proc_entry(entry)),
-        Ok(kind) if !local(kind) => Err(foreign(entry, kind)),
+        Ok(libc::PROC_SUPER_MAGIC) => faulted(true, proc_entry(entry)),
+        Ok(kind) if !local(kind) => faulted(false, foreign(entry, kind)),
         Ok(_) => Ok(Ok(pin)),
-        Err(_) => Err(unread(entry)),
+        Err(_) => faulted(false, unread(entry)),
     }
 }
 

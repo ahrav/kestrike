@@ -54,8 +54,8 @@ use std::sync::OnceLock;
 
 use kestrike::native::hosted::boundary;
 use kestrike::native::hosted::{
-    ConfigError as Field, Controller, Failure, Handle, KeyFunction, Outcome, PrincipalKey, Refusal,
-    Rekeyed, Stage, StageRefusal, StartError, Supervision,
+    ConfigError as Field, Controller, Failure, Handle, KeyFunction, MappingsKind, MappingsRefusal,
+    Outcome, PrincipalKey, Refusal, Rekeyed, Stage, StageRefusal, StartError, Supervision,
 };
 use kestrike::native::{EndpointError, ReleaseReport, ReleaseStage, Stage as Up};
 use kestrike::net::{
@@ -549,7 +549,8 @@ const VALUES: &[Value] = values! {
     KESTRIKE_START_CONFIG_DATAPLANE_PEERS = 106, field(Field::Peers);
     KESTRIKE_START_CONFIG_DATAPLANE_HUGEPAGE_DIR = 107, field(Field::HugepageDir);
     KESTRIKE_START_CONFIG_DATAPLANE_BATCH = 108, field(Field::DataplaneBatch);
-    KESTRIKE_START_CONFIG_MAPPINGS = 109, field(Field::Mappings(String::new()));
+    KESTRIKE_START_CONFIG_MAPPINGS = 109,
+        field(Field::Mappings(MappingsRefusal::new(MappingsKind::Path, String::new())));
     KESTRIKE_START_CONFIG_CLIENTS = 110, field(Field::Clients);
     KESTRIKE_START_CONFIG_PRINCIPAL = 111, field(Field::Principal);
     KESTRIKE_START_CONFIG_CLIENTS_BATCH = 112, field(Field::Batch);
