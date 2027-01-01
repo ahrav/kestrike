@@ -146,7 +146,7 @@ fn a_get_whose_get_frame_is_out_ends_with_its_cancel_and_retires_behind_it() {
     }
 }
 
-/// A wire slot keeps the identity of the request it last told its owner of, so a late frame of that request is answered with a CANCEL. A request behind it on the slot that reached no owner leaves that record as it stands: the first request's GET went out and it was cancelled and retired, the second ends at its deadline with no GET out and retires at once, and a DATA frame of the first that arrives then draws one CANCEL `Cancelled` under the first request's wire ID. A poll between the second request's close and that frame sends nothing, and so does the poll behind the CANCEL, so the CANCEL is the late frame's answer alone.
+/// A wire slot keeps the identity of the request it last told its owner of, so a late frame of that request is answered with a CANCEL. A request behind it on the slot that reached no owner leaves that record as it stands: the transport took the first request's GET, and the request was cancelled and retired; the second ends at its deadline with no GET out and retires at once, and a DATA frame of the first that arrives then draws one CANCEL `Cancelled` under the first request's wire ID. A poll between the second request's close and that frame sends nothing, and so does the poll behind the CANCEL, so the CANCEL is the late frame's answer alone.
 ///
 /// The case rejects a core that replaces the slot's record with the identity of a request that reached no owner: the late frame then names no record and draws nothing.
 #[test]
@@ -158,7 +158,9 @@ fn a_get_that_reached_no_owner_leaves_its_wire_slot_s_record_of_the_request_ahea
     let first = client
         .fetch(SESSION, [7; 32], 0, 1 << 20, 0, WAIT_US)
         .unwrap();
-    let (get, _) = handed(&mut client);
+    let (get, frame) = handed(&mut client);
+    // The transport took the first request's GET, so the DATA frame below is one its owner can have sent.
+    client.taken(&[frame], 0);
     client.cancel(first);
     let (cancel, _) = handed(&mut client);
     assert_eq!(
@@ -295,7 +297,7 @@ fn behind_a_hit(get: Get, end: End) -> Behind {
     )
 }
 
-/// A get that reached no owner leaves its wire slot as it found it. The slot keeps a finished hit's receipt until the hit's final ACK left; a later request on the slot takes that receipt away only where the transport took its first GET or a CANCEL is owed for it. With no poll, or with its GET handed over and put back, the later request ends with no CANCEL and retires at once, the hit's final ACK leaves at its time, and a second copy of the hit's DATA frame draws that ACK again. With its GET handed over and not put back, taken or not, the later request sends its CANCEL, the hit's final ACK never leaves, and a frame of the hit draws nothing.
+/// A get that reached no owner leaves its wire slot as it found it. The slot keeps a finished hit's receipt, by which it sends the hit's final ACK at its time and again for a further frame of the hit; a later request on the slot takes that receipt away only where the transport took its first GET or a CANCEL is owed for it. With no poll, or with its GET handed over and put back, the later request ends with no CANCEL and retires at once, the hit's final ACK leaves at its time, and a second copy of the hit's DATA frame draws that ACK again. With its GET handed over and not put back, taken or not, the later request sends its CANCEL, the hit's final ACK never leaves, and a frame of the hit draws nothing.
 ///
 /// The case rejects a core that drops the kept receipt where it hands the later GET to a send: a GET the transport then refused would leave the owner neither the hit's final ACK nor a CANCEL. It also rejects a core that keeps the receipt beside a CANCEL it owes, which would send both.
 #[test]
@@ -326,18 +328,18 @@ fn a_get_behind_a_finished_hit_takes_its_receipt_only_with_a_get_taken_or_a_canc
     }
 }
 
-/// The transport's verdict on the two frames of one poll: a finished hit's final ACK, and the first GET of the request behind the hit on its wire slot.
+/// The transport's verdict on the two frames of one poll: a finished hit's final ACK, which the poll hands over first, and the first GET of the request behind the hit on its wire slot. A transport takes a prefix of the datagrams it is offered or fails the call, which loses the call's leading datagram alone, so it cannot refuse the ACK and take the GET behind it.
 #[derive(Debug, Clone, Copy)]
 enum Verdict {
-    /// It refused both, and the client put both back.
+    /// It refused the call, and the client put both frames back.
     BothRefused,
-    /// It took the GET's datagram and refused the ACK's.
-    GetTaken,
+    /// It failed the call that led with the ACK's datagram, which counts the ACK as sent and lost with nothing put back, and took the GET's datagram in the call behind it.
+    AckFailed,
     /// It took the ACK's datagram and refused the GET's.
     AckTaken,
 }
 
-/// What a run of one poll with both frames read: the hit's wire ID, the later request's, the frames a poll sent behind the verdict where the later request is still live, whether the later request retired at once behind its cancel, the frames the next poll sent, and the frames a second copy of the hit's DATA frame then drew.
+/// What a run of one poll with both frames read: the hit's wire ID, the later request's, the frames that a second copy of the hit's DATA frame drew behind the verdict where the later GET was taken, whether the later request retired at once behind its cancel, the frames the next poll sent, and the frames a second copy of the hit's DATA frame then drew.
 type Together = (
     u64,
     u64,
@@ -393,13 +395,13 @@ fn in_one_poll(verdict: Verdict) -> Together {
     assert_eq!(ack_wire, hit_get.request, "premise: the ACK is the hit's");
     let quiet = match verdict {
         Verdict::BothRefused => {
-            client.unsend(get);
             client.unsend(ack);
+            client.unsend(get);
             None
         }
-        Verdict::GetTaken => {
+        Verdict::AckFailed => {
             client.taken(&[get], GAP_WAIT_US);
-            client.unsend(ack);
+            client.data(SESSION, &data, lease_of(&pool, &bytes), GAP_WAIT_US);
             Some(sent(&mut client, GAP_WAIT_US))
         }
         Verdict::AckTaken => {
@@ -426,9 +428,9 @@ fn in_one_poll(verdict: Verdict) -> Together {
     )
 }
 
-/// One poll can hand over a finished hit's final ACK and the first GET of the request behind the hit on its wire slot, and each frame follows the transport's verdict on its own datagram. Both refused: the later request ends with no CANCEL, and the final ACK is due again and leaves. The GET taken and the ACK refused: the receipt went with the taken GET, so the refused ACK is not due again, nothing leaves until the later request's CANCEL, and a frame of the hit draws nothing. The ACK taken and the GET refused: the later request ends with no CANCEL, the ACK that left is not sent a second time, and a second copy of the hit's DATA frame still draws it.
+/// One poll can hand over a finished hit's final ACK and the first GET of the request behind the hit on its wire slot, and each frame follows the transport's verdict on its own datagram. Both refused: the later request ends with no CANCEL, and the final ACK is due again and leaves. The ACK's call failed and the GET taken in the call behind it: a failed call counts its leading datagram as sent and lost, so the ACK is not put back; the receipt went with the taken GET, so a second copy of the hit's DATA frame behind it draws nothing, nothing leaves until the later request's CANCEL, and a frame of the hit draws nothing behind that either. The ACK taken and the GET refused: the later request ends with no CANCEL, the ACK that left is not sent a second time, and a second copy of the hit's DATA frame still draws it.
 ///
-/// The case rejects a core that drops the receipt at the hand-over, which loses a refused final ACK beside a refused GET, and a core that keeps the receipt behind a taken GET, which sends a final ACK the owner no longer reads.
+/// The case rejects a core that drops the receipt at the hand-over, which loses a refused final ACK beside a refused GET, and a core that keeps the receipt behind a taken GET, which answers a late frame of the hit with a final ACK the owner no longer reads.
 #[test]
 fn a_final_ack_and_the_get_behind_it_in_one_poll_each_follow_the_verdict_on_their_datagram() {
     let (hit, _, quiet, retired_at_once, frames, replay) = in_one_poll(Verdict::BothRefused);
@@ -436,7 +438,7 @@ fn a_final_ack_and_the_get_behind_it_in_one_poll_each_follow_the_verdict_on_thei
         (quiet, retired_at_once, frames, replay),
         (None, true, vec![(Kind::Ack, hit)], vec![(Kind::Ack, hit)])
     );
-    let (_, later, quiet, retired_at_once, frames, replay) = in_one_poll(Verdict::GetTaken);
+    let (_, later, quiet, retired_at_once, frames, replay) = in_one_poll(Verdict::AckFailed);
     assert_eq!(
         (quiet, retired_at_once, frames, replay),
         (Some(vec![]), false, vec![(Kind::Cancel, later)], vec![])
