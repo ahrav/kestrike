@@ -1594,7 +1594,7 @@ const CLEAN: Retention = Retention {
 ///
 /// Rejects a check that reads the open record alone beside an entry that says otherwise, one that takes the entry
 /// of another start, shard or volume for the judged owner's, one that takes an entry out of a status that is of
-/// another tenure, and one that passes an entry whose refused load installed entries.
+/// another tenure, and one that passes an entry whose refused load installed entries or restored units.
 #[test]
 fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suffix() {
     let behind = Behind::of(Left::Suffix, Word::JournalCertified);
@@ -1689,6 +1689,11 @@ fn an_entry_of_the_refused_start_is_held_to_the_refusal_and_its_one_damaged_suff
         (
             "entries that the refused load installed",
             kept(|kept| kept.installed = Some(1)),
+            fell,
+        ),
+        (
+            "a unit that the refused load restored",
+            kept(|kept| kept.held_units = 1),
             fell,
         ),
         ("no refusal", unstated, fell),

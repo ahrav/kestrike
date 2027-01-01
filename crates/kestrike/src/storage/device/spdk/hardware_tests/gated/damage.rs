@@ -1977,14 +1977,19 @@ impl Load {
 }
 
 /// A count of the retention account that the entry's own load rules out: entries installed by a refused load, which
-/// commits none, and inserts dropped behind a suffix's damage beside no damaged suffix. No other count is asked to be 0.
+/// commits none, units restored by a load that the stale-write refusal ended ahead of the allocator's restore, and
+/// inserts dropped behind a suffix's damage beside no damaged suffix. No other count is asked to be 0.
 fn contradicted(entry: &VolumeEntry) -> Option<String> {
     let kept = entry.retention?;
     let refused = entry.load_refusal.is_some();
     let installed = kept.installed.filter(|&count| refused && count != 0);
+    let stale = entry.load_refusal == Some(STALE.0);
+    let restored = Some(kept.held_units).filter(|&count| stale && count != 0);
     let dropped = Some(kept.suffix_dropped).filter(|&count| count != 0 && kept.suffix_damage == 0);
     let installed = installed.map(|count| format!("{count} entries that a refused load installed"));
-    installed.or(dropped.map(|count| format!("{count} inserts dropped beside no damaged suffix")))
+    let restored = restored.map(|count| format!("{count} units that a refused load restored"));
+    let dropped = dropped.map(|count| format!("{count} inserts dropped beside no damaged suffix"));
+    installed.or(restored).or(dropped)
 }
 
 /// The sessions between one tenure of a shard's generation and the next: a tenure takes one attempt, whose activated

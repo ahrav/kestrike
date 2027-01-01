@@ -3847,7 +3847,7 @@ The entry of a warm start states open metadata and no refusal. Of its losses it 
 `Chunk` behind `checkpoint-unit` and none behind `none`, and no more: no unread unit, no damaged suffix, no suffix
 block left unread and no slot entry withheld for its session. The cache opens warm over none of these. An entry also
 fails where it states a count that its own load rules out: inserts of a suffix dropped behind damage beside no damaged
-suffix, and, for a refused load, entries that it installed.
+suffix, for a refused load entries that it installed, and for a load of the stale-write refusal units that it restored.
 
 **The refused start's account.** Behind a drop that the store committed, the refused start's status holds the phase
 `Starting` and no entry of the volume. The refusal, its cause and the drop stand in that start's open record, and
