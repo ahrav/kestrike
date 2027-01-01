@@ -8908,15 +8908,17 @@ fn checked_beside(
             let answers = listened(seen, Ok(exercise.base.clone()), answering);
             let calls = connected(seen, remote);
             let unfilled = held_ahead(seen);
-            let (by, seams) = (
-                Seen {
-                    boot: None,
-                    host_time: false,
-                },
-                (answers, calls),
-            );
+            let (boot, host_time) = (None, false);
+            let by = Seen { boot, host_time };
             let seam = Seam::unfilled(&unfilled);
-            cell_checked(exercise, &by, seams, &mut clock_us, printed, seam)
+            cell_checked(
+                exercise,
+                &by,
+                (answers, calls),
+                &mut clock_us,
+                printed,
+                seam,
+            )
         };
         let mut out = Vec::new();
         (check_under(&var, own_euid(), cell, &mut out), out)
@@ -9145,14 +9147,14 @@ fn the_check_s_witness_reads_a_hold_ahead_of_the_first_open_only_by_the_cycle_s_
 }
 
 /// The guide states what the check does at the two states whose hold stands in the first start: it names
-/// the section, the evidence's tie to the first tenure and the rule of a hit, and no longer says that such a
-/// cycle runs through its check as every other cycle does.
+/// the section, the evidence's tie to the first tenure, the rule of a hit and the cases that refuse. Such a
+/// cycle has no pattern record, so the guide holds no sentence that its check runs as every other cycle's.
 #[test]
 fn the_guide_states_the_check_of_a_cycle_held_in_its_first_start() {
     let guide = include_str!("guide.md");
     let words = guide.split_whitespace().collect::<Vec<_>>().join(" ");
-    let stale = "such a cycle runs through its `check` as every other cycle does";
-    assert!(!words.contains(stale), "{stale}");
+    let alike = "such a cycle runs through its `check` as every other cycle does";
+    assert!(!words.contains(alike), "{alike}");
     for sentence in [
         "### The check of a cycle held in its first start",
         "[The check of a cycle held in its first start](#the-check-of-a-cycle-held-in-its-first-start)",
