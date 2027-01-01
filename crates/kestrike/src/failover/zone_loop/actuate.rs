@@ -2532,6 +2532,11 @@ impl<S: Store, L: WatermarkLog> ZoneLoop<S, L> {
             }
             Err(error) => {
                 self.page_zero.unread = true;
+                if matches!(error, StoreError::Codec(_)) {
+                    // A record that does not decode shows no owner ready, so the slot waits as behind one that is
+                    // not: it holds no unit, and its host's time does not count.
+                    self.survey.slots.owner_waits(shard, host);
+                }
                 return (self.failed(error.into()), false);
             }
         }

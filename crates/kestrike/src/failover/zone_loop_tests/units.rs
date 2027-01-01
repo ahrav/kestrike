@@ -663,29 +663,45 @@ fn a_named_standby_whose_bare_slot_opens_beside_another_start_waits_for_its_unit
     takes_its_unit_behind_the_other_start(&mut cell);
 }
 
+/// A named standby's bare slot whose record step reads page 0 without reading the owner ready gives its unit to shard
+/// 2's start, over a fence above the record's attempt, where the step waits, and over a page that does not decode,
+/// where it alarms.
 #[test]
 fn a_named_standby_s_bare_slot_beside_an_unfenced_owner_gives_its_unit_to_the_other_start() {
+    use crate::failover::reconcile::ReconcileError;
+    use crate::failover::records::CodecError;
     use crate::failover::zone_loop::actuate::Reason;
-    let (mut cell, standby, _) = reserved_standby(1, true);
-    release_named(&mut cell, 1, standby);
-    let generation = cell.shard(1).generation.get();
-    super::unfenced::stamp(&cell, (generation << 32) | 4);
-    let (_, outcomes) = cell.tick();
-    let record = |outcome: &&crate::failover::zone_loop::actuate::Outcome| matches!(outcome.step, Step::RecordAttach { host, .. } if host == standby);
-    let waited: Vec<Verdict> = (outcomes.iter().filter(record))
-        .map(|outcome| outcome.verdict)
-        .collect();
-    assert_eq!(waited, [Verdict::Wait(Reason::OwnerNotReady)]);
-    assert_eq!(slot_host(&cell, 1), Some(standby));
-    assert!(cell.volume(1).live(standby).is_none());
-    let behind = cell.survey();
-    let plan = behind.plan();
-    assert_eq!((plan.shards[0].unit, plan.inflight), (Unit::Absent, 0));
-    let started: Vec<_> = (plan.steps.iter())
-        .filter(|step| reserves(step))
-        .map(Step::shard)
-        .collect();
-    assert_eq!(started, [shard(2)], "{plan:?}");
+    use crate::storage::store::StoreError;
+    let undecoded = ReconcileError::Store(StoreError::Codec(CodecError::Field));
+    for (epoch, verdict) in [
+        (4, Verdict::Wait(Reason::OwnerNotReady)),
+        (3, Verdict::Alarm(Reason::Step(undecoded))),
+    ] {
+        let (mut cell, standby, _) = reserved_standby(1, true);
+        release_named(&mut cell, 1, standby);
+        let generation = cell.shard(1).generation.get();
+        super::unfenced::stamp(&cell, (generation << 32) | epoch);
+        let (_, outcomes) = cell.tick();
+        let record = |outcome: &&crate::failover::zone_loop::actuate::Outcome| matches!(outcome.step, Step::RecordAttach { host, .. } if host == standby);
+        let waited: Vec<Verdict> = (outcomes.iter().filter(record))
+            .map(|outcome| outcome.verdict)
+            .collect();
+        assert_eq!(waited, [verdict]);
+        assert_eq!(slot_host(&cell, 1), Some(standby), "epoch {epoch}");
+        assert!(cell.volume(1).live(standby).is_none(), "epoch {epoch}");
+        let behind = cell.survey();
+        let plan = behind.plan();
+        assert_eq!(
+            (plan.shards[0].unit, plan.inflight),
+            (Unit::Absent, 0),
+            "epoch {epoch}"
+        );
+        let started: Vec<_> = (plan.steps.iter())
+            .filter(|step| reserves(step))
+            .map(Step::shard)
+            .collect();
+        assert_eq!(started, [shard(2)], "epoch {epoch}: {plan:?}");
+    }
 }
 
 #[test]

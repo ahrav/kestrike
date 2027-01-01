@@ -2126,6 +2126,31 @@ fn a_device_fault_behind_an_owner_s_wait_fails_the_slot_at_the_bound() {
     assert_eq!(moved, Some(91));
 }
 
+/// A page 0 that does not decode shows the attach record step no owner ready: the step alarms on each tick, and the
+/// slot's host, which the record does not name standby, keeps its slot past `attach_stuck_us`.
+#[test]
+fn a_slot_behind_a_page_0_that_does_not_decode_times_out_no_host() {
+    use crate::failover::reconcile::ReconcileError;
+    use crate::failover::records::CodecError;
+    use crate::failover::zone_loop::actuate::{Reason, Verdict};
+    use crate::storage::store::StoreError;
+    let mut cell = Cell::with(6, 1, false, config_of(1).validate().unwrap());
+    let generation = cell.shard(1).generation.get();
+    super::unfenced::stamp(&cell, (generation << 32) | 3);
+    cell.run_until(20, |cell| slot_host(cell, 1).is_some());
+    let held = slot_host(&cell, 1).unwrap();
+    let undecoded = ReconcileError::Store(StoreError::Codec(CodecError::Field));
+    let alarm = Verdict::Alarm(Reason::Step(undecoded));
+    let stuck = cell.bounds.config().attach_stuck_us / (10 * super::observe::S);
+    for at in 0..stuck + 20 {
+        let (_, outcomes) = cell.tick();
+        let alarmed = outcomes.iter().any(|outcome| outcome.verdict == alarm);
+        assert!(alarmed, "tick {at}: {outcomes:?}");
+        let failed = cell.zone.survey.slots.failed(shard(1), held);
+        assert_eq!((slot_host(&cell, 1), failed), (Some(held), false), "{at}");
+    }
+}
+
 #[test]
 fn a_slot_whose_owner_fences_records_no_attach_while_another_slot_holds_the_one_unit() {
     let mut config = config_of(2);

@@ -552,7 +552,7 @@ pub(super) fn stamp(cell: &Cell, fence: u64) {
 }
 
 #[test]
-fn a_page_0_stamp_that_no_session_writes_keeps_the_attach_waiting_and_counts_nothing() {
+fn a_page_0_stamp_that_no_session_writes_alarms_or_keeps_the_attach_waiting_and_counts_nothing() {
     let (mut cell, bumped) = unfenced_behind_its_bump();
     cell.lose(bumped.owner.get());
     let mut counted = false;
