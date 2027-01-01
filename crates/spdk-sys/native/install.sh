@@ -255,17 +255,16 @@
 # lib/vhost/meson.build at DPDK_COMMIT) and that the host of each install
 # record of this repository holds. For each one it finds, the configuration
 # writes a line into rte_build_config.h, a header the records' digests cover,
-# so a build on a host that lacks one would end at `record`, behind the whole
-# build, on other headers than a shipped record holds. The pinned build
-# needs libnuma with numaif.h: DPDK's configuration stops with an error
-# where it is set for more than one NUMA node and finds no libnuma. By the
-# pinned sources it ends at status 0 on a host without execinfo.h, without
-# linux/userfaultfd.h or without OpenSSL's pkg-config metadata, so for those
-# three the refusal is a rule of this script: it holds a build to what the
-# shipped records' hosts hold, and it closes one route, to build on a host
-# without one of those three and then regenerate a local record from that
-# install in a private checkout. Such a host installs the development files
-# first.
+# so the headers of a host that lacks one are other headers than a shipped
+# record holds. By the pinned sources DPDK's configuration stops with an
+# error where it is set for more than one NUMA node and finds no libnuma,
+# and goes on without execinfo.h, without linux/userfaultfd.h and without
+# OpenSSL's pkg-config metadata; the script reads no further into what a
+# build on such a host does. The refusal is a rule of this script: it holds
+# a build to what the shipped records' hosts hold, and it closes one route,
+# to build on a host without one of them and then regenerate a local record
+# from that install in a private checkout. Such a host installs the
+# development files first.
 #
 #   H1  A header of HOST_HEADERS. The compiler preprocesses the presence test
 #       of Meson's `cc.has_header`, `__has_include("NAME")`, or includes
@@ -286,10 +285,13 @@
 #   reads neither variable. `build` starts the word from a directory of its
 #   scratch tree, where a probe's compiler writes each output it names by a
 #   relative path. Each probe runs under the word's limit, and one that runs
-#   past it is ended and leaves the probes as not run. Where a probe fails,
-#   `build` exits 1 with one line that names each failed probe with what its
-#   program printed: a failed probe is not yet a file the host lacks, as
-#   where the compiler could not write its output, and that text tells.
+#   past it is ended with its process group and leaves the probes as not
+#   run. Where a probe fails, `build` exits 1 with one line that names each
+#   failed probe with what its program printed: a failed probe is not yet a
+#   file the host lacks, as where the compiler could not write its output,
+#   and that text tells. The line names the remedy, the development package,
+#   for a probe that failed on an absent file alone, and says nothing of how
+#   far a build on this host would run.
 #   The five libraries the configuration also looks up and no build needs
 #   (libfdt, libarchive, libbsd, jansson, libpcap) are held to "not found"
 #   on every host by a patch of native/patches, so `build` probes none of
@@ -797,20 +799,19 @@ build() {
   map="-ffile-prefix-map=$tree=$TREE_NAME -fdebug-prefix-map=$tree=$TREE_NAME"
   [ "$physical" = "$tree" ] \
     || map+=" -ffile-prefix-map=$physical=$TREE_NAME -fdebug-prefix-map=$physical=$TREE_NAME"
-  # Rows H1 to H3, ahead of the clone: a host that lacks one of the lookups would build headers no shipped record
-  # holds.
+  # Rows H1 to H3, ahead of the clone: the headers of a host that lacks one of the lookups are other headers than
+  # a shipped record holds.
   # The word exits 1 with the failed probes, and any other status means that the probes did not
   # run, as where the launcher does not start or a probe runs past the word's limit. The probes run in a
   # directory of their own in the scratch tree. A failed probe is what the host lacks or a probe that could not
-  # do its work, so the line hands on what each program printed. The two causes of a host that lacks a file
-  # differ: without libnuma the pinned DPDK's configuration stops where it is set for more than one NUMA node,
-  # and without one of the other three the build runs to `record` and ends there on other headers.
+  # do its work, so the line hands on what each program printed, says what the lookups decide, and names the
+  # development package for a probe that failed on an absent file alone.
   mkdir -- "$tree/probes"
   lacking=$(host_lacks "$tree/probes") || status=$?
   [ "$status" -eq 0 ] || [[ $status -eq 1 && -n $lacking ]] \
     || die "the probes of what the build host holds of DPDK's lookups did not run (exit $status)"
   [ "$status" -eq 0 ] \
-    || die "of DPDK's lookups that the host of each shipped install record answers with \"found\", these probes failed on this host: $lacking. Each is named with what its program printed; read it, since a failed probe is not yet a development file the host lacks, as where the compiler could not write its output. Where the host lacks libnuma, its library or numaif.h, DPDK's configuration stops with an error where it is set for more than one NUMA node, as on x86-64, and elsewhere writes other lines into rte_build_config.h; where it lacks execinfo.h, linux/userfaultfd.h or OpenSSL's pkg-config metadata, this build would run to its last step and end there on other headers than a shipped record holds, since the records' digests cover rte_build_config.h. Install the development files that hold each and run build again"
+    || die "of DPDK's lookups that the host of each shipped install record answers with \"found\", these probes failed on this host: $lacking. Each is named with what its program printed; read it, since a failed probe is not yet a development file the host lacks, as where the compiler could not write its output. For each of these lookups that it answers with \"found\", DPDK's configuration writes a line into rte_build_config.h, which the records' header digests cover. Where a probe failed because the host lacks the development file it names, install the package that holds that file and run build again"
   git clone --quiet "${SPDK_URL:-https://github.com/spdk/spdk}" "$tree/spdk"
   git -C "$tree/spdk" checkout --quiet "$SPDK_COMMIT"
   git -C "$tree/spdk" submodule update --quiet --init dpdk isa-l isa-l-crypto
