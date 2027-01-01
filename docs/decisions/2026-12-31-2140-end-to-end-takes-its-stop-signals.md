@@ -57,8 +57,17 @@ and the samples file then states the close as unanswered.
   Between the start of its children and its client's start the program sets
   the three signals of a refused write ignored, through the library's
   `native::ignore_write_signals`, which `main` hands in as it hands in the
-  guard's install. The children keep the dispositions the program was
-  started with. A refusal of the call ends the run at status 2 with `the
+  guard's install. The call newly changes `SIGXFSZ` and `SIGTTOU` and finds
+  `SIGPIPE` ignored already: the program has an ordinary Rust `main`, and
+  the Rust runtime sets `SIGPIPE` ignored ahead of `main`, whatever action
+  the program was started with. The children are made ahead of the call,
+  so each starts with `SIGXFSZ` and `SIGTTOU` as the program was started
+  with. `std::process::Command`, which makes them, gives each `SIGPIPE` at
+  its default action. A stop signal that the guard took reaches a child at
+  its default action, since an `exec` keeps no handler, `SIGTERM` also
+  where the program was started with it ignored; a `SIGINT` or a `SIGHUP`
+  that the guard left ignored stays ignored in a child. A refusal of the
+  call ends the run at status 2 with `the
   write signals: ` and the system's word, with both children ended and no
   client started. From its client's start on no write of the program ends
   the process, the report behind a stop that reported no release or that
@@ -164,7 +173,10 @@ entry of 2026-12-30 there that opens "The client case of the hardware profile
 `end-to-end` holds its three input files to the SHA-256 of its first read".
 Of that entry's clause "a later write of the program then meets a closed
 pipe, which can end it by SIGPIPE, behind a share's end as behind a cut", the
-end by SIGPIPE no longer holds behind the program's client's start: such a
-write fails there with the system's word and ends no process, as the third
-part above states. Ahead of that start the program keeps the action it was
-started with.
+end by SIGPIPE did not hold of this program, before this entry as behind it.
+`kestrike-end-to-end` has an ordinary Rust `main`, and the Rust runtime sets
+`SIGPIPE` ignored ahead of `main`, whatever action the program was started
+with. So a write of the program into a closed pipe fails with the system's
+word and ends no process, at every place of its run. What the program's call
+of `ignore_write_signals` newly changes is `SIGXFSZ` and `SIGTTOU`, as the
+third part above states.
