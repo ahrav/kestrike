@@ -299,12 +299,6 @@ impl Derived {
         self.flags[self.job(id)?]
     }
 
-    /// Whether the signal at `signal` names the job `id`.
-    pub(crate) fn names(&self, signal: usize, id: &str) -> bool {
-        self.job(id)
-            .is_some_and(|job| self.named[signal].binary_search(&job).is_ok())
-    }
-
     /// A mask over `snapshot.jobs`: true at each job whose id is in `ids`.
     pub(crate) fn job_mask<'a>(&self, ids: impl IntoIterator<Item = &'a String>) -> Vec<bool> {
         let jobs = &self.snapshot.jobs;

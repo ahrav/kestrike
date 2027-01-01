@@ -11,13 +11,14 @@ use crate::state::derived::Derived;
 
 impl App {
     /// Applies one poller result. A snapshot replaces the shown one,
-    /// re-resolves the focused jobs, and keeps each tab's selected item
-    /// selected while it is still listed; its history write error, if any,
-    /// replaces the shown error. A snapshot with the shown one's
-    /// `observed_ms` keeps the shown one's fetch time, so a source that
-    /// serves the same observation again ages and turns stale. An error keeps the previous snapshot and
-    /// shows the message. Returns the snapshot replaced, so the caller
-    /// chooses the thread that frees it.
+    /// re-resolves the active focus and those on the back stack, and keeps
+    /// each tab's selected item selected while it is still listed; its
+    /// history write error, if any, replaces the shown error. A snapshot
+    /// with the shown one's `observed_ms` keeps the shown one's fetch time,
+    /// so a source that serves the same observation again ages and turns
+    /// stale. An error keeps the previous snapshot and shows the message.
+    /// Returns the snapshot replaced, so the caller chooses the thread that
+    /// frees it.
     /// While paused, a snapshot is held instead, its history write error
     /// replaces the shown error, and an older held one is returned.
     pub fn apply(&mut self, fetch: Fetch) -> Option<Arc<Derived>> {
@@ -58,9 +59,7 @@ impl App {
             self.snapshot_fetch_ms = Some(millis(fetch.elapsed));
         }
         let replaced = self.derived.replace(derived);
-        if let Some(focus) = self.focus.take() {
-            self.focus = Some(self.refocus(focus));
-        }
+        self.refocus_all();
         self.relist();
         for (tab, kept) in Tab::ALL.into_iter().zip(kept) {
             let rows = self.rows(tab);
