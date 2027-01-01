@@ -1,0 +1,11 @@
+{
+  "id": "contract-change-b-configuration-refuses-invalid-sizes-the-checks-ahead-of-the-boxes",
+  "kind": "contract-change",
+  "changed": "Two clauses of the invariant of the obligation record b-configuration-refuses-invalid-sizes are brought to what the hosted configuration's checks do, and no check, no case and no assertion changes with them. The clause on the clients' fetch boxes together said that their refusal stands behind each client's own checks. The load (native/hosted/config.rs Config::checked) runs one check of a client behind the boxes, the entries against each client's request slots, refused under the client's index, so the clause now names the checks that stand ahead of the boxes: each client's checks from its principal through the session policy's two values. The clause on a part whose own function gives no size said that a payload pool of no descriptor stays its stage's to refuse. The bring-up's own check of its values (native/bringup.rs DataplaneConfig::check_values) refuses a descriptor count of zero on the polling thread, ahead of its first stage, so the clause now names that check. The record's reference changes beside them: its clause on what no check of the configuration turns away names the same check of the bring-up, and its clause on the second shape of the public sum states the buffers as the fixture holds them, twelve read-response buffers beside eight header buffers over 34 receive buffers.",
+  "property_action": {
+    "action": "added",
+    "place": "obligation",
+    "reference": "b-configuration-refuses-invalid-sizes",
+    "reason": "The invariant states the place of each refusal in the order of the load's checks, so that a reader of a refused value knows which checks passed ahead of it. A clause that puts the boxes behind every check of a client says that a value refused for its boxes passed the entries' check of each client, which the load has not run by then; and a clause that leaves a descriptor count of zero to a stage says that such a start acquires the stages ahead of the payload pool's, where it is refused with no stage acquired and its reservation given back."
+  }
+}
