@@ -591,6 +591,13 @@ fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log
         ..nvme.clone()
     };
     let uncanonical = "owner store: the mappings' volume ID";
+    // A refusal that quotes the mapping's serial keeps the serial as the mapping states it: a session that
+    // rewrote every place of the soak store's words would print another serial than the record's.
+    let quoted = NvmeBinding {
+        serial: "soak store: 1".into(),
+        ..nvme.clone()
+    };
+    let serial = "the mappings record kind ebs with serial \"soak store: 1\", whose identity row";
     let local = NvmeBinding {
         kind: DeviceKind::Nvme,
         pci: (0x1d0f, 0xcd01),
@@ -598,7 +605,13 @@ fn a_mapping_of_another_binding_or_of_a_single_reach_is_refused_ahead_of_the_log
     };
     let single = "the mappings record kind nvme on reach Instance, which this build's device acceptance does \
                   not serve: ";
-    for (mapping, refusal) in [(&moved, another), (&local, single), (&unnamed, uncanonical)] {
+    let rows = [
+        (&moved, another),
+        (&local, single),
+        (&unnamed, uncanonical),
+        (&quoted, serial),
+    ];
+    for (mapping, refusal) in rows {
         let refused = opened(&mut lock, mapping, store.clone()).map(drop);
         assert!(
             refused
@@ -668,7 +681,9 @@ fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_
     assert_eq!(recorded_layout(&mut store, &other), Err(refused.to_owned()));
 
     // A value under the volume's key that is no volume record is refused in the read's own words. A read
-    // that took it for a store with no record would plan the volume as a new one.
+    // that took it for a store with no record would plan the volume as a new one, and one that answered it
+    // in the words of a store that returned no value would send the operator to the table and not to the
+    // record.
     let third = NvmeBinding {
         volume: "vol-0123456789abcdef2".into(),
         ..other.clone()
@@ -679,7 +694,9 @@ fn the_layout_ahead_of_the_plan_is_the_volume_record_s_and_none_where_no_record_
     let unread = recorded_layout(&mut store, &third).expect_err("no volume record");
     let read = "owner store: the volume record ahead of the plan: ";
     assert!(
-        unread.starts_with(read) && !unread.contains("names another"),
+        unread.starts_with(read)
+            && !unread.contains("names another")
+            && !unread.contains("returned no value"),
         "{unread}"
     );
     // A mapping whose volume ID is no canonical name is refused in the mappings' words.

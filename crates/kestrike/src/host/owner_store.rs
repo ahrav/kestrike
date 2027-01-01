@@ -92,9 +92,12 @@ fn mapped(lock: &OwnerLock, nvme: &NvmeBinding) -> Result<(VolumeId, Mappings), 
         ));
     }
     // The soak store's function names its own store in the one text it words itself; a session over the
-    // owner's store says that text as the layout's read says it.
-    let volume =
-        attachable(nvme).map_err(|refused| refused.replace("soak store:", "owner store:"))?;
+    // owner's store says that text as the layout's read says it, and every other refusal as it stands, a
+    // serial that holds those words among them.
+    let volume = attachable(nvme).map_err(|refused| match refused.strip_prefix("soak store:") {
+        Some(rest) => format!("owner store:{rest}"),
+        None => refused,
+    })?;
     let recorded = lock
         .mappings()
         .map_err(|error| format!("mappings: {error:?}"))?;

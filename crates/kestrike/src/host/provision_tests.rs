@@ -3116,6 +3116,8 @@ fn a_shard_that_has_served_is_refused_at_its_next_start_behind_a_wipe_and_a_rese
         (Check::Local(Local::Absent), None)
     );
     assert_eq!(commands(&wiped), [""; 0], "no device command");
+    // The restart connected no driver, so it read nothing of the medium ahead of the local record's check.
+    assert_eq!(fencer.registrants(), None, "no driver was connected");
     assert_eq!(
         commits(&store),
         stood,
