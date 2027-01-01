@@ -68,8 +68,9 @@ fn help() -> String {
          where it moved or is wrapped anew. With no BASE no text is free.\n\n\
          A push publishes each of its commits. With --at the tool judges COMMIT, a commit on the way\n\
          to HEAD, in the place of HEAD: the figures that its parents, the merge base and HEAD do not\n\
-         hold under docs/, so one that a later commit took out again. A table row that they hold\n\
-         frees it only under the same head and behind the same sentence ahead of the table.\n\n\
+         hold under docs/, so one that a later commit took out again. A table row held by a\n\
+         parent or HEAD frees it only under the same head and behind the same sentence ahead of the\n\
+         table, and a figure of a parent frees it only under the same mark.\n\n\
          A sentence is refused where it holds a time, a rate or a share in digits and its wording\n\
          tells of a run: a verb of the past, or a word such as reading or percentile. A table row is\n\
          refused where a cell holds such a sentence, and where the head of a column or the sentence\n\
