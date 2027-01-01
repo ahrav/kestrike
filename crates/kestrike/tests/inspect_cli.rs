@@ -3977,8 +3977,9 @@ mod plan_word {
 /// writing nothing: the directory's listing and each entry's bytes, mode and modification time are equal
 /// before and after it.
 ///
-/// The reader trusts a snapshot only where the writer's update falls between the reader's first reading of a
-/// whole body and a later reading, which no file written before the program's start can show. So no case here
+/// The reader trusts a snapshot only where the writer's update falls between the first reading in which the
+/// reader judges a body read whole under the writer's order and a later reading, which no file written before
+/// the program's start can show. So no case here
 /// reads `trusted` or `UnorderedWriter`: the library's cases over the reader and the cases of the program's unit
 /// target hold those results, one of them over a body it stores behind its reader's first reading in its own
 /// thread.
