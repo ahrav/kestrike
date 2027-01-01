@@ -7218,8 +7218,8 @@ its group or others write access, the rule takes only a directory that reads the
 that one. The rule judges the path as it stands at that time and keeps no handle on it for the
 script, which opens the directory that `mktemp -d` makes again by name. No other account but root
 can rename or replace that directory in one the rule passes while no mount is made or moved on the
-path, its owners rename no member of it and relax no mode, and no access list there gives an account
-more than the mode. The
+path, its owners rename no member of it, relax no mode and give no member to another account, and no
+access list there gives an account more than the mode. The
 word, the command `row` of the receipt verifier, which holds the one temporary directory of
 a run to the rule ahead of the admission's census, and the tool `start-form-overlays`, which holds
 its scratch directory to it ahead of every row, are the reader's three callers outside the

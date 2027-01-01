@@ -48,9 +48,14 @@ of its other ones, and a command of the `campaign` binary refuses such a
 path with `Refusal::Ancestor`, whose text is then a sentence that names
 the level and the sticky directory. On a kernel before Linux 5.8, which
 reports no mount ID, both refuse every level directly below such a
-directory. The hosts' walk and the store's read a mount ID at such a level
-alone. A path with no such directory costs the hosts' walk no further call,
-and the store's walk by handles one open for each level.
+directory. The hosts' walk and the store's walks by names read a mount ID at
+such a level alone. The store's walk by handles holds one more rule, which is
+no part of the mount rule: the handles must come to the root directory at the
+depth that the path states and at no other. It tells the root by device, inode
+and mount ID, so it reads the two IDs there as well, and an open fails where
+one of them is unread. A path with no such directory costs the hosts' walk no
+further call, and the store's walk by handles one open for each level and one
+of `/`.
 
 The cases plant the mount IDs, or script the error of a read, and mount
 nothing.
