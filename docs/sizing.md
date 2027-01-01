@@ -95,6 +95,14 @@ tenth of its units is free
 `keys_max` plans another layout, which a start refuses against the volume
 record.
 
+State the same `volume_bytes`, `keys_max` and `object_bytes` in the file of
+each host that owns a shard or stands by for it. Ahead of its write of the
+shard record a takeover compares the recorded layout with the planned one, so
+it refuses there a `keys_max` that plans another, and it compares no
+`volume_bytes` and no `object_bytes`. Where the standby states a smaller one
+of those two, the warm load can meet a stored object that it refuses: the
+takeover then holds, or the cold fallback drops the checkpoint and the cache.
+
 A fourth key, `engine_bytes`, sets the engine budget that the plan judges the
 storage's memory against. A configuration that omits it plans under
 268,435,456 bytes, and the table below is for that value. On `nvme` and `hdd`
@@ -1266,7 +1274,9 @@ more than 4 hosts read a whole zone that way.
 An owner's file states five keys of its serving bounds beside
 `registrant_max`, and its loader refuses a file that lacks one: four times
 in microseconds and the count `retry_max`. The set below passes
-`Bounds::new`, and the example of the reconciler's guide repeats it. An
+`Bounds::new`, and the example of the reconciler's guide repeats it. The
+table's last row is a sixth key that the loader asks for. It bounds commands
+of a bring-up and is no input of `Bounds::new`. An
 owner of a shared volume serves under its four times while the volume
 answers each reservation Report inside 100 ms:
 
@@ -1274,9 +1284,10 @@ answers each reservation Report inside 100 ms:
 | --- | --- | --- |
 | `window_us` | 10,000,000 | The owner serves for this long behind the submission of the last Report that showed it holding, and admits nothing outside that window. A shard of single reach starts only at 10,000,000 or below (`WINDOW_MAX_US` in `crates/kestrike/src/failover/single_reach.rs`). |
 | `report_period_us` | 1,000,000 | A serving owner of a shared volume submits its next Report this long behind the one before it, whatever it serves. It holds one Report pending, so under a period shorter than a Report takes the next one leaves when the one before returns, and the volume's answer time sets the rate. The loader refuses a period below 10,000 (`DEVICE_REPORT_PERIOD_FLOOR_US` in `crates/kestrike/src/host/config.rs`): twice the 5 ms the plan takes for one Report's service (`REPORT_SERVICE_US`), which holds an owner to 100 Reports a second. An owner of single reach sends no Report: its bring-up reads its shard record at this period, and once it serves, each view's read of that record renews its window ([On a local NVMe device](#on-a-local-nvme-device)). |
-| `report_deadline_us` | 100,000 | A Report that is not certified this long behind its submission renews no window, and the owner gives it up. |
+| `report_deadline_us` | 100,000 | A Report that is not certified this long behind its submission renews no window, and the owner gives it up. The loader refuses a value below 100,000. |
 | `clock_error_us` | 1,000 | The host's clock error, which the loader's rule adds to what the window has to pass. No code enforces it. |
 | `retry_max` | 2 | A bring-up whose driver refuses its periodic Report as unverified, out of range or unsupported more than this many times in a row ends held. |
+| `preempt_deadline_us` | 200,000 | A bring-up on a shared volume gives each Register, Acquire and Preempt-and-Abort this long, and refuses where the command is still open at its first look behind that time. A takeover sends its own behind its write of the shard record, and each rerun gives them the same time, so a value shorter than the volume's answer can leave the shard with no serving owner while each rerun runs out of time as well. The loader refuses a value below 100,000. An owner of single reach sends none of the three commands. |
 
 The loader holds the window to the other times: `window_us` is above the
 larger of `report_period_us` and `report_deadline_us`, plus
@@ -1292,8 +1303,10 @@ of the zone's own check (`WindowSettle`), and a `registrant_max` of 1 or 2
 pair. It refuses a `report_period_us` below 10,000 by its key, its value
 and the floor: a file that states 9,999 ends the start with
 `the configuration is refused: DeviceReportPeriod { key: Field("report_period_us"), value: 9999, floor: 10000 }`.
-A file with a shorter period that an earlier build loaded is refused so at
-its next start; raise the period in the file before the new executable
+It refuses a `report_deadline_us` or a `preempt_deadline_us` below 100,000
+by its key, its value and the floor as well. A file that an earlier build
+loaded with a lower value of one of the three is refused at its next start;
+raise the value in the file before the new executable
 starts. The zone's file repeats the four times and the two counts under
 `owner`
 ([Configuration file](agents/reconciler.md#configuration-file)).
@@ -1357,7 +1370,8 @@ them, in the stated time for 30 s.
 | 100,000 | 2 ms | 104,998 |
 | 100,000 | 150 ms | 428, each in the first 9.1 s |
 
-In the two rows where the window ran out the owner served again 127.8 ms
+The rows of 1,000 were run ahead of the loader's floor, which refuses such a
+file today. In the two rows where the window ran out the owner served again 127.8 ms
 behind the stretch's end, under the same tenure, and no cell lost a key. No
 device ran. A volume that answers some Reports in time and others late
 renews its window with each one in time, and no cell held such a volume.
@@ -1593,7 +1607,8 @@ greatest of 1,711 readings of a Report on an idle `io2` volume in one night,
 4.8 ms. Both are measurements, and the provider guarantees no such time.
 Under the deadline of 100 ms
 the table has 45 ms, and under a deadline of 10 ms or less it has none, so
-the plan refuses every stated rate there. A volume of 4,000
+the plan refuses every stated rate there. No owner's file states such a
+deadline, since the loader refuses one below 100 ms. A volume of 4,000
 operations and 131,072,000 bytes a second ends 22 commands of 262,144 bytes
 in those 45 ms, and its table is 22. That table stands where the volume's
 other rate, its need, the driver's queue and the plan's buffers hold as many

@@ -21,7 +21,7 @@ use crate::failover::zone_loop::tests::config as zone_tests;
 use crate::failover::zone_loop::tests::spread::Spread;
 use crate::host::config::{
     CLIENTS_MAX, Client, Config, ConfigError, DEVICE_REPORT_PERIOD_FLOOR_US, ENGINE_BYTES,
-    RESERVATION_COMMANDS,
+    RESERVATION_COMMANDS, RESERVATION_DEADLINE_FLOOR_US,
 };
 use crate::host::lane::Plane;
 use crate::net::ownership::Shard;
@@ -1123,6 +1123,19 @@ fn the_sizing_page_states_the_plan_s_figures() {
         1_000_000 / floor
     ));
     page.states("| `retry_max` | 2 |");
+    let limits = configured(GIB, 4_096, 65_536, None)
+        .expect("the values")
+        .limits;
+    let preempt = grouped(limits.preempt_timeout());
+    page.states(&format!("| `preempt_deadline_us` | {preempt} |"));
+    let least = grouped(RESERVATION_DEADLINE_FLOOR_US);
+    for floored in [
+        "and the owner gives it up. The loader refuses a value below",
+        "while each rerun runs out of time as well. The loader refuses a value below",
+        "It refuses a `report_deadline_us` or a `preempt_deadline_us` below",
+    ] {
+        page.states(&format!("{floored} {least}"));
+    }
     page.states(&format!(
         "A shard of single reach starts only at {} or below (`WINDOW_MAX_US` in \
          `crates/kestrike/src/failover/single_reach.rs`).",
