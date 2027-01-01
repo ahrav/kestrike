@@ -750,10 +750,11 @@ fn held_request(operation: Operation) -> (Namespace<Tagged, Tagged>, RequestId) 
 }
 
 /// Runs the history of an identity refused under a held binding, for each pairing of the bound request's
-/// operation with the refused identity's and for the generation next to [`HELD`] and the one a gap above it.
+/// operation with the refused identity's and for the generation next to [`HELD`] and the one a gap above it,
+/// where the generation between the two was refused first.
 ///
 /// A request holds the slot at [`HELD`]. The identity at the refused generation is fresh, is refused `Busy`
-/// and is settled with a row offered. While the binding lasts the slot records the generation as refused and
+/// and is settled with a row offered. While the binding lasts the slot records the last generation as refused and
 /// keeps no offered row, the identity stays `Busy`, and the bound request keeps its route and the row it
 /// retains. The binding then frees by `free`. The freed slot shows the refused generation as its watermark
 /// with no binding, no refused generation and no row; a retransmission of the refused identity routes
@@ -773,6 +774,9 @@ fn the_refused_identity_keeps_no_row(free: Free) {
             );
             let (mut names, held) = held_request(held_operation);
             let (held_wire, refused) = (wire(SLOT, HELD), wire(SLOT, generation));
+            for earlier in HELD + 1..generation {
+                names.settle(PEER, wire(SLOT, earlier), None);
+            }
             assert_eq!(
                 landed(names.lookup(PEER, refused, refused_operation)),
                 Landed::Fresh,
@@ -807,10 +811,15 @@ fn the_refused_identity_keeps_no_row(free: Free) {
                 Some(Refusal::Busy),
                 "{case}"
             );
-            let asked = [generation, generation + 1, GENERATION_LIMIT];
+            let asked = [HELD + 1, generation, generation + 1, GENERATION_LIMIT];
             assert_eq!(
                 asked.map(|at| names.vacancy_behind_binding(PEER, wire(SLOT, at))),
-                [Err(Refusal::Stale), Ok(()), Err(Refusal::Exhausted)],
+                [
+                    Err(Refusal::Stale),
+                    Err(Refusal::Stale),
+                    Ok(()),
+                    Err(Refusal::Exhausted)
+                ],
                 "{case}: what the slot answers once the binding is gone"
             );
             // The bound request sends its terminal: the slot retains its row beside the refused generation.
