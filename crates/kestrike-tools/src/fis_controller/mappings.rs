@@ -126,11 +126,12 @@ fn named(mappings: Option<&OsStr>) -> Result<(&OsStr, Vec<u8>), Rejected> {
 /// the rule's refusal.
 ///
 /// The scan counts the `nvme.kind` and `nvme.pci` lines and the bytes of their values as it meets
-/// them, and keeps a value only while a refusal can still list it: while the lines of the two
+/// them, and copies a value only while a refusal can still list it: while the lines of the two
 /// keys number at most [`LISTED_VALUES`] and their values hold at most [`LISTED_BYTES`] bytes.
-/// Past either limit the refusal states the two counts. So beside `data` and its decoded text the
-/// call keeps at most that many values and bytes, whatever the file holds, and it copies the
-/// volume only where it returns it.
+/// Past either limit it copies no further value, holds the ones it copied to its end, and its
+/// refusal states the two counts. So beside `data` and its decoded text the call holds at most
+/// that many values and bytes, whatever the file holds, and it copies the volume only where it
+/// returns it.
 fn record(data: &[u8]) -> Result<Text, Rejected> {
     if data.len() > MAPPINGS_BYTES {
         return Err(Rejected::new(text!(
