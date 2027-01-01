@@ -1,12 +1,16 @@
 # 2027-01-01. The first raise of a receipt ceiling takes an entry of its own in step 2 of the activation runbook
 
-On 2027-01-01 we chose to give a change that raises `RECEIPT_WRITE_MAX` or
-`RECEIPT_JUDGED_WRITE_MAX` of `crates/kestrike/src/failover/loss.rs` for the
-first time an entry of its own, the receipt ceiling entry of step 2 of
+On 2027-01-01 we chose to give a standalone raise of `RECEIPT_WRITE_MAX` or
+`RECEIPT_JUDGED_WRITE_MAX` of `crates/kestrike/src/failover/loss.rs` an entry
+of its own, the receipt ceiling entry of step 2 of
 `docs/runbooks/failover/RB-activation.md`, from Revision 298 of that runbook
-on. The rows Outcome, Applies to, Entry conditions and Entry points send such
-a change to that entry alone, ahead of its landing, on a closed gate as on an
-open one.
+on. A standalone raise is a change that raises one of the two ceilings for the
+first time and does nothing else that owes a step of that procedure or a
+retake behind step 13's signature. The rows Outcome, Applies to, Entry
+conditions and Entry points send such a change to that entry alone, ahead of
+its landing, on a closed gate as on an open one. A change that raises a
+ceiling and owes a step or a retake besides is split: the raise lands by the
+entry, and the rest takes its steps, with none waived for the raise.
 
 Reason: step 2 asked a person to check seven premises ahead of the first raise
 of either ceiling, and no row of the runbook admitted a change that only
@@ -25,34 +29,51 @@ The entry rests on four choices.
 - **What the entry takes.** The seven premises of step 2 alone, in each zone.
   A zone whose directory lists no disk of `Instance` or `Attached` reach and
   whose store holds no shard record of such a reach owes no premise, and the
-  entry's record says so with the two reads that show it. Reason: the rest of
-  step 2 speaks of a loop that acts, and it binds from the change that lets a
-  loop act. A raise on a closed gate has no loop to read those parts on.
+  entry's record says so with the two reads that show it and the directory's
+  version it read. Where that version or a shard record changes ahead of the
+  landing, the reads are taken again. Reason: the rest of step 2 speaks of a
+  loop that acts, and it binds from the change that lets a loop act. A raise
+  on a closed gate has no loop to read those parts on.
 - **Whose word it is.** `{runbook_owner}` executes and `{approver}` checks,
   with no signature of step 13, as the row Execution ownership has it for an
-  entry that is taken alone. Step 13 of the change that lets a loop act reads
-  the entry's record with step 2's evidence. Reason: step 13 decides a change
-  that opens a gate or ships behind one, and a raise does neither.
+  entry that is taken alone. The two check the entry's record directly; the
+  tool `activation-records` reads the record of steps 1 to 13 and is no check
+  of it. Step 13 of the change that lets a loop act reads the entry's record
+  with step 2's evidence. Reason: step 13 decides a change that opens a gate
+  or ships behind one, and a standalone raise does neither.
 - **How long it holds.** For the raise alone. The change that lets a loop act
   takes step 2 whole once more, the seven premises among its reads. Reason: a
   premise reads the builds, the disks and the hosts of a zone, and each can
   change between the raise and that change.
 - **Once for each ceiling.** The entry is taken once for each of the two
-  ceilings and not once for both. Reason: the judged tenure's ceiling is the
-  one that the disks of one host's reach write under, so its raise does not
-  rest on an earlier pass for the fence mark's ceiling.
+  ceilings and not once for both, and its record names its ceiling, the value
+  raised to, the commit that landed the raise and the entry's result. Reason:
+  the judged tenure's ceiling is the one that the disks of one host's reach
+  write under, so its raise does not rest on an earlier pass for the fence
+  mark's ceiling.
 
 What the entry ends in: a premise whose value differs, and a read that cannot
 be made, holds the raise, and the change that raises the ceiling does not
 land. The runbook's sentences that such a premise keeps the gate closed stay
 word for word.
 
-What the later change owes: a change that takes step 2 whole holds no raise of
-its own. For each of the two ceilings that its tree holds raised, step 2
-records the commit of `main` that holds the raise, shows by
-`git merge-base --is-ancestor` that it is an ancestor of the commit the change
-is cut from, and names the entry's record. A change that holds the raise
-itself, and a raise with no record of its entry, does not pass step 2.
+What the later change owes: a change that takes step 2 whole raises neither
+ceiling. Step 2 reads both ceilings at the commit of `main` the change is cut
+from and at the change's own commit, and refuses a change in which one
+differs. For each ceiling that the first commit holds raised, it names the
+record of the entry that passed for that ceiling and that value, and shows by
+`git merge-base --is-ancestor` that the commit the record names is an ancestor
+of the commit the change is cut from. A record for the other ceiling, for
+another value or of an entry that did not pass counts for nothing.
+
+What the reader of a running build owes: the section "A single-reach shard" of
+`docs/runbooks/failover/RB-retirement.md`, from its Revision 131 on, takes a
+loop's gate as open on two records that the running revision holds, in either
+order: the signed record of step 13 whose change opened the loop's gate, and
+the record of the entry that passed for the raise of
+`RECEIPT_JUDGED_WRITE_MAX`. Neither stands for the other, and with either
+missing the gate is taken as closed. Reason: the raise is a change of its own
+with no signature of step 13, so no single change opens both.
 
 Limits.
 
@@ -60,11 +81,14 @@ Limits.
 - Premise 1 reads each build's source revision by a read that step 11 of the
   runbook marks as blocking. In a zone with a disk of one host's reach the
   entry therefore makes the raise wait for that read.
-- The entry of 2026-12-26 on receipt format 3 sets a condition on the raise of
-  either ceiling: the runbook's entry for a reconciler executable takes the
-  receipt's formats first. The receipt ceiling entry names that condition.
-  Step 11, which holds the entry for a reconciler executable, states no such
-  read yet, and its sentence is a change of its own.
+- The entry of 2026-12-26 on receipt format 3 sets two conditions on the raise
+  of either ceiling: the stop on the first list in step 1 of
+  `docs/runbooks/failover/RB-wave.md` and the runbook's entry for a reconciler
+  executable each take the receipt's formats first. Both are open: that stop
+  holds on volume format 4 and shard record format 4 alone, and step 11's
+  status reader entry reads no receipt format. The receipt ceiling entry names
+  both, and while either is absent no raise lands, in a zone that owes no
+  premise as well. Each of the two is a change of its own.
 - No code holds the entry. Rows of
   `crates/kestrike-tools/tests/readiness_words/tables/RB-activation.json` hold
   its sentences under the case
