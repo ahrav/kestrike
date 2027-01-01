@@ -58,7 +58,15 @@ none of the entries this reading covered. It gains a sentence at its end
 all the same, and its sentence on what the reset does over an entry that
 passes gives way to a reference to the reset's own entry, since a
 correction cannot name a sentence that says the opposite. The code gets
-a change of its own, which holds the consumers of that comparison.
+a change of its own, which holds the consumers of that comparison. On
+1 January 2027 these words left the two entries and the entry of
+2026-12-26 on the lab reset's look, which is outside this reading as
+well: "and converts `R`" of image (3); the opening's guarantee for a
+swap back that fails; the two predictions of images (5) and (6), for one
+rule on an unlink attempt; the lab reset's clause that its look reads
+the entry; "that the next open removes" of the entry on the reset's
+look; and the sentence of the reload's entry that repeated "loses no
+mark".
 
 Reason: as for the first reading, a clause that says more than the code
 misleads the reader who acts on it, and an entry is dated and is not
