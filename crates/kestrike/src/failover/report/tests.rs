@@ -2540,9 +2540,9 @@ mod field_by_field {
     fn take_gauge(r: &mut Bytes<'_>) -> Result<Gauge, ReportError> {
         match flagged(r.u8()?, (r.u64()?, r.u64()?))? {
             None => Ok(Gauge::Unavailable),
-            Some((used, limit)) => match Gauge::known(used, limit) {
-                Gauge::Unavailable => Err(ReportError::Field),
-                known => Ok(known),
+            Some((used, limit)) => match NonZeroU64::new(limit) {
+                Some(limit) if used <= limit.get() => Ok(Gauge::Known { used, limit }),
+                _ => Err(ReportError::Field),
             },
         }
     }
