@@ -1513,9 +1513,9 @@ struct Sampled {
 ///
 /// A continuation's apply that lands raises the log's certified end no further than the log's durable prefix as
 /// well. Where the cut lies above that prefix the landed apply leaves the log's certified end below the cut the
-/// store holds, and the step sets `short` and counts nothing in `lost`: its caller makes that end stand from the
-/// read this step returns, as behind a lost apply, once the cut's blocks are written. Every other return leaves
-/// `short` as the step found it.
+/// store holds, and the step marks that return and counts nothing in `lost`. This form drops the mark, for a
+/// caller that reads none. [`suffix_step_marked`] hands it to a caller that makes that end stand from the read the
+/// step returns, as behind a lost apply, once the cut's blocks are written.
 ///
 /// Behind the test of the pair and ahead of every change of the log and every store request, the step returns
 /// `WriteRefused::Layout` with `None` for the signals where `storage.admits_layout(possible.layout())` is `false`,
@@ -1529,6 +1529,21 @@ struct Sampled {
 /// delta region of `possible.layout()`.
 /// An attach publishes its tenure pair and layout together. The step holds the capture mutex across the tenure match and layout admission check so both use the same attachment.
 pub fn suffix_step<S: Store, L: WatermarkLog, P: super::Platform>(
+    client: &mut Client<S, L>,
+    possible: &mut PossiblyNamed,
+    tenure: (Read<ShardRecord>, Target),
+    storage: &super::Storage<P>,
+    bounds: SuffixBounds,
+    lost: &mut LostTries,
+) -> (Result<Read<ShardRecord>, WriteRefused>, Option<SuffixDue>) {
+    suffix_step_marked(client, possible, tenure, storage, bounds, lost, &mut false)
+}
+
+/// [`suffix_step`] for a caller that reads the step's mark of a continuation that landed short of its cut, as the
+/// duties do: the step sets `short` where the continuation's apply landed and left the log's certified end below
+/// the cut the store holds, and every other return leaves `short` as the step found it. In everything else the
+/// two forms are one step.
+pub(crate) fn suffix_step_marked<S: Store, L: WatermarkLog, P: super::Platform>(
     client: &mut Client<S, L>,
     possible: &mut PossiblyNamed,
     tenure: (Read<ShardRecord>, Target),

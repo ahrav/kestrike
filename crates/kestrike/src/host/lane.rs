@@ -344,7 +344,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let mut lost = LostTries::default();
             let mut short = false;
             let (stepped, due) = client.again(holds, |client| {
-                checkpoint::suffix_step(
+                checkpoint::suffix_step_marked(
                     client,
                     &mut possible,
                     (read, own),
@@ -374,7 +374,7 @@ fn ran<S: Store, L: WatermarkLog, P: Platform>(
             let mut short = false;
             let (replies, (stepped, due)) = PageRequest::run_beside(requests, client, |client| {
                 client.again(holds, |client| {
-                    checkpoint::suffix_step(
+                    checkpoint::suffix_step_marked(
                         client,
                         &mut possible,
                         (read, own),

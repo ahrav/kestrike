@@ -272,15 +272,7 @@ impl Journal {
         let held = (read.clone(), *own);
         let mut lost = LostTries::default();
         let began = (self.timer)();
-        let (stepped, due) = suffix_step(
-            client,
-            possible,
-            held,
-            storage,
-            self.bounds,
-            &mut lost,
-            &mut false,
-        );
+        let (stepped, due) = suffix_step(client, possible, held, storage, self.bounds, &mut lost);
         let ended = (self.timer)();
         *read = stepped.map_err(|refused| Cut::new(format!("suffix-step {refused:?}")))?;
         if let Some(due) = due {
