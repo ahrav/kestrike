@@ -8957,13 +8957,41 @@ pull request that cites a mutation report, follow
   list. `admit` checks each entry against its record and compares no base
   list, so it admits an entry added together with a new record; the reviewer
   reports a pull request that adds an entry, a removed one restored included.
-- A test that failed once in CI is run with `bash scripts/tool.sh reproduce-test`
-  before the next merge that touches the same Cargo package. Start the tool
-  from the checkout's top: its working directory is the tree it records, and
-  its record goes under `target/reproduce` of that directory unless
+- When a test fails in CI, start `bash scripts/tool.sh reproduce-test` on
+  the failing commit as soon as the case is known. Use a separate Cargo
+  target directory. Finish the run before the next merge that touches the
+  same Cargo package, with one exception for an unpublished batch.
+
+  The driver may publish an independent batch while that run is in progress
+  only under these conditions.
+
+  - The original failure was before publication. Its complete gate record
+    shows one failed case and no other failure. The driver and an independent
+    reviewer identify the change in one unmerged pull request that explains
+    the failure. Record the failing commit, target, case, first log, cause,
+    reviewer and worker in the shared queue. Confirm that the tool started
+    on that commit with the required settings.
+    A queued request or a passing retry alone does not qualify.
+  - Hold that pull request, revisions of it and its dependents for the
+    result and the repair. The new batch excludes them and the offending
+    change. The test, its fixtures and its selection are unchanged.
+  - A fresh full gate passes on the exact new tip. Its first run executes
+    and passes the same case in the same target with the same build and
+    test settings. Record that evidence for each batch that uses this
+    exception. No short gate or isolated retry qualifies.
+
+  Keep every other publication hold. Uncertain causes, intermittent failures
+  and incomplete records still require the result before the next merge
+  that touches the package. If the failure recurs or the diagnosis proves
+  wrong, stop publication and investigate. The driver collects the result
+  even if the pull request closes. A run without a verdict leaves the
+  package on hold. A diagnostic run gives no landing credit.
+
+  Start the tool at the checkout's top. It records the tree in its working
+  directory. Its record goes under `target/reproduce` there unless
   `--artifacts` names another. A start in a directory below the top ends as
   `rejected input: DIRECTORY is not the top level of its repository, TOP`
-  and makes no directory. In the PR, cite
+  and makes no directory. On the pull request that failed, cite
   the run's result line and, from its `artifact.json`, each of these members
   that the record holds: the `revision` with the `dirty` mark and whether
   `untracked` is empty, the `release:` line of `toolchain.rustc`, the
