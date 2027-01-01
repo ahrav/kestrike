@@ -6,8 +6,18 @@
 //! It reads tokens from the oracle's tokenizer, so a name inside a comment
 //! or a string literal yields no token. It skips `tests.rs`, files ending
 //! in `_tests.rs` and directories ending in `_tests`.
+//!
+//! The case that judges the checkout holds `ONE_TREE` of the closed-clients
+//! guard from its first statement to its end: its call of `reached` can be
+//! the test process's first, which reads that guard's map of the
+//! workspace's sources, and the lock bounds how many copies of those
+//! sources stand at once in the test process, whose peak resident memory
+//! the workspace lane holds to `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`,
+//! to the copies of one case.
 
-use crate::clients_closed_tests::{REACHED, reached, reached_outside, reaching};
+use std::sync::PoisonError;
+
+use crate::clients_closed_tests::{ONE_TREE, REACHED, reached, reached_outside, reaching};
 use crate::oracle::guard_tests::{test_source, tokens, workspace};
 
 const LISTED: [&str; 2] = [
@@ -53,6 +63,7 @@ fn planted(path: &str, text: &str) -> Vec<String> {
 
 #[test]
 fn device_kind_is_named_only_under_bind_storage_device_and_the_bind_binary() {
+    let _one = ONE_TREE.lock().unwrap_or_else(PoisonError::into_inner);
     let tree = workspace();
     assert_eq!(checked(reached()), Vec::<String>::new());
     for judged in [
