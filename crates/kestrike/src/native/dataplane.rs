@@ -413,7 +413,7 @@ impl Claimed {
     ///
     /// # Errors
     ///
-    /// The error of [`reset_behind`]: a command register or a device register that does not read fit for the reset, with nothing written; a reset that the device does not show begun or ended inside the timeout it states; and a read-back that does not show the device ready, its queue addresses gone, its bus mastering off and no request of its own pending.
+    /// The error of [`reset_behind`]: a command register or a device register that does not read fit for the reset, with nothing written; a reset that the device does not show begun, or does not show ended, through the pauses of its wait, a budget taken from the reset timeout the device states; and a read-back that does not show the device ready, its queue addresses gone, its bus mastering off and no request of its own pending.
     pub(crate) fn reset(&self, registers: &impl DeviceRegisters) -> io::Result<()> {
         reset_behind(&self.command, registers)
     }

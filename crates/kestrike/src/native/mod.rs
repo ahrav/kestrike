@@ -140,8 +140,8 @@
 //!   claimed its network function through the claim's own stop of that
 //!   function, behind which it resets the function through the port of
 //!   the start's environment that holds it and reads the reset back, or
-//!   is held there, as it is where the environment probed the function
-//!   and holds no such port; the environment's finish reaches
+//!   is held there, as it is where no port of that environment holds the
+//!   function; the environment's finish reaches
 //!   no network function. For
 //!   a port that a refused attach left open, the driver's close, where the
 //!   environment's exit handler runs it at an exit through the C library's
@@ -162,10 +162,12 @@
 //!   function ahead of its bring-up and has the function's bus mastering
 //!   shown off with no request of its own pending, once where its bring-up
 //!   returns. Where its
-//!   registration or its port's attach refuses, the bring-up's release
+//!   registration or its port's attach refuses, and where a refused page
+//!   hold left its environment live and not ready, the bring-up's release
 //!   asks that at its port's stop stage, and the function's reset read
 //!   back behind it, ahead of everything it gives
-//!   back, and is held there where either is not shown. At every other end the
+//!   back, and is held there where either is not shown, as where no port
+//!   of its environment holds the function. At every other end the
 //!   start asks it where its bring-up
 //!   returns at or behind its call's entry into native initialization with
 //!   no stop of its port proven. Where its bring-up unwinds behind a stage

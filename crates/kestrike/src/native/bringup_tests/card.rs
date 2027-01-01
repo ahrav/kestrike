@@ -1,6 +1,5 @@
 //! Release retains memory until the scripted function resets, because the function keeps writing while its bus-master enable reads clear.
 
-use super::super::ena_reset::DEV_RESET;
 use super::super::ena_reset::tests::Act;
 use super::*;
 
@@ -106,7 +105,9 @@ fn a_reset_that_is_not_shown_keeps_the_memory_and_names_the_next_act() {
 /// held at the port's stop as unproven, behind the caller's stop alone on
 /// the arm whose caller attached and behind its one ask of the claim's
 /// stop, which is shown: the function's bus mastering reads off. Nothing
-/// was given back: the card records no stage, the script was called for
+/// was given back: the card records no stage that gives memory back while
+/// it can write, which is every release stage but the burst's hand-back,
+/// the caller's stop and the port's stop; the script was called for
 /// nothing behind the ask, the arena made no unmap call and stays mapped,
 /// and no teardown watchdog was armed. The supervisor was asked nothing, so
 /// the start's caller reads the hold. `writes` is what the card's control
@@ -151,8 +152,8 @@ fn a_claimed_start_is_held_with_nothing_given_back(prepare: impl Fn(&Process), w
 /// A claimed function that clears its bus mastering and shows no reset
 /// holds the release of each of the three refusals, as
 /// [`a_claimed_start_is_held_with_nothing_given_back`] reads it: the clear
-/// reads back and the reset is written once, which the device never shows
-/// begun.
+/// reads back and the reset is written once, the word 1 to the control
+/// register, which the device never shows begun.
 ///
 /// The case rejects a release that takes the claim's clear for the
 /// function's stop, which undoes, finishes and unmaps over a card that
@@ -165,105 +166,40 @@ fn a_claimed_start_is_held_with_nothing_given_back(prepare: impl Fn(&Process), w
 #[test]
 fn a_claimed_function_whose_reset_is_not_shown_holds_the_release_with_nothing_given_back() {
     let deaf = |process: &Process| process.script.card.resets.set(false);
-    a_claimed_start_is_held_with_nothing_given_back(deaf, &[Act::Control(DEV_RESET)]);
+    a_claimed_start_is_held_with_nothing_given_back(deaf, &[Act::Control(1)]);
 }
 
-/// A claimed function that no port of the start's environment holds, and
-/// whose bus mastering reads off, holds the release of each of the three
-/// refusals, as [`a_claimed_start_is_held_with_nothing_given_back`] reads
-/// it: nothing resets a function through a port that is not there, so the
-/// card takes no write, and a register that reads bus mastering off does
-/// not show that a card its environment probed writes no more.
+/// A claimed function that no port of the start's environment is shown to
+/// hold, and whose bus mastering reads off with no request pending, holds
+/// the release of each of the three refusals, as
+/// [`a_claimed_start_is_held_with_nothing_given_back`] reads it. Two rows
+/// show no control: an environment with no port at the recorded address,
+/// and one whose every reading of that port fails. Nothing resets a
+/// function through a port that is not shown, so the card takes no write,
+/// and a register that reads quiet does not show that the card writes no
+/// more.
 ///
 /// The case rejects a release that takes bus mastering read off, with no
 /// request pending, for the stop of a function it cannot reset, which
-/// undoes, finishes and unmaps over a card that still writes.
+/// undoes, finishes and unmaps over a card that still writes; and one that
+/// takes a reading that failed for a port that holds the function.
 #[cfg_attr(
     miri,
     ignore = "the packet layout comes from a native size computation"
 )]
 #[test]
 fn a_claimed_function_that_no_port_holds_keeps_the_release_held_where_bus_mastering_reads_off() {
-    let unheld = |process: &Process| {
+    let quiet = |process: &Process| process.script.function.set(Some(PROBED & !BUS_MASTER));
+    let absent = |process: &Process| {
         process.script.unheld.set(true);
-        process.script.function.set(Some(PROBED & !BUS_MASTER));
+        quiet(process);
     };
-    a_claimed_start_is_held_with_nothing_given_back(unheld, &[]);
-}
-
-/// A claimed function that no port of the start's environment holds, and
-/// of which the environment's log shows no probe, is asked no reset: its
-/// environment never called it. On each of the three refusals the release
-/// asks the claim's stop once, which writes nothing and reads bus mastering
-/// off, names the port's stop at the ask's place and runs to its end with
-/// the arena's one unmap. The script's card took no write, and the
-/// supervisor was asked nothing.
-///
-/// The case cannot require that the card records no stage given back. The
-/// script's card writes from its construction, whether or not an
-/// environment probed it, so it counts the stages of this release although
-/// this environment never called it.
-///
-/// The case rejects a release that holds a function its environment never
-/// probed, which keeps the start's process with nothing that shows the
-/// function to write, and one that writes a reset to a function the start
-/// is not shown to control.
-#[cfg_attr(
-    miri,
-    ignore = "the packet layout comes from a native size computation"
-)]
-#[test]
-fn a_claimed_function_that_its_environment_never_probed_is_asked_no_reset() {
-    use ReleaseStage::{ArenaRelease, CallerDetach, CallerStop, EnvironmentFinish, PortStop, Undo};
-    let arms: [(Stage, &[ReleaseStage]); 3] = [
-        (
-            Stage::Registration,
-            &[PortStop, EnvironmentFinish, ArenaRelease],
-        ),
-        (
-            Stage::CallerAttach,
-            &[PortStop, Undo, EnvironmentFinish, ArenaRelease],
-        ),
-        (
-            Stage::PortAttach,
-            &[
-                CallerStop,
-                PortStop,
-                Undo,
-                CallerDetach,
-                EnvironmentFinish,
-                ArenaRelease,
-            ],
-        ),
-    ];
-    for (stage, release) in arms {
-        let mut process = Process::new();
-        process.script.unheld.set(true);
-        process.script.unprobed.set(true);
-        process.script.function.set(Some(PROBED & !BUS_MASTER));
-        Stages::<TestPlatform>::claim(&mut process.stages, &process.inventory)
-            .expect("the scripted function is claimed");
-        let (left, called, process) = left_behind_the_probe(process, Some(stage), None);
-        let released = Left {
-            mastering: false,
-            release: Ok(ReleaseReport {
-                stages: release.to_vec(),
-            }),
-        };
-        assert_eq!(left, released, "{stage:?}");
-        // The ask stands where the release names the port's stop, and is no release step of the script's.
-        let step = |down: &ReleaseStage| match down {
-            PortStop => Step::Ask,
-            down => Step::Down(*down),
-        };
-        let calls: Vec<_> = release.iter().map(step).collect();
-        assert_eq!(called, calls, "{stage:?}: one ask, at the port's stop");
-        let acts = process.script.card.acts();
-        let written = acts.iter().any(|act| matches!(act, Act::Control(_)));
-        assert!(!written, "{stage:?}: the card took a write: {acts:?}");
-        assert_eq!(process.unmaps(), 1, "{stage:?}: the arena unmaps once");
-        assert_eq!(process.supervisor.requests(), 0, "{stage:?}");
-    }
+    let unread = |process: &Process| {
+        process.script.seen.set(Some([Seen::Failed; 3]));
+        quiet(process);
+    };
+    a_claimed_start_is_held_with_nothing_given_back(absent, &[]);
+    a_claimed_start_is_held_with_nothing_given_back(unread, &[]);
 }
 
 const UNREADY_CLAIMED: &str = concat!(
@@ -322,7 +258,7 @@ fn an_unready_environment_s_release_resets_the_claimed_function_ahead_of_its_fin
                 assert_eq!(released(ended.release), down);
                 assert_eq!(downs(&log), down[1..], "the ask is no release step");
                 let acts = [
-                    Act::Control(DEV_RESET),
+                    Act::Control(1),
                     Act::Control(0),
                     Act::Release(EnvironmentFinish),
                     Act::Release(ArenaRelease),
@@ -335,7 +271,7 @@ fn an_unready_environment_s_release_resets_the_claimed_function_ahead_of_its_fin
                 let at = (held.stage, held.cause, held.ran);
                 assert_eq!(at, (PortStop, Cause::Unproven, vec![]));
                 assert_eq!(downs(&log), [], "nothing behind the ask is called");
-                assert_eq!(card.acts(), [Act::Control(DEV_RESET)]);
+                assert_eq!(card.acts(), [Act::Control(1)]);
                 assert_eq!(process.unmaps(), 0, "no unmap call");
                 assert_eq!(process.mapped(), 1, "the arena stays mapped");
                 assert_eq!(process.stages.armed, 0, "no teardown watchdog");

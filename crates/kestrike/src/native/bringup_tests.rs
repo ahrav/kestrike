@@ -357,8 +357,6 @@ pub(super) struct Script {
     pub(super) driver: Cell<Option<&'static str>>,
     /// Whether the scripted environment holds no port at the recorded address, where a case sets it: the start is then shown to control no function.
     pub(super) unheld: Cell<bool>,
-    /// Whether the scripted environment's log shows no probe of the function at the recorded address, where a case sets it: the environment then never called the function, and a release owes a claimed function that no port holds no reset. Unset, the log counts as one that shows the probe.
-    pub(super) unprobed: Cell<bool>,
     /// Whether the port at the recorded address stands only from the bring-up's reading ahead of the attach on, where a case sets it: the reading at the environment's stage finds none, and that later reading and the attach's own find the port with its driver's name and the recorded MAC, ahead of the step that refuses the attach.
     pub(super) late: Cell<bool>,
     /// Whether the port at the recorded address reports another MAC than the inventory records, where a case sets it: the driver's name is the ENA's, so only the MAC tells the port from the recorded one.
@@ -1432,11 +1430,9 @@ impl Stages<TestPlatform> for Scripted {
         stopped
     }
 
-    fn reset_function(&mut self, _: &Environment) -> std::io::Result<()> {
-        // The script's card stands for the device registers of the port at the recorded address, as it does for the stop of a start that claimed nothing, and the script says what the environment's log shows of a probe.
-        let probed = !self.script.unprobed.get();
-        let card = Rc::clone(&self.script.card);
-        self.custody.reset(|_| Ok(card), |_| probed)
+    fn reset_function(&mut self) -> std::io::Result<()> {
+        // The script's card stands for the device registers of the port at the recorded address, as it does for the stop of a start that claimed nothing.
+        self.custody.reset(|_| Ok(Rc::clone(&self.script.card)))
     }
 }
 
