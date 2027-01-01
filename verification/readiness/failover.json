@@ -5,7 +5,7 @@
   "acceptance_sha256": "d1a63ff53750cc4ae757ed62f244bd2c122743279d66720666e8ed601daa3b4f",
   "hardware_profiles_sha256": "a4daa81e0481a8e470d9210e9492669ee8905250ee9377bbb3079a448c8bec4d",
   "fis_profiles_sha256": "2c6a56d58a6a87f9721fe355ed74e0ed34162dafc7164ba3668e9d14243eb08d",
-  "gamedays_sha256": "7b2946de782f5e9e6962a0def37f9b501330a72583af1805beea89d73b5b6681",
+  "gamedays_sha256": "c5fc26dff872f94071ed4fbeddbb3dfdae9d3d73478d9e95d062d525f72d6c04",
   "runbooks_sha256": "9b244c7b3daed75b34cf8e49317b218cad9541e213bf2b62c6df840e8b618cdd",
   "alarms_sha256": null
  },
@@ -364,7 +364,7 @@
    "excluded": {}
   },
   "control-plane-outage": {
-   "meaning": "a control-plane outage, a denied call included, is never read as volume or host loss: the reconciler defers and provisions nothing; unless the loop's marks already stand or the last of them, sent before, still lands, a host lost under it keeps its shards by record and their volumes, unserved, and a standby takes them over only once the loop's calls answer again and it has fenced that host",
+   "meaning": "a control-plane outage, a denied call included, is never read as volume or host loss: the reconciler defers and provisions nothing; unless the loop's marks already stand, or the provider's answers for the last of them came before and its write still lands, a host lost under it keeps its shards by record and their volumes, unserved, and a standby takes them over only once the loop's calls answer again and it has fenced that host",
    "failure_class": null,
    "requirement": "R2",
    "delegated": null,

@@ -13,9 +13,8 @@ control-plane calls are denied. They promise one behind that:
 - A takeover inside the window disproves the run, and so do a host that
   activates one of those shards or answers a get on one with a hit inside it,
   and a shard not taken over by the end of an observation that the filled
-  package fixes before the run while what its length assumes of the provider
-  and the schedule held. That observation is no shorter than the fence and the
-  takeover behind it need.
+  package fixes before the run while what its length assumes held. That
+  observation is no shorter than the fence and the takeover behind it need.
 - The marks have to show ahead of the takeover's ownership write. A write ahead
   of them disproves the run, and an order that is not shown leaves the clause
   unobserved. A read at the end cannot tell a late mark, and the store keeps the
@@ -32,7 +31,9 @@ control-plane calls are denied. They promise one behind that:
   end or the reconciler's return to its takeover. An activation stands ahead of
   the device's readiness and of the warm load, so it does not show service.
 - A takeover whose marks stood complete ahead of the deny or of the stop, or
-  whose last mark the loop had sent by then, is no part of the claim. The run's
+  whose last mark the loop had sent by its stop, or had every provider answer
+  for by the deny, is no part of the claim. The mark's write follows its last
+  listing directly and is a store call, which the deny lets through. The run's
   reach reads that no such mark stood.
 
 Reason: the fence of a takeover is the loop's mark of the lost owner, and no
@@ -88,15 +89,15 @@ listing, the same for every other entry of the volume that the standby waits
 for, and behind the last mark the standby's next read of its role and its
 takeover. The verdict on the stopped owner's own host adds no time there, since
 the fence ends the attach of an owner that reads live, unknown or lost alike.
-All of that is a floor. A provider can carry a detach out late, and a listing
-that is unread or shows the instance again starts the count of settled listings
-anew. The loop writes no mark where the second settled listing or its last one
-ahead of the mark leaves the standby's instance out, or where that last one is
-unread or shows the stopped host's. The standby makes no write where its own
-listing ahead of it is answered within its bound and shows another instance or
-leaves its own out. So the package states what its length assumes of the
-provider and of the schedule, the run records each, and a takeover that is
-missing where one of them failed leaves the clause unobserved.
+All of that is a floor. A provider can carry a detach out late, a call can go
+unanswered, and a listing can hold its reader's write back by that reader's own
+rule: `Zone::fences`, `ZoneLoop::end`, `ZoneLoop::release` and
+`Reconciler::mark_deposed` for the fence, `Takeover::listing_refuses` for the
+takeover. So the package states what its length assumes, as the catalog lists
+it. A missing takeover disproves the run where all of that held for every call
+that was made, and leaves the clause unobserved where a part of it failed or was
+not observed. What the loop or the standby left undone although what it waits
+for stood is its own fault.
 The silent window and the stopped dwell count elsewhere: the loop reads a
 stopped host lost, and replaces it as a standby, only behind both. So the
 re-enrollment drain, whose budget is null today, has to hold both.

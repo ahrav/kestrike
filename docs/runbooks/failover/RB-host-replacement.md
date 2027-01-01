@@ -340,7 +340,8 @@
   host reads its role from the shard record (`host/recover.rs`), so while the old host's processes run it stays the
   named standby. Its takeover commits only behind the zone loop's fence mark of the owner: a detach event of the
   owner's host with no instance, behind the owner's ended entry on the shard's active volume record, and only while
-  every other host of that record but the standby reads gone or marked as well. The loop starts
+  every other host of that record but the standby is fenced as well: its latest entry reads gone or marked, or nothing
+  is left of it there but detach and gone events. The loop starts
   a fence, the end of the owner's live attach, only behind a nomination of a standby it reads live (`Zone::fences` in
   `failover/zone_loop/plan.rs`): before the edit, while the loop reads the old host live, a nomination can start a
   fence and the takeover can commit behind its mark, which makes the retired host an owner. Once the host reads
