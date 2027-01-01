@@ -761,6 +761,10 @@ fn validate_condition(
 /// Refuses a window other than one positive count of `reports` or `us`, or one its operator does not take: a run
 /// condition counts reports, `above` reads one report, and `absent` counts microseconds. Returns the window's
 /// basis name.
+///
+/// A window in microseconds that passes here can still fail the catalog's census (`census.rs`), which is a limit of
+/// that case and none of a row: it composes its series on the fixtures' steps of ten seconds (`controls::STEP`) and
+/// refuses, with the row's id, a window that is no whole number of them.
 fn validate_window(
     row: &Value,
     op: Option<&str>,

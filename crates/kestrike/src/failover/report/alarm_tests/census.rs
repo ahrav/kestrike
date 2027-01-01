@@ -143,7 +143,10 @@ impl<'r> Shape<'r> {
         }
     }
 
-    /// The records of a standing or a flipping series: four phases, and twelve at the least.
+    /// The length that a standing and a flipping series aim at: four phases, and twelve records at the least. A
+    /// standing series shows the row that many records. A flipping series shows it the whole flips that fit into that
+    /// length, which can be fewer records. A series of a `delta`, a `flat` or an `absent` row opens with one record
+    /// more than it shows, its baseline or its first status.
     fn length(&self) -> usize {
         (4 * self.phase).max(12)
     }
