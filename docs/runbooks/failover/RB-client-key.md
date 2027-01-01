@@ -201,12 +201,10 @@ process has started again.
   principal's key as before, and the shard's row reads the class `Served`. Where the hosts' agents declare the
   owner lost meanwhile, the standby of step 3 takes the shard over with the new keys.
 - **Timeout:** `{owner_wait}`, sized from how long the shard's recovery takes, which no constant bounds ([the sizing guide](../../sizing.md)). The agent's restart grace, 60 s (`RESTART_GRACE_US`), bounds a silence and no restart: a recovery that publishes
-  progress renews [the host's silence clock](RB-blocker.md#the-health-bit-of-a-host). The wait is that of a standby's
-  takeover, `{takeover_wait}`, from the read of the shard record that names the standby owner, and from nothing else.
-  Until the record names it, the wait stays `{owner_wait}`. A count of time behind the stop shows no takeover, and a
+  progress renews [the host's silence clock](RB-blocker.md#the-health-bit-of-a-host). The wait is that of a standby's takeover, `{takeover_wait}`, from the read of the shard record that names the standby owner, and from nothing else. Until the record names it, the wait stays `{owner_wait}`. A planned handoff writes the same change and its target restarts as the owner, so while the zone's gate holds a handoff of the shard the wait stays `{owner_wait}` too. A count of time behind the stop shows no takeover, and a
   host that reads `unhealthy` can read so for another shard. A standby's entry of a `takeover`, running or refused,
   can be of an attempt from ahead of the stop, and its `entries.recovery.age_us` beside its report's stamp does not
-  settle that: the stamp is the higher of the host's clock and the host's last stamp
+  settle that: the stamp is the higher of the host's clock and its writer's last stamp
   (`Envelope::slot` in `failover/report.rs`).
 - **Deviation:** the row does not read `Served` inside the timeout: take the row to the recovery guide
   `RB-route-recovery`, and restart no further owner until this shard serves. The record names the standby of

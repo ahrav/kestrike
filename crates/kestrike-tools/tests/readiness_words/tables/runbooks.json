@@ -1704,7 +1704,7 @@
   {"case": "a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it",
    "document": "docs/runbooks/failover/RB-blocker.md",
    "region": [{"section": "## A restart held on a store error"}, {"before": "### Step S1: "}, {"flat": true}],
-   "in": ["A bump or a closing write that the store client returned as unknown, as behind a throttle, is no hold of this section: its class is `unknown`, `unknown-recovery-write` pages it, and the next start sends a bump of its own. A lab `run` that such a write ended with status 9 has no next start ahead of an operator's `reset`, which empties the records. Leave the supervisor running, and read the table's throttled writes as [RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage) states."]},
+   "in": ["A bump or a closing write that the store client returned as unknown, as behind a throttle, is no hold of this section: its class is `unknown`, `unknown-recovery-write` pages it, and the next start sends a bump of its own. A lab `run` that such a write ended with status 9 has no next start ahead of an operator's `reset`, which empties the records. Leave a supervisor that runs as it is, and read the table's throttled writes as [RB-store-degraded](RB-store-degraded.md#what-the-code-does-during-an-outage) states."]},
   {"case": "a_committed_hold_store_page_carries_the_store_holds_limit_wherever_a_held_exit_reaches_it",
    "document": "crates/kestrike/src/storage/store/client.rs",
    "region": [{"after": "\n    fn judge_one("}, {"before": "\n    fn ask("}],
