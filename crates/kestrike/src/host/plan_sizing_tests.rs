@@ -5446,7 +5446,78 @@ fn the_sizing_page_states_the_plan_s_figures() {
         "a pass's unit writes and read-backs, which the recovery share admits at {} MiB a second together",
         share.bytes >> 20
     ));
-    page.states("An owner asks its volume its hits a second, at most twice its changes and a pass's commands");
+    page.states(
+        "An object of 20,000 bytes is one command, so an owner asks its volume its hits a second, at most twice its \
+         changes and a pass's commands",
+    );
+    {
+        let (whole, half, part) = (262_144_u64, 131_072, 65_536);
+        let cut = |operations: u64, bytes: u64| {
+            let config = Config {
+                volume_iops: Some(operations),
+                volume_bytes_per_sec: Some(bytes),
+                ..configured(GIB, 1024, 253_888, ENGINE_BYTES).unwrap()
+            };
+            let shaped = new_plan(&config).shaped();
+            (
+                u64::from(shaped.shape.read_ahead) + 1,
+                u64::from(shaped.read_buffer_bytes),
+            )
+        };
+        let rates = [
+            (31_999, 16_000),
+            (32_000, 16_000),
+            (63_999, 16_000),
+            (64_000, 16_000),
+            (172_855, 16_000),
+            (172_856, 16_000),
+        ];
+        assert_eq!(
+            rates.map(|(operations, transfers)| cut(operations, transfers * whole)),
+            [
+                (1, whole),
+                (2, half),
+                (2, half),
+                (4, part),
+                (4, part),
+                (8, part)
+            ],
+            "the stated operations for each transfer of the stated bytes, and the fast rate"
+        );
+        page.states(&format!(
+        "| `ebs` with a rate left out, or under 2 stated operations for each {whole} stated bytes | 1 | 1 | \
+         | `ebs`, from 2 of them on | 1 up to {half} bytes, 2 above | 1 up to {half} bytes, 2 above | \
+         | `ebs`, from 4 of them on | 1 for each {part} bytes begun | 1 up to {half} bytes, above that 1 for each {part} begun | \
+         | `ebs`, from 8 of them and 172,856 operations a second on | 1 for each {part} bytes begun, above {} bytes 1 for \
+         each {fine} begun | 1 up to {half} bytes, above that 1 for each {fine} begun, or for each {part} beside more than 16 \
+         other write commands |",
+        grouped(3 * part),
+        whole = grouped(whole),
+        half = grouped(half),
+        part = grouped(part),
+        fine = grouped(whole / 8)
+    ));
+        let (read, write) = (
+            AttachShape::read_part_bytes(DeviceKind::Hdd).unwrap(),
+            AttachShape::write_part_bytes(DeviceKind::Hdd).unwrap(),
+        );
+        page.states(&format!(
+        "| `nvme` | 1 up to {half} bytes, 2 above | 1 up to {half} bytes, 2 above | | `hdd`, on a queue pair of 256 \
+         entries or more | 1 under {} bytes, up to 8 from there on | 1 up to {} bytes, up to 4 above, or up to 8 with no \
+         other write open |",
+        grouped(u64::from(read + read / 8 * 7)),
+        grouped(u64::from(write)),
+        half = grouped(u64::from(AttachShape::expected_grant(DeviceKind::Nvme)))
+    ));
+        page.states(
+        "On an `ebs` volume of 64,000 operations and 4,194,304,000 bytes a second a hit of 253,888 bytes takes 4 read \
+         commands, and a fill of it 4 write commands and one for its journal block.",
+    );
+        page.states(
+        "One for each command of a hit's read and of a PUT's write, 4 and 4 for a body of 253,888 bytes there, one for \
+         each PUT's journal block, and a pass's commands. A volume that joins commands that adjoin counts fewer",
+    );
+    }
 
     let ends = delta - margin;
     let paced_s = ends / 6;

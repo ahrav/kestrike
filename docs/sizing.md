@@ -956,10 +956,11 @@ So set `host_roles_max` no higher than each of the five allows on the host:
 owner asks in commands a second its hits, at most twice its changes, and a
 pass's own commands in the seconds of a checkpoint pass. A hit is one read
 command there, and a fill one write command for its body and one for its
-journal block. A larger object leaves in several commands that adjoin, up to 4
-on an EBS volume whose file states both rates and 8 from 172,856 operations a
-second on, up to 8 on `hdd` and 2 on `nvme`, and a volume can join commands
-that adjoin. A removal is the block's write alone, and changes that arrive
+journal block. A larger object is read and written in several commands that
+adjoin, so count the parts of a hit's read and of a fill's write alike, by
+[the table of a record's commands](#the-commands-of-one-record). A volume can join
+commands that adjoin, and then counts fewer than reach it. A removal is the
+block's write alone, and changes that arrive
 together share a block. A pass's own commands are a write and a read-back for
 each run of its units, one command at a time at the pass's pace, or two on
 `hdd` and on an EBS volume while the journal presses the pass
@@ -1026,6 +1027,25 @@ says so in one line on standard error and serves under the policy it had.
 
 This page sizes a host's network interfaces and no bandwidth: no document
 states a figure for the network traffic of a role.
+
+### The commands of one record
+
+A record is a body with its metadata and a header. Its length and the volume give
+the commands that a hit reads it in and a fill writes it in, as they reach the
+device:
+
+| The volume | A hit reads a record in | A fill writes a record in |
+| --- | --- | --- |
+| `ebs` with a rate left out, or under 2 stated operations for each 262,144 stated bytes | 1 | 1 |
+| `ebs`, from 2 of them on | 1 up to 131,072 bytes, 2 above | 1 up to 131,072 bytes, 2 above |
+| `ebs`, from 4 of them on | 1 for each 65,536 bytes begun | 1 up to 131,072 bytes, above that 1 for each 65,536 begun |
+| `ebs`, from 8 of them and 172,856 operations a second on | 1 for each 65,536 bytes begun, above 196,608 bytes 1 for each 32,768 begun | 1 up to 131,072 bytes, above that 1 for each 32,768 begun, or for each 65,536 beside more than 16 other write commands |
+| `nvme` | 1 up to 131,072 bytes, 2 above | 1 up to 131,072 bytes, 2 above |
+| `hdd`, on a queue pair of 256 entries or more | 1 under 61,440 bytes, up to 8 from there on | 1 up to 65,536 bytes, up to 4 above, or up to 8 with no other write open |
+
+On an `ebs` volume of 64,000 operations and 4,194,304,000 bytes a second a hit of
+253,888 bytes takes 4 read commands, and a fill of it 4 write commands and one for
+its journal block.
 
 ## What a client reaches
 
@@ -1581,7 +1601,7 @@ first is the one that the volume ends on.
 | What binds | Its figure | What a full cache asks of it | More |
 | --- | --- | --- | --- |
 | The volume's bytes | The stated bytes a second. 4,194,304,000 are 16,253 PUTs of 253,888 bytes | The units of each PUT and the bytes of each hit, one unit for each journal block, and a pass's units | [Under a stated rate](#under-a-stated-rate) |
-| Its operations | The stated operations a second, 64,000 on that volume | One for each hit and at most two for each PUT, more where a large object leaves in up to 8 commands, and a pass's commands | [What each owner and each standby takes](#what-each-owner-and-each-standby-takes) |
+| Its operations | The stated operations a second, 64,000 on that volume | One for each command of a hit's read and of a PUT's write, 4 and 4 for a body of 253,888 bytes there, one for each PUT's journal block, and a pass's commands. A volume that joins commands that adjoin counts fewer | [The commands of one record](#the-commands-of-one-record) |
 | The journal's room | The blocks of two passes. By the start's count for a volume that states no rate, which takes in the walk of the slots, two passes over 1.53 million objects fill 16,387 blocks at 3,380 a second, and a new volume takes up to 262,144 ([The delta region of a volume](#the-delta-region-of-a-volume)). The line `journal` of `kestrike-inspect plan` counts the units of a pass alone, so it gives a higher rate for the same keys | A PUT that evicts writes two records, and a block carries one to five at a moderate rate | [How a tenure ends](#how-a-tenure-ends) |
 | The certified end | 2,048 blocks above the end that the store last recorded: 0.85 s at 2,400 blocks a second | The same blocks, for as long as the store takes to record a new end | The passage on a slow store, below |
 | The owner's one thread | The plan keeps free slots for up to 108,000 PUTs of 4,096 bytes a second, which is no measured limit of this volume. The plan asks a second thread for the checks of the bodies where the file states more than 2,980,000,000 bytes and at least 64,000 operations a second. What one thread carries of large bodies is not known here | Each PUT | [Under a stated rate](#under-a-stated-rate) |
@@ -4003,8 +4023,8 @@ room for 4,851 more, under 3 in 1,000 of skew. That is 111 volumes of 64 GiB and
 - **Volumes.** An `io2` volume is created with a provisioned IOPS count
   from 100 to 256,000 and at most 1,000 for each GiB
   (`crates/kestrike-aws/src/ec2/actions.rs`), so at most 64,000 on 64 GiB.
-  An owner asks its volume its hits a second, at most twice its changes
-  and a pass's commands
+  An object of 20,000 bytes is one command, so an owner asks its volume its hits
+  a second, at most twice its changes and a pass's commands
   ([What each owner and each standby takes](#what-each-owner-and-each-standby-takes)),
   and the host's instance passes the sum over its owners.
 - **Clients.** At most 444 client processes read the zone, 4 for each
