@@ -2108,15 +2108,27 @@ const PARKED_ENTRY: &str = "cell-discard holds an entry: ";
 
 /// What the wipe tells beside an entry at `cell-discard`. Behind a moved entry both names of a handback read
 /// free and nothing was shown of the device, so the sentence puts the host's own reading ahead of any move.
-/// No `stop` of the cell ends with 0 there: its read of a standing binding refuses beside the entry, and the
-/// `stop` ends with 1 whatever its read of the volume's block node gives.
+/// The wipe tells it only where no entry stands at `mappings`. There no `stop` of the cell ends with 0: its
+/// read of a standing binding refuses beside the entry, and the `stop` ends with 1 whatever its read of the
+/// volume's block node gives, or with 2 where it refuses ahead of its release.
 const PARKED: &str = "an entry stands at cell-discard, so the device of an earlier cycle is not confirmed \
                       handed back: the entry is evidence of that cycle's binding and is kept; the cell's stop \
-                      confirms nothing beside it, since it ends with 1 there whatever its read of the \
-                      volume's block node gives, so the handback is read on the host ahead of a retry and \
-                      ahead of a detach of the volume: the volume's controller stands on the kernel's nvme \
-                      driver and the volume's block node reads its serial; behind that reading alone the \
-                      operator sets the entry aside outside the state directory and keeps it";
+                      confirms nothing beside it, since with no mappings record it ends with 1 or 2 there \
+                      and never with 0, whatever its read of the volume's block node gives, so the handback \
+                      is read on the host ahead of a retry and ahead of a detach of the volume: the volume's \
+                      controller stands on the kernel's nvme driver and the volume's block node reads its \
+                      serial; behind that reading alone, and with no command of the cell running, the \
+                      operator sets the entry aside at a free name outside the state directory and keeps it";
+
+/// The wipe's reason for `refused`, a refusal of the cell's look at `cell-discard`. Beside an entry there the
+/// wipe tells `PARKED` and no word of the cell's refusal, which opens with `PARKED_ENTRY`; every other refusal
+/// of that look, a name that does not read among them, keeps the cell's words.
+pub(crate) fn discard_reason(refused: &str) -> String {
+    match refused.starts_with(PARKED_ENTRY) {
+        true => PARKED.to_owned(),
+        false => format!("the mappings file: {refused}"),
+    }
+}
 
 fn wiped_of(var: Var<'_>, placed: super::super::cell::inputs::Placed<'_>) -> Result<Base, String> {
     let reader = Reader(var);
@@ -2194,14 +2206,9 @@ pub(crate) fn unused(
     }
     // The lock's acquisition returns a record parked at `cell-discard` to the mappings name only where the
     // record decodes, so an entry that still stands there can be the record of a device the host holds bound:
-    // the handback is confirmed by both names. Beside such an entry the wipe tells `PARKED` and no word of the
-    // cell's refusal, which opens with `PARKED_ENTRY`; every other refusal of that look keeps the cell's words.
-    super::super::cell::binding::discard_vacant(&lock).map_err(|refused| {
-        match refused.starts_with(PARKED_ENTRY) {
-            true => PARKED.to_owned(),
-            false => format!("the mappings file: {refused}"),
-        }
-    })?;
+    // the handback is confirmed by both names.
+    super::super::cell::binding::discard_vacant(&lock)
+        .map_err(|refused| discard_reason(&refused))?;
     let boot = boot.ok_or("the host's boot id is unreadable")?;
     // `emptied` removes unread every entry but those at the three names of `KEPT`, each in its exact spelling,
     // so the wipe asks an owner's admission for its judgment under the owner lock: it judges the entry at the
@@ -2214,7 +2221,7 @@ pub(crate) fn unused(
 
 /// One run of the wipe over the state directory that `held` holds: its checks under the two locks, its removal
 /// and its line on `out`. `Err` holds the one line that the wipe tells on the error stream as it ends with 1;
-/// both locks are free by then.
+/// the run has dropped each lock that it took by then.
 pub(crate) fn wipe_run(
     held: &std::fs::File,
     base: &Base,

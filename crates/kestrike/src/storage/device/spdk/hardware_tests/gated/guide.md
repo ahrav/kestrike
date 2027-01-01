@@ -91,14 +91,19 @@ the cache's own owner.
   Every other entry at `cell-discard`, a record that does not decode, a link and a directory among them,
   stays where it stands and refuses the wipe by a sentence of the wipe's own, which opens
   `an entry stands at cell-discard, so the device of an earlier cycle is not confirmed handed back`. The
-  entry is evidence of an earlier cycle's binding, and the wipe keeps it. No `stop` of the cell ends with 0
-  beside it: the cell's `stop` tells the cell's refusal at that name and ends with 1, whatever its read of the
-  volume's block node gives. The
+  entry is evidence of an earlier cycle's binding, and the wipe keeps it. The wipe tells that sentence only
+  where no entry stands at `mappings`, and there no `stop` of the cell ends with 0: its read of a standing
+  binding refuses at `cell-discard`, and it ends with 1, whatever its read of the volume's block node gives,
+  or with 2 where it refuses ahead of its release. The
   cell reads the handback on the host ahead of another wipe and ahead of a detach of the volume: the volume's
   controller stands on the kernel's `nvme` driver, and the volume's block node reads its serial. Behind that
-  reading alone the operator sets the entry aside outside the state directory and keeps it.
+  reading alone, and with no command of the cell running, the operator sets the entry aside at a free name
+  outside the state directory and keeps it.
   Where a mappings record stands as well, the wipe names that record
-  first. Where the name does not read, the reason is
+  first, and a `stop` confirms nothing of the entry there either: over a record of an earlier boot it does
+  not look at `cell-discard`, reads the volume's block node and can end with 0, 1 or 2; over a record of the
+  running boot its release refuses at `cell-discard`, and it ends with 1 or 2. Where the name does not read,
+  the reason is
   `the mappings file: cell-discard is unread: ` and the kind of the system's error.
   For the custody mark the case asks the judgment of an owner's
   admission (`OwnerLock::unmarked_boot` of `crates/kestrike/src/bind/boot_mark.rs`), which lists the

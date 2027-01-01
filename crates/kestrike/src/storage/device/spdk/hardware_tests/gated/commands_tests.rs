@@ -3824,9 +3824,12 @@ enum Standing {
     Link(std::path::PathBuf),
 }
 
+/// The entries of a made state directory in the order of their names, each with what stands at its name.
+type Listing = Vec<(String, Standing)>;
+
 /// The entries of `dir` in the order of their names, each with what stands at its name.
-fn standing(dir: &std::path::Path) -> Vec<(String, Standing)> {
-    let mut entries: Vec<(String, Standing)> = (std::fs::read_dir(dir).unwrap())
+fn standing(dir: &std::path::Path) -> Listing {
+    let mut entries: Listing = (std::fs::read_dir(dir).unwrap())
         .map(|entry| {
             let entry = entry.unwrap();
             let kind = entry.file_type().unwrap();
@@ -3845,10 +3848,10 @@ fn standing(dir: &std::path::Path) -> Vec<(String, Standing)> {
 /// One wipe in the boot `FIRST_BOOT` of a made state directory: what the directory held ahead of the wipe, what
 /// the wipe's one run returned, its output, and what the directory holds directly behind it.
 struct Wipe {
-    before: Vec<(String, Standing)>,
+    before: Listing,
     told: Result<(), String>,
     out: String,
-    behind: Vec<(String, Standing)>,
+    behind: Listing,
 }
 
 impl Wipe {
@@ -3863,6 +3866,23 @@ impl Wipe {
     /// listing. The wipe's run is the one call behind `staged` that takes the two locks, so its taking of the
     /// owner lock is the first behind them, and the line it returns is the one that the wipe tells.
     fn over(planted: &[(&str, Standing)], staged: &[(&str, Standing)]) -> Self {
+        let mut out = Vec::new();
+        let (before, told, behind) = Self::run(planted, staged, &mut out);
+        Self {
+            before,
+            told,
+            out: String::from_utf8(out).unwrap(),
+            behind,
+        }
+    }
+
+    /// The run of [`Self::over`] with `out` as the wipe's standard output: the listing ahead of the wipe, what
+    /// the wipe's one run returned, and the listing directly behind it.
+    fn run(
+        planted: &[(&str, Standing)],
+        staged: &[(&str, Standing)],
+        out: &mut impl std::io::Write,
+    ) -> (Listing, Result<(), String>, Listing) {
         use super::super::cell::binding::OwnerLock;
         use super::super::cell::commands::lifecycle;
         use super::commands::wipe_run;
@@ -3889,15 +3909,8 @@ impl Wipe {
         let before = standing(dir);
         let mut idle = Shown(Ok(Vec::new()));
         let boot = Some(FIRST_BOOT);
-        let mut out = Vec::new();
-        let told = wipe_run(&held, &base, &mut idle, boot, &mut out);
-        let behind = standing(dir);
-        Self {
-            before,
-            told,
-            out: String::from_utf8(out).unwrap(),
-            behind,
-        }
+        let told = wipe_run(&held, &base, &mut idle, boot, out);
+        (before, told, standing(dir))
     }
 
     /// The names the directory holds behind the wipe.
@@ -4057,18 +4070,21 @@ fn a_wipe_removes_nothing_where_an_owner_s_admission_cannot_judge_a_mark_of_an_e
 /// entry is planted at the literal name behind the creation of the lock files, so the wipe's own taking of the
 /// owner lock is the first behind it: that taking leaves an entry which decodes as no record as it stood,
 /// bytes and all, and returns a parked record that decodes to the mappings name, where the wipe refuses
-/// beside it.
+/// beside it. Beside a record at `mappings` and an entry at `cell-discard` the wipe names the record: its look
+/// at `mappings` stands first.
 #[test]
 fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
     let sentence = "an entry stands at cell-discard, so the device of an earlier cycle is not confirmed handed \
                     back: the entry is evidence of that cycle's binding and is kept; the cell's stop confirms \
-                    nothing beside it, since it ends with 1 there whatever its read of the volume's block \
-                    node gives, so the handback is read on the host ahead of a retry and ahead of a detach \
-                    of the volume: the volume's controller stands on the kernel's nvme driver and the \
-                    volume's block node reads its serial; behind that reading alone the operator sets the \
-                    entry aside outside the state directory and keeps it";
+                    nothing beside it, since with no mappings record it ends with 1 or 2 there and never \
+                    with 0, whatever its read of the volume's block node gives, so the handback is read on \
+                    the host ahead of a retry and ahead of a detach of the volume: the volume's controller \
+                    stands on the kernel's nvme driver and the volume's block node reads its serial; behind \
+                    that reading alone, and with no command of the cell running, the operator sets the \
+                    entry aside at a free name outside the state directory and keeps it";
+    let undecoded = || Standing::File(b"no mappings record".to_vec());
     let rows = [
-        Standing::File(b"no mappings record".to_vec()),
+        undecoded(),
         Standing::Link("absent".into()),
         Standing::Directory,
     ];
@@ -4079,6 +4095,12 @@ fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
         assert_eq!(wipe.told, Err(told), "the wipe's sentence, whole");
     }
     let record = std::fs::read(custody::Cycle::new().state.join("mappings")).unwrap();
+    let both = [
+        ("mappings", Standing::File(record.clone())),
+        ("cell-discard", undecoded()),
+    ];
+    let wipe = Wipe::over(&[], &both);
+    wipe.kept("a mappings record stands, ", &wipe.before);
     let parked = ("cell-discard".to_owned(), Standing::File(record.clone()));
     let wipe = Wipe::over(&[], &[("cell-discard", parked.1.clone())]);
     assert!(
@@ -4095,14 +4117,61 @@ fn a_wipe_removes_nothing_beside_an_entry_at_cell_discard() {
     wipe.kept("a mappings record stands, ", &returned);
 }
 
+/// The wipe's reason for a refusal of the cell's look at `cell-discard` keeps the cell's words where the name
+/// does not read, and is the wipe's own sentence, with no word of the cell's refusal, beside an entry. The case
+/// holds the words for each refusal; it does not show that a lookup which fails reaches them.
+#[test]
+fn a_wipe_keeps_the_cell_s_words_for_a_cell_discard_name_that_does_not_read() {
+    use super::commands::discard_reason;
+    let unread = "cell-discard is unread: PermissionDenied";
+    assert_eq!(
+        discard_reason(unread),
+        format!("the mappings file: {unread}")
+    );
+    let held = discard_reason("cell-discard holds an entry: the cell's words for its reader");
+    assert!(
+        held.starts_with("an entry stands at cell-discard, so "),
+        "{held}"
+    );
+    assert!(!held.contains("the cell's words for its reader"), "{held}");
+}
+
+/// A wipe that passes every check and whose line does not print tells so behind its removal: the directory
+/// holds its two lock files alone, and the line names the write's error and says that the directory is wiped.
+#[test]
+fn a_wipe_whose_line_does_not_print_tells_that_the_state_directory_is_wiped() {
+    use super::super::cell::commands::LIFECYCLE;
+    use super::super::cell::exercise::OWNER_LOCK;
+    struct Closed;
+    impl std::io::Write for Closed {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (before, told, behind) = Wipe::run(&[], &[], &mut Closed);
+    assert!(
+        before.iter().any(|(name, _)| name == "authority"),
+        "premise: an entry for the wipe to remove: {before:?}"
+    );
+    let line = "standard output: BrokenPipe; the state directory is wiped";
+    assert_eq!(told, Err(line.to_owned()));
+    let left: Vec<_> = behind.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(left, [OWNER_LOCK, LIFECYCLE]);
+}
+
 /// Each taking of the owner lock sweeps the staging files of an owner's records ahead of the checks of the
 /// command that takes it, and the wipe's taking is one. The staging entries are planted behind the creation of
 /// the lock files, so the wipe's taking is the first behind them: an empty file, which the sweep takes, and a
 /// directory, which it keeps. Beside a mark that refuses the wipe, the swept file is the one entry that left the
 /// directory, and no line counts it. Beside a stale mark the wipe passes, and its count holds the swept file
-/// once and the kept directory once, with the other entries its own removal took. The last wipe stages the
-/// swept file alone: the sweep's report then holds no line of a kept entry, so a count of the kept lines reads
-/// one short there.
+/// once and the kept directory once, with the other entries its own removal took. Three further wipes pass over
+/// other stagings: the swept file alone, where the sweep's report holds no line of a kept entry, so a count of
+/// the kept lines reads one short; two files that the sweep takes, where a count of one for any removed line
+/// reads one short; and the kept directory alone, where a count of one for any report reads one over.
 #[test]
 fn a_wipe_s_taking_of_the_owner_lock_sweeps_a_staging_file_and_its_count_holds_the_file() {
     let (aside, staging) = ("cell-unstopped.41.aside", "mappings.tmp");
@@ -4122,8 +4191,13 @@ fn a_wipe_s_taking_of_the_owner_lock_sweeps_a_staging_file_and_its_count_holds_t
         &format!("a custody mark stands: {aside} holds this boot's id"),
         &left,
     );
-    Wipe::over(&[(aside, Standing::File(SECOND_BOOT.into()))], &staged).removed();
-    Wipe::over(&[(aside, Standing::File(SECOND_BOOT.into()))], &staged[..1]).removed();
+    let two_files = [
+        (staging, Standing::File(Vec::new())),
+        ("authority.tmp", Standing::File(Vec::new())),
+    ];
+    for staged in [&staged[..], &staged[..1], &two_files[..], &staged[1..]] {
+        Wipe::over(&[(aside, Standing::File(SECOND_BOOT.into()))], staged).removed();
+    }
 }
 
 /// The wipe's refusal beside an entry at the mark's own name is the one an owner's admission gives, which opens

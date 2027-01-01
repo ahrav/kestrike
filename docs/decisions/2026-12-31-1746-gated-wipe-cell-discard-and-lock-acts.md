@@ -25,17 +25,25 @@ cell's sentence for that entry, which tells its reader to move the entry
 to a free name and to run the command again. The wipe's sentence names
 the entry and says that the device of an earlier cycle is not confirmed
 handed back; that the entry is evidence and is kept; that the cell's
-`stop` confirms nothing beside it, since it ends with 1 there whatever
-its read of the volume's block node gives; that the handback is read on
+`stop` confirms nothing beside it, since with no mappings record it ends
+with 1 or 2 there and never with 0, whatever its read of the volume's
+block node gives; that the handback is read on
 the host ahead of a retry and ahead of a detach of the volume, by the
 volume's controller on the kernel's `nvme` driver and by the volume's
-block node with its serial; and that behind that reading alone the
-operator sets the entry aside outside the state directory and keeps it.
+block node with its serial; and that behind that reading alone, and with
+no command of the cell running, the operator sets the entry aside at a
+free name outside the state directory and keeps it.
 Reason: behind a moved entry both names were free, the wipe passed, and
-nothing was shown of the device. No `stop` of the cell ends with 0 beside
-the entry: its read of a standing binding refuses at that name, and the
-`stop` tells that refusal and ends with 1 whatever its read of the
-volume's block node gives. `QUIET` of
+nothing was shown of the device. The wipe tells the sentence only where
+no entry stands at `mappings`, since its look at `mappings` stands first.
+A `stop` of the cell beside the entry does one of three things. With no
+mappings file its read of a standing binding refuses at `cell-discard`;
+it still reads the volume's block node and ends with 1, or with 2 where
+it refuses ahead of its release, and never with 0. Over a mappings
+record of an earlier boot it does not look at `cell-discard`: it reads
+the volume's block node and can end with 0, 1 or 2. Over a mappings
+record of the running boot its release refuses at `cell-discard`, and it
+ends with 1 or 2. `QUIET` of
 `crates/kestrike/src/storage/device/spdk/hardware_tests/gated/authority.rs`,
 the words that each reason naming a wipe prints for what a wipe waits
 for, and `at_rest` of `gated/replace.rs` beside it, the look of the
