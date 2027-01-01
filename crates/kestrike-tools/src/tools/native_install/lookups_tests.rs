@@ -1,5 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::io;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -425,24 +426,43 @@ fn seen(id: &str) -> Seen {
     }
 }
 
+/// The two ids of the line that a stand-in writes into `log` behind its start: its own and its
+/// helper's. `None` where the file is not there or holds no whole line: the shell makes the
+/// file and then writes the line with its line feed in one write, so such a file is of a
+/// stand-in that has not reached its write, or that was ended ahead of it.
+fn written(log: &Path) -> Option<(String, String)> {
+    let line = match fs::read_to_string(log) {
+        Ok(line) => line,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return None,
+        Err(error) => panic!("{}: {error}", log.display()),
+    };
+    if !line.ends_with('\n') {
+        return None;
+    }
+    let ids: Vec<&str> = line.split_whitespace().collect();
+    let [program, helper] = ids[..] else {
+        panic!("the stand-in wrote its id and its helper's: {ids:?}");
+    };
+    Some((program.to_owned(), helper.to_owned()))
+}
+
 /// Fails where the word left a process of the probe whose two ids `log` holds, parted by a
 /// blank: the probe's program and the helper it started. The program is the word's own child,
 /// and the word reaps it: its entry is absent when the word has returned, with no wait. The
 /// helper is reaped by whichever process it falls to, so its entry may show an ended process
-/// a while; the case fails where it still runs ten seconds on.
+/// a while; the case fails where it still runs ten seconds on. A caller reads [`written`]
+/// first where the word can end the stand-in ahead of its line: a log of no line fails here.
 fn none_runs(log: &Path) {
-    let ids = fs::read_to_string(log).unwrap();
-    let ids: Vec<&str> = ids.split_whitespace().collect();
-    let [program, helper] = ids[..] else {
-        panic!("the stand-in wrote its id and its helper's: {ids:?}");
+    let Some((program, helper)) = written(log) else {
+        panic!("the stand-in wrote no line into {}", log.display());
     };
     assert_eq!(
-        seen(program),
+        seen(&program),
         Seen::Absent,
         "the word did not reap the probe's program {program}"
     );
     let began = Instant::now();
-    while seen(helper) == Seen::Running {
+    while seen(&helper) == Seen::Running {
         assert!(
             began.elapsed() < Duration::from_secs(10),
             "the probe's helper {helper} runs on"
@@ -464,29 +484,48 @@ const WAITING: &str = "sleep 30 &\necho \"$$ $!\" > \"$LOG\"\nwait\n";
 /// sleep, and neither the stand-in nor its helper runs when the word has returned. A word that
 /// waited for the probe's exit returns behind the sleep with a probe that passed, and one that
 /// ended the probe's program alone leaves the helper it waited on running.
+///
+/// The stand-in writes its line behind its start, and on a loaded host a limit of one second
+/// can end it ahead of that line: such a run holds no id to judge by and shows nothing of the
+/// word. The row then runs again with a log of its own under twice the limit, up to eight
+/// seconds, and the case judges the first run whose stand-in has written its line. A log for
+/// each run keeps the line of an earlier run out of a later one's verdict.
 #[test]
 fn a_probe_that_runs_past_its_limit_is_ended_with_its_group_and_has_answered_nothing() {
-    let limit = Duration::from_secs(1);
     let scratch = Scratch::new("lookups-limit");
-    let (bin, log) = (scratch.0.join("bin"), scratch.0.join("log"));
+    let bin = scratch.0.join("bin");
     fs::create_dir(&bin).unwrap();
     program(&bin, "cc", WAITING);
     let file = scratch.0.join("probe");
-    let environ = environ(&bin, &log, &[]);
-    for header in ["numaif.h".to_owned(), "a".repeat(1300)] {
-        let began = Instant::now();
+    for (row, header) in ["numaif.h".to_owned(), "a".repeat(1300)].iter().enumerate() {
         let headers = names(&[header.as_str()]);
-        let stopped = unsignalled(&environ, file.as_os_str(), &headers, &[], &[], limit)
-            .expect_err("a probe that sleeps past its limit");
-        assert_eq!(
-            stopped,
-            "the probe cc ran past its limit of 1s and its process group was ended"
-        );
-        assert!(
-            began.elapsed() < Duration::from_secs(15),
-            "{:?}",
-            began.elapsed()
-        );
+        let mut limit = Duration::from_secs(1);
+        let log = loop {
+            let log = scratch.0.join(format!("log-{row}-{}", limit.as_secs()));
+            let environ = environ(&bin, &log, &[]);
+            let began = Instant::now();
+            let stopped = unsignalled(&environ, file.as_os_str(), &headers, &[], &[], limit)
+                .expect_err("a probe that sleeps past its limit");
+            assert_eq!(
+                stopped,
+                format!(
+                    "the probe cc ran past its limit of {limit:?} and its process group was ended"
+                )
+            );
+            assert!(
+                began.elapsed() < Duration::from_secs(15),
+                "{:?}",
+                began.elapsed()
+            );
+            if written(&log).is_some() {
+                break log;
+            }
+            limit *= 2;
+            assert!(
+                limit <= Duration::from_secs(8),
+                "the stand-in of row {row} wrote no line inside a limit of eight seconds"
+            );
+        };
         none_runs(&log);
     }
 }
@@ -580,11 +619,14 @@ fn an_exit_seen_behind_the_limit_is_no_answer_whatever_its_status() {
 /// A signal that the word records ends the wait for a probe and the probe's group with it: a
 /// probe leads a session of its own, which a signal to the word's process group does not
 /// reach. With a signal recorded ahead of the call the word starts no probe, and the stand-in
-/// writes no id. With SIGTERM recorded three tenths of a second into the wait for
-/// [`WAITING`], under a limit of one minute, the word stops with a sentence that names the
-/// signal and the program within half the helper's sleep, and neither the stand-in nor its
-/// helper runs when it has returned. A word that read the record at the limit alone returns
-/// behind the helper's sleep, and one that left the probe to the signal leaves both running.
+/// writes no id. With SIGTERM recorded into the wait for [`WAITING`], under a limit of one
+/// minute, once the stand-in has written its line, the word stops with a sentence that names
+/// the signal and the program within half the helper's sleep, and neither the stand-in nor
+/// its helper runs when it has returned. A word that read the record at the limit alone
+/// returns behind the helper's sleep, and one that left the probe to the signal leaves both
+/// running. The record waits for the line and for no fixed time: a signal ahead of the line
+/// ends a stand-in whose ids the case never learns. Where no line comes within the probe's
+/// limit, the word's sentence on that limit fails the comparison.
 #[test]
 fn a_recorded_signal_ends_the_wait_and_the_probe_s_group() {
     let scratch = Scratch::new("lookups-signalled");
@@ -607,7 +649,9 @@ fn a_recorded_signal_ends_the_wait_and_the_probe_s_group() {
     let began = Instant::now();
     let answered = std::thread::scope(|scope| {
         scope.spawn(|| {
-            std::thread::sleep(Duration::from_millis(300));
+            while written(&log).is_none() && began.elapsed() < WAIT {
+                std::thread::sleep(Duration::from_millis(20));
+            }
             during.record(libc::SIGTERM);
         });
         under(&during)
