@@ -21,7 +21,12 @@ ExecStart=/usr/local/bin/kestrike-client serve --state /var/lib/kestrike/client/
 `Type=notify`. It runs as root with unlimited locked memory. The values of
 `--peer`, `--shard`, `--node` and `--port` above are examples, and so are
 the identity values `--principal`, `--endpoint`, `--key-file` and `--slots`:
-each host states its own.
+each host states its own. A lab owner of one volume serves shard 1, and owner
+`k` of a shared drive, counted from 0, serves shard `k + 1`. With a valid
+shard that no configured owner serves, the client can start and read `READY`,
+and each request that finds no owner ends `OwnerUnavailable`. The request
+words `fill` and, ahead of an owner change, `get` pass only at an owner whose
+`object_bytes` is 241,011 or more, and `put` at 30,000 or more.
 
 The unit sets `LimitCORE=1`: `serve` holds the principal's key of
 `--key-file`, and a dump of the process holds that key. The value is 1 byte
