@@ -1121,3 +1121,24 @@ fn a_call_follows_max_at_inputs_at_inputs_and_faults_past_them() {
         vec![bound("m1"), admitted(1, 6, 2)]
     );
 }
+
+/// A fault of an input's evidence or of its exceedance count names the input. Where the allocator
+/// refuses the room for that sentence, the refusal returns as it came, the marked fault as the
+/// marked fault, each behind one request, which the limit refuses.
+#[test]
+fn a_fault_of_an_input_stands_as_it_came_where_its_name_finds_no_room() {
+    let name = Text::from("fill_rate");
+    let worded = || Refusal::fault(Text::from("the integer's quotient is by zero"));
+    assert_eq!(
+        super::of_input(&name, worded()),
+        Refusal::fault(Text::from(
+            "sizing input 'fill_rate': the integer's quotient is by zero"
+        ))
+    );
+    let (fault, mark) = (worded(), Refusal::unfit());
+    let (kept, asks) = limited(0, || {
+        crate::heap::refusals(|| [super::of_input(&name, fault), super::of_input(&name, mark)])
+    });
+    assert_eq!(kept, [worded(), Refusal::unfit()]);
+    assert_eq!(asks, 2, "requests the limit refused");
+}

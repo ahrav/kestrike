@@ -17,7 +17,7 @@ use super::{
     CHECK_HELP, CHECK_USAGE, HELP, JUDGE_HELP, JUDGE_USAGE, USAGE, Unbuffered, command, exit, lane,
     run,
 };
-use crate::heap::{asked, limited};
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::run_support::as_object as members;
 use crate::hit_gate::test_support::sparse;
 use crate::hit_gate::test_support::{UNFIT_LIMIT, top};
@@ -1349,4 +1349,41 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     );
     assert_eq!(failed, 120, "the failed write's exit");
     assert_eq!(bytes, 0, "bytes asked");
+}
+
+/// Under a limit that refuses every request of the allocator, the command's `refused` writes the
+/// line of a refusal that holds a sentence and returns 2, and returns 120 where the stream refuses
+/// the write and where it refuses the flush behind the line's bytes. Each call makes one request,
+/// for the line's room, which the limit refuses. With room a refused flush returns 120 as well.
+#[test]
+fn the_line_of_a_refusal_with_a_sentence_is_written_where_its_room_is_refused() {
+    let worded = Refusal::fault(Text::from("the bytes do not fit in memory"));
+    let line = "recovery-packages: refused: the bytes do not fit in memory\n";
+    let sink = |stream| Sink {
+        stream,
+        bytes: Vec::with_capacity(96),
+    };
+    let mut err = sink(Stream::Buffer);
+    let mut full = sink(Stream::Fails);
+    let mut unflushed = sink(Stream::FlushFails);
+    let (exits, asks) = limited(0, || {
+        refusals(|| {
+            [
+                super::refused(&mut err, &worded),
+                super::refused(&mut full, &worded),
+                super::refused(&mut unflushed, &worded),
+            ]
+        })
+    });
+    assert_eq!(
+        exits,
+        [2, 120, 120],
+        "a written line, a failed write, a failed flush"
+    );
+    assert_eq!(std::str::from_utf8(&err.bytes), Ok(line));
+    assert_eq!(std::str::from_utf8(&unflushed.bytes), Ok(line));
+    assert_eq!(asks, 3, "requests the limit refused");
+    let mut unflushed = sink(Stream::FlushFails);
+    assert_eq!(super::refused(&mut unflushed, &worded), 120, "with room");
+    assert_eq!(std::str::from_utf8(&unflushed.bytes), Ok(line));
 }

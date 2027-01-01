@@ -22,7 +22,7 @@ use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::{IDENTITY, evidence_problem, floor_kind, identity_values};
 use crate::natural::Natural;
 use crate::python::{equal, format_g, iterated, len, less, repr, same, str_of, truthy};
-use crate::text::{Piece, Text, text};
+use crate::text::{Piece, Text, text, try_text, try_written};
 
 /// The value `admit` gives an input, or `None` for a missing input, with the conditions of the value or
 /// the one reason the input is missing. A `null` value also gives `None`: with no text for a structural
@@ -554,7 +554,7 @@ fn measured(
     let reference = required(name, value, "the value", "evidence")?;
     if let Some(problem) = context
         .evidence_problem(reference)
-        .map_err(|refusal| fault(name, refusal.sentence()))?
+        .map_err(|refusal| of_input(name, refusal))?
     {
         return Ok(missing(text!(name, ": ", problem)));
     }
@@ -564,7 +564,7 @@ fn measured(
     let exceedances = Natural::from_u64(samples)
         .and_then(|samples| samples.product(denominator - numerator))
         .and_then(|product| product.nearest(denominator, 0))
-        .map_err(|refusal| fault(name, refusal.sentence()))?;
+        .map_err(|refusal| of_input(name, refusal))?;
     let mut admitted = vec![
         text!(
             name,
@@ -608,6 +608,16 @@ fn non_null(value: &Value) -> Option<Value> {
 
 fn fault(name: &Text, what: impl Piece) -> Refusal {
     Refusal::fault(text!("sizing input ", name.repr(), ": ", what))
+}
+
+/// `of_input` is `refusal` as a fault of the input `name`, `sizing input <name>: <sentence>`, as
+/// [`fault`] writes it. The refusal can stand behind a reservation the allocator has just refused,
+/// so `of_input` reserves that sentence fallibly and returns `refusal` as it came where the
+/// allocator refuses the room.
+fn of_input(name: &Text, refusal: Refusal) -> Refusal {
+    let named = try_written(|out| name.write_repr(out, |_| false))
+        .and_then(|name| try_text!("sizing input ", name, ": ", refusal.sentence()));
+    named.map_or(refusal, Refusal::fault)
 }
 
 fn object_of<'v>(name: &Text, value: &'v Value, holder: &str) -> Result<&'v Object, Refusal> {

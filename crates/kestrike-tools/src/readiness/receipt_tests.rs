@@ -3233,3 +3233,26 @@ fn judge_grades_runbook_coverage_over_the_pinned_catalog_and_holds_a_lifted_gate
     assert_eq!(item.get("grade"), Some(&word("MISSING")));
     assert_eq!(lift, Some(word(both)), "a null source");
 }
+
+/// A record the rehearsal judge cannot read is refused by the runbook's name with the judge's
+/// sentence. Where the allocator refuses the room for that sentence, the judge's refusal returns
+/// as it came, the marked fault as the marked fault, each behind one request, which the limit
+/// refuses.
+#[test]
+fn a_refusal_of_the_rehearsal_judge_stands_as_it_came_where_its_name_finds_no_room() {
+    let name = Text::from("RB-hold-device");
+    let worded = || Refusal::fault(Text::from("rehearsal record 'r.json' cannot be read"));
+    assert_eq!(
+        unread(&name, worded()),
+        Refusal::refused(Text::from(
+            "the rehearsal record supplied for runbook RB-hold-device does not read: rehearsal \
+             record 'r.json' cannot be read"
+        ))
+    );
+    let (fault, mark) = (worded(), Refusal::unfit());
+    let (kept, asks) = crate::heap::limited(0, || {
+        crate::heap::refusals(|| [unread(&name, fault), unread(&name, mark)])
+    });
+    assert_eq!(kept, [worded(), Refusal::unfit()]);
+    assert_eq!(asks, 2, "requests the limit refused");
+}

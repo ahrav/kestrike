@@ -16,7 +16,7 @@ use crate::hit_gate::{Kind, Refusal};
 use crate::json::{self, Integer, Object, Value};
 use crate::measurement_frame::{Sources, canonical};
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 use crate::tools::gameday_judge;
 
 /// The receipt's `envelope` member, `{"version": 1, "section": "readiness"}`.
@@ -301,26 +301,38 @@ fn index_ids(entries: &[Value]) -> Result<[BTreeSet<Text>; 2], Refusal> {
     Ok([ids, rehearsed])
 }
 
+/// The words by which a refusal of [`supplied`] names the record, ahead of the runbook's name.
+const SUPPLIED: &str = "the rehearsal record supplied for runbook ";
+
+/// `unread` is the refusal of a record the rehearsal judge cannot read, for the runbook `name`:
+/// the words of [`SUPPLIED`], `name`, ` does not read: ` and the sentence of `refusal`, the judge's.
+/// The judge's refusal can stand behind a reservation the allocator has just refused, so `unread`
+/// reserves its sentence fallibly and returns `refusal` as it came where the allocator refuses it.
+fn unread(name: &Text, refusal: Refusal) -> Refusal {
+    let named = try_text!(SUPPLIED, name, " does not read: ", refusal.sentence());
+    named.map_or(refusal, Refusal::refused)
+}
+
 /// `supplied` returns what the rehearsal judge reads of the record at `path`, which the inputs
 /// supply for the entry `name` of `entries`, an entry that records a rehearsal.
 ///
 /// # Errors
 ///
-/// `supplied` refuses, naming `name`, a record the judge cannot read, with the judge's sentence,
-/// and a record whose `record_sha256` is not the one the entry's rehearsal records, with both
-/// digests. It returns a fault where no entry of `entries` is named `name` and where the entry's
-/// rehearsal or the judge's reading holds no `record_sha256`.
+/// `supplied` refuses, naming `name`, a record the judge cannot read, with the judge's sentence, as
+/// [`unread`] writes it, and a record whose `record_sha256` is not the one the entry's rehearsal
+/// records, with both digests. It returns a fault where no entry of `entries` is named `name` and
+/// where the entry's rehearsal or the judge's reading holds no `record_sha256`.
 fn supplied(
     name: &Text,
     path: &Text,
     entries: &[Value],
     judges: &mut dyn Judges,
 ) -> Result<Value, Refusal> {
-    let record = || text!("the rehearsal record supplied for runbook ", name);
+    let record = || text!(SUPPLIED, name);
     judges.forget();
-    let read = judges.rehearsal(path).map_err(|refusal| {
-        Refusal::refused(text!(record(), " does not read: ", refusal.sentence()))
-    })?;
+    let read = judges
+        .rehearsal(path)
+        .map_err(|refusal| unread(name, refusal))?;
     let id = Value::String(name.clone());
     let named =
         |entry: &&Value| matches!(entry, Value::Object(entry) if entry.get("id") == Some(&id));

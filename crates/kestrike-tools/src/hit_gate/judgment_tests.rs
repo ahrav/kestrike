@@ -4,7 +4,7 @@ use std::path::Path;
 use std::sync::LazyLock;
 
 use super::{Cell, Placed, Revisions, judge, judge_runs, judged, parse, render, shaped};
-use crate::heap::limited;
+use crate::heap::{limited, refusals};
 use crate::hit_gate::campaign::tests::numbers;
 use crate::hit_gate::run_support::{
     Arranged, IDS, JUDGE, Replace, address, as_object, as_object_mut, as_text, assert_refusal, at,
@@ -3294,6 +3294,35 @@ fn a_receipt_whose_value_finds_no_room_is_the_cells_one_reason_and_its_bound_sta
     let control = receipt_of(&arranged, &campaign);
     assert_eq!(verdict_at(&control, IDLE), "pass");
     assert!(as_object(cell(&control, IDLE)).get("identity").is_some());
+}
+
+/// The fault of a refused reservation holds its sentence where the sentence found room and is the
+/// marked fault where the allocator refused the sentence as well. Where the allocator refuses the
+/// room for a campaign's run ids and then every request, the grouping makes two requests, for the
+/// ids and for the sentence's first bytes, and returns the marked fault.
+#[test]
+fn a_refused_reservation_keeps_its_sentence_or_is_the_marked_fault() {
+    let sentence = Text::from("the campaign's run ids do not fit in memory");
+    assert_eq!(
+        Refusal::unreserved(Ok(sentence.clone())),
+        Refusal::fault(sentence)
+    );
+    let refused = Vec::<u8>::new()
+        .try_reserve(usize::MAX)
+        .expect_err("no such room");
+    assert_eq!(Refusal::unreserved(Err(refused)), Refusal::unfit());
+    let (q, object, id, runs) = (Object::new(), Object::new(), Text::new(), [Value::Null]);
+    let campaign = super::Campaign {
+        object: &object,
+        id: &id,
+        runs: &runs,
+    };
+    let mut tally = super::Tally::default();
+    let (outcome, asks) = limited(0, || {
+        refusals(|| super::grouped(&q, &campaign, &mut tally).map(drop))
+    });
+    assert_eq!(outcome, Err(Refusal::unfit()));
+    assert_eq!(asks, 2, "requests the limit refused");
 }
 
 #[test]

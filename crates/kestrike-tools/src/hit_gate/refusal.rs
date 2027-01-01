@@ -1,10 +1,12 @@
 //! A [`Refusal`] is immutable: it keeps the sentence and the [`Kind`] its constructor set. Only
 //! [`Refusal::unfit`] sets the unfit mark, on a fault with an empty sentence.
 
+use std::collections::TryReserveError;
 use std::fmt;
+use std::io::{self, Write};
 
 use crate::json::Unfit;
-use crate::text::Text;
+use crate::text::{Text, try_format};
 
 /// The outcome a refusal covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,15 +51,24 @@ impl Refusal {
     }
 
     /// Returns the fault for a reservation that fails during document reading or receipt text
-    /// output. Its sentence is empty. The six commands that print a refusal through a `refused`
-    /// handler tell the fault by [`Refusal::is_unfit`] and write its line, which ends with
-    /// `refused: `, as fixed text.
+    /// output, and for a failed reservation whose own sentence the allocator refused as well
+    /// ([`Refusal::unreserved`]). Its sentence is empty, so making it asks nothing of the allocator.
+    /// The six commands that print a refusal through a `refused` handler tell the fault by
+    /// [`Refusal::is_unfit`] and write its line, which ends with `refused: `, as fixed text.
     pub fn unfit() -> Self {
         Self {
             sentence: Text::new(),
             kind: Kind::Fault,
             unfit: true,
         }
+    }
+
+    /// The fault of a reservation the allocator refused, whose sentence says what found no room.
+    /// `sentence` comes from a fallible builder, as `try_text!` is: where its bytes found room the
+    /// fault holds them, and where the allocator refused them as well the fault is
+    /// [`Refusal::unfit`]. So the words for a refused reservation never end the process.
+    pub(crate) fn unreserved(sentence: Result<Text, TryReserveError>) -> Self {
+        sentence.map_or_else(|_| Self::unfit(), Self::fault)
     }
 
     /// Whether [`Refusal::unfit`] made the refusal.
@@ -71,6 +82,23 @@ impl Refusal {
 
     pub fn kind(&self) -> Kind {
         self.kind
+    }
+
+    /// `line_to` writes the refusal line of `tool`, `<tool>: refused: <sentence>` and a line feed, to
+    /// `err` and flushes it. It reserves the line fallibly and hands it to `err` by one `write_all`,
+    /// so an unbuffered stream takes the line in one write. Where the allocator refuses that
+    /// reservation, it writes the same bytes in pieces, each by a write of its own, and asks nothing
+    /// further of the allocator.
+    ///
+    /// # Errors
+    ///
+    /// The error of the first write that fails, or of the flush.
+    pub(crate) fn line_to(&self, err: &mut dyn Write, tool: &str) -> io::Result<()> {
+        match try_format(format_args!("{tool}: refused: {self}\n")) {
+            Ok(line) => err.write_all(line.as_bytes())?,
+            Err(_) => writeln!(err, "{tool}: refused: {self}")?,
+        }
+        err.flush()
     }
 }
 

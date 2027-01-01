@@ -24,6 +24,7 @@ use super::{
 };
 use crate::fixtures::close;
 use crate::genmc::case::tests::socket_at;
+use crate::heap::{limited, refusals};
 use crate::hit_gate::run_support::as_object;
 use crate::hit_gate::test_support::plain_scratch;
 use crate::hit_gate::{Kind, READ_LIMIT, Refusal};
@@ -654,6 +655,37 @@ fn a_read_whose_bytes_do_not_fit_in_memory_is_a_fault() {
             "file '{}/f' cannot be read: the bytes do not fit in memory",
             scratch.0.display()
         )
+    );
+}
+
+/// Where the allocator refuses the room for a file's bytes and each request behind it, the read is
+/// the marked fault. `read_sized` makes two requests, for the bytes' room and for the first bytes of
+/// the sentence, and the limit refuses both. `read_open_with`, over a path of one byte and under a
+/// limit of that byte, makes the same two refused requests and asks for no place of the refused
+/// read: a watch stands, so a place would ask for the working directory's path, and that request
+/// would end the test executable.
+#[test]
+fn a_read_whose_bytes_and_sentence_find_no_room_is_the_marked_fault() {
+    let (scratch, path) = sixty_four();
+    let what = file();
+    let own = |opened: &File, most: u64, block: usize| read_at_most(opened, most, block);
+    let steps = steps(&own, &close);
+    let opened = File::open(&path).expect("the file opens");
+    let name = || super::try_named(&path, Form::Text, &what);
+    let (outcome, asks) = limited(0, || {
+        refusals(|| super::read_sized(&opened, &name, READ_LIMIT, &steps))
+    });
+    assert_eq!(outcome, Err(Refusal::unfit()));
+    assert_eq!(asks, 2, "requests the limit refused");
+    let watch = Watch::over(&scratch.0);
+    let (outcome, asks) = limited(1, || {
+        refusals(|| read_open_with(opened, Path::new("f"), Form::Text, &what, None, &steps))
+    });
+    drop(watch);
+    assert_eq!(outcome, Err(Refusal::unfit()));
+    assert_eq!(
+        asks, 2,
+        "requests the limit refused behind the path's one byte"
     );
 }
 

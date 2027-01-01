@@ -12,7 +12,7 @@ use crate::decimal::{Decimal, nearest_double};
 use crate::gameday::exact;
 use crate::json::{Integer, Object, Value};
 use crate::python;
-use crate::text::Text;
+use crate::text::{Text, try_text};
 
 /// `Stratum` classifies a sampled GET by outcome. Its discriminants index [`STRATA`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -318,13 +318,16 @@ fn reserved(granted: bool, what: &str) -> Result<(), Refusal> {
     if granted {
         Ok(())
     } else {
-        Err(fault(format!("{what} do not fit in memory")))
+        Err(Refusal::unreserved(try_text!(
+            what,
+            " do not fit in memory"
+        )))
     }
 }
 
 /// `room` reserves space in `values` for exactly `count` more members, and `grow` for at least that
 /// many. Where the allocator refuses the reservation, each returns a fault that names the list
-/// `what`.
+/// `what`, or [`Refusal::unfit`] where it refuses the fault's sentence as well.
 pub(crate) fn room<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
     reserved(granted() && values.try_reserve_exact(count).is_ok(), what)
 }
@@ -502,7 +505,8 @@ pub(crate) fn pool(runs: &[&Run], records: &[Value]) -> Result<Pooled, Refusal> 
 /// A fault where a routed hit names a record that lies past `records`, or one that is no list holding
 /// at least its size. Where several routed hits name such records, the fault names the first hit's.
 /// A fault, `<what> do not fit in memory`, where the runs' sample counts sum past a `usize`, and for
-/// each list the allocator refuses. The sample-sized lists are the residual and the routed samples,
+/// each list the allocator refuses, which is [`Refusal::unfit`] where the allocator refuses that
+/// sentence as well. The sample-sized lists are the residual and the routed samples,
 /// the residual hit latencies, the hit latencies, the lags, the waits and the hits of a size. Two
 /// lists are at most as long as `records`: each record's bucket, and the buckets of the sizes. The
 /// arm reserves the record-to-bucket list after validating its first routed hit's record index. It

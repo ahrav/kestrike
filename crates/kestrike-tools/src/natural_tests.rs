@@ -1,6 +1,6 @@
 use super::*;
 use crate::decimal::Decimal;
-use crate::heap::asked;
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::Kind;
 use crate::json::Integer;
 
@@ -168,6 +168,16 @@ fn a_shift_whose_limbs_the_allocator_refuses_is_a_fault() {
         bytes < 1 << 10,
         "the shift asked the allocator for {bytes} bytes"
     );
+}
+
+/// Where the allocator refuses the room for the limbs and then every request, the number is the
+/// marked fault: the call makes two requests, for one limb and for the first bytes of the fault's
+/// sentence, and the limit refuses both.
+#[test]
+fn limbs_whose_room_and_sentence_are_refused_are_the_marked_fault() {
+    let (refused, asks) = limited(0, || refusals(|| Natural::from_u64(1)));
+    assert_eq!(refused, Err(Refusal::unfit()));
+    assert_eq!(asks, 2, "requests the limit refused");
 }
 
 fn decimal(value: &Natural) -> Decimal {

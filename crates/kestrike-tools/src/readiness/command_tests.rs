@@ -2073,6 +2073,30 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     assert_eq!(bytes, 0, "bytes asked");
 }
 
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a refusal
+/// that holds a sentence and returns 2, and returns 120 where the stream refuses the write. Each
+/// call makes one request, for the line's room, which the limit refuses.
+#[test]
+fn the_line_of_a_refusal_with_a_sentence_is_written_where_its_room_is_refused() {
+    let worded = hit_gate::Refusal::fault(Text::from("the bytes do not fit in memory"));
+    let mut err = Vec::with_capacity(96);
+    let ((taken, failed), asks) = crate::heap::limited(0, || {
+        crate::heap::refusals(|| {
+            (
+                super::refused(&mut err, &worded),
+                super::refused(&mut Failing, &worded),
+            )
+        })
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(
+        std::str::from_utf8(&err),
+        Ok("readiness: refused: the bytes do not fit in memory\n")
+    );
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(asks, 2, "requests the limit refused");
+}
+
 /// `placed` returns a marked refusal as it came, with and without an inputs value, and asks for no
 /// byte, first with room and then under a limit that refuses every request of the allocator. The
 /// context holds the runbook index's bytes, so a lookup of the index would ask for its entries.
@@ -2104,6 +2128,50 @@ fn a_marked_refusal_skips_placement() {
             let case = (limit, inputs.is_some());
             assert!(returned.is_unfit(), "the mark: {case:?}");
             assert!(returned.sentence().is_empty(), "the sentence: {case:?}");
+            assert_eq!(bytes, 0, "bytes asked: {case:?}");
+        }
+    }
+}
+
+/// `placed` returns a fault as it came, with and without an inputs value, and asks for no byte,
+/// first with room and then under a limit that refuses every request of the allocator. The fault
+/// holds the sentence of the inputs rule that the inputs value breaks. As a refusal of the refused
+/// kind that sentence takes the place of the member at fault as its second line; as a fault neither
+/// lookup gives it a place, so a fault that skips the lookups loses no line.
+#[test]
+fn a_fault_skips_placement_and_no_lookup_places_one() {
+    let rows = check::tests::rows();
+    let row = rows
+        .iter()
+        .find(|row| row.case == Some(BASE_CASE))
+        .expect("the check's rows hold the base record's row");
+    let (record, committed) = check::tests::world(row, Path::new("/"));
+    let inputs = json::parse(r#"{"revision": "x"}"#).expect("JSON");
+    let rule = Text::from("malformed inputs file: no 40-hex revision");
+    let refused = hit_gate::Refusal::refused(rule.clone());
+    assert_eq!(
+        super::placed(refused, &record, Some(&inputs), &committed).to_string(),
+        "malformed inputs file: no 40-hex revision\nreadiness: the inputs file: revision holds \
+         'x', where it takes 40 digits of 0-9 and a-f"
+    );
+    let fault = || hit_gate::Refusal::fault(rule.clone());
+    assert_eq!(rd::index_place(&fault(), &committed), None);
+    assert_eq!(
+        rd::inputs_place(&fault(), &record, &inputs, &committed),
+        None
+    );
+    let place = |fault: hit_gate::Refusal, inputs: Option<&Value>| {
+        crate::heap::asked(|| super::placed(fault, &record, inputs, &committed))
+    };
+    for limit in [None, Some(0)] {
+        for inputs in [None, Some(&inputs)] {
+            let given = fault();
+            let (returned, bytes) = match limit {
+                None => place(given, inputs),
+                Some(limit) => crate::heap::limited(limit, || place(given, inputs)),
+            };
+            let case = (limit, inputs.is_some());
+            assert_eq!(returned, fault(), "the fault: {case:?}");
             assert_eq!(bytes, 0, "bytes asked: {case:?}");
         }
     }

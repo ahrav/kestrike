@@ -9,8 +9,8 @@ use super::{
     microseconds, ms, quantile, room, wait_us,
 };
 use crate::decimal::Decimal;
-use crate::heap::asked;
-use crate::hit_gate::{Kind, QUANTILES};
+use crate::heap::{asked, limited, refusals};
+use crate::hit_gate::{Kind, QUANTILES, Refusal};
 use crate::json::{self, Integer, Value};
 use crate::python;
 use crate::text::Text;
@@ -698,6 +698,23 @@ fn a_reservation_the_allocator_refuses_is_a_fault_that_names_the_list() {
             "{name}: room for four more members is granted"
         );
         assert!(values.capacity() >= 5, "{name}");
+    }
+}
+
+/// Where the allocator refuses a list's room and then the room for the fault's sentence, the exact
+/// reservation and the growing one return the marked fault and leave the list as it was. Each makes
+/// two requests, for the list and for the sentence's first bytes, and the limit refuses both.
+#[test]
+fn a_refused_reservation_whose_sentence_finds_no_room_is_the_marked_fault() {
+    for (name, reserve) in [
+        ("exact", room as fn(&mut Vec<u64>, usize, &str) -> _),
+        ("growing", grow),
+    ] {
+        let mut values: Vec<u64> = Vec::new();
+        let (outcome, asks) = limited(0, || refusals(|| reserve(&mut values, 4, "an arm's lags")));
+        assert_eq!(outcome, Err(Refusal::unfit()), "{name}");
+        assert_eq!(asks, 2, "{name}: requests the limit refused");
+        assert_eq!(values.capacity(), 0, "{name}");
     }
 }
 

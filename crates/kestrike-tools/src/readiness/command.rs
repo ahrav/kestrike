@@ -474,16 +474,18 @@ fn judged(
 
 /// `placed` adds a second line to `refusal` where the runbook index or the inputs check names the
 /// member at fault behind it ([`rd::index_place`], [`rd::inputs_place`]): `readiness: the runbook
-/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`. A refusal
-/// of [`Refusal::unfit`] returns as it came, ahead of both lookups: it names no member to place, and
-/// a lookup asks the allocator that has just refused.
+/// index: ` or `readiness: the inputs file: ` and the place. `check` passes no `inputs`. A fault
+/// returns as it came, ahead of both lookups, [`Refusal::unfit`] among them. No fault has a place:
+/// each lookup compares `refusal` with a refusal of [`hit_gate::Kind::Refused`], which no fault
+/// equals. And a lookup asks the allocator, which has just refused where the fault is that of a
+/// reservation.
 fn placed(
     refusal: Refusal,
     record: &Value,
     inputs: Option<&Value>,
     committed: &Committed,
 ) -> Refusal {
-    if refusal.is_unfit() {
+    if refusal.kind() == hit_gate::Kind::Fault {
         return refusal;
     }
     let indexed = rd::index_place(&refusal, committed).map(|place| ("runbook index", place));
@@ -670,14 +672,15 @@ fn written(stream: &mut dyn Write, text: &str) -> io::Result<()> {
     stream.flush()
 }
 
-/// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where the write fails.
-/// The line of [`Refusal::unfit`] is fixed text, for which `refused` itself asks nothing of the
-/// allocator; every other line is formatted.
+/// `refused` writes the refusal line of `refusal` to `err` and returns 2, or 120 where a write or the
+/// flush fails. The line of [`Refusal::unfit`] is fixed text, for which `refused` itself asks nothing
+/// of the allocator. [`Refusal::line_to`] writes every other line: by one write where the line's
+/// bytes find room, and in pieces, with no further request of the allocator, where they find none.
 fn refused(err: &mut dyn Write, refusal: &Refusal) -> u8 {
     let wrote = if refusal.is_unfit() {
         written(err, "readiness: refused: \n")
     } else {
-        written(err, &format!("{TOOL}: refused: {refusal}\n"))
+        refusal.line_to(err, TOOL)
     };
     wrote.map_or(STREAM_FAILED, |()| 2)
 }

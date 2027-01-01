@@ -20,6 +20,12 @@
 //! after the open, a refusal included. Each sentence names the file as `<what> <path>`, with the path
 //! written in the [`Form`] the caller names.
 //!
+//! A reservation for the file's bytes that the allocator refuses is a fault that names the file,
+//! `<what> <path> cannot be read: the bytes do not fit in memory`. The reader builds that sentence
+//! with fallible reservations alone, and where the allocator refuses those as well the fault is
+//! [`Refusal::unfit`], the marked fault, which holds no sentence: behind the refused reservation the
+//! reader makes no request that can end the process, up to the file's close.
+//!
 //! A [`Watch`] records the reads reported to [`noted`] for places below its directory: the path
 //! below the directory with Git's blob ID of the returned bytes, or with no ID for a read that
 //! found no file. [`placed`] gives a read's place while the reader holds the file open.
@@ -43,7 +49,7 @@ use crate::fixtures::close;
 use crate::paths::pure_bytes;
 use crate::plants::files::strerror;
 use crate::red_green::tree::blob_id;
-use crate::text::{Text, text};
+use crate::text::{Text, no_memory, text, try_text, try_written};
 
 /// The reader uses `DEFAULT_BLOCK` when the reported block size is at most 1.
 const DEFAULT_BLOCK: usize = 8192;
@@ -84,10 +90,17 @@ pub(super) fn spelled(path: &Path, form: Form) -> PathBuf {
 
 /// `<what> <path>`, the path written in `form`.
 fn named(path: &Path, form: Form, what: &Text) -> Text {
-    let repr = Text::from_os(spelled(path, form).as_os_str()).repr();
+    try_named(&spelled(path, form), form, what).unwrap_or_else(no_memory)
+}
+
+/// `<what> <path>` for `at`, a path as [`spelled`] gives it for `form`, built with fallible
+/// reservations alone.
+fn try_named(at: &Path, form: Form, what: &Text) -> Result<Text, TryReserveError> {
+    let at = try_text!(at)?;
+    let repr = try_written(|out| at.write_repr(out, |_| false))?;
     match form {
-        Form::Text => text!(what, " ", repr),
-        Form::Path => text!(what, " PosixPath(", repr, ")"),
+        Form::Text => try_text!(what, " ", repr),
+        Form::Path => try_text!(what, " PosixPath(", repr, ")"),
     }
 }
 
@@ -140,7 +153,8 @@ pub fn open_file(path: &Path, form: Form, what: &Text) -> Result<File, Refusal> 
 /// In order: a [`Refusal::fault`] when the status cannot be read; a [`Refusal::refused`]
 /// `<what> <path> is not a regular file`, then `<what> <path> exceeds <limit> bytes` when the size passes
 /// `limit`, neither reading a byte; a fault when the file reports a block size from 2³¹ to 2³² − 1, when
-/// the read fails or when its bytes do not fit in memory; and
+/// the read fails or when its bytes do not fit in memory, the last being [`Refusal::unfit`] where the
+/// fault's own sentence finds no room either; and
 /// `<what> <path> grew while it was read` when the read returns more bytes than the size. A fault for a
 /// failed close replaces each of these.
 pub fn read_open(
@@ -200,8 +214,8 @@ fn read_at_most(source: impl Read, most: u64, block: usize) -> io::Result<Vec<u8
     read_in_blocks(source, most, block, &zeroed)
 }
 
-/// `zeroed` returns a buffer of exactly `length` zero bytes, or an error of kind
-/// [`io::ErrorKind::OutOfMemory`] when reserving `length` bytes fails.
+/// `zeroed` returns a buffer of exactly `length` zero bytes, or the error of [`no_room`] when
+/// reserving `length` bytes fails.
 fn zeroed(length: usize) -> io::Result<Vec<u8>> {
     let mut buffer = Vec::new();
     buffer.try_reserve_exact(length).map_err(no_room)?;
@@ -209,8 +223,20 @@ fn zeroed(length: usize) -> io::Result<Vec<u8>> {
     Ok(buffer)
 }
 
+/// The words of a read whose bytes the allocator refuses room for.
+const NO_ROOM: &str = "the bytes do not fit in memory";
+
+/// The error of a reservation the allocator refused: the kind [`io::ErrorKind::OutOfMemory`] alone,
+/// with no words and no system code, so making it asks nothing of the allocator. [`read_sized`]
+/// words it as [`NO_ROOM`].
 fn no_room(_: TryReserveError) -> io::Error {
-    io::Error::new(io::ErrorKind::OutOfMemory, "the bytes do not fit in memory")
+    io::ErrorKind::OutOfMemory.into()
+}
+
+/// Whether `error` is [`no_room`]'s: its kind with no system code. A read that the system fails for
+/// want of memory carries the system's code and is a fault of the read in the system's words.
+fn found_no_room(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::OutOfMemory && error.raw_os_error().is_none()
 }
 
 /// `read_in_blocks` is [`read_at_most`] with the final buffer taken from `tail`. It calls `tail` with
@@ -320,7 +346,10 @@ fn no_length(size: i64) -> io::Error {
 }
 
 /// `read_open_with` reports a close failure even when `read_sized` also fails, and passes the
-/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close.
+/// bytes it returns to [`noted`] under the place that [`placed`] gave ahead of the close. It spells
+/// the path once, ahead of the read, and asks for the place behind a read that returned its bytes
+/// alone: a refused read notes nothing, and a place would ask the allocator behind a reservation
+/// that it may have just refused.
 fn read_open_with(
     file: File,
     path: &Path,
@@ -329,11 +358,17 @@ fn read_open_with(
     limit: Option<u64>,
     steps: &Steps<'_>,
 ) -> Result<Vec<u8>, Refusal> {
-    let name = || named(path, form, what);
+    let at = spelled(path, form);
+    let name = || try_named(&at, form, what);
     let outcome = read_sized(&file, &name, limit.unwrap_or(READ_LIMIT), steps);
-    let place = placed(&spelled(path, form), Some(&file));
-    (steps.close)(file)
-        .map_err(|error| Refusal::fault(text!(name(), " cannot be closed: ", strerror(&error))))?;
+    let place = match outcome {
+        Ok(_) => placed(&at, Some(&file)),
+        Err(_) => None,
+    };
+    (steps.close)(file).map_err(|error| {
+        let name = name().unwrap_or_else(no_memory);
+        Refusal::fault(text!(name, " cannot be closed: ", strerror(&error)))
+    })?;
     let data = outcome?;
     noted(place.as_deref(), Some(&data));
     Ok(data)
@@ -426,13 +461,17 @@ pub(crate) fn noted(place: Option<&Path>, data: Option<&[u8]>) {
 }
 
 /// The bytes `steps` read for the open file when it is a regular file of at most `limit` bytes that
-/// reads no longer than its size.
+/// reads no longer than its size. `try_name` gives the file's `<what> <path>` with fallible
+/// reservations alone. The fault of a read whose bytes the allocator refuses room for takes its
+/// sentence through it and is [`Refusal::unfit`] where that sentence finds no room either; every other
+/// sentence ends the process where its name finds none.
 fn read_sized(
     file: &File,
-    name: &dyn Fn() -> Text,
+    try_name: &dyn Fn() -> Result<Text, TryReserveError>,
     limit: u64,
     steps: &Steps<'_>,
 ) -> Result<Vec<u8>, Refusal> {
+    let name = || try_name().unwrap_or_else(no_memory);
     let status = (steps.status)(file).map_err(|error| {
         Refusal::fault(text!(name(), " has no status to read: ", strerror(&error)))
     })?;
@@ -450,7 +489,15 @@ fn read_sized(
     }
     let data = block_of(status.block)
         .and_then(|block| (steps.read)(file, size.saturating_add(1), block))
-        .map_err(|error| Refusal::fault(text!(name(), " cannot be read: ", strerror(&error))))?;
+        .map_err(|error| {
+            if found_no_room(&error) {
+                let sentence =
+                    try_name().and_then(|name| try_text!(name, " cannot be read: ", NO_ROOM));
+                Refusal::unreserved(sentence)
+            } else {
+                Refusal::fault(text!(name(), " cannot be read: ", strerror(&error)))
+            }
+        })?;
     if u64::try_from(data.len()).expect("a length fits a u64") > size {
         return Err(Refusal::refused(text!(name(), " grew while it was read")));
     }

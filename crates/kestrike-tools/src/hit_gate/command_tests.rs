@@ -16,7 +16,7 @@ use super::{
     parse_command, parse_command_unique, read_document_using, render, usage, verdict_exit,
 };
 use crate::hardware_lane::ENVELOPE;
-use crate::heap::{asked, limited};
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::run_support::{
     Arranged as Campaign, EPISODE, as_object as members, as_object_mut, at_mut, client_named,
     counts, integer_value as integer, text,
@@ -2015,6 +2015,65 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     assert_eq!(std::str::from_utf8(&err), Ok("hit-gate: refused: \n"));
     assert_eq!(failed, 120, "the failed write's exit");
     assert_eq!(bytes, 0, "bytes asked");
+}
+
+/// `Pieces` keeps each write in room its maker reserved and counts the writes, so it asks nothing of
+/// the allocator while it holds fewer bytes than that room.
+struct Pieces {
+    bytes: Vec<u8>,
+    writes: usize,
+}
+
+impl Write for Pieces {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.bytes.extend_from_slice(bytes);
+        self.writes += 1;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// The line of a refusal that holds a sentence is the tool's name, `: refused: `, the sentence with a
+/// lone surrogate as its escape, and a line feed. With room it reaches the stream by one write. Under
+/// a limit that refuses every request of the allocator, `refused` writes the same bytes in several
+/// writes and returns 2, returns 120 where the write fails, here on a descriptor opened for reading,
+/// and makes one request a line, the line's own, which the limit refuses.
+#[test]
+fn the_line_of_a_refusal_with_a_sentence_is_written_in_pieces_where_its_room_is_refused() {
+    let codes = "the bytes of ".chars().map(u32::from).chain([0xdc80]);
+    let mut sentence = Text::from_code_points(codes).expect("each code point is in range");
+    sentence.push_str(" do not fit in memory");
+    let worded = Refusal::fault(sentence);
+    let line = "hit-gate: refused: the bytes of \\udc80 do not fit in memory\n";
+    let sink = || Pieces {
+        bytes: Vec::with_capacity(128),
+        writes: 0,
+    };
+    let mut whole = sink();
+    assert_eq!(super::refused(&mut whole, &worded), 2, "with room");
+    assert_eq!(
+        (std::str::from_utf8(&whole.bytes), whole.writes),
+        (Ok(line), 1)
+    );
+    let mut pieces = sink();
+    let read_only = File::open("/dev/null").expect("the null device opens for reading");
+    let mut unwritable = Unbuffered(read_only.as_fd());
+    let ((taken, failed), asks) = limited(0, || {
+        refusals(|| {
+            (
+                super::refused(&mut pieces, &worded),
+                super::refused(&mut unwritable, &worded),
+            )
+        })
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(std::str::from_utf8(&pieces.bytes), Ok(line));
+    assert!(pieces.writes > 1, "{} writes", pieces.writes);
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(asks, 2, "requests the limit refused");
 }
 
 /// The script prints the campaign line and then faults where the cell's key holds a lone surrogate;

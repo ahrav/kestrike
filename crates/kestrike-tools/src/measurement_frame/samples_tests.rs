@@ -3,7 +3,7 @@ use std::sync::LazyLock;
 
 use super::{GRANTS, parse_samples, per_request, summarize};
 use crate::decimal::Decimal;
-use crate::heap::limited;
+use crate::heap::{limited, refusals};
 use crate::hit_gate::judgment::reason;
 use crate::hit_gate::test_support::{UNFIT_LIMIT, UNFIT_ZEROS};
 use crate::hit_gate::{Kind, QUANTILES, Refusal, Sample, microseconds};
@@ -1052,6 +1052,19 @@ fn each_refused_reservation_of_per_request_is_a_fault_that_names_its_list() {
         granting(7, call).expect("both reader fields"),
         call().expect("both reader fields")
     );
+}
+
+/// Where the allocator refuses a list's room and then every request, the reservation is the marked
+/// fault: it makes two requests, for the list and for the first bytes of the fault's sentence, and
+/// the limit refuses both.
+#[test]
+fn a_refused_reservation_whose_sentence_finds_no_room_is_the_marked_fault() {
+    let mut values: Vec<u64> = Vec::new();
+    let (outcome, asks) = limited(0, || {
+        refusals(|| super::reserve(&mut values, 4, "the samples of the file"))
+    });
+    assert_eq!(outcome, Err(Refusal::unfit()));
+    assert_eq!(asks, 2, "requests the limit refused");
 }
 
 #[test]

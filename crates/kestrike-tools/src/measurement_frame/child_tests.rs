@@ -1718,3 +1718,27 @@ fn a_searched_program_the_kernel_refuses_fails_its_start_and_no_shell_runs_it() 
         }
     }
 }
+
+/// The fault of output the allocator refuses room for names the program and gives the allocator's
+/// words. Where the allocator refuses the sentence as well, the fault is the marked one, behind one
+/// request, which the limit refuses.
+#[test]
+fn output_whose_room_and_sentence_are_refused_is_the_marked_fault() {
+    let refused = Vec::<u8>::new()
+        .try_reserve(usize::MAX)
+        .expect_err("no such room");
+    let program = OsStr::new("git");
+    let worded = super::unheld(program, &refused);
+    assert_eq!(
+        (worded.is_unfit(), worded.to_string()),
+        (
+            false,
+            format!("`git`: its output cannot be held: {refused}")
+        )
+    );
+    let (marked, asks) = crate::heap::limited(0, || {
+        crate::heap::refusals(|| super::unheld(program, &refused))
+    });
+    assert_eq!(marked, crate::hit_gate::Refusal::unfit());
+    assert_eq!(asks, 1, "requests the limit refused");
+}

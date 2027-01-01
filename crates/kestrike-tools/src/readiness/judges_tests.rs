@@ -1853,6 +1853,36 @@ fn a_fault_of_a_read_under_escaped_bytes_names_the_path_as_its_caller_wrote_it()
     assert_eq!(refused.sentence(), written.sentence());
 }
 
+/// A refusal of a read takes the path as the caller gave it. Where the allocator refuses the room
+/// to write the path again, the refusal returns as it came: `as_given` behind the refused request
+/// for the read's own name, `renamed` behind the refused request for the new sentence.
+#[test]
+fn a_refusal_of_a_read_stands_as_it_came_where_its_new_name_finds_no_room() {
+    let worded = || {
+        Refusal::fault(Text::from(
+            "run record 'a' cannot be read: the bytes do not fit in memory",
+        ))
+    };
+    let (lead, named) = (Text::from("run record 'a'"), Text::from("run record 'b'"));
+    assert_eq!(
+        as_given(worded(), "run record", OsStr::new("a"), &named),
+        Refusal::fault(Text::from(
+            "run record 'b' cannot be read: the bytes do not fit in memory"
+        ))
+    );
+    let (first, second) = (worded(), worded());
+    let (kept, asks) = crate::heap::limited(0, || {
+        crate::heap::refusals(|| {
+            [
+                as_given(first, "run record", OsStr::new("a"), &named),
+                renamed(second, &lead, &named),
+            ]
+        })
+    });
+    assert_eq!(kept, [worded(), worded()]);
+    assert_eq!(asks, 2, "requests the limit refused");
+}
+
 #[test]
 fn an_absent_output_is_evidence_when_named_or_read_before_its_removal() {
     let row = named("a rehearsal record");

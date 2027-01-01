@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use crate::measurement_frame::canonical;
 use crate::paths;
 use crate::python;
 use crate::recovery_packages;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text, try_written};
 
 /// When present and not null, these game-day run record fields must contain text.
 pub const RUN_TEXTS: [&str; 9] = [
@@ -157,10 +157,12 @@ impl<'a> Adapters<'a> {
     /// # Errors
     ///
     /// Each refusal of [`read_file`], with `what` as its subject and `path` written by
-    /// [`Text::repr`] of the text as given; `<what> <repr> is unreadable: <reason>` with the reason
-    /// `the path holds a surrogate that names no file` when `path.to_os()` returns `None`, then
-    /// `embedded null byte` for a `path` that holds a NUL, each with `seen` and `opened` unchanged;
-    /// a [`Refusal::fault`] where the read file's path does not resolve, with its digest in `seen`.
+    /// [`Text::repr`] of the text as given, or with the path as [`read_file`] wrote it where the
+    /// allocator refuses the room to write it again; `<what> <repr> is unreadable: <reason>` with
+    /// the reason `the path holds a surrogate that names no file` when `path.to_os()` returns
+    /// `None`, then `embedded null byte` for a `path` that holds a NUL, each with `seen` and
+    /// `opened` unchanged; a [`Refusal::fault`] where the read file's path does not resolve, with
+    /// its digest in `seen`.
     pub fn read(&mut self, path: &Text, what: &str) -> Result<Vec<u8>, Refusal> {
         self.took(path, what).map(|(data, _)| data)
     }
@@ -174,15 +176,8 @@ impl<'a> Adapters<'a> {
         if path.code_points().any(|code| code == 0) {
             return Err(unreadable(NUL));
         }
-        let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None).map_err(
-            |refusal| {
-                renamed(
-                    refusal,
-                    &text!(what, " ", Text::from_os(&name).repr()),
-                    &named,
-                )
-            },
-        )?;
+        let data = read_file(Path::new(&name), Form::Text, &Text::from(what), None)
+            .map_err(|refusal| as_given(refusal, what, &name, &named))?;
         let digest = Text::from(python::hexdigest(&data));
         self.seen
             .insert(path.clone(), Value::String(digest.clone()));
@@ -498,15 +493,38 @@ fn normalized(codes: &[u32]) -> (usize, Vec<&[u32]>) {
     (root, names)
 }
 
+/// `as_given` is `refusal`, a refusal of [`read_file`] for the file `name` under the subject `what`,
+/// with `named` in the place of the file's name as [`read_file`] wrote it. The refusal can stand
+/// behind a reservation the allocator has just refused, so `as_given` reserves that name and the
+/// new sentence fallibly and returns `refusal` as it came where the allocator refuses either.
+fn as_given(refusal: Refusal, what: &str, name: &OsStr, named: &Text) -> Refusal {
+    let lead = try_text!(name)
+        .and_then(|spelled| try_written(|out| spelled.write_repr(out, |_| false)))
+        .and_then(|spelled| try_text!(what, " ", spelled));
+    match lead {
+        Ok(lead) => renamed(refusal, &lead, named),
+        Err(_) => refusal,
+    }
+}
+
 /// `renamed` writes `named` in place of `lead` at the start of the sentence of `refusal`, keeping
-/// its kind.
+/// its kind. It reserves the new sentence fallibly and returns `refusal` as it came where the
+/// allocator refuses that room.
 fn renamed(refusal: Refusal, lead: &Text, named: &Text) -> Refusal {
     let sentence = refusal.sentence();
     if lead == named || !sentence.starts_with(lead) {
         return refusal;
     }
-    let mut rewritten = named.clone();
-    rewritten.push_range(sentence, lead.as_bytes().len()..sentence.as_bytes().len());
+    let rest = lead.as_bytes().len()..sentence.as_bytes().len();
+    let mut rewritten = Text::new();
+    if rewritten
+        .try_reserve(named.as_bytes().len() + rest.len())
+        .is_err()
+    {
+        return refusal;
+    }
+    rewritten.push_text(named);
+    rewritten.push_range(sentence, rest);
     match refusal.kind() {
         Kind::Refused => Refusal::refused(rewritten),
         Kind::Fault => Refusal::fault(rewritten),

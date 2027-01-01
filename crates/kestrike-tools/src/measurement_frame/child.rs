@@ -1,6 +1,7 @@
 //! Runs one child under a time limit, with an optional input on its standard input and both output
 //! streams captured whole.
 
+use std::collections::TryReserveError;
 use std::ffi::OsStr;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -15,7 +16,7 @@ use std::time::{Duration, Instant};
 use crate::environ::{self, Environ};
 use crate::hit_gate::Refusal;
 use crate::process::{Overlong, refuse_ignored_sigchld};
-use crate::text::text;
+use crate::text::{text, try_format, try_text};
 
 /// `Ended` is the outcome of one start under a limit.
 #[derive(Debug)]
@@ -301,6 +302,15 @@ fn fault(program: &OsStr, what: &str, error: &dyn fmt::Display) -> Refusal {
     Refusal::fault(text!("`", program, "`: ", what, ": ", error.to_string()))
 }
 
+/// The fault of output that the allocator refuses room for, `` `<program>`: its output cannot be
+/// held: <error> ``, built with fallible reservations alone: it is [`Refusal::unfit`] where the
+/// allocator refuses the sentence as well.
+fn unheld(program: &OsStr, error: &TryReserveError) -> Refusal {
+    let sentence = try_format(format_args!("{error}"))
+        .and_then(|error| try_text!("`", program, "`: its output cannot be held: ", error));
+    Refusal::unreserved(sentence)
+}
+
 enum Drained {
     Ended(Vec<u8>, Vec<u8>),
     Passed,
@@ -349,7 +359,7 @@ impl<'a> Pipes<'a> {
     ) -> Drained {
         let mut chunk = Vec::new();
         if let Err(error) = chunk.try_reserve_exact(CHUNK) {
-            return Drained::Failed(fault(program, "its output cannot be held", &error));
+            return Drained::Failed(unheld(program, &error));
         }
         chunk.resize(CHUNK, 0);
         while self.stdin.is_some() || self.stdout.is_some() || self.stderr.is_some() {
@@ -442,7 +452,7 @@ fn read(
         Ok(0) => *stream = None,
         Ok(count) => {
             into.try_reserve(count)
-                .map_err(|error| fault(program, "its output cannot be held", &error))?;
+                .map_err(|error| unheld(program, &error))?;
             into.extend_from_slice(&chunk[..count]);
         }
         Err(error)

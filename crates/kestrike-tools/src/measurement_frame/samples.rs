@@ -12,7 +12,7 @@ use crate::hit_gate::{
 };
 use crate::json::{Integer, Object, Value};
 use crate::python;
-use crate::text::{Text, text};
+use crate::text::{Text, text, try_text};
 
 const NO_THRESHOLD: &str = "the policy declares no edge threshold for this quantile";
 
@@ -543,11 +543,17 @@ fn granted() -> bool {
     true
 }
 
+/// `reserve` reserves space in `values` for at least `count` more members. Where the allocator
+/// refuses, it returns the fault `<what> do not fit in memory`, or [`Refusal::unfit`] where the
+/// allocator refuses that sentence as well.
 fn reserve<T>(values: &mut Vec<T>, count: usize, what: &str) -> Result<(), Refusal> {
     if granted() && values.try_reserve(count).is_ok() {
         Ok(())
     } else {
-        Err(Refusal::fault(text!(what, " do not fit in memory")))
+        Err(Refusal::unreserved(try_text!(
+            what,
+            " do not fit in memory"
+        )))
     }
 }
 

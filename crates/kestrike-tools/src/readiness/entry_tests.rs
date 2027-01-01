@@ -2311,7 +2311,9 @@ fn a_page_whose_status_cell_names_another_status_than_its_entry_stores_is_refuse
 
 /// The entry is the verified one of a recorded row that passes. Each slip keeps the first line the
 /// recorded rows hold for its rule, and its place is worked by hand. A place that names the first
-/// entry of the slip's id fails the first slip, whose list holds the passing entry ahead of it.
+/// entry of the slip's id fails the first slip, whose list holds the passing entry ahead of it. A
+/// fault that holds a slip's sentence has no place: the lookup compares with a refusal of the
+/// refused kind.
 #[test]
 fn a_place_names_each_slip_of_a_recorded_rehearsal_behind_its_first_line() {
     let rows = rows();
@@ -2351,6 +2353,12 @@ fn a_place_names_each_slip_of_a_recorded_rehearsal_behind_its_first_line() {
              rehearsal ran at, 40 digits of 0-9 and a-f, which the runbook's Revision row is not"
         )
     );
+    let fault = Refusal::fault(refusal.sentence().clone());
+    assert_eq!(
+        placed(&[passing, &revised], &fault),
+        None,
+        "a fault of the slip's sentence"
+    );
     let mut undigested = passing.clone();
     let Some(Value::Object(rehearsal)) = undigested.get_mut("rehearsal") else {
         panic!("{}: the entry records a rehearsal", row.name);
@@ -2367,6 +2375,12 @@ fn a_place_names_each_slip_of_a_recorded_rehearsal_behind_its_first_line() {
         Some("entries[0].rehearsal lacks the key 'record_sha256'")
     );
     assert_eq!(placed(&[passing], &refusal), None);
+    let fault = Refusal::fault(refusal.sentence().clone());
+    assert_eq!(
+        placed(&[&undigested], &fault),
+        None,
+        "a fault of the slip's sentence"
+    );
     let other = Refusal::refused(Text::from("malformed runbook index: another rule"));
     assert_eq!(placed(&[&revised, &undigested], &other), None);
 }

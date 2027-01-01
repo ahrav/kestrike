@@ -178,7 +178,10 @@
 //! `memory allocation of N bytes failed` on standard error and raises `SIGABRT`, or, for a copy of
 //! a [`Text`] or of a sentence built from one, the process aborts with no line, apart from the
 //! limbs of a measured input's exceedance count. If that reservation fails, the command reports a
-//! refusal and exits 2.
+//! refusal and exits 2. The refusal of a file buffer or of those limbs names what found no room.
+//! Its sentence and its line are reserved fallibly: where the allocator refuses the sentence as
+//! well, the line is `sizing-worksheet: refused: `, and where it refuses the line's room, the
+//! command writes the line in pieces. The exit is 2 in each case.
 
 use crate::hit_gate::Refusal;
 use crate::text::{Text, text};

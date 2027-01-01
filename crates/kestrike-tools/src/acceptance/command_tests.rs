@@ -35,7 +35,7 @@ use crate::acceptance::{Context, LANE_TIMEOUT, check, context};
 use crate::environ::{remove, set};
 use crate::fixtures::tests::script;
 use crate::hardware_lane::{ENVELOPE, judge_profile, profile_lane};
-use crate::heap::{asked, limited};
+use crate::heap::{asked, limited, refusals};
 use crate::hit_gate::test_support::{UNFIT_LIMIT, padded, repeated, top};
 use crate::hit_gate::{self, MANIFEST, OBLIGATIONS, ObligationIds, Refusal, render};
 use crate::json::{self, Object, Value};
@@ -1488,6 +1488,25 @@ fn the_refusal_line_for_no_room_asks_nothing_of_the_allocator() {
     assert_eq!(std::str::from_utf8(&err), Ok("acceptance: refused: \n"));
     assert_eq!(failed, 120, "the failed write's exit");
     assert_eq!(bytes, 0, "bytes asked");
+}
+
+/// Under a limit that refuses every request of the allocator, `refused` writes the line of a refusal
+/// that holds a sentence and returns 2, and returns 120 where the stream refuses the write. Each
+/// call makes one request, for the line's room, which the limit refuses.
+#[test]
+fn the_line_of_a_refusal_with_a_sentence_is_written_where_its_room_is_refused() {
+    let worded = Refusal::fault(Text::from("the bytes do not fit in memory"));
+    let mut err = Vec::with_capacity(96);
+    let ((taken, failed), asks) = limited(0, || {
+        refusals(|| (refused(&mut err, &worded), refused(&mut Failing, &worded)))
+    });
+    assert_eq!(taken, 2, "the written line's exit");
+    assert_eq!(
+        std::str::from_utf8(&err),
+        Ok("acceptance: refused: the bytes do not fit in memory\n")
+    );
+    assert_eq!(failed, 120, "the failed write's exit");
+    assert_eq!(asks, 2, "requests the limit refused");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 use super::*;
-use crate::heap::asked;
+use crate::heap::{asked, limited, refusals};
 use crate::measurement_frame::numbers_support::word;
 use crate::measurement_frame::power_support::{double, hex, rows, sentence};
 use crate::measurement_frame::test_support::items;
@@ -231,4 +231,15 @@ fn the_median_asks_the_allocator_for_one_index_buffer_alone() {
     let (got, bytes) = asked(|| median(&given));
     assert_eq!(got.unwrap(), 2047.5);
     assert_eq!(bytes, given.len() * std::mem::size_of::<usize>());
+}
+
+/// Where the allocator refuses the room for the median's index buffer and then every request, the
+/// median is the marked fault: it makes two requests, for the buffer and for the first bytes of the
+/// fault's sentence, and the limit refuses both.
+#[test]
+fn a_median_whose_buffer_and_sentence_find_no_room_is_the_marked_fault() {
+    let given = [3.0, 1.0, 2.0];
+    let (got, asks) = limited(0, || refusals(|| median(&given)));
+    assert_eq!(got, Err(Refusal::unfit()));
+    assert_eq!(asks, 2, "requests the limit refused");
 }
