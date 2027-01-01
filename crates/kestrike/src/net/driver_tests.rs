@@ -5082,6 +5082,21 @@ fn end_noting(
     panic!("the operation ends within {rounds} rounds");
 }
 
+/// The fewest rounds whose last one polls strictly behind the deadline of an operation submitted at the first of them with a wait of `wait_us`. The first round polls at the submit and each later one [`ROUND_US`] behind the one before it, so the last of `wait_us / ROUND_US + 1` rounds polls at the deadline or ahead of it, and one round more polls behind it.
+fn rounds_past(wait_us: u64) -> u64 {
+    wait_us / ROUND_US + 2
+}
+
+/// Requires of `rounds`, the bound of a wait that begins with the scene's next round, that the last round it allows polls strictly behind `deadline_us`, and returns the bound. The driver ends an operation that is still pending at its deadline in its first turn at or after it, so a wait under such a bound ends in a terminal, the driver's own where no reply ended the operation sooner, and what the case requires of that terminal decides the case.
+fn reaching_past(scene: &Scene<'_, '_>, deadline_us: u64, rounds: u64) -> u64 {
+    let last_us = scene.now() + rounds.saturating_sub(1) * ROUND_US;
+    assert!(
+        rounds > 0 && last_us > deadline_us,
+        "the last of {rounds} rounds, at {last_us}, polls behind the deadline at {deadline_us}"
+    );
+    rounds
+}
+
 /// Lays on the owner's log the hold that a capture pass in flight lays on a log nothing else required, which leaves the log required with its admission closed, and requires both readings of the log behind the call. A warm install leaves a log as the hold does, required and unopened, from the tenure's first service to the end of its open: a fill's publication and a resident's removal read the one flag, `SuffixLog::required`.
 fn hold_log(scene: &Scene<'_, '_>) {
     let read = (scene.storage).with_suffix(|log| {
@@ -5282,14 +5297,18 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
         },
         ..SIZES
     };
+    // The wait of each put. Each wait runs rounds past its put's deadline, which `reaching_past` requires of the bound, so a put that no reply ends comes to the comparison of its outcome with the terminal the driver wrote at the deadline.
+    let wait_us = 80_000;
     scene_sized(0x34B, slot_zero, &[], sizes, |mut scene| {
         scene.open(1);
         hold_log(&scene);
         let waits = journal_refusals(&scene);
         let refusals = refused_publications(&scene);
-        let refused = scene.submit(key(2), put, &sent, 80_000);
+        let deadline_us = scene.now() + wait_us;
+        let refused = scene.submit(key(2), put, &sent, wait_us);
+        let rounds = reaching_past(&scene, deadline_us, rounds_past(wait_us));
         let mut seen = Vec::new();
-        let terminal = end_noting(&mut scene, refused, 800, &mut seen);
+        let terminal = end_noting(&mut scene, refused, rounds, &mut seen);
         assert_eq!(
             (terminal.outcome, terminal.status, terminal.endpoint),
             (Outcome::Failed, Some(Status::Contended), Some(0)),
@@ -5335,8 +5354,10 @@ fn a_put_begun_while_the_log_is_required_and_closed_ends_contended_ahead_of_its_
             (Outcome::Missing, Some(0)),
             "the refused put left no object under its key"
         );
-        let published = scene.submit(key(3), put, &sent, 80_000);
-        assert_eq!(scene.end(published, 700).outcome, Outcome::Published);
+        let deadline_us = scene.now() + wait_us;
+        let published = scene.submit(key(3), put, &sent, wait_us);
+        let rounds = reaching_past(&scene, deadline_us, rounds_past(wait_us));
+        assert_eq!(scene.end(published, rounds).outcome, Outcome::Published);
         let recorded = (scene.storage).with_suffix(|log| log.next_seq());
         assert!(
             matches!(recorded, Ok(records) if records > 0),
