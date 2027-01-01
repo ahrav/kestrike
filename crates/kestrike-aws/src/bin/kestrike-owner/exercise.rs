@@ -4,7 +4,9 @@
 //! recorded child runs are functions of the kernel crate (`kestrike::bind::supervise`), and the unit is
 //! asked through the bind tree's tool runner.
 //! No word constructs a gate or starts an owner: the unit's supervisor does. The words themselves open no
-//! device and take no owner lock; `start` runs the bind command its caller gives, which acts on what its
+//! device, and one of them takes an owner lock: `stop-proven`, behind its stop, for its read of the mark of
+//! the boot, and gives it up behind that read. `start` runs the bind command its caller gives, which acts
+//! on what its
 //! own words name, and no word checks that those name the configuration's volume or state directory; the
 //! child that `kill` ends holds its device.
 //!
@@ -40,7 +42,9 @@
 //!   its unit's invocation and control group, that group's events with a process in it and [`KEPT`] as
 //!   active, names the unit under
 //!   [`KEPT`] for the running boot (LOADED-BEHIND-ITS-STOP), runs `stop`, and
-//!   ends at 0 only with the proof of an orderly end (ORDERLY-BY-PROOF), which its line names. A read
+//!   ends at 0 only with the proof of an orderly end (ORDERLY-BY-PROOF), which its line names. Behind
+//!   the stop it reads the record, then the mark of the boot in the state directory, under the volume's
+//!   owner lock, which it takes for that read alone, then the unit and the group. A read
 //!   ahead of the stop request that does not hold ends the word at 1 with the unit not asked to stop.
 //!   Without
 //!   the proof it ends at [`UNPROVEN`] and names what it read: the stop is no event of the exercise, and
@@ -220,10 +224,19 @@
 //!   is no successor and gives no time, so every child that the line reads is of the volume it states.
 //!   The times of a restart's line compare within one boot: the record
 //!   holds no mark of its boot, so a boot between the kill and the report voids the line.
-//! - ORDERLY-BY-PROOF: a stop was orderly only where two reads agree ([`orderly`]). The supervisor's
+//! - ORDERLY-BY-PROOF: a stop was orderly only where three reads agree ([`orderly`]). The supervisor's
 //!   record shows the child that the word held ahead of its request, which ran and had no end, as its
-//!   newest child still, with its end as an exit at status 0, the end of an owner behind a stop it
-//!   proved. And the unit reads as loaded, under the invocation that `stop-proven` read ahead of its
+//!   newest child still, with its end as an exit at status 0, the status of an incarnation that ended
+//!   stopped. That status is no word of the child's release: a `run` whose incarnation stopped with its
+//!   release held and a device left in reach ends at status 0 as well, on a host that its configuration
+//!   lists as one that may run with no IOMMU, with its files and its mark of the boot standing. The
+//!   child's own word of its release is that mark: a start lays it ahead of its device work and lifts it
+//!   behind a release alone (LIFTED-BEHIND-A-RELEASE of the kernel crate's mark guard). So the second
+//!   read is of the mark, behind the stop ([`unmarked`]): no mark of the running boot stands in the
+//!   state directory, at its name or where a removal set it aside, as the admission of a start judges
+//!   the marks, and a mark that stands or does not read is no proof. On a host that is not listed a
+//!   start lays no mark, and one whose release is held keeps its process and has no end. And the unit
+//!   reads as loaded, under the invocation that `stop-proven` read ahead of its
 //!   request, as `inactive`, with the result `success` and a main process that exited by its own code
 //!   (`ExecMainCode=1`, the kernel's `CLD_EXITED`) at status 0 with a stamp of that exit, and the
 //!   kernel's `cgroup.events` of the group the unit named ahead of the request, which the word read
@@ -265,7 +278,7 @@ use std::process::ExitStatus;
 use std::time::Duration;
 
 use kestrike::bind::supervise::{Killed, Run, Waited, kill, killed, ran, recorded, running};
-use kestrike::bind::{Host, Kernel, Mappings, SysfsKernel, pause};
+use kestrike::bind::{Host, Kernel, Mappings, OwnerLock, SysfsKernel, pause};
 use kestrike::failover::report::Phase;
 use kestrike::host::config::Config;
 use kestrike::host::lab::lab_recorded;
@@ -416,10 +429,15 @@ prints `stop-proven unit=U invocation=I volume=V incarnation=N end_us=T result=s
 kept=multi-user.target` only \
 with the proof of an orderly end: the child N that the record showed as its newest ahead of the stop \
 request, with no end and a process that runs, is its newest child still and has an end line of exit 0, \
-at T; and \
+at T; no mark of the running boot stands in the state directory behind the stop, at the name \
+cell-unstopped or where a removal set it aside, as a start's admission judges the marks, since a run \
+whose release was held with a device left ends at status 0 too, on a host that may run with no IOMMU, \
+and leaves its mark; and \
 the unit reads loaded, under the invocation I, inactive, with the result success and a main process \
 that exited by its own code at status 0 with a stamp of that exit, and the kernel's cgroup.events of \
 the group G, which read `populated 1` ahead of the request, reads `populated 0`, or the group is gone. \
+The word reads the marks under the volume's owner lock: it takes that lock behind its stop for that \
+read and drops it behind the read, and a lock that it does not get is a mark that it did not read. \
 Ahead of its stop request the word ends at status 1 with the unit not asked to stop where the record's \
 newest child does not run, where the group's events do not read `populated 1`, and where \
 multi-user.target does not read active: so it refuses a stop asked while the supervisor stands in its \
@@ -441,7 +459,8 @@ running boot alone; the request starts nothing, and nothing stands for a later b
 nothing: a later start of that target's wants would start a \
 unit that is stopped and not masked, and a removal of the link and `systemctl daemon-reload` take it \
 away. A second stop-proven in one boot finds the link standing; the manager's documentation states no \
-exit of the want over a link that stands. An end of the owner at status 0 shows of the device that the \
+exit of the want over a link that stands. The proof's end of the owner, at status 0 with no mark of the \
+boot left, shows of the device that the \
 owner closed its admission, left its driver running for the terminals of its open commands for half a \
 second at the most and then disabled its controller, a stop read from the controller's enable and ready \
 bits, with no record of its journal left pending. It does not show that every write the owner sent had \
@@ -770,6 +789,7 @@ fn restart(
 /// The proof of an orderly end (ORDERLY-BY-PROOF), as the words of the report of `stop-proven` that name
 /// the stopped child: `held`, the child the word held ahead of its request, where `newest`, the read of
 /// the record behind the stop ([`newest`]), is that whole start with an end that is an exit at status 0;
+/// `marked`, the read of the mark of the boot behind the stop ([`unmarked`]), shows no mark that stands;
 /// `shown`,
 /// the unit's properties behind its stop, holds each line the proof asks, under `invocation`, which the
 /// caller read ahead of the stop, and a stamp of the main process's exit, a number above 0; and `events`,
@@ -779,6 +799,7 @@ fn restart(
 pub(crate) fn orderly(
     held: &Run,
     newest: Result<Run, String>,
+    marked: Result<(), String>,
     invocation: &str,
     shown: &str,
     events: io::Result<String>,
@@ -795,6 +816,8 @@ pub(crate) fn orderly(
         let end = end.as_deref().unwrap_or("no end");
         return Err(format!("the record's newest child shows {end}"));
     };
+    // The status says how the incarnation ended, and the mark whether the child gave its devices back.
+    marked?;
     let asked = format!(
         "LoadState=loaded InvocationID={invocation} ActiveState=inactive Result=success \
          ExecMainCode=1 ExecMainStatus=0"
@@ -820,6 +843,27 @@ pub(crate) fn orderly(
         "volume={volume} incarnation={child} end_us={}",
         end.at_us
     ))
+}
+
+/// The child's own word of its release, read behind its stop (ORDERLY-BY-PROOF): whether no mark of the
+/// boot whose id reads `boot` stands in the state directory `state`, at the mark's name or where a
+/// removal set it aside. The read is the one a start's admission makes of the marks, in the form that
+/// changes no entry (`OwnerLock::unmarked_boot`), so a mark of another boot passes as it does there. It
+/// is made under the volume's owner lock, which an owner that ended has given up and which this call
+/// gives up at its return; taking it sweeps the staging names of the owner's records, as every start's
+/// lock does.
+///
+/// # Errors
+///
+/// The line that names the mark: the admission's refusal for a mark that stands or does not read, a
+/// mark beside a boot id that did not read among them, and the lock's error for a directory whose owner
+/// lock was not taken, behind which no mark was read.
+fn unmarked(state: &Path, boot: Option<&str>) -> Result<(), String> {
+    let lock = OwnerLock::acquire(state).map_err(|error| {
+        format!("the mark of the boot behind the stop: the owner lock of its directory: {error}")
+    })?;
+    let judged = lock.unmarked_boot(boot);
+    judged.map_err(|refusal| format!("the mark of the boot behind the stop: {refusal}"))
 }
 
 /// The newest child of the supervisor's record of `state` with the open file's bytes, read through one
@@ -1161,15 +1205,18 @@ impl Exercise<'_> {
             return self.ended(word, FAILED, line);
         }
         // From the request of `stop` on, the word ends with the proof or as a stop that is no event. A
-        // read of the unit or of the record that fails reads nothing, which is no proof. The record is
-        // read ahead of the unit.
+        // read of the unit, of the record or of the mark that fails reads nothing, which is no proof.
+        // The record is read ahead of the mark, and the mark ahead of the unit.
         let proven = match self.stop(unit) {
             DONE => {
                 let read = newest(&config.state).map(|(run, _)| run);
+                let boot = (self.identity)().map(|(_, boot)| boot);
+                let marked = unmarked(&config.state, boot.as_deref());
                 let shown = (self.systemctl)(&["show", SHOWN, unit]).unwrap_or_default();
                 orderly(
                     &held,
                     read,
+                    marked,
                     invocation,
                     &shown,
                     std::fs::read_to_string(events),

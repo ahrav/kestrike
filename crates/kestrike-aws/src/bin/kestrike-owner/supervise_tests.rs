@@ -39,7 +39,7 @@ use kept_threads::child;
 use kestrike::bind::supervise::{
     Exited, Failed, KILL_NAME, LABELS, OPEN_NAME, RECORD_NAME, REPORT_NAME, Run, Stopped,
 };
-use kestrike::bind::{DeviceKind, LOCK_NAME, NvmeBinding};
+use kestrike::bind::{BOOT_MARK_NAME, DeviceKind, LOCK_NAME, NvmeBinding, OwnerLock};
 use kestrike::failover::records::VolumeId;
 use kestrike::failover::report::{Ended as Label, Phase, Reader, ReportKey};
 use kestrike::host::config::Config;
@@ -49,8 +49,8 @@ use kestrike::net::ownership::Shard;
 use crate::exercise::{self, Exercise};
 use crate::lab_tests::{BOOT, INSTANCE, lab_host, locking, mapping, record, snapshot};
 use crate::run::tests::{
-    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard, one_case_child,
-    removed, swapped, words,
+    alone, changed, exposed_to_the_size_signal, file_at_its_limit, filled, heard,
+    left_stopped_under_the_mark, one_case_child, removed, swapped, words,
 };
 use crate::run::{ENDS, Words, exited};
 use crate::supervise::{
@@ -2176,11 +2176,14 @@ const SERVED: &str = "start volume=vol-0a incarnation=1 at_us=100 pid=41 started
 /// The `end` line of an owner that ended stopped, for the newest child of [`SERVED`].
 const STOPPED_END: &str = "end volume=vol-0a incarnation=2 at_us=5200 exit=0 label=stopped\n";
 
-/// ORDERLY-BY-PROOF, by its rows. The proof stands where the record's newest child ended at exit 0 and
+/// ORDERLY-BY-PROOF, by its rows. The proof stands where the record's newest child ended at exit 0, no
+/// mark of the boot stands behind the stop and
 /// the unit reads [`ORDERLY`] under the invocation held ahead of the stop, with its group gone or reading
 /// `populated 0`, and it names that child and the time of its end. Each other row changes one reading and
 /// is no proof, by the name of what was asked: an end by a signal, an end at another status, no end and
-/// no child; seven other words of the result and one that is none, which claim no whole list of the
+/// no child; a read of the mark that gave its line, which the proof hands on, where a proof that took
+/// the exit at status 0 for the child's word of its release would pass; seven other words of the result
+/// and one that is none, which claim no whole list of the
 /// service manager's words; a
 /// unit that is not loaded, one of another invocation, the dropped unit, and under an empty held
 /// invocation a unit that reads so in every other word, which a proof that did not ask for a held
@@ -2198,13 +2201,19 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
         let newest = children(record)
             .pop()
             .ok_or("the record shows no child".to_owned());
-        exercise::orderly(&served, newest, held, shown, events)
+        exercise::orderly(&served, newest, Ok(()), held, shown, events)
     };
     let stopped = format!("{SERVED}{STOPPED_END}");
     let child = Ok("volume=vol-0a incarnation=2 end_us=5200".to_owned());
     assert_eq!(proof(&stopped, INVOCATION, ORDERLY, gone()), child);
     let empty = Ok("populated 0\nfrozen 0\n".to_owned());
     assert_eq!(proof(&stopped, INVOCATION, ORDERLY, empty), child);
+    // Over the same record, unit and group, a mark's read that gave its line is no proof.
+    let standing = "the mark of the boot behind the stop: it stands";
+    let newest = children(&stopped).pop().ok_or_else(String::new);
+    let marked = Err(standing.to_owned());
+    let marked = exercise::orderly(&served, newest, marked, INVOCATION, ORDERLY, gone());
+    assert_eq!(marked, Err(standing.to_owned()));
     let newest = |end: &str| Err(format!("the record's newest child shows {end}"));
     for end in ["signal=15", "exit=13"] {
         let record =
@@ -2292,11 +2301,18 @@ fn an_orderly_end_is_proven_by_an_exit_0_in_the_record_and_the_unit_s_own_invoca
 /// would print the proof, over a child that started behind the request, over a record that changed
 /// during the stop, with a last start line that does not read behind the held child's end, or with a
 /// mode that fails the record's rule, where a word that read the record behind the stop by its path
-/// would print the proof, over a unit that is not loaded
+/// would print the proof, over a mark of the boot that stands behind the stop, at its name and where a
+/// removal set it aside, over one beside a boot id that does not read and under an owner lock that
+/// another holds, so that the mark is not read, where a word that took the child's exit at status 0 for
+/// its word of its release would print the proof, over a unit that is not loaded
 /// behind its stop, over one of another invocation, where a word that held the proof to the invocation
 /// of its second read would print it, over a group that holds a process, behind a look that failed, and
 /// behind a read of the proof's properties that failed, over a record and a group that prove, where a
 /// word that took a failed read for one that agrees would print the proof.
+/// One row runs the chain on made parts: a start whose incarnation stopped with its release held and a
+/// device left, by the run's own rule of the mark, ends at status 0; the supervisor's `end` line of that
+/// status is the line of a child that stopped; and the word over that record and that directory ends
+/// at 6 by the mark's line.
 /// Each of those runs asks the want and the one stop beside its reads: no start, no signal and no bind
 /// command. The want stands ahead of the stop (LOADED-BEHIND-ITS-STOP): a word that asked the stop
 /// first, or no want, would leave the manager free to unload the stopped unit ahead of the proof's read.
@@ -2365,7 +2381,10 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     assert_eq!(done.ran, ran);
     let empty = "populated 0\nfrozen 0\n";
     let emptied = run(&shown, STOPPED_END, &stopping, empty, usize::MAX);
-    assert_eq!((emptied.status, emptied.out), (Some(0), printed));
+    assert_eq!(
+        (emptied.status, emptied.out.as_str()),
+        (Some(0), printed.as_str())
+    );
     let no_event = "no proof of an orderly end, so the stop is no event of the exercise and the host is \
                     held until its next boot";
     let unproven = |stood: Stood, read: &str| {
@@ -2410,6 +2429,57 @@ fn stop_proven_ends_at_0_with_the_proof_alone_and_at_6_with_what_it_read_and_not
     unproven(unseen, "stop ended at status 1");
     let populated = run(&shown, STOPPED_END, &stopping, full, usize::MAX);
     unproven(populated, "the unit's control group holds a process");
+    // The child's own word of its release: over the record, the unit and the group of the proof, a mark
+    // of the running boot that stands behind the stop is no proof, at its name and where a removal set
+    // it aside.
+    let current = "holds this boot's id: a process may have taken this state directory's device in \
+                   this boot, and no stop of it was proven; reboot the host before the next start";
+    let stands =
+        |name: &str, read: &str| format!("the mark of the boot behind the stop: {name} {read}");
+    for name in [BOOT_MARK_NAME, "cell-unstopped.4242.aside"] {
+        std::fs::write(state.join(name), BOOT).expect("a mark of the running boot");
+        let marked = run(&shown, STOPPED_END, &stopping, "", usize::MAX);
+        unproven(marked, &stands(name, current));
+        std::fs::remove_file(state.join(name)).expect("the mark's removal");
+    }
+    // A mark beside a boot id that does not read is a read that failed, and so is a lock that another
+    // holds: neither shows that the child gave its devices back.
+    std::fs::write(state.join(BOOT_MARK_NAME), BOOT).expect("a mark of the running boot");
+    std::fs::write(&record, SERVED).expect("the record");
+    std::fs::write(&events, full).expect("the group's events");
+    let unread = Stand {
+        states: &stopping,
+        shown: &shown,
+        groups,
+        appended: &[STOPPED_END],
+        emptied: Some(""),
+        host: None,
+        ..BOUND
+    };
+    let unread = self::stood(&files, &record, &unread, &words);
+    let read =
+        "stands and the host's boot id cannot be read; reboot the host before the next start";
+    unproven(unread, &stands(BOOT_MARK_NAME, read));
+    std::fs::remove_file(state.join(BOOT_MARK_NAME)).expect("the mark's removal");
+    let holder = OwnerLock::acquire(&state).expect("the owner lock");
+    let locked = run(&shown, STOPPED_END, &stopping, "", usize::MAX);
+    drop(holder);
+    let unlocked = "kestrike-owner: stop-proven: the mark of the boot behind the stop: the owner lock \
+                    of its directory: ";
+    let said = (locked.status, locked.out.contains("stop-proven"));
+    assert_eq!(said, (Some(6), false), "{}", locked.err);
+    let named = locked.err.contains(unlocked) && locked.err.ends_with(&format!(": {no_event}\n"));
+    assert!(named, "{}", locked.err);
+    // The chain on made parts: the run's own rule of the mark over a start that stopped with its
+    // release held and a device left, that process's status, the supervisor's `end` line of that
+    // status, and the word over that record and that directory.
+    let status = left_stopped_under_the_mark(&state);
+    let label = kestrike::bind::supervise::word(exited(i32::from(status), None).label);
+    let end = format!("end volume=vol-0a incarnation=2 at_us=5200 exit={status} label={label}\n");
+    assert_eq!(end, STOPPED_END, "the end line of a child that stopped");
+    let left = run(&shown, &end, &stopping, "", usize::MAX);
+    unproven(left, &stands(BOOT_MARK_NAME, current));
+    std::fs::remove_file(state.join(BOOT_MARK_NAME)).expect("the mark's removal");
     // Ahead of the want: what the word read, the unit not asked to stop, and what it had asked by then.
     let unasked = |stood: Stood, read: &str, ran: &[&str]| {
         let line = format!("kestrike-owner: stop-proven: {read}\n");

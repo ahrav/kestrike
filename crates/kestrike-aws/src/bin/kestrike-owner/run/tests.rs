@@ -575,6 +575,31 @@ pub(crate) fn removed(dirs: [PathBuf; 2]) {
     }
 }
 
+/// A start on a listed host whose incarnation ended stopped and whose release is held at the undo with a
+/// device left, run over the state directory `state` by the run's own rule of the boot's mark
+/// ([`guarded`] over [`left`]). Returns the status that such a process ends with. The owner lock is given
+/// up as that process's end gives it up, and the mark of the boot stands in `state` behind the call.
+pub(crate) fn left_stopped_under_the_mark(state: &Path) -> u8 {
+    let body = Ok(Outcome::Ended {
+        exit: Exit::Stopped,
+        left: None,
+        cycle: Cycle::Whole,
+        install: None,
+        late: None,
+    });
+    let release = Err(Held {
+        stage: ReleaseStage::Undo,
+        cause: Cause::Port(PortError::State),
+        ran: vec![ReleaseStage::CallerStop, ReleaseStage::PortStop],
+    });
+    let mut lock = OwnerLock::acquire(state).expect("the owner lock");
+    let up = |_: &mut OwnerLock| left(true, || Ended { body, release });
+    match guarded(&mut lock, Some(BOOT), true, up) {
+        Ok((Custody::Left(((end, _), _)), None)) => end.status(),
+        _ => panic!("a held release with a device left keeps its files and its mark"),
+    }
+}
+
 /// The three lines a run of these cases ends with behind its plan and the mark's rule. The first states the
 /// pace of a store call, none here, since a case's configuration holds no `store_call_us` line. The second
 /// names the clock source the start loaded, the fixture's, since a case's configuration holds no `clock`
