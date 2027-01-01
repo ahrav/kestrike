@@ -412,8 +412,9 @@ impl<S: Store, L: WatermarkLog, P: Platform> Duties<'_, S, L, P> {
 
     /// Holds the limits that a complete view read of the standby to the owner's own, and leaves the owner a word for
     /// its record where the answer changed: the standby cannot hold the owner's set, by another limit or another value
-    /// than the last one named, or a standby so named can. A view that read no stated limits, not both records, or the
-    /// record of another tenure does not call this, which keeps the last answer. The word decides nothing.
+    /// than the last one named, or a standby so named can. A view that read no stated limits, not both records, the
+    /// record of another tenure or a volume record stamped for another shard does not call this, which keeps the last
+    /// answer. The word decides nothing.
     pub(super) fn judge_standby<'a, D: Disk, T: Datagrams<'a>>(
         &mut self,
         owner: &mut Owner<'_, 'a, '_, P, D, T>,

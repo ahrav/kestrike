@@ -15,6 +15,8 @@ use crate::failover::records::{
     Ancestry, Host as HostId, NamedCheckpoint, ShardRecord, StatedLimits,
 };
 use crate::failover::report::{ExitStatus, RecoveryStatus, Resume};
+use crate::failover::retire::Target;
+use crate::failover::serving::{Cause, Event};
 use crate::failover::takeover::tests::{
     attach_b, b_host, c_host, designate, rewrite, rewrite_volume,
 };
@@ -26,8 +28,9 @@ use crate::host::serve::loop_tests::{
     Rounds, TestOwner, staged_over_on, staged_restart_as_on, take_over,
 };
 use crate::host::serve::tests::{content, inline, warm_volume_wide};
-use crate::host::{Exit, HostGate};
+use crate::host::{Exit, HostGate, Rerun};
 use crate::net::Outcome as Fetched;
+use crate::net::ownership::Shard;
 use crate::storage::gate_fixture::Control;
 use crate::storage::owner_fixture::residents;
 use crate::storage::store_tests::{client, shard};
@@ -701,12 +704,15 @@ enum Reads {
     Unread,
     /// The shard record names C as the owner of the next attempt, and B as its standby.
     Succeeded,
+    /// The volume record is stamped for another shard, and C's pair in it states these limits.
+    Foreign(StatedLimits),
 }
 
 /// How the tenure of [`said`] runs.
 #[derive(Clone, Copy, PartialEq)]
 enum Runs {
-    /// `serve` steps it to a stop behind two views of the last change, under duties that take requests.
+    /// `serve` steps it to a stop behind two views of the last change, under duties that take requests. A last change
+    /// to [`Reads::Succeeded`] or [`Reads::Foreign`] ends it in the turn that adopts the first view.
     Served,
     /// As `Served`, under duties with neither of the options `roll` and `requests`, which hold no roll.
     Rollless,
@@ -716,12 +722,15 @@ enum Runs {
     Stopped,
     /// As `Served`, to an exit that the duties return in that turn.
     Ended,
+    /// As `Served`, to a withdrawal of the owner's authority in that turn, whose duties return no exit.
+    Withdrawn,
 }
 
 /// The lines the owner's record holds behind a tenure of the warm volume in which no handoff is asked, and for each
 /// of `reads` the tick of the turn that adopted the first view of it. Each of `reads` stands through two views ahead
 /// of the next one. C is the named standby, B is enrolled beside it, and both pairs state the owner's own limits
-/// where the tenure starts.
+/// where the tenure starts. The record is read ahead of each turn: a line on the standby that was not there by the end
+/// of the turn whose tick it names comes back with the tick of the turn behind which it stood.
 fn said(runs: Runs, reads: &[Reads]) -> (Vec<String>, Vec<u64>) {
     let volume = warm();
     attach_b(&volume.0);
@@ -745,8 +754,20 @@ fn said(runs: Runs, reads: &[Reads]) -> (Vec<String>, Vec<u64>) {
             assert_eq!(duties.rolling.is_none(), runs == Runs::Rollless, "premise");
             let (submitted, adopted, until) = (Cell::new(0), Cell::new(0), Cell::new(0));
             let (ticks, last) = (RefCell::new(Vec::new()), Cell::new(0));
+            let lines = RefCell::new(Vec::new());
+            let take = |record: Vec<String>| {
+                let (mut lines, at) = (lines.borrow_mut(), last.get());
+                for mut line in record.into_iter().skip(lines.len()) {
+                    if line.starts_with("standby") && !line.ends_with(&format!(" at {at}")) {
+                        line += &format!(", behind the turn at {at}");
+                    }
+                    lines.push(line);
+                }
+            };
+            let target = Target::of(&record_of(&store));
             let mut left = reads.iter();
-            let script = |_: &Rounds<'_>, _: u64, stop: &AtomicBool| {
+            let script = |rounds: &Rounds<'_>, _: u64, stop: &AtomicBool| {
+                take(rounds.lines());
                 // The turn ahead adopts the view in flight, the first one of the last change.
                 let lands = left.len() == 0 && submitted.get() + 1 == until.get();
                 if runs == Runs::Stopped && lands {
@@ -770,6 +791,12 @@ fn said(runs: Runs, reads: &[Reads]) -> (Vec<String>, Vec<u64>) {
                         standby: Some(b_host()),
                         ..record
                     }),
+                    Some(Reads::Foreign(limits)) => rewrite_volume(&store, |record| {
+                        record.shard = Shard::new(shard().get() + 1);
+                        let mut pairs = record.pairs.iter_mut();
+                        let pair = pairs.find(|pair| pair.host == c_host());
+                        pair.expect("premise: an enrolled host").limits = Some(*limits);
+                    }),
                     None => stop.store(true, Ordering::Release),
                 }
                 until.set(submitted.get() + 2);
@@ -782,23 +809,33 @@ fn said(runs: Runs, reads: &[Reads]) -> (Vec<String>, Vec<u64>) {
                 if adopted.replace(viewed) < viewed && viewed + 1 == until.get() {
                     ticks.borrow_mut().push(now);
                 }
-                let ends = runs == Runs::Ended && ticks.borrow().len() == reads.len();
-                exit.or(ends.then_some(Exit::Stopped))
+                let lands = ticks.borrow().len() == reads.len();
+                if runs == Runs::Withdrawn && lands {
+                    assert_eq!(exit, None, "premise: duties that return no exit");
+                    owner.authority_event(Event::Withdraw(Cause::Planned), now);
+                }
+                exit.or((runs == Runs::Ended && lands).then_some(Exit::Stopped))
             };
-            let (served, lines) = match runs {
+            let (served, record) = match runs {
                 Runs::Stepped => stage.step_until(script, turn),
                 _ => stage.serve_until(script, turn),
             };
-            let succeeded = matches!(reads.last(), Some(Reads::Succeeded));
-            assert_eq!(served.exit != Exit::Stopped, succeeded, "premise: the end");
+            let end = match (runs, reads.last()) {
+                (Runs::Withdrawn, _) => Exit::Rerun(Rerun::Planned),
+                (_, Some(Reads::Succeeded)) => Exit::Deposed,
+                (_, Some(Reads::Foreign(_))) => Exit::Retire(target),
+                _ => Exit::Stopped,
+            };
+            assert_eq!(served.exit, end, "premise: the end");
+            take(record.lines().map(str::to_owned).collect());
             let ticks = ticks.into_inner();
             assert_eq!(ticks.len(), reads.len(), "premise: a view of each change");
             assert_eq!(
                 ticks.last() == Some(&last.get()),
-                matches!(runs, Runs::Stopped | Runs::Ended) || succeeded,
+                matches!(runs, Runs::Stopped | Runs::Ended) || end != Exit::Stopped,
                 "premise: whether the tenure ends in the turn of its last change's first view"
             );
-            (lines.lines().map(str::to_owned).collect(), ticks)
+            (lines.into_inner(), ticks)
         },
     )
 }
@@ -834,7 +871,7 @@ fn an_owner_whose_enrolled_standby_cannot_hold_its_set_says_so_while_both_live()
     let units = |host| lacks(host, "payload_units states 40 wants 65");
     let holds = |host: HostId| format!("standby-holds g 3 a 10 host {}", host.get());
     type Row<'r> = (&'r str, Runs, &'r [Reads], Vec<(usize, String)>);
-    let rows: [Row<'_>; 17] = [
+    let rows: [Row<'_>; 19] = [
         (
             "fewer payload units, in two views",
             Runs::Served,
@@ -921,6 +958,12 @@ fn an_owner_whose_enrolled_standby_cannot_hold_its_set_says_so_while_both_live()
             vec![],
         ),
         (
+            "fewer units in a volume record stamped for another shard",
+            Runs::Served,
+            &[Reads::Foreign(of_units(FEWER_UNITS))],
+            vec![],
+        ),
+        (
             "fewer units under duties that hold no roll",
             Runs::Rollless,
             &[fewer],
@@ -941,6 +984,12 @@ fn an_owner_whose_enrolled_standby_cannot_hold_its_set_says_so_while_both_live()
         (
             "fewer units in the turn whose duties return an exit",
             Runs::Ended,
+            &[fewer],
+            vec![(0, units(c))],
+        ),
+        (
+            "fewer units in the turn in which the owner's authority withdraws",
+            Runs::Withdrawn,
             &[fewer],
             vec![(0, units(c))],
         ),

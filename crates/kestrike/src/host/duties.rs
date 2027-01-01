@@ -236,7 +236,7 @@ use crate::failover::bounds::Bounds;
 use crate::failover::evidence::{Pair, ReservationType};
 use crate::failover::flip::volume_state;
 use crate::failover::poll::{self, Holder, Verdict};
-use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate};
+use crate::failover::reconcile::{LISTING_HOLD_US, StandbyGate, foreign};
 use crate::failover::records::{
     Host, Layout, NamedCheckpoint, ShardRecord, StandbyWord, VolumeRecord, VolumeState,
 };
@@ -1468,8 +1468,12 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             }
             roll.seen = shard.as_ref().map(|read| (*read.value(), self.views));
         }
-        // A record of another tenure names that tenure's standby.
-        if let Some(stated) = standby.and_then(|(_, stated)| stated).filter(|_| names) {
+        // A record of another tenure names that tenure's standby, and a volume record stamped for another shard states
+        // that shard's limits.
+        let own =
+            (volume.as_ref()).is_some_and(|read| !foreign(read.value(), owner.tenure().shard()));
+        let stated = standby.and_then(|(_, stated)| stated);
+        if let Some(stated) = stated.filter(|_| names && own) {
             self.judge_standby(owner, stated);
         }
         match &shard {

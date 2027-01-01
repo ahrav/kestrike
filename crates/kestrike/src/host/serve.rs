@@ -1399,8 +1399,9 @@ where
 /// storage's readiness. The loss is read for a poisoned owner too, where [`ended`] returns ahead of it: a poll
 /// that unwound ahead of the volume's tick leaves a device that was lost since the turn before unread. Each
 /// reading has an unwind boundary of its own, so a sink that unwinds under the line keeps the loss's reading.
-/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure. What the turn's view
-/// changed of the owner's word on its enrolled standby stays unwritten.
+/// `recorded` is the flag the tenure's turns took, so the line is attempted once for the tenure. The turn's line on
+/// the enrolled standby is neither attempted nor repeated here: a turn that unwound ahead of its write leaves none,
+/// and a sink that unwound under the write can hold a part of it.
 #[must_use = "the exit ends the tenure whose turn unwound"]
 pub fn unwound<'a, P, D, T>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -1452,7 +1453,9 @@ fn fills_open<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 }
 
 /// Writes what the turn's view changed of the owner's word on its enrolled standby: `standby-lacks` names the first
-/// limit by which the standby cannot hold the owner's set, and `standby-holds` ends that state for the same host.
+/// limit by which the standby cannot hold the owner's set, and `standby-holds` ends that state for the same host. The
+/// tenure is read from the session: [`Owner::authority_report`] samples the clock, and a clock that unwinds there would
+/// end the turn as unwound with the line unwritten.
 #[cold]
 fn standby_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     owner: &Owner<'_, 'a, '_, P, D, T>,
@@ -1460,8 +1463,9 @@ fn standby_line<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
     at: u64,
     record: &mut dyn std::io::Write,
 ) {
-    let (generation, epoch) = owner.authority_report().tenure;
-    let (g, a, host) = (generation.get(), epoch.get(), host.get());
+    let tenure = owner.tenure();
+    let (g, a) = (tenure.generation().get(), tenure.epoch().get());
+    let host = host.get();
     let line = match lack {
         Some(lack) => format!("standby-lacks g {g} a {a} host {host} limit {lack} at {at}\n"),
         None => format!("standby-holds g {g} a {a} host {host} at {at}\n"),
