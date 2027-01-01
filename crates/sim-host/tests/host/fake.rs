@@ -580,6 +580,18 @@ fn sweep(case: &Path, args: &[String], root: &Path, index: usize, code: u64) -> 
                     .contains("\"command\":\"confirm\",\"event\":\"exit\"")
             },
         );
+    } else if scripted(case, "sweep.releases", index, 0) == 1 {
+        // The sweep runs until the case writes the release file of its
+        // index or a signal ends it, whatever its stint, and two minutes
+        // at most: a case ends such a sweep when it chooses, by a file of
+        // its own and no signal to a process, or leaves it to the stop of
+        // its runner.
+        let release = case.join(format!("sweep.release.{index}"));
+        wait_until(
+            Instant::now() + Duration::from_secs(120),
+            Duration::from_millis(10),
+            || release.exists(),
+        );
     } else {
         wait(Instant::now() + Duration::from_secs(length));
     }

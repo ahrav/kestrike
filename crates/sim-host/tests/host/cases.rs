@@ -2639,40 +2639,28 @@ fn assert_no_sampled_pause_behind(log: &[Value], index: usize) {
     }
 }
 
-/// Sends SIGTERM to the fake sweep that logged the line `start`. The fake
-/// answers the signal with its scripted exit, so the case ends a sweep of
-/// a long stint when it chooses.
-fn end_sweep(start: &Value) {
-    let pid = start["pid"]
-        .as_u64()
-        .and_then(|pid| libc::pid_t::try_from(pid).ok())
-        .expect("the sweep's process id");
-    // SAFETY: the sweep runs for its stint, which the case set to ten
-    // minutes, and its parent reaps it only once it has exited, so `pid`
-    // names the sweep.
-    assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
-}
-
 fn each_sweep_exit_sets_the_next_step_and_failures_wait() {
     // Behind an exit of 0 or 1 the runner goes on at once. The stint is
-    // ten minutes and the case ends each sweep itself, so a runner that
+    // ten minutes, and the case ends the first two sweeps itself by their
+    // release files, which the fake answers with its scripted exit. It
+    // writes both files once the first sweep has started, so the second
+    // sweep returns before the case reads its start line. A runner that
     // waits for the stint behind either exit, in whatever phase and with
     // or without a word of it in its records, starts no further sweep
-    // within the harness's wait. The wait for the next sweep is the
-    // harness's own, a minute, and no ceiling on the runner's saves and
-    // reads.
+    // within the harness's wait. That wait is the harness's own, a
+    // minute, and no ceiling on the runner's saves and reads.
     let accepted = Case::new("exits-accepted");
     let build = accepted.build("one");
     accepted.assign(&build, &["a"], 600);
     accepted.script("sweep.codes", "0 1 0");
+    accepted.script("sweep.releases", "1 1");
     accepted.script("sweep-status.state", "");
     let runner = accepted.start();
-    for index in 0..2 {
-        accepted.wait_for("a sweep of ten minutes to start", |case| {
-            case.events("sweep", "start").len() > index
-        });
-        end_sweep(&accepted.events("sweep", "start")[index]);
-    }
+    accepted.wait_for("a sweep of ten minutes to start", |case| {
+        !case.events("sweep", "start").is_empty()
+    });
+    accepted.script("sweep.release.0", "");
+    accepted.script("sweep.release.1", "");
     accepted.wait_for("a sweep behind each accepted exit", |case| {
         case.events("sweep", "start").len() >= 3
     });
