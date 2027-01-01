@@ -528,9 +528,11 @@ configuration, and no command ends by that signal.
   instance that the error's host shares goes to no other host, and no host
   and no shard leaves the listing: the loop gives a shard that its
   directory leaves out no row, no takeover and no alarm.
-  The zone stays too. A failing file of another zone than the
-  configuration's takes no candidate behind any other error than that of its
-  zone: each is refused with `it changes zone`. A host to which the failing
+  The zone stays too, where the values of the failing file read: such a file
+  of another zone than the configuration's takes no candidate behind any
+  other error than that of its zone, and each is refused with
+  `it changes zone`. Where they do not read, nothing is compared, as stated
+  below. A host to which the failing
   file gives no report key, or no request key, may take one in the same
   repair, whatever the error names: a candidate has to pass every check, so
   a file with both faults has no other repair.
@@ -4436,8 +4438,11 @@ of the three conditions that [Exit codes](#exit-codes) lists. A `watermark` that
 gains a second name during a run fails the next raise that writes in place:
 the store client withdraws under `Log`, the run exits 3, and the next start
 exits 4 with the line above. The refused file decodes and holds every raise
-the service recorded, so keep it and restore nothing: remove the file's
-other names, and start once `stat -c %h` on the file prints 1.
+the service recorded, so keep it and restore nothing. The removal of its
+other names and the start are acts of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service),
+at its exit 4 with this line: it asks who reads each name, a second person
+and, behind exit 3, the conditions of `Log`.
 `find <mount point> -xdev -samefile <state>/watermark` lists the names on
 the file's mount. Take a backup of `watermark` as a copy (`cp`), which is a
 file of its own. `ln`, `cp -l` and `rsync --link-dest` give the same file a
@@ -5302,9 +5307,11 @@ columns read this way:
   the first accepted status on which the condition does not hold, and the
   row can fire again from there; `again after 30 clear` ends the firing
   only at the thirtieth such status in a row, and `again after 36 clear`
-  at the thirty-sixth. `status.json` holds the
-  latest tick alone, so one document shows the whole condition only for a
-  row that needs one status.
+  at the thirty-sixth. A row whose line reads
+  `and again at each later one whose count is above the last one read`
+  also fires at each such status while its firing stands. `status.json`
+  holds the latest tick alone, so one document shows the whole condition
+  only for a row that needs one status.
 - **Not while**: a status that prints this flag is skipped for the row,
   whatever else it prints. It counts nothing toward the row and ends
   nothing.
@@ -6462,8 +6469,8 @@ one that was cut. Beside part 4, where the former host holds a
 the digest that `sha256sum -- "$former/status.sealed"` prints on the former
 one, and `LC_ALL=C stat -c '%U %G %a' -- "$new/status.sealed"` prints
 `kestrike-reconciler kestrike-reconciler 600`. A
-reading of that file that differs stops no takeover: make the copy again
-first. Beside part 4 as well, make the comparison of the directory file's
+reading of that file that differs stops no takeover: make the copy again,
+and then this last read from part 1. Beside part 4 as well, make the comparison of the directory file's
 paragraph once more: the former host's directory file has the digest that
 `directory_held` of its last `status.json` states, or its unit's last run
 ended by a stop, and `sha256sum` of the file that `directory` names on the
@@ -6671,6 +6678,12 @@ runs, this condition holds nothing back. A run that
 prints no `verdict` line ended at an earlier command, whose own line says
 why; the first test prints none.
 
+Ahead of the second block make the journal read of
+[step 3 of RB-control-plane](../runbooks/failover/RB-control-plane.md#step-3-restart-a-stopped-service).
+An open exit 3 in it, or a `watermark` that another hand changed while the
+unit runs, ends the order here: the block's two conditions see the last
+ended run alone, and its stop would end a process that alone holds the marks.
+
 The second block makes point 5, in one shell of root. It opens with the
 lock line of step R1 and that step's read of the holds, and asks whether
 a hold stands. Answer `yes` only behind `locked` and `whole` and only
@@ -6805,7 +6818,9 @@ those three, also where the table's read fails: while the store does not
 answer, the former build ends at exit 1 at the table's open and starts
 again by itself every 75 s. Record in the deployment's record
 that a way back begins, ahead of the second block, and its end behind the
-read of the new run. The second block is the upgrade's with
+read of the new run. Ahead of this block too make the journal read that
+stands ahead of the upgrade's second block, and end the order on the same
+two findings. The second block is the upgrade's with
 the kept files in the new ones' places, under the same lock and behind
 the same answer:
 
@@ -6877,7 +6892,9 @@ stands, a boot's and a person's alike
 `systemctl start` then exits 1 with
 `Assertion failed on job for kestrike-reconciler.service.`, and
 `systemctl show` prints the ended run's exit and `InvocationID` as
-before. No command of the program removes the entry.
+before, on the boot of that run: behind another boot it holds no earlier
+run, and the journal alone shows it. No command of the program removes the
+entry.
 
 The entry is a help, and the hold is the disabled unit: the entry covers
 the time until a person comes. So behind every exit 3, whether or not the
@@ -6892,8 +6909,9 @@ step writes the unit's boot setting down ahead of this first disable, since
 the unit shows `disabled` from then on, and a later pass reads it there. The
 entry goes only in the pass that also enables the unit, beside a start that
 this branch permits and with the cause read: the enable first, then
-`sudo rm -f -- /var/lib/kestrike-reconciler/withdrawn`, then
-`sudo sync -f /var/lib/kestrike-reconciler`, and then the start. A pass that
+`sudo rm -f -- <state>/withdrawn`, then `sudo sync -f <state>`, and then the
+start, where `<state>` is the `state` of the configuration that the unit
+names, as `/var/lib/kestrike-reconciler` in this guide's example. A pass that
 does not enable leaves the entry. Where a boot came ahead of the disable,
 the unit runs, and that journal read shows the exit as the end of the run
 ahead of the active one. Such a unit is disabled too. Where another hand

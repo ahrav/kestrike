@@ -1129,7 +1129,9 @@
     the branch, look in the Evidence for a disable behind an exit 3 with no clearing after it. Where one stands, take
     the items for 3 as well, and start only where both permit it. The 20 records of the journal read can show more than
     one ending: ahead of each start every `status=3` among them that no clearing follows counts as open, also where no
-    pass has written it into the Evidence yet. Ahead of a start, where
+    pass has written it into the Evidence yet. Where the 20 do not reach back to the last clearing in the Evidence, or
+    with none there to the unit's installation, make the read from that time on, with `--since @<seconds since the epoch>`
+    in the place of `-n 20`. Ahead of a start, where
     step 1's Action allows a read of the last `status.json`, record its shard rows whose `moved` is an
     object, which the start clears. Where the start command exits above 0, or has not returned at
     300 s, no run is shown: start nothing further, record what it printed with the journal read, and
@@ -1697,8 +1699,8 @@
     records fill the journal read, make it with a higher number behind `-n`. The run that wrote the entry withdrew its
     client, so take the two items for exit 3 below, also where its ending reads otherwise, as behind a signal between the
     entry and the exit. Under the shipped unit file no run starts over the entry, so that run is the last one that the
-    journal read shows. Read its lines between its two times, as the second of those items states: a signal can end it
-    ahead of its alarm's line, and the unit's last such line is then an earlier run's.
+    journal read shows. Read its lines by its id, as the second of those items states: a signal can end it ahead of its
+    alarm's line, and the unit's last such line is then an earlier run's.
   - 3, under every alarm, once the reply and the journal read are recorded and ahead of the branch below: disable the
     unit. The disabled unit is the hold on a boot, and the entry `{state_dir}/withdrawn`, over which the unit refuses
     each start, covers the time until this disable alone, with the gaps that
@@ -1714,9 +1716,11 @@
     that `systemctl is-enabled kestrike-reconciler` prints into this step's Evidence, with its time and the ended run's
     `InvocationID` or `Started` line. From that disable on the command prints `disabled`, whatever the unit was. So each
     later pass behind this exit takes the word from the Evidence and not from the unit. A first word `disabled` shows an
-    earlier disable and no setting to return to: where step R1 made it, take the word of R1's latest `hold` line that
-    carries one. Where the word is missing, or that line reads `disabled` too, take it from the deployment's record of
-    this host's installation: a unit that the record names as the zone's reconciler on this host is installed `enabled`
+    earlier disable. Where the Evidence holds that disable, of this exit or of an open one ahead of it, take the word that
+    stands beside it there. Where step R1 made it, take the word of R1's latest `hold` line that carries one. A `disabled`
+    in that line stands: somebody can have disabled the unit on purpose, and no installation record overrules him. Only
+    where no line carries a word, take it from the deployment's record of this host's installation: a unit that the
+    record names as the zone's reconciler on this host is installed `enabled`
     ([the reconciler guide](../../agents/reconciler.md#deployment)). A record that cannot be read or does not name the
     unit gives no word.
 
@@ -1759,12 +1763,16 @@
     and such a hold stands, end it by step R1's Rollback first, which returns the boot setting, and make the start by
     this step. Where the journal shows a run behind an exit 4 that no record of a start names, a boot started it: take the same
     Action, and read the branch by the earlier run's line, since a later run that loads the file shows nothing of it.
-  - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run. A line
-    counts for that run only where its time lies between the run's `Started` line and its ending. Make the journal read
-    once more with `-o short-unix` in the place of `-o short-iso-precise`, which prints both times as `journalctl` takes
-    them behind an `@`, and read the run's lines by
-    `journalctl -u kestrike-reconciler --since @<time of Started> --until @<time of the ending> --no-pager`.
-    Where no such line stands between the two, the alarm is unread; the line decides the stopped run's withdrawal. For a
+  - 3: read the alarm in the last line `ClientWithdrawn: the store client's alarm reads ...` of the stopped run, and take
+    that run's lines by its id: `journalctl _SYSTEMD_INVOCATION_ID=<id> --no-pager` prints them and those of no other
+    run, whatever the clock did. The reply's `InvocationID` is the id of the last run. Where the reply holds none, or the
+    run is an earlier one, the manager's own records carry it: make the journal read once more with
+    `-o json --output-fields=MESSAGE,INVOCATION_ID` in the place of `-o short-iso-precise`, and take the
+    `INVOCATION_ID` of the run's `Started` record, which its ending carries too. Only where that record holds no id, read
+    between the run's two times on its own boot: the same read with `-o short-unix` prints the times as `journalctl`
+    takes them behind an `@`, the JSON form prints the boot as `_BOOT_ID`, and
+    `journalctl -b <boot> -u kestrike-reconciler --since @<time of Started> --until @<time of the ending> --no-pager`
+    prints the lines. Where no such line stands among them, the alarm is unread; the line decides the stopped run's withdrawal. For a
     document that step 1 permits reading, record a disagreement, its label, invocation, `tick` and `observed_at_us` with the line's
     time. The times do not identify the invocation. Take a later-timed disagreement to `{escalation_store}`; without
     the stopped run's withdrawal line, record the exit's alarm as unread, with the file label and its invocation if
@@ -1863,7 +1871,7 @@
     line and what each read printed, and go on here behind the word that it is repaired.
     This branch makes the Action's `describe-table` read in every case, also where the Action takes the unit without the
     table check: that check answers for the runs of step R1, and this read for the run that withdrew, whose line
-    `opened, TableId <id>` stands between its two times. Another `TableId` than that `<id>` goes to
+    `opened, TableId <id>` stands among its own lines. Another `TableId` than that `<id>` goes to
     `{escalation_store}`, and a read that fails or a run with no such line to `{escalation_owner}`, each with no enable,
     no removal and no start. The same `TableId` shows the same table, and not that its records did not go back in place.
     The enable of a unit that runs already asks the same read. Then
@@ -2227,8 +2235,10 @@
   For a stop by this step's Deviation, its time, both runs' replies and the escalation, and for a start
   that `{escalation_owner}` gave behind it, its time and who gave it.
   For an exit 3, the word of the unit's boot setting ahead of the first disable behind it, its time, where it was read
-  and that run's `InvocationID` or `Started` line; for each pass that enables, the times of the enable, of the entry's
-  removal and of the start; for a running unit that its item stopped, the stop's time and exit and the word behind it.
+  and that run's `InvocationID` or `Started` line; for each pass that enables a stopped unit, the times of the
+  enable, of the entry's removal and of the start; for one that enables a unit that runs, the time of the enable, both
+  looks for the entry and the words "no removal, no start"; for a running unit that its item stopped, the stop's time
+  and exit and the word behind it.
 
 ### Step 4: Reconcile provider operations left unknown
 

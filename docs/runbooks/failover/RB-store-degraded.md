@@ -1077,7 +1077,9 @@ that shares the table, and behind a detected event it returns none of them.
   automatic restart.
 - **Rollback or roll-forward:** before a planned restore, and for a zone taken out of service, while
   `describe-table` still shows the `TableId` this step recorded, the rollback ends this run's hold on each unit, under the unit's lock, taken and kept as the
-  Action's rule states. Cut a torn tail and read the holds. One of four cases holds for the unit, and the
+  Action's rule states. It ends in the same way the hold that
+  [RB-control-plane step 3](RB-control-plane.md#step-3-restart-a-stopped-service) made behind its exit 4, on the units
+  that this hold names. Cut a torn tail and read the holds. One of four cases holds for the unit, and the
   rollback changes the unit in the last alone. This run's `end` line stands: the rollback is complete. No
   `hold` line of this run stands: the run made no act on the unit, and there is nothing to return. In both,
   enable nothing, start nothing and write no line. This run's own hold stands and a hold of another run stands beside it: the rollback enables nothing and
