@@ -12,6 +12,9 @@ use crate::storage::device::{Call, Scripted, calls, scripted_registers, scripted
 /// The notice a thread of the runner attempts ahead of parking for a stage's device whose stop is not proven, as the hold is given it.
 const HELD_UNSTOPPED: &str = "the device the hardware case's role attached beside its port may still reach memory: no stop of it is proven";
 
+/// The second sentence of the notice a thread of the runner attempts where it parks for a stage's device behind a recorded request to contain, with the network function shown stopped, as the hold is given it.
+const HELD_ASKED: &str = "the hardware case's network function may still reach memory: its supervisor was asked to contain, as a port asks whose stop gave no proof, the function's bus mastering off with no request of its own pending is no proof of its card's reset, and the host was not read for an IOMMU";
+
 /// How the hold starts what it writes to standard error, ahead of its notice. A notice of two sentences starts its second line so itself.
 const HELD_START: &str = "kestrike: ";
 
@@ -74,6 +77,10 @@ struct Row {
     stop: Stop,
     function: Option<u16>,
     physical: bool,
+    /// The fault the scripted stages plant in the start, where the row sets one.
+    plant: Option<Plant>,
+    /// The process's allocator gives no memory from the answer of the runner's ask for the network function's stop to the park's hook: each allocation of every thread fails there.
+    short: bool,
 }
 
 /// A served start under an IOMMU over a stage that attaches its controller and proves its stop: each row changes what it scripts otherwise.
@@ -85,6 +92,8 @@ const SERVED_ROW: Row = Row {
     stop: Stop::Own,
     function: None,
     physical: false,
+    plant: None,
+    short: false,
 };
 
 /// A role's stage that bears a controller: the SPDK driver over its scripted native at `address`, attached beside the port and stopped by the owner's stage's own stop.
@@ -181,6 +190,14 @@ fn launched(at: usize, row: Row) -> (Word, mpsc::Receiver<Word>) {
         process.script.fail.set(row.fail);
         process.script.function.set(row.function);
         process.script.physical.set(row.physical);
+        process.script.plant.set(row.plant);
+        if row.short {
+            #[cfg(debug_assertions)]
+            {
+                let refuses: Box<dyn FnMut()> = Box::new(|| crate::instrument::refuse_every(true));
+                *process.script.at_answered_stop.borrow_mut() = Some(refuses);
+            }
+        }
         // THE START'S WORDS ADMIT THE HOST THE SCRIPT SHOWS, as the words of the runner's other rows do.
         let dma = DmaPolicy {
             allow_no_iommu: row.physical,
@@ -201,6 +218,9 @@ fn launched(at: usize, row: Row) -> (Word, mpsc::Receiver<Word>) {
         };
         let (parks, parked) = (tell.clone(), stood.clone());
         crate::storage::device::connect::HELD.set(Some(Box::new(move |why: &str| {
+            // A row whose allocator gave no memory gets it back here, ahead of the hook's own allocations.
+            #[cfg(debug_assertions)]
+            crate::instrument::refuse_every(false);
             let _ = parks.send((End::Parked(why.to_owned()), parked()));
         })));
         // The script keeps no mock over the start's arena behind the call, however the call ends.
@@ -289,9 +309,9 @@ const ENDS: &str = concat!(
 ///
 /// Four rows leave by a panic, with the network function's register at 0x0402 behind one clear of the runner's and no hold's line on standard error. A body that unwinds with the driver lent to it, as the owner's body holds it, and a stage's check that unwinds each leave by their own panic behind one ask of the stage's stop, which disabled the controller ([`DISABLED`]). A start refused at the port's attach leaves by the runner's panic behind the release's ask, with the controller disabled and detached and no second ask. A start refused at the stage's attach with nothing attached leaves with no ask and no call of a controller.
 ///
-/// Nine rows park, told by the hold's hook and by the hold's lines on standard error, with no leave told. Four park behind the notice of a stage's device, with the network function still cleared once and no call of the controller's disable: a served start whose stage refuses its stop, whose release holds at the caller's stop; a body that unwinds over a stage that refuses its stop; a stage's attach that refuses and keeps its controller, whose release holds at the undo with the lease counted; and a body that unwinds over a stage whose stop unwinds. The fifth parks behind the network function's notice, over a register that reads all zeroes, with the controller disabled first. The sixth has neither stop shown, a stage that refuses its stop over that register: it parks once, behind both sentences, the device's and then the function's, each on a line of its own. The seventh parks behind the device's notice as the first four do: a stage's attach that attaches its controller, drops the driver undetached and unwinds. The unwind returns no release, and the runner's one ask finds the stage's place empty, where the stage's stop refuses. The eighth parks behind the device's notice as well: a start refused at the port's attach over a stage that refuses its stop. Its release holds at the caller's stop, ahead of its port's stop stage, so the release asked nothing of the network function and the one clear that reads its bus mastering off is the runner's own. The ninth pins a stated limit: a stage's attach that refuses and keeps its controller, over a network function whose stop is not shown, parks behind the function's sentence alone, with the stage's stop not asked and the function's one clear, the release's own, over a register that reads all zeroes. Its release is held at the port's stop, ahead of its count of the stage's leases, so it shows nothing of the lease the attach kept.
+/// Ten rows park, told by the hold's hook and by the hold's lines on standard error, with no leave told. Four park behind the notice of a stage's device, with the network function still cleared once and no call of the controller's disable: a served start whose stage refuses its stop, whose release holds at the caller's stop; a body that unwinds over a stage that refuses its stop; a stage's attach that refuses and keeps its controller, whose release holds at the undo with the lease counted; and a body that unwinds over a stage whose stop unwinds. The fifth parks behind the network function's notice, over a register that reads all zeroes, with the controller disabled first. The sixth has neither stop shown, a stage that refuses its stop over that register: it parks once, behind both sentences, the device's and then the function's, each on a line of its own. The seventh has the stage's stop refused and the function's stop shown behind a recorded request to contain: its body unwinds over a port whose driver refuses its stop, so the dropped port asks its supervisor behind a clear that reads back. It parks behind two sentences as well, the device's and then the function's own for that end, which names the request and says that the host was not read: the hold is owed for the device whatever the host shows. The eighth parks behind the device's notice as the first four do: a stage's attach that attaches its controller, drops the driver undetached and unwinds. The unwind returns no release, and the runner's one ask finds the stage's place empty, where the stage's stop refuses. The ninth parks behind the device's notice as well: a start refused at the port's attach over a stage that refuses its stop. Its release holds at the caller's stop, ahead of its port's stop stage, so the release asked nothing of the network function and the one clear that reads its bus mastering off is the runner's own. The tenth pins a stated limit: a stage's attach that refuses and keeps its controller, over a network function whose stop is not shown, parks behind the function's sentence alone, with the stage's stop not asked and the function's one clear, the release's own, over a register that reads all zeroes. Its release is held at the port's stop, ahead of its count of the stage's leases, so it shows nothing of the lease the attach kept.
 ///
-/// The case rejects a runner that reads the port alone, under which the first row leaves with no disconnect of its controller; one that asks the stage's stop behind an unwind and drops its refusal; one that reads a returned start by a refused stop alone and misses the kept lease; one that lets an unwinding stop out of its call; one that parks for one function with the other never asked; one whose park names one function where two are in reach, behind which an operator who reads the line takes the other for stopped; a stage's stop that takes its proof with no disable; a stage's stop that answers that it holds no device where its place is empty, under which the start whose attach unwound leaves by the attach's panic with its controller attached; and a lending that keeps the driver where the body unwinds. The eighth parking row rejects a runner that ends a start whose caller's stop refused: under a reading of a returned start that leaves a release held at the caller's stop out, that start leaves by the runner's panic, as a start refused at the port's attach does, with its controller's stop unproven. It rejects as well a reading that takes a release held ahead of its port's stop stage for one that asked the network function's stop: the row then reads no clear and bus mastering on. The ninth parking row rejects a runner that names the device for every start held at the port's stop: its park then holds both sentences.
+/// The case rejects a runner that reads the port alone, under which the first row leaves with no disconnect of its controller; one that asks the stage's stop behind an unwind and drops its refusal; one that reads a returned start by a refused stop alone and misses the kept lease; one that lets an unwinding stop out of its call; one that parks for one function with the other never asked; one whose park names one function where two are in reach, behind which an operator who reads the line takes the other for stopped; a stage's stop that takes its proof with no disable; a stage's stop that answers that it holds no device where its place is empty, under which the start whose attach unwound leaves by the attach's panic with its controller attached; and a lending that keeps the driver where the body unwinds. The ninth parking row rejects a runner that ends a start whose caller's stop refused: under a reading of a returned start that leaves a release held at the caller's stop out, that start leaves by the runner's panic, as a start refused at the port's attach does, with its controller's stop unproven. It rejects as well a reading that takes a release held ahead of its port's stop stage for one that asked the network function's stop: the row then reads no clear and bus mastering on. The ninth parking row rejects a runner that names the device for every start held at the port's stop: its park then holds both sentences.
 #[cfg_attr(
     miri,
     ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
@@ -308,7 +328,7 @@ fn the_runner_s_start_ends_behind_its_stage_s_proven_stop_or_parks() {
             stop: Stop::Refused,
             ..SERVED_ROW
         };
-        let rows: [Ruled<'_>; 13] = [
+        let rows: [Ruled<'_>; 14] = [
             (
                 "a body that unwinds with the driver lent to it",
                 unwinds,
@@ -405,6 +425,17 @@ fn the_runner_s_start_ends_behind_its_stage_s_proven_stop_or_parks() {
                 Some(0),
             ),
             (
+                "a body that unwinds over a stage that refuses its stop and a port whose stop gave no proof",
+                Row {
+                    body_unwinds: true,
+                    plant: Some(Plant::Refuse(ReleaseStage::PortStop)),
+                    ..refused
+                },
+                Ends::Parks(&[HELD_UNSTOPPED, HELD_ASKED]),
+                (1, &[]),
+                Some(QUIET),
+            ),
+            (
                 "a stage's attach that attaches its controller, drops the driver undetached and unwinds",
                 Row {
                     attach: Attach::Unwound,
@@ -472,5 +503,62 @@ fn the_runner_s_start_ends_behind_its_stage_s_proven_stop_or_parks() {
             "rows that break the rule:\n{}",
             broken.join("\n")
         );
+    });
+}
+
+#[cfg(all(debug_assertions, not(loom)))]
+const SHORT: &str = concat!(
+    "native::bringup_tests::runner::stage::",
+    "the_runner_parks_where_no_memory_is_given_behind_its_stops",
+);
+
+/// A start of the runner whose stage's device is unstopped parks also where the process's allocator gives no memory behind the runner's two stops. In a child of the case's own, the test allocator refuses every allocation of every thread from the answer of the runner's ask for the network function's stop to the park's hook. The hold is owed for the device there, whatever else is read, so the runner reaches the park with no allocation between: a refused allocation ends a Rust process, and here it would end one whose device may still reach memory. Two rows, under an IOMMU and on a host with no IOMMU that the start's words allow. In the first neither stop is shown, a body that unwinds over a stage that refuses its stop and a network function whose register reads all zeroes: the park's notice holds the device's sentence and the function's. In the second the function's stop is shown behind a recorded request to contain, a body that unwinds over that stage and a port whose driver refuses its stop: the notice holds the device's sentence and the function's own for that end, and the host is not read. Each row's park is told by the hold's hook and by the hold's lines on standard error.
+///
+/// The case rejects a runner that builds its notice of two sentences where the hold is owed, and one that reads the host there for a hold it owes already: each meets the refusal, which aborts the child.
+#[cfg(all(debug_assertions, not(loom)))]
+#[cfg_attr(
+    miri,
+    ignore = "reads the overflow user ID for its scratch base, which Miri's isolation refuses"
+)]
+#[test]
+fn the_runner_parks_where_no_memory_is_given_behind_its_stops() {
+    run_in_scratch(SHORT, CHILD, || {
+        let refused = Row {
+            stop: Stop::Refused,
+            body_unwinds: true,
+            short: true,
+            ..SERVED_ROW
+        };
+        let rows: [(&str, Row, &[&str]); 2] = [
+            (
+                "neither stop shown",
+                Row {
+                    function: Some(0),
+                    ..refused
+                },
+                &[HELD_UNSTOPPED, HELD_IN_REACH],
+            ),
+            (
+                "the function's stop shown behind a recorded request",
+                Row {
+                    plant: Some(Plant::Refuse(ReleaseStage::PortStop)),
+                    ..refused
+                },
+                &[HELD_UNSTOPPED, HELD_ASKED],
+            ),
+        ];
+        for physical in [false, true] {
+            let on = posture(physical);
+            for (at, (name, row, sentences)) in rows.into_iter().enumerate() {
+                let at = at + usize::from(physical) * rows.len();
+                let ((ended, _), holds) = observed(at, Row { physical, ..row });
+                let (notice, lines) = parked(sentences);
+                assert_eq!(
+                    (ended, holds),
+                    (End::Parked(notice), lines),
+                    "{name}, {on}: the park's notice and the hold's lines on standard error"
+                );
+            }
+        }
     });
 }

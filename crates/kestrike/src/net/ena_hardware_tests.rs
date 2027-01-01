@@ -100,7 +100,10 @@
 //! parks as well, behind a line of its own, and behind both lines where
 //! neither stop is shown, but for a start that its stage's attach refused
 //! and whose release is held at the port's stop, where the park names the
-//! network function alone.
+//! network function alone. Where that device is unstopped the hold is
+//! owed whatever else is read, so the thread builds nothing there and
+//! reads no host: each notice of such a park is a fixed text, and behind
+//! a recorded request its second line says that the host was not read.
 //!
 //! An owner case, which the hardware lane asks to close by SIGTERM, takes
 //! [`IgnoredTerm`] ahead of its start: from there to the end of its
@@ -905,6 +908,13 @@ pub(super) fn served_under<C>(
     );
 }
 
+/// The sentence of [`HELD_IN_REACH`], as the literal that a notice of two sentences is joined from.
+macro_rules! held_in_reach {
+    () => {
+        "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending"
+    };
+}
+
 /// The notice of a case's thread that parks because its start ended with
 /// its network function in reach: the line its park attempts, at once and
 /// again 60 seconds behind the return of each attempt. The line is the
@@ -915,7 +925,7 @@ pub(super) fn served_under<C>(
 /// that is shown stopped can still hold its thread, under
 /// [`HELD_UNRESET`], behind a recorded request to contain: the clear its
 /// stop makes is no proof of its card's reset.
-const HELD_IN_REACH: &str = "the hardware case's network function may still reach memory: no stop of its port is proven, and the function is not shown stopped, its bus mastering off and no request of its own pending";
+const HELD_IN_REACH: &str = held_in_reach!();
 
 /// The notice of a case's thread that parks because its start ended
 /// behind a recorded request to contain ([`Recorded`]) with its network
@@ -926,12 +936,29 @@ const HELD_IN_REACH: &str = "the hardware case's network function may still reac
 /// which is no proof of the card's reset; and the host's reading.
 const HELD_UNRESET: &str = "the hardware case's network function may still reach memory: its supervisor was asked to contain, as a port asks whose stop gave no proof, the function's bus mastering off with no request of its own pending is no proof of its card's reset, and the host does not show the function under an IOMMU";
 
+/// The sentence of [`HELD_UNSTOPPED`], as the literal that a notice of two sentences is joined from.
+macro_rules! held_unstopped {
+    () => {
+        "the device the hardware case's role attached beside its port may still reach memory: no stop of it is proven"
+    };
+}
+
 /// The notice of a case's thread that parks because its start ended with a
 /// device of its role's stage unstopped: the line its park attempts, at
 /// once and again 60 seconds behind the return of each attempt. The line
 /// is the same where the stage's stop refused, where it
 /// unwound, and where the stage held no driver to ask.
-const HELD_UNSTOPPED: &str = "the device the hardware case's role attached beside its port may still reach memory: no stop of it is proven";
+const HELD_UNSTOPPED: &str = held_unstopped!();
+
+/// The notice of a case's thread that parks with neither stop shown, the stage's device's and the network function's: the sentence of [`HELD_UNSTOPPED`] and then that of [`HELD_IN_REACH`], each on a line of its own, since a reader of one line alone would take the other function for stopped. THE HOLD FOR A STAGE'S DEVICE TAKES NO MEMORY: the text is fixed, so the thread builds nothing where it parks.
+const HELD_UNSTOPPED_IN_REACH: &str = concat!(held_unstopped!(), "\nkestrike: ", held_in_reach!());
+
+/// The notice of a case's thread that parks for its stage's device behind a recorded request to contain ([`Recorded`]), with the network function's stop shown: the sentence of [`HELD_UNSTOPPED`] and then the function's own for that end, each on a line of its own. The second sentence names what the thread keeps: the request, which a port that holds its lease makes where its stop gave no proof, and the clear, which is no proof of the card's reset. It says of the host that it was not read: the hold is owed for the device whatever the host shows, and the reading of [`protected`] takes memory. THE HOLD FOR A STAGE'S DEVICE TAKES NO MEMORY: the text is fixed.
+const HELD_UNSTOPPED_ASKED: &str = concat!(
+    held_unstopped!(),
+    "\nkestrike: ",
+    "the hardware case's network function may still reach memory: its supervisor was asked to contain, as a port asks whose stop gave no proof, the function's bus mastering off with no request of its own pending is no proof of its card's reset, and the host was not read for an IOMMU"
+);
 
 /// Whether the release of a start that returned leaves a device of the
 /// role's stage with no stop proven. Such a release ended at the stage's
@@ -1040,11 +1067,22 @@ fn unstopped<E>(release: &Release<E>) -> bool {
 /// and a refusal or a stop that itself unwinds proves nothing. Both stops
 /// are asked before either holds, so a held process has stopped what it
 /// could. Where the stage's device is unstopped, the calling thread parks
-/// with [`HELD_UNSTOPPED`] as its notice. Where the function is held as
-/// well, by either of its notices, the
+/// with [`HELD_UNSTOPPED`] as its notice. Where the function is in reach
+/// as well, the
 /// one park's notice holds both sentences, the device's and then the
-/// function's, each on a line of its own: a reader of one line alone would
-/// take the other function for stopped. The one exception is a start that
+/// function's, each on a line of its own
+/// ([`HELD_UNSTOPPED_IN_REACH`]): a reader of one line alone would
+/// take the other function for stopped. Where the function's stop is
+/// shown behind a recorded request, the notice holds the device's
+/// sentence and the function's own for that end
+/// ([`HELD_UNSTOPPED_ASKED`]). THE HOLD FOR A STAGE'S DEVICE TAKES NO
+/// MEMORY: that hold is owed whatever else is read, and a refused
+/// allocation ends a process, here one whose device may still reach
+/// memory. So each notice of such a park is a fixed text, and the host
+/// is not read there: the second sentence behind a recorded request
+/// says so, in the place of what [`HELD_UNRESET`] says of the host. The
+/// reading of the host stays with a start whose stage's device is
+/// stopped, where the hold rests on it. The one exception is a start that
 /// its stage's attach refused and whose release is held at the port's
 /// stop: that release ended ahead of its count of the stage's leases
 /// ([`unstopped`]), so the park names the network function alone, also
@@ -1126,18 +1164,15 @@ where
             (function, device)
         }
     };
-    // A stop that is shown proves the clear and no reset of the card. Behind a recorded request to contain the host is read, there and no earlier, over the record the claim passed, which holds the function.
-    let function = match function {
-        true => Some(HELD_IN_REACH),
-        false if ASKED.get() && protected(&network) != Some(true) => Some(HELD_UNRESET),
-        false => None,
-    };
-    match (device, function) {
-        (false, None) => {}
-        (false, Some(function)) => hold(function),
-        (true, None) => hold(HELD_UNSTOPPED),
+    // A stop that is shown proves the clear and no reset of the card. THE HOLD FOR A STAGE'S DEVICE TAKES NO MEMORY: where the stage's device is unstopped the hold is owed whatever else is read, so each of its notices is a fixed text and the host is not read, since a refused allocation there would end the process with the device in reach. Where the device is stopped and a request to contain is recorded the host is read, there and no earlier, over the record the claim passed, which holds the function.
+    match (device, function, ASKED.get()) {
         // One park names each function in reach: each attempt of the hold writes both sentences, each on a line of its own.
-        (true, Some(function)) => hold(&format!("{HELD_UNSTOPPED}\nkestrike: {function}")),
+        (true, true, _) => hold(HELD_UNSTOPPED_IN_REACH),
+        (true, false, true) => hold(HELD_UNSTOPPED_ASKED),
+        (true, false, false) => hold(HELD_UNSTOPPED),
+        (false, true, _) => hold(HELD_IN_REACH),
+        (false, false, true) if protected(&network) != Some(true) => hold(HELD_UNRESET),
+        (false, false, _) => {}
     }
     let Ended { body, release } = ended.unwrap_or_else(|panic| resume_unwind(panic));
     let value = body.unwrap_or_else(|error| panic!("the start failed at {error:?}: {release:?}"));

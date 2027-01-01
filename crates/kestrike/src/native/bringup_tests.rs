@@ -404,6 +404,8 @@ pub(super) struct Script {
     pub(super) at_refused_stop: RefCell<Option<Box<dyn FnMut()>>>,
     /// Whether the scripted port takes no receive pool at its attach, where a case sets it: a native port takes its receive pool at its start, so one that attached and never started has none where it drops. A case that sets it ends its start ahead of the port's start.
     pub(super) unposted: Cell<bool>,
+    /// A case's act on the asking thread where the stages' stop of the claimed function has its answer: the stop's last act ahead of its return, behind which its asker reads the answer with no step of a case between.
+    pub(super) at_answered_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -1059,12 +1061,12 @@ impl Stages<TestPlatform> for Scripted {
         }
         let role = receive.ops().role();
         assert_eq!(role, Role::Receive, "the port starts over its receive pool");
-        self.script.card.started();
-        assert!(
         assert!(
             !self.script.unposted.get(),
             "a scripted port that took no receive pool at its attach is given none at a start"
         );
+        self.script.card.started();
+        assert!(
             !self.script.plants(Plant::Strikes(Stage::PortStart)),
             "planted behind the driver's start"
         );
@@ -1432,6 +1434,9 @@ impl Stages<TestPlatform> for Scripted {
         if let Some(command) = self.pci.command_read() {
             let behind = LEFT | u32::from(command);
             self.script.counted.behind.store(behind, Ordering::SeqCst);
+        }
+        if let Some(act) = self.script.at_answered_stop.borrow_mut().as_mut() {
+            act();
         }
         stopped
     }
