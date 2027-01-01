@@ -10882,6 +10882,9 @@ struct WatchedEnd {
     /// The phase and the exit label of each status the agent received, in order, with the host's health bit behind the
     /// turn that received it.
     took: Vec<(Phase, Option<Label>, bool)>,
+    /// The health bit one microsecond past the staleness bound behind the agent's last turn, with no further turn: the
+    /// last receipt is no longer fresh and the silence behind it is inside the restart grace.
+    stale: bool,
     /// The health bit one microsecond past a restart grace behind the agent's last turn.
     past: bool,
     /// The record ahead of the incarnation and behind it.
@@ -10927,10 +10930,12 @@ fn watched_end(label: Option<Label>, mut events: Vec<Event>) -> WatchedEnd {
     };
     let ran = incarnation(&world, &link, drive);
     turn();
+    let stale = agent.borrow().healthy(now.get() + STALE_US + 1);
     let past = agent.borrow().healthy(now.get() + RESTART_GRACE_US + 1);
     WatchedEnd {
         ran,
         took: took.into_inner(),
+        stale,
         past,
         records: (before, shard_now(&world.store)),
     }
@@ -10939,7 +10944,10 @@ fn watched_end(label: Option<Label>, mut events: Vec<Event>) -> WatchedEnd {
 /// The agent of a host whose tenure ends on a planned withdrawal, through the blocking driver, receives the last status
 /// under the exit label the run was started under: each label there is, and none. Under `Held` the host reads unhealthy
 /// at that status; under every other and under none it reads healthy there and unhealthy once the silence behind it
-/// passes the restart grace, in the phase `Closing` as in the phase `Withdrawn`. No code of the workspace's non-test
+/// passes the restart grace, in the phase `Closing` as in the phase `Withdrawn`. Between the two readings stands a
+/// third, one microsecond past the staleness bound and inside the grace, with the record unmoved and no later status:
+/// there the bit is the one at the receipt, so a hold does not end with the freshness of its status, which a rule that
+/// counts a hold only while its receipt is fresh turns healthy. No code of the workspace's non-test
 /// build sends a serving machine the close event, as the record `not-constructed:serving-close` of
 /// `verification/reach/failover.json` states, so the arms that end `Closing` hold an event that the drive's hook adds
 /// behind the withdrawal.
@@ -10973,9 +10981,9 @@ fn a_planned_end_through_the_blocking_driver_reads_unhealthy_at_once_under_held_
             );
             let unheld = label != Some(Label::Held);
             assert_eq!(
-                (watched.took.last(), watched.past),
-                (Some(&(phase, label, unheld)), false),
-                "{arm}: the last status with the health bit at its receipt, and the bit past the grace"
+                (watched.took.last(), watched.stale, watched.past),
+                (Some(&(phase, label, unheld)), unheld, false),
+                "{arm}: the last status with the health bit at its receipt, the bit past the staleness bound, and the bit past the grace"
             );
             let serving = watched.took.iter().filter(|took| took.0 == Phase::Serving);
             let bits: Vec<bool> = serving.map(|&(.., healthy)| healthy).collect();

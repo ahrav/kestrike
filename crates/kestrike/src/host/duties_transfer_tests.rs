@@ -7516,6 +7516,10 @@ struct WatchedExit {
     /// The health bit behind the tenure, behind three turns in order: over the status the exit turn left, over the
     /// stored record, and over a stipulated successor's `Starting` status.
     behind: [bool; 3],
+    /// The health bit behind the first of those three turns, read one microsecond past the staleness bound with no
+    /// further turn: the record and the agent's rows stand as that turn left them, the last receipt is no longer fresh
+    /// and the silence behind it is inside the restart grace.
+    stale: bool,
     /// The label that the successor's status carried to the agent: the label of the tenure's exit.
     successor: Option<crate::failover::report::Ended>,
 }
@@ -7582,6 +7586,7 @@ fn watched_exit(
         },
     );
     let ended = turn(None);
+    let stale = (agent.borrow()).healthy(now.get() + crate::host::agent::STALE_US + 1);
     trails.set(false);
     let synced = turn(None);
     let last: Status = last.get().expect("the agent took a status of the tenure");
@@ -7596,6 +7601,7 @@ fn watched_exit(
         records: (read, left.record),
         took: took.into_inner(),
         behind: [ended, synced, succeeded],
+        stale,
         successor: starting.ended,
     }
 }
@@ -7603,7 +7609,10 @@ fn watched_exit(
 /// The agent of the owner's host beside a planned exit through the duties, by the exit label its run was started
 /// under. Under `Held` the host reads unhealthy at each `Withdrawn` status while the record the agent syncs still names
 /// the owner with its standby, and healthy again once that record names the target or a stipulated successor's
-/// `Starting` status carries the exit's own label. Under `Rerun` and under none it reads healthy at every turn. The
+/// `Starting` status carries the exit's own label. A hold does not end with the freshness of its status: behind the
+/// exit's turn, with the record and the rows as that turn left them, the bit one microsecond past the staleness bound
+/// is the bit of that turn, which a rule that counts a hold only while its receipt is fresh turns healthy. Under
+/// `Rerun` and under none it reads healthy at each status, behind the tenure and past the staleness bound. The
 /// four cases are a requested restart, a transfer the store commits beside a prompt sync and beside a trailing one, and
 /// a transfer whose reply is lost and whose write did not commit. They take three roads of the duties, and the agent
 /// receives no `Closing` status on any. It takes the link's cell once ahead of each turn of the duties, so a status
@@ -7683,6 +7692,11 @@ fn a_planned_exit_under_the_label_held_reads_unhealthy_until_the_record_moves_or
                 (watched.behind, watched.successor),
                 (behind.map(under), Some(ended)),
                 "{arm}: the health bit behind the tenure"
+            );
+            assert_eq!(
+                watched.stale,
+                under(behind[0]),
+                "{arm}: the health bit behind the exit's turn, past the staleness bound and inside the grace"
             );
         }
     }
