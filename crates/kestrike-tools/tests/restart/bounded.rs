@@ -275,7 +275,8 @@ fn a_child_that_runs_at_the_reading_at_the_limit_is_given_up() {
 /// it. [`waitable`] has held that SIGCHLD keeps the child's status, and while the calling thread
 /// is the child's one waiter the child stands unreaped at this open and the id names it. A second
 /// waiter on another thread that reaps the child between `spawn` and this open is not excluded:
-/// the id can then name another process.
+/// the id can then name another process. [`Held::start`] hands the watcher no pidfd of such a
+/// process, since its look through the pidfd reads no child of this process.
 pub(super) fn watch(id: libc::pid_t) -> io::Result<OwnedFd> {
     crate::process_support::opened(id)
 }
@@ -300,7 +301,12 @@ struct Held {
 impl Held {
     /// `start` starts `command` as the leader of a new process group with standard input connected
     /// to `/dev/null` and both output streams piped, takes the child's pidfd from `open` and hands
-    /// the watcher of this process a copy of it. A handoff that fails leaves its error in `watch`,
+    /// the watcher of this process a copy of it. Ahead of the handoff it looks once through the
+    /// pidfd, with a `waitid` that takes no report, and hands over only a process that the look
+    /// reads as a child of this process: the watcher sends `SIGKILL` to whatever process a
+    /// descriptor it holds names. Where the look fails, as it does with `ECHILD` for a process
+    /// that is no child of this process, nothing is sent and `watch` keeps the pidfd, so the run
+    /// ends at its own first look through it. A handoff that fails leaves its error in `watch`,
     /// so the run ends as one whose pidfd could not be opened: the child is stopped by its id and
     /// no output is returned.
     ///
@@ -311,6 +317,7 @@ impl Held {
         command: &mut Command,
         open: &dyn Fn(libc::pid_t) -> io::Result<OwnedFd>,
     ) -> (Self, Streams) {
+        use rustix::process::{WaitId, WaitIdOptions, waitid};
         let child = command
             .process_group(0)
             .stdin(Stdio::null())
@@ -319,7 +326,12 @@ impl Held {
             .spawn()
             .expect("the binary starts");
         let (mut held, streams) = Self::of(child, open);
+        let looked = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
+        let own = |watch: &OwnedFd| {
+            rustix::io::retry_on_intr(|| waitid(WaitId::PidFd(watch.as_fd()), looked)).is_ok()
+        };
         if let Ok(watch) = &held.watch
+            && own(watch)
             && let Err(error) = super::passed(watch)
         {
             held.watch = Err(io::Error::new(

@@ -1133,6 +1133,42 @@ fn the_stop_looks_at_and_signals_the_process_its_pidfd_names() {
     }
 }
 
+const UNOWNED: &str = "restart::limits::a_run_hands_the_watcher_no_process_that_is_not_its_child";
+const UNOWNED_AT: &str = "KESTRIKE_TOOLS_UNOWNED";
+
+/// The role's `open` returns a pidfd of a sleeper that the outer case owns, a process that is no
+/// child of the role. The role's run is refused at its first look through that pidfd, and the
+/// role then ends. The watcher of the role holds no descriptor of the sleeper, so the sleeper
+/// runs on behind the role's end, until the case ends and reaps it. The case rejects a `bounded`
+/// that hands the watcher whatever its `open` returned: that watcher sends the sleeper `SIGKILL`
+/// once the role has ended.
+#[test]
+fn a_run_hands_the_watcher_no_process_that_is_not_its_child() {
+    if let Some(place) = started_again(UNOWNED_AT) {
+        let given = fs::read_to_string(place.join("id")).expect("the sleeper's id is given");
+        let sleeper = id_in(&given);
+        let run = Command::new("/bin/true");
+        let message = refused_through(run, &Instant::now, &|_| watch(sleeper));
+        assert!(
+            message.ends_with(&format!(" was not waited for; {UNSENT}")),
+            "{message}"
+        );
+        return;
+    }
+    let sleeper = Decoy::start();
+    let watched = Watched::of(sleeper.id());
+    let mut command = restarted(UNOWNED);
+    let start = Start::of(&mut command, UNOWNED_AT);
+    let id = format!("{}\n", sleeper.id());
+    fs::write(start.place().join("id"), id).expect("the id is written");
+    let output = bounded(command, LIMIT);
+    let stands = !watched.ended_within(SETTLE);
+    drop(sleeper);
+    assert!(output.status.success(), "{output:?}");
+    assert!(start.taken(), "{output:?}");
+    assert!(stands, "the sleeper ran on behind the end of the role");
+}
+
 /// The shell writes a line and exits, and its sleeper stays in its group. Each refused row's
 /// pidfd open fails after the shell exits: the run panics with the open error in under half its
 /// limit, and the stop uses the child's PID to kill the group's sleeper. The first row's sleeper
