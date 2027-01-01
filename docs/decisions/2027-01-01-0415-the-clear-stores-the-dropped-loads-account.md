@@ -34,9 +34,11 @@ its cold-fallback record with everything that carried it, and the entry of a
 cold open names no refusal and no cause where its record holds none. This
 replaces the second sentence of the entry of 2026-12-03 on the fallback's
 verdict in [Decisions](../DECISIONS.md), that the pair stays in the volume's
-recovery status. It also replaces the entry there of 2026-12-21, which put a
-mark in the memory of the dropping caller in that sentence's place, on two
-returns of the clear, and which named the missing carrier as a gap. In the
+recovery status. Of the entry there of 2026-12-21 it replaces the mark in the
+memory of the dropping caller, which that entry put in that sentence's place on
+two returns of the clear, and the missing carrier that it named as a gap. What
+that entry says of a drop that sends no request, of a clear that no successor
+follows and of the alarm row and the grade stays. In the
 entry there of 2026-12-25 on the grade of a renewed tenure it replaces what
 the entry says of the drop's record: that it lives in the status of the
 clearing process alone, that a cold incarnation in a process of its own
@@ -72,9 +74,10 @@ load grades `load-damage` where the grade comes to that check, also behind a
 restart whose drop is older than the action. A transfer carries no such
 record, since its write asks for a named checkpoint. The entry holds the pair
 for the tenure's whole attach, its end by failed journal writes included. The
-wave's runbook dates a drop by the record read ahead of the action, and gives
-a drop older than the action, and one whose age or build stays unknown, an act
-other than a rollback.
+wave's runbook dates a drop by the record read ahead of the action where that
+record already holds its account, and it gives no rollback on the refusal that
+a cold open reports, since no record that it reads names the build that
+dropped.
 
 Limits, named here and not settled:
 
