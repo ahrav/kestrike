@@ -36,6 +36,9 @@ use crate::loopback::{
 };
 use crate::wire::{Https, Lost, LostAt, Reply, Request, Wire};
 
+#[path = "restored_table_tests.rs"]
+mod restored_table;
+
 const NAME: &str = "kestrike-store";
 const NONCE: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 const DEADLINE: Duration = Duration::from_secs(1);
@@ -62,9 +65,12 @@ fn store_client<W: Wire>(wire: W, host: &str, deadline: Duration) -> crate::Clie
     crate::Client::new(config, wire, role, clock)
 }
 
+/// A table whose name was shown to stand for it at the clock's set time.
 fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual> {
+    let client = store_client(wire, host, deadline);
     Table {
-        client: store_client(wire, host, deadline),
+        stood: client.boot(),
+        client,
         name: NAME.to_owned(),
         namespace: Namespace::new([0x5a; 16]).unwrap(),
         nonce: NONCE,
@@ -76,8 +82,15 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
     }
 }
 
+/// A table opened at `NAME` whose name was shown behind the open, so the case's first write sends no description.
+fn shown<W: Wire>(wire: W, deadline: Duration) -> Table<W, Manual> {
+    let mut table = Table::open(store_client(wire, "fake", deadline), NAME).unwrap();
+    table.stood = table.client.boot();
+    table
+}
+
 fn opened(fake: &FakeTable) -> Table<FakeTable, Manual> {
-    Table::open(store_client(fake.clone(), "fake", DEADLINE), NAME).unwrap()
+    shown(fake.clone(), DEADLINE)
 }
 
 #[derive(Clone, Default)]
@@ -227,6 +240,7 @@ fn every_request_names_the_opened_table() {
         [
             ("DescribeTable".to_owned(), json!("other-table")),
             ("PutItem".to_owned(), json!("other-table")),
+            ("DescribeTable".to_owned(), json!("other-table")),
             ("GetItem".to_owned(), json!("other-table")),
         ]
     );
@@ -1877,6 +1891,8 @@ fn an_error_code_passes_whole_at_4xx_and_is_a_transport_fault_at_every_other_sta
             };
             let replay = Replay::new(status, &body);
             let mut table = table_at(&replay, "fake", DEADLINE);
+            // Behind a shown name one of the codes is `Fault::Gone`.
+            table.stood = None;
             assert_eq!(
                 table.get("shard#7").map(drop),
                 expected,
@@ -2120,6 +2136,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             DEADLINE,
         );
         let table = Table {
+            stood: client.boot(),
             client,
             name: NAME.to_owned(),
             namespace: Namespace::new([0x5a; 16]).unwrap(),
@@ -2500,7 +2517,7 @@ fn a_write_of_a_call_receives_no_value_it_replaces_and_a_single_write_the_item()
     }
     let sizes = Arc::new(Mutex::new(Vec::new()));
     let wire = Sized(fake.clone(), Arc::clone(&sizes));
-    let mut table = Table::open(store_client(wire, "fake", DEADLINE), NAME).unwrap();
+    let mut table = shown(wire, DEADLINE);
     sizes.lock().unwrap().clear();
     let replace = |expect: u64| Write::Exact {
         expect: Version::new(expect).unwrap(),
@@ -2905,7 +2922,7 @@ fn limited(deadline: Duration) -> (FakeTable, Arc<Mutex<Vec<Instant>>>, Table<Li
     fake.seed("shard#7", 4, b"old", [9; 16]);
     let limits = Arc::new(Mutex::new(Vec::new()));
     let wire = Limits(fake.clone(), Arc::clone(&limits));
-    let table = Table::open(store_client(wire, "fake", deadline), NAME).unwrap();
+    let table = shown(wire, deadline);
     limits.lock().unwrap().clear();
     (fake, limits, table)
 }
@@ -3079,6 +3096,8 @@ fn throttling() -> Plant {
 fn each_ask_behind_a_throttled_ask_ends_at_the_first_ask_s_deadline() {
     use kestrike::storage::store::{Ask, Pace};
     let (fake, limits, mut table) = limited(DEADLINE);
+    // The third ask's commit asks for a description, and the loop below holds that call's end too.
+    table.stood = None;
     let write = step();
     let asked = [("shard#7".to_owned(), &write)];
     fake.plant(throttling());

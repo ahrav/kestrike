@@ -4,7 +4,9 @@
 //! and `DescribeTable`; rejects an item over its size limit with
 //! `ValidationException`; logs every commit with its `ver` and `wid`; and
 //! lets a test plant, for the next request, a lost request, a lost reply,
-//! a second delivery, or a reply of its choice.
+//! a second delivery, or a reply of its choice. The wire is a table name:
+//! a test deletes the table under it, binds it to a new table with the rows
+//! of a backup, and sets what `DescribeTable` answers meanwhile.
 //!
 //! When `PutItem` replaces an item and `ReturnValues` is `ALL_OLD`, the
 //! reply includes the old item in `Attributes`. When
@@ -58,8 +60,28 @@ pub(crate) struct Commit {
     pub(crate) wid: Vec<u8>,
 }
 
+/// What `DescribeTable` answers of the table the name stands for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) enum Described {
+    /// The table that the name is bound to now.
+    #[default]
+    Bound,
+    /// The table of this ID, or none: an answer that lags behind the name.
+    Lagging(Option<String>),
+    /// A throttle.
+    Throttled,
+}
+
+/// The rows a backup holds.
+#[derive(Debug, Clone)]
+pub(crate) struct Backup(BTreeMap<String, Value>);
+
 #[derive(Default)]
 struct State {
+    /// The ID of the table under the name, `None` while no table stands there.
+    table_id: Option<String>,
+    described: Described,
+    arrival: Option<Box<dyn FnOnce() + Send>>,
     items: BTreeMap<String, Value>,
     commits: Vec<Commit>,
     plants: VecDeque<Plant>,
@@ -71,7 +93,6 @@ struct State {
 #[derive(Clone)]
 pub(crate) struct FakeTable {
     state: Arc<Mutex<State>>,
-    table_id: &'static str,
 }
 
 impl FakeTable {
@@ -79,18 +100,51 @@ impl FakeTable {
         Self::with_id(TABLE_ID)
     }
 
-    pub(crate) fn with_id(table_id: &'static str) -> Self {
+    pub(crate) fn with_id(table_id: &str) -> Self {
         Self {
             state: Arc::new(Mutex::new(State {
+                table_id: Some(table_id.to_owned()),
                 limit: ITEM_BYTES,
                 ..State::default()
             })),
-            table_id,
         }
     }
 
     pub(crate) fn plant(&self, plant: Plant) {
         self.state.lock().unwrap().plants.push_back(plant);
+    }
+
+    /// The ID of the table that answers under the name now.
+    pub(crate) fn bound(&self) -> Option<String> {
+        self.state.lock().unwrap().table_id.clone()
+    }
+
+    pub(crate) fn backup(&self) -> Backup {
+        Backup(self.state.lock().unwrap().items.clone())
+    }
+
+    /// Deletes the table with its rows. The name answers every request with `ResourceNotFoundException` until
+    /// `restore` binds it again.
+    pub(crate) fn delete(&self) {
+        let mut state = self.state.lock().unwrap();
+        state.table_id = None;
+        state.items.clear();
+    }
+
+    /// Binds the name to a new table, `table_id`, that holds the rows of `backup`.
+    pub(crate) fn restore(&self, backup: &Backup, table_id: &str) {
+        let mut state = self.state.lock().unwrap();
+        state.table_id = Some(table_id.to_owned());
+        state.items = backup.0.clone();
+    }
+
+    pub(crate) fn describe(&self, described: Described) {
+        self.state.lock().unwrap().described = described;
+    }
+
+    /// Runs `step` once the next `PutItem` has left its sender and ahead of its effect.
+    pub(crate) fn at_arrival(&self, step: impl FnOnce() + Send + 'static) {
+        self.state.lock().unwrap().arrival = Some(Box::new(step));
     }
 
     pub(crate) fn set_limit(&self, limit: usize) {
@@ -132,12 +186,28 @@ impl FakeTable {
 
     fn apply(&self, action: &str, body: &Value) -> (u16, String) {
         let mut state = self.state.lock().unwrap();
+        let table_id = match (action, &state.described) {
+            ("DescribeTable", Described::Lagging(table_id)) => table_id.clone(),
+            ("DescribeTable", Described::Throttled) => {
+                return error(
+                    "com.amazon.coral.availability#ThrottlingException",
+                    "Rate exceeded",
+                );
+            }
+            _ => state.table_id.clone(),
+        };
+        let Some(table_id) = table_id else {
+            return error(
+                "com.amazonaws.dynamodb.v20120810#ResourceNotFoundException",
+                "Requested resource not found",
+            );
+        };
         match action {
             "DescribeTable" => (
                 200,
                 json!({ "Table": {
                     "TableName": body["TableName"],
-                    "TableId": self.table_id,
+                    "TableId": table_id,
                     "TableStatus": "ACTIVE",
                     "AttributeDefinitions": [{ "AttributeName": "pk", "AttributeType": "S" }],
                     "KeySchema": [{ "AttributeName": "pk", "KeyType": "HASH" }],
@@ -244,11 +314,15 @@ impl Wire for FakeTable {
             .expect("a DynamoDB target")
             .to_owned();
         let body: Value = serde_json::from_slice(request.body).expect("a JSON body");
-        let plant = {
+        let (plant, arrival) = {
             let mut state = self.state.lock().unwrap();
             state.requests.push((action.clone(), body.clone()));
-            state.plants.pop_front()
+            let arrival = (action == "PutItem").then(|| state.arrival.take());
+            (state.plants.pop_front(), arrival.flatten())
         };
+        if let Some(step) = arrival {
+            step();
+        }
         let reply = |(status, body): (u16, String)| Reply {
             status,
             body: body.into_bytes(),

@@ -269,6 +269,7 @@ fn word(fault: &Fault) -> String {
         }
         Fault::Transport => "Transport".to_owned(),
         Fault::Unsent => "Unsent".to_owned(),
+        Fault::Gone => "Gone".to_owned(),
     }
 }
 

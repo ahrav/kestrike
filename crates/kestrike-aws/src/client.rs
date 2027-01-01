@@ -153,6 +153,11 @@ impl<W: Wire, C: Clock> Client<W, C> {
         self.send_from(call, start, start + self.config.service.deadline)
     }
 
+    /// The clock's boot time, `None` where its read failed.
+    pub(crate) fn boot(&self) -> Option<Duration> {
+        self.clock.boot()
+    }
+
     pub(crate) fn deadline(&self) -> Duration {
         self.config.service.deadline
     }

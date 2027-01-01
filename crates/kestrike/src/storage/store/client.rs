@@ -23,7 +23,9 @@
 //!   checks a value of theirs it reads or creates against the store instance only through the shard records it
 //!   reads. Every [`Read`] carries the [`Store::instance`] of the store its client read or wrote it at, whatever
 //!   its record kind, and an exact-version write through a client whose store reports another instance withdraws
-//!   that client before any request.
+//!   that client before any request. A read or a write that ends [`ReadFailure::Gone`] or [`Outcome::Gone`], where
+//!   the store's name stands for the opened instance no longer, withdraws the client too: the read returns
+//!   [`StoreError::Namespace`], and the write [`StoreError::Unknown`], since it may stand on the other instance.
 //! - MONITORS-OBSERVE: the client counts the outcome of each store request that returns [`StoreError::Unknown`],
 //!   [`StoreError::Unavailable`] or [`StoreError::Refused`], and each result that its failed watermark log write
 //!   turned into [`StoreError::Log`], once, under the record class of the key, in a [`Tally`]. A request counts
@@ -62,7 +64,7 @@ use self::volume_memo::VolumeMemo;
 use super::watermark::{Regression, Watermark, WatermarkLog};
 use super::{
     AT_ONCE, Ask, CallTimes, Instance, Item, Key, Outcome, Pace, ReadFailure, Refusal, Store,
-    Unavailable, Version, Write,
+    Version, Write,
 };
 use crate::failover::flip::{
     FlipRefusal, TenureRefusal, bound, bumped, designated, dropped, flipped, label_committed,
@@ -120,8 +122,9 @@ pub enum StoreError {
     /// An earlier cause withdrew the client, and the client refuses each call before contacting the store.
     /// [`Client::alarm`] names the first withdrawal cause.
     Withdrawn,
-    /// The shard record or replacement receipt names another store instance than the store's, or the read an
-    /// exact-version write conditions on came from another store instance; the client is withdrawn.
+    /// The shard record or replacement receipt names another store instance than the store's, the read an
+    /// exact-version write conditions on came from another store instance, or a read found the store's name on the
+    /// opened instance no longer; the client is withdrawn.
     Namespace,
     /// The log failed to record the raised watermark, and the client is withdrawn. On a write the store may hold
     /// the written value, and the call returns no value or witness.
@@ -257,8 +260,9 @@ pub enum Alarm {
     Checkpoint,
     /// The log failed to record a raised watermark, or a batch unwound.
     Log,
-    /// A shard record or replacement receipt named another store instance than the store's, or the read an
-    /// exact-version write conditioned on came from another store instance.
+    /// A shard record or replacement receipt named another store instance than the store's, the read an exact-version
+    /// write conditioned on came from another store instance, or the store's name stood for the opened instance no
+    /// longer.
     Namespace,
 }
 
@@ -1244,7 +1248,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
                     false => Vec::new().into_iter(),
                 };
                 for &key in group {
-                    let item = items.next().unwrap_or(Err(Unavailable));
+                    let item = items.next().unwrap_or(Err(ReadFailure::Other));
                     if ended {
                         if issued {
                             let _ = client.available(&key, item);
@@ -1328,8 +1332,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         }
         let keys = [Key::Volume(volume), Key::Shard(shard)];
         let mut memo = std::mem::take(&mut self.volumes);
-        let mut items = whole(self.store.read_all(&keys), keys.len()).into_iter();
-        let mut item = || items.next().unwrap_or(Err(Unavailable));
+        let mut items = whole(self.store.read_all_cause(&keys), keys.len()).into_iter();
+        let mut item = || items.next().unwrap_or(Err(ReadFailure::Other));
         let (first, second) = (item(), item());
         let stood = matches!(&first, Ok(Some(item)) if self.mark.reuses(&keys[0], item.version));
         let read = self.taken(keys[0], first, |bytes| memo.decoded(bytes));
@@ -1379,7 +1383,7 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     fn taken<R: Tracked>(
         &mut self,
         key: Key,
-        read: Result<Option<Item>, Unavailable>,
+        read: Result<Option<Item>, ReadFailure>,
         decode: impl FnOnce(Vec<u8>) -> Result<R, CodecError>,
     ) -> Result<(Read<R>, bool), StoreError> {
         let item = self.available(&key, read)?;
@@ -2173,11 +2177,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         self.available(key, read)
     }
 
-    fn sent(&mut self, key: &Key, resends: &mut Resends<'_>) -> Result<Option<Item>, Unavailable> {
+    fn sent(&mut self, key: &Key, resends: &mut Resends<'_>) -> Result<Option<Item>, ReadFailure> {
         let first_us = resends.now_us();
         let mut read = self.store.read_cause(key);
         if read != Err(ReadFailure::Lost) {
-            return read.map_err(|_| Unavailable);
+            return read;
         }
         let second_us = resends.now_us();
         let resent = resends.take(key, first_us.zip(second_us));
@@ -2197,14 +2201,14 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         if read == Err(ReadFailure::Lost) {
             resends.lost(key, resent);
         }
-        read.map_err(|_| Unavailable)
+        read
     }
 
     fn sent_all(
         &mut self,
         keys: &[Key],
         resends: &mut Resends<'_>,
-    ) -> Vec<Result<Option<Item>, Unavailable>> {
+    ) -> Vec<Result<Option<Item>, ReadFailure>> {
         let first_us = resends.now_us();
         let mut read = whole(self.store.read_all_cause(keys), keys.len());
         let second_us = resends.now_us();
@@ -2235,17 +2239,20 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
         for at in (0..read.len()).filter(|&at| lost(&read[at])) {
             resends.lost(&keys[at], again.contains(&at));
         }
-        let read = read.into_iter();
-        read.map(|item| item.map_err(|_| Unavailable)).collect()
+        read
     }
 
     fn available(
         &mut self,
         key: &Key,
-        read: Result<Option<Item>, Unavailable>,
+        read: Result<Option<Item>, ReadFailure>,
     ) -> Result<Option<Item>, StoreError> {
-        read.map_err(|_| {
+        read.map_err(|failure| {
             self.tally.add(key, Tallied::Unavailable);
+            if failure == ReadFailure::Gone {
+                self.withdraw(Alarm::Namespace);
+                return StoreError::Namespace;
+            }
             StoreError::Unavailable
         })
     }
@@ -2363,6 +2370,11 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
             Outcome::NotCommitted(refusal) => {
                 self.tally.add(key, Tallied::Refused);
                 return Err(StoreError::Refused(refusal));
+            }
+            Outcome::Gone => {
+                self.withdraw(Alarm::Namespace);
+                self.tally.add(key, Tallied::Unknown);
+                return Err(StoreError::Unknown);
             }
             Outcome::Committed(_) | Outcome::Unknown => {
                 self.tally.add(key, Tallied::Unknown);

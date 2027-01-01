@@ -11,6 +11,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// on `Instant`, so a clock reading never moves a deadline.
 pub trait Clock {
     fn now(&self) -> SystemTime;
+
+    /// The time since the host booted, its suspended time included, on a clock that never steps back; `None` where
+    /// the read failed.
+    fn boot(&self) -> Option<Duration>;
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -19,6 +23,21 @@ pub struct SystemClock;
 impl Clock for SystemClock {
     fn now(&self) -> SystemTime {
         SystemTime::now()
+    }
+
+    fn boot(&self) -> Option<Duration> {
+        let mut now = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        // SAFETY: `now` is a valid `timespec` the call writes.
+        if unsafe { libc::clock_gettime(libc::CLOCK_BOOTTIME, &mut now) } != 0 {
+            return None;
+        }
+        Some(Duration::new(
+            now.tv_sec.try_into().ok()?,
+            now.tv_nsec.try_into().ok()?,
+        ))
     }
 }
 

@@ -13,6 +13,9 @@
 //!   connection setup.
 //! - THROTTLED-MAY-COMMIT: The class returns [`Outcome::Throttled`] when the store replies that the request exceeds
 //!   its rate limit. The write may have committed.
+//! - ONE-INSTANCE: The class returns [`Outcome::Committed`] for a write on the instance it opened alone. A class whose
+//!   name for the instance can come to stand for another one returns [`Outcome::Gone`] or [`ReadFailure::Gone`] once
+//!   it finds that, and [`Outcome::Unknown`] for a write whose instance it could not show.
 
 use core::num::NonZeroU64;
 
@@ -82,6 +85,9 @@ pub enum Outcome {
     Unknown,
     /// The store replied that the request exceeds its rate limit. The write may have committed.
     Throttled,
+    /// The store's name stands for the opened instance no longer (ONE-INSTANCE). The write may have committed on
+    /// another one.
+    Gone,
 }
 
 /// The largest record value a store class accepts, 400 KiB. The simulated and soak stores accept a value of this
@@ -119,6 +125,8 @@ pub enum ReadFailure {
     Lost,
     /// The store refused the request, or the class gives no cause.
     Other,
+    /// The store's name stands for the opened instance no longer (ONE-INSTANCE).
+    Gone,
 }
 
 /// [`Store::at_once`] defaults to this limit on concurrent requests per [`Store::read_all`] or [`Store::write_all`]
@@ -263,8 +271,7 @@ pub trait Store {
 
     /// The identity of this store instance. The production class returns the identity of the table instance its
     /// exchange read when it was built: one value for the life of one table instance and a different value for every
-    /// other instance, a restored or repointed table included. The holder of a production store rebuilds the store
-    /// when the table name refers to a different instance. The soak store reports one value for its whole class,
+    /// other instance, a restored or repointed table included (ONE-INSTANCE). The soak store reports one value for its whole class,
     /// which tells a soak store from a production table and tells no two store directories apart;
     /// [`Store::instance`] tells those apart. The client writes the store's namespace into each shard record and
     /// withdraws when a shard record names a different namespace.

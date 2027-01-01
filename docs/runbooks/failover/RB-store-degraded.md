@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 102 |
+| Revision | 103 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -638,17 +638,24 @@
 
 ## Store restore
 
-A restored or recreated table gets a new `TableId`. A store client reads the `TableId` once, at its open, as its
-namespace, and addresses the table by name from then on (`crates/kestrike-aws/src/dynamo.rs`, `Table::open`);
+A restored or recreated table gets a new `TableId`. A store client reads the `TableId` at its open, as its
+namespace, addresses the table by name from then on, and counts a write as committed only where the name is shown to
+stand for that table still (`crates/kestrike-aws/src/dynamo.rs`, `Table::open` and ONE-TABLE);
 every shard record keeps the namespace it was created under. Two kinds of process follow:
 
 - A process that opens `{store_table}` after the name was bound to the restored table reads the new `TableId`, and
   its client withdraws under `Namespace` at its first shard-record read.
 - A process that opened `{store_table}` before that keeps the namespace it read (`Table`, same file), and the
-  restored shard records name that same namespace, so its `Namespace` check passes. `Regression` withdraws it only
+  restored shard records name that same namespace, so the check of a record it reads passes. Its client withdraws
+  under `Namespace` all the same, at the first of two events. One is a call that the name answers
+  `ResourceNotFoundException` once a write of the process was acknowledged. The other is its first write that the
+  restored table takes, a takeover compare-and-swap and a coverage page included, or its first read there once it has
+  sent a write. A write that the restored table took stands there; the client reports it unknown and sends nothing
+  more. Until then `Regression` withdraws it only
   at a record that reads below a mark it holds, differs from the mark at the mark's version, or is absent under a
-  mark (`storage/store/watermark.rs`). It reads and writes every other record of the restored table, a takeover
-  compare-and-swap and coverage pages included. A shard record that names no checkpoint where the client adopted one is no `Checkpoint` regression when it is the cold fallback's clear ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): no checkpoint, cut 0 and no suffix, where the adopted checkpoint's capturing session is one a tenure activates (a generation below `2^32 - 1` and a nonzero even epoch `2E`) and the record's `E` is above that `E`. The client keeps the adopted checkpoint as its floor, so an older checkpoint, or the adopted one under another slot or unit count, still withdraws it. This admission is in a build whose `Watermark::check_checkpoint` asks `cleared`; no record format and no watermark format carries it. A store client of an earlier artifact that adopted a checkpoint at the record's generation reads the cleared record as a `Checkpoint` regression and withdraws. [RB-rollback](RB-rollback.md) states the order of builds that follows.
+  mark (`storage/store/watermark.rs`), and it reads every other record of the restored table. A process that only
+  reads, as the reconciler's service does, meets neither event. A client of a build without ONE-TABLE, a rule that no
+  record format and no watermark format carries, goes on writing. A shard record that names no checkpoint where the client adopted one is no `Checkpoint` regression when it is the cold fallback's clear ([RB-blocker](RB-blocker.md#the-cold-fallback-behind-an-unloadable-warm-load)): no checkpoint, cut 0 and no suffix, where the adopted checkpoint's capturing session is one a tenure activates (a generation below `2^32 - 1` and a nonzero even epoch `2E`) and the record's `E` is above that `E`. The client keeps the adopted checkpoint as its floor, so an older checkpoint, or the adopted one under another slot or unit count, still withdraws it. This admission is in a build whose `Watermark::check_checkpoint` asks `cleared`; no record format and no watermark format carries it. A store client of an earlier artifact that adopted a checkpoint at the record's generation reads the cleared record as a `Checkpoint` regression and withdraws. [RB-rollback](RB-rollback.md) states the order of builds that follows.
 
 A table that went back under an unchanged `TableId` withdraws a client the same way, under `Regression`, at the
 first such record it reads. A process that holds no mark above a regressed record keeps reading and writing it,
@@ -1181,8 +1188,10 @@ them.
     withdrew or stayed admitted. A `TableId` that step R1 read after the event shows nothing about a rebind.
 - **Action:** escalate to `{escalation_store}` and `{escalation_owner}` with that statement and the alarms. Send
   step R1's fields and the run start times if step R1 ran, and the store guide's step G1 evidence for a
-  `withdrawn-regression` page. For "not shown closed", say that a process that opened the name reads and writes
-  every record it holds no mark above, a takeover compare-and-swap included. Where the store changed before step
+  `withdrawn-regression` page. For "not shown closed", say that a process that opened the name reads
+  every record it holds no mark above, that its first write on the restored table can stand there unacknowledged, and
+  that a process of a build without ONE-TABLE ([Store restore](#store-restore)) goes on writing, a takeover
+  compare-and-swap included. Where the store changed before step
   R2's last stop, read each shard record's `ver` after that stop
   ([reading a store record](README.md#reading-a-store-record)) and send it with the escalation. Reopen the fleet on
   the restored table: `TBD - BLOCKS EXECUTION` (no reopen step is defined).

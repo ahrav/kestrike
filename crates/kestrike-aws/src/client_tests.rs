@@ -248,6 +248,10 @@ impl Clock for Sleepy {
         }
         origin()
     }
+
+    fn boot(&self) -> Option<Duration> {
+        None
+    }
 }
 
 #[test]
