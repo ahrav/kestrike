@@ -130,6 +130,7 @@ configuration value would size two deadlines. It would not spare the second
 asking either: a port whose stop fails asks inside that stop under
 whichever watch stands over it.
 
+<!-- figures: bound -->
 **The deadline.** The value now has to stand above what a right release
 takes from its first stage on. The figures here are sums of the pauses that
 the source's constants ask for on a named road. They are no readings of a
