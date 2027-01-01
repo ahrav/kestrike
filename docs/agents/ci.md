@@ -1328,6 +1328,11 @@ switch in the shared queue. Use the full gate for any doubt about the
 files, the profile or a worker. Keep the review, scan, hold, source push
 and publication rules for both gates.
 
+[Publishing first](#publishing-first) is the wider form: a ten-minute
+check before publication, the full gate behind it, and a revert on a
+failure. It replaces the short gate for each class that the build lead
+enables there.
+
 #### Choosing the gate
 
 A short batch has one to eight clean two-parent merges. Check each merge
@@ -1629,6 +1634,103 @@ failures or holds and fewer than three pending. Advance
 [the verified branch](#the-verified-branch) in order through full passes.
 A repair can cover a failed batch only with that recorded resolution.
 A later pass alone cannot clear an earlier failure or a gap.
+
+#### Publishing first
+
+Publish a batch behind the quick check and run the full gate on the
+published tip. A batch takes the full gate first when it changes any of
+these:
+
+- a frozen path
+- a rule or program that controls a gate, the push lock, the publisher's
+  choice of branch or the advance of `verified`, and every file under
+  `.github/`
+- a file in the GenMC row of
+  [the table of readers](#sources-read-from-another-crate), whose own run
+  neither gate holds
+- a class that the build lead has not enabled
+
+There are two classes: the sources under `crates/kestrike/src/storage/` and
+`crates/kestrike/src/failover/`, and every other path. The table of classes
+by path, the search for readers, and the limits on deletions, renames and
+binaries belong to the short gate and do not apply here. The full gate runs
+each deferred reader minutes later, and a failure is reverted.
+
+**The quick check** runs on the exact tip to be published:
+
+- the [checks of each merge](#a-landing-gate-outside-the-workflow) and the
+  batch check for Python
+- the `comment-policy` script commands, `rustfmt`, the atomic-site census
+  and the Verus trust inventory
+- Clippy on all targets of the workspace
+- the filters under [Running the checks](#running-the-checks) and
+  [Whole-tree scans](#whole-tree-scans)
+- for a batch that changes `crates/kestrike-tools/`, the tests of the
+  changed modules there
+
+The author's own run of the changed modules' tests on the reviewed head
+stays required. Hold the quick check to ten minutes from its start to its
+result. When the median of the last twenty runs is above that, move its
+slowest command behind publication and record which one.
+
+**Before the switch,** the build lead records all of these in the shared
+queue, for each class on its own:
+
+- Ten quick checks on gate hosts, with a median of ten minutes or less.
+- Every full gate failure of the last seven days, as a failure by chance or
+  a real one. For each real one, state whether the quick check refuses the
+  same tree. Fewer than one batch in fifty had a real failure that the
+  quick check passes.
+- One rehearsal of the [revert](#reverting-a-failed-batch) on a scratch
+  branch, from the failure to the passing quick check.
+- Every reader that builds or deploys from this repository takes `verified`
+  and not `main`.
+
+Take a class back to the full gate first when more than two of its last
+hundred batches were reverted. Keep it there until the cause is repaired.
+
+The reservation of a full worker, the locked push and the limit of three
+pending results under
+[Publishing and catching up](#publishing-and-catching-up) hold here too.
+
+#### Reverting a failed batch
+
+This replaces the hold for a repair when a batch that was published first
+fails its full gate. The driver does it and waits for nobody.
+
+1. Stop ordinary pushes and keep the first record.
+2. If the only failure is a known intermittent test, repeat it as
+   [above](#publishing-and-catching-up). On a pass, go on.
+3. Otherwise repeat each failed command once, alone. If they all pass, open
+   an issue for each failed case that has none and run the full gate again on
+   the same tip. The batch counts as pending again and pushes resume. If
+   that gate fails on any case, go to step 4.
+4. Run the failing command on the base of the batch and on each of its
+   merges, side by side on the free hosts. If the base fails, the batch is
+   not the cause: keep the hold and find the cause as
+   [above](#publishing-and-catching-up). Otherwise the first merge that fails
+   is the one to revert. If none is named in fifteen minutes, revert every
+   merge of the batch.
+5. On the tip of `main` run `git revert -m 1` on the merge, and on each later
+   merge that depends on it, newest first. If a revert conflicts, start again
+   from the tip and revert every merge down to the faulty one, newest first.
+   That gives back the tree from before it. The driver then lands the good
+   merges among them again, by reverting their reverts in the next batch.
+6. Run the quick check and the command that failed on the reverted tip,
+   with two differences. Run `bash scripts/tool.sh verify-receipts admit`
+   without `--base` for a revert: with a base it refuses an invariant that
+   goes back to its earlier text, since no new row names it. Where the scan
+   for weakened tests names a test that the faulty merge added, put its
+   `Weakens-Test` line into the revert's commit message. Publish the tip
+   ahead of the queue through the push lock. It needs no review, since it
+   only takes changes back.
+7. Resume ordinary pushes once the revert is on `main`. Run the full gate on
+   its tip. Its pass is the recorded resolution for the failed batch, and
+   `verified` moves to that tip.
+8. Tell the author. To land the change again, branch from `main`, revert the
+   revert and add the repair in a new pull request. Merging the old branch
+   again brings nothing back, since its commits are in the history of `main`.
+   That pull request takes the full gate first.
 
 #### The runs behind a failed batch
 
