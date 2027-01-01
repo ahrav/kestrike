@@ -9040,10 +9040,15 @@ fn a_second_opening_after_a_publish_at_the_last_cut_refuses_spent_and_keeps_the_
             "premise: {write:?}: the Publish drops the tenure's suffix"
         );
         let state = || {
-            let head = attached.with_suffix(|log| log.head());
-            (record_state(&store, shard()), log_state(&attached), head)
+            let cursors = attached.with_suffix(|log| (log.head(), log.durable(), log.queued()));
+            (record_state(&store, shard()), log_state(&attached), cursors)
         };
         let before = state();
+        assert_eq!(
+            before.2.map(|(head, durable, _)| (head, durable)),
+            Ok((end, end)),
+            "premise: {write:?}: the last block is written and retired"
+        );
         let (again, decided) = open_suffix_under_refused_bounds(
             &mut host,
             &mut possible,

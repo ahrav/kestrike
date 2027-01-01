@@ -1055,7 +1055,14 @@ fn an_edged_hold_writes_its_edges_beside_the_one_inner_reference_that_lies_insid
     let job = tail.hold_inner().unwrap();
     let mut back = unsafe { tail.hold_edged(0) }.unwrap();
     assert!(!back.pad_back(), "the front's hold stands");
-    drop(front);
+    drop((front, job));
+    let past = buffer.source(8192..8393).unwrap().hold_inner().unwrap();
+    assert!(
+        !back.pad_back() && buffer.bytes()[8392] == 0xEE,
+        "an inner reference that ends inside the padding"
+    );
+    drop(past);
+    let job = tail.hold_inner().unwrap();
     assert!(back.pad_back(), "the hold and the inner reference");
     assert_eq!(back.span(), (8192, 4096));
     drop((back, job));
