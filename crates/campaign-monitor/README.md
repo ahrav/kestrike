@@ -86,9 +86,10 @@ failed), `simulator` (the worker or replay disagrees with itself),
 `campaign` (supervisor records), `host` (cgroups, watchdog, disk), or
 `chaos` (controller interruptions).
 
-`campaign calibrate` runs faulty controls that have to fail. That a control
-ended `unsuccessful` is no warning, whether it failed as declared or in
-another way: the verdict that `calibrate` prints says which.
+`campaign calibrate` runs faulty controls that have to fail, so that one
+ended `unsuccessful` is no warning here. That holds as well for a control
+that failed in another way than it declares: the verdict of `calibrate`
+names it, and the monitor does not.
 
 The warning that jobs are unsettled and no controller runs reads the same
 for a queue that nobody started and for one that a limit of `dispatch`
@@ -154,9 +155,8 @@ Findings.
    `campaign triage --state … --cgroup-root "${CAMPAIGN_CGROUP_ROOT:?}" --from-run <id> --step replay`.
 3. Run it in the delegated shell on the campaign host once `dispatch` has
    exited; `triage` needs the state directory's lock.
-4. Record the decision with the `dispose` command the pane shows. A group of
-   any kind is a critical signal until each of its findings is disposed
-   `resolved`.
+4. Record the decision with the `dispose` command the pane shows. A group is
+   a critical signal until each of its findings is disposed `resolved`.
 
 ## Scripted checks
 
