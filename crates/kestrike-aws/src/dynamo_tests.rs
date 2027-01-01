@@ -80,6 +80,7 @@ fn table_at<W: Wire>(wire: W, host: &str, deadline: Duration) -> Table<W, Manual
         opened: Instant::now(),
         asked: None,
         calls: super::Calls::NONE,
+        missed: false,
     }
 }
 
@@ -2146,6 +2147,7 @@ fn a_put_item_whose_credential_refresh_fails_reads_not_sent_with_no_send() {
             opened: Instant::now(),
             asked: None,
             calls: super::Calls::NONE,
+            missed: false,
         };
         (table, sends)
     };

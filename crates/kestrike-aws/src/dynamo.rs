@@ -63,10 +63,11 @@
 //!   may lag, by less than that same time. Every other description
 //!   makes the success a `Fault::Transport`, since a write may have
 //!   committed. One that names another table also gives the `Table` that
-//!   table's ID as its namespace: no write of the `Table` counts from then
-//!   on, its reads go through, and the store client withdraws under
-//!   NAMESPACE at the next shard record it reads and ahead of its next
-//!   exact-version write. Both calls run under the deadline of the first.
+//!   table's ID as its namespace: from then on the `Table` sends nothing and
+//!   refuses each read and each write, and the store client withdraws under
+//!   NAMESPACE at its next call. Both calls run under the deadline of the
+//!   first. A `Table` that has sent no write and read no such answer asks for
+//!   no description: it finds another table at its first write alone.
 
 use std::fmt;
 use std::io;
@@ -111,7 +112,7 @@ const FIXED_BYTES: usize = 11 + 11 + 16;
 
 const CALL_BYTES: usize = AT_ONCE * ITEM_LIMIT;
 
-/// The code of a write `Table` rejects before sending.
+/// The code of a write `Table` rejects before sending, and of each call once its name was found on another table.
 const REFUSED: &str = "ValidationException";
 
 /// How long a call that the opened table served vouches for the table's name (ONE-TABLE). It is longer than the
@@ -139,6 +140,8 @@ pub struct Table<W, C = SystemClock> {
     calls: Calls,
     /// The boot time at the start of the last call known to be served by the opened table.
     stood: Option<Duration>,
+    /// A call read that no active table has the name, and none was shown to be served by the opened table since.
+    missed: bool,
 }
 
 const MINUTE_US: u64 = 60_000_000;
@@ -365,6 +368,7 @@ impl<W: Wire, C: Clock> Table<W, C> {
             asked: None,
             calls: Calls::NONE,
             stood: None,
+            missed: false,
         })
     }
 
@@ -383,19 +387,24 @@ impl<W: Wire, C: Clock> Table<W, C> {
 
 impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     fn get(&mut self, key: &str) -> Result<Option<Item>, Fault> {
+        let boot = self.begins()?;
         let body = self.key_body(key);
-        let (start, boot) = (Instant::now(), self.client.boot());
+        let start = Instant::now();
         let deadline = self.client.deadline_from_now();
         let sent = self.client.send(&get_call(&body));
         self.ended(start);
         let mut read = [got(&self.faults, sent, key)];
-        self.reads(boot, deadline, &mut read);
+        self.stands(boot, deadline, &mut read);
         let [read] = read;
         read
     }
 
     fn get_all(&mut self, keys: &[String]) -> Vec<Result<Option<Item>, Fault>> {
-        let (boot, deadline) = (self.client.boot(), self.client.deadline_from_now());
+        let boot = match self.begins() {
+            Ok(boot) => boot,
+            Err(refused) => return vec![Err(refused); keys.len()],
+        };
+        let deadline = self.client.deadline_from_now();
         let mut read = Vec::with_capacity(keys.len());
         for group in keys.chunks(IDLE_CONNECTIONS) {
             let bodies: Vec<_> = group.iter().map(|key| self.key_body(key)).collect();
@@ -409,7 +418,7 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
                 None => Err(Fault::Transport),
             }));
         }
-        self.reads(boot, deadline, &mut read);
+        self.stands(boot, deadline, &mut read);
         read
     }
 
@@ -417,8 +426,9 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     /// value budget, or that finds every write-ID count used returns
     /// `Fault::Error("ValidationException")` without sending.
     fn write(&mut self, key: &str, write: &Write) -> Result<Version, Fault> {
+        let boot = self.begins()?;
         let (_, body) = self.put(key, write, OLD_ITEM)?;
-        let (start, boot) = (Instant::now(), self.client.boot());
+        let start = Instant::now();
         let deadline = self.client.deadline_from_now();
         let sent = self.client.send(&put_call(&body));
         self.ended(start);
@@ -429,7 +439,11 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
     }
 
     fn write_all(&mut self, writes: &[(String, &Write)]) -> Vec<Result<Version, Fault>> {
-        let (boot, deadline) = (self.client.boot(), self.client.deadline_from_now());
+        let boot = match self.begins() {
+            Ok(boot) => boot,
+            Err(refused) => return vec![Err(refused); writes.len()],
+        };
+        let deadline = self.client.deadline_from_now();
         let mut written = self.write_groups(writes);
         self.stands(boot, deadline, &mut written);
         written
@@ -444,7 +458,11 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
         writes: &[(String, &Write)],
         ask: Ask,
     ) -> (Vec<Result<Version, Fault>>, Pace) {
-        let (start, boot) = (Instant::now(), self.client.boot());
+        let boot = match self.begins() {
+            Ok(boot) => boot,
+            Err(refused) => return (vec![Err(refused); writes.len()], Pace::Slow),
+        };
+        let start = Instant::now();
         let full = self.client.deadline_from_now();
         let saved = self.asked.take().filter(|_| ask == Ask::Rest);
         let lead = match ask {
@@ -527,21 +545,18 @@ impl<W: Wire, C: Clock> Exchange for Table<W, C> {
 }
 
 impl<W: Wire, C: Clock> Table<W, C> {
-    /// A `Table` that sent no write has none to find in a read, and behind another namespace the store client judges
-    /// what a read returns.
-    fn reads<T>(
-        &mut self,
-        boot: Option<Duration>,
-        deadline: Instant,
-        results: &mut [Result<T, Fault>],
-    ) {
-        if self.writes > 0 && self.namespace == self.table {
-            self.stands(boot, deadline, results);
+    /// The boot time at which a call begins, for `stands` behind its replies, or the refusal of every call once the
+    /// name was found on another table (ONE-TABLE).
+    fn begins(&self) -> Result<Option<Duration>, Fault> {
+        if self.namespace != self.table {
+            return Err(Fault::Error(REFUSED.to_owned()));
         }
+        Ok(self.client.boot())
     }
 
     /// Keeps the successes of a call that began at `boot` only where the name is shown to stand for the opened table
-    /// behind them (ONE-TABLE). Only a call so shown moves `stood`.
+    /// behind them (ONE-TABLE). Only a call so shown moves `stood`. A `Table` that sent no write asks for a
+    /// description only where it read that no table has the name.
     fn stands<T>(
         &mut self,
         boot: Option<Duration>,
@@ -550,8 +565,10 @@ impl<W: Wire, C: Clock> Table<W, C> {
     ) {
         if results.iter().any(absent) {
             self.stood = None;
+            self.missed = true;
         }
-        if !results.iter().any(Result::is_ok) {
+        let asks = self.writes > 0 || self.missed;
+        if !asks || !results.iter().any(Result::is_ok) {
             return;
         }
         let within = (self.stood.zip(self.client.boot()))
@@ -566,12 +583,13 @@ impl<W: Wire, C: Clock> Table<W, C> {
         let described = describe(&mut self.client, &request, deadline);
         self.ended(start);
         match described.map(|reply| reply.get("Table").and_then(table_id)) {
-            Ok(Some(named)) if [named, self.namespace] == [self.table; 2] => {
+            Ok(Some(named)) if named == self.table => {
                 self.stood = boot;
+                self.missed = false;
                 return;
             }
-            Ok(Some(named)) if named != self.table => self.namespace = named,
-            Ok(_) => {}
+            Ok(Some(named)) => self.namespace = named,
+            Ok(None) => {}
             Err(failure) => drop(self.faults.noted(failure)),
         }
         for result in results.iter_mut().filter(|result| result.is_ok()) {

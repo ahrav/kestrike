@@ -4,11 +4,11 @@
 
 use std::time::Duration;
 
-use kestrike::failover::records::ShardRecord;
+use kestrike::failover::records::{CoveragePage, ShardRecord};
 use kestrike::net::ownership::Shard;
 use kestrike::storage::store::dynamo::{Dynamo, Exchange, Fault};
 use kestrike::storage::store::{
-    Alarm, Bumped, Client as StoreClient, Key, Read, StoreError, Write,
+    Alarm, Ask, Bumped, Client as StoreClient, Item, Key, Read, StoreError, Version, Write,
 };
 
 use super::{DEADLINE, Log, NAME, coded, lost, metadata_address, record};
@@ -54,11 +54,15 @@ impl Site {
         site
     }
 
-    fn open(&self, log: &Log) -> Handle {
+    fn table(&self) -> Table<FakeTable, Manual> {
         let role = warmed(metadata_address(), &self.clock);
         let config = Config::new(service(DEADLINE), "us-east-1").unwrap();
         let client = crate::Client::new(config, self.name.clone(), role, self.clock.clone());
-        StoreClient::open(Dynamo(Table::open(client, NAME).unwrap()), log.clone()).unwrap()
+        Table::open(client, NAME).unwrap()
+    }
+
+    fn open(&self, log: &Log) -> Handle {
+        StoreClient::open(Dynamo(self.table()), log.clone()).unwrap()
     }
 
     fn pass(&self, time: Duration) {
@@ -86,6 +90,19 @@ fn read(handle: &mut Handle, shard: u32) -> Result<Read<ShardRecord>, StoreError
 fn bump(handle: &mut Handle, shard: u32) -> Result<Bumped, StoreError> {
     let read = read(handle, shard)?;
     handle.bump(&read)
+}
+
+fn page(handle: &mut Handle, shard: u32) -> Result<Read<CoveragePage>, StoreError> {
+    handle.read(Key::Page(of(shard), 0))
+}
+
+/// The page of `read` under the next fence.
+fn fenced(read: &Read<CoveragePage>) -> CoveragePage {
+    let page = read.value().clone();
+    CoveragePage {
+        fence: page.fence + 1,
+        ..page
+    }
 }
 
 /// The next shard record that the client reads names the store instance as its alarm. Behind that the client answers
@@ -120,23 +137,160 @@ fn a_handle_of_the_lost_table_acknowledges_no_write_on_the_restored_one() {
     stopped(&site, &mut former);
 }
 
+/// A call sends the exact writes of version 1 or the reads of its keys, and answers with the versions it names.
+type Call = fn(&mut Table<FakeTable, Manual>, &[String]) -> Vec<Result<u64, Fault>>;
+
+fn exact(keys: &[String]) -> Vec<(String, Write)> {
+    let expect = Version::FIRST;
+    let write = |key: &String| {
+        (
+            key.clone(),
+            Write::Exact {
+                expect,
+                value: vec![2],
+            },
+        )
+    };
+    keys.iter().map(write).collect()
+}
+
+fn asked(
+    table: &mut Table<FakeTable, Manual>,
+    keys: &[String],
+    ask: Ask,
+) -> Vec<Result<u64, Fault>> {
+    let writes = exact(keys);
+    let writes: Vec<_> = writes
+        .iter()
+        .map(|(key, write)| (key.clone(), write))
+        .collect();
+    versions(table.write_asked(&writes, ask).0)
+}
+
+fn versions(written: Vec<Result<Version, Fault>>) -> Vec<Result<u64, Fault>> {
+    written
+        .into_iter()
+        .map(|version| version.map(Version::get))
+        .collect()
+}
+
+fn rows(read: Vec<Result<Option<Item>, Fault>>) -> Vec<Result<u64, Fault>> {
+    let version = |item: Option<Item>| item.map_or(0, |item| item.version.get());
+    read.into_iter().map(|item| item.map(version)).collect()
+}
+
+/// Each call that `Table` sends requests for, with the version it answers on the opened table.
+const CALLS: [(&str, u64, Call); 8] = [
+    ("get", 1, |table, keys| rows(vec![table.get(&keys[0])])),
+    ("get_all", 1, |table, keys| rows(table.get_all(keys))),
+    ("a create", 1, |table, keys| {
+        let absent = format!("{}#absent", keys[0]);
+        versions(vec![table.write(&absent, &Write::Create(vec![1]))])
+    }),
+    ("an exact write", 2, |table, keys| {
+        versions(vec![table.write(&keys[0], &exact(keys)[0].1)])
+    }),
+    ("write_all", 2, |table, keys| {
+        let writes = exact(keys);
+        let writes: Vec<_> = writes
+            .iter()
+            .map(|(key, write)| (key.clone(), write))
+            .collect();
+        versions(table.write_all(&writes))
+    }),
+    ("a short ask", 2, |table, keys| {
+        asked(table, keys, Ask::Short)
+    }),
+    ("the rest of an ask", 2, |table, keys| {
+        asked(table, keys, Ask::Rest)
+    }),
+    ("a full ask", 2, |table, keys| asked(table, keys, Ask::Full)),
+];
+
+/// The description that names another table comes back behind a call, within the next one and ahead of the third.
 #[test]
-fn no_write_counts_once_the_name_was_found_on_another_table() {
-    let site = Site::new();
-    let role = warmed(metadata_address(), &site.clock);
-    let config = Config::new(service(DEADLINE), "us-east-1").unwrap();
-    let client = crate::Client::new(config, site.name.clone(), role, site.clock.clone());
-    let mut table = Table::open(client, NAME).unwrap();
-    let create = Write::Create(vec![7]);
-    table.write("page#9#0", &create).unwrap();
-    site.restored(&site.name.backup());
-    let lagging = Described::Lagging(Some(TABLE_ID.to_owned()));
-    for (key, described) in [("page#9#1", Described::Bound), ("page#9#2", lagging)] {
-        site.name.describe(described);
-        assert_eq!(table.write(key, &create), Err(Fault::Transport), "{key}");
-        let both = [(key.replace('9', "5"), &create)];
-        assert_eq!(table.write_all(&both), [Err(Fault::Transport)], "{key}");
+fn each_call_counts_ahead_of_the_change_of_tables_and_is_refused_from_then_on() {
+    let refused = Fault::Error("ValidationException".to_owned());
+    for (name, version, call) in CALLS {
+        for key in [
+            "shard#7",
+            "volume#vol-0a",
+            "page#7#0",
+            "standbys#1",
+            "replacement#7",
+        ] {
+            let site = Site::new();
+            let keys = [key.to_owned(), "page#9#9".to_owned()];
+            for (key, wid) in keys.iter().zip([[1; 16], [2; 16]]) {
+                site.name.seed(key, 1, &[1], wid);
+            }
+            let backup = site.name.backup();
+            let mut table = site.table();
+            table.write("page#9#0", &Write::Create(vec![1])).unwrap();
+            let all = |answer: &[Result<u64, Fault>], want: Result<u64, Fault>| {
+                assert!(!answer.is_empty(), "{name} {key}");
+                assert!(
+                    answer.iter().all(|one| *one == want),
+                    "{name} {key}: {answer:?} {want:?}"
+                );
+            };
+            all(&call(&mut table, &keys), Ok(version));
+            site.restored(&backup);
+            all(&call(&mut table, &keys), Err(Fault::Transport));
+            let lagging = Described::Lagging(Some(TABLE_ID.to_owned()));
+            for described in [Described::Bound, lagging] {
+                site.name.describe(described);
+                let (sent, commits) = (site.name.requests().len(), site.name.commits());
+                let answer = call(&mut table, &keys);
+                assert_eq!(
+                    site.name.commits(),
+                    commits,
+                    "{name} {key}: a write on the other table"
+                );
+                all(&answer, Err(refused.clone()));
+                assert_eq!(site.name.requests().len(), sent, "{name} {key}");
+            }
+        }
     }
+}
+
+#[test]
+fn a_handle_that_found_another_table_takes_no_page_of_it_and_writes_none_there() {
+    let site = Site::new();
+    let mut former = site.open(&Log::default());
+    let held = page(&mut former, 7).unwrap();
+    let held = former.replace(&held, fenced(&held)).unwrap();
+    site.restored(&site.name.backup());
+    let mut present = site.open(&Log::default());
+    let theirs = page(&mut present, 7).unwrap();
+    present.replace(&theirs, fenced(&theirs)).unwrap();
+    assert_eq!(page(&mut former, 7).err(), Some(StoreError::Unavailable));
+    let (sent, commits) = (site.name.requests().len(), site.name.commits());
+    let taken = page(&mut former, 7);
+    if let Ok(taken) = &taken {
+        let _ = former.replace(taken, fenced(taken));
+    }
+    assert_eq!(site.name.commits(), commits, "a write on the other table");
+    assert_eq!(taken.err(), Some(StoreError::Namespace));
+    assert_eq!(site.name.requests().len(), sent);
+    let over = former.replace(&held, fenced(&held)).err();
+    assert_eq!(over, Some(StoreError::Withdrawn));
+    stopped(&site, &mut former);
+}
+
+#[test]
+fn a_handle_that_only_reads_takes_no_row_of_a_table_that_came_behind_a_gap_it_read() {
+    let site = Site::new();
+    let mut reader = site.open(&Log::default());
+    page(&mut reader, 7).unwrap();
+    let backup = site.name.backup();
+    site.name.delete();
+    assert_eq!(page(&mut reader, 7).err(), Some(StoreError::Unavailable));
+    site.pass(MINUTE);
+    site.name.restore(&backup, RESTORED_ID);
+    assert_eq!(page(&mut reader, 7).err(), Some(StoreError::Unavailable));
+    assert_eq!(page(&mut reader, 7).err(), Some(StoreError::Namespace));
+    stopped(&site, &mut reader);
 }
 
 #[test]
@@ -398,7 +552,7 @@ fn random_histories_of_one_name_acknowledge_writes_on_the_opened_table_alone() {
         let now = || site.clock.boot().unwrap();
         let mut names = Names(vec![(Duration::ZERO, site.name.bound())]);
         let (mut backup, mut rows) = (site.name.backup(), site.name.backup());
-        // A handle, the table it opened and whether it has written.
+        // A handle, the table it opened and whether it has written or read that no table has the name.
         let open = || (site.open(&Log::default()), site.name.bound(), false);
         let mut handles = [open(), open()];
         for step in 0..60 {
@@ -406,24 +560,27 @@ fn random_histories_of_one_name_acknowledge_writes_on_the_opened_table_alone() {
             site.name.describe(Described::Lagging(told));
             let at = usize::from(draw(2) == 1);
             let shard = 7 + u32::from(draw(2) == 1);
-            let (handle, opened, wrote) = &mut handles[at];
+            let (handle, opened, asks) = &mut handles[at];
             match draw(12) {
                 0..=4 => {
-                    let held = read(handle, shard);
-                    if *wrote && held.is_ok() {
+                    let (held, written) = if draw(2) == 1 {
+                        let held = page(handle, shard);
+                        let write = |held| handle.replace(held, fenced(held)).is_ok();
+                        (held.is_ok(), held.as_ref().is_ok_and(write))
+                    } else {
+                        let held = read(handle, shard);
+                        let write = |held| handle.bump(held).is_ok();
+                        (held.is_ok(), held.as_ref().is_ok_and(write))
+                    };
+                    if (*asks && held) || written {
                         assert_eq!(site.name.bound(), *opened, "seed {seed}, step {step}");
                     }
-                    if let Ok(held) = held {
-                        *wrote = true;
-                        if handle.bump(&held).is_ok() {
-                            acknowledged += 1;
-                            assert_eq!(site.name.bound(), *opened, "seed {seed}, step {step}");
-                        }
-                    }
+                    acknowledged += u32::from(written);
+                    *asks |= held || site.name.bound().is_none();
                 }
                 5 | 6 => {
                     if let Ok(held) = read(handle, shard) {
-                        *wrote = true;
+                        *asks = true;
                         let answer = [coded(400, TABLE_THROTTLED), lost()];
                         site.name.plant(answer[usize::from(draw(2) == 1)].clone());
                         assert_eq!(handle.bump(&held).err(), Some(StoreError::Unknown));
@@ -517,4 +674,40 @@ fn limit_a_description_that_lags_a_whole_restore_lets_a_silent_handle_write_on_t
         .describe(Described::Lagging(Some(TABLE_ID.to_owned())));
     assert!(bump(&mut former, 8).is_ok());
     assert_eq!(site.name.bound().as_deref(), Some(RESTORED_ID));
+}
+
+#[test]
+fn a_handle_that_only_reads_asks_for_one_description_behind_a_gap_and_for_none_otherwise() {
+    let site = Site::new();
+    let mut reader = site.open(&Log::default());
+    let at_the_open = descriptions(&site);
+    let slow = |reader: &mut Handle| {
+        for _ in 0..5 {
+            site.pass(MINUTE);
+            page(reader, 7).unwrap();
+        }
+    };
+    slow(&mut reader);
+    assert_eq!(descriptions(&site), at_the_open);
+    let rows = site.name.backup();
+    site.name.delete();
+    assert_eq!(page(&mut reader, 7).err(), Some(StoreError::Unavailable));
+    site.name.restore(&rows, TABLE_ID);
+    slow(&mut reader);
+    assert_eq!(descriptions(&site), at_the_open + 1);
+}
+
+/// A handle that sent no write and read no gap asks for no description, so nothing shows it the other table.
+#[test]
+fn limit_a_handle_that_sent_no_write_and_read_no_gap_reads_the_restored_table() {
+    let site = Site::new();
+    let mut reader = site.open(&Log::default());
+    page(&mut reader, 7).unwrap();
+    site.restored(&site.name.backup());
+    let taken = page(&mut reader, 7).unwrap();
+    assert_eq!(site.name.bound().as_deref(), Some(RESTORED_ID));
+    // Its first write finds the other table, and nothing of the handle counts from then on.
+    let written = reader.replace(&taken, fenced(&taken)).err();
+    assert_eq!(written, Some(StoreError::Unknown));
+    stopped(&site, &mut reader);
 }
