@@ -4119,10 +4119,21 @@ fn a_second_reuse_behind_one_start_exits_2_sends_nothing_and_changes_no_entry() 
         };
         // The reservation alone is taken away, and the record that stands beside it stays.
         let unmarked = || std::fs::remove_file(dir.join(record_name("reuse-attempt", 2))).unwrap();
+        // Whether the reservation of start 2 stands. Each pass that sent leaves it, and the case holds that
+        // ahead of each line that takes the reservation away.
+        let marked = || entries(dir).contains_key(&record_name("reuse-attempt", 2));
         let (first, again) = (run(None), run(None));
+        assert!(
+            marked(),
+            "the first reuse behind start 2 left its reservation beside its record"
+        );
         unreserved(dir, 2);
         let (met, kept) = (run(Some(key)), run(None));
         let judged = check_with(exercise, None, 2);
+        assert!(
+            marked(),
+            "the reuse that met other bytes left its reservation beside its record"
+        );
         // The record of the hit with no reservation beside it: the record ends the attempt.
         unmarked();
         let standing = run(None);
