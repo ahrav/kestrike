@@ -73,6 +73,11 @@
  *   boot nonce at the next epoch of its tenure, and the owner serves on.
  * - `spent`: the serving endpoint's row holds no session from here on, as
  *   one whose send sequence was spent, and the owner serves on.
+ * - `cold`: the owner at the serving endpoint keeps none of the objects it
+ *   held, as one that was started again over an empty store, and keeps
+ *   what is put from here on. Its row stands as it stood: the act `moved`
+ *   beside it activates the successor's session inside the next put that
+ *   publishes.
  * - `moved`: a session is activated at the serving endpoint between the
  *   submit of the next put that publishes and its completion's read.
  * - `puts:<endings>`: the endings of the puts from here on, a comma apart,
@@ -307,6 +312,8 @@ static void owner_acted(void)
 				      row->tenure_epoch + 1);
 		} else if (strcmp(word, "spent") == 0) {
 			owner_unsessioned(owner.serving, KESTRIKE_SESSION_ACTIVE);
+		} else if (strcmp(word, "cold") == 0) {
+			owner.objects = 0;
 		} else if (strcmp(word, "moved") == 0) {
 			owner.moving = 1;
 		} else if (strncmp(word, "puts:", 5) == 0) {

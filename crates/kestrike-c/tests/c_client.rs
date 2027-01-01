@@ -16,8 +16,8 @@
 //! contained. The two peers' case reads from the stand-in what the start of
 //! a line with a second `--peer` was given, and the peers' fact's case asks
 //! a `serve` over the stand-in its `status` and reads the rows the
-//! stand-in's script gives. The exercise's case, the sessions' case and the
-//! put's case run
+//! stand-in's script gives. The exercise's case, the sessions' case, the
+//! put's case and the unread session's case run
 //! the request steps over the stand-in's scripted owner, which keeps what a
 //! put published and takes an owner change between two lines, and the
 //! exercise's case has the hosted program's `check requests` read the
@@ -1873,6 +1873,103 @@ mod program {
             act("!spent puts:published"),
             said(put(7, 1000), "ok put=107.9:Published us=1000 attempts=1"),
             said("status".to_owned(), &status),
+        ];
+        replied(&scene, &script);
+        fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
+    }
+
+    /// A put that was published under a session the step did not read is
+    /// put again, and an attempt that published stands ahead of each later
+    /// one that did not, over the stand-in's scripted owner in one `serve`
+    /// of two peers, each reply written by hand as in the exercise's case.
+    ///
+    /// The road: the fill and a first put; the owner at endpoint 0 is
+    /// started again over an empty store, and its successor's session is
+    /// activated between the second put's read of the rows ahead of its
+    /// submit and that put's completion. The stand-in's acts `cold` and
+    /// `moved` give the two together. The successor publishes the put, and
+    /// the step's two reads of the row differ: the read ahead holds boot 1
+    /// of the owner boot nonce at the tenure 1.8, the read behind boot 2
+    /// at 1.9. The limit of 1 s leaves time, so the step rests 5 ms and
+    /// puts the object again; the second attempt holds the successor's
+    /// session at both reads, and the reply counts `attempts=2`. The start
+    /// so sees the owner change. The `get` behind the put passes the
+    /// successor's five misses, of the fill set and of the first put, and
+    /// reads the second put's object whole. The status states the
+    /// successor for that put and `first_hit_us=13000`: the two attempts
+    /// of 1 ms, the rest of 5 ms between them, and six gets of 1 ms up to
+    /// the first that reads an object.
+    ///
+    /// Then the third put, under a limit of 18 ms. Under `moved` its first
+    /// attempt is published with no session read, and the act `puts` ends
+    /// its second attempt failed with the owner's status 25 and each later
+    /// one unknown. The attempts end 1, 7 and 13 ms into the step, and a
+    /// fourth would begin at the limit itself. The reply is the published
+    /// attempt's: `ok` with `Published`, `attempts=3` and no `refused`, and
+    /// the status states that put's endpoint and no session.
+    ///
+    /// The case rejects a `put` that returns at its first attempt that
+    /// ended published, whatever it read of that attempt's session: its
+    /// reply to the second put counts `attempts=1`, its status states
+    /// `101.9:0:-:-`, and its `get` reads `failed` with `check:get` over
+    /// the five misses. It rejects as well a put that returns its last
+    /// attempt's ending where an earlier attempt published, one that
+    /// states a `refused` beside a put that published, one that loses the
+    /// published attempt's owner behind a later attempt, and one that
+    /// states the session of the row behind the completion alone.
+    #[test]
+    fn a_put_published_under_a_session_it_did_not_read_is_put_again_and_its_published_attempt_stands()
+     {
+        let scene = Scene::made();
+        let put = |place: u8, limit: u32| {
+            format!("put --seed 7 --cycle 2 --place {place} --limit-ms {limit}")
+        };
+        let us = |count: usize| vec!["1000"; count].join(",");
+        let said = |line: &str, reply: String| (line.to_owned(), reply);
+        let stored = "fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published";
+        let missed = "1.7:Missing:-,2.7:Missing:-,3.7:Missing:-,4.7:Missing:-";
+        let read = complete(&scene.own, 101, 9, 30_000);
+        let cold = format!("{missed},100.9:Missing:-,{read}");
+        let (first, successor) = (nonce(0, 1), nonce(0, 2));
+        let script = [
+            said(
+                "fill --seed 7 --limit-ms 1000",
+                format!("ok {stored} us={}", us(4)),
+            ),
+            said(
+                &put(0, 1000),
+                "ok put=100.9:Published us=1000 attempts=1".to_owned(),
+            ),
+            said("!cold moved", String::new()),
+            said(
+                &put(1, 1000),
+                "ok put=101.9:Published us=1000 attempts=2".to_owned(),
+            ),
+            said(
+                "get --seed 7 --limit-ms 1000",
+                format!("ok get={cold} us={}", us(6)),
+            ),
+            said(
+                "status",
+                format!(
+                    "ok {stored} first_hit_us=13000 get={cold} put=100.9:Published,101.9:Published session=100.9:0:{first}:1.8,101.9:0:{successor}:1.9 peers={},{}",
+                    serving(0, 2, 2, 1, 9),
+                    idle()
+                ),
+            ),
+            said("!moved puts:published,failed,unknown", String::new()),
+            said(
+                &put(2, 18),
+                "ok put=102.9:Published us=1000 attempts=3".to_owned(),
+            ),
+            said(
+                "status",
+                format!(
+                    "ok {stored} get={cold} put=100.9:Published,101.9:Published,102.9:Published session=101.9:0:{successor}:1.9,102.9:0:-:- peers={},{}",
+                    serving(0, 3, 3, 1, 10),
+                    idle()
+                ),
+            ),
         ];
         replied(&scene, &script);
         fs::remove_dir_all(&scene.own).expect("the case's directory is removed");
