@@ -9473,45 +9473,63 @@ fn a_failing_stopped_record_put_leaves_the_last_running_record() {
                 .is_some_and(|error| error.contains(RECORD))
     });
     let stored = case.object(RECORD);
-    // The last object of an upload of the root is stored a second and a
-    // half behind its call, so a put of the record that starts while the
-    // final upload is under way is logged ahead of that upload's `done`.
+    // The bucket's contract names a root's three objects, the two lists
+    // and the status that is written behind them. The status is stored a
+    // second and a half behind its call, so a put of the record that
+    // starts while the final upload is under way is logged ahead of that
+    // upload's last `done`.
     let root = root_of(&case, &build).expect("a root");
-    case.script(
-        &format!(
-            "aws.delay.{}",
-            sim_host::snapshot::key(&root, sim_host::snapshot::STATUS).replace('/', "_")
-        ),
-        "1500",
-    );
+    let lists = [
+        format!("roots/{root}/suspects.jsonl"),
+        format!("roots/{root}/findings.json"),
+    ];
+    let status = format!("roots/{root}/status.json");
+    case.script(&format!("aws.delay.{}", status.replace('/', "_")), "1500");
+    // Each line the log gains from here on stands behind this cut.
+    let cut = case.log().len();
     stop(runner);
     let log = case.log();
-    // The stop ended the one sweep: its exit line says that a signal
-    // ended it. The final pass is read from that line on: behind it the
-    // root's list is stored, and the stored list is the one line the
-    // sweep appended as it ended, its run 0 of sweep 0.
-    let exits = case.events("sweep", "exit");
-    assert_eq!(exits.len(), 1, "one sweep ran: {exits:?}");
-    assert_eq!(
-        (&exits[0]["index"], &exits[0]["terminated"]),
-        (&json!(0), &json!(true)),
-        "the stop ended the sweep: {exits:?}"
+    // One sweep started, ahead of the cut, and the stop ended it: its
+    // signal line and its exit line stand behind the cut.
+    let starts = case.events("sweep", "start");
+    assert_eq!(starts.len(), 1, "one sweep started: {starts:?}");
+    let (start, signalled, exit) = (
+        sweep_line(&log, "start", 0),
+        sweep_line(&log, "signal", 0),
+        sweep_line(&log, "exit", 0),
     );
-    let exit = sweep_line(&log, "exit", 0);
-    let uploads = put_lines(&log, &format!("roots/{root}/"));
-    let list = sim_host::snapshot::key(&root, sim_host::snapshot::SUSPECTS);
     assert!(
-        uploads.iter().any(|(place, entry)| *place > exit
-            && entry["event"] == "done"
-            && entry["key"] == list.as_str()),
-        "the final pass stores {list} behind the sweep's exit: {uploads:?}"
+        start < cut && cut <= signalled && signalled < exit,
+        "the sweep started ahead of the stop, and the stop's signal ended it: its start line \
+         {start}, the cut {cut}, its signal line {signalled}, its exit line {exit}"
     );
+    // The final pass is read from the exit line on, in every put of a
+    // root's object: behind it the two lists are stored and the status
+    // behind both, and the stored list is the one line the sweep appended
+    // as it ended, its run 0 of sweep 0.
+    let uploads = put_lines(&log, "roots/");
+    let stored_behind = |behind: usize, key: &str| {
+        uploads
+            .iter()
+            .find(|(place, entry)| {
+                *place > behind && entry["event"] == "done" && entry["key"] == key
+            })
+            .map(|(place, _)| *place)
+            .unwrap_or_else(|| {
+                panic!("the final pass stores {key} behind line {behind} of the log: {uploads:?}")
+            })
+    };
+    let listed = lists
+        .iter()
+        .map(|key| stored_behind(exit, key))
+        .max()
+        .expect("two lists");
+    stored_behind(listed, &status);
+    let line = format!("{{\"campaign\":\"{root}\",\"run\":0,\"sweep\":0}}\n");
     assert_eq!(
-        case.object(&list)
+        case.object(&lists[0])
             .map(|stored| String::from_utf8_lossy(&stored).into_owned()),
-        Some(format!(
-            "{{\"campaign\":\"{root}\",\"run\":0,\"sweep\":0}}\n"
-        )),
+        Some(line),
         "the stored list is the line the sweep appended as the stop ended it"
     );
     let final_pass = uploads
