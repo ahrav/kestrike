@@ -80,9 +80,11 @@
 //! `fill` runs the parent's load and then reads back the key it filled last. Beside the load's own
 //! lines it prints the count of datagrams of 8,400 bytes, a PUT's full payload, that one send took
 //! whole, and the owner's source ports with the count of answers taken from each and the count of
-//! datagrams from every other source. It passes where the load ended as the parent's passes, the key
-//! read back exact and one such datagram or more left: a load whose objects hold two fragments,
-//! 16,384 bytes or more, sends one in every PUT. `write` runs the same load with no wait behind its
+//! datagrams from every other source. It passes on a whole fill, read back: the load ended as the
+//! parent's passes, it filled a key, that key read back exact, and one such datagram or more left.
+//! A load whose objects hold two fragments, 16,384 bytes or more, sends one in every PUT. A fill
+//! that a stop ended ahead of its first PUT filled no key and read none back: its closing line says
+//! so and ends in `status=fail`. `write` runs the same load with no wait behind its
 //! last pass, prints each pass at its end with the time, and ends at its first PUT that is not
 //! published. Its closing line names that PUT's key, generation and outcome and two times of UTC by
 //! this host's clock, in microseconds: the end of the last turn of its last published PUT, and its own
@@ -668,9 +670,10 @@ fn load_words(ended: &Result<Ended, String>, signal: &str) -> String {
 
 /// The body of `fill` over `transport`: the parent's load, then one read of the key it filled last,
 /// the line of the full datagrams that one send took whole and the line of the answers' sources. It
-/// passes where the load ended as the parent's passes, that key read back exact, and a load that
-/// filled a key sent one full datagram or more. `signal` names the stop that was asked for, read
-/// behind the load's end as the parent reads it.
+/// passes on a whole fill, read back: the load ended as the parent's passes, it filled a key, that
+/// key read back exact, and one full datagram or more was sent. A load that a stop ended ahead of
+/// its first PUT filled no key: the closing words say so, and the fill fails. `signal` names the
+/// stop that was asked for, read behind the load's end as the parent reads it.
 fn filled<'m>(
     who: Who,
     (view, releases, sources): Memory<'m>,
@@ -727,12 +730,16 @@ fn filled<'m>(
         transport.counts.sources(transport.owner.0)
     ));
     say(format!("close {report:?}"));
-    let sent_full = last.is_none() || full > 0;
-    let passed = ended.is_ok() && exact != Some(false) && sent_full;
-    if exact == Some(false) {
-        words.push_str("; the key it filled last did not read back exact");
+    // A fill passes on a whole fill, read back: a key filled, its read back exact, and one full
+    // datagram or more sent.
+    let passed = ended.is_ok() && exact == Some(true) && full > 0;
+    match exact {
+        Some(true) => {}
+        Some(false) => words.push_str("; the key it filled last did not read back exact"),
+        None if ended.is_ok() => words.push_str("; no key was filled, and none was read back"),
+        None => {}
     }
-    if !sent_full {
+    if last.is_some() && full == 0 {
         words.push_str("; no full datagram left: no object of the load holds a whole fragment");
     }
     let ended = format!("{words}; the session is closed");
@@ -2603,4 +2610,25 @@ fn an_answer_of_another_shard_at_the_reader_s_tenure_ends_a_reader() {
 #[test]
 fn an_answer_of_another_shard_at_a_later_tenure_ends_a_reader() {
     held_to_its_shard(false, "1.4");
+}
+
+/// A stop that is asked for ahead of the first PUT: the fill filled no key and read none back. It
+/// says so in its closing words and fails, and it sent no full datagram and read no key. A fill
+/// that took the lack of a filled key for a key that read back would pass with nothing filled.
+#[test]
+fn a_fill_that_is_stopped_ahead_of_its_first_put_fails() {
+    made(1, &Cell::new(false), |who, memory, transport, pump, _| {
+        let mut lines = Vec::new();
+        let load = (&load_of(0, 2), (SIM_WAIT_US, 0));
+        let (stop, say) = ((|| true, || "SIGTERM"), &mut |line| lines.push(line));
+        let run = filled(who, memory, transport, pump, load, stop, say);
+        let full = run.transport.counts.full;
+        let (line, passed) = run.closed();
+        let opens = "fill: ended by SIGTERM ahead of its first PUT; no key was filled, and none was \
+                     read back; the session is closed; the socket is closed; ";
+        let fails = !passed && line.starts_with(opens) && line.ends_with("; status=fail");
+        assert!(fails, "{line}");
+        let read = lines.iter().any(|line| line.contains("read back"));
+        assert!(!read && full == 0, "{lines:?}");
+    });
 }
