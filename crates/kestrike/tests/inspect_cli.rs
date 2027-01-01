@@ -183,6 +183,9 @@ fn version_answers_with_the_build_s_revision_and_the_formats_of_its_commands_ahe
             &["format-compare", "--present", asked],
             &["plan", "--keys-max", asked],
             &["formats", asked],
+            // Behind a word of `formats` and a path at which nothing stands: a check for the version word
+            // directly behind `formats` alone would read the path and refuse it.
+            &["formats", "compare", "absent.set", asked],
             &["version", asked],
         ] {
             let args: Vec<&OsStr> = words.iter().map(OsStr::new).collect();
@@ -5630,7 +5633,9 @@ family=SuffixBound reads=1-2 writes=2-2
     /// backslash doubled, and the same line one byte longer is quoted by its first 128: a word that quoted
     /// 127 bytes or 129 whole, or that escaped a carriage return alone, would print another sentence. A row
     /// of the form the sentence shows with a bound written `01` is refused by the same sentence, which states
-    /// how a bound is written: a reader that took `01` for 1 would read the file and print a verdict.
+    /// how a bound is written: a reader that took `01` for 1 would read the file and print a verdict. A line
+    /// of 129 bytes in 128 characters is quoted by its start: a word that counted characters would quote it
+    /// whole.
     #[test]
     fn compare_ends_2_for_a_file_its_reader_refuses() {
         /// What the sentence says of a line that is no line of an entry in its place, behind the line's number.
@@ -5662,6 +5667,8 @@ family=SuffixBound reads=1-2 writes=2-2
         let bound = format!("{}\\{}", "x".repeat(100), "y".repeat(27));
         let at_bound = format!("{bound}\n{whole}");
         let above = format!("{bound}z\n{whole}");
+        // 127 bytes and a character of two bytes: 129 bytes in 128 characters.
+        let counted = format!("{}\u{e9}\n{whole}", "x".repeat(127));
         // 127 bytes, then a character of two bytes that ends at byte 129, then ten bytes more: 139 in all.
         let long = format!("{}\u{e9}{}\n{whole}", "x".repeat(127), "y".repeat(10));
         for (file, refusal) in [
@@ -5725,6 +5732,13 @@ family=SuffixBound reads=1-2 writes=2-2
                     "line 1 {PLACE}; the line holds 129 bytes and opens \"{}\\\\{}\"",
                     "x".repeat(100),
                     "y".repeat(27)
+                ),
+            ),
+            (
+                &counted,
+                format!(
+                    "line 1 {PLACE}; the line holds 129 bytes and opens \"{}\"",
+                    "x".repeat(127)
                 ),
             ),
             (
@@ -6392,7 +6406,10 @@ family=SuffixBound reads=1-2 writes=2-2
     /// output's name, which reads `unrecorded unread`; a capture that states a digest outside the record,
     /// which reads `absent`; and a capture of the soak program's digest with one row changed, which reads
     /// `differs` with that family and both rows, and leaves the record's set of that digest out of the
-    /// count. A `built` that passed over the captures it was given would end 0 over the last two.
+    /// count. A `built` that passed over the captures it was given would end 0 over the last two. A capture
+    /// that holds no set gets the one line `absent: the printed file states no build` beside seven equal
+    /// outputs, and the run ends 1 with nothing on standard error: a `built` that asked only that each set
+    /// of a capture be equal would end 0 over a capture of no set.
     #[test]
     fn built_ends_1_for_a_further_laid_file_and_for_a_capture_that_is_not_equal_to_the_record_s_set()
      {
@@ -6448,6 +6465,18 @@ family=SuffixBound reads=1-2 writes=2-2
                 &report(&record, equal, &format!("{differs}laid=7/7 printed=0/6\n"))
             )
         );
+        let empty = files.write("empty.set", "");
+        assert_eq!(
+            files.said(&built(&outputs(), &[empty])),
+            reported(
+                1,
+                &report(
+                    &record,
+                    equal,
+                    "absent: the printed file states no build\nlaid=7/7 printed=0/6\n"
+                )
+            )
+        );
     }
 
     /// `record` with its line `number`, counted from 1, replaced by `to`. The premise holds the line that
@@ -6483,11 +6512,12 @@ family=SuffixBound reads=1-2 writes=2-2
     /// read it as the record and print `laid=7/7`. A capture that its reader refuses ends 2 as well, with
     /// the sentence that `compare` writes for such a file: it names the capture, states the refusal with the
     /// number the line has in the capture and quotes the line, where a `built` that printed the refusal's
-    /// name and number alone would leave the line and its rule to a second read of the capture. The refused
-    /// capture stands behind a capture that is equal, and the run prints nothing on standard output: a
-    /// `built` that judged each capture as it read it would print the lines of the record and the first
-    /// capture's verdict ahead of the refusal. The laid files are whole in each run, so a `built` that judged
-    /// them beside a record it should refuse would print lines.
+    /// name and number alone would leave the line and its rule to a second read of the capture. The refusal
+    /// is held for the refused capture alone and for it behind a capture that is equal, with nothing on
+    /// standard output each time: a `built` that passed over a refusal where one capture is given would
+    /// print its report, and one that judged each capture as it read it would print the lines of the record
+    /// and the first capture's verdict ahead of the refusal. The laid files are whole in each run, so a
+    /// `built` that judged them beside a record it should refuse would print lines.
     #[test]
     fn built_ends_2_with_no_line_for_a_record_that_is_not_of_its_form_and_for_a_refused_capture() {
         let files = Files::new("built-refused");
@@ -6674,16 +6704,19 @@ family=SuffixBound reads=1-2 writes=2-2
             Some(0),
             "premise: the capture ahead of the refused one is equal"
         );
-        assert_eq!(
-            files.said(&built(&laid, &[equal, capture])),
-            refused(
-                "\"refused.set\": line 1 is no line of an entry in its place: an entry is the line \
-                 format-set=1, then executable-sha256= with 64 lowercase hexadecimal digits, then its rows \
-                 family=<name> reads=<low>-<high> writes=<low>-<high>, with a name of ASCII letters and \
-                 digits and each bound a number from 0 to 4294967295 with no sign and no leading zero; the \
-                 line reads \"release=1\""
-            )
-        );
+        for captures in [&[capture][..], &[equal, capture]] {
+            assert_eq!(
+                files.said(&built(&laid, captures)),
+                refused(
+                    "\"refused.set\": line 1 is no line of an entry in its place: an entry is the line \
+                     format-set=1, then executable-sha256= with 64 lowercase hexadecimal digits, then its \
+                     rows family=<name> reads=<low>-<high> writes=<low>-<high>, with a name of ASCII letters \
+                     and digits and each bound a number from 0 to 4294967295 with no sign and no leading \
+                     zero; the line reads \"release=1\""
+                ),
+                "{captures:?}"
+            );
+        }
     }
 
     /// A report of `built` that cannot be written ends 2 and not by its verdict: on a device that takes no
