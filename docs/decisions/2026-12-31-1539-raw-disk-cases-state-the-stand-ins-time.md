@@ -163,7 +163,15 @@ thing the case waits for. What each case holds, by hit and by miss:
   any line behind the first two is taken once, by the behavior's own
   trap, behind the mark, and an attempt whose stand-in came to its
   mark is held as a hit however late the mark came. No deadline of the
-  case stands between the start and the mark. One case runs the two
+  case stands between the start and the mark. Each of the five runs in
+  a process of the test program of its own, with SIGINT at its
+  default: the command starts fio through `env`, which sets the signal
+  to its default for fio, and where a bound passed inside the start
+  the command's signal comes ahead of that reset. A test program that
+  runs with SIGINT ignored, as one that a shell started in the
+  background does, hands that on, and the signal is lost in `env`;
+  with the default the signal ends `env`, which the case reads as an
+  attempt that was not observed. One case runs the two
   counting commands and a handoff by bash alone, with a count in its
   environment and a signal ahead of the handoff, and holds the
   behavior's record to one signal. Above 40 s the binder

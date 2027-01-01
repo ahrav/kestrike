@@ -770,6 +770,35 @@ fn a_waiting_stand_in_takes_an_early_sigint_once_behind_its_mark_and_no_inherite
     assert!(written(&cell.at("ready")).is_some());
 }
 
+const ALONE: &str = "KESTRIKE_TEST_MEASURE_RAW_ALONE";
+
+/// `alone` gives a case that waits for the command's SIGINT a process of the test program of
+/// its own, with SIGINT at its default. The command starts fio through `env`, which sets the
+/// signal to its default for fio, and sends fio its SIGINT as soon as a bound has passed. Where
+/// the bound passed inside the start, the signal comes ahead of that reset. A test program
+/// that runs with SIGINT ignored, as one that a shell started in the background does, hands
+/// that on to `env`, and the signal is lost there, ahead of any line of the stand-in. With the
+/// default the same signal ends `env`, which the case reads as an attempt that was not
+/// observed. In the process that libtest started, `alone` starts the test program again for
+/// the case `name` alone, holds that run to success and returns `false`. In that second
+/// process it sets SIGINT to its default and returns `true`, and the case goes on.
+fn alone(name: &str) -> bool {
+    if started_again(ALONE).is_some() {
+        // SAFETY: `signal` sets the disposition of SIGINT to the default for this process, which
+        // runs this one case and installs no handler of its own for the signal.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+        return true;
+    }
+    let mut role = std::process::Command::new(std::env::current_exe().expect("this program"));
+    role.args([&case_id(module_path!(), name), "--exact", "--nocapture"]);
+    let start = Start::of(&mut role, ALONE);
+    let output = role.output().expect("the role runs");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{:?}: {said}", output.status);
+    start.expect_taken();
+    false
+}
+
 /// The binder's hold for a point whose limit is `limit` s: fio's own bound on this road is 42 s
 /// from ahead of its start, and the command's limit is the cause of a cut only where less than
 /// that is left as fio is granted its time. So above 40 s the binder holds each bind until
@@ -844,6 +873,9 @@ fn unobserved(cell: &Cell, limit: u64, took: Duration, refusal: &str) {
 
 #[test]
 fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
+    if !alone("the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back") {
+        return;
+    }
     bounded(|limit| {
         let _reaped = Reaped;
         let cell = seated("measure-raw-obeys");
@@ -871,6 +903,9 @@ fn the_limit_ends_fio_by_one_sigint_and_the_drive_goes_back() {
 
 #[test]
 fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
+    if !alone("an_fio_that_overstays_is_left_running_on_its_bound_drive") {
+        return;
+    }
     bounded(|limit| {
         // The guard stands ahead of the command and of every assertion: the command leaves the
         // fio that overstays to run, on purpose, and whatever ends this attempt ends that fio
@@ -927,6 +962,9 @@ fn an_fio_that_overstays_is_left_running_on_its_bound_drive() {
 
 #[test]
 fn a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint() {
+    if !alone("a_run_s_own_bound_and_a_signal_to_the_command_each_send_one_sigint") {
+        return;
+    }
     let one_sigint = |signal: Option<i32>, limit: u64, cause: &str| {
         let cell = seated("measure-raw-own-bound");
         let line = format!("{} --cpus 0 --limit-s 600 {POINT}", cell.drive(0));
@@ -1151,6 +1189,9 @@ fn a_start_whose_standard_error_gets_no_room_is_refused() {
 
 #[test]
 fn an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound() {
+    if !alone("an_fio_whose_exit_does_not_show_the_drive_stopped_leaves_it_bound") {
+        return;
+    }
     let ended = |status: u8| format!("fio ended with exit status: {status}");
     let says = |line: &str, status| {
         (
@@ -1236,6 +1277,9 @@ fn a_plugin_of_another_spdk_than_the_pinned_one_is_refused_ahead_of_any_act() {
 
 #[test]
 fn an_fio_that_a_signal_ends_leaves_its_drive_bound() {
+    if !alone("an_fio_that_a_signal_ends_leaves_its_drive_bound") {
+        return;
+    }
     let within: Waits = ("trap 'kill $!; kill -KILL $$' INT\n", "wait; wait\n");
     let killed = |behavior: Result<&str, Waits>, cause: &str, limit: u64| {
         let _reaped = Reaped;
