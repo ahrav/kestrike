@@ -100,7 +100,13 @@ counts in `entries.missed` again where its first copy counted, a GET whose first
 there, and a GET of an expired object that the sweep has not yet removed is answered `Expired`, which a client
 takes as a miss and which moves neither count. A GET that ends with another status than missing moves neither
 count. Neither does a GET that the owner ends because it withholds its reads (`entries.withheld`), however often
-its answer is sent: the client takes it as a miss, and no field states how many there were. A fourth count,
+its answer is sent: the client takes it as a miss, and no field states how many there were. That holds where the
+owner process runs a build with this rule. An owner process of an earlier build counts such an answer in
+`entries.missed`, and a newer agent seals its count as it comes, so neither the report's schema nor the agent's
+build shows which of the two a count is. Where the owner build is unknown, a rise in `entries.missed` between two
+reports of the same tenure can include replies to GETs ended by a withhold. `entries.withheld` says whether the
+owner was withholding when the entry was built: false in both reports does not rule out a withhold between them,
+and true does not attribute the rise to it. A fourth count,
 `entries.reports_late`, holds the Reports of the serving authority that a deadline pass of the owner's thread
 found past their deadline in the tenure; a stall of that thread counts a Report that the device answered in time.
 
