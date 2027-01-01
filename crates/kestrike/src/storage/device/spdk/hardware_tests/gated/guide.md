@@ -2524,7 +2524,9 @@ What a verdict of `check` rests on, beside the rules above:
   its error is the record's. A miss that the record of such a start's own checks names,
   `cell-missed.<ordinal>`, fails the cycle with `check:missed-fill` too, at each `check` of that start, the
   one that read the miss among them, where the key's last fill ahead of the miss was one of that start's own
-  session.
+  session, which one accepted open of the cycle alone names. Where two name it, the record does not show whose
+  fill was lost: unless a failure stands without it the cycle is no result, and the words name the record,
+  the first such key and the session.
 - **An answer that counts fewer owed acts than its session's rows.** A fill with no instant ends only once the owner's record
   counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
   pattern under its session and its record is an answer that counts fewer owed acts than those, the answer
@@ -2567,7 +2569,8 @@ keys that it is about to refill, each with the count of the ledger's rows that t
 states a miss that a check read, whether or not a refill of it was sent, and the case judges its keys at
 every `check` of the start beside that check's own reads, behind an interrupted start and behind none: a
 recorded key whose fill a recovery owed, or that a tenure behind no interruption filled under its own
-session ahead of the miss, fails the cycle with `check:missed-fill`. A key that such a tenure missed of an
+session, which no second accepted open names, ahead of the miss, fails the cycle with
+`check:missed-fill`. A key that such a tenure missed of an
 earlier session's fills is judged by the cell's check alone, which knows what the open was to drop: a clean
 restart whose open dropped its old entries passes beside the record of its refills. Behind `late`, a miss
 that was recorded ahead of the start's `reuse` is not

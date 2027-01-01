@@ -9,6 +9,7 @@
 //! first's release of the ledger's lock, over a plain connection. No case here shows a recovery that lost a
 //! key: the miss is the connection's, and the open's word is planted.
 use super::super::super::cell::ledger::FAILED_SYNCS;
+use super::super::crash::Missed;
 use super::super::reading::launched;
 use super::*;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -857,6 +858,152 @@ fn a_hit_with_other_bytes_fails_the_cycle_beside_a_miss_whose_record_does_not_wr
             (sent, stands.iter().filter(|stands| **stands).count()),
             ((0, true), 1),
             "a record that {what}: no refill is sent, and the one entry that was planted keeps its bytes"
+        );
+    }
+}
+/// `carried` holds a check to the failure of a carried miss: exit 0, `check:missed-fill` and `count` under
+/// `missed_carried`.
+fn carried(row: &str, (exit, result, report): &(i32, Value, Value), count: u64) {
+    assert_eq!(
+        (
+            *exit,
+            &result["reason_code"],
+            report["missed_carried"].as_u64()
+        ),
+        (0, &json!("check:missed-fill"), Some(count)),
+        "{row}: {report}"
+    );
+}
+/// A key that both records of the judged tenure name is one miss. In the pattern's own tenure the pass of
+/// `reuse` misses a key that the tenure filled. The check behind it misses the key too, records it and refills
+/// it, and the next one reads it served: each counts one carried miss. A third check misses a second key, which
+/// no pass missed, and counts two. A judgment that adds the two records' counts reads two, two and three, and
+/// one that leaves the record of the missed keys out beside a reuse record that proves a miss reads one at the
+/// third.
+#[test]
+fn a_key_that_the_reuse_record_and_the_record_of_the_missed_keys_both_name_is_one_carried_miss() {
+    let (passed, checks) = alone(|exercise, dir| {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        let owed = filled(&held.expect("the cycle's ledger").0);
+        let (key, other) = (owed[0].0, owed[1].0);
+        let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            missing(exercise, acts, opening, key)
+        };
+        let passed = reusing(exercise, own_euid(), connect, &mut clock_us);
+        let checks = [Some(key), None, Some(other)].map(|miss| check_with(exercise, miss, 1));
+        (passed, checks)
+    });
+    assert_eq!(passed, 0, "premise: the pass of start 1 ends whole");
+    let [both, served, second] = &checks;
+    carried("the pass and the check each missed the key", both, 1);
+    carried("the check reads the key served", served, 1);
+    carried("a second key that the check alone missed", second, 2);
+}
+/// A miss whose fill stands under a session that two accepted opens name is charged to neither, by the record
+/// of the missed keys as by the reuse record. Start 1 fills nothing and stops clean. Start 2 opens warm and fills
+/// the pattern, and a record of its checks names one of those keys as missed, as a check behind a cold open
+/// writes it. While each open has a session of its own the cycle fails on that miss. With the open record of
+/// start 1 under the session of start 2, a check that reads the key served is no result, in words that name the
+/// record, the key and the session, and so is a check behind a pass of start 2 that misses the key too, in the
+/// words on the reuse record. A judgment that compares the session's number alone fails the cycle at both.
+#[test]
+fn a_recorded_miss_under_a_session_that_two_opens_name_is_no_result_and_the_words_name_the_record()
+{
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {});
+    assert_eq!(first.stopped, Stopped::Clean, "{first:?}");
+    cycle.ended(1);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (_, (sent, key, session, own, shared, passed), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            let sent = fill(exercise, &given);
+            let key = first_filled(exercise);
+            let session = second_session(dir);
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            let rows = held.expect("the cycle's ledger").0.lines.len();
+            let missed = json!({
+                "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 2, "started": launched(dir, 2),
+                "session": session, "keys": {key.to_string(): rows},
+            });
+            let missed: Missed = serde_json::from_value(missed).unwrap();
+            state::publish(dir, &record_name("missed", 2), line(&missed).as_bytes()).unwrap();
+            let own = check_with(exercise, None, 2);
+            let name = record_name("open", 1);
+            let open = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+            open["session"] = session.into();
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+            let shared = check_with(exercise, None, 2);
+            let connect = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+                missing(exercise, acts, opening, key)
+            };
+            let pass = reusing(exercise, own_euid(), connect, &mut clock_us);
+            let passed = (pass, check_with(exercise, None, 2));
+            (sent, key, session, own, shared, passed)
+        });
+    assert_eq!(
+        (sent, passed.0),
+        ((0, String::new()), 0),
+        "premise: the fill and the pass of start 2 end whole"
+    );
+    carried("each open has a session of its own", &own, 1);
+    for (row, record, (exit, result, report)) in [
+        ("the check's record alone", "cell-missed.2", &shared),
+        ("beside the reuse record", "cell-reuse.2", &passed.1),
+    ] {
+        let told = report["no_result"].as_str().unwrap_or_default();
+        assert_eq!(
+            (*exit, result, result_of(report)),
+            (1, &Value::Null, &Value::Null),
+            "{row}: {report}"
+        );
+        let named = [
+            record.to_owned(),
+            format!("names the miss of key {key}"),
+            format!(
+                "under session {session}, which more than one accepted open of the cycle names"
+            ),
+        ];
+        assert!(
+            named.iter().all(|words| told.contains(words)),
+            "{row}: {report}"
+        );
+    }
+}
+/// A reuse record that does not read is named beside the miss that the record of the missed keys proves, once,
+/// whatever refusal stands first. In the pattern's own tenure a check misses a key that the tenure filled and
+/// records it, and the bytes at the name of the start's reuse record are then no record. The next check reads
+/// the key served and fails the cycle on the recorded miss. With no instant the unread record is the refusal
+/// itself. With an armed record the refusal is that the start was given an instant, and a judgment that names
+/// it alone leaves the unread record out of the report.
+#[test]
+fn a_reuse_record_that_does_not_read_is_named_beside_the_miss_that_the_check_s_record_proves() {
+    let (noted, plain, armed) = alone(|exercise, dir| {
+        let key = first_filled(exercise);
+        let noted = check_with(exercise, Some(key), 1);
+        state::publish(dir, &record_name("reuse", 1), b"{}\n").unwrap();
+        let plain = check_with(exercise, None, 1);
+        arm(dir, &exercise.base, 1, Instant::SuffixWrite);
+        (noted, plain, check_with(exercise, None, 1))
+    });
+    carried("premise: the check records the miss", &noted, 1);
+    for (row, given, checked) in [("no instant", false, &plain), ("an instant", true, &armed)] {
+        carried(row, checked, 1);
+        let report = &checked.2;
+        let refused = report["refused"].as_str().unwrap_or_default();
+        assert_eq!(
+            (
+                refused.matches("cell-reuse.1").count(),
+                refused.contains("start 1 was given")
+            ),
+            (1, given),
+            "{row}: {report}"
         );
     }
 }
