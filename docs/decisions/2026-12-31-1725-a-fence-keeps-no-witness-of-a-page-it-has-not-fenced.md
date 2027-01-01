@@ -3,7 +3,8 @@
 A fence pass that read a coverage page and did not fence it drops the
 read, and a later pass reads the page anew (`Fencing::fence_pages` of
 `crates/kestrike/src/storage/cache/coverage.rs`). Nothing compares the
-two reads. So the fence does not hold the store to one value a version
+values of the two reads; the store client's watermark holds the second
+to the version and the fence of the first. So the fence does not hold the store to one value a version
 for a page it has read and not yet fenced: it keeps no value and no
 version of such a page. What it keeps across passes is a place in a
 pass's order (FENCE-TURN), and a pass acts on a page only as that pass
@@ -19,8 +20,11 @@ Reason: the guard would be a second mechanism beside `Fencing::reread`,
 a digest compared in the loop of every start, for a fault that lies
 outside the store's contract.
 
-- It would see that fault only between two reads of one start whose
-  first write did not commit. The same fault ahead of the start's first
+- It would see that fault only between two reads of one start: a read,
+  no acknowledged write of the page behind it, and a later read at the
+  same version with another value. Whether the unacknowledged write
+  committed is not what the fence observes; where it did, the later read
+  shows another version. The same fault ahead of the start's first
   read, or between two starts, goes unseen with it and without it.
 - The tenure has adopted nothing from a read it did not fence. It adopts
   a page only from the acknowledged success of its own write, which is

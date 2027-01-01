@@ -1,4 +1,4 @@
-# 2026-12-31. A fence pass that would repeat a choice that fenced nothing chooses the pages behind it
+# 2026-12-31. A fence pass that could repeat a choice that fenced nothing chooses the pages behind it
 
 A pass of a tenure's fence (`Fencing::fenced` of
 `crates/kestrike/src/storage/cache/coverage.rs`) chooses its pages from a
@@ -6,7 +6,7 @@ place of an order on, and round it. The order is the unfenced pages in page
 order, and under the reading of every unfenced page the pages the pass read,
 those of format 1 ahead of the others. The place is the first page until a
 pass stalls: it left pages out of its choice, fenced none of the pages it
-chose and left the page limit as it was. The next pass would choose the same
+chose and left the page limit as it was. The next pass could choose the same
 pages, so its choice begins behind the last page the stalled pass chose in
 the order. The place is a page, kept as its format group and its number, so
 it names the same page whichever pages a later pass reads and whichever
@@ -17,10 +17,15 @@ The place returns to the first page in two cases.
 - Where the reading of every unfenced page begins or ends. The order changes
   there, and a place of the one order names no page of the other.
 - Behind a pass under that reading that fenced a page. A page of format 1
-  holds every pass to a read of every unfenced page, so a page of that
-  format that a stalled pass left behind is offered first again. The price:
-  while the store still throttles that page, each gain is followed by one
-  pass that offers it.
+  holds every pass to a read of every unfenced page, so the pages of that
+  format that the next pass reads come first again. The price is no fixed
+  count of passes: while the store still throttles such pages, each gain
+  is followed by the passes that offer them, each a read of every unfenced
+  page. A page of that format whose read returned no value is not among
+  the pages a pass chooses from. The case
+  `behind_each_gain_under_the_whole_read_the_format_1_pages_a_pass_read_come_first_again`
+  holds one such history: two throttled pages of format 1, and three
+  passes that offer them behind each gain.
 
 Behind every other pass the place stands: behind a pass that narrowed or
 widened the limit, and outside the reading of every unfenced page behind a
@@ -30,7 +35,8 @@ and the record
 `verification/obligations.json` holds it with its history.
 
 Reason: a narrowed pass chose the lowest unfenced pages, or under the
-reading of every unfenced page the first pages of format 1 it read. A store
+reading of every unfenced page the first pages it read, those of format 1
+ahead of the others. A store
 that kept throttling the write of the lowest such page, and would have taken
 another, was offered that page alone until thirty seconds had passed with no
 page gained, and the start ended unresolved. No start of the shard ended
@@ -48,8 +54,17 @@ every page fenced.
 
 ## What the round costs
 
-A page's turn comes once in a round, and only while the fence starts passes.
-At a limit of one page a round takes a pass for each unfenced page, so a
+A page's turn comes round only while the fence starts passes, and a round
+can take more passes than the shard has unfenced pages. The place is a
+format group and a page number. A page that a throttled write stored in
+format 2, with no success acknowledged, changes its group: it is offered
+again where its new place lies, ahead of a page behind it that has had no
+turn. The loop keeps no list of the pages a round has offered. Such a list
+would be a second mechanism for a history that needs a store that throttles
+and commits page after page, and the page that comes again is one whose
+write has committed. The case
+`a_page_whose_throttled_write_committed_takes_a_second_turn_inside_a_round`
+holds it. So a
 page that lies more passes behind the place than thirty seconds hold with no
 page gained is not offered again in that start. A start can therefore end
 unresolved that ended fenced while every pass offered the lowest pages. Of
@@ -63,9 +78,13 @@ holds that history.
 This is accepted, and no code bounds the round. Any fixed order loses some
 history to another. The order of the lowest pages never offers a page behind
 a lowest page that stays throttled, which is the fault this decision cures.
-The round offers every page once in a round. The history that pays is a
-throttle that frees one page early and the others only behind the span; a
-throttle that lifts for a shard's pages together pays nothing.
+The round reaches every page a pass reads, where no page changes its
+group. The history that pays is a
+throttle that frees one page early and the others only behind the span.
+Where every store call takes the same time, a throttle that lifts for a
+shard's pages together pays nothing; where calls differ in length, the
+round and the order of the lowest pages offer a page at different instants,
+and either can miss the instant the throttle lifts.
 
 ## Forms weighed and not kept
 
@@ -80,8 +99,8 @@ throttle that lifts for a shard's pages together pays nothing.
   each pass reads every unfenced page. The cases
   `a_gain_and_a_narrowed_limit_leave_the_choice_where_it_began` and
   `a_gain_under_the_whole_read_offers_a_stalled_format_1_page_again_first`
-  hold the two histories. A narrower limit asks a part of the pass's pages
-  again, so the place stands behind it.
+  hold the two histories. Behind a pass that fenced none, a narrower limit
+  asks a part of that pass's pages again, so the place stands behind it.
 - A place kept as a count of the pages that stalled passes chose. Under the
   reading of every unfenced page the count is a rank among the pages a pass
   read, and that list changes with the reads: over four pages of which a
@@ -134,5 +153,5 @@ that stands, and each choice begins where the last did. Two histories do it.
 
 With throttled writes, reads that returned no value and failed conditions
 alone, a start at a store with a clock that carries by the page limit cannot
-widen the limit without a page gained. The limit narrows or stands, so it
-stands once it has narrowed, and the place moves.
+widen the limit without a page gained. The limit narrows or stands, so in
+the end it stands, and the place moves.
