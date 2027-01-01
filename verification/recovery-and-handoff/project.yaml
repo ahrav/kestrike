@@ -200,7 +200,6 @@ frozen_paths:
   - crates/kestrike/src/net/witness.rs
   - crates/kestrike/src/net/world_tests.rs
   - crates/kestrike/src/net/world_tests/
-  - crates/kestrike/src/net/world_tests/boundary/tests.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads.rs
   - crates/kestrike/src/net/world_tests/histories/warm_loads/tests/planted.rs
   - crates/kestrike/src/net_unit.rs
