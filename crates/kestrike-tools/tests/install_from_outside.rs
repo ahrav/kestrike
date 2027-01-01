@@ -245,11 +245,16 @@ fn a_prefix_that_holds_a_dot_and_a_plus_is_replaced_as_literal_bytes() {
 /// byte: the prefix in a comment, outside quotes, as a whole quoted word and as the lead of a longer
 /// name stays. The headers under `first` are those under `second` with each quoted lead rewritten
 /// where the case writes them, and every other place names `second` in both.
+///
+/// Each header's bytes count, a comment's among them. One byte that belongs to no prefix, changed in
+/// `rte_eal.h` alone, gives another digest, and so does one byte of the comment's line, each in the
+/// call with `--prefixes` and in the call without.
 #[test]
 fn every_quoted_lead_of_the_prefix_is_replaced_and_no_other_byte() {
     let scratch = case_scratch();
     let (first, second) = (scratch.0.join("first"), scratch.0.join("second"));
-    for lead in [&first, &second] {
+    // The bytes of `rte_build_config.h` and of `rte_eal.h` whose quoted leads name `lead`.
+    let texts = |lead: &Path| {
         let config = format!(
             "{config}#define STAND_IN_TWICE \"{lead}/a\" \"{lead}/b\"\n/* installed under {bare}/lib */\n\
              #define STAND_IN_BARE {bare}/lib\n#define STAND_IN_WHOLE \"{bare}\"\n\
@@ -259,15 +264,45 @@ fn every_quoted_lead_of_the_prefix_is_replaced_and_no_other_byte() {
             bare = shown(&second)
         );
         let share = format!("#define STAND_IN_SHARE \"{}/share\"\n", shown(lead));
+        (config, share)
+    };
+    for lead in [&first, &second] {
+        let (config, share) = texts(lead);
         headers(
             &lead.join("include"),
             &[("rte_build_config.h", &config), ("rte_eal.h", &share)],
         );
     }
-    assert_eq!(
-        digest(&second.join("include"), Some((&second, &first))),
-        digest(&first.join("include"), None)
-    );
+    let root = second.join("include");
+    let both = || (digest(&root, Some((&second, &first))), digest(&root, None));
+    let (replaced, raw) = both();
+    assert_eq!(replaced, digest(&first.join("include"), None));
+
+    let (config, share) = texts(&second);
+    for (name, written, changed) in [
+        (
+            "rte_eal.h",
+            &share,
+            share.replacen("STAND_IN_SHARE", "STAND_IN_SHARD", 1),
+        ),
+        (
+            "rte_build_config.h",
+            &config,
+            config.replacen("/* installed", "/* Installed", 1),
+        ),
+    ] {
+        write(&root.join(name), changed);
+        let (other_replaced, other_raw) = both();
+        assert_ne!(
+            other_replaced, replaced,
+            "one byte changed in {name} gives another digest in the call with --prefixes"
+        );
+        assert_ne!(
+            other_raw, raw,
+            "one byte changed in {name} gives another digest in the call without --prefixes"
+        );
+        write(&root.join(name), written);
+    }
 }
 
 /// The lines that `record` requires of an install's `build-inputs.txt`: one for each configure
