@@ -3030,6 +3030,41 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
         let health = case.health_now();
         health["confirmation"] == "backlog" && health["phase"] == "sweeping"
     });
+    // The first sweep stands until its release and the confirm's retry a
+    // stint away, so the status and the runner's record are read while
+    // the backlog stands beside the sweep: the backlog among the reasons
+    // of the status, and in the record the sweep's root, its first stint,
+    // its own phase and no reason.
+    let (code, report) = held.status();
+    assert!(matches!(code, Some(1 | 2)), "{report:#}");
+    assert!(
+        report["reasons"]
+            .as_array()
+            .expect("reasons")
+            .contains(&caused(
+                &report,
+                "confirmation backlog",
+                "confirmation_reason"
+            )),
+        "{report:#}"
+    );
+    let first = &held.events("sweep", "start")[0];
+    let record = held.health();
+    assert_eq!(
+        (
+            &record["root"],
+            &record["stint"],
+            &record["phase"],
+            &record["reason"]
+        ),
+        (
+            &json!(arg(first, "--campaign")),
+            &json!(1),
+            &json!("sweeping"),
+            &Value::Null
+        ),
+        "the runner's record beside the backlog: {record:#}"
+    );
     assert!(
         held.events("sweep", "exit").is_empty(),
         "the first sweep ended ahead of its release"
@@ -3068,23 +3103,6 @@ fn a_backlog_hold_lets_the_sweep_continue_and_confirm_waits() {
     case.script("confirm.backlog", "1 0");
     case.script("confirm.findings_bytes", "200000");
     let runner = case.start();
-    case.wait_for("a backlog while sweeping", |case| {
-        let health = case.health_now();
-        health["confirmation"] == "backlog" && health["phase"] == "sweeping"
-    });
-    let (code, report) = case.status();
-    assert!(matches!(code, Some(1 | 2)), "{report:#}");
-    assert!(
-        report["reasons"]
-            .as_array()
-            .expect("reasons")
-            .contains(&caused(
-                &report,
-                "confirmation backlog",
-                "confirmation_reason"
-            )),
-        "{report:#}"
-    );
     case.wait_for("a confirm after the backlog", |case| {
         case.events("confirm", "exit").len() >= 2
     });
