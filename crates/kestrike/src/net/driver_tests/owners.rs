@@ -3540,7 +3540,7 @@ fn a_control_kept_past_a_scene_of_several_owners_holds_no_pending_command() {
 
 /// The build of a driver for several owners, row by row; every refused row leaves its budget as it was. Over two clients of the fixtures: two slots of one endpoint each under rising shard numbers build, as does one slot of both endpoints in either order, each with a nonce drawn for each client. Refused as `Slots`, with no nonce drawn: an endpoint no slot names, a shard number that repeats, numbers that fall, an endpoint named twice, an endpoint past the clients, and a slot of no endpoint. Refused as `Clients`: no client, and a memory of one board for two clients. A route table of three routes is refused as `Routes` where two slots and two endpoints ask four, which build. A table of those four routes in which three other shards hold a route ahead of the build is refused as `Routes` behind both clients' nonces, since the claim is the build's last refusal and the two declared shards do not fit the one place left, and one in which two do builds. A second client whose window cap is zero is refused by that client's own check behind the first client's nonce, and a budget that held 1,000 bytes ahead of the build holds them behind it. A fill that hands both clients one nonce is refused as `Nonce`.
 ///
-/// The shared receive view, for two clients of four fetch boxes each over 32 buffers, a receive ring of 16 and a batch of 8: a reserve of 24 builds, since the ring and one batch are held once (16 + 8 = 24) and the boxes in sum (4 + 4 = 8 = 32 - 24); a reserve of 23 is refused by the first client's own check of the ring plus its batch, though the boxes fit; and at the reserve of 24, clients of five and four boxes, each within the eight buffers of data, are refused as `Boxes`. A retired buffer comes out of the view's data capacity: over the same pool and reserve with one buffer retired ahead of the build, seven buffers serve data, and the two clients of four boxes that build over the fresh pool are refused as `Boxes`, which a build that held the boxes to the pool's count less the reserve would take.
+/// The shared receive view, for two clients of four fetch boxes each over 32 buffers, a receive ring of 16 and a batch of 8: a reserve of 24 builds, since the ring and one batch are held once (16 + 8 = 24) and the boxes in sum (4 + 4 = 8 = 32 - 24); a reserve of 23 is refused by the first client's own check of the ring plus its batch, though the boxes fit; and at the reserve of 24, clients of five and four boxes, each within the eight buffers of data, are refused as `Boxes`. A retired buffer comes out of the view's data capacity: over the same pool and reserve with one buffer retired ahead of the build, seven buffers serve data, and the two clients of four boxes that build over the fresh pool are refused as `Boxes`, which a build that held the boxes to the pool's count less the reserve would take. The retired buffer comes off once: with one buffer more in the pool, 33 less the reserve of 24 and the one retired leave eight for data, and the same two clients build, which a build that took the retired buffer off twice would refuse.
 fn the_build_of_a_driver_for_several_owners() {
     let slot = |number, endpoints| Slot {
         shard: shard(number),
@@ -3662,6 +3662,16 @@ fn the_build_of_a_driver_for_several_owners() {
         build(&four, &apart, retired),
         (Some(DriverError::Boxes), 0),
         "boxes within the count less the reserve, over a pool with a retired buffer"
+    );
+    // The retired buffer comes off once: one buffer more in the pool leaves 33 - 24 - 1 = 8 for data, and the same eight boxes build.
+    let spared = Stand {
+        buffers: 33,
+        ..retired
+    };
+    assert_eq!(
+        build(&four, &apart, spared),
+        (None, 2),
+        "boxes at what a retirement leaves of the data buffers"
     );
 }
 
