@@ -2250,6 +2250,26 @@ impl Report {
             || self.settled.checked_add(self.observed.touched) != Some(self.due)
     }
 
+    /// Whether the line of this report is what the reads it keeps show, over the writes record and the trip
+    /// record of `dir`: the counts and the failed piece are the comparison's of the record's plan with those
+    /// reads, and the held unit's classes are those its reads give ([`Unit::read`]).
+    fn borne_out(&self, dir: &Path) -> bool {
+        let Ok(replay) = record(dir, &self.by, u64::MAX) else {
+            return false;
+        };
+        let (shown, line) = (
+            compared_with(&replay.plan, &self.observed.seen),
+            &self.observed,
+        );
+        let counts = |of: &Observed| (of.read, of.touched, of.neither);
+        let trip = tripped(dir, &replay).ok().flatten();
+        let unit = self.held.as_ref().is_none_or(|unit| {
+            let read = trip.and_then(|trip| Unit::read(&trip, unit.seen.clone()));
+            read.as_ref() == Some(unit)
+        });
+        unit && counts(&shown) == counts(line) && shown.failed == line.failed
+    }
+
     /// `cut` is this report cut to the bound its readers take, for a report whose own line of `len` bytes
     /// passes it: the four lists, which grow with the record, are left out, and `unread` states the cut,
     /// ahead of the reason the reads ended where they gave one. The counts, the record and the failed piece
@@ -3775,6 +3795,10 @@ pub(crate) fn tied(dir: &Path, by: &Start) -> Result<(Report, String), String> {
 /// to its publish, so the report through the driver names the start record that look found and none put at the
 /// ordinal behind it.
 ///
+/// It returns `None` too where the line of the report is not what its kept reads show over the record and the
+/// trip record that stand ([`Report::borne_out`]), as where they show a lost completed write that the line leaves
+/// out: the check reads that report's reads, and a second report in its place would take them away.
+///
 /// It returns `None` as well where the report states no writes record, and where the record it states, by
 /// its writer and the digest of its bytes, is not the record that stands. No command of the cell writes the
 /// record between a start's bind step and its owner's adapter, so a record that changed between the two
@@ -3804,7 +3828,7 @@ pub(crate) fn owed(dir: &Path, (report, launch): (Report, String)) -> io::Result
     let unread = report.observed.failed.is_none() && !contrary && report.unread();
     // An entry at the trip record's name that did not read on the first road owes no second look.
     let owes = report.road == Road::Kernel && report.trip != Lodged::Unread && unread;
-    let stated = report.writer.zip(report.writes).filter(|_| owes);
+    let stated = report.writer.zip(report.writes.clone()).filter(|_| owes);
     let Some(stated) = stated else {
         return Ok(None);
     };
@@ -3812,6 +3836,7 @@ pub(crate) fn owed(dir: &Path, (report, launch): (Report, String)) -> io::Result
     // The entry at the trip record's name is held as the writes record is: the second road reads the
     // unit of the entry the first one found.
     let stands = stands && Lodged::of(&Trip::found(dir)) == report.trip;
+    let stands = stands && report.borne_out(dir);
     Ok(stands.then(|| Owed {
         dir: dir.to_path_buf(),
         by: report.by,

@@ -7679,6 +7679,26 @@ fn a_later_tenure_whose_writes_record_does_not_read_is_refused_with_the_code_rea
     }
 }
 
+/// A report whose line leaves out what its kept reads show owes no second reading. Its second kept read holds
+/// another content than the completed write there, and its line states no failed piece: the tenure runs through
+/// the plain adapter, so the report stands with its reads and the check names the lost write. Handed on as owed,
+/// a road whose driver refuses its reads would put a report of no reads in its place. The same report with its
+/// reads as the record has them owes the reading.
+#[test]
+fn a_report_whose_reads_show_a_loss_that_its_line_leaves_out_stands_as_it_is() {
+    let scratch = Scratch::new();
+    let dir = scratch.path().join("state");
+    let mut report = unread_report();
+    evidenced(&dir, Some(&report));
+    assert_eq!(selected(&dir), Ok(Ran::Owed), "the reads the line states");
+    report.observed.seen[1].images[0].1 = sha256_of(&piece(0x77));
+    assert_eq!(Report::read(&report.filed()), Some(report.clone()));
+    state::publish(&dir, READING, report.filed().as_bytes()).unwrap();
+    assert_eq!(selected(&dir), Ok(Ran::Plain), "a read of other bytes");
+    let (result, _) = checked(&dir, None, &passing_cell());
+    assert_eq!(verdict(&result), (false, UNSTORED));
+}
+
 /// A run, a cycle and an ordinal name a start and no launch. The pair of an earlier attempt under the same three,
 /// its start record and its whole reading, is put back behind a new launch: the owner's admission and its
 /// selection refuse it, for the start record states another launch than the owner was handed. So do they where
