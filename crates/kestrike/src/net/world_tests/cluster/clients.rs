@@ -173,11 +173,14 @@ thread_local! {
     static NAMING: std::cell::Cell<Option<Option<u32>>> = const { std::cell::Cell::new(None) };
 }
 
+/// One terminal the clients handed a partition: its outcome and the
+/// endpoint it names.
+type HandedOut = (Outcome, Option<u32>);
+
 thread_local! {
-    /// A case's record of each terminal the clients hand a partition, its
-    /// outcome and the endpoint it names, in the order handed, once a case
-    /// has asked for it.
-    static HANDED_OUT: RefCell<Option<Vec<(Outcome, Option<u32>)>>> = const { RefCell::new(None) };
+    /// A case's record of each terminal the clients hand a partition, in
+    /// the order handed, once a case has asked for it.
+    static HANDED_OUT: RefCell<Option<Vec<HandedOut>>> = const { RefCell::new(None) };
 }
 
 /// A case's record of the terminals handed out, which ends where this
@@ -200,7 +203,7 @@ pub(super) fn witnessing() -> Witnessing {
 }
 
 /// The record [`witnessing`] started, so far.
-pub(super) fn witnessed() -> Vec<(Outcome, Option<u32>)> {
+pub(super) fn witnessed() -> Vec<HandedOut> {
     HANDED_OUT.with_borrow(|record| record.clone().unwrap_or_default())
 }
 

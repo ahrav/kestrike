@@ -4813,20 +4813,28 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
 
     /// A cluster-broad manifest records in two fresh worker processes into
     /// bundles with one digest, decision count and passing terminal, one of
-    /// them replays in a third into a bundle with the same three, whose
-    /// records, all but the diagnostics, the case reads equal to the
-    /// recorded bundle's one by one, and
+    /// them replays in a third into a bundle with the same three, which the
+    /// case reads whole under the manifest's record maximum and holds to
+    /// the recorded bundle's records one by one, all but the diagnostics,
+    /// and to the one record a replay writes otherwise, the processor's
+    /// features, and
     /// inspecting it prints the drawn topology and each coverage count its
     /// coverage event recorded, under its name in order, and the unavailable
     /// dimensions, with no unsuccessful line. The same bundle with one draw
-    /// changed does not replay: a fourth process reports that it diverged at
+    /// of the controller's scheduler changed does not replay: a fourth
+    /// process reports that it diverged at
     /// the first semantic record in which the changed bundle and the bundle
     /// of its own run differ, by the case's reading of both files, which
     /// lies behind the changed draw and no later than the record of the
-    /// turn that the draw selected. The case rejects two wrong forms of that
-    /// process on what its own processes wrote: the changed bundle handed in
-    /// as the replay's output, and the replay's line with its place moved
-    /// one record later, inside the interval.
+    /// turn that the draw selected. The case rejects four wrong forms of a
+    /// replaying process on what its own processes wrote: the changed
+    /// bundle handed in as the replay's output, the recorded bundle handed
+    /// in as the output of the replay that reproduced, the replay's line
+    /// with its place moved one record later, inside the interval, and the
+    /// fourth process's bundle with its last checkpoint taken out. It
+    /// rejects one wrong form of its own edit, on records it builds: a
+    /// rule that takes a bounded draw, or a fault's draw among candidates,
+    /// for the scheduler's.
     /// A cluster-version-end run
     /// inspects with cause unsuccessful and names the version counter's end
     /// as its unsuccessful rule.
