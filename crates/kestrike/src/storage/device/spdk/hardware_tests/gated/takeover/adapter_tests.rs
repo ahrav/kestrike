@@ -216,12 +216,12 @@ fn a_pick_that_unwinds_at_the_hand_back_hands_the_rig_its_driver_and_ends_the_te
                         left.lines
                     );
                 };
-                // A record has no row for terminals that it counted none of, as where the stream ends with its first
-                // four writes out.
-                let count = |record: &Value| {
-                    let count = &record["ended"]["terminals"][0]["count"];
-                    count.as_u64().unwrap_or(0)
-                };
+                // A stream whose four writes the case held ahead of any end has no terminal at its own end.
+                let count =
+                    |record: &Value| match &record["ended"]["terminals"].as_array().unwrap()[..] {
+                        [] => 0,
+                        [first, ..] => first["count"].as_u64().unwrap(),
+                    };
                 assert_eq!(count(closing), count(ended) + 1);
                 let outstanding = |record: &Value| record["ended"]["outstanding"].clone();
                 assert_eq!(

@@ -4308,9 +4308,9 @@ fn largest_filled(exercise: &Exercise, acts: &Acts) -> (u64, u64) {
 #[test]
 fn under_a_terminal_delayed_by_300_ms_a_get_and_a_fill_are_answered_inside_the_wire_s_bounds() {
     // The wire's own wait of 5 s holds both acts. A wait of 600 ms ends the get as the wire ends an act past its
-    // wait. The fill behind it sends its commands in three rounds, each behind the terminals of the one before, so
-    // the delay alone keeps it out for 900 ms. It ends at that wait with the wire's error for an upload whose
-    // outcome it does not know. A wait above those 900 ms would leave its end to how late the owner's turns come.
+    // wait. A publication needs at least 900 ms here, three rounds of the delay, so no run acknowledges the fill
+    // behind the get inside that wait, however late the owner's turns come. That fill ends with the wire's error
+    // for an upload whose outcome it does not know, or with the owner's refusal.
     for wait_us in [None, Some(600_000)] {
         let given = late(TIMEOUT_US);
         let cycle = Cycle::new();
