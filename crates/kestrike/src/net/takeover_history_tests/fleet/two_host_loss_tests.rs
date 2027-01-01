@@ -108,7 +108,8 @@ fn the_loop_puts_the_last_standby_of_one_owner_into_the_partition_that_is_then_l
 
 /// H0 and the member `second` are lost, and each survivor counts the two at the most. A lost owner's shard goes to
 /// its standby, or to its host in `fresh` where the loss took both, so the six shards end under `owners`. The loop
-/// designates a fresh host once for each shard of `fresh`, ahead of any other designation behind the loss.
+/// designates a fresh host once for each shard of `fresh`, ahead of any other designation of that shard behind the
+/// loss.
 fn all_taken_over(knobs: Knobs, second: usize, fresh: &[(u32, u64)], owners: [u64; 6]) -> Played {
     let played = lose(Config::double_loss(1), knobs, &[0, second], &[]);
     let report = &played.report;
@@ -116,7 +117,12 @@ fn all_taken_over(knobs: Knobs, second: usize, fresh: &[(u32, u64)], owners: [u6
     for &(shard, host) in fresh {
         let mut named = report.recon.designations.iter();
         let first = named.find(|d| d.shard == shard && d.after_loss);
-        assert_eq!(first.map(|d| d.host), Some(host), "shard {shard}");
+        let first = first.map(|d| (d.host, d.repair));
+        assert_eq!(
+            first,
+            Some((host, Repair::Need(Need::Fresh))),
+            "shard {shard}"
+        );
     }
     assert_eq!(played.owners(), owners);
     let lost = |(owner, _): (usize, usize)| [0, second].contains(&owner);

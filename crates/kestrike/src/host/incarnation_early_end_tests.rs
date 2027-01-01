@@ -403,10 +403,10 @@ fn a_setup_fault_behind_a_standby_s_takeover_takes_the_wait_s_entry_out_of_the_r
 /// is refused and the wait goes on. The owner's attach then ends, and the takeover of the second nomination
 /// acquires the tenure `(g, 10)`. C's agent turns over each status it takes from the link's cell, with a sync of
 /// the record in the two view periods and with none from the takeover's connect on, so its last sync names the
-/// former owner. The report sealed in the connect holds the wait's entry with the refused takeover. The report
-/// sealed in the caller's stop holds one entry, of role `owner` at the tenure, whose recovery part reads a
-/// completed takeover, two attempts, and the time from 999, the witness clock's reading at the second takeover's
-/// start, to the turn clock's reading that dates the status.
+/// former owner. The first report, behind the `Starting` status, holds no entry. The report sealed in the connect
+/// holds the wait's entry with the refused takeover. The report sealed in the caller's stop holds one entry, of
+/// role `owner` at the tenure, whose recovery part reads a completed takeover, two attempts, and the time from 999,
+/// the witness clock's reading at the second takeover's start, to the turn clock's reading that dates the status.
 ///
 /// Where the load is refused for the clock, that entry is the held load's. It first appears in the stop's report,
 /// while its status is fresh, under the stale last sync. It stands unchanged in three later reports: one with no
@@ -475,6 +475,7 @@ fn a_standby_s_own_entry_behind_its_takeovers_takes_the_place_of_its_wait_s_entr
             ],
             "each status of the cell, in its order"
         );
+        assert_eq!(sealed[0].1.entries, [], "held {held}: the first report");
         let tenure = |epoch| ActivatedEpoch::new(epoch).map(|epoch| (record.generation, epoch));
         let refused = Part {
             kind: Some(RecoveryKind::Takeover),
