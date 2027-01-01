@@ -1564,7 +1564,7 @@ fn negative_control_a_late_claim_lets_a_ready_object_refuse_index_full() {
 
 /// Pending lanes in the shard's buckets, read under no writer.
 fn pending_lanes(storage: &Storage<TestPlatform>) -> usize {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     // SAFETY: the index mapping is live and no gate is held.
     let buckets = unsafe { index.image.shard(SHARD).unwrap().buckets(&index.mapping) };
     buckets

@@ -1993,7 +1993,7 @@ fn claim_state(
     claims: [super::place_claim::Claimed; 2],
 ) -> ([bool; 2], usize) {
     use crate::index::{BucketView, is_pending};
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     // SAFETY: the index mapping is live and no gate is held.
     let buckets = unsafe { index.image.shard(SHARD).unwrap().buckets(&index.mapping) };
     let pending = claims.map(|claimed| is_pending(buckets[claimed.bucket].control(), claimed.pair));

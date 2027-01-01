@@ -57,7 +57,7 @@ fn chain() -> Storage<TestPlatform> {
 
 /// The summary word of base bucket zero.
 fn summary(storage: &Storage<TestPlatform>) -> u64 {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     let shard = index.image.shard(ShardIndex(0)).unwrap();
     // SAFETY: the index mapping is live and no publisher runs.
     let summaries = unsafe { shard.summaries(&index.mapping) };
@@ -65,7 +65,7 @@ fn summary(storage: &Storage<TestPlatform>) -> u64 {
 }
 
 fn base_bucket(storage: &Storage<TestPlatform>) -> &Bucket {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     let shard = index.image.shard(ShardIndex(0)).unwrap();
     // SAFETY: the index mapping is live.
     let buckets = unsafe { shard.buckets(&index.mapping) };

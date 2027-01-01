@@ -1369,7 +1369,7 @@ fn malformed_tables_fail_closed_on_every_scan_and_every_publication() {
 
 /// Base bucket zero of shard zero, and the shard's overflow bucket count.
 fn base_bucket(storage: &Storage<TestPlatform>) -> (&crate::index::Bucket, usize) {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     let shard = index.image.shard(ShardIndex(0)).unwrap();
     // SAFETY: the index mapping is live.
     let buckets = unsafe { shard.buckets(&index.mapping) };

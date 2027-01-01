@@ -1874,7 +1874,7 @@ fn two_shards() -> (Storage<TestPlatform>, Key, AllocationId) {
 
 /// The gate of the shard at index `shard`.
 fn gate_of(storage: &Storage<TestPlatform>, shard: usize) -> &Gate {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     // SAFETY: the index mapping is live.
     unsafe {
         index
@@ -1887,7 +1887,7 @@ fn gate_of(storage: &Storage<TestPlatform>, shard: usize) -> &Gate {
 
 /// The control words of shard zero.
 fn control(storage: &Storage<TestPlatform>) -> &super::shards::ShardControl {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     let shard = index.image.shard(ShardIndex(0)).unwrap();
     // SAFETY: the index mapping is live.
     unsafe { shard.control(&index.mapping) }
@@ -1895,7 +1895,7 @@ fn control(storage: &Storage<TestPlatform>) -> &super::shards::ShardControl {
 
 /// The bucket at index `at` of shard zero.
 fn bucket(storage: &Storage<TestPlatform>, at: usize) -> &crate::index::Bucket {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     let shard = index.image.shard(ShardIndex(0)).unwrap();
     // SAFETY: the index mapping is live.
     unsafe { &shard.buckets(&index.mapping)[at] }

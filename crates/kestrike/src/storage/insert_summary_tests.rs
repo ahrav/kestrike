@@ -73,7 +73,7 @@ fn storage_under(seam: Seam) -> Storage<TestPlatform> {
 
 /// Reads the two summary words and looks up `keys`, each through the same registration.
 fn seen(storage: &Storage<TestPlatform>, step: &'static str, keys: &[Key]) -> Seen {
-    let index = storage.index.as_ref().unwrap();
+    let index = storage.index().expect("a live storage with an index");
     let shard = index.image.shard(ShardIndex(0)).unwrap();
     // SAFETY: the index mapping is live and no publisher runs.
     let summaries = unsafe { shard.summaries(&index.mapping) };
