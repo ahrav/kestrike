@@ -23,6 +23,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::process::{Child, Output, Stdio};
 
+#[cfg(target_os = "linux")]
 use super::admit::{limited, read_strict};
 use super::fault::Fault;
 use super::records::{keyed, malformed, records_of};
@@ -614,6 +615,7 @@ pub struct Compared {
 ///
 /// `contract_command` propagates a [`Fault`] from [`base_contract`], from [`contract_judgment`]
 /// and from [`read_strict`] for a contract of [`NUMBERED`] that the base holds.
+#[cfg(target_os = "linux")]
 pub fn contract_command(
     top: &Path,
     catalog: &Value,
