@@ -12,11 +12,15 @@ refusal of the configuration loader state the rule it failed.
 What changes in the build. A `configuration field "<name>": ...` line
 states, behind the field's name, the rule that the field's value failed
 (`ConfigError::Value` in `crates/kestrike-reconciler/src/config.rs`),
-where it read `invalid value`. A host's `state` is read as a string and
-held to its words in the loop that holds a host's number and instance,
-and a disk's `reach` in the loop that holds a disk's host and volume
-(`values` in
-`crates/kestrike-reconciler/src/directory.rs`). A misspelled state reads
+where it read `invalid value`. A host's `state` and a disk's `reach` are
+read as strings through a visitor that gives the word's value, or the
+mark of a string outside the words and none of its text. The loader
+judges every disk's reach directly behind the parse, ahead of every
+other value of the file, and holds a host's state in the loop that
+holds the host's number and instance (`values` in
+`crates/kestrike-reconciler/src/directory.rs`). A fault of the file's
+shape, as a member that an entry lacks, is the parse's and reads ahead
+of both. A misspelled state reads
 ``the state of host N: expected `active`, `draining` or `retired` ``, a
 reach outside its words reads
 ``the reach of a disk of host N: expected `instance` or `attached` ``,
