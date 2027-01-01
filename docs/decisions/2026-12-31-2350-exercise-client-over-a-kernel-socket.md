@@ -5,8 +5,9 @@ The client cases of the supervised lab owner's exercise, `fill` and
 the engine's client through the client host's data interface, bound to
 a user-space driver. A child module,
 `crates/kestrike/src/net/host_pair_tests/exercise/observer.rs`, holds
-the same client over an ordinary UDP socket of the kernel, with three
-ignored cases of its own: `fill`, `write` and `check`.
+the same client over an ordinary UDP socket of the kernel, with four
+ignored cases of its own: `fill`, `write`, `check` and `read`, a reader
+that asks for one key at a time across the kill and writes none.
 
 **What the second transport is for.** The exercise asks of its client
 that a real owner serves it across a kill and a restart of the owner's
