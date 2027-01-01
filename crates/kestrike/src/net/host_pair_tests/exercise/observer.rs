@@ -123,11 +123,14 @@
 //! The reader ends by itself, `every-key`, once every key was answered, exact or as a miss, at one
 //! tenure later than the first that answered, and passes there alone. It ends failed at
 //! `other-bytes`, a complete read that is not the key's object; at `earlier-tenure-again`, an answer
-//! of a tenure below the last that answered; and at `time`, once its longest time has passed, an
-//! answer read behind it, exact, a miss or of other bytes, or a GET is not retired at it. No signal
-//! ends it: it runs under the parent's handler and reads no flag. `every-key` and its `status=pass`
-//! hold no exact read: a miss is an answer at every tenure, and a run reads `exact` and `missed` of
-//! each tenure itself.
+//! of a tenure below the last that answered; at `other-shard`, an answer of a session on another
+//! shard than that of the first session that answered, which is the reader's; and at `time`, once
+//! its longest time has passed, an answer read behind it, exact, a miss or of other bytes, or a GET
+//! is not retired at it. No signal ends it: it runs under the parent's handler and reads no flag.
+//! `every-key` and its `status=pass` hold no exact read: a miss is an answer at every tenure, and a
+//! run reads `exact` and `missed` of each tenure itself. A reader holds to one shard: a session
+//! that a reconnect opens on the reader's own shard goes on, at its tenure or at a later one, and
+//! the answer of a session on another shard is taken into no row.
 //!
 //! A GET that ends otherwise than complete or missing prints `read: key N at G.E: OUTCOME` to
 //! standard error in one write, as an owner's turn-down under pressure does and a GET that its
@@ -192,6 +195,7 @@ use std::os::fd::AsRawFd as _;
 use std::time::SystemTime;
 
 use super::*;
+use crate::net::ownership::Shard;
 use crate::net::{
     DatagramError, FLOWS, MAX_DATAGRAM, Outgoing, PacketLease, PacketUse, Payload, PeerId, Received,
 };
@@ -1099,14 +1103,16 @@ fn fetched_by<'m>(
 /// and each opening and counts from the pump's reading there: neither waits longer, and a GET that
 /// has no outcome or is not retired one turn of the pump behind it counts as one with no answer and
 /// ends the reader. An answer, a miss and a complete read of other bytes among them, whose reading
-/// of `now` stands behind the end is not taken. `say` gets one line for each GET that took bytes
-/// and is not complete or that ended otherwise than complete, missing or by its client's own wait,
-/// one for the answer of an earlier tenure, one for an answer behind the end, one for a GET that is
-/// not retired at the end, and the `close` line of the session's report. `tell` gets the
-/// `READER BEGAN` line at the first answer and the `READER ENDED` line at the end, which is one of
-/// four: `every-key` ([`Seen::took`]), the one that passes; `other-bytes`, at a complete read
-/// inside the end that is not the key's object; `earlier-tenure-again`; and `time`, once none of
-/// `life_us` is left, an answer came behind the end, or a GET is not retired at it.
+/// of `now` stands behind the end is not taken, and neither is an answer of a session on another
+/// shard than that of the first session that answered. `say` gets one line for each GET that took
+/// bytes and is not complete or that ended otherwise than complete, missing or by its client's own
+/// wait, one for the answer of an earlier tenure, one for an answer of another shard, one for an
+/// answer behind the end, one for a GET that is not retired at the end, and the `close` line of the
+/// session's report. `tell` gets the `READER BEGAN` line at the first answer and the
+/// `READER ENDED` line at the end, which is one of five: `every-key` ([`Seen::took`]), the one that
+/// passes; `other-bytes`, at a complete read inside the end that is not the key's object;
+/// `earlier-tenure-again`; `other-shard`; and `time`, once none of `life_us` is left, an answer
+/// came behind the end, or a GET is not retired at it.
 fn read_over<'m>(
     (who, pid): (Who, u32),
     (view, releases, _): Memory<'m>,
@@ -1129,6 +1135,8 @@ fn read_over<'m>(
         }
     };
     let (mut seen, mut serves, mut turn) = (Seen::default(), true, 0);
+    // The shard of the first session that answered, which is the reader's.
+    let mut shard = None;
     // The reader's one end, on the boot clock of `now`: its start, which waits for no pair of
     // readings, and its life.
     let until = now(0).1.saturating_add(life_us);
@@ -1144,9 +1152,9 @@ fn read_over<'m>(
         let got = session.ok_or(GetRefused::NoSession).and_then(|active| {
             let tenure = (active.tenure.generation.get(), active.tenure.epoch.get());
             let got = client.get(key(n), 0, BODY_CAP as u32, from, wait);
-            got.map(|id| (tenure, id))
+            got.map(|id| ((tenure, active.shard), id))
         });
-        let (tenure, id) = match got {
+        let ((tenure, of), id) = match got {
             Ok(got) => got,
             Err(refused @ (GetRefused::NoSession | GetRefused::Unrouted)) => {
                 // A session at a tenure that the client's route turns down counts as not opened.
@@ -1183,7 +1191,8 @@ fn read_over<'m>(
         // no end but the reader's time. Its line says how it read.
         let whole = outcome == Outcome::Complete;
         let exact = whole && bytes == object(n, load.generation, load.bytes);
-        if (whole || outcome == Outcome::Missing) && behind.1 > until {
+        let answered = whole || outcome == Outcome::Missing;
+        if answered && behind.1 > until {
             let read = match (whole, exact) {
                 (_, true) => "exact",
                 (true, false) => "other",
@@ -1193,6 +1202,17 @@ fn read_over<'m>(
                 "read: key {n} at {at}: its answer came behind the reader's end: {read}"
             ));
             break "time";
+        }
+        // An answer of a session on another shard than the reader's is taken into no row.
+        if answered {
+            let own: Shard = *shard.get_or_insert(of);
+            if own != of {
+                let (of, own) = (of.get(), own.get());
+                say(format!(
+                    "read: key {n} at {at}: an answer of shard {of}, and the reader's shard is {own}"
+                ));
+                break "other-shard";
+            }
         }
         let exact = match outcome {
             Outcome::Complete if exact => true,
@@ -1540,16 +1560,27 @@ struct Held {
 
 /// Runs `body` against two made owners on the loopback, as the client at `peer` of each owner's two
 /// peers, of which the second alone holds the PUT grant. Each owner is the engine's, over a heap
-/// volume of its own, and the second's tenure is two above the first's in the run of the thread's
-/// sessions, which the fixture holds: 1.2 and 1.4 in a thread's first call. The second's volume
-/// holds key 9 with one byte of metadata, which a GET that takes none ends at. The first owner serves
-/// until [`Held`] says the second does, and their sides send from the same eight source ports
-/// ([`Eight`]). The body gets that peer's principal and key, a client's memory, the observer's
-/// transport, the pump that turns the client and the owner that serves, and what it shares with both
-/// ([`Held`]).
+/// volume of its own, both announce one shard, and the second's tenure is two above the first's in
+/// the run of the thread's sessions, which the fixture holds: 1.2 and 1.4 in a thread's first call.
+/// The second's volume holds key 9 with one byte of metadata, which a GET that takes none ends at.
+/// The first owner serves until [`Held`] says the second does, and their sides send from the same
+/// eight source ports ([`Eight`]). The body gets that peer's principal and key, a client's memory,
+/// the observer's transport, the pump that turns the client and the owner that serves, and what it
+/// shares with both ([`Held`]).
 fn made<T>(
     peer: usize,
     deaf: &Cell<bool>,
+    body: impl for<'m> FnOnce(Who, Memory<'m>, Observer, &mut Looped<'_, '_, '_, '_>, &Held) -> T,
+) -> T {
+    made_of(peer, deaf, None, body)
+}
+
+/// [`made`], whose two owners announce one shard, or with the second owner on the shard `other.0`:
+/// at the first owner's own tenure where `other.1` is set, and else two above it.
+fn made_of<T>(
+    peer: usize,
+    deaf: &Cell<bool>,
+    other: Option<(Shard, bool)>,
     body: impl for<'m> FnOnce(Who, Memory<'m>, Observer, &mut Looped<'_, '_, '_, '_>, &Held) -> T,
 ) -> T {
     let storages =
@@ -1565,7 +1596,15 @@ fn made<T>(
     });
     let (mut owners, mut controls) = (Vec::new(), Vec::new());
     for ((storage, buffers), receive) in storages.iter().zip(&buffers).zip(&receives) {
-        let mut device = Device::new(storage, buffers);
+        let mut device = match other.filter(|_| !owners.is_empty()) {
+            Some((shard, same)) => {
+                // The first owner drew its session from the thread's run, which the restart gives
+                // the second once more on its own shard.
+                let _again = same.then(crate::storage::restart_sessions);
+                Device::announcing(storage, buffers, None, shard)
+            }
+            None => Device::new(storage, buffers),
+        };
         if !owners.is_empty() {
             publish(storage, &mut device, &key(9), 1, &object(9, 7, 64));
         }
@@ -1596,8 +1635,15 @@ fn made<T>(
         owners.push(started.map_err(|refused| refused.error).unwrap());
         controls.push(control);
     }
-    let served = [0, 1].map(|owner| owners[owner].tenure().get());
-    assert_eq!(served[0] + 2, served[1], "the second owner's tenure");
+    let served = [0, 1].map(|owner| {
+        let tenure = owners[owner].tenure();
+        (tenure.shard(), tenure.get())
+    });
+    let above = 2 * u64::from(other.is_none_or(|(_, same)| !same));
+    let tenures = (served[0].1 + above, served[1].1);
+    assert_eq!(tenures.0, tenures.1, "the second owner's tenure");
+    let shards = served[0].0 == served[1].0;
+    assert_eq!(shards, other.is_none(), "the two owners' shards");
     let mut pump = Looped {
         owners: &mut owners,
         controls: &controls,
@@ -2083,9 +2129,17 @@ const NEVER: u64 = u64::MAX;
 /// the reader's time ends there and cuts no wait short ahead of it. Gives each line the body said or
 /// told, in their order, the last line, and the made owners' count of datagrams drawn as it stood at
 /// each reading.
-fn reader(((silent, heard), later, read, back): Scene) -> (Vec<String>, String, Vec<u64>) {
+fn reader(scene: Scene) -> (Vec<String>, String, Vec<u64>) {
+    reader_of(scene, None)
+}
+
+/// [`reader`] against the owners of [`made_of`] under `other`.
+fn reader_of(
+    ((silent, heard), later, read, back): Scene,
+    other: Option<(Shard, bool)>,
+) -> (Vec<String>, String, Vec<u64>) {
     let deaf = Cell::new(false);
-    made(1, &deaf, |who, memory, socket, pump, held| {
+    made_of(1, &deaf, other, |who, memory, socket, pump, held| {
         let (load, (view, releases, sources)) = (load_of(0, 2), memory);
         let (waits, quiet) = ((&load, (SIM_WAIT_US, 0)), &mut |_| ());
         held.later.set(true);
@@ -2187,7 +2241,9 @@ fn held_to(
 }
 
 /// The owner answers both keys, goes silent and is heard again at a later tenure that holds both.
-/// The third GET ends with no answer, three sessions do not open, and the reader ends by itself once
+/// Both owners announce one shard, so the later tenure is a reconnect to the reader's own shard,
+/// which goes on. The third GET ends with no answer, three sessions do not open, and the reader
+/// ends by itself once
 /// the later tenure answered both keys, with each tenure's first and last answer: a reader that ended
 /// at the first answer of any tenure would tell one answer and no second tenure. Its two lines are
 /// held byte for byte. The first answer's `asked` is the reading at which the made owners had drawn
@@ -2507,4 +2563,44 @@ fn a_reading_of_the_clocks_gives_up_at_the_reader_s_end() {
     };
     assert_eq!(paired(9_000, &mut clock(2_000)), (7, 12_000));
     assert_eq!(paired(9_000, &mut clock(100)), (7, 100));
+}
+
+/// A reader whose second owner announces the shard 70, where the first announces 7: at the first
+/// owner's own tenure under `same`, and else at the later one, `at` either way. The reader's shard
+/// is that of the first session that answered: the first answer of the second owner is not taken,
+/// the reader ends `other-shard`, failed, with the first tenure's row alone, and one line names both
+/// shards.
+fn held_to_its_shard(same: bool, at: &str) {
+    let other = Some((Shard::new(70).expect("a shard"), same));
+    let scene = ((5, 10), Some(Some(7)), (0, 2, 7), NEVER);
+    let (told, last, _) = reader_of(scene, other);
+    let named = format!("read: key 1 at {at}: an answer of shard 70, and the reader's shard is 7");
+    assert!(told.iter().any(|line| *line == named), "{told:?}");
+    let ended = format!(
+        "READER ENDED {{\"pid\":77,\"tenures\":[{}],\"no_answer\":1,\"no_session\":3,\
+         \"other_bytes\":null,\"wait_us\":50000,\"ended\":\"other-shard\"}}",
+        first_two()
+    );
+    assert!(told.iter().any(|line| *line == ended), "{told:?}");
+    let opens = "read: ended other-shard; the session is closed; the socket is closed; ";
+    assert!(
+        last.starts_with(opens) && last.ends_with("; status=fail"),
+        "{last}"
+    );
+}
+
+/// Two owners of two shards at one tenure end a reader `other-shard` ([`held_to_its_shard`]). A
+/// reader that told its owners by the tenure alone would count the second owner's answers into the
+/// first owner's row and go on to its time.
+#[test]
+fn an_answer_of_another_shard_at_the_reader_s_tenure_ends_a_reader() {
+    held_to_its_shard(true, "1.2");
+}
+
+/// The second owner announces another shard at a later tenure ([`held_to_its_shard`]). A reader that
+/// told its owners by the tenure alone would take that tenure's answers as its own shard's, end
+/// `every-key` and pass.
+#[test]
+fn an_answer_of_another_shard_at_a_later_tenure_ends_a_reader() {
+    held_to_its_shard(false, "1.4");
 }
