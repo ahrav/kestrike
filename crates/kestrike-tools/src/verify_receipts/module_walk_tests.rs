@@ -391,7 +391,8 @@ mod applied;
 
 /// The values that the compiler reads as they are written stay read: a cooked one with no
 /// backslash, and a raw one, in which a backslash is a character of the name. A refusal of every
-/// value with a backslash, or of every cooked value, fails here.
+/// value with a backslash, or of every cooked value, fails here. The attribute is the same one under
+/// the raw name `r#path`: its value is the one way, and the default file beside it is none.
 #[test]
 fn a_path_value_that_holds_no_escape_gives_its_one_way_cooked_or_raw() {
     let root = r##"
@@ -401,8 +402,10 @@ mod cooked;
 mod raw;
 #[path = r#"c\d.rs"#]
 mod hashed;
+#[r#path = r"other.rs"]
+mod renamed;
 "##;
-    let files = ["named.rs", r"a\b.rs", r"c\d.rs"];
+    let files = ["named.rs", r"a\b.rs", r"c\d.rs", "other.rs", "renamed.rs"];
     ends(
         "walk-unescaped",
         root,
@@ -411,6 +414,7 @@ mod hashed;
             (&["cooked"], Ok(&["named.rs"])),
             (&["raw"], Ok(&[r"a\b.rs"])),
             (&["hashed"], Ok(&[r"c\d.rs"])),
+            (&["renamed"], Ok(&["other.rs"])),
         ],
     );
 }

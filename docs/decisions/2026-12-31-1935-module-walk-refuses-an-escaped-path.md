@@ -6,7 +6,10 @@ fault of the class `Unreadable` at a `mod` item whose `#[path]` value is a
 cooked string that holds a backslash, inside `cfg_attr` too, on an item that
 ends in `;` and on an inline block. The fault names the file, the item and
 the value as written, and says that the walk decodes no escape. A cooked
-value with no backslash and a raw value are read as before.
+value with no backslash and a raw value are read as before, with one
+reading put right: an attribute whose name is written `r#path` is a `path`
+attribute, so its value is the item's one file, where the walk took the
+default file for a second way beside it.
 
 A `path` value is that of a `path` attribute: `#[path = "..."]` itself, or an
 attribute that a `cfg_attr` applies behind its predicate, in a nested
