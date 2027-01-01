@@ -57,7 +57,8 @@
 //!   tell from its records which of the two the standby's wait took first.
 //! - STALE-RETRIES: a step that finds another `(g, owner, E)` than the one read ahead of it, a write that
 //!   lost its version condition, and a second read that shows another target each start again at the read
-//!   of the target. The attach record and the end of the owner's entry each write the shard's record back
+//!   of the target, while the store's cycle stands (CYCLE-ENDS). The attach record and the end of the
+//!   owner's entry each write the shard's record back
 //!   at the version they read, which a standby's own enrollment and an owner's bump raise beside them,
 //!   and return `Conflict` where that write lost its condition. Where the store refused a write of the
 //!   shard's record in such a call ([`shard_refusals`]), the nomination writes the attach record again, or
@@ -67,6 +68,15 @@
 //!   written no second time.
 //! - REFUSAL-ENDS: every other refusal ends the nomination with that refusal and no further write, the
 //!   census's refusal of the candidate among them.
+//! - CYCLE-ENDS: the table ties a value to no cycle, so a write whose outcome is unknown and a read that
+//!   failed as unavailable each end the store's cycle (`host::cycle`), and a nomination ends with it. A
+//!   step can answer with a refusal that a retry follows (STALE-RETRIES) where such a request stood
+//!   in it: `Reconciler::end` keeps the volume's read aside and answers `Stale` for a shard's record that
+//!   moved ahead of that read's error. The nomination so reads its client's tally by `CycleEnd::of`
+//!   ahead of each start of its loop at the read of the target, ahead of each further write of the
+//!   attach record and ahead of its return, and ends by name where the tally names an end, with no
+//!   request behind that reading. Where the former owner's mark stands by the nomination's own write or
+//!   read, the end's line says so: that mark starts the takeover by itself.
 //! - PAIR-BY-LOOKUP: the nomination is given the standby and a lookup of an owner host's instance, and
 //!   takes the pair's other host from the shard's record: the host that record names owner, with the
 //!   instance the lookup gives for it. Where that record names the standby's own host, or a host the
@@ -117,6 +127,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 
+use super::cycle::CycleEnd;
 use super::time_namespace::{Source, check};
 use crate::bind::supervise::WITNESS_US;
 use crate::bind::{HeldDirectory, KEPT_ACT, KeptStaging};
@@ -211,6 +222,13 @@ pub(crate) enum Unnominated {
     Witness(io::Error),
     /// The wait between two looks, or the look at the standby's record, failed.
     Look(io::Error),
+    /// The nomination's client tallied a write of unknown outcome or a read that failed as unavailable,
+    /// which ends the store's cycle and the nomination with it (CYCLE-ENDS). `marked` says that the
+    /// nomination had written the former owner's mark or found it standing.
+    Cycle {
+        end: CycleEnd,
+        marked: bool,
+    },
 }
 
 impl std::fmt::Display for Unnominated {
@@ -255,6 +273,11 @@ impl std::fmt::Display for Unnominated {
             Self::Clock => f.write_str("the boot clock gave no reading"),
             Self::Witness(error) => write!(f, "the witness file: {error}"),
             Self::Look(error) => write!(f, "the look at the standby's record: {error}"),
+            Self::Cycle { end, marked } => {
+                write!(f, "{end}, and the nomination ends with the store's cycle")?;
+                let stands = "; the former owner's mark stands and starts the takeover by itself";
+                f.write_str(if *marked { stands } else { "" })
+            }
         }
     }
 }
@@ -315,6 +338,20 @@ fn moved(refused: &ReconcileError) -> bool {
 fn shard_refusals<S: Store, L: WatermarkLog>(reconciler: &Reconciler<S, L>) -> u64 {
     let (_, tally) = reconciler.store_state();
     tally.get(RecordClass::Shard, Tallied::Refused)
+}
+
+/// Ends the nomination where `reconciler`'s client has tallied a request that ends the store's cycle
+/// (CYCLE-ENDS). `marked` is whether the former owner's mark stands by this nomination's own write or
+/// read.
+fn cycle_stands<S: Store, L: WatermarkLog>(
+    reconciler: &Reconciler<S, L>,
+    marked: bool,
+) -> Result<(), Unnominated> {
+    let (_, tally) = reconciler.store_state();
+    match CycleEnd::of(&tally) {
+        Some(end) => Err(Unnominated::Cycle { end, marked }),
+        None => Ok(()),
+    }
 }
 
 /// The clock, the wait and the listing of [`Beside`], as a fence takes them.
@@ -500,6 +537,8 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             Err(ReconcileError::Conflict) if shard_refusals(reconciler) > before => {}
             Err(refused) => return Err(Unnominated::Attach(refused)),
         }
+        // CYCLE-ENDS: ahead of a further write of the attach record.
+        cycle_stands(reconciler, false)?;
     }
     loop {
         let held = reconciler.read::<VolumeRecord>(Key::Volume(volume));
@@ -516,9 +555,12 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
     let candidate = candidate(&holder);
     let mut last = None;
     loop {
+        // CYCLE-ENDS: each start of the loop, behind whichever step sent the nomination back to it.
+        cycle_stands(reconciler, false)?;
         let read = target(reconciler)?;
         if read.owner == host {
             // FENCE-ENDS-THE-WITNESSES: the takeover's write committed, and no witness is owed.
+            cycle_stands(reconciler, false)?;
             while !serves().map_err(Unnominated::Look)? {
                 pause().map_err(Unnominated::Look)?;
             }
@@ -581,6 +623,7 @@ pub(crate) fn nominate<S: Store, L: WatermarkLog>(
             Err(refused) => return Err(refused),
         }
         // FENCE-ENDS-THE-WITNESSES: the mark starts the takeover in the standby's wait.
+        cycle_stands(reconciler, true)?;
         while !serves().map_err(Unnominated::Look)? {
             pause().map_err(Unnominated::Look)?;
         }

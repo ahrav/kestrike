@@ -29,6 +29,7 @@ use crate::failover::takeover::tests::{
     c_host, d_host, fence_page_zero, fence_page_zero_of, holder_of, instance_of, successor_record,
     taken, volume_now,
 };
+use crate::host::cycle::CycleEnd;
 use crate::host::fencer_tests::{commands, shared_table};
 use crate::host::recover::Role;
 use crate::host::standby_tests::stood_with_no_handle_within;
@@ -1191,6 +1192,97 @@ fn a_callback_or_a_read_that_fails_ends_the_nomination_with_its_end_and_no_furth
         }
     }
     assert!(wrong.is_empty(), "(row, end, writes, beside): {wrong:#?}");
+}
+
+/// A store over `inner` in which one read of the volume's record gives no value: the read of that record
+/// that `ahead` further reads of it precede, counted from where the cell is set. `then` runs at that
+/// read, ahead of its answer.
+struct LosesRead<'l, S> {
+    inner: S,
+    ahead: &'l Cell<Option<usize>>,
+    then: &'l dyn Fn(),
+}
+
+impl<S: Store> Store for LosesRead<'_, S> {
+    fn request_us(&self) -> Option<u64> {
+        self.inner.request_us()
+    }
+
+    fn namespace(&self) -> crate::failover::records::Namespace {
+        self.inner.namespace()
+    }
+
+    fn read(&mut self, key: &Key) -> Result<Option<Item>, Unavailable> {
+        if *key == Key::Volume(volume_id())
+            && let Some(ahead) = self.ahead.get()
+        {
+            self.ahead.set(ahead.checked_sub(1));
+            if ahead == 0 {
+                (self.then)();
+                return Err(Unavailable);
+            }
+        }
+        self.inner.read(key)
+    }
+
+    fn write(&mut self, key: &Key, write: &Write) -> Outcome {
+        self.inner.write(key, write)
+    }
+}
+
+/// CYCLE-ENDS where a step's refusal stands ahead of a read that failed. The end of the owner's entry
+/// reads the volume's record and then the shard's, and answers `Stale` for a shard's record that moved
+/// ahead of the volume read's error. Here that read of the volume's record fails as unavailable, the
+/// second read of it behind the end's listing, and the owner's `E` rises from 4 to 5 beside it, so the
+/// end answers `Stale` and the client's tally counts the read. The nomination ends by name on that
+/// tally, with the cycle's end that an unavailable read names and no mark: it writes nothing behind the
+/// failed read, so its writes stop at the one witness, and it looks for no service. A nomination that
+/// took the `Stale` for a target that moved starts again at the read of the target and writes a second
+/// witness, for `E = 5`, and then the fence, in a cycle that the failed read ended.
+#[test]
+fn a_read_that_failed_beside_a_target_that_moved_ends_the_nomination_on_its_client_s_tally() {
+    let store = served();
+    let traced = Recorder::new(&store);
+    let ahead = Cell::new(None);
+    let bump = || {
+        let mut owner = client(&store);
+        let read = owner.read::<ShardRecord>(Key::Shard(shard())).unwrap();
+        owner.bump(&read).expect("the owner's next attempt");
+    };
+    let over = LosesRead {
+        inner: traced.clone(),
+        ahead: &ahead,
+        then: &bump,
+    };
+    let listed = Cell::new(false);
+    // The deposition's read of the volume's record stands behind the end's listing, and the end's
+    // own read behind that.
+    let arm = |point: &'static str| {
+        if point == "listing" && !listed.replace(true) {
+            ahead.set(Some(1));
+        }
+    };
+    let (ended, beheld) = nominated(&store, over, Some(&traced), arm);
+    let wrote = writes(&traced);
+    let unavailable = CycleEnd::Unavailable;
+    assert!(
+        matches!(&ended, Err(Unnominated::Cycle { end, marked: false }) if *end == unavailable),
+        "{ended:?}, behind the witnesses {:?}",
+        beheld.witnesses
+    );
+    assert_eq!(
+        ahead.get(),
+        None,
+        "the end's read of the volume's record failed"
+    );
+    assert_eq!(Target::of(&shard_now(&store)), target(ATTEMPTS + 1));
+    assert_eq!(beheld.witnesses, [witness(ATTEMPTS)]);
+    assert_eq!(wrote, ordered()[..7]);
+    assert_eq!(beheld.looks, 0);
+    let line = ended.err().map(|end| end.to_string());
+    let said = "cycle: a store request failed as unavailable, and the nomination ends with the store's \
+                cycle";
+    assert_eq!(line.as_deref(), Some(said));
 }
 
 /// A nomination ends by name ahead of its first write where the records do not show the pair it is given:
