@@ -247,7 +247,8 @@ use rustix::process::{getpgrp, setpgid};
 use crate::chaos_receipt_replay::collected;
 use crate::pre_push_checks::push::{self, waited};
 use crate::process_support::{
-    Pinned, Stat, answering, continued, failure, handing_itself, hearing, received, report, started,
+    Pinned, Stat, answering, continued, failure, handing_itself, hearing, raw, received, report,
+    started,
 };
 use crate::stand_in::executable as script;
 
@@ -268,28 +269,46 @@ fn bash() -> &'static Path {
     })
 }
 
-fn kill_group(group: u32) {
-    let _ = Command::new("kill")
-        .args(["-KILL", "--", &format!("-{group}")])
-        .stderr(Stdio::null())
-        .status();
+/// Sends `SIGKILL` to the group that `leader` leads or led. The kernel finds the group by the process
+/// of the handle (`PIDFD_SIGNAL_PROCESS_GROUP`, Linux 6.9) and by no number: where another wait took
+/// the leader, a group that has its number since gets nothing. A group with no member left gets
+/// nothing either, and that is no failure.
+///
+/// # Panics
+///
+/// The send fails, as it does on a kernel that refuses the flag. The message names the flag and the
+/// kernel that it needs.
+fn kill_group(_: u32, leader: &Pinned) {
+    let (pidfd, flag) = (leader.as_fd().as_raw_fd(), libc::PIDFD_SIGNAL_PROCESS_GROUP);
+    let words = [pidfd.into(), libc::SIGKILL.into(), 0, flag.into(), 0, 0];
+    // SAFETY: `pidfd_send_signal` reads a null `siginfo` as absent and takes its other words by
+    // value, and `leader` keeps its descriptor open across the call.
+    if unsafe { raw(libc::SYS_pidfd_send_signal, words) } != 0 {
+        let error = io::Error::last_os_error();
+        let none = error.raw_os_error() == Some(libc::ESRCH);
+        assert!(
+            none,
+            "the group of the leader {} is not signalled at the limit: {error}; the send needs the flag PIDFD_SIGNAL_PROCESS_GROUP of Linux 6.9",
+            leader.pid
+        );
+    }
 }
 
 /// Runs `command` in a process group of its own with `stdin` on its standard input and both streams
 /// captured. If the call is still running or a stream remains open at [`LIMIT`], `finish` panics.
 /// Where it then finds the leader unreaped, it first sends `SIGKILL` to the whole group and to the
-/// leader it holds, and waits for that leader. A group signal that is not sent, or that misses a
-/// leader that has left its group, leaves the members it did not reach running; the helper's own
-/// kill of the leader it holds follows either way.
+/// leader it holds, and waits for that leader. A group signal that misses a leader that has left its
+/// group leaves the members it did not reach running; the helper's own kill of the leader it holds
+/// follows. A group signal that fails panics with the error, and the drop of the handle then kills
+/// the leader.
 ///
 /// `finish` holds the leader by a handle that names one process, whatever becomes of that process's
 /// number, and its kill and its waits go through the handle. The leader opens the handle on itself
 /// ahead of its program and hands it over, as [`finish_within`] states, so the handle is the
-/// leader's and the helper opens no process by a number. Its group signal goes by the group's
-/// number, which is the leader's, and only behind a look through the handle that finds the leader
-/// unreaped: an ended process that no wait has taken keeps its number, so at that look the number
-/// names no group but the call's. The look shows nothing of that group's members: it
-/// also passes a leader that has left its group. Ahead of the limit no call of the helper reaps an
+/// leader's and the helper opens no process by a number. Its group signal, [`kill_group`], goes
+/// through the handle too, and only behind a look through it that finds the leader unreaped. The
+/// look shows nothing of that group's members: it also passes a leader that has left its group.
+/// Ahead of the limit no call of the helper reaps an
 /// ended leader until the writer and both readers have ended, and a process that keeps one of the
 /// three running holds the call to its limit. At the limit the helper looks and, where it finds
 /// the leader unreaped, signals the group, sends the leader `SIGKILL` and waits for it, also while
@@ -303,10 +322,8 @@ fn kill_group(group: u32) {
 /// for a group, and takes an ended leader's status once the kernel has given a saved number to
 /// the leader's group, and `reaped` of `pre_push_checks::row_unit` waits so for one process. Where
 /// the look at the limit finds the leader reaped, `finish` sends no signal and its panic names the
-/// leader. The look narrows the limit that those waits set and does not close it: a wait that
-/// takes the leader between the look and the group signal frees the number once no process holds
-/// it as the number of its group or of its session, and the number can then name another group to
-/// that signal.
+/// leader. A wait that takes the leader between the look and the group signal changes nothing for
+/// that signal: it ends the members that the call's group still has, and no other group.
 ///
 /// The call is one that the test process does not trace: to the helper's poll a traced child's stop
 /// reads as its end, and `finish` would return that stop as the call's status.
@@ -393,7 +410,8 @@ fn status((code, status): (i32, i32)) -> ExitStatus {
 }
 
 /// [`finish`] with `limit` in the place of [`LIMIT`] and `signal` in the place of [`kill_group`]: at
-/// the limit `signal` takes the group's number, which is the child's id.
+/// the limit `signal` takes the group's number, which is the child's id, for what it reads, and the
+/// leader's handle, for what it sends.
 ///
 /// The helper takes its handle from the child and opens no process by a number. By
 /// [`handing_itself`] the child opens a handle on itself ahead of its program and sends it over a
@@ -433,7 +451,7 @@ fn finish_within(
     mut command: Command,
     stdin: &[u8],
     limit: Duration,
-    signal: impl FnOnce(u32),
+    signal: impl FnOnce(u32, &Pinned),
 ) -> Output {
     command
         .process_group(0)
@@ -468,8 +486,8 @@ fn finish_within(
     let stderr = drain(Box::new(stderr.expect("a pipe")));
     let begun = Instant::now();
     let report = loop {
-        // The poll reaps an ended child, and a reaped leader's number can name another group at the
-        // limit, so no pass polls while the writer or a reader runs.
+        // The poll reaps an ended child, and the limit signals the group of an unreaped leader
+        // alone, so no pass polls while the writer or a reader runs.
         let drained = writer.is_finished() && stdout.is_finished() && stderr.is_finished();
         if drained
             && let Some(report) = through(&handle, libc::WNOHANG).expect("the call is polled")
@@ -479,7 +497,7 @@ fn finish_within(
         if begun.elapsed() >= limit {
             let past = format!("the call ran past {limit:?}");
             let handle = held(handle, &format!("{past}; "));
-            signal(group);
+            signal(group, &handle);
             if let Err(error) = handle.killed(PROMPT) {
                 panic!("{past}; the leader {group} is not seen to end: {error}");
             }
@@ -808,11 +826,11 @@ fn ended_leaders(tree: &Tree, rows: &[(&str, &str, &[u8])]) {
         let mut ids = handing(&mut command);
         let mut seen = None;
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(command, stdin, SHORT, |group| {
+            finish_within(command, stdin, SHORT, |group, handle| {
                 let read = settled(group);
                 seen = Some((group, read));
                 if read != Leader::Reaped {
-                    kill_group(group);
+                    kill_group(group, handle);
                 }
             })
         }));
@@ -888,7 +906,7 @@ fn counting(
 }
 
 /// The rows of the case below, each with the name that a run of its own carries under [`ROW`].
-const ROWS: [(&str, fn()); 7] = [
+const ROWS: [(&str, fn()); 8] = [
     ("opens", opens_no_process_by_its_number),
     ("kills", kills_through_the_handle),
     ("waits", waits_through_the_handle),
@@ -898,6 +916,7 @@ const ROWS: [(&str, fn()); 7] = [
         a_first_look_that_fails(libc::EPERM)
     }),
     ("kills that fail", a_kill_that_ends_no_leader_is_named),
+    ("group's signal", signals_the_group_through_the_handle),
 ];
 
 /// [`finish_within`] opens no process by its number, kills and waits through its handle, and sends
@@ -1074,7 +1093,7 @@ fn a_leader_taken_ahead_of_the_limit(limit: Duration) -> Result<(), String> {
         });
         let met = counting(libc::SYS_kill, |_| failure(libc::EPERM));
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(command, b"", limit, |group| signalled = Some(group))
+            finish_within(command, b"", limit, |group, _| signalled = Some(group))
         }));
         (ended, begun.elapsed(), other.join().ok().flatten(), met)
     });
@@ -1092,7 +1111,7 @@ fn a_leader_taken_ahead_of_the_limit(limit: Duration) -> Result<(), String> {
         .env("PATH", PATH_TAIL);
     let mut reached = None;
     let hung = catch_unwind(AssertUnwindSafe(|| {
-        finish_within(hang, b"", Duration::ZERO, |group| reached = Some(group))
+        finish_within(hang, b"", Duration::ZERO, |group, _| reached = Some(group))
     }));
     let unreaped = calls(taken.2);
     // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
@@ -1167,7 +1186,7 @@ fn waits_through_the_handle() {
         .args(["-c", "echo early; exit 7"])
         .env_clear()
         .env("PATH", PATH_TAIL);
-    let output = finish_within(command, b"", LIMIT, |group| {
+    let output = finish_within(command, b"", LIMIT, |group, _| {
         panic!("the limit of {LIMIT:?} signals the group {group}")
     });
     let made = met.load(Ordering::SeqCst);
@@ -1177,7 +1196,7 @@ fn waits_through_the_handle() {
         .env("PATH", PATH_TAIL);
     let mut reached = None;
     let hung = catch_unwind(AssertUnwindSafe(|| {
-        finish_within(hang, b"", Duration::ZERO, |group| reached = Some(group))
+        finish_within(hang, b"", Duration::ZERO, |group, _| reached = Some(group))
     }));
     let at_the_limit = met.load(Ordering::SeqCst);
     let ran = Command::new(bash())
@@ -1231,7 +1250,7 @@ fn waits_name_the_handle() {
         .args(["-c", "echo early; exit 7"])
         .env_clear()
         .env("PATH", PATH_TAIL);
-    let output = finish_within(command, b"", LIMIT, |group| {
+    let output = finish_within(command, b"", LIMIT, |group, _| {
         panic!("the limit of {LIMIT:?} signals the group {group}")
     });
     let mut hang = Command::new(bash());
@@ -1240,7 +1259,7 @@ fn waits_name_the_handle() {
         .env("PATH", PATH_TAIL);
     let mut reached = None;
     let hung = catch_unwind(AssertUnwindSafe(|| {
-        finish_within(hang, b"", Duration::ZERO, |group| reached = Some(group))
+        finish_within(hang, b"", Duration::ZERO, |group, _| reached = Some(group))
     }));
     let mut calls: Vec<_> = told.try_iter().collect();
     calls.dedup();
@@ -1272,18 +1291,130 @@ fn waits_name_the_handle() {
     );
 }
 
+/// The row of the group's signal. [`kill_group`] names the group by the leader's handle, so the filter
+/// on the helper's thread, which refuses each `kill` call, meets none, neither of the thread nor of a
+/// program that it starts. Each call has a limit of zero, and its signal function waits for the
+/// leader's end. In the last two calls another thread's wait then takes the leader, behind the
+/// helper's look and ahead of the signal, as a wait of another case can. From there the leader's
+/// number names the call's group only while the group has a member, and may name another group behind
+/// that. The signal ends the sleeper of [`STAYER`] in the leader's group, also behind that wait, and
+/// leaves the sleeper of [`LEAVER`] running, which leads a group of its own. Behind the calls the row
+/// makes one `kill` call of its own, which the count must show.
+fn signals_the_group_through_the_handle() {
+    push::subreaper();
+    let tree = Tree::new(workflow_text("\n").as_bytes());
+    let met = counting(libc::SYS_kill, |_| failure(libc::EPERM));
+    let rows = [
+        ("a member", STAYER, false, true),
+        ("a member behind the leader's reap", STAYER, true, true),
+        ("no member behind the leader's reap", LEAVER, true, false),
+    ];
+    for (row, stand_in, reaped, reaches) in rows {
+        let mut command = Command::new(bash());
+        command
+            .args(["-c", &stand_in.replace("@REST@", ">/dev/null"), "bash"])
+            .current_dir(tree.at("caller"))
+            .env_clear()
+            .env("PATH", PATH_TAIL)
+            .env(TOKEN, &tree.root);
+        let mut ids = handing(&mut command);
+        let mut seen = None;
+        let ended = catch_unwind(AssertUnwindSafe(|| {
+            finish_within(command, b"", Duration::ZERO, |group, handle| {
+                let read = settled(group);
+                let sleeper = published(&tree, &mut ids);
+                let wait = || matches!(report(group, libc::WEXITED), Ok(Some(_)));
+                let taken = reaped
+                    && thread::scope(|scope| scope.spawn(wait).join().is_ok_and(|taken| taken));
+                kill_group(group, handle);
+                seen = Some((read, taken, sleeper));
+            })
+        }));
+        let said = ended
+            .err()
+            .and_then(|payload| payload.downcast_ref::<String>().cloned());
+        let (read, taken, sleeper) =
+            seen.unwrap_or_else(|| panic!("{row}: the limit calls the signal function: {said:?}"));
+        let sleeper =
+            sleeper.unwrap_or_else(|error| panic!("{row}: the sleeper is not pinned: {error}"));
+        assert_eq!(
+            (read, taken),
+            (Leader::Unreaped(libc::CLD_EXITED, 0), reaped),
+            "premise: {row}: the leader ahead of the signal, and whether another thread's wait took it"
+        );
+        assert_eq!(
+            said,
+            Some(format!("the call ran past {:?}", Duration::ZERO)),
+            "{row}"
+        );
+        if reaches {
+            assert!(
+                waited(|| collected(&sleeper)),
+                "{row}: the group's signal ends the sleeper {}",
+                sleeper.pid
+            );
+        } else {
+            let sent = pending(sleeper.pid).ok();
+            assert_eq!(
+                (sent, sleeper.ended()),
+                (Some(0), false),
+                "{row}: the signals sent to the sleeper {}, and whether it has ended",
+                sleeper.pid
+            );
+            killed(&sleeper, true);
+        }
+    }
+    let own = libc::pid_t::try_from(std::process::id()).expect("a process id fits pid_t");
+    let count = || met.load(Ordering::SeqCst);
+    assert_eq!(
+        (count(), !push::alive(own), count()),
+        (0, true, 1),
+        "the `kill` calls of the helper's calls, whether the filter refuses one of the row's own, and the calls it has then met"
+    );
+}
+
 /// The row of a kill that does not end the leader. The filter answers each `pidfd_send_signal` call
 /// of the helper's thread and sends no signal. An answer of `EPERM` is a send that fails, and the
 /// helper's panic names it at once. An answer of 0 is a send after which the leader runs on, and the
 /// panic names that at [`PROMPT`], the bound of the helper's wait. The leader sleeps for 30 seconds: a
 /// helper that drops the send's error and waits with no bound comes back behind that sleep, with the
 /// limit's words alone.
+///
+/// Ahead of both, an answer of `EINVAL` to the group's own signal stands for a kernel that refuses its
+/// flag. [`kill_group`] then panics, and the panic names the leader, the flag and the kernel that the
+/// flag needs, so a reader knows it for the host's failure and not for the launcher's.
 fn a_kill_that_ends_no_leader_is_named() {
-    let errno = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    let errno = Arc::new(std::sync::atomic::AtomicI32::new(libc::EINVAL));
     let answer = Arc::clone(&errno);
     drop(answering(libc::SYS_pidfd_send_signal, move |_| {
         failure(answer.load(Ordering::SeqCst))
     }));
+    let hang = || {
+        let mut hang = Command::new(bash());
+        hang.args(["-c", "exec sleep 30"])
+            .env_clear()
+            .env("PATH", PATH_TAIL);
+        hang
+    };
+    let mut reached = None;
+    let old = catch_unwind(AssertUnwindSafe(|| {
+        finish_within(hang(), b"", Duration::ZERO, |group, handle| {
+            reached = Some(group);
+            kill_group(group, handle);
+        })
+    }));
+    let old = old
+        .err()
+        .and_then(|payload| payload.downcast_ref::<String>().cloned())
+        .expect("a group's signal that the kernel refuses panics");
+    let group = reached.expect("the limit calls the signal function");
+    for word in [
+        group.to_string().as_str(),
+        "PIDFD_SIGNAL_PROCESS_GROUP",
+        "Linux 6.9",
+    ] {
+        assert!(old.contains(word), "the panic names {word:?}: {old}");
+    }
     let refused = io::Error::from_raw_os_error(libc::EPERM);
     let rows = [
         (
@@ -1299,14 +1430,10 @@ fn a_kill_that_ends_no_leader_is_named() {
     ];
     for (number, least, tail) in rows {
         errno.store(number, Ordering::SeqCst);
-        let mut hang = Command::new(bash());
-        hang.args(["-c", "exec sleep 30"])
-            .env_clear()
-            .env("PATH", PATH_TAIL);
         let mut reached = None;
         let begun = Instant::now();
         let hung = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(hang, b"", Duration::ZERO, |group| reached = Some(group))
+            finish_within(hang(), b"", Duration::ZERO, |group, _| reached = Some(group))
         }));
         let took = begun.elapsed();
         let group = reached.expect("the limit calls the signal function");
@@ -1401,7 +1528,7 @@ fn a_first_look_that_fails(errno: libc::c_int) {
         .env("PATH", PATH_TAIL);
     inheriting(&mut command, inherited);
     let ended = catch_unwind(AssertUnwindSafe(|| {
-        finish_within(command, b"", LIMIT, |group| {
+        finish_within(command, b"", LIMIT, |group, _| {
             panic!("the limit of {LIMIT:?} signals the group {group}")
         })
     }));
@@ -1465,7 +1592,7 @@ fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
         let mut seen = None;
         let begun = Instant::now();
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(command, b"", SHORT, |group| {
+            finish_within(command, b"", SHORT, |group, handle| {
                 let at = begun.elapsed();
                 let before = leader(group);
                 let led = libc::pid_t::try_from(group)
@@ -1473,7 +1600,7 @@ fn a_call_that_hangs_ends_in_the_limit_s_kill_and_panic() {
                     .and_then(|id| Stat::read(id).ok().flatten())
                     .map(|stat| stat.group);
                 if before != Leader::Reaped {
-                    kill_group(group);
+                    kill_group(group, handle);
                 }
                 seen = Some((group, at, led, before, settled(group)));
             })
@@ -1557,14 +1684,14 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
         let mut seen = None;
         let begun = Instant::now();
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(command, b"", limit, |group| {
+            finish_within(command, b"", limit, |group, handle| {
                 let before = leader(group);
                 let led = libc::pid_t::try_from(group)
                     .ok()
                     .and_then(|id| Stat::read(id).ok().flatten())
                     .map(|stat| stat.group);
                 let after = (sends && before != Leader::Reaped).then(|| {
-                    kill_group(group);
+                    kill_group(group, handle);
                     leader(group)
                 });
                 seen = Some((group, led, before, after));
@@ -1609,7 +1736,7 @@ fn a_leader_that_no_group_signal_reaches_ends_in_the_helper_s_kill_and_panic() {
     }
 }
 
-/// [`finish_within`] signals a group by its number through the signal function alone: a member of
+/// [`finish_within`] signals a group through the signal function alone: a member of
 /// the call's group that the function spares outlives the call. The sleeper of [`STAYER`] stays in
 /// the group of a leader that ends at once. In the first row the sleeper holds the call's standard
 /// error open, so the call runs to its limit, where the signal function sends nothing: the helper's
@@ -1647,7 +1774,7 @@ fn spared_members(tree: &Tree, rows: &[(&str, &str, Duration, bool)]) {
         let mut ids = handing(&mut command);
         let mut spared = None;
         let ended = catch_unwind(AssertUnwindSafe(|| {
-            finish_within(command, b"", limit, |group| spared = Some(group))
+            finish_within(command, b"", limit, |group, _| spared = Some(group))
         }));
         // The pin stands ahead of the assertions, and its drop ends the sleeper where one fails.
         let sleeper = published(tree, &mut ids);
@@ -1768,7 +1895,7 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
             ])
             .env_clear()
             .env("PATH", PATH_TAIL);
-        let output = finish_within(command, b"", limit, |group| {
+        let output = finish_within(command, b"", limit, |group, _| {
             panic!("the limit of {limit:?} signals the group {group}")
         });
         assert_eq!(
@@ -1786,7 +1913,7 @@ fn a_call_returns_its_leader_s_status_and_a_late_writer_s_bytes() {
         .args(["-c", "kill -KILL $$"])
         .env_clear()
         .env("PATH", PATH_TAIL);
-    let output = finish_within(command, b"", LIMIT, |group| {
+    let output = finish_within(command, b"", LIMIT, |group, _| {
         panic!("the limit of {LIMIT:?} signals the group {group}")
     });
     assert_eq!(
