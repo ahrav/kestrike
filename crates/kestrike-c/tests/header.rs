@@ -579,8 +579,10 @@ mod interface {
                 agreed(&first, &FIRST),
                 Ok(()),
                 "{compiler}: the first program printed {first:?}; its start answers the thread's stage, \
-                 and not the mappings' number, on a host that allows its polling thread no CPU below \
-                 the native environment's limit on a core's number, and this case needs such a CPU"
+                 and not the mappings' number, where the operating system refuses its polling thread, \
+                 or refuses that thread the block of its three write signals, or that thread cannot be \
+                 held to a CPU below the native environment's limit on a core's number, and this case \
+                 needs a host where none of the three holds"
             );
             let unbudgeted = copied(library, compiler, &language, &unbudgeted(&self::first()));
             assert_eq!(
