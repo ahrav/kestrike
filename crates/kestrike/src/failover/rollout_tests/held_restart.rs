@@ -104,18 +104,19 @@ fn hold(world: &mut World, hold: Hold, at: u32) {
 }
 
 /// Color A's wave under a cap of `cap` hosts. The canary, host 1's restart of shard 1, completes, and the gate admits
-/// host 1's restart of shard 5, whose next incarnation holds as `held` states. The readings are of the tick of that
-/// admission, the tick behind the hold, the tick past the observation window and the tick past the progress bound.
-/// Every restart admitted beside the held one completes, and so does the control's. With `taken`, host 4, the standby
-/// of shard 5, takes the shard over ahead of the third tick. A restart that holds with no entry and no takeover has two
-/// ticks more: an `Abandon` of it with a `Resume`, and one hold-alarm bound behind them.
+/// host 1's restart of shard 5, whose next incarnation holds as `held` states. The tick that starts the wave reads as
+/// [`canary`] states in every history. The readings are of the tick of that admission, the tick behind the hold, the
+/// tick past the observation window and the tick past the progress bound. Every restart admitted beside the held one
+/// completes, and so does the control's. With `taken`, host 4, the standby of shard 5, takes the shard over ahead of
+/// the third tick. A restart that holds with no entry and no takeover has two ticks more: an `Abandon` of it with a
+/// `Resume`, and one hold-alarm bound behind them.
 fn held_behind_the_canary(cap: u32, held: Hold, taken: bool) -> Vec<Reading> {
     let mut world = World::new().current();
     let mut gate = gate_with(cap, 1);
-    let (first, canary) = ticked(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
-    assert_eq!(first.admitted, [(1, 1)]);
+    let (first, admitted) = ticked(&mut gate, &mut world, vec![start(A, release(1, NEW))]);
+    assert_eq!(first, canary());
     world.later(20);
-    world.complete(&canary[0]);
+    world.complete(&admitted[0]);
     let (admission, restart) = ticked(&mut gate, &mut world, vec![]);
     let mut readings = vec![admission];
     hold(&mut world, held, 5);
@@ -147,13 +148,26 @@ fn held_behind_the_canary(cap: u32, held: Hold, taken: bool) -> Vec<Reading> {
     readings
 }
 
-/// The tick that admits host 1's restart of shard 5 behind the canary.
-fn admitted() -> Reading {
+/// A tick that admitted `host`'s restart of shard `at` with nothing else unreleased.
+fn admits(host: u64, at: u32) -> Reading {
     Reading {
-        admitted: vec![(1, 5)],
-        unreleased: vec![(1, 5)],
+        admitted: vec![(host, at)],
+        unreleased: vec![(host, at)],
         ..quiet(State::Admitting, None)
     }
+}
+
+/// The tick that installs color A's wave and admits its canary.
+fn canary() -> Reading {
+    Reading {
+        answers: vec![Answer::Accepted],
+        ..admits(1, 1)
+    }
+}
+
+/// The tick that admits host 1's restart of shard 5 behind the canary.
+fn admitted() -> Reading {
+    admits(1, 5)
 }
 
 /// The tick behind that admission, where a cap of two takes host 2 in beside host 1.
@@ -216,6 +230,9 @@ fn a_restart_held_short_of_its_bump_halts_on_its_entry_and_waits_out_the_progres
     assert_eq!(serves, [admitted(), beside(), done.clone(), done]);
 }
 
+/// The `Resume` leaves host 1 in the flight: the last two ticks admit nothing and read `HostCap`. Two readings of the
+/// gate hold it there, the abandoned restart and the slot of its verified canary (`Gate::slotted`), and this case does
+/// not tell them apart.
 #[test]
 fn under_a_cap_of_one_a_held_restart_with_no_entry_keeps_its_host_s_slot_behind_an_abandon() {
     let refused = halted(Reason::RestartRefused);
@@ -270,15 +287,6 @@ fn held_ahead_of_the_wave(cap: u32, held: Hold) -> Vec<Reading> {
 
 #[test]
 fn an_owner_that_held_ahead_of_a_wave_holds_the_zone_on_owner_not_serving() {
-    let admits = |host: u64, at: u32| Reading {
-        admitted: vec![(host, at)],
-        unreleased: vec![(host, at)],
-        ..quiet(State::Admitting, None)
-    };
-    let canary = Reading {
-        answers: vec![Answer::Accepted],
-        ..admits(1, 1)
-    };
     let held = quiet(State::Held, Some(Reason::OwnerNotServing));
     let alarmed = Reading {
         alarm: true,
@@ -286,7 +294,7 @@ fn an_owner_that_held_ahead_of_a_wave_holds_the_zone_on_owner_not_serving() {
     };
     let done = quiet(State::Done, None);
     let two = [
-        canary.clone(),
+        canary(),
         admits(2, 2),
         held.clone(),
         held.clone(),
@@ -296,7 +304,7 @@ fn an_owner_that_held_ahead_of_a_wave_holds_the_zone_on_owner_not_serving() {
     assert_eq!(held_ahead_of_the_wave(2, Hold::Absent), two);
     assert_eq!(held_ahead_of_the_wave(2, Hold::Entry), two);
     let one = [
-        canary.clone(),
+        canary(),
         held.clone(),
         held.clone(),
         held.clone(),
@@ -305,7 +313,7 @@ fn an_owner_that_held_ahead_of_a_wave_holds_the_zone_on_owner_not_serving() {
     ];
     assert_eq!(held_ahead_of_the_wave(1, Hold::Absent), one);
     let serves = [
-        canary,
+        canary(),
         admits(1, 5),
         admits(2, 2),
         done.clone(),
