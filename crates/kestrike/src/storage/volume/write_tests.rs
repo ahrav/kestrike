@@ -713,7 +713,7 @@ enum Mode {
     /// siblings' terminals takes it away, so the count differs across that delivery and reads one behind it.
     ExtraRight,
     /// A control: the failed status is scripted for the payload command whose terminal the scenario expects
-    /// written, so the two siblings' statuses are crossed.
+    /// written. The scenario expects the two statuses the device then delivers, each under the other command's token.
     CrossedStatus,
     /// A control: the volume reads a clock whose every reading is untrusted, under which a publication binds an
     /// absent portable expiry pair.
@@ -1204,14 +1204,20 @@ fn held_write(layout: Layout, late: Late, refill: Key, sibling: Sibling, mode: M
     let (scripted_at, recorded_at_script) = (dev.volume.report(), dev.control.attempts().len());
     let captured_at_script = dev.control.capture().events.len();
     // The payload commands' two completions as the device delivers them: the injected failed status under the
-    // faulted command's token and the whole write under the unfaulted command's.
+    // faulted command's token and the whole write under the unfaulted command's. The two commands differ in length,
+    // so the crossed control expects the other command's whole write, the one the device delivers in that run: the
+    // expected statuses are then the delivered ones and their tokens alone are crossed.
     let faulted_status = match sound {
         true => DeviceStatus::Kernel(faulted_range.len() as i32),
         false => EIO,
     };
+    let written_len = match mode {
+        Mode::CrossedStatus => faulted_range.len(),
+        _ => plain_range.len(),
+    };
     let sibling_statuses = [
         (faulted, faulted_status),
-        (plain, DeviceStatus::Kernel(plain_range.len() as i32)),
+        (plain, DeviceStatus::Kernel(written_len as i32)),
     ];
     let mut out = Vec::with_capacity(16);
     for _ in 0..64 {
@@ -1794,8 +1800,9 @@ fn delivered_since(
 /// the premise on the step's counts fails. Where two commands are released, the one tick posts both terminals, in
 /// the order the device picks, and the step's one poll of the volume applies both.
 /// The volume's counts of that step are equal whichever command failed, so the completions the device delivered are
-/// held to `completions` as well. A list of two names the failed one first. Returns the attempt the device recorded
-/// for the command whose status is other than the injected failed one.
+/// held to `completions` as well: the statuses first, under any token, and then each status under its token, so a run
+/// that fails the second of the two premises has its tokens crossed. A list of two names the failed one first. Returns
+/// the attempt the device recorded for the command whose status is other than the injected failed one.
 fn deliver(
     dev: &mut Device<'_, '_>,
     completions: &[(CommandToken, DeviceStatus)],
@@ -1836,9 +1843,13 @@ fn deliver(
         "premise: the device recorded one write attempt for each released command the run scripts as written and \
          none for a command of the injected failed status"
     );
+    let delivered = delivered_since(dev, captured, completions[0].0);
+    assert!(
+        (completions.iter()).all(|(_, status)| delivered.iter().any(|(_, read)| read == status)),
+        "premise: in that step the device delivered every status the run scripts, under any token, not {delivered:?}"
+    );
     assert_eq!(
-        delivered_since(dev, captured, completions[0].0),
-        completions,
+        delivered, completions,
         "premise: in that step the device delivered each released command's completion under its own token with \
          the status the run scripts for it, so a recorded attempt is the command's that ended written"
     );
@@ -2489,8 +2500,9 @@ fn negative_control_a_right_lost_across_one_poll_fails_the_hold_judgment_by_its_
 }
 
 /// The proof that a delivery of both siblings in one poll holds each token to its own status. The volume counts one
-/// written and one failed terminal whichever sibling failed, so the completions the device delivered alone tell a
-/// run whose statuses are crossed.
+/// written and one failed terminal whichever sibling failed, and the two statuses the run expects are the two the
+/// device delivers, so the token each status stands under alone tells a run whose statuses are crossed: a judgment
+/// that compares the statuses without their tokens lets this run go on.
 #[test]
 #[should_panic(
     expected = "the device delivered each released command's completion under its own token with the status the run scripts for it"
