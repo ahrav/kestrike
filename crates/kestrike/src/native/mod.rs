@@ -128,7 +128,9 @@
 //!     environment initialization and teardown, the environment's arguments,
 //!     its captured probe log, an [`ArenaRegistration`]'s per-page IOVA table
 //!     and readiness flag, an [`EnaPort`]'s claim of its PCI address and its
-//!     reset flag, which stays allocated for the process's life, each
+//!     reset flag, which stays allocated for the process's life, and, where
+//!     the port was lent a writer, the storage of its line of a stop that is
+//!     not shown, of that writer's longest line and a byte, each
 //!     watchdog's thread, each [`Handoff`]'s drain thread with the lines its
 //!     queue holds and each
 //!     [`ControllerSupervisor`]'s id, expected acknowledgement and frame

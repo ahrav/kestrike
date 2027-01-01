@@ -4,7 +4,8 @@
 //! An incarnation offers its open line, its recovery line and its clock line to writers its caller passes, on
 //! the owner's thread, and asks of each that it never blocks and takes a line whole or takes nothing. A port
 //! offers the lines of its driver's reset log the same way, on the thread that polls it, to the writer lent to
-//! it by the bring-up that attached it. A
+//! it by the bring-up that attached it, and its line of a stop that is not shown in storage it took from
+//! that writer ahead, which the queue takes as it stands. A
 //! descriptor of the process is no such writer: a full pipe holds a blocking write, and a write at the file
 //! size limit, to a closed pipe or, under the terminal's `TOSTOP`, to the terminal from a background job is
 //! answered with a signal whose default action ends or stops the process with its custody held. [`Handoff`] is
@@ -105,7 +106,7 @@ impl Counts {
 /// as a line of its own.
 pub struct Handoff {
     /// The queue's sending end; `None` once the handoff has ended.
-    lines: Option<SyncSender<Box<[u8]>>>,
+    lines: Option<SyncSender<Vec<u8>>>,
     counts: Arc<Counts>,
     /// The longest line the handoff takes, in bytes.
     line_bytes: usize,
@@ -136,7 +137,8 @@ impl Drained {
 impl Handoff {
     /// A handoff over `sink` whose queue holds at most `lines` taken lines, each of at most `line_bytes` bytes,
     /// beside the one line the drain thread holds while it writes: `lines + 1` unwritten lines and
-    /// `(lines + 1) * line_bytes` bytes at most. With `lines` of 0 a line is taken only while the drain thread
+    /// `(lines + 1) * line_bytes` bytes at most, and one byte more for each of them that came in a
+    /// [`room`](Self::room), which the queue holds as it came. With `lines` of 0 a line is taken only while the drain thread
     /// waits for one. The handoff starts its drain thread under `name`; the thread owns `sink` and drops it.
     /// The thread blocks `SIGXFSZ`, `SIGPIPE` and `SIGTTOU` on itself for its life ahead of its first write,
     /// so a write of it that one of them would answer fails as a write under any disposition of the process;
@@ -167,7 +169,7 @@ impl Handoff {
         }
         // NO-DETACH: the drain threads of earlier handoffs that ended behind their handoff's end are joined.
         UNFINISHED.join_finished(forget_payload);
-        let (sender, queued) = mpsc::sync_channel::<Box<[u8]>>(lines);
+        let (sender, queued) = mpsc::sync_channel::<Vec<u8>>(lines);
         let (ending, ended) = mpsc::sync_channel::<()>(0);
         let counts = Arc::new(Counts::default());
         let counted = Arc::clone(&counts);
@@ -218,11 +220,34 @@ impl Handoff {
 
     /// Takes `line` whole or refuses it, and counts it either way.
     fn offer(&self, line: &[u8]) -> io::Result<usize> {
+        self.queue(line.len(), || line.to_vec())
+    }
+
+    /// Storage for one line, which a caller makes ahead of the moment it wants the line: room for the
+    /// handoff's longest line and one byte more, so a line that fills the room is longer than the handoff
+    /// takes and is refused as any such line is. A room that cannot be had is empty, and a line written into
+    /// it is refused as an empty line is.
+    pub(crate) fn room(&self) -> Vec<u8> {
+        let mut room = Vec::new();
+        let _ = room.try_reserve_exact(self.line_bytes.saturating_add(1));
+        room
+    }
+
+    /// Takes `line` whole or refuses it, as a write does, and counts it either way. The queue takes the
+    /// storage the line stands in and copies nothing, so a line that was written into [`room`](Self::room)
+    /// is taken or refused with no call of the allocator.
+    pub(crate) fn offer_made(&self, line: Vec<u8>) -> io::Result<usize> {
+        self.queue(line.len(), || line)
+    }
+
+    /// Queues the line of `bytes` bytes that `line` gives, or refuses it ahead of that call, and counts it
+    /// either way.
+    fn queue(&self, bytes: usize, line: impl FnOnce() -> Vec<u8>) -> io::Result<usize> {
         let refused = |kind: io::ErrorKind| {
             self.counts.refused.fetch_add(1, Ordering::AcqRel);
             Err(kind.into())
         };
-        if line.is_empty() || line.len() > self.line_bytes {
+        if bytes == 0 || bytes > self.line_bytes {
             return refused(io::ErrorKind::InvalidInput);
         }
         let Some(lines) = &self.lines else {
@@ -230,8 +255,8 @@ impl Handoff {
         };
         // The count rises ahead of the send, so the drain thread's count of a line follows its `taken`.
         self.counts.taken.fetch_add(1, Ordering::AcqRel);
-        let kind = match lines.try_send(line.into()) {
-            Ok(()) => return Ok(line.len()),
+        let kind = match lines.try_send(line()) {
+            Ok(()) => return Ok(bytes),
             Err(TrySendError::Full(_)) => io::ErrorKind::WouldBlock,
             Err(TrySendError::Disconnected(_)) => io::ErrorKind::BrokenPipe,
         };
