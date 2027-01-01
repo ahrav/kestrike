@@ -8,8 +8,10 @@
 //! - ONE-READ: a sample is one closure under one try of the capture mutex. It returns the log's recorded suffix, its head
 //!   and its durable end, and changes nothing of the log. The recorded suffix holds the reserved end.
 //! - TRIED-AGAIN: a try that finds the mutex held is made again at a later turn, at most [`TURNS`] times. Each holder of
-//!   the mutex keeps it for a read or a change of the log and for no store call, so a sample that is unread behind that
-//!   many turns shows a mutex that is stuck, and no load.
+//!   the mutex keeps it for a read or a change of the log and for no store call. A sample that is unread behind that many
+//!   turns shows that no try of them succeeded, and not why: a stuck mutex and many short holds read alike.
+//! - ONE-LOG: the gate compares two samples only where both read the tenure's one log open and each one's own ends stand
+//!   in the order that a log keeps them in. Any other pair shows no movement, and none is stated of it.
 //! - CERTIFIED-INSIDE: the gate passes only where the closing certified end stands [`ABOVE`] or more above the opening
 //!   head. The block at that head can hold a record from ahead of the span. The one behind it cannot, so its certificate
 //!   shows that one or more certifying steps ran inside the span, each behind a committed store write. The figures count
@@ -116,15 +118,14 @@ impl Sampling {
     }
 }
 
-/// Holds a span to a log of the tenure of `session` that was at work between its two samples.
+/// The blocks by which the ends of the log of `session` moved between a span's two samples.
 ///
 /// # Errors
 ///
-/// The word of why the span's line is held back: `unread`, a sample that no turn read; `another`, samples of two logs, of a
-/// log that never opened or of another tenure's; `closed`, a log that admitted no record at one of the two instants;
-/// `crossed`, a sample whose own ends contradict one another; `back`, an end that reads lower at the close; and `idle`, a
-/// closing certified end under [`ABOVE`] blocks above the opening head, which is a measured figure.
-pub(super) fn gate(
+/// The word of why the two show no movement of one log: `unread`, a sample that no turn read; `another`, samples of two
+/// logs, of a log that never opened or of another tenure's; `closed`, a log that admitted no record at one of the two
+/// instants; and `crossed`, a sample whose own ends contradict one another.
+pub(super) fn compared(
     session: u64,
     (opening, closing): (Option<Sample>, Option<Sample>),
 ) -> Result<Moved, &'static str> {
@@ -138,18 +139,31 @@ pub(super) fn gate(
     if !(opening.open && closing.open) {
         return Err("closed");
     }
-    if !(opening.ordered() && closing.ordered()) {
-        return Err("crossed");
+    match opening.ordered() && closing.ordered() {
+        true => Ok(closing.since(&opening)),
+        false => Err("crossed"),
     }
-    let moved = closing.since(&opening);
+}
+
+/// Holds a span to a log of the tenure of `session` that was at work between its two samples.
+///
+/// # Errors
+///
+/// The word of why the span's line is held back: one of [`compared`]; `back`, an end that reads lower at the close; and
+/// `idle`, a closing certified end under [`ABOVE`] blocks above the opening head, which is a measured figure.
+pub(super) fn gate(
+    session: u64,
+    (opening, closing): (Option<Sample>, Option<Sample>),
+) -> Result<Moved, &'static str> {
+    let moved = compared(session, (opening, closing))?;
     if [moved.certified, moved.reserved, moved.head, moved.durable]
         .iter()
         .any(|&blocks| blocks < 0)
     {
         return Err("back");
     }
-    match closing.recorded.certified >= opening.head + ABOVE {
-        true => Ok(moved),
-        false => Err("idle"),
-    }
+    let above = opening.zip(closing).is_some_and(|(opening, closing)| {
+        closing.recorded.certified >= opening.head.saturating_add(ABOVE)
+    });
+    above.then_some(moved).ok_or("idle")
 }

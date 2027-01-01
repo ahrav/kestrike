@@ -18,7 +18,7 @@ use super::client_tests::{SEED, mixed, now_us};
 use super::fill::{FillLeft, FillSpan, Filled, Filling, working};
 use super::front::Front;
 use super::gaps::Idle;
-use super::log::Sampling;
+use super::log::{Sample, Sampling, gate};
 use super::log_tests::{SESSION, sample};
 use super::passes::{Flight, Passes, Requests};
 use super::rows::FILL;
@@ -170,6 +170,70 @@ fn a_fill_span_prints_its_row_with_the_log_s_differences_and_both_samples() {
         ..filled()
     };
     assert_eq!(one.lines("io2", &judged), Err("log"));
+}
+
+/// A fill row that the gate of the log holds back states no judge line in `RECORD`, though the judge's text holds one. It
+/// states both samples as they were read, and it states the log's movement where both are readings of one log that do not
+/// contradict themselves: an idle log and one whose end reads lower. Between two logs, over a closed one and where a
+/// sample's own ends cross, no movement was seen, and none is stated.
+#[test]
+fn a_fill_row_that_the_gate_holds_back_states_no_judge_line_and_no_movement_between_two_logs() {
+    type Change = fn(&mut Filled);
+    fn closing(fill: &mut Filled) -> &mut Sample {
+        fill.closing.ended.as_mut().unwrap().as_mut().unwrap()
+    }
+    let moved = |certified: i64, reserved: i64| json!({"certified": certified, "reserved": reserved, "head": 8, "durable": 7});
+    let (none, judged) = (Value::Null, Ok(vec![JUDGED.to_owned()]));
+    let changes: [(Change, &str, Value, (&str, Value)); 6] = [
+        (
+            |fill| closing(fill).recorded.session = 8,
+            "another",
+            none.clone(),
+            ("session", 8.into()),
+        ),
+        (
+            |fill| closing(fill).recorded.start = 101,
+            "another",
+            none.clone(),
+            ("start", 101.into()),
+        ),
+        (
+            |fill| closing(fill).open = false,
+            "closed",
+            none.clone(),
+            ("open", false.into()),
+        ),
+        (
+            |fill| closing(fill).recorded.certified = 126,
+            "crossed",
+            none,
+            ("certified", 126.into()),
+        ),
+        (
+            |fill| closing(fill).recorded.certified = 121,
+            "idle",
+            moved(11, 6),
+            ("certified", 121.into()),
+        ),
+        (
+            |fill| closing(fill).recorded.end = 183,
+            "back",
+            moved(12, -1),
+            ("reserved", 183.into()),
+        ),
+    ];
+    for (change, gate, moved, (end, reads)) in changes {
+        let mut fill = filled();
+        change(&mut fill);
+        let stated = fill.json("io2", None, Some(&judged));
+        let told = ["printed", "withheld", "why", "judge_measure", "relayed"];
+        let told = told.map(|name| &stated[name]);
+        assert_eq!(json!(told), json!([false, "log", gate, null, null]));
+        let mut log = logged();
+        (log["gate"], log["moved"]) = (gate.into(), moved);
+        log["closing"][end] = reads;
+        assert_eq!(stated["log"], log, "{gate}");
+    }
 }
 
 /// The working values that each run of the fill row states: the log's six bounds and the period of its steps, as the tenure

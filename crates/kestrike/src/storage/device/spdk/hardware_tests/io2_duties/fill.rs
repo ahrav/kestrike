@@ -33,7 +33,7 @@ use super::super::io2::tenure::Counted;
 use super::client::Objects;
 use super::front::Front;
 use super::hit::unplayed;
-use super::log::{Moved, Sample, Sampling, TURNS, gate};
+use super::log::{Moved, Sample, Sampling, TURNS, compared, gate};
 use super::passes::{Passes, Requests};
 use super::rows::{FILL, id};
 use super::span::{Load, PHASE, Spanned};
@@ -315,9 +315,13 @@ pub(super) fn working() -> Value {
 }
 
 impl Filled {
+    fn sampled(&self) -> (Option<Sample>, Option<Sample>) {
+        (self.opening.sample(), self.closing.sample())
+    }
+
     /// The differences of the span's log, or the gate's word. A span that never opened holds no log to its gate.
     fn worked(&self) -> Result<Moved, &'static str> {
-        let moved = gate(self.session, (self.opening.sample(), self.closing.sample()))?;
+        let moved = gate(self.session, self.sampled())?;
         self.opened_us.map(|_| moved).ok_or("unopened")
     }
 
@@ -361,9 +365,12 @@ impl Filled {
         Ok([row, beside, format!("LOG {log}")])
     }
 
-    /// The span's member of `RECORD`: that of [`Spanned::json`] with the fill row's own word and reason where it is held
-    /// back, and beside it the gets of loaded keys that missed and the log: the gate's word, the four differences, both
-    /// samples and the turns that each was tried again at.
+    /// The span's member of `RECORD`: that of [`Spanned::json`] with the fill row's own disposition, and beside it the gets
+    /// of loaded keys that missed and the log: the gate's word, both samples and the turns that each was tried again at. The
+    /// four differences stand there where the span opened and both samples are readings of its one log.
+    ///
+    /// The members that say whether the row was printed, and what was relayed of the judge's text, follow
+    /// [`lines`](Self::lines), so none of them states a line beside a word that holds the row back.
     pub(super) fn json(
         &self,
         kind: &str,
@@ -371,23 +378,28 @@ impl Filled {
         judged: Option<&Result<Vec<String>, String>>,
     ) -> Value {
         let mut span = self.span.json(kind, samples_sha256, judged);
+        let given = judged.and_then(|judged| judged.as_ref().ok());
+        let printed = self.lines(kind, given.map_or(&[], Vec::as_slice));
         let worked = self.worked();
-        if let Some(word) = self.withheld() {
-            span["withheld"] = word.into();
-            match word {
-                "log" => span["why"] = worked.err().into(),
-                "loaded" => span["why"] = "a loaded key missed".into(),
-                "adopted" => span["why"] = "fewer than two Publishes were adopted".into(),
-                _ => {}
-            }
+        span["printed"] = printed.is_ok().into();
+        span["judge_measure"] = printed.is_ok().then_some(self.span.row).into();
+        span["relayed"] = (printed.as_ref().ok())
+            .map(|[line, ..]| line.as_str())
+            .into();
+        span["withheld"] = printed.as_ref().err().copied().into();
+        match printed {
+            Err("log") => span["why"] = worked.err().into(),
+            Err("loaded") => span["why"] = "a loaded key missed".into(),
+            Err("adopted") => span["why"] = "fewer than two Publishes were adopted".into(),
+            _ => {}
         }
-        let between = self.opening.sample().zip(self.closing.sample());
-        let between = between.filter(|_| self.opened_us.is_some());
+        let differences = compared(self.session, self.sampled());
+        let differences = differences.ok().filter(|_| self.opened_us.is_some());
         let sample = |sampling: &Sampling| sampling.sample().as_ref().map(stated);
         span["loaded_missed"] = self.loaded.into();
         span["log"] = json!({
             "gate": worked.err().unwrap_or("passed"),
-            "moved": between.map(|(opening, closing)| moved(&closing.since(&opening))),
+            "moved": differences.as_ref().map(moved),
             "opening": sample(&self.opening),
             "closing": sample(&self.closing),
             "opening_held": self.opening.held,
