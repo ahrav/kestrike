@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 104 |
+| Revision | 105 |
 | Status | DRAFT |
 | Outcome | Outage: the store answers again and the held work drains with no operator write. Restore: the reconciler stays stopped if step R1 holds it stopped, and the case is escalated with one of two statements ("not shown closed" without step R1). Either the fleet is closed on the restored table: no process that opened `{store_table}` before the restore runs on it, by step R2's evidence or because the name was never rebound. Or the fleet is not shown closed. This runbook has no reopen step. A host owner's failed watermark log: the withdrawal is read and the repair is escalated, and the log is neither deleted nor reset. |
 | Applies to / excludes | A store that fails or times out requests (an outage), and a store table that was restored, recreated or went back (a restore), and a host owner's store client that withdrew because its own watermark log failed. Excludes one shard whose records do not decode (the store guide's entry for `store-unread`), a restart hold on one store error other than `unknown` ([RB-blocker](RB-blocker.md#a-restart-held-on-a-store-error)) and a recovery write of unknown outcome ([RB-unknown-write](RB-unknown-write.md)). |
@@ -574,18 +574,23 @@
   `unresolved-page` at a fresh activation, with no store class, on each start in a row. Begin there. The
   start's fence reads and then writes every coverage page of the shard under its own session
   (`Fencing::fenced` in `storage/cache/coverage.rs`), in store calls of up to 64 pages with the requests of a
-  call out together. Behind a pass with a read that returned no value it waits 100 ms, and behind a pass
-  with a throttled write whose reads all returned it waits 1 ms. It carries in the next pass at most as many
-  pages as that one had answered where the store refused at
-  least half of its pages in one of those two ways, and starts no further pass once 30 s have passed since
-  the last pass that fenced a page, or 600 s since its first; a pass with no such refusal is followed by the
-  next within the fence's count of store calls. That width is the next pass's reads and writes alike only for
-  a start none of whose passes read a page stored in page format 1. Over a shard that holds such a page, a pass
-  that read one writes no page while a page of the shard is neither fenced nor read in it; and while one that a
+  call out together. A pass holds a page where its read returned no value, where the table throttled its
+  write, or where the table refused its write on the version condition. Behind a pass that held a page the
+  fence waits, 100 ms where a read returned no value and 1 ms otherwise, and starts no further pass once
+  30 s have passed since the last pass that fenced a page, or since its first pass where none has, or 600 s
+  since its first. A pass
+  that held no page is followed by the next at twice the width, within the fence's count of store calls;
+  a write of no known outcome holds no page. While no page of format 1 that a pass read stands unfenced, the
+  width is the next pass's reads and writes alike, and where at least half of the pages a pass carried were
+  held, the next pass carries at most as many pages as that pass's writes committed or failed their
+  condition, and one at the least. Over a shard that holds a page of format 1, a pass
+  that read one writes no page while a page of the shard is neither fenced nor read in it, and holds each page
+  it carried; and while one that a
   pass read stands unfenced, each pass reads every page still unfenced and the limit bounds its writes alone.
   While that reading lasts the limit is a count of writes and changes by what the pass before it met. It
-  doubles behind a pass with no held page. Behind a pass with a held write it goes to one page where none of
-  that pass's writes answered, and to every page of the shard where one did. It stands behind a pass kept
+  doubles behind a pass with no held page, ahead of every other rule. Behind a pass with a held write, one the
+  table throttled or refused on its version condition, it goes to one page where none of
+  that pass's writes committed or failed its condition, and to every page of the shard where one did. It stands behind a pass kept
   from writing by a page neither fenced nor read in it, whether or not it carried that page, and behind a pass
   whose held pages are reads that returned no value alone; the first pass of that reading offers every page
   where no write of the start was held before it. Each is cut to the store calls the start has left. Which
@@ -594,17 +599,20 @@
   pass chooses its writes from the pages whose reads returned alone: those of format 1, then the rest, each by
   page number. Either choice begins at the first page of its order until a pass stalls: it left pages out of
   its choice, fenced none of the pages it chose and left the limit as it was. The next pass then begins behind
-  the last page the stalled pass chose and goes round to the first again; the pages a pass chose go to the
-  store as one list in page order, which promises no order of their commits. The choice returns to the first page where the reading of every unfenced page begins or
+  the last page the stalled pass chose and goes round to the first again; the client takes the pages a pass
+  chose in page order and sends them in bounded groups, with no promised order of commits inside a group. The choice returns to the first page where the reading of every unfenced page begins or
   ends and, under that reading, behind a pass that fenced a page, so the format-1 pages the next pass reads
   come first again behind each gain. A page's turn comes round only while the fence starts passes, and a round
-  can take more passes than the shard has unfenced pages: a page that a throttled write stored in format 2,
-  with no success acknowledged, changes its group and is offered again ahead of a page behind it that has had
-  no turn. A page gets its turn while it stays among the pages the passes choose from and stalled passes keep
-  moving the choice; a page that only some passes read can be passed over for a whole round. A page that lies more passes behind than the 30 s hold with no page fenced is not offered again in
-  that start. So a throttle that stays on some pages of the shard keeps
-  the start from no page whose turn comes inside those 30 s, and a start over many pages can end refused
-  where the one page the table would take had its turn before the table took it. While the limit changes in
+  can take more passes than the shard has unfenced pages: a page that was of format 1 and that a later pass
+  reads in format 2 stands in the other group and can be offered again ahead of a page behind it that has had
+  no turn. The start's own throttled write that committed is one way to that, a write of an earlier tenure
+  another. A page gets its turn while it stays among the pages the passes choose from and stalled passes keep
+  moving the choice; a page that only some passes read can be passed over for a whole round (the case
+  `a_page_read_in_every_pass_gets_its_turn_whichever_other_pages_a_pass_reads` of
+  `crates/kestrike/src/failover/fencing_tests.rs` holds both). A start over many
+  pages can end refused
+  where the one page the table would take had its turn before the table took it (the case
+  `a_round_longer_than_the_span_ends_the_start_before_a_page_s_second_turn` there). While the limit changes in
   every pass no pass stalls, and each choice begins where the last did: over such a shard, a page whose write
   keeps failing its version condition beside a table that throttles the wider calls can keep the start from a
   page the table would take alone. Each page a pass fences
@@ -612,12 +620,13 @@
   page fenced; 600 s behind its first pass, which no fenced page renews; too few charged store calls left for
   the next pass; or a wait the store class refuses. The two time limits decide whether the passes go on and
   are no deadlines for a start. A withdrawal is another refusal and is told apart: a page under a newer fence
-  ends the start at that page's read, with no wait and no limit reached. The choice can change which of these
-  a start meets: where a later session has fenced a page that a narrowed pass reads in its turn, the start
-  ends at that page's newer fence, where a start that offered the lowest page alone ended unresolved at the
-  lowest page; and a start can end unresolved without reading again a page that a later session has fenced
-  meanwhile. So a refused start alone shows neither its cause nor the next action: read the host's entry, by
-  [RB-blocker](RB-blocker.md). Where each refusal
+  ends the start at that page's read, where the fence tests no wait and no limit. Which of these a start meets
+  depends on the pages its passes read, so the choice of pages can change it. A refused start alone shows
+  neither its cause nor the next action. Where the host's report carries an entry for the refusal, read it
+  by [RB-blocker](RB-blocker.md). Where it carries none, as behind a restart over a record of shared
+  reach that parks on a page's placement, or where the entry's check `coverage` does not tell the refusals
+  apart, read the refusal on the host and the pages in the store, by
+  [RB-blocker's coverage refusal](RB-blocker.md#a-coverage-fencing-refusal), and wait for no entry. Where each refusal
   goes is unchanged. Over such a shard the fence also tests its 600 s behind each pass with no refusal while it reads
   every unfenced page, the pass that fences the shard's last format-1 page among them: where they have passed,
   the start ends refused with a page unfenced, with the same entry as behind a refusal, `coverage` or

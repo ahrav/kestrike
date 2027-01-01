@@ -36,11 +36,15 @@ and the record
 
 Reason: a narrowed pass chose the lowest unfenced pages, or under the
 reading of every unfenced page the first pages it read, those of format 1
-ahead of the others. A store
-that kept throttling the write of the lowest such page, and would have taken
-another, was offered that page alone until thirty seconds had passed with no
-page gained, and the start ended unresolved. No start of the shard ended
-while the throttle on the one page lasted.
+ahead of the others. At a width of one page it offered the lowest such page
+in every pass, also where the store kept throttling that page's write and
+would have taken another. In the case
+`a_narrowed_pass_that_gained_nothing_leaves_the_next_pass_to_the_page_it_left_out`
+of `crates/kestrike/src/failover/fencing_tests.rs`, where the other cases
+named here stand, the store throttles the writes of two pages for 35 s and
+for 15 s. Over that loop the case's start ends unresolved at page 0, as the
+record's `no_control` reports; the fence now writes page 1 at 15.004 s and
+page 0 at 35.016 s and ends fenced.
 
 The place names which unfenced pages a pass offers and builds no write.
 Each fence write stays conditioned on the version its own pass read. Outside
@@ -56,46 +60,54 @@ every page fenced.
 
 A page's turn comes round only while the fence starts passes, and a round
 can take more passes than the shard has unfenced pages. The place is a
-format group and a page number. A page that a throttled write stored in
-format 2, with no success acknowledged, changes its group: it is offered
+format group and a page number. A page that was of format 1 and that a
+later pass reads in format 2 stands in the other group: it can be offered
 again where its new place lies, ahead of a page behind it that has had no
-turn. The loop keeps no list of the pages a round has offered. Such a list
-would be a second mechanism for a history that needs a throttled write
-that commits, and the page that comes again is one whose
-write has committed. The case
+turn. The tenure's own throttled write that committed is one way to such an
+offer, and the case
 `a_page_whose_throttled_write_committed_takes_a_second_turn_inside_a_round`
-holds it. So a
-page that lies more passes behind the place than thirty seconds hold with no
-page gained is not offered again in that start. A start can therefore end
-unresolved that ended fenced while every pass offered the lowest pages. Of
+holds it; a fence write of an earlier tenure that commits between two
+passes is another. The loop keeps no list of the pages a round has offered:
+such a list would be a second mechanism beside the place.
+
+The span can end a start ahead of a page's turn, so a start can end
+unresolved that ended fenced while every pass offered the lowest pages. In
+the case
+`a_round_longer_than_the_span_ends_the_start_before_a_page_s_second_turn`,
 2,400 pages at 10 ms a store call whose page 0 the store takes from 20 s on
 and whose other pages from 35 s on, the fence offers pages 0 to 1,285 once
-each behind its first pass and ends unresolved at 30 s; a loop that offered
-the lowest page in every pass fenced page 0 at 20 s and ended fenced. The
-case `a_round_longer_than_the_span_ends_the_start_before_a_page_s_second_turn`
-holds that history.
+each behind its first pass and ends unresolved at 30.007 s with page 0
+unfenced. A loop that offered the lowest page in every pass offers page 0
+in each pass behind the first; over that loop the case's start ends
+fenced, as the record's `no_control` reports.
 
-This is accepted, and no code bounds the round. Any fixed order loses some
-history to another. The order of the lowest pages never offers a page behind
-a lowest page that stays throttled, which is the fault this decision cures.
-A page that stays among the pages every pass chooses from gets its turn
-while stalled passes keep moving the place. A page that only some passes
-read can be passed over for a whole round: where the passes read pages 1
-and 2 and pages 1 and 3 by turns, and the writes of pages 1 and 3 are
-held, the choices are 1, 3, 1, 3, and page 2 gets none. The history that
-pays the span's bound is a
-throttle that frees one page early and the others only behind the span.
-The round and the order of the lowest pages end alike under a throttle of
-the whole shard only where their passes, calls and waits fall at the same
-instants. One time for every call does not give that: a throttled write
-that commits changes the pages the two orders read, and so the calls of
-their passes. Of seventeen pages at 65 ms a call, page 0 alone of format 1,
-whose every write the store throttles until 29.990 s and takes from then
-on, with one throttled write of one page committed at 587 ms, the round
-ends unresolved at 30.053 s, where the order of the lowest pages left the
-reading of every unfenced page behind that commit and ended fenced. The
-case `a_throttle_that_lifts_for_every_page_together_can_still_end_the_start_unresolved`
-holds it. That price is accepted with the round.
+This is accepted, and no code bounds the round. At a width of one page the
+order of the lowest pages offers the lowest unfenced page in every pass,
+which is the fault this decision cures. A page that stays among the pages
+every pass chooses from gets its turn while stalled passes keep moving the
+place, and a page that only some passes read can be passed over for a whole
+round: in the case
+`a_page_read_in_every_pass_gets_its_turn_whichever_other_pages_a_pass_reads`,
+page 2, which every pass reads, is offered in every second pass, and page
+3, which every second pass reads, in none of the 126 passes that offer
+pages 1 and 2 in turn.
+
+One time for every call does not make the round and the order of the lowest
+pages end alike under a throttle of the whole shard: a throttled write that
+commits changes the pages the two orders read, and so the calls of their
+passes. In the case
+`a_throttle_that_lifts_for_every_page_together_can_still_end_the_start_unresolved`,
+seventeen pages at 65 ms a call, page 0 alone of format 1, every write
+throttled until 29.990 s and taken from then on, and the write of one page
+that begins at 587 ms committed under its throttled reply, the round
+begins its last write at 29.987 s and ends unresolved at 30.053 s. The
+case's text derives that the order of the lowest pages begins a write of
+page 0 at 29.996 s, and the case asks its store at both instants: the
+first write is throttled and the second taken. Over that order the case's
+start ends fenced, as the record's `no_control` reports. Every page of the
+case is offered again in each round of seventeen passes: the start misses
+a write behind the lift, and no page misses a second turn. That price is
+accepted with the round.
 
 ## Forms weighed and not kept
 
@@ -110,9 +122,10 @@ holds it. That price is accepted with the round.
   each pass reads every unfenced page. The cases
   `a_gain_and_a_narrowed_limit_leave_the_choice_where_it_began` and
   `a_gain_under_the_whole_read_offers_a_stalled_format_1_page_again_first`
-  hold the two histories. A changed limit changes how many pages the next
-  pass may choose; with the same pages to choose from, a narrower limit
-  asks a part of that pass's pages again, so the place stands behind it.
+  hold the two histories. A changed limit can change the pages the next
+  pass chooses: in the first of those cases the narrower pass asks one of
+  the stalled pass's two pages again and commits it. So the place stands
+  behind a changed limit.
 - A place kept as a count of the pages that stalled passes chose. Under the
   reading of every unfenced page the count is a rank among the pages a pass
   read, and that list changes with the reads: over four pages of which a

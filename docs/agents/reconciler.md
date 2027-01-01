@@ -2527,33 +2527,49 @@ the first page where the reading of every unfenced page begins or ends,
 and behind a pass under that reading that fenced a page: the format-1
 pages the next pass reads then come first again, and while the table
 still throttles them each gain is followed by the passes that offer
-them. Behind every
+them (the case
+`behind_each_gain_under_the_whole_read_the_format_1_pages_a_pass_read_come_first_again`
+of `crates/kestrike/src/failover/fencing_tests.rs`, where the other cases
+named here stand). Behind every
 other pass the place stands, a pass that narrowed or widened the limit
-among them. So of two pages whose writes the table throttles for 35 s and
+among them. In the case
+`a_narrowed_pass_that_gained_nothing_leaves_the_next_pass_to_the_page_it_left_out`,
+two pages at 10 ms a store call whose writes the table throttles for 35 s and
 for 15 s, the fence offers both in its first pass and then the one and
-the other in turn, writes the second at 15 s and the first at 35 s, and
+the other in turn, writes the second at 15.004 s and the first at
+35.016 s, and
 ends fenced. A page's turn comes round only while the fence starts
 passes, and a round can take more passes than the shard has unfenced
-pages: the place is a format group and a page number, so a page that a
-throttled write stored in format 2 changes its group and is offered again
-where its new place lies, ahead of a page behind it that has had no turn.
-A page that lies more passes behind the place than the
-30 s below hold with no page gained is not offered again in that start,
-and a start can end refused that ended fenced while every pass offered
-the lowest pages: of 2,400 pages at 10 ms a store call whose first page
+pages: the place is a format group and a page number, so a page that was
+of format 1 and that a later pass reads in format 2 stands in the other
+group and can be offered again, ahead of a page behind it that has had no
+turn. The tenure's own throttled write that committed is one way to that
+(the case `a_page_whose_throttled_write_committed_takes_a_second_turn_inside_a_round`),
+a write of an earlier tenure another.
+In the case `a_round_longer_than_the_span_ends_the_start_before_a_page_s_second_turn`,
+2,400 pages at 10 ms a store call whose first page
 the table takes from 20 s on and whose other pages from 35 s on, the
 fence offers 1,286 pages once each behind its first pass and ends refused
-at 30 s. The round and the order of the lowest pages end alike under a
-throttle of the whole shard only where their passes, calls and waits fall
-at the same instants, and one time for every call does not give that: a
-throttled write that commits changes the pages the two orders read. Of
-seventeen pages at 65 ms a call, the first alone of format 1, whose every
-write the table throttles until 29.99 s and takes from then on, with one
-throttled write committed at 587 ms, the round ends refused at 30.053 s,
-where the order of the lowest pages ended fenced. A page gets its turn
+at 30.007 s with the first page unfenced: that page was offered alone
+once, in the pass behind the first, and a loop that offered the lowest
+page in every pass offers it in each pass behind the first. One time for every call does not make the two orders end alike
+under a throttle of the whole shard, since a throttled write that commits
+changes the pages they read. In the case
+`a_throttle_that_lifts_for_every_page_together_can_still_end_the_start_unresolved`,
+seventeen pages at 65 ms a call, the first alone of format 1, every
+write throttled until 29.99 s and taken from then on, and the write of
+one page that begins at 587 ms committed under its throttled reply, the
+round ends refused at 30.053 s, its last write begun at 29.987 s. The
+case's text derives that the order of the lowest pages begins a write of
+the first page at 29.996 s, and the case asks its table at both instants:
+the first write is throttled and the second taken. Every page of that
+case is offered again in each round of seventeen passes; what the start
+misses is a write behind the lift, and no page misses a second turn. A page gets its turn
 while it stays among the pages the passes choose from and stalled passes
-keep moving the place; a page that only some passes read can be passed
-over for a whole round. While the limit changes in every pass no pass stalls, and each
+keep moving the place (the case
+`a_page_read_in_every_pass_gets_its_turn_whichever_other_pages_a_pass_reads`); a page that only some passes read can be passed
+over for a whole round, as the page that every second pass of that case
+reads is through 126 passes. While the limit changes in every pass no pass stalls, and each
 choice begins where the last did: under the reading of every unfenced
 page a write refused on its version condition sets the limit to every
 page, as the first pass under that reading does where no write of the
@@ -2576,11 +2592,13 @@ page, the pass that ends the reading among them, the fence tests its
 600 s first, as above, and ends refused where they have passed. A store class with no clock has that count alone:
 there a read that returned no value and a write refused on its version
 condition spend it, four passes for one page of a shard of up to sixteen
-pages, and a throttled write ends the fence. So a fence that the table admits a page inside
-each 30 s keeps what it wrote and goes on, and it ends fenced where its
-pages are fenced inside 600 s of its first pass; a fence that fences no
-page for 30 s ends
-refused. A start that ends with a page unresolved has taken one of four
+pages, and a throttled write ends the fence. The loop tests in this
+order. A pass that fences the last page ends the start fenced. Ahead of
+each pass the loop tests the charged store calls it has left. Behind a
+pass that held a page it waits and then tests both time limits. Behind a
+pass with no held page it tests the 600 s alone, and only where the pass
+began or ended under the reading of every unfenced page; a write of no
+known outcome holds no page. A start that ends with a page unresolved has taken one of four
 exits, and its entry does not say which: 30 s with no page fenced, which
 each pass that fences a page renews; 600 s since the first pass, which
 nothing renews, also behind a pass that has just fenced pages; too few
@@ -2588,15 +2606,14 @@ charged store calls left for the next pass; or a wait that the store
 class refuses. The two time limits decide whether the passes go on; they
 are no deadlines by which a start completes. A withdrawal is another
 refusal and is told apart: a page under a newer fence, or a page the
-fence refuses, ends the start at that page's read, with no wait, no limit
-reached and calls left. The choice of pages can change which of these a
-start meets. Where a later session has fenced a page that a narrowed pass
-reads in its turn, the start ends at that page's newer fence, where a
-loop that offered the lowest page alone ended unresolved at the lowest
-page; and a start can end unresolved without reading again a page that a
-later session has fenced meanwhile, where that loop read it in its next
-pass. So a refused start alone shows neither its cause nor the next
-action; the host's entry does, and where each refusal goes is unchanged. A start whose table throttles every page write asks every page
+fence refuses, ends the start at that page's read, where the loop tests
+no wait, no time limit and no count of calls. Which refusal a start meets depends on the pages
+its passes read, so the choice of pages can change it. A refused start
+alone shows neither its cause nor the next action, and a host need not
+publish an entry for its refusal: a restart over a record of shared reach
+that parks on a page's placement publishes none
+([RB-blocker](../runbooks/failover/RB-blocker.md#a-coverage-fencing-refusal)).
+Where each refusal goes is unchanged. A start whose table throttles every page write asks every page
 once and then one page a pass, each page in its turn, until those 30 s
 have passed, with one request in flight in the later passes: for 430
 pages that is 2,860 store calls at 10 ms a call and 20,018 at 1 ms, half
@@ -2615,8 +2632,9 @@ store class with no clock publishes none. The host's agent counts the
 process's silence from that status as it does from the warm load's, so
 the host's health bit stays true past the restart grace of 60 s while the
 fence gains, and no standby is nominated for the shard beside it. A fence
-that stops gaining publishes nothing more and ends within 30 s, inside
-that grace. The 600 s are the time for which a load publishes its
+that stops gaining publishes nothing more. Behind a pass that held a page
+it ends once 30 s have passed with no page fenced; a pass that held none
+is not tested against those 30 s. The 600 s are the time for which a load publishes its
 progress status (`PROGRESS_US` in `crates/kestrike/src/host/agent.rs`),
 counted there from the recovery's start; a fence that ran to them ends
 refused.
