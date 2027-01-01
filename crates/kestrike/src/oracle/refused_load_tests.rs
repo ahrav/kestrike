@@ -73,7 +73,7 @@ fn assert_lost(s: Script, rule: RuleText, lost: OpId, what: &str) {
 #[test]
 fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excused() {
     type Rows = fn(&mut Script);
-    let cases: [(&str, Rows); 7] = [
+    let cases: [(&str, Rows); 10] = [
         ("damage at rest", |s| _ = excused(s)),
         ("damage behind the activation, as of a lying read", |s| {
             captured(s);
@@ -107,6 +107,35 @@ fn a_cut_refused_whole_on_recorded_journal_damage_passes_with_each_member_excuse
             excused(s);
             s.recovered_lookup(RECOVERED, K, MISSING, None);
         }),
+        // The ledger's row is no reply to a client, so it closes the window of no damage.
+        ("a ledger lookup ahead of the damage", |s| {
+            captured(s);
+            activated(s, T1);
+            s.recovered_lookup(RECOVERED, K, MISSING, None);
+            damaged(s);
+            refused(s);
+        }),
+        // The block that the journal took behind the damage repaired nothing, and the one refusal leaves its entry
+        // out as well.
+        ("an entry that the cut captured behind the damage", |s| {
+            s.publish(K, A, BODY);
+            s.captured(RECOVERED, (K, A), CUT, (ROW, 10));
+            damaged(s);
+            s.publish(J, C, BODY);
+            s.captured(RECOVERED, (J, C), CUT, (1, 11));
+            activated(s, T1);
+            refused(s);
+        }),
+        (
+            "damage behind the record of the cut and ahead of its captures",
+            |s| {
+                s.cut_recorded(RECOVERED, CUT);
+                damaged(s);
+                captured(s);
+                activated(s, T1);
+                refused(s);
+            },
+        ),
     ];
     for (what, rows) in cases {
         let mut s = Script::new();
@@ -173,7 +202,7 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
     // Each case returns the capture its history loses first: that of `(K, A)`, or that of `(J, C)` where the damage
     // names the row unit of `(K, A)` alone, where `(K, A)` is restored, and where an invalidation removed it.
     type Rows = fn(&mut Script) -> OpId;
-    let cases: [(&str, Rows); 17] = [
+    let cases: [(&str, Rows); 16] = [
         ("no damage row", |s| {
             let [first, _] = captured(s);
             activated(s, T1);
@@ -198,14 +227,6 @@ fn a_refused_cut_loses_its_members_without_recorded_damage_on_a_block_its_unused
             damaged(s);
             let [first, _] = captured(s);
             activated(s, T1);
-            refused(s);
-            first
-        }),
-        ("damage behind the first answered lookup", |s| {
-            let [first, _] = captured(s);
-            activated(s, T1);
-            s.recovered_lookup(RECOVERED, K, MISSING, None);
-            damaged(s);
             refused(s);
             first
         }),

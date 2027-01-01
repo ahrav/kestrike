@@ -1954,6 +1954,9 @@ impl World {
     /// the volume's steps: a violation under `Restart`, `Inconclusive::Malformed`, or `Inconclusive::Truncated` when a
     /// device capture passed its bound. An ownership verdict's op indexes the volume's step list, not a history row;
     /// for an empty step list the monitor returns `Malformed` at op 0.
+    /// A loss beside a load that refused on damage under a device capture that is not whole is no verdict: with no
+    /// witness of its reads the load got no refusal row, whatever the injector recorded. The monitor's `Truncated`
+    /// stands in its place.
     /// When the monitor passes, the two legs of [`report_match`] judge each load [`activate`] noted against the
     /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text and whose op indexes
     /// the load's `Activate` row in the world's events.
@@ -1984,7 +1987,15 @@ impl World {
     /// - Once every verdict passes, and no earlier: when a tenure's guard is still armed, and when the guard
     ///   record holds a conflict or a skipped slot, which panics whether or not a guard is armed.
     fn judged(&self) -> Result<Vec<Preserved>, Verdict> {
-        let total = self.judged_history()?;
+        let judged = self.judged_history();
+        let lost = |verdict: &Verdict| {
+            matches!(verdict.violated(), Some((Obligation::Restart, _)))
+                && self.loads.iter().any(report_match::Load::clipped)
+        };
+        if judged.as_ref().is_err_and(lost) {
+            self.ownership()?;
+        }
+        let total = judged?;
         self.ownership()?;
         report_match::judge(&self.events, &self.loads)?;
         assert!(
@@ -6737,7 +6748,10 @@ fn control_fills_opened_before_the_allocator_holds_the_cut_overwrite_it_and_fail
 /// set already found named, the stage encodes its units on another slot, since the named slot is unavailable to a
 /// reservation. The test lands one of those units over the named slot: a misdirected write, the fault a hostile
 /// device profile injects, recorded as a damage row. It passes the reader, the successor restores the uncaptured
-/// key, and the history fails "a recovery restored an entry its cut never captured".
+/// key, and that key's history fails "a recovery restored an entry its cut never captured". The landing took the last
+/// object's row out of a unit whose other rows the successor restored behind it. So the damage of the unit accounts for
+/// no loss, since a right load fails such a unit whole, and the whole history, which is judged group by group, fails
+/// first by the lost object.
 #[test]
 fn control_a_reused_capture_identity_restores_an_entry_the_cut_never_captured_and_fails() {
     use crate::storage::checkpoint::{PLANT, Plant, ReserveRefusal, StageRefusal};
@@ -6809,6 +6823,12 @@ fn control_a_reused_capture_identity_restores_an_entry_the_cut_never_captured_an
         match arm {
             Arm::ReusePlanted => {
                 let rule = "a recovery restored an entry its cut never captured";
+                let restored = world.judged_group(&[200]);
+                assert_eq!(violated(restored), (Obligation::Restart, rule));
+                let rule = "a retained entry outside every damage set was lost on host loss";
+                let replaced = world.objects[last].n;
+                let of_last = world.judged_group(&[replaced, lost[0]]);
+                assert_eq!(violated(of_last), (Obligation::Restart, rule));
                 assert_eq!(violated(world.judged()), (Obligation::Restart, rule));
             }
             Arm::ReuseRefused => {

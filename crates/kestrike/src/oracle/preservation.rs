@@ -95,7 +95,8 @@
 //! volume, the tenure's first lookup of any key, is a
 //! conservative tenure-wide choice. A damage row stops excusing a member by
 //! the member's own unit once a read behind the row must have read that unit
-//! whole: a restore from the judged cut read the row unit, or a complete
+//! whole: a restore from the judged cut read the row unit, the member's own or
+//! that of another entry with its row there, or a complete
 //! delivery read the payload unit, and each copy that can have supplied the
 //! delivery's answer stands there. That is the copy its tenure restored, unless
 //! the lookup comes before the restore, and the tenure's own copy, unless the
@@ -248,6 +249,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
             excused: Vec::new(),
             dropped: dropped_count(&rows, &log, activation),
         };
+        let refused = refused_on_damage(&rows, &log, activation);
         let mut counted = HashSet::new();
         for &entry in &members {
             // A further capture row of a counted entry is judged and counts nothing.
@@ -260,9 +262,7 @@ pub(crate) fn preserved(history: &History) -> Result<Vec<Preserved>, Verdict> {
                     account.served += 1;
                     account.served_bytes += delivery.payload.as_ref().map_or(0, Vec::len) as u64;
                 }
-            } else if refused_on_damage(&rows, &log, activation, entry.responded)
-                || excused_by_damage(&rows, &log, activation, (entry, &members))
-            {
+            } else if refused || excused_by_damage(&rows, &log, activation, (entry, &members)) {
                 if first {
                     account.excused.push(named);
                 }

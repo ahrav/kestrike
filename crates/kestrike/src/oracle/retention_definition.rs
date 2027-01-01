@@ -63,7 +63,7 @@
 //!   activation, which is recorded behind the end of the load, and was recorded under
 //!   the hypothesis, or under the profile and the identity of the device, of the
 //!   activation's row. Damage of the whole volume does up to the activated tenure's
-//!   first lookup that got a reply, whatever the reply says. A lookup that timed
+//!   first live lookup that got a reply, whatever the reply says. A lookup that timed
 //!   out, was cancelled or was dropped got none.
 //!
 //! A history passes where one order breaks no rule and where, for each landing
@@ -437,6 +437,10 @@ impl<'r> Judge<'r> {
     /// names, begun ahead of the activation and on its device, or one of the whole volume, at
     /// or below the activated tenure and ahead of that tenure's first answered lookup.
     ///
+    /// A restore of another entry of the cut reads a row unit as well, where each capture
+    /// of that entry ahead of the restoring tenure's activation names it: what it began
+    /// behind excuses nothing on that unit.
+    ///
     /// The row units that a restore can have read are those of every capture of the
     /// entry in its cut ahead of the restoring tenure's activation. For each of them,
     /// were it the one read, some capture on it that the activation is held to has to
@@ -465,6 +469,7 @@ impl<'r> Judge<'r> {
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
         let answered = |row: &&Row| {
             row.kind == ActionKind::Lookup
+                && !row.evidence.is_recovery()
                 && self.tag(row) == by
                 && (row.outcome).is_some_and(Outcome::is_answer)
         };
@@ -484,9 +489,33 @@ impl<'r> Judge<'r> {
             })
             .collect();
         let counts = |row: &&Row| self.tag(row) == by || instant(row) < started.at;
-        let struck = |unit: u32, behind: u32| {
+        // Each row unit that a restore read, where the cut captured the restore's entry on that unit alone, with the
+        // restore's start.
+        let beside: Vec<(u32, u32)> = (rows.iter())
+            .filter(|row| row.kind == ActionKind::Restore && row.records_event() && row.cut == cut)
+            .filter(counts)
+            .filter_map(|restore| {
+                let activated = self.started[self.tag(restore)].at;
+                let mut read = rows.iter().filter(|row| {
+                    row.kind == ActionKind::Captured
+                        && row.records_event()
+                        && (row.key(), row.label, row.cut) == (restore.key(), restore.label, cut)
+                        && instant(row) < activated
+                });
+                let (unit, _) = read.next()?.captured_units?;
+                let alone = read.all(|row| row.captured_units.is_some_and(|of| of.0 == unit));
+                alone.then_some((unit, restore.interval().0))
+            })
+            .collect();
+        let whole = |unit: u32, damaged: u32| {
+            (beside.iter()).any(|&(read, start)| read == unit && damaged < start)
+        };
+        let struck = |unit: u32, behind: u32, row_unit: bool| {
             (damage.iter()).any(|row| {
-                behind < instant(row) && row.damaged_unit.is_none_or(|damaged| damaged == unit)
+                behind < instant(row)
+                    && row.damaged_unit.is_none_or(|damaged| {
+                        damaged == unit && !(row_unit && whole(unit, instant(row)))
+                    })
             })
         };
         let retires = |restore: &Row, unit: u32, damaged: u32| {
@@ -501,8 +530,8 @@ impl<'r> Judge<'r> {
                     other.label == label
                         && other.units.is_some_and(|(row_unit, payload_unit)| {
                             row_unit == read
-                                && !struck(row_unit, other.at.max(start))
-                                && !struck(payload_unit, other.at)
+                                && !struck(row_unit, other.at.max(start), true)
+                                && !struck(payload_unit, other.at, false)
                         })
                 })
             };
@@ -515,6 +544,7 @@ impl<'r> Judge<'r> {
                     && (row.label, row.cut) == (Some(label), cut)
             };
             (rows.iter().filter(of_entry).filter(counts)).any(|row| retires(row, unit, damaged))
+                || whole(unit, damaged)
         };
         damage.iter().any(|row| {
             at < instant(row)

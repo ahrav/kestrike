@@ -104,7 +104,7 @@
 //! that cut captured, which may be nothing. A cut record is no capture: it
 //! names no entry, so a cold start after cut records alone replaces no
 //! retained cut.
-//! After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record, even when every later lookup misses. Whole-volume damage recorded at or below the activation's tenure, after the latest capture before the activation and before the first lookup the activation's tenure answers, admits either case. For an activation that names no cut, [`behind_drop`] can also admit the cold start.
+//! After a capture, `judge_cold_start` rejects an activation that names no cut or names a cut with neither a matching capture nor a prior cut record, even when every later lookup misses. Whole-volume damage recorded at or below the activation's tenure, after the latest capture before the activation and before the first live lookup the activation's tenure answers, admits either case. For an activation that names no cut, [`behind_drop`] can also admit the cold start.
 //!
 //! A damage row on an entry's own units excuses an entry that the load left out where the load can have met the
 //! damage: its row begins ahead of the activation, which is recorded behind the end of the load, and stands in the
@@ -121,7 +121,9 @@
 //! names the judged cut and began behind the row, where it answered before the
 //! judged activation or belongs to its tenure, and where the captures of the
 //! entry by that cut ahead of
-//! the restoring tenure's activation name the damaged row unit. A complete
+//! the restoring tenure's activation name the damaged row unit. Such a restore
+//! of another entry counts as well, where the cut captured that one on the
+//! damaged unit alone: a load reads a unit whole or fails it whole. A complete
 //! delivery before the judged activation reads the payload unit. It counts
 //! where its lookup comes behind the row and each copy that can have
 //! supplied the answer stands on the damaged payload unit ([`damages`]). A row
@@ -144,14 +146,15 @@
 //! A recorded capture or cut record ends that admission if its response ordinal falls strictly between the drop ordinal and the judged cold start's activation ordinal.
 //! [`judge_retention`] fails an activation with "host loss activated a cut no capture recorded" when the activation names a cut that [`dropped_by`] counts as dropped for an earlier activation.
 //!
-//! A `LoadRefused` row records that a tenure's load of the cut refused whole on a damaged journal history, and names
-//! the device unit of one journal block that the load read. It excuses no entry by itself: a damage row that names
-//! the unit does, in the scope of the activation's row, behind the entry's capture, ahead of the tenure's first
-//! answered lookup and of the activation's first refusal row, with which the load had ended ([`refused_on_damage`]).
-//! It excuses each member of that activation's retained set while the tenure made no use of the cut, and a refusal row
-//! counts between its activation and the next one alone ([`refusals`]).
-//! No restore retires a damage row here: the row's writer names a block only for damage recorded behind the cut's
-//! record and the last restore from the cut. The rows do not tell which block failed the load's checks, so the pair
+//! A `LoadRefused` row records that a tenure's load of the cut refused whole on damage, and names the device unit of
+//! one journal block that the load read, or of one data unit of a checkpoint none of whose data units gave an entry. It
+//! excuses no entry by itself: a damage row that names the unit does, in the scope of the activation's row, behind the
+//! first row that recorded the cut, ahead of the tenure's first answered live lookup and of the activation's first
+//! refusal row, with which the load had ended ([`refused_on_damage`]). It excuses each member of that activation's
+//! retained set, one that the cut captured behind the damage among them, while the tenure made no use of the cut, and a
+//! refusal row counts between its activation and the next one alone ([`refusals`]).
+//! No restore retires a damage row here: the row's writer names a unit only for damage recorded behind the cut's
+//! record and the last restore from the cut. The rows do not tell which unit failed the load's checks, so the pair
 //! accounts for the refusal and proves no cause. The members stay in the retained set and the cut stays
 //! live, so a later activation of the cut owes its restores. A refusal with no damage row on its unit excuses nothing,
 //! and damage on a unit that no refusal names excuses only the entries on that unit.
@@ -211,11 +214,14 @@ pub(super) fn scope_of(rows: &[&Row], activation: &Activation) -> Option<Scope> 
     rows.iter().find(activated)?.evidence.scope()
 }
 
-/// The response ordinal of the first lookup `tenure` answered.
+/// The response ordinal of the first live lookup `tenure` answered. A row of
+/// the recovery ledger is evidence about the recovery and no reply to a
+/// client, so it sets no bound.
 fn first_lookup(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Option<Ordinal> {
     rows.iter()
         .filter(|row| {
             row.kind == ActionKind::Lookup
+                && !row.evidence.is_recovery()
                 && row.outcome.is_some_and(Outcome::is_answer)
                 && log.tag(row) == activation.tenure
         })
@@ -279,6 +285,9 @@ fn damaged_before_serving(
 ///   that began after the row and answered before the activation, or that
 ///   began after the row in its tenure, and whose captures name the unit,
 ///   alone or beside others judged with it;
+/// - for the row unit as well, such a restore of whatever entry that the cut
+///   captured on that unit and on no other: a load reads a unit whole or fails
+///   it whole, so it read the row of each entry there;
 /// - for the payload unit, a complete delivery of the entry's label that
 ///   responded before the activation and whose lookup comes after the row,
 ///   where each copy that can have supplied the answer stands on the unit.
@@ -325,8 +334,7 @@ fn damaged_before_serving(
 /// restore that a script leaves open, and it could raise a doubt where a move
 /// follows the restore.
 ///
-/// Three limits keep an excuse that a read behind the damage makes false. A
-/// restore of another entry that the same row unit holds retires nothing. A
+/// Two limits keep an excuse that a read behind the damage makes false. A
 /// read that began again behind the damage on a lease that a refused read
 /// returned retires nothing. Where one cut captured the entry on two payload
 /// units, its captures are not judged together against a delivery, though it
@@ -429,6 +437,15 @@ pub(super) fn damages(
             && began(restore) > row.responded
             && (restore.responded < Some(activation.at) || in_tenure(restore))
     };
+    // Whether a restore of whatever entry read the row unit that `row` names whole behind it.
+    let unit_read = |row: &Row| {
+        let restores = rows.iter().filter(|of| of.kind == ActionKind::Restore);
+        let mut behind = restores.filter(|of| of.records_event() && behind(of, row));
+        behind.any(|restore| {
+            let read = read_by(restore);
+            !read.is_empty() && read.iter().all(|of| row_unit_of(of) == row.damaged_unit)
+        })
+    };
     // Whether a damage row still excuses `capture` if `restore` read the capture's row unit.
     let stays = |capture: &Row, restore: &Row| {
         let (row_unit, payload) = capture.captured_units.unzip();
@@ -436,7 +453,7 @@ pub(super) fn damages(
             let (on_row, on_payload) = (row.damaged_unit == row_unit, row.damaged_unit == payload);
             (row.damaged_unit.is_none() || ((on_row || on_payload) && met(row)))
                 && row.responded > capture.responded
-                && !(on_row && began(restore) > row.responded)
+                && !(on_row && (began(restore) > row.responded || unit_read(row)))
                 && !(on_payload && payload_read(row))
         })
     };
@@ -454,23 +471,34 @@ pub(super) fn damages(
                 && read().all(unexcused)
         })
     };
-    !((unit == row_unit && row_read()) || (unit == payload && payload_read(damage)))
+    !((unit == row_unit && (row_read() || unit_read(damage)))
+        || (unit == payload && payload_read(damage)))
 }
 
-/// Whether recorded damage accounts for the loss of an entry that the cut
-/// captured at `captured`, by the refusal of the whole cut: a damage row names
-/// the unit of one of the [`refusals`] of `activation`'s load in the scope of
-/// the activation's row, behind that capture, ahead of each of those refusals
-/// and ahead of the tenure's first answered lookup. No bound on the damage row's tenure is asked
+/// Whether recorded damage accounts for the refusal of the whole cut by
+/// `activation`'s load: a damage row names the unit of one of its
+/// [`refusals`] in the scope of the activation's row, behind the first row
+/// that recorded the cut, ahead of each of those refusals and ahead of the
+/// tenure's first answered lookup. No bound on the damage row's tenure is asked
 /// for: a row that a later tenure tags stands behind that tenure's activation,
 /// so behind each of those refusals.
+///
+/// It excuses each member, whenever the cut captured it. A block that the
+/// journal took behind the damage neither replaced the cut nor repaired the
+/// damaged block, and the one refusal leaves that block's entry out as well.
 pub(super) fn refused_on_damage(
     rows: &[&Row],
     log: &ActivationLog,
     activation: &Activation,
-    captured: Option<Ordinal>,
 ) -> bool {
     let refused = refusals(rows, log, activation);
+    let of_cut = |row: &&&Row| {
+        matches!(row.kind, ActionKind::Captured | ActionKind::CutRecorded)
+            && row.records_event()
+            && row.cut == activation.cut
+    };
+    let recorded = rows.iter().filter(of_cut).filter_map(|row| row.responded);
+    let recorded = recorded.min();
     let ends = refused.iter().filter_map(|row| row.responded);
     let end = ends.chain(first_lookup(rows, log, activation)).min();
     let device = scope_of(rows, activation);
@@ -478,7 +506,8 @@ pub(super) fn refused_on_damage(
         row.kind == ActionKind::Damaged
             && row.records_event()
             && row.evidence.scope() == device
-            && (captured < row.responded && row.responded < end)
+            && recorded.is_some()
+            && (recorded < row.responded && row.responded < end)
             && row.damaged_unit.is_some()
             && refused.iter().any(|of| of.damaged_unit == row.damaged_unit)
     })
@@ -539,7 +568,7 @@ fn dropped_by(rows: &[&Row], log: &ActivationLog, activation: &Activation) -> Op
     (!uses_cut(rows, log, tenure, cut)).then_some(dropped)
 }
 
-/// The `LoadRefused` rows of `activation`'s tenure and cut in the activation's span, each naming a journal block that
+/// The `LoadRefused` rows of `activation`'s tenure and cut in the activation's span, each naming a unit that
 /// the load read, and none once the tenure made use of the cut ([`uses_cut`]).
 fn refusals<'r>(rows: &[&'r Row], log: &ActivationLog, activation: &Activation) -> Vec<&'r Row> {
     let (tenure, Some(cut)) = (activation.tenure, activation.cut) else {
@@ -952,7 +981,7 @@ pub(super) fn excused(
     entry: &Row,
     held: &[&Row],
 ) -> bool {
-    refused_on_damage(rows, log, activation, entry.responded)
+    refused_on_damage(rows, log, activation)
         || damaged_before_serving(rows, log, activation, entry.responded, |row, all| {
             row.damaged_unit.is_none() || damages(rows, log, activation, row, all, (entry, held))
         })

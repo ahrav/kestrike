@@ -1470,7 +1470,8 @@ fn a_complete_delivery_retires_the_damage_that_preceded_it() {
 /// read. Damage on A's payload unit excuses T1's missing restore of A in
 /// `check` though a later T2 restores and serves A whole. Damage on the row
 /// unit after T1's restore excuses T2's loss of A though T1 then served A
-/// whole, since a delivery reads the payload alone. T1's restore from a second
+/// whole, since a delivery reads the payload alone. C's row stands on a unit of its
+/// own, since T2 restores C, which reads C's row unit whole behind the damage. T1's restore from a second
 /// cut retires no damage on the row unit under the first cut, whether the
 /// second cut captured A on another row unit or on one of the same number:
 /// each row unit is a unit of its own cut's checkpoint.
@@ -1484,7 +1485,7 @@ fn retiring_evidence_counts_before_the_judged_activation_and_for_its_unit() {
             s.publish(key, label, BODY);
         }
         s.captured(RECOVERED, (K, A), cut, (0, 1));
-        s.captured(RECOVERED, (J, C), cut, (0, 2));
+        s.captured(RECOVERED, (J, C), cut, (3, 2));
         if !row_unit {
             s.damaged(RECOVERED, Some(1));
         }
@@ -2052,6 +2053,77 @@ fn a_fault_of_another_device_excuses_no_entry_of_the_load() {
         load(s, 1);
     };
     judge_two("one payload beside it", payload, &[J], &[]);
+}
+
+/// A load reads a unit whole or fails it whole. So a restore that began behind a fault of the row unit, of one entry
+/// that the cut captured there, shows the unit whole for the other entry as well. It shows nothing where it began ahead
+/// of the fault, where its entry stands on another unit, and where the cut captured its entry on a second row unit too,
+/// which the load may have read in place of the damaged one.
+#[test]
+fn a_restore_reads_its_row_unit_for_each_entry_on_it() {
+    let shared = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.damaged(attached(7), Some(10));
+        load(s, 1);
+        s.restore(K, A, JUDGED);
+        hit(s, K, A);
+    };
+    judge_two("the other entry of the unit", shared, &[J], &[]);
+    let ahead = |s: &mut Script| {
+        on_one_row_unit(s);
+        load(s, 1);
+        s.restore(K, A, JUDGED);
+        s.restore(J, C, JUDGED);
+        hit(s, K, A);
+        hit(s, J, C);
+        s.damaged(attached(7), Some(10));
+        load(s, 2);
+    };
+    judge_two("a restore ahead", ahead, &[], &[(K, A), (J, C)]);
+    let elsewhere = |s: &mut Script| {
+        s.captured(attached(7), (K, A), JUDGED, (11, 40));
+        s.captured(attached(7), (J, C), JUDGED, (10, 41));
+        s.damaged(attached(7), Some(10));
+        load(s, 1);
+        s.restore(K, A, JUDGED);
+        hit(s, K, A);
+    };
+    judge_two("another unit", elsewhere, &[], &[(J, C)]);
+    let doubtful = |s: &mut Script| {
+        on_one_row_unit(s);
+        s.captured(attached(7), (K, A), JUDGED, (11, 40));
+        s.damaged(attached(7), Some(10));
+        load(s, 1);
+        s.restore(K, A, JUDGED);
+        hit(s, K, A);
+    };
+    judge_two("a second row unit", doubtful, &[], &[(J, C)]);
+}
+
+/// A lookup of the recovery ledger is evidence about the recovery and no reply to a client. So it leaves the time for
+/// the loss of the whole volume open, which the first live reply closes, for the check and for the second judge.
+#[test]
+fn a_ledger_lookup_leaves_the_time_for_the_loss_of_the_whole_volume_open() {
+    use super::retention_definition::definition;
+    for live in [false, true] {
+        let mut s = Script::new();
+        s.publish(K, A, BODY);
+        s.captured(RECOVERED, (K, A), CutId(1), (0, 1));
+        s.activate(RECOVERED, Some(Tenure { g: 1, a: 0 }), Some(CutId(1)));
+        if live {
+            s.lookup(K, MISSING, None);
+        } else {
+            s.recovered_lookup(RECOVERED, K, MISSING, None);
+        }
+        s.damaged(RECOVERED, None);
+        let history = s.finish();
+        let lost = "a retained entry outside every damage set was lost on host loss";
+        let due = live.then_some(lost);
+        let defined = definition(history.rows(), K).map(|fault| fault.text);
+        assert_eq!(defined, due, "a live reply: {live}");
+        let failed = due.map(|lost| (Obligation::Restart, lost));
+        assert_eq!(check(&history).violated(), failed, "a live reply: {live}");
+    }
 }
 
 /// A hit or a complete delivery the client rejected serves no member, though
