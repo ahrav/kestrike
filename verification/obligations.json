@@ -18007,6 +18007,7 @@
         "index::lanes::tests::only_a_full_group_runs_the_vector_pass"
       ],
       "controls": [],
+      "no_control": "A disposable source patch, not a compiled control, and no native x86-64 run: the frame header's chain join is not selected even where its features are detected. Miri of nightly-2026-07-27 on Linux aarch64 interpreted the x86-64 build of 38b3f72a1c062b80a7cb8966ca8b43ea33fc7194 with SSE4.2 and the carry-less multiply enabled and AVX-512 left out. There net::frame_tests::the_chain_join_encodes_and_parses_every_golden_header_as_the_bitwise_crc passed unpatched at seed 0 and failed with the patch at each of seeds 0 to 2, at crates/kestrike/src/isa_witness.rs:138: `crc-chains ran 0 times on a host with x86_64 sse4.2=true pclmulqdq=true`. No patch was run against the other seven cases. They end in the same isa_witness::witness, whose refusal of an unreached kernel isa_witness::tests::an_unreached_kernel_on_a_capable_host_fails_its_witness shows in the workspace lane, as a control of isa-witness-fails-when-kernel-and-predicate-disagree. This record cannot name that control: admit takes one from the rows of isa-x86-64 alone, and no row there holds it.",
       "reference": "each kernel's test-build execution count, incremented inside the kernel after every fallback and validation exit, and the host's runtime detection of the kernel's full predicate printed on the same witness line"
     },
     {

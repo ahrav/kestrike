@@ -46,7 +46,6 @@
   "fuzz-smoke-runs-every-target-past-its-seeds",
   "group-guard-still-names-the-device-group",
   "isa-required-entry-aarch64-entropy-svc",
-  "isa-required-entry-x86-64",
   "long-run-gate-passes-every-check-within-its-bounds",
   "loom-scan-model-documents-the-production-activation-order",
   "loop-loss-verdicts-equal-their-reference-predicates-verified",
