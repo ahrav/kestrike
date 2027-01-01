@@ -7,7 +7,7 @@
 //!   with a roll cap and `roll_due` set, once `now >= roll.start_at`, the retry time, on the turn's sample
 //!   (TURN-SAMPLE in `duties.rs`). [`Duties::roll_starts`] tests these conditions
 //!   and the following ones over the shard record of the latest view:
-//!   - the view read the volume record, and the shard record names the tenure and holds VIEW-MANIFEST (`duties.rs`);
+//!   - the view read the volume record, and the shard record names the tenure and passes `fits` (`duties.rs`);
 //!   - the record leaves room in `E` and `g` for the restart's bump, and in `E` for one attempt behind it;
 //!   - the record shows the tenure's own suffix, or BOUND-CUT ROLL or CLOSED-LOG ROLL holds;
 //!   - the duties' read names the record's checkpoint and cut, and `settling` is `None`;
@@ -257,7 +257,7 @@ pub(super) struct Roll {
     roll_deadline: Option<Deadline>,
     pub(super) least_us: u64,
     spaced: bool,
-    planned: Option<Planned>,
+    pub(super) planned: Option<Planned>,
     pub(super) start_at: u64,
     ask_at: u64,
     attempt: u64,
@@ -271,8 +271,8 @@ pub(super) struct Roll {
     certified: Option<Certified>,
     /// The read the current attempt's acknowledged certify committed: the version the transfer conditions on.
     certified_read: Option<Read<ShardRecord>>,
-    /// The shard record the latest view read, when it names this tenure and keeps VIEW-MANIFEST (`manifests` in
-    /// `duties.rs`); a bound roll starts from it.
+    /// The shard record the latest view read, when it names this tenure and, where no exit runs, passes `fits`
+    /// (`duties.rs`); a bound roll starts from it, and an exit that runs takes it as its record.
     pub(super) viewed: Option<ShardRecord>,
     /// The latest view read the volume record.
     pub(super) volume_read: bool,

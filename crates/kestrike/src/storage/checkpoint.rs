@@ -1023,6 +1023,13 @@ fn own_last(record: &ShardRecord, session: u64) -> Option<Suffix> {
     last.filter(|last| last.session == session)
 }
 
+/// Whether the last suffix of `record`, where it is of the tenure of `session`, ends within the `J` blocks of the
+/// delta region of `layout` from its start. A replay reads a suffix through those blocks and counts a longer one
+/// overlong, which a warm load refuses.
+pub(crate) fn within_region(record: &ShardRecord, session: u64, layout: &Layout) -> bool {
+    own_last(record, session).is_none_or(|own| own.end <= region_end(&own, layout))
+}
+
 /// The floor the store names once `committed`, an own write's result, settled `possible` to its checkpoint alone:
 /// no write that may still commit names a lower cut. `None` while another slot stays possibly named.
 pub fn settled_floor(possible: &PossiblyNamed, committed: &ShardRecord) -> Option<u64> {
@@ -1309,11 +1316,7 @@ fn open_bounded<S: Store, L: WatermarkLog, P: super::Platform>(
         return (Err(WriteRefused::Manifest), false);
     }
     let session = possible.tenure.1;
-    // A replay reads a suffix through the `J` blocks of the delta region from its start and counts a longer one
-    // overlong, which a warm load refuses, so the tenure's recorded suffix is reused only where its reserved end
-    // lies within those blocks.
-    let recorded = own_last(read.value(), session);
-    if recorded.is_some_and(|suffix| suffix.end > region_end(&suffix, possible.layout())) {
+    if !within_region(read.value(), session, possible.layout()) {
         return (Err(WriteRefused::Manifest), false);
     }
     // A new suffix starts at `suffix_start`, and the journal's LSNs end at `LSN_LIMIT`, so past it the open refuses

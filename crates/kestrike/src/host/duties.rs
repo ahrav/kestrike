@@ -214,7 +214,7 @@
 //!   Confirm reserves the tenure's suffix behind no other tenure's. An Open that follows an acknowledged Publish
 //!   with no View between runs over the record that Publish returned. So a checkpoint its later shard-record
 //!   writes run over is its own. A View adopted while the open stands `Opened` is held to the checkpoint's name
-//!   and to VIEW-MANIFEST (`manifests`), and to no session of its suffixes.
+//!   and, as every View behind the set's build, to `fits`, and to no session of its suffixes.
 //!   A tenure with a warm layout reached `Live` behind its committed load: an attach that began a warm read ends
 //!   every other way with its readiness withheld, closed or stopped. The set's build takes that load's ends for the
 //!   Open.
@@ -247,7 +247,7 @@ use crate::failover::withhold::W_US;
 use crate::net::{Datagrams, Owner};
 use crate::storage::checkpoint::{
     LostTries, PossiblyNamed, SuffixBounds, SuffixDue, UnitTerms, WriteRefused, certain_end,
-    inherited, required_history,
+    inherited, required_history, within_region,
 };
 use crate::storage::page_coverage::{
     Cover, Entry as CoverageEntry, PageReply, PageRequest, Withdraw,
@@ -276,8 +276,8 @@ pub enum Open {
     /// one, that attach bound no layout over the storage's metadata units, the first View of a tenure with no warm
     /// layout shows a record that names a checkpoint, a later View's layout
     /// differs from the set's layout or its checkpoint from the tenure's, a View that returns the open of a tenure
-    /// with no warm layout to its Confirm holds a suffix of another session, the open's own view or a later one
-    /// breaks VIEW-MANIFEST (`manifests`), the view shows another tenure or another
+    /// with no warm layout to its Confirm holds a suffix of another session, the open's own view breaks VIEW-MANIFEST
+    /// (`manifests`) or a later one breaks `fits`, the view shows another tenure or another
     /// active volume or a volume record that names another shard than the shard record's, a view record is missing
     /// or undecodable, the client withdrew, the chain admits no suffix of the tenure, the opening returned
     /// `WriteRefused::Layout`, `WriteRefused::Manifest` or `WriteRefused::Spent`, or the owner withdrew.
@@ -1449,9 +1449,15 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             .as_ref()
             .is_some_and(|read| Target::of(read.value()) == target);
         self.viewed_tenure = names;
+        let session = owner.tenure().get();
+        let unfit = (self.layout.as_ref())
+            .zip(shard.as_ref().filter(|_| names))
+            .is_some_and(|(layout, read)| !fits(read.value(), session, layout));
         if let Some(roll) = self.rolling.as_mut() {
+            // No bound roll starts from an unfit view. An exit that runs reads each view of its tenure and judges it
+            // itself, so a transfer still sees that its target is no longer the standby.
             roll.viewed = (shard.as_ref().map(|read| *read.value()))
-                .filter(|record| names && manifests(record));
+                .filter(|_| names && (!unfit || roll.planned.is_some()));
             roll.volume_read = volume.is_some();
             // An incomplete view preserves the previous value of `roll.standby_enrolled`.
             if let (Some(volume), Some(shard)) = (volume.as_ref(), shard.as_ref()) {
@@ -1560,8 +1566,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
         let relaid = (volume.as_ref())
             .zip(self.layout)
             .is_some_and(|(volume, layout)| volume.value().layout != layout);
-        // A relaid volume stops the open; its arms below then skip, and the reclaim step's drop still goes out.
-        if relaid {
+        // A relaid volume stops the open, and so does an unfit view, in every state of the open behind the set's
+        // build; its arms below then skip, and the reclaim step's drop still goes out.
+        if relaid || unfit {
             self.open = Open::Stopped;
         }
         match (&volume, shard) {
@@ -1574,7 +1581,6 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
             (_, Some(shard)) if self.open == Open::Opened && names => {
                 let judged = (self.read.as_ref()).map(|held| self.judge(held, &shard));
                 match judged {
-                    _ if !manifests(shard.value()) => self.open = Open::Stopped,
                     Some(Judged::Stale) => {}
                     None if !self.reconciles(&shard) => self.open = Open::Stopped,
                     Some(Judged::Foreign) => self.open = Open::Stopped,
@@ -2353,11 +2359,22 @@ fn withdrawn<'a, P: Platform, D: Disk, T: Datagrams<'a>>(
 }
 
 /// VIEW-MANIFEST: whether `record` names a checkpoint or holds no ancestry. A restart refuses suffixes under no
-/// checkpoint, and no write of the code stores them. The open holds its view to this and stops over a record that
-/// breaks it. Each later view is held to it as well, ahead of the roll's view and of the duties' read, so a tenure
-/// whose record names no checkpoint starts no roll and stops no fills over such a record.
+/// checkpoint. Provisioning stores none, and a replacement refuses a new or changed suffix under none; the store
+/// client's create tests neither, so a stored record can hold them. The open holds its view to this and stops over a
+/// record that breaks it, and `fits` holds each later view to it.
 fn manifests(record: &ShardRecord) -> bool {
     record.checkpoint.is_some() || record.ancestry.as_slice().is_empty()
+}
+
+/// Whether the record of a view behind the set's build passes what the open and its job ask of the record alone
+/// under `layout`, the one the set was built under: VIEW-MANIFEST (`manifests`), a named checkpoint whose slot and
+/// units the layout holds (`restart::layout_holds`), and the last suffix of the tenure of `session` within the delta
+/// region (`within_region`). A view that breaks it stops the open ahead of the duties' read, and no bound roll
+/// starts from it, so the tenure stops no fills over a record that its own open refuses.
+fn fits(record: &ShardRecord, session: u64, layout: &Layout) -> bool {
+    manifests(record)
+        && crate::failover::restart::layout_holds(record, layout)
+        && within_region(record, session, layout)
 }
 
 fn closed_to_writes<'a, P: Platform, D: Disk, T: Datagrams<'a>>(

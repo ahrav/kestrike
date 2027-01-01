@@ -10,7 +10,7 @@ use super::step_tests::{
     Choices, Held, NEVER, Reached, cycle, run_cycle, step_duties, warm_objects,
 };
 use crate::failover::planned::{Deadline, ExitKind};
-use crate::failover::records::{NamedCheckpoint, Reach, ShardRecord, Suffix};
+use crate::failover::records::{Layout, NamedCheckpoint, Reach, ShardRecord, Suffix};
 use crate::failover::report::Resume;
 use crate::failover::serving::{Cause, State};
 use crate::host::Exit;
@@ -2486,77 +2486,215 @@ fn a_due_roll_with_no_reconciled_read_starts_no_roll() {
     due_roll_unreconciled(&[Unreconciled::NoRead, Unreconciled::Settling]);
 }
 
-/// VIEW-MANIFEST holds a view behind the open as it holds the open's. Each row opens a tenure, sets its roll due and
-/// then moves the stored record to a higher version. The first row's records name no checkpoint, and the later one
-/// holds a suffix of the tenure's own session, the one condition of a roll's start that the tenure lacked: its view
-/// starts no roll and no drain stage, the roll holds no view, the duties keep their read, and the open stops. The
-/// second row is the control, over a checkpoint that both records name: the view starts the roll.
-#[test]
-fn a_later_view_of_a_suffix_under_no_checkpoint_starts_no_roll_and_stops_the_open() {
-    use super::tests::{rewrite, unnamed_volume};
-    use crate::failover::records::Ancestry;
+/// The read the duties hold as the stored record moves behind their open.
+#[derive(Debug, Clone, Copy)]
+enum Base {
+    /// The record ahead of the move.
+    Older,
+    /// None, as behind a step's store error.
+    Absent,
+    /// The moved record, over which the view is judged stale.
+    Stored,
+}
+
+/// Moves the record of a tenure of the given session under the layout its set was built under.
+type Move = fn(&mut ShardRecord, u64, &Layout);
+
+/// What the tenure shows behind its stored record's move.
+#[derive(Debug)]
+struct Behind {
+    /// The open, whether the roll holds the view and whether the duties hold the read they held at the move, on the
+    /// turn that adopted the first view behind the move.
+    adopted: (super::Open, bool, bool),
+    starts: u32,
+    drained: bool,
+    exit: Exit,
+}
+
+/// Opens a tenure over `volume`, sets its roll due, puts its open at `open` and its read at `base`, and moves the
+/// stored record by `moved` to a higher version, all between two views. The tenure serves on for 64 view periods.
+fn moved_behind_the_open(
+    volume: (Shared, Media),
+    (open, base): (super::Open, Base),
+    moved: Move,
+) -> Behind {
     use crate::storage::store::Key;
-    for (volume, named) in [(unnamed_volume(), false), (warm_volume_certified(0), true)] {
-        reset();
-        staged_over(volume, |mut stage| {
-            let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
-            let store = stage.store.clone();
-            let version =
-                |duties: &CaptureDuties<'_>| duties.read.as_ref().map(|read| read.version());
-            let mut held = None;
-            let ended = Cell::new(false);
-            let (served, _) = stage.serve_until(
-                |_, _, stop| {
-                    if ended.get() {
-                        stop.store(true, Ordering::Release);
-                    }
-                },
-                |owner, now| {
-                    if !named {
-                        // A cold open owes a publication, whose pass would hold the roll back.
-                        duties.capture.as_mut().unwrap().start_at = u64::MAX - 1;
-                    }
-                    let exit = duties.turn(owner, now);
-                    if held.is_none() && duties.open == super::Open::Opened && duties.read.is_some()
+    use crate::storage::store_tests::{client, shard};
+    reset();
+    let cold = shard_record(&volume.0).checkpoint.is_none();
+    staged_over(volume, |mut stage| {
+        let mut duties = step_duties(&stage, Some(policy_every(NEVER))).rolling(deadline(), 0);
+        let store = stage.store.clone();
+        let (mut held, mut adopted, mut drained) = (None, None, false);
+        let ended = Cell::new(false);
+        let (served, _) = stage.serve_until(
+            |_, _, stop| {
+                if ended.get() {
+                    stop.store(true, Ordering::Release);
+                }
+            },
+            |owner, now| {
+                if cold {
+                    // A cold open owes a publication, whose pass would hold the roll back.
+                    duties.capture.as_mut().unwrap().start_at = u64::MAX - 1;
+                }
+                let exit = duties.turn(owner, now);
+                drained |= owner.draining().is_some();
+                let Some((at, views, version)) = held else {
+                    if duties.open == super::Open::Opened
+                        && duties.viewing.is_none()
+                        && !duties.writing
                     {
-                        let session = owner.tenure().get();
-                        let suffix = Suffix {
-                            session,
-                            start: 0,
-                            certified: 0,
-                            end: 1,
-                        };
-                        let key = Key::Shard(crate::storage::store_tests::shard());
-                        rewrite::<ShardRecord>(&store, key, |mut record| {
-                            assert_eq!(record.checkpoint.is_some(), named, "premise");
-                            if !named {
-                                record.ancestry = Ancestry::new(&[suffix]).unwrap();
-                            }
+                        let (session, layout) = (owner.tenure().get(), duties.layout.unwrap());
+                        let key = Key::Shard(shard());
+                        super::tests::rewrite::<ShardRecord>(&store, key, |mut record| {
+                            moved(&mut record, session, &layout);
                             record
                         });
-                        duties.roll_due = true;
-                        duties.rolling.as_mut().unwrap().viewed = None;
-                        held = Some((now, version(&duties)));
+                        match base {
+                            Base::Older => assert!(duties.read.is_some(), "premise"),
+                            Base::Absent => duties.read = None,
+                            Base::Stored => duties.read = client(&store).read(key).ok(),
+                        }
+                        (duties.open, duties.roll_due, duties.view_at) = (open, true, now);
+                        let roll = duties.rolling.as_mut().unwrap();
+                        match cold {
+                            true => {
+                                assert!(roll.viewed.is_some(), "premise: an earlier view stands")
+                            }
+                            // The earlier view of a warm tenure would start the roll by itself.
+                            false => roll.viewed = None,
+                        }
+                        let version = duties.read.as_ref().map(|read| read.version());
+                        held = Some((now, duties.views, version));
                     }
-                    if !named {
-                        assert_eq!(starts(), 0, "the view started a roll");
-                        assert_eq!(owner.draining(), None, "a drain stage began");
-                    }
-                    ended.set(held.is_some_and(|(at, _)| now >= at + 64 * VIEW_US));
-                    exit
-                },
-            );
-            if named {
-                assert_eq!(starts(), 1, "the control's view starts the roll");
-                assert_eq!(served.exit, Exit::Rerun(crate::host::Rerun::Planned));
-                return;
-            }
-            let (_, held) = held.expect("premise: the cold tenure opened");
-            assert_eq!(duties.rolling.as_ref().unwrap().viewed, None);
-            assert_eq!(version(&duties), held, "the duties keep their read");
-            assert_eq!(duties.open, super::Open::Stopped);
-            assert_eq!(served.exit, Exit::Stopped, "the tenure serves on");
-        });
+                    return exit;
+                };
+                if adopted.is_none() && duties.views > views && duties.viewing.is_none() {
+                    let viewed = duties.rolling.as_ref().unwrap().viewed.is_some();
+                    let kept = duties.read.as_ref().map(|read| read.version()) == version;
+                    adopted = Some((duties.open, viewed, kept));
+                }
+                ended.set(now >= at + 64 * VIEW_US);
+                exit
+            },
+        );
+        assert!(held.is_some(), "premise: the tenure opened");
+        Behind {
+            adopted: adopted.expect("premise: a view followed the move"),
+            starts: starts(),
+            drained,
+            exit: served.exit,
+        }
+    })
+}
+
+/// The first view of a record that the open refuses stops the open and is neither the roll's view nor the duties'
+/// read: no roll starts, no drain stage begins, and the tenure serves on.
+fn refused_behind_the_open(row: &str, behind: &Behind) {
+    assert_eq!(behind.adopted, (super::Open::Stopped, false, true), "{row}");
+    assert_eq!((behind.starts, behind.drained), (0, false), "{row}");
+    assert_eq!(behind.exit, Exit::Stopped, "{row}: the tenure serves on");
+}
+
+/// VIEW-MANIFEST holds each view behind the open as it holds the open's. The tenure's records name no checkpoint, and
+/// the later one holds a suffix of the tenure's own session, the one condition of a roll's start that the tenure
+/// lacked. Each row refuses it: over an older read, over no read, over a read of the same version, which judges the
+/// view stale, and while the open runs again behind a Publish.
+#[test]
+fn a_later_view_of_a_suffix_under_no_checkpoint_starts_no_roll_and_stops_the_open() {
+    use super::Open::{Opened, Opening};
+    use crate::failover::records::Ancestry;
+    let suffix: Move = |record, session, _| {
+        assert_eq!(record.checkpoint, None, "premise");
+        let own = Suffix {
+            session,
+            start: 0,
+            certified: 0,
+            end: 1,
+        };
+        record.ancestry = Ancestry::new(&[own]).unwrap();
+    };
+    for at in [
+        (Opened, Base::Older),
+        (Opened, Base::Absent),
+        (Opened, Base::Stored),
+        (Opening, Base::Older),
+    ] {
+        let behind = moved_behind_the_open(super::tests::unnamed_volume(), at, suffix);
+        refused_behind_the_open(&format!("{at:?}"), &behind);
+    }
+}
+
+/// A view behind the open is held to the layout that the set was built under, as the open's record is: the tenure's
+/// own last suffix ends within the delta region, and a named checkpoint lies in a slot of the layout with units that
+/// a slot holds. Each bound has a row at it, over which the due roll starts, and one past it, over which it does not
+/// and the open stops. A checkpoint of another name is judged foreign over a held read, so the rows that move it hold
+/// none.
+#[test]
+fn a_later_view_past_the_bounds_of_the_sets_layout_starts_no_roll_and_stops_the_open() {
+    use super::Open::Opened;
+    use crate::failover::records::Ancestry;
+    fn end_past(record: &mut ShardRecord, session: u64, layout: &Layout, past: u64) {
+        let region = crate::storage::checkpoint::required_history(record, layout).1;
+        let mut suffixes = record.ancestry.as_slice().to_vec();
+        let own = suffixes.last_mut().expect("premise: a suffix");
+        assert_eq!(own.session, session, "premise: the tenure's own");
+        own.end = own.start + region + past;
+        record.ancestry = Ancestry::new(&suffixes).unwrap();
+    }
+    fn named(record: &mut ShardRecord) -> &mut NamedCheckpoint {
+        let named = record.checkpoint.as_mut().expect("premise: a checkpoint");
+        // A later capture passes the client's mark of the checkpoint it adopted.
+        named.capture += 1;
+        named
+    }
+    let rows: [(&str, Base, Move, bool); 8] = [
+        ("the record as it stands", Base::Older, |_, _, _| {}, true),
+        ("over no read", Base::Absent, |_, _, _| {}, true),
+        (
+            "an own suffix of the whole region",
+            Base::Older,
+            |record, session, layout| end_past(record, session, layout, 0),
+            true,
+        ),
+        (
+            "an own suffix one block past the region",
+            Base::Older,
+            |record, session, layout| end_past(record, session, layout, 1),
+            false,
+        ),
+        (
+            "the last slot",
+            Base::Absent,
+            |record, _, layout| named(record).slot = layout.slots - 1,
+            true,
+        ),
+        (
+            "a slot past the last",
+            Base::Absent,
+            |record, _, layout| named(record).slot = layout.slots,
+            false,
+        ),
+        (
+            "the units of a whole slot",
+            Base::Absent,
+            |record, _, layout| named(record).units = layout.slot_units,
+            true,
+        ),
+        (
+            "one unit more than a slot",
+            Base::Absent,
+            |record, _, layout| named(record).units = layout.slot_units + 1,
+            false,
+        ),
+    ];
+    for (row, base, moved, fits) in rows {
+        let behind = moved_behind_the_open(warm_volume_certified(0), (Opened, base), moved);
+        match fits {
+            true => assert!(behind.starts > 0, "{row}: {behind:?}"),
+            false => refused_behind_the_open(row, &behind),
+        }
     }
 }
 

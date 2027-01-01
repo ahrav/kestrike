@@ -1664,6 +1664,52 @@ fn a_designation_of_another_standby_behind_an_accepted_transfer_resumes_it_befor
     );
 }
 
+/// An exit that runs takes each view of its tenure's record, one that the open refuses among them. A cold tenure's
+/// transfer stops fills and waits for its first capture; then the stored record names another standby and holds a
+/// suffix under no checkpoint. The transfer resumes for its standby, ahead of its deadline.
+#[test]
+fn a_record_the_open_refuses_still_shows_a_draining_transfer_that_its_standby_moved() {
+    use crate::failover::records::{Ancestry, Suffix};
+    use crate::failover::report::Resume;
+    let volume = super::tests::unnamed_volume();
+    let store = volume.0.clone();
+    let mut moved = false;
+    let left = requested_with(
+        (volume, transfer_request, at_open),
+        Answer::Commit,
+        Built::BOTH,
+        super::roll_tests::deadline(),
+        |_| {},
+        |slot| {
+            let Some(duties) = slot.as_mut().filter(|_| !moved) else {
+                return;
+            };
+            if (duties.rolling.as_ref()).is_none_or(|roll| roll.planned.is_none()) {
+                return;
+            }
+            crate::failover::takeover::tests::rewrite(&store, |mut record| {
+                assert_eq!(record.checkpoint, None, "premise");
+                let own = Suffix {
+                    session: (record.generation.get() << 32) | (2 * u64::from(record.attempts)),
+                    start: 0,
+                    certified: 0,
+                    end: 1,
+                };
+                record.ancestry = Ancestry::new(&[own]).unwrap();
+                record.standby = Some(other_standby());
+                record
+            });
+            // The next turn reads the record, ahead of the Publish that would fail over it.
+            duties.view_at = 0;
+            moved = true;
+        },
+    );
+    assert!(moved, "the transfer ran");
+    assert!(left.drained, "the transfer stopped fills");
+    assert_eq!(left.resumed, Some(Resume::Standby));
+    assert!(left.admission_open);
+}
+
 /// REQUEST-START: an accepted request keeps the cap in force at its acceptance. A later
 /// [`super::Duties::requesting`] call between acceptance and submission of the next view sets the cap for later
 /// requests: a transfer and a restart accepted under the long cap drain after the cap drops to 1 microsecond, and
