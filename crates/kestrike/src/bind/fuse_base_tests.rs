@@ -1,5 +1,8 @@
 //! The tests mount FUSE in private user and mount namespaces. The server
-//! reports mode `0o700` and namespace-root ownership for each directory.
+//! reports mode `0o700` and namespace-root ownership for each directory. One
+//! case in such namespaces mounts no FUSE: it binds a directory of their
+//! tmpfs root onto itself, so the selection's walk crosses a mount that the
+//! kernel reports.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -20,8 +23,8 @@ use super::fixture::{
 use super::kind::DeviceRequest;
 use super::local_fs::{Magic, type_of};
 use super::mappings::MappingsError;
-use crate::bind::{prepare_state_dir, private_state_dir};
-use crate::scratch::{checked, own_dir, select};
+use crate::bind::{Place, prepare_state_dir, private_state_dir};
+use crate::scratch::{HOME_BASE, checked, own_dir, select};
 
 const CHILD_DEADLINE: Duration = Duration::from_secs(60);
 
@@ -33,11 +36,14 @@ const LOCAL_TWIN_REFUSED: i32 = 23;
 const SERVED_AS_FOREIGN: i32 = 24;
 const ROOT_READ: i32 = 25;
 const SERVER_UNKEPT: i32 = 26;
+const LEVEL_REFUSED: i32 = 27;
+const ONE_MOUNT: i32 = 28;
 pub(super) const NO_NAMESPACE: i32 = 30;
 pub(super) const NO_FUSE: i32 = 31;
 const NO_TMPFS: i32 = 32;
 const NO_PROC: i32 = 33;
 const NO_CHROOT: i32 = 34;
+const NO_BIND: i32 = 35;
 
 pub(super) const LOOKUP: u32 = 1;
 pub(super) const FORGET: u32 = 2;
@@ -211,7 +217,10 @@ pub(super) fn mount_fuse(over: &Path, device: &File) -> bool {
     result == 0
 }
 
-fn mounted(root: &Path) -> Result<File, i32> {
+/// `rooted` enters a user and mount namespace of the copy's own and mounts a
+/// tmpfs at `root`, with the directories of the cases and the host's `/proc`
+/// in it. It returns the code of the first step that the host refuses.
+fn rooted(root: &Path) -> Result<(), i32> {
     if own_user_namespace(libc::CLONE_NEWNS).is_err() {
         return Err(NO_NAMESPACE);
     }
@@ -232,6 +241,11 @@ fn mounted(root: &Path) -> Result<File, i32> {
     if mount_code(Path::new("/proc"), &root.join("proc"), c"", flags).is_err() {
         return Err(NO_PROC);
     }
+    Ok(())
+}
+
+fn mounted(root: &Path) -> Result<File, i32> {
+    rooted(root)?;
     let Ok(device) = OpenOptions::new().read(true).write(true).open("/dev/fuse") else {
         return Err(NO_FUSE);
     };
@@ -239,6 +253,15 @@ fn mounted(root: &Path) -> Result<File, i32> {
         return Err(NO_FUSE);
     }
     Ok(device)
+}
+
+/// Whether the copy's root directory is now `root`, with the working directory there.
+fn changed_root(root: &Path) -> bool {
+    let mut path = root.as_os_str().as_bytes().to_vec();
+    path.push(0);
+    // SAFETY: `path` is NUL-terminated and outlives the call.
+    let changed = unsafe { libc::chroot(path.as_ptr().cast()) };
+    changed == 0 && std::env::set_current_dir("/").is_ok()
 }
 
 fn served(device: File, root: &Path, case: Case) -> i32 {
@@ -250,11 +273,7 @@ fn served(device: File, root: &Path, case: Case) -> i32 {
             answer(opcode, node, body, unread_root)
         })
     })]);
-    let mut path = root.as_os_str().as_bytes().to_vec();
-    path.push(0);
-    // SAFETY: `path` is NUL-terminated and outlives the call.
-    if unsafe { libc::chroot(path.as_ptr().cast()) } != 0 || std::env::set_current_dir("/").is_err()
-    {
+    if !changed_root(root) {
         return NO_CHROOT;
     }
     let outcome = judged_in_root(case);
@@ -328,26 +347,74 @@ fn kept(outcome: i32) -> i32 {
     outcome
 }
 
-fn outcome_of(case: Case) -> i32 {
+/// `crossed` lays a private level directly below a sticky directory that others can write and has [`checked`] and
+/// [`select`] judge it, first with no mount at the level and then behind a bind of the level onto itself. Ahead of
+/// the second judgment it reads the two directories through descriptors of its own, by [`Place::of`], which is no
+/// code of the selection: the bind reads one device and two mount IDs.
+fn crossed(root: &Path) -> i32 {
+    if !changed_root(root) {
+        return NO_CHROOT;
+    }
+    let (sticky, level) = (Path::new("/sticky"), Path::new("/sticky/level"));
+    for (dir, mode) in [(sticky, 0o1777), (level, 0o700)] {
+        fs::create_dir(dir).unwrap();
+        fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let home = Path::new("/local");
+    let judged = || (checked(level, 0), select(level, Some(home), 0));
+    let taken = level.to_owned();
+    if judged() != (Ok(taken.clone()), Ok(taken.clone())) {
+        return LEVEL_REFUSED;
+    }
+    if mount_code(level, level, c"", libc::MS_BIND).is_err() {
+        return NO_BIND;
+    }
+    let place = |dir| Place::of(&held_link(dir)).unwrap();
+    let (above, below) = (place(sticky), place(level));
+    if above.mount == below.mount || above.dev != below.dev {
+        eprintln!("the sticky directory reads {above:?} and the level {below:?}");
+        return ONE_MOUNT;
+    }
+    let found = judged();
+    eprintln!("behind the bind, with {above:?} above {below:?}: {found:?}");
+    match found {
+        (Err(at), Ok(base)) if at == taken && base == home.join(HOME_BASE) => REFUSED_AS_EXPECTED,
+        (Ok(_), _) => ACCEPTED,
+        (_, Ok(base)) if base == taken => ACCEPTED,
+        _ => REFUSED_ELSEWHERE,
+    }
+}
+
+/// `outcome_of` returns the exit code of `judged` in a copy of this process, on a directory that is the copy's own.
+fn outcome_of(judged: impl FnOnce(&Path) -> i32) -> i32 {
     let dir = own_dir(&temp_base(), "bind-fuse", 0o700);
     let root = dir.join("root");
     fs::create_dir(&root).unwrap();
-    let outcome = in_a_copy(|| match mounted(&root) {
-        Ok(device) => kept(served(device, &root, case)),
-        Err(unserved) => unserved,
-    });
+    let outcome = in_a_copy(|| judged(&root));
     fs::remove_dir_all(&dir).unwrap();
     outcome
 }
 
-fn expect_refused(case: Case) {
-    match outcome_of(case) {
-        REFUSED_AS_EXPECTED => {}
+/// `unrooted` takes the `not run` path for the code of a step that the host refused on the way to the copy's root,
+/// and panics for every other code.
+fn unrooted(code: i32) {
+    match code {
         NO_NAMESPACE => not_run("this host refuses a user and mount namespace"),
         NO_TMPFS => not_run("this host refuses a tmpfs mount in a user namespace"),
         NO_PROC => not_run("this host refuses a bind of /proc in a user namespace"),
-        NO_FUSE => not_run("this host mounts no FUSE file system in a user namespace"),
         NO_CHROOT => not_run("this host refuses chroot in a user namespace"),
+        code => panic!("the copy exited {code}"),
+    }
+}
+
+fn expect_refused(case: Case) {
+    let outcome = outcome_of(|root| match mounted(root) {
+        Ok(device) => kept(served(device, root, case)),
+        Err(unserved) => unserved,
+    });
+    match outcome {
+        REFUSED_AS_EXPECTED => {}
+        NO_FUSE => not_run("this host mounts no FUSE file system in a user namespace"),
         SERVED_AS_FOREIGN => panic!("premise: the served directory reads as root's, mode 0o700"),
         ROOT_READ => panic!("premise: the server answers its root's read with an error"),
         LOCAL_TWIN_REFUSED => panic!("premise: a private directory on the tmpfs root passes"),
@@ -355,8 +422,35 @@ fn expect_refused(case: Case) {
         REFUSED_ELSEWHERE => panic!("the refusal names another level than the FUSE mount's"),
         SERVER_CHANGED => panic!("the FUSE server received a request that changes an entry"),
         SERVER_UNKEPT => panic!("the kept list holds no handle of the FUSE server's thread"),
-        code => panic!("the copy exited {code}"),
+        code => unrooted(code),
     }
+}
+
+/// The selection reads the kernel's own mount IDs where its walk crosses a real mount. A private level directly
+/// below a sticky directory that others can write is taken, and behind a bind of that level onto itself, which
+/// leaves its device number as it was and gives it a mount ID of its own, `checked` refuses it at the level and
+/// `select` returns the home fallback. An entry of the selection that handed the walk a device number would take the
+/// level both times.
+#[test]
+fn a_level_bound_onto_itself_directly_below_a_sticky_directory_is_refused_by_the_kernel_s_mount_ids()
+ {
+    run_body(
+        "bind::fuse_base_tests::a_level_bound_onto_itself_directly_below_a_sticky_directory_is_refused_by_the_kernel_s_mount_ids",
+        CHILD_DEADLINE,
+        || match outcome_of(|root| rooted(root).map_or_else(|unmade| unmade, |()| crossed(root))) {
+            REFUSED_AS_EXPECTED => {}
+            NO_BIND => not_run("this host refuses a bind mount in a user namespace"),
+            LEVEL_REFUSED => panic!("premise: with no mount at the level both entries take it"),
+            ONE_MOUNT => panic!("premise: the bind reads one device number and two mount IDs"),
+            ACCEPTED => {
+                panic!("a level on another mount than the sticky directory above it was taken")
+            }
+            REFUSED_ELSEWHERE => panic!(
+                "the check names another entry than the level, or the selection returns another base than the home fallback"
+            ),
+            code => unrooted(code),
+        },
+    );
 }
 
 #[test]
