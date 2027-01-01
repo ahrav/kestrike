@@ -960,7 +960,7 @@ const TAKEN: &str = "native::env::init_tests::a_refused_growth_of_the_held_lines
 
 /// A growth the allocator refuses while the held lines are taken keeps whole lines and loses the rest. In a child process of the case's own, a hold's buffer is filled with lines of 1000 bytes until it refuses five, and the lines are taken once for each count from zero on: the test allocator grants that many allocations from the take's entry and refuses every later one, until a take meets no refusal. One row takes the lines into an empty log, and one into a log that holds a line, as the lines held behind an initialization are taken.
 ///
-/// The buffer holds 65,536 bytes, so it holds 65 of the lines, and a take hands over 4096 bytes at a time, which ends inside a line. Every take leaves the log's own line, then held lines that are each whole, then the count of the five refused lines or nothing. Written out by hand: into an empty log, a take that is granted its first growth and no second keeps the four lines that 4096 bytes hold whole, with the count, which fits the room those bytes have; a take that meets no refusal keeps the 65 lines and the count.
+/// The buffer holds 65,536 bytes, so it holds 65 of the lines, and the taken bytes grow by 4096 at a time, which ends inside a line. Every take leaves the log's own line, then held lines that are each whole, then the count of the five refused lines or nothing. Written out by hand: into an empty log, a take that is granted its first growth and no second keeps the four lines that 4096 bytes hold whole, with the count, which fits the room those bytes have; a take that meets no refusal keeps the 65 lines and the count.
 ///
 /// The case rejects a take that grows its bytes, its text or its count line with no leave of the allocator, which ends the child at the count that refuses it, and one that keeps the cut line of the part that found no room.
 #[cfg(all(debug_assertions, not(loom)))]
@@ -1001,6 +1001,64 @@ fn a_refused_growth_of_the_held_lines_keeps_whole_lines_and_loses_the_rest() {
             });
             assert!(ended.is_some(), "own {own:?}: a take met no refusal");
         }
+    });
+}
+
+#[cfg(all(debug_assertions, not(loom)))]
+const BOUNDED: &str = "native::env::init_tests::a_take_under_a_standing_hold_ends_behind_the_bytes_the_buffer_held_and_leaves_a_writer_s_lines_for_the_next";
+
+/// The take of the held lines under a standing hold ends behind the bytes the buffer held where the take began, whatever a writer adds meanwhile. In a child process of the case's own, a hold's buffer holds 20 lines of 1000 bytes, and a writer on the taking thread puts 4096 bytes of its own lines, a whole part of the take's growth, into the buffer behind each take the shim answers, for as long as the hold stands: it sleeps nowhere and is never disabled while a take runs. The take returns with the 20 lines, whole and in their order, and none of the writer's; the writer ran once, behind the one take. Behind the hold's release, the next take gives the writer's lines, in their order, and nothing else. The same holds where the allocator refuses the taken bytes' growth: for each count from zero on, the allocator grants that many allocations from the take's entry and refuses every later one, until a take meets no refusal; every such take returns with whole lines of the 20, in their order, the writer ran once behind it, and its lines reach the next take whole.
+///
+/// The case rejects a take that goes on until one comes back short: the writer keeps each one full, so that take does not end inside the case's deadline, with a growth refused as without.
+#[cfg(all(debug_assertions, not(loom)))]
+#[test]
+fn a_take_under_a_standing_hold_ends_behind_the_bytes_the_buffer_held_and_leaves_a_writer_s_lines_for_the_next()
+ {
+    use crate::instrument::{refusals, refuse_behind, refuse_every};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    crate::exact_child::run(BOUNDED, std::time::Duration::from_secs(60), || {
+        harness_waits();
+        let line = format!("{}\n", "l".repeat(999));
+        let offered = std::ffi::CString::new(line.clone()).unwrap();
+        let later = format!("{}\n", "w".repeat(1023));
+        let written = std::ffi::CString::new(later.clone()).unwrap();
+        let whole = line.repeat(20);
+        let ended = (0..32).find(|granted| {
+            let row = format!("granted {granted}");
+            // SAFETY: The child's sole thread has exclusive access to the SPDK and DPDK log settings during installation.
+            let hold = unsafe { super::Hold::begin() };
+            (0..20).for_each(|_| logged(&offered));
+            let writes = Rc::new(Cell::new(0));
+            let writer = {
+                let (writes, written) = (Rc::clone(&writes), written.clone());
+                move || {
+                    (0..4).for_each(|_| logged(&written));
+                    writes.set(writes.get() + 1);
+                }
+            };
+            super::BEHIND_TAKE.set(Some(Box::new(writer)));
+            let mut log = String::new();
+            let fired = refusals();
+            refuse_behind(*granted);
+            super::held(&mut log);
+            refuse_every(false);
+            let fired = refusals() - fired;
+            // The writer stood enabled until here, behind the take's return.
+            super::BEHIND_TAKE.set(None);
+            assert_eq!(writes.get(), 1, "{row}: one take, and the writer behind it");
+            let kept = log.len() / line.len();
+            assert_eq!(log, line.repeat(kept), "{row}: whole lines of the 20");
+            if fired == 0 {
+                assert_eq!(log, whole, "{row}: no refusal, the 20 lines");
+            }
+            drop(hold);
+            let mut next = String::new();
+            super::held(&mut next);
+            assert_eq!(next, later.repeat(4), "{row}: the writer's lines");
+            fired == 0
+        });
+        assert!(ended.is_some(), "a take met no refusal");
     });
 }
 

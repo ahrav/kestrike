@@ -778,26 +778,41 @@ impl Drop for Hold {
     }
 }
 
-/// `held` appends the buffered lines to `log`, followed by a count line if the buffer refused any lines. A start calls it behind its native initialization's bus probe, so a growth the allocator refuses loses lines and nothing else ([`grown`]): the lines taken ahead of the refusal stay, whole, and the buffer is emptied all the same.
+/// The bytes the shim's buffer of held lines holds at the most (`HELD_BYTES` of `crates/spdk-sys/native/log.c`). A take with this room takes every byte the buffer holds, under the shim's lock.
+const HELD_BYTES: usize = 1 << 16;
+
+/// The bytes the taken lines grow by at one growth.
+const PART_BYTES: usize = 4096;
+
+#[cfg(test)]
+thread_local! {
+    /// When set, runs on the calling thread behind each take [`held`] makes of the shim's buffer, where a case writes further lines under a standing hold.
+    pub(super) static BEHIND_TAKE: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `held` appends the buffered lines to `log`, followed by a count line if the buffer refused any lines. A start calls it behind its native initialization's bus probe, so a growth the allocator refuses loses lines and nothing else ([`grown`]): the lines copied ahead of the refusal stay, whole, and the buffer is emptied all the same.
+///
+/// ONE TAKE: the lines are the bytes the buffer held where the call took them, by one take with room for the whole buffer. A start under a hold calls this while the hold stands, and a thread that logs there puts further lines into the buffer: those stay for the take behind the hold's release, in their order. A loop of takes that ended at the first short one would go on for as long as a writer refilled the buffer between two takes, and the environment's stage would not return.
 fn held(log: &mut String) {
-    let (mut lines, mut part, mut refused) = (Vec::new(), [0u8; 4096], 0u64);
-    let mut whole = true;
-    loop {
-        let mut counted = 0;
-        // SAFETY: `part` is writable for its length and `counted` for one count.
-        let taken = unsafe {
-            sys::spdk_sys_log_take(part.as_mut_ptr().cast(), part.len(), &raw mut counted)
-        };
-        refused = refused.saturating_add(counted);
-        whole = whole && lines.try_reserve(taken).is_ok();
-        if whole {
-            lines.extend_from_slice(&part[..taken]);
+    let (mut room, mut refused) = ([0u8; HELD_BYTES], 0u64);
+    // SAFETY: `room` is writable for its length and `refused` for one count.
+    let taken =
+        unsafe { sys::spdk_sys_log_take(room.as_mut_ptr().cast(), room.len(), &raw mut refused) };
+    #[cfg(test)]
+    BEHIND_TAKE.with_borrow_mut(|behind| {
+        if let Some(behind) = behind {
+            behind();
         }
-        // A short take emptied the buffer.
-        if taken < part.len() {
-            break;
+    });
+    let mut lines = Vec::new();
+    let whole = room[..taken].chunks(PART_BYTES).all(|part| {
+        let granted = lines.try_reserve(part.len()).is_ok();
+        if granted {
+            lines.extend_from_slice(part);
         }
-    }
+        granted
+    });
     if !whole {
         // The part that found no room may have begun inside a line.
         let ended = lines.iter().rposition(|byte| *byte == b'\n');
