@@ -412,6 +412,49 @@ fn a_value_still_in_base64_or_behind_a_line_feed_exits_1_naming_the_slip() {
     );
 }
 
+/// The remedy of base64 text stands for the text in lines of 76 columns, as `base64` writes it by itself. It
+/// rejects a hint that reads one line alone and leaves the operator of a wrapped text with the refusal.
+#[test]
+fn a_record_in_base64_lines_of_76_columns_keeps_the_remedy_of_one_line() {
+    let record = shard_record().encode();
+    let whole = based(&record);
+    assert!(whole.len() > 2 * 76, "premise: the text fills two lines");
+    let wrapped = |columns: usize| whole.chunks(columns).collect::<Vec<_>>().join(&b'\n');
+    let hint = |value: &[u8]| {
+        let output = decode(&["shard#7"], value);
+        assert_eq!(
+            (output.status.code(), text(&output.stdout)),
+            (Some(1), String::new())
+        );
+        let stderr = text(&output.stderr);
+        let (refusal, hint) = stderr.split_once('\n').expect("a refusal is a line");
+        let length = value.len();
+        assert_eq!(
+            refusal,
+            format!(
+                "kestrike-record: the {length} bytes do not decode as the record of shard#7: Length"
+            )
+        );
+        hint.to_owned()
+    };
+    let remedy = hint(&whole);
+    assert!(
+        remedy.contains("remedy: pass the text through base64 -d"),
+        "{remedy}"
+    );
+    let mut ended = wrapped(76);
+    assert_eq!(hint(&ended), remedy, "the wrapped text has the remedy");
+    ended.push(b'\n');
+    assert_eq!(
+        hint(&ended),
+        remedy,
+        "the wrapped text and its last line feed"
+    );
+    ended.push(b'\n');
+    assert_eq!(hint(&ended), "", "an empty line behind the text");
+    assert_eq!(hint(&wrapped(75)), "", "lines that end inside a group");
+}
+
 #[test]
 fn a_value_in_hexadecimal_text_exits_1_naming_the_slip() {
     let record = shard_record().encode();

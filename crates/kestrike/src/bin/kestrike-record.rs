@@ -79,11 +79,21 @@ fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str) {
     }]
 }
 
+/// The symbols of each line but the last that `base64` writes where no option sets another width.
+const BASED_COLUMNS: usize = 76;
+
 /// `unbased` decodes `text` as standard base64: one or more four-symbol groups, `=` padding in the last group
-/// only, and an optional trailing line feed. `unbased` returns `None` for other input.
+/// only, on one line or in lines of [`BASED_COLUMNS`] symbols with a last line that holds one or more, and an
+/// optional trailing line feed. `unbased` returns `None` for other input.
 fn unbased(text: &[u8]) -> Option<Vec<u8>> {
     let text = text.strip_suffix(b"\n").unwrap_or(text);
-    if text.is_empty() || !text.len().is_multiple_of(4) {
+    let lines: Vec<&[u8]> = text.split(|&symbol| symbol == b'\n').collect();
+    let (last, whole) = lines.split_last()?;
+    if last.is_empty() || whole.iter().any(|line| line.len() != BASED_COLUMNS) {
+        return None;
+    }
+    let text = lines.concat();
+    if !text.len().is_multiple_of(4) {
         return None;
     }
     let groups = text.len() / 4;
