@@ -2629,9 +2629,11 @@ fn the_withdrawal_filters_name_their_causes() {
 
 /// Of `store-regression`, `store-instance-change` and `withdrawn-regression` one pages an entry withdrawn for a store
 /// regression, once, whatever its watermark reads: the row of the client's alarm where the client raised one, and
-/// `withdrawn-regression` where it raised none or none was read. The page is raised by the one report that holds the
-/// withdrawn entry, between two reports of a serving owner that no row reads. A row on another signal can fire beside
-/// it: an entry that keeps a deferred registrant's label fires `registrant-foreign` as well.
+/// `withdrawn-regression` where it raised none or none was read. The first report that holds the withdrawn entry raises
+/// the page, and the reports behind it that repeat the entry, as many as the longest report window counts, raise no
+/// second one. The rows read a report of a serving owner on each side of that run and fire for neither. A row on
+/// another signal can fire beside it: an entry that keeps a deferred registrant's label fires `registrant-foreign` as
+/// well.
 #[test]
 fn a_regression_withdrawal_pages_once_under_each_watermark() {
     use crate::failover::report::{VolumeEntry, WATERMARKS, Watermark, Withdrawal};
@@ -2647,7 +2649,9 @@ fn a_regression_withdrawal_pages_once_under_each_watermark() {
             watermark,
             ..controls::owner()
         };
-        let steps = [controls::owner(), withdrawn, controls::owner()].map(report);
+        let (_, mut steps) = report_rows_firing(withdrawn);
+        steps.insert(0, report(controls::owner()));
+        steps.push(report(controls::owner()));
         let (firing, at) = report_firings(&steps);
         let fired: Vec<_> = (firing.iter())
             .map(|fired| (&*fired.row, fired.severity, &*fired.series, fired.at_us))
