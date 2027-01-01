@@ -153,3 +153,22 @@ cycle ends with no result. A later check whose reads all hit writes no note:
 it reads the record's final name, which the stage does not block, and is
 judged by the record that stands there. The stage stays until a hand or the
 next wipe takes it away.
+
+**Limits of the record that stand, each named and none cured.**
+
+- A recorded miss whose last fill ahead of it stands under a session that two
+  accepted opens name ends the cycle as no result, also where the count of
+  rows beside the key would place that fill behind the later open. The rule
+  reads the session and not the count.
+- The look at the cycle's accepted opens, behind which a recorded miss fails,
+  is made for the first start as well, whose session no earlier open can
+  share. A read error there ends a proven miss as no result.
+- Behind a record of the missed keys that is refused, a miss of another key
+  that a warm start's own first read proves is listed under
+  `missed_unattributed`, and the cycle is no result where the rule on a warm
+  open would have failed it.
+- The verdict of a return stands over a failure of rule 1 or of rule 2 where
+  the record is refused at the judgment alone. The scan had no miss to
+  refill, so the note was not asked and `check:5` took the place of the byte
+  failure; the refusal at the judgment then ends the cycle as no result and
+  not as that failure.

@@ -89,3 +89,9 @@ behind an accepted open of a gated owner that entered by another command than
   can launch behind a stream that it did not read, or look for the record of a
   start that is not its own. The commands of a cycle are sent one behind the
   other, and each run's log is held to that.
+- A record on the judged start's instant that stands and does not read is no
+  lost record. Behind an interrupted start the crash exercise's `check` names
+  it beside a miss that its rules count, and ends the cycle as no result only
+  where the start left neither record, or both. So a disk that fails under
+  the record can end a sound cycle as a failure, and never a bad one as a
+  pass.
