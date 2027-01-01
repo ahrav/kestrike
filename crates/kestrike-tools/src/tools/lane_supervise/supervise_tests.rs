@@ -396,39 +396,109 @@ type Pass = fn() -> io::Result<bool>;
 
 const KILL_HOLD: Duration = Duration::from_secs(2);
 
-/// `Outlasted` holds the exit code, the attempted signals in order, the normalized lines, the two
-/// spans [`outlasted`] measures, and whether `left` read the command as `Held::Gone`.
-type Outlasted = (
-    u8,
-    Vec<libc::c_int>,
-    Vec<String>,
-    (Duration, Duration),
-    bool,
-);
+/// One call that [`ordered`] recorded.
+#[derive(PartialEq, Eq)]
+enum Step {
+    Held,
+    /// A pass over the group's members, with whether it answered that none runs.
+    Live(bool),
+    Pause,
+    /// A signal, with whether the kernel took it.
+    Signal(libc::c_int, bool),
+}
+
+/// The calls of a run from its first `signal` call on, in their order.
+struct Order(Vec<Step>);
+
+impl Order {
+    /// The pauses ahead of the KILL that stand behind the end of the grace: behind a TERM that
+    /// the kernel refused, or behind the first pass that answered that no member runs. A stop
+    /// that waits on behind either makes such a pause, however long the host takes for a call.
+    fn pauses_behind_the_end_of_the_grace(&self) -> usize {
+        let killed = |step: &&Step| matches!(step, Step::Signal(libc::SIGKILL, _));
+        let ends = |step: &&Step| matches!(step, Step::Live(true) | Step::Signal(_, false));
+        let ahead = self.0.iter().take_while(|step| !killed(step));
+        let behind = ahead.skip_while(|step| !ends(step));
+        behind.filter(|step| **step == Step::Pause).count()
+    }
+}
+
+/// `ordered` runs `run` under `kernel` and records each `held`, `live`, `pause` and `signal`
+/// call of the run from the first `signal` call on.
+fn ordered<T>(kernel: &Kernel<'_>, run: impl FnOnce(&Kernel<'_>) -> T) -> (T, Order) {
+    let (steps, signalled) = (RefCell::new(Vec::new()), Cell::new(false));
+    let note = |step: Step| {
+        if signalled.get() {
+            steps.borrow_mut().push(step);
+        }
+    };
+    let held = |pid: u32| {
+        note(Step::Held);
+        (kernel.held)(pid)
+    };
+    let live = |leader: u32| {
+        let pass = (kernel.live)(leader);
+        note(Step::Live(matches!(pass, Ok(false))));
+        pass
+    };
+    let pause = |time: Duration| {
+        note(Step::Pause);
+        (kernel.pause)(time)
+    };
+    let signal = |to: libc::pid_t, signal: libc::c_int| {
+        signalled.set(true);
+        let sent = (kernel.signal)(to, signal);
+        note(Step::Signal(signal, sent.is_ok()));
+        sent
+    };
+    let recording = Kernel {
+        held: &held,
+        signal: &signal,
+        live: &live,
+        pause: &pause,
+        ..*kernel
+    };
+    let ran = run(&recording);
+    (ran, Order(steps.into_inner()))
+}
+
+/// What a run of [`outlasted`] left.
+struct Outlasted {
+    code: u8,
+    /// The attempted signals in order.
+    sends: Vec<libc::c_int>,
+    /// The lines, with the command's ID replaced.
+    lines: Vec<String>,
+    /// The pauses between the first line that ends in `; stopping it` and the first `SIGTERM`
+    /// attempt, and `None` for a run that lacks either.
+    pauses_between_the_line_and_the_term: Option<usize>,
+    pauses_behind_the_end_of_the_grace: usize,
+    /// The passes that began `REAP` or more behind the first state reading that follows the
+    /// `SIGKILL` attempt, and each pass behind that attempt where no such reading followed. The
+    /// tool reads the clock for its wait ahead of that reading, so its bound stands no later.
+    passes_behind_the_bound: usize,
+    /// The time from the last `SIGKILL` attempt to a clock reading taken after `supervised`
+    /// returns. A missing attempt takes the clock reading ahead of the run in its place.
+    from_the_kill_to_the_return: Duration,
+    /// Whether `left` read the command as `Held::Gone`.
+    reaped: bool,
+}
 
 /// Before the first `SIGKILL`, `live` reports `Ok(false)` so the grace period ends when the
 /// command exits. `pass` controls the post-`SIGKILL` liveness check.
-///
-/// The first span of [`Outlasted`] runs from the first `SIGTERM` attempt to the last `SIGKILL`
-/// attempt, and the second from that `SIGKILL` attempt to a clock reading taken after
-/// `supervised` returns. A missing attempt takes the clock reading `began` in its place. Beside
-/// [`Outlasted`], `outlasted` returns the time from the first line that ends in `; stopping it`
-/// to the first `SIGTERM` attempt when both events occur, and `None` otherwise.
-fn outlasted(
-    command: &[&str],
-    drain: bool,
-    refused: bool,
-    pass: Pass,
-) -> (Outlasted, Option<Duration>) {
+fn outlasted(command: &[&str], drain: bool, refused: bool, pass: Pass) -> Outlasted {
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
-    let (group, termed, killed) = (Cell::new(0), Cell::new(None), Cell::new(None));
-    let stopping = Cell::new(None);
+    let (group, killed, read) = (Cell::new(0), Cell::new(None), Cell::new(None));
+    let (stopping, ahead, passes) = (Cell::new(false), Cell::new(0), RefCell::new(Vec::new()));
+    let held = |pid: u32| {
+        if killed.get().is_some() && read.get().is_none() {
+            read.set(Some(Instant::now()));
+        }
+        (Kernel::REAL.held)(pid)
+    };
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         group.set(to);
         sends.borrow_mut().push(signal);
-        if signal == libc::SIGTERM {
-            termed.set(termed.get().or_else(|| Some(Instant::now())));
-        }
         if refused && signal == libc::SIGTERM {
             return Err(io::Error::from_raw_os_error(libc::EPERM));
         }
@@ -443,20 +513,27 @@ fn outlasted(
     };
     let live = |_| {
         if sends.borrow().contains(&libc::SIGKILL) {
+            passes.borrow_mut().push(Instant::now());
             pass()
         } else {
             Ok(false)
         }
     };
-    let say = |line: String| {
-        if line.ends_with("; stopping it") {
-            stopping.set(stopping.get().or_else(|| Some(Instant::now())));
+    let pause = |time: Duration| {
+        if stopping.get() && sends.borrow().is_empty() {
+            ahead.set(ahead.get() + 1);
         }
+        (Kernel::REAL.pause)(time)
+    };
+    let say = |line: String| {
+        stopping.set(stopping.get() || line.ends_with("; stopping it"));
         lines.borrow_mut().push(line);
     };
     let kernel = Kernel {
+        held: &held,
         signal: &signal,
         live: &live,
+        pause: &pause,
         say: &say,
         ..Kernel::REAL
     };
@@ -467,25 +544,38 @@ fn outlasted(
         ..requested(limit, "0", &command)
     };
     let began = Instant::now();
-    let code = supervised(&request, &kernel, &Interrupt::new());
-    let killed = killed.get().unwrap_or(began);
-    let stop = stopping.get().zip(termed.get());
-    let stop = stop.map(|(said, termed)| termed.duration_since(said));
-    let termed = termed.get().unwrap_or(began);
-    let spans = (killed.duration_since(termed), killed.elapsed());
-    let reaped = left(group.get().unsigned_abs()) == Some(Held::Gone);
+    let (code, order) = ordered(&kernel, |kernel| {
+        supervised(&request, kernel, &Interrupt::new())
+    });
+    let behind = killed.get().unwrap_or(began).elapsed();
+    let termed = sends.borrow().contains(&libc::SIGTERM);
+    let bound = read.get().map(|read| read + REAP);
+    let passes = passes.into_inner();
     let named = format!("({})", group.get());
     let lines = lines.into_inner();
-    let lines = lines
-        .iter()
-        .map(|line| line.replace(&named, "(ID)"))
-        .collect();
-    ((code, sends.into_inner(), lines, spans, reaped), stop)
+    Outlasted {
+        code,
+        lines: lines
+            .iter()
+            .map(|line| line.replace(&named, "(ID)"))
+            .collect(),
+        pauses_between_the_line_and_the_term: (stopping.get() && termed).then(|| ahead.get()),
+        pauses_behind_the_end_of_the_grace: order.pauses_behind_the_end_of_the_grace(),
+        passes_behind_the_bound: bound.map_or(passes.len(), |bound| late(&passes, bound)),
+        from_the_kill_to_the_return: behind,
+        reaped: left(group.get().unsigned_abs()) == Some(Held::Gone),
+        sends: sends.into_inner(),
+    }
 }
 
 /// A stop and a drain return `UNREAD` where each pass behind the SIGKILL, up to `REAP`, reads a
 /// running member or fails. The stop returns `TIMED_OUT` when the pass behind the SIGKILL returns
 /// `Ok(false)`.
+///
+/// What each row waited is read from the calls it made. A stop at the limit sends its SIGTERM
+/// with no pause behind its line. The grace ends with no pause behind a refused SIGTERM or
+/// behind the first pass that finds no member. The wait behind the SIGKILL lasts `REAP` where it
+/// runs to its bound and takes at most two passes that began at or behind that bound.
 #[test]
 fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit() {
     let rows: [(&[&str], bool, bool, Pass); 4] = [
@@ -535,24 +625,31 @@ fn a_member_that_a_pass_reads_behind_the_kill_gives_the_code_of_an_unread_exit()
     ];
     let read: Vec<_> = ends
         .iter()
-        .map(|((code, _, lines, ..), _)| (*code, lines.clone()))
+        .map(|left| (left.code, left.lines.clone()))
         .collect();
     assert_eq!(read, said);
     let rows = ends.into_iter().zip(said).zip(rows);
-    for (((end, stop), (wanted, said)), (_, drain, ..)) in rows {
-        let (_, sends, _, (between, behind), reaped) = end;
-        assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL], "{said:?}");
-        let prompt = stop.map(|stop| stop < REAP);
-        let late = "from the line of the stop to the first SIGTERM";
+    for ((left, (wanted, said)), (_, drain, ..)) in rows {
+        assert_eq!(left.sends, [libc::SIGTERM, libc::SIGKILL], "{said:?}");
         assert_eq!(
-            prompt,
-            (!drain).then_some(true),
-            "{late}, {stop:?}: {said:?}"
+            left.pauses_between_the_line_and_the_term,
+            (!drain).then_some(0),
+            "pauses from the line of the stop to the first SIGTERM: {said:?}"
         );
-        assert!(between < REAP, "{between:?}: {said:?}");
-        assert_eq!(behind >= REAP, wanted == UNREAD, "{behind:?}: {said:?}");
-        assert!(behind < REAP + REAP, "{behind:?}: {said:?}");
-        assert!(reaped, "the command stays unreaped: {said:?}");
+        assert_eq!(
+            left.pauses_behind_the_end_of_the_grace, 0,
+            "pauses ahead of the KILL, behind a refused TERM or the first pass that found no \
+             member: {said:?}"
+        );
+        let late = left.passes_behind_the_bound;
+        assert!(
+            late <= 2,
+            "{late} passes began {REAP:?} behind the first state reading that follows the KILL; \
+             {TWO_PASSES}: {said:?}"
+        );
+        let behind = left.from_the_kill_to_the_return;
+        assert!(wanted != UNREAD || behind >= REAP, "{behind:?}: {said:?}");
+        assert!(left.reaped, "the command stays unreaped: {said:?}");
     }
 }
 
@@ -825,11 +922,13 @@ fn a_refused_term_still_sends_the_kill_and_the_leader_is_reaped() {
             say: &|line| lines.borrow_mut().push(line),
             ..Kernel::REAL
         };
-        let began = Instant::now();
-        let reaped = stopped(&kernel, None, &mut child, "sleep");
-        let took = began.elapsed();
+        let (reaped, order) = ordered(&kernel, |kernel| stopped(kernel, None, &mut child, "sleep"));
         assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL], "{refusal}");
-        assert!(took < super::GRACE, "a refused TERM holds no grace");
+        assert_eq!(
+            order.pauses_behind_the_end_of_the_grace(),
+            0,
+            "a refused TERM holds no grace: {refusal}"
+        );
         let said = format!(
             "deadline: the TERM to the group of sleep ({}) was refused: {}; the group got its KILL",
             child.id(),
@@ -1204,7 +1303,8 @@ fn a_failed_reading_ahead_of_the_term_sends_the_kill_alone_and_gives_the_code_of
 
 /// The probe's pauses are the tool's own. The first reading of the command answers that it runs,
 /// so the wait pauses, and each pause from then on fails with `EPERM`. The tool says so, stops the
-/// group with both signals, reaps the command and returns `UNREAD`, inside the grace.
+/// group with both signals, reaps the command and returns `UNREAD`. The grace of that stop ends
+/// at the first pass that finds no member, with no further pause ahead of the KILL.
 #[test]
 fn a_failed_pause_of_the_wait_stops_the_command_and_gives_the_code_of_an_unread_exit() {
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
@@ -1236,9 +1336,9 @@ fn a_failed_pause_of_the_wait_stops_the_command_and_gives_the_code_of_an_unread_
     };
     let command = words(&["sleep", "600"]);
     let request = requested(Duration::from_secs(600), "600", &command);
-    let began = Instant::now();
-    let code = supervised(&request, &kernel, &Interrupt::new());
-    let took = began.elapsed();
+    let (code, order) = ordered(&kernel, |kernel| {
+        supervised(&request, kernel, &Interrupt::new())
+    });
     let left = left(group.get().unsigned_abs());
     let named = format!("({})", group.get());
     let lines: Vec<String> = lines
@@ -1251,7 +1351,11 @@ fn a_failed_pause_of_the_wait_stops_the_command_and_gives_the_code_of_an_unread_
     assert_eq!((code, lines), (UNREAD, vec![said.to_owned()]));
     assert_eq!(*sends.borrow(), [libc::SIGTERM, libc::SIGKILL]);
     assert_eq!(left, Some(Held::Gone), "the command stays unreaped");
-    assert!(took < super::GRACE, "{took:?}");
+    assert_eq!(
+        order.pauses_behind_the_end_of_the_grace(),
+        0,
+        "pauses ahead of the KILL, behind the first pass that found no member"
+    );
 }
 
 /// The first reading of the probe's child answers that it runs, so the probe pauses, and the
@@ -1286,7 +1390,8 @@ fn a_failed_pause_of_the_probe_refuses_the_start_and_reaps_the_probe_s_child() {
 
 /// The thread's filter answers each `clock_nanosleep` with `EINTR`, for the tool and for the
 /// command it starts. The probe admits the start, the wait ends at its limit of one second and the
-/// stop completes: `TIMED_OUT`, well inside the grace.
+/// stop completes with `TIMED_OUT`: its grace ends at the first pass that finds no member, with
+/// no further pause ahead of the KILL.
 #[test]
 fn a_pause_interrupted_at_every_call_holds_neither_the_probe_nor_the_limit() {
     let filtered = thread::spawn(|| {
@@ -1299,10 +1404,14 @@ fn a_pause_interrupted_at_every_call_holds_neither_the_probe_nor_the_limit() {
         let command = words(&["sleep", "600"]);
         let request = requested(Duration::from_secs(1), "1", &command);
         let began = Instant::now();
-        let code = supervised(&request, &kernel, &Interrupt::new());
-        (code, lines.into_inner(), began.elapsed())
+        let (code, order) = ordered(&kernel, |kernel| {
+            supervised(&request, kernel, &Interrupt::new())
+        });
+        let took = began.elapsed();
+        let pauses = order.pauses_behind_the_end_of_the_grace();
+        (code, lines.into_inner(), took, pauses)
     });
-    let (code, lines, took) = filtered.join().expect("the filtered thread returns");
+    let (code, lines, took, pauses) = filtered.join().expect("the filtered thread returns");
     assert_eq!(
         (code, lines),
         (
@@ -1311,7 +1420,10 @@ fn a_pause_interrupted_at_every_call_holds_neither_the_probe_nor_the_limit() {
         )
     );
     assert!(took >= Duration::from_secs(1), "{took:?}");
-    assert!(took < super::GRACE, "{took:?}");
+    assert_eq!(
+        pauses, 0,
+        "pauses ahead of the KILL, behind the first pass that found no member"
+    );
 }
 
 /// `stalled` adds a hook that never returns, so the child stays ahead of its `execve` until a
@@ -1421,18 +1533,31 @@ struct Seen {
     member_runs: Option<bool>,
 }
 
+impl Seen {
+    /// `expect_no_grace` holds that the group's KILL followed its TERM with no pause, with no
+    /// pass over the members and with one state reading, the one ahead of the KILL.
+    ///
+    /// # Panics
+    ///
+    /// `expect_no_grace` panics at the first of the three counts that reads otherwise.
+    fn expect_no_grace(&self) {
+        let pauses = self.pauses_between_the_term_and_the_kill;
+        assert_eq!(pauses, 0, "pauses between the group's TERM and its KILL");
+        let readings = self.state_readings_between_the_term_and_the_kill;
+        assert_eq!(readings, 1, "state readings between the TERM and the KILL");
+        let passes = self.passes_between_the_term_and_the_kill;
+        assert_eq!(passes, 0, "passes between the TERM and the KILL");
+    }
+}
+
 /// What a run of [`cut`] left: the tool's code, the signals the tool sent, the lines with the
-/// child's ID replaced, the duration of the `supervised` call, the time from the run's cut to
-/// the tool's first signal, whether the child is reaped, with `None` for a run that showed no
-/// child, whether the command's program ran, and the end file's UTF-8 text. The cut is the earlier
-/// of the record of SIGTERM at [`Stop::AtTheStall`] and the tool's first line, and the start of
-/// the `supervised` call for a run with neither. A run that sends no signal takes the return of
-/// `supervised` in the first signal's place.
+/// child's ID replaced, the duration of the `supervised` call, whether the child is reaped, with
+/// `None` for a run that showed no child, whether the command's program ran, and the end file's
+/// UTF-8 text.
 type Cut = (
     u8,
     Vec<libc::c_int>,
     Vec<String>,
-    Duration,
     Duration,
     Option<bool>,
     bool,
@@ -1446,16 +1571,12 @@ type Cut = (
 /// the child's report pins the child where it stands unreaped, so a child that `cut` still holds
 /// at its end gets SIGKILL there, at a panic as well.
 ///
-/// The returned `Duration` measures the interval from the tool's first signal attempt to the
-/// clock reading `returned`, taken after `supervised` returns. A run with no signal attempt
-/// takes `returned` in the attempt's place, so its interval is zero.
-///
 /// # Panics
 ///
 /// `cut` panics ahead of the fork if the tool prepares the command while the environment holds
 /// no [`ALONE`], the variable that [`alone`] sets in the process it starts for one case. The
 /// stalled child keeps every descriptor of the process that forked it.
-fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
+fn cut(placed: Cutting) -> (Cut, Seen) {
     use crate::process_support::Pinned;
     let Cutting { launch, stop, .. } = placed;
     let scratch = Scratch::new("lane-supervise");
@@ -1470,7 +1591,6 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     let interrupt = Interrupt::new();
     let (sends, lines) = (RefCell::new(Vec::new()), RefCell::new(Vec::new()));
     let (group, report, child) = (Cell::new(0), OnceCell::new(), Cell::new(None));
-    let (at, sent) = (Cell::new(None), Cell::new(None));
     let (membership, member) = (OnceCell::new(), OnceCell::<Pinned>::new());
     let pin = OnceCell::new();
     let reporter = || {
@@ -1501,7 +1621,6 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     };
     let signal = |to: libc::pid_t, signal: libc::c_int| {
         group.set(to);
-        sent.set(sent.get().or_else(|| Some(Instant::now())));
         sends.borrow_mut().push(signal);
         if signal == libc::SIGKILL {
             ran_at_the_kill.set(member.get().map(|member| !member.ended()));
@@ -1532,7 +1651,6 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
             }
         } else if due {
             interrupt.record(libc::SIGTERM);
-            at.set(at.get().or_else(|| Some(Instant::now())));
         }
         if *sends.borrow() == [libc::SIGTERM] {
             between.set(between.get() + 1);
@@ -1562,10 +1680,7 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
         }
         (Kernel::REAL.mark)(pipe)
     };
-    let said = |line: String| {
-        at.set(at.get().or_else(|| Some(Instant::now())));
-        lines.borrow_mut().push(line);
-    };
+    let said = |line: String| lines.borrow_mut().push(line);
     let start = if stop == Some(Stop::AtThePreparationAheadOfTheFork) {
         late_start
     } else {
@@ -1589,11 +1704,7 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
     };
     let began = Instant::now();
     let code = supervised(&request, &kernel, &interrupt);
-    let returned = Instant::now();
-    let took = returned.duration_since(began);
-    let signalled = sent.get().unwrap_or(returned);
-    let behind = signalled.duration_since(at.get().unwrap_or(began));
-    let after = returned.duration_since(signalled);
+    let took = began.elapsed();
     // A report that arrived behind the tool's last pause is read here.
     let arrived = reporter();
     let signalled_group = group.get().unsigned_abs();
@@ -1610,16 +1721,7 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
         .collect();
     let ran = mark.exists();
     let stated = end_text(&end);
-    let run = (
-        code,
-        sends.into_inner(),
-        lines,
-        took,
-        behind,
-        reaped,
-        ran,
-        stated,
-    );
+    let run = (code, sends.into_inner(), lines, took, reaped, ran, stated);
     let behind = Instant::now();
     let runs = |member: &Pinned| {
         while !member.ended() && behind.elapsed() < DIES {
@@ -1635,30 +1737,25 @@ fn cut(placed: Cutting) -> (Cut, Duration, Seen) {
         member_ran_at_the_kill: ran_at_the_kill.get(),
         member_runs: member.get().map(runs),
     };
-    (run, after, seen)
+    (run, seen)
 }
 
 /// The first pause that finds the child's report records SIGTERM while the child stalls ahead of
-/// its `execve`. The tool attempts its first signal less than `REAP` after that record and
-/// returns 143 less than `REAP` after that attempt and less than `GRACE` after its start. The
-/// child ends by `SIGKILL` ahead of its `execve`, so the end file reads `signal 9` while the
+/// its `execve`. The tool ends the child by `SIGKILL` ahead of its `execve`, gives its group no
+/// grace between the TERM and the KILL and returns 143. The end file reads `signal 9` while the
 /// code 143 is that of the recorded SIGTERM.
 #[test]
 fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
     if !alone("a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code") {
         return;
     }
-    let ((code, sends, lines, took, behind, reaped, ran, stated), after, _) = cut(Cutting {
+    let ((code, sends, lines, _, reaped, ran, stated), seen) = cut(Cutting {
         stop: Some(Stop::AtTheStall),
         ..CUT
     });
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
-    assert!(behind < REAP && took < super::GRACE, "{behind:?} {took:?}");
-    assert!(
-        after < REAP,
-        "{after:?} from the first signal to the return"
-    );
+    seen.expect_no_grace();
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
@@ -1669,7 +1766,7 @@ fn a_stop_while_the_exec_stalls_ends_the_child_and_gives_the_signal_s_code() {
 /// reports to the case, and no group gets a signal.
 #[test]
 fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
-    let ((code, sends, lines, _, _, reaped, ran, stated), _, _) = cut(Cutting {
+    let ((code, sends, lines, _, reaped, ran, stated), _) = cut(Cutting {
         stop: Some(Stop::AheadOfTheStart),
         ..CUT
     });
@@ -1681,8 +1778,8 @@ fn a_stop_recorded_ahead_of_the_start_starts_no_command_and_sends_no_signal() {
 }
 
 /// The child stalls ahead of its `execve` under a launch bound of 300 milliseconds. At the bound
-/// the tool says so, the child gets its KILL, the tool reaps it and returns `UNREAD`, and the
-/// command's program never ran.
+/// the tool says so, the child gets its KILL, the tool gives its group no grace between the TERM
+/// and the KILL, reaps it and returns `UNREAD`, and the command's program never ran.
 #[test]
 fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_an_unread_exit() {
     if !alone(
@@ -1691,17 +1788,12 @@ fn a_start_that_outlasts_its_launch_bound_ends_the_child_and_gives_the_code_of_a
         return;
     }
     let launch = Duration::from_millis(300);
-    let ((code, sends, lines, took, behind, reaped, ran, stated), after, _) =
-        cut(Cutting { launch, ..CUT });
+    let ((code, sends, lines, took, reaped, ran, stated), seen) = cut(Cutting { launch, ..CUT });
     let said = "deadline: the start of sh passed its 300ms; stopping it".to_owned();
     assert_eq!((code, lines), (UNREAD, vec![said]));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
-    assert!(took >= launch && took < super::GRACE, "{took:?}");
-    assert!(behind < REAP, "{behind:?}");
-    assert!(
-        after < REAP,
-        "{after:?} from the first signal to the return"
-    );
+    assert!(took >= launch, "{took:?}");
+    seen.expect_no_grace();
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
@@ -2630,6 +2722,11 @@ fn a_starter_thread_that_ends_behind_its_fork_leaves_the_command_to_the_tool_s_k
     }
 }
 
+/// The stop is recorded once the tool has prepared the command, and the start forks the child
+/// behind the cut. The child stalls ahead of its `execve`: the tool reads a writer at the mark
+/// and ends the child by `SIGKILL`, and the child's group gets no grace between its TERM and its
+/// KILL. The code 143 with no line shows that the start returned inside the wait of `REAP`
+/// behind the cut: a start that stays out to that bound gives `UNREAD` and a line.
 #[test]
 fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_inside_the_reap() {
     if !alone(
@@ -2637,14 +2734,13 @@ fn a_child_forked_behind_the_cut_and_stalled_ahead_of_its_exec_gets_its_kill_ins
     ) {
         return;
     }
-    let ((code, sends, lines, _, behind, reaped, ran, stated), after, _) = cut(Cutting {
+    let ((code, sends, lines, _, reaped, ran, stated), seen) = cut(Cutting {
         stop: Some(Stop::AtThePreparationAheadOfTheFork),
         ..CUT
     });
     assert_eq!((code, lines), (143, Vec::new()));
     assert_eq!(sends, [libc::SIGTERM, libc::SIGKILL]);
-    let took = behind + after;
-    assert!(took < REAP, "{took:?} from the cut to the return");
+    seen.expect_no_grace();
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
     assert_eq!(stated, "signal 9\n");
@@ -2656,7 +2752,7 @@ fn a_mark_whose_reads_fail_and_then_show_a_writer_ends_the_stalled_child_by_kill
         return;
     }
     let failing = 3;
-    let ((code, sends, lines, _, _, reaped, ran, stated), _, seen) = cut(Cutting {
+    let ((code, sends, lines, _, reaped, ran, stated), seen) = cut(Cutting {
         stop: Some(Stop::AtTheStall),
         failing_mark_reads: failing,
         ..CUT
@@ -2677,7 +2773,7 @@ fn a_member_that_outlives_a_child_killed_ahead_of_its_exec_gets_the_group_s_kill
     ) {
         return;
     }
-    let ((code, sends, lines, _, _, reaped, ran, stated), _, seen) = cut(Cutting {
+    let ((code, sends, lines, _, reaped, ran, stated), seen) = cut(Cutting {
         stop: Some(Stop::AtTheStall),
         member: true,
         ..CUT
@@ -2690,12 +2786,7 @@ fn a_member_that_outlives_a_child_killed_ahead_of_its_exec_gets_the_group_s_kill
         Some(true),
         "the member at the group's KILL"
     );
-    let pauses = seen.pauses_between_the_term_and_the_kill;
-    assert_eq!(pauses, 0, "pauses between the group's TERM and its KILL");
-    let readings = seen.state_readings_between_the_term_and_the_kill;
-    assert_eq!(readings, 1, "state readings between the TERM and the KILL");
-    let passes = seen.passes_between_the_term_and_the_kill;
-    assert_eq!(passes, 0, "passes between the TERM and the KILL");
+    seen.expect_no_grace();
     assert_eq!(seen.member_runs, Some(false), "the member runs on");
     assert_eq!(reaped, Some(true), "the child stays unreaped");
     assert!(!ran, "the command's program ran");
@@ -3003,60 +3094,82 @@ fn a_status_that_was_not_stated_gives_the_code_of_an_unread_exit() {
 /// `BOUND` gives end-file workers time to start under load in tests that exercise deadline expiry.
 const BOUND: Duration = Duration::from_secs(5);
 
-const STALL: Duration = Duration::from_secs(90);
+/// The time of a run's last state reading, which precedes the end-file write and close.
+struct LastReading(Cell<Instant>);
 
-/// A run that waits the full `GRACE` takes at least `PROMPT`.
-const PROMPT: Duration = Duration::from_secs(30);
-
-const _: () =
-    assert!(PROMPT.as_nanos() <= super::GRACE.as_nanos() && PROMPT.as_nanos() < STALL.as_nanos());
-
-struct Spans {
-    began: Instant,
-    read: Cell<Instant>,
-}
-
-impl Spans {
+impl LastReading {
     fn new() -> Self {
-        let began = Instant::now();
-        Self {
-            began,
-            read: Cell::new(began),
-        }
+        Self(Cell::new(Instant::now()))
     }
 
     fn held(&self, pid: u32) -> io::Result<Held> {
-        self.read.set(Instant::now());
+        self.0.set(Instant::now());
         (Kernel::REAL.held)(pid)
     }
 
-    /// The final `held` call precedes the end-file write and close.
-    fn split(&self) -> (Duration, Duration) {
-        let read = self.read.get();
-        (read.duration_since(self.began), read.elapsed())
+    fn elapsed(&self) -> Duration {
+        self.0.get().elapsed()
     }
 }
 
-/// `at_the_bound` accepts a [`Spans::split`] pair when `ahead < PROMPT` and
-/// `BOUND <= behind < PROMPT`.
-fn at_the_bound((ahead, behind): (Duration, Duration)) -> bool {
-    ahead < PROMPT && behind >= BOUND && behind < PROMPT
+/// The flags of one scripted call of the end file that a case holds past the tool's bound. The
+/// scripted write and close capture nothing, so each case keeps a value of its own in a static.
+struct HeldCall {
+    go: AtomicBool,
+    ended: AtomicBool,
 }
 
-/// `STALL` exceeds `PROMPT`, so a run that waits for the scripted write fails the timing
-/// assertion.
+impl HeldCall {
+    const fn new() -> Self {
+        Self {
+            go: AtomicBool::new(false),
+            ended: AtomicBool::new(false),
+        }
+    }
+
+    /// `stand` is the scripted call's wait. It returns once the case has let the call go, and at
+    /// [`HANG`] where the case has not, and records its return.
+    fn stand(&self) {
+        let began = Instant::now();
+        while !self.go.load(Ordering::SeqCst) && began.elapsed() < HANG {
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.ended.store(true, Ordering::SeqCst);
+    }
+
+    /// `let_go` reads whether the call has ended, lets the call go, waits up to [`HANG`] for its
+    /// end and leaves both flags as a next call needs them. It returns `true` for a call that
+    /// had not ended at that first reading. A case calls it behind the tool's return, so a tool
+    /// that returned only behind the call's end gives `false`.
+    fn let_go(&self) -> bool {
+        let stood = !self.ended.load(Ordering::SeqCst);
+        self.go.store(true, Ordering::SeqCst);
+        let began = Instant::now();
+        while !self.ended.load(Ordering::SeqCst) && began.elapsed() < HANG {
+            thread::sleep(Duration::from_millis(1));
+        }
+        self.go.store(false, Ordering::SeqCst);
+        self.ended.store(false, Ordering::SeqCst);
+        stood
+    }
+}
+
+/// The scripted write stands until the case lets it go, behind the tool's return, so the tool
+/// gives the write up at its bound. A tool that waits for the write returns only behind the
+/// write's end, at the write's own bound of `HANG`, and the case then reads the write as ended.
 #[test]
 fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_at_the_bound() {
+    static WRITE: HeldCall = HeldCall::new();
     let scratch = Scratch::new("lane-supervise");
     let rows: [(&[&str], u64, usize); 2] =
         [(&["sh", "-c", "exit 5"], 30, 1), (&["sleep", "600"], 0, 2)];
     for (index, (command, limit, said)) in rows.into_iter().enumerate() {
         let end = scratch.0.join(format!("end-{index}"));
-        let (lines, spans) = (RefCell::new(Vec::new()), Spans::new());
+        let (lines, reading) = (RefCell::new(Vec::new()), LastReading::new());
         let kernel = Kernel {
-            held: &|pid| spans.held(pid),
+            held: &|pid| reading.held(pid),
             ended: |_, _| {
-                thread::sleep(STALL);
+                WRITE.stand();
                 Ok(())
             },
             say: &|line| lines.borrow_mut().push(line),
@@ -3069,7 +3182,12 @@ fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_a
             ..requested(Duration::from_secs(limit), "0", &command)
         };
         let code = supervised(&request, &kernel, &Interrupt::new());
-        let spans = spans.split();
+        let behind = reading.elapsed();
+        let stood = WRITE.let_go();
+        assert!(
+            stood,
+            "{command:?}: the tool returned behind the scripted write's end"
+        );
         let lines = lines.into_inner();
         assert_eq!((code, lines.len()), (UNREAD, said), "{lines:?}");
         let last = lines.last().expect("the run says a line");
@@ -3081,7 +3199,7 @@ fn a_write_of_the_end_that_outlasts_its_bound_gives_the_code_of_an_unread_exit_a
                 ),
             "{lines:?}"
         );
-        assert!(at_the_bound(spans), "{command:?}: {spans:?}");
+        assert!(behind >= BOUND, "{command:?}: {behind:?}");
         let id = last
             .split_once('(')
             .and_then(|(_, rest)| rest.split_once(')'));
@@ -3174,17 +3292,20 @@ fn a_read_of_an_end_file_keeps_to_the_opened_file_and_its_first_bytes_and_refuse
     assert_eq!(refused.kind(), io::ErrorKind::InvalidData, "{refused}");
 }
 
+/// `closed` runs `command` with an end file under `bound` and the scripted `close`. It returns
+/// the tool's code, its lines, the time from the run's last state reading to the return of
+/// `supervised`, and the end file's text, read until it equals `line` or for [`HANG`].
 fn closed(
     command: &[&str],
     bound: Duration,
     close: fn(File) -> io::Result<()>,
     line: &str,
-) -> (u8, Vec<String>, (Duration, Duration), String) {
+) -> (u8, Vec<String>, Duration, String) {
     let scratch = Scratch::new("lane-supervise");
     let end = scratch.0.join("end");
-    let (lines, spans) = (RefCell::new(Vec::new()), Spans::new());
+    let (lines, reading) = (RefCell::new(Vec::new()), LastReading::new());
     let kernel = Kernel {
-        held: &|pid| spans.held(pid),
+        held: &|pid| reading.held(pid),
         close,
         say: &|line| lines.borrow_mut().push(line),
         ..Kernel::REAL
@@ -3196,11 +3317,11 @@ fn closed(
         ..requested(Duration::from_secs(30), "30", &command)
     };
     let code = supervised(&request, &kernel, &Interrupt::new());
-    let spans = spans.split();
+    let behind = reading.elapsed();
     let began = Instant::now();
     let held = end_file(&end).expect("the end file opens");
-    let stated = read_until(line, || began.elapsed() >= PROMPT, || held_text(&held));
-    (code, lines.into_inner(), spans, stated)
+    let stated = read_until(line, || began.elapsed() >= HANG, || held_text(&held));
+    (code, lines.into_inner(), behind, stated)
 }
 
 fn read_until(
@@ -3242,20 +3363,25 @@ fn a_bounded_read_returns_the_line_of_a_later_read_and_its_last_text_at_the_boun
     assert_eq!((last.as_str(), reads.get()), ("exit 8\n", 3));
 }
 
-/// The write returns, so the end file holds its line, and the scripted close then sleeps `STALL`.
-/// The timing assertion detects a wait for `close` if `STALL >= PROMPT`.
+/// The write returns, so the end file holds its line, and the scripted close then stands until
+/// the case lets it go, behind the tool's return. The write and the close share the tool's one
+/// bound, so the tool gives the close up there: a tool that waits for the close returns only
+/// behind the close's end, and the case then reads the close as ended.
 #[test]
 fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_unread_exit() {
-    let (code, lines, spans, stated) = closed(
+    static CLOSE: HeldCall = HeldCall::new();
+    let (code, lines, behind, stated) = closed(
         &["sh", "-c", "exit 5"],
         BOUND,
         |file| {
-            thread::sleep(STALL);
+            CLOSE.stand();
             drop(file);
             Ok(())
         },
         "exit 5\n",
     );
+    let stood = CLOSE.let_go();
+    assert!(stood, "the tool returned behind the scripted close's end");
     assert_eq!((code, lines.len()), (UNREAD, 1), "{lines:?}");
     assert!(
         lines[0].starts_with("deadline: the end of sh (")
@@ -3263,7 +3389,7 @@ fn a_close_of_the_end_file_that_outlasts_the_write_s_bound_gives_the_code_of_an_
                 .ends_with(") was not written to its end file: the call did not return within 5s"),
         "{lines:?}"
     );
-    assert!(at_the_bound(spans), "{spans:?}");
+    assert!(behind >= BOUND, "{behind:?}");
     assert_eq!(stated, "exit 5\n");
 }
 
@@ -3470,25 +3596,30 @@ fn unclosed(lines: &[String], error: &str) -> bool {
 }
 
 /// Because `ABSENT` fails to start, `ran` leaves the empty end file for `supervised` to close.
-/// The timing assertion detects a wait for `close` if `STALL >= PROMPT`.
+/// The scripted close stands until the case lets it go, behind the tool's return, so the tool
+/// gives the close up at its bound: a tool that waits for the close returns only behind the
+/// close's end, and the case then reads the close as ended.
 #[test]
 fn a_close_of_an_end_file_with_no_line_that_outlasts_its_bound_gives_the_code_of_an_unread_exit() {
-    let (code, lines, spans, stated) = closed(
+    static CLOSE: HeldCall = HeldCall::new();
+    let (code, lines, behind, stated) = closed(
         &[ABSENT],
         BOUND,
         |file| {
-            thread::sleep(STALL);
+            CLOSE.stand();
             drop(file);
             Ok(())
         },
         "",
     );
+    let stood = CLOSE.let_go();
+    assert!(stood, "the tool returned behind the scripted close's end");
     assert_eq!(code, UNREAD, "{lines:?}");
     assert!(
         unclosed(&lines, "the call did not return within 5s"),
         "{lines:?}"
     );
-    assert!(at_the_bound(spans), "{spans:?}");
+    assert!(behind >= BOUND, "{behind:?}");
     assert_eq!(stated, "");
 }
 
@@ -3511,6 +3642,10 @@ fn a_close_of_an_end_file_with_no_line_keeps_the_run_s_code_and_its_failure_give
     assert_eq!(stated, "");
 }
 
+/// The scripted create stands until the file `go` is made, which the case makes behind the tool's
+/// return, so the tool gives the create up at its bound and starts no command. A tool that waits
+/// for the create returns only behind the create's end, at the create's own bound of `HANG`, and
+/// the case then finds an end file at that return.
 #[test]
 fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let scratch = Scratch::new("lane-supervise");
@@ -3520,7 +3655,7 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
         prepare: &|_| prepared.set(true),
         create: |path| {
             let (go, began) = (path.with_extension("go"), Instant::now());
-            while !go.exists() && began.elapsed() < STALL {
+            while !go.exists() && began.elapsed() < HANG {
                 thread::sleep(Duration::from_millis(1));
             }
             let file = File::create_new(path)?;
@@ -3546,30 +3681,33 @@ fn a_create_of_the_end_file_that_outlasts_its_bound_starts_no_command() {
     let began = Instant::now();
     let code = supervised(&request, &kernel, &Interrupt::new());
     let took = began.elapsed();
+    assert!(!end.exists(), "the run left an end file");
     let said = format!(
         "deadline: the end file {} of sh was not created: the call did not return within 5s; sh is not started",
         end.display()
     );
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
-    assert!(at_the_bound((Duration::ZERO, took)), "{took:?}");
-    assert!(!end.exists(), "the run left an end file");
+    assert!(took >= BOUND, "{took:?}");
     assert!(!prepared.get(), "the run prepared a launch");
     File::create_new(end.with_extension("go")).expect("the late create goes on");
     let landing = Instant::now();
     while !end.with_extension("held").exists() {
-        assert!(landing.elapsed() < PROMPT, "the late create made no file");
+        assert!(landing.elapsed() < HANG, "the late create made no file");
         thread::sleep(Duration::from_millis(1));
     }
     let made = File::open(&end).expect("the end file of the late create opens");
     while made.try_lock_shared().is_err() {
         let waited = landing.elapsed();
-        assert!(waited < PROMPT, "the late create's thread holds its file");
+        assert!(waited < HANG, "the late create's thread holds its file");
         thread::sleep(Duration::from_millis(1));
     }
     assert_eq!(end_text(&end), "", "the end file of the late create");
     assert!(!mark.exists(), "the command's program ran");
 }
 
+/// The line that the tool says names the thread's end with no answer. A wait that ran to its
+/// bound says that the call did not return, so the line shows that the wait ended at the
+/// thread's end.
 #[test]
 fn a_create_of_the_end_file_whose_thread_ends_with_no_answer_starts_no_command() {
     let scratch = Scratch::new("lane-supervise");
@@ -3587,16 +3725,13 @@ fn a_create_of_the_end_file_whose_thread_ends_with_no_answer_starts_no_command()
         stated: BOUND,
         ..requested(Duration::from_secs(30), "30", &command)
     };
-    let began = Instant::now();
     let code = supervised(&request, &kernel, &Interrupt::new());
-    let took = began.elapsed();
     let said = format!(
         "deadline: the end file {} of sh was not created: the thread that makes the call ended \
          with no answer; sh is not started",
         end.display()
     );
     assert_eq!((code, lines.into_inner()), (UNREAD, vec![said]));
-    assert!(took < BOUND, "{took:?}: the wait ran to its bound");
     assert!(!prepared.get(), "the run prepared a launch");
 }
 
