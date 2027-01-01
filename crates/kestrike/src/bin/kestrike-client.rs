@@ -357,7 +357,7 @@
 //! start that met its rule then exits 1.
 //! `stop` requires the end record to name `serve` and match the ready record's run and first two counts.
 //!
-//! `start-fail` is a start one of whose peers has no recorded next hop, and its second count is read behind its port's stop, the first step of its release, with everything else it acquired still held.
+//! `start-fail` is a start one of whose peers has no recorded next hop, and its second count is read behind its port's stop stage, where its release reaches that stage, ahead of the pools' release, with everything else it acquired still held.
 //! It takes the words of a `serve`, reads the same key file and builds the same clients, and fails ahead of the transport's first use: it opens no session, sends no datagram and binds no socket.
 //! `start-fail` exits with status 0 only if startup fails at the stations stage, release completes, the count behind the arena's stage is the first count less the arena's backing pages, the second count is below the level, and the third count is at or above the level.
 //! Its status of 0 holds its pages to the level alone: the environment's

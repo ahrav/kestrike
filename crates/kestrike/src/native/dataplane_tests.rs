@@ -685,6 +685,11 @@ pub(super) const SHARED_ID: &str =
 pub(super) fn host() -> (Host, std::path::PathBuf) {
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "dataplane-host", 0o700);
+    (host_in(&root), root)
+}
+
+/// The scratch host of [`host`], written into `root`, a directory its caller made and owns.
+pub(super) fn host_in(root: &std::path::Path) -> Host {
     let boot = format!("{BOOT}\n");
     for (file, text) in [
         (
@@ -697,9 +702,9 @@ pub(super) fn host() -> (Host, std::path::PathBuf) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
     }
-    let host = host_at(&root);
+    let host = host_at(root);
     mounted(&host, TABLE);
-    (host, root)
+    host
 }
 
 /// The scratch host whose files stand under `root`, as [`host`] wrote them there.

@@ -36,6 +36,7 @@ impl<'a, 'r> Rig<'a, 'r> {
     }
 }
 
+/// What a rig that a stage refused hands back: the stage's refusal, and the view and the pools that were made ahead of it, for the one release. NOTHING IS ASKED OF THE ALLOCATOR FOR A REFUSED RIG: the port is attached where the rig's first stage runs, and started where its last one does, so its function can reach memory, and an allocation that failed on the way to the release would end the process ahead of the port's stop. So the value goes back whole, in the frame of [`rigged`]'s result, and in no box.
 pub(super) struct Unrigged<'a, 'r, E> {
     pub(super) error: StartError<E>,
     pub(super) view: Option<PacketPool<'a>>,
@@ -77,11 +78,11 @@ macro_rules! stage {
                 acquired
             }
             Err(error) => {
-                return Err(Box::new(Unrigged {
+                return Err(Unrigged {
                     error: StartError::$stage(error),
                     view: $view,
                     pools: $pools,
-                }))
+                })
             }
         }
     };
@@ -90,6 +91,10 @@ macro_rules! stage {
 #[expect(
     clippy::too_many_arguments,
     reason = "the stages' own arguments and the listener of each stage"
+)]
+#[expect(
+    clippy::result_large_err,
+    reason = "a refused rig hands its view and its pools back by value; a box would ask the allocator with the port attached"
 )]
 pub(super) fn rigged<'a: 'r, 'r, P: Platform, S: Stages<P>, E>(
     stages: &mut S,
@@ -100,15 +105,15 @@ pub(super) fn rigged<'a: 'r, 'r, P: Platform, S: Stages<P>, E>(
     port: &mut EnaPort<'_>,
     budget: &mut EngineBudget,
     mut told: impl FnMut(Stage),
-) -> Result<Rig<'a, 'r>, Box<Unrigged<'a, 'r, E>>> {
+) -> Result<Rig<'a, 'r>, Unrigged<'a, 'r, E>> {
     let view = stages.view(arena, config.reserve);
     let view = stage!(told, View, view, None, [None, None, None]);
     let Some(device) = port.device_lease() else {
-        return Err(Box::new(Unrigged {
+        return Err(Unrigged {
             error: StartError::HeaderPool(MempoolError::Device),
             view: Some(view),
             pools: [None, None, None],
-        }));
+        });
     };
     let header = stages.header_pool(arena, registration, device, budget);
     let header = stage!(told, HeaderPool, header, Some(view), [None, None, None]);

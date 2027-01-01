@@ -20,6 +20,7 @@ use crate::native::hosted_tests::LIVE;
 const ASKED: &str = "native::hosted::runtime_tests::refused_growth::a_start_refused_every_allocation_behind_its_initialization_s_return_ends_with_that_result_and_its_function_asked";
 const EACH: &str = "native::hosted::runtime_tests::refused_growth::a_refusal_at_each_allocation_behind_the_initialization_s_return_loses_whole_lines_of_the_kept_log_and_nothing_else";
 const PARKED: &str = "native::hosted::runtime_tests::refused_growth::a_start_refused_every_allocation_to_its_asking_s_return_whose_function_is_not_shown_stopped_is_contained_and_parks";
+const RIGGING: &str = "native::hosted::runtime_tests::refused_growth::a_start_that_a_stage_refuses_behind_its_port_s_attach_reaches_its_port_s_stop_with_nothing_asked_of_the_allocator";
 const UNREADY: &str = "native::hosted::runtime_tests::refused_growth::a_start_whose_environment_came_back_live_and_not_ready_is_asked_with_nothing_asked_of_the_allocator";
 
 /// What the scripted initialization of a failed start returns.
@@ -511,5 +512,84 @@ fn a_start_whose_environment_came_back_live_and_not_ready_is_asked_with_nothing_
             "the refusal at the asking's answer"
         );
         asked_nothing(&calls, "an environment that is live and not ready");
+    });
+}
+
+/// A hosted start that a stage refuses behind its port's attach reaches its port's stop with nothing asked of the allocator. The port is attached where the first of those stages runs and started where the last one does, so the function can reach memory from the refusal to the stop. In a child process of the case's own, one start a row runs over the scripted stages, and the script fails one stage of the rig: the view, the header pool, the payload pool, the receive pool, the port's start and, behind a port that started, the stations. Where that stage refuses, the test allocator refuses every allocation of the process, and the polling thread's count of allocation calls is read; the count is read again where the scripted port's stop stage returns, ahead of the growth that reads whether the refusal still stands and of the refusal's lift. Each start ends with the refusal of its stage, behind a release that ran to its end; its function was not asked, since the port's own stop gave its proof; the refusal stood at the stop's return; and the two counts are the same.
+///
+/// The case rejects a rig that hands a refused stage's refusal back in a box, with the view and the pools it made: the box meets the allocator's refusal, which ends the child with the port attached, or started, and not stopped. It rejects a reservation that is tried between the refusal and the stop and whose failure is ignored, which the count reads. A port that holds no lease hands its refusal back by the same value and is no row here: its release has no proof of a stop to give.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_start_that_a_stage_refuses_behind_its_port_s_attach_reaches_its_port_s_stop_with_nothing_asked_of_the_allocator()
+ {
+    crate::exact_child::run(RIGGING, Duration::from_secs(120), || {
+        harness_waits();
+        let rows = [
+            bringup::Stage::View,
+            bringup::Stage::HeaderPool,
+            bringup::Stage::PayloadPool,
+            bringup::Stage::ReceivePool,
+            bringup::Stage::PortStart,
+            bringup::Stage::Stations,
+        ];
+        for refused in rows {
+            let row = format!("{refused:?}");
+            let steps: Arc<Mutex<Option<Arc<Steps>>>> = Arc::default();
+            let stood = Arc::new(AtomicBool::new(false));
+            let calls = Calls::default();
+            let prepare = {
+                let (steps, stood) = (Arc::clone(&steps), Arc::clone(&stood));
+                let calls = Arc::clone(&calls);
+                move |script: &Script| {
+                    *steps.lock().unwrap() = Some(Arc::clone(&script.counted));
+                    script.fail.set(Some(refused));
+                    let at_refusal = Arc::clone(&calls);
+                    script.at_refusal.replace(Some(Box::new(move || {
+                        refuse_behind(0);
+                        at_refusal[0].store(allocations(), Ordering::SeqCst);
+                    })));
+                    script.at_port_stop.replace(Some(Box::new(move || {
+                        calls[1].store(allocations(), Ordering::SeqCst);
+                        let refused = Vec::<u8>::new().try_reserve_exact(1).is_err();
+                        refuse_every(false);
+                        stood.store(refused, Ordering::SeqCst);
+                    })));
+                    Box::new(|_| {}) as Box<dyn FnMut(u64)>
+                }
+            };
+            let ended = hosted_start_observed(config(), process_latch(), prepare, || Box::new(()));
+            let ended = ended.err();
+            let Some(StartError::Stage(refusal)) = ended else {
+                panic!("{row}: the stage refuses the start: {ended:?}");
+            };
+            let StageRefusal { stage, release, .. } = *refusal;
+            assert_eq!(
+                stage,
+                Stage::Dataplane(refused),
+                "{row}: the stage that refused"
+            );
+            release.unwrap_or_else(|held| panic!("{row}: the release ran to its end: {held:?}"));
+            let steps = steps.lock().unwrap().clone();
+            let steps = steps.expect("the start reached its stages");
+            assert_eq!(
+                steps.clears(),
+                0,
+                "{row}: the port's own stop gave its proof"
+            );
+            assert!(
+                stood.load(Ordering::SeqCst),
+                "{row}: the refusal at the port's stop"
+            );
+            let [refused_at, stopped] =
+                [&calls[0], &calls[1]].map(|count| count.load(Ordering::SeqCst));
+            assert_ne!(refused_at, 0, "{row}: the premise: the stage refused");
+            assert_eq!(
+                stopped, refused_at,
+                "{row}: the polling thread's allocation calls from the refusal to the port's stop"
+            );
+        }
     });
 }

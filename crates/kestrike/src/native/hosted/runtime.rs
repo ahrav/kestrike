@@ -1107,7 +1107,7 @@ pub(crate) fn woken(
 ) {
     let shell = Shell::new(table, 1);
     completed.iter().for_each(|stage| shell.acquired(*stage));
-    let supervisor = contained::over(&shell, given);
+    let supervisor = contained::over(&shell, given, false);
     let word = Arc::clone(&shell);
     let polling = thread::spawn(|| -> Release<Infallible> {
         loop {
@@ -1196,7 +1196,7 @@ where
         owed: false,
     };
     // WAKE FIRST, THEN HOLD: the bring-up, its port and its watchdogs ask the shell's supervisor, which tells the containment ahead of the rig's own.
-    let supervisor = contained::over(shell, rig.supervisor);
+    let supervisor = contained::over(shell, rig.supervisor, rig.hold.is_some());
     // The one budget of the one build of the runtime's life: it holds the table's entries, and the stages, the client's memory and the driver charge it behind them.
     let mut budget = charged.budget;
     #[cfg(test)]
@@ -1310,12 +1310,6 @@ where
                     crate::net::serving::ignore_terminal_signals();
                 }
                 shell.contain();
-                #[cfg(test)]
-                AT_NOTICE.with_borrow_mut(|act| {
-                    if let Some(act) = act {
-                        act();
-                    }
-                });
                 hold_once(HELD_IN_REACH)
             }
         }
@@ -2038,8 +2032,8 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
-    /// A case's act on this polling thread where it has told the containment of a start that ends with its network function in reach, ahead of its park.
-    pub(crate) static AT_NOTICE: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
+    /// A case's act on this thread at its entry into the shell's containment ([`Shell::contain`]), ahead of the table's containment and of the notice: the place where a case reads what stands where a containment begins.
+    pub(crate) static AT_CONTAINMENT: RefCell<Option<Box<dyn FnMut()>>> = const { RefCell::new(None) };
 }
 
 /// Whether `plant` stands on this thread.

@@ -419,6 +419,10 @@ pub(super) struct Script {
     pub(super) at_exit: RefCell<Option<Box<dyn FnMut()>>>,
     /// A case's act on the polling thread where the scripted port's attach refuses, ahead of the refusal's return to the bring-up.
     pub(super) at_refused_attach: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's act on the polling thread where the stage the script fails ([`Script::fail`]) refuses, behind the record of the stage and ahead of the refusal's return to the bring-up.
+    pub(super) at_refusal: RefCell<Option<Box<dyn FnMut()>>>,
+    /// A case's act on the polling thread where the scripted port's stop stage returns, with its proof or without, ahead of everything the release does behind that stop.
+    pub(super) at_port_stop: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) card: Rc<Card>,
     unported: Cell<bool>,
     listed: RefCell<Vec<Listed>>,
@@ -438,8 +442,8 @@ struct Listed {
 impl Script {
     /// Gives the lists that record a release and its askings their room: the script's log, the scripted card's, each listed card's and the platform log of a start's arena where the script was given it. The environment's stage calls it ahead of its initialization, so a case whose allocator refuses from that initialization on meets no growth of the scripted stages' own.
     fn room(&self) {
-        // The release stages and the askings of one start.
-        let steps = DOWN.len() + 2;
+        // The acquisition stages, the release stages and the askings of one start.
+        let steps = UP.len() + DOWN.len() + 2;
         self.log.borrow_mut().reserve(steps);
         self.card.reserve(steps);
         for listed in self.listed.borrow().iter() {
@@ -469,7 +473,11 @@ impl Script {
         if self.plants(Plant::Unwinds(stage)) {
             panic!("the scripted {stage:?} stage unwinds");
         }
-        self.fail.get() == Some(stage)
+        let refuses = self.fail.get() == Some(stage);
+        if refuses && let Some(act) = self.at_refusal.borrow_mut().as_mut() {
+            act();
+        }
+        refuses
     }
 
     /// Records the release `stage` and tells whether the script refuses it.
@@ -1206,7 +1214,11 @@ impl Stages<TestPlatform> for Scripted {
         if self.script.plants(Plant::ForeignStop) {
             return Ok(foreign_proof());
         }
-        stop_port(port)
+        let stopped = stop_port(port);
+        if let Some(act) = self.script.at_port_stop.borrow_mut().as_mut() {
+            act();
+        }
+        stopped
     }
 
     fn stop_allowed(&mut self, _: &Environment, mappings: &Mappings) -> Result<(), Unstopped> {
@@ -1755,6 +1767,12 @@ impl Process {
         self.stages.latch.load(Ordering::Acquire)
     }
 
+    /// Shows `id` as the boot ID of the scripted host, which the stages' claim reads the inventory against.
+    pub(super) fn boots(&self, id: &str) {
+        let shown = self.stages.host.0.proc.join("sys/kernel/random/boot_id");
+        std::fs::write(shown, format!("{id}\n")).expect("the scripted host's own file");
+    }
+
     /// The directory of the scripted network function, whose `config` a case reads while the process's stages stand.
     pub(super) fn function_dir(&self) -> PathBuf {
         self.stages.pci.0.clone()
@@ -1943,7 +1961,7 @@ pub(super) fn hosted_native(
     hosted::native_on(host, start, Duration::ZERO, stages, counts, None, streams)
 }
 
-/// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base a directory of its own. The parent makes that directory under its own checked scratch base, gives it to the child as its `TMPDIR`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
+/// Runs `body` as test `id` in a fresh child, as [`crate::exact_child::run`] does, with the child's scratch base and its home directories of its own. The parent makes one directory under its own checked scratch base, gives the child two directories inside it as its `TMPDIR` and its `HOME`, and removes it with everything under it once the child is reaped, whatever the child's outcome. It is for a case whose child ends with a thread parked for good: what that thread holds never drops, so the child removes none of those fixtures' directories itself.
 ///
 /// The directory is removed only behind an outcome that shows the child reaped. Where no wait reaped the child, and where the spawn failed, which can leave a live child to the deferred reaper, a process may still use what stands there: the directory is kept. The panic names its path where the child's end came back unreaped and where the spawn failed; where polling the child's status failed, the panic is the child's own and names no path.
 ///
@@ -1964,7 +1982,18 @@ pub(super) fn run_in_scratch(id: &str, deadline: Duration, body: impl FnOnce()) 
     let base = crate::bind::fixture::temp_base();
     let root = crate::scratch::own_dir(&base, "child-scratch", 0o700);
     let kept = || format!("its scratch directory is kept at {}", root.display());
-    let started = ExactChild::spawn(id, &[("TMPDIR", root.as_os_str())]);
+    // The child's two bases: its scratch base and its home, under which the client program's cases make their private directories.
+    let [scratch, home] = ["tmp", "home"].map(|name| {
+        let dir = root.join(name);
+        let mut private = std::fs::DirBuilder::new();
+        std::os::unix::fs::DirBuilderExt::mode(&mut private, 0o700);
+        private
+            .create(&dir)
+            .expect("a directory of the child's own");
+        dir
+    });
+    let bases = [("TMPDIR", scratch.as_os_str()), ("HOME", home.as_os_str())];
+    let started = ExactChild::spawn(id, &bases);
     let child = started.unwrap_or_else(|error| panic!("spawn {id}: {error}; {}", kept()));
     let outcome = child.finish(std::time::Instant::now() + deadline);
     if let Outcome::Unreaped { .. } = outcome {

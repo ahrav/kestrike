@@ -171,6 +171,12 @@ impl Shell {
     ///
     /// NOTHING IS ALLOCATED HERE, AND THE NOTICE IS TOLD ONCE: a thread that is asked to contain stands between the request and its park, where a refused allocation would end the process the park is there to keep. So the notice takes the list of the completed stages out of the shell in place of a copy, and the table's containment, its marks and its signals allocate nothing. Every containment is told behind the start's last acquisition, in a stage that refuses, in the release, while the runtime serves, behind its stop's join or behind the bring-up's call, so the list the first one takes is whole. A later call finds the list taken: it contains the table again, which ends no request, and tells no second notice, so it returns behind the table's containment alone. The first notice stands until a start or a stop reads it, and a second one would have held the same list.
     pub(crate) fn contain(&self) {
+        #[cfg(test)]
+        super::runtime::AT_CONTAINMENT.with_borrow_mut(|act| {
+            if let Some(act) = act {
+                act();
+            }
+        });
         self.lock.contain();
         let mut acquired = self.acquired.lock().unwrap_or_else(PoisonError::into_inner);
         let held = acquired.take();
