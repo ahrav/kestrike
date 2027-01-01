@@ -15381,14 +15381,21 @@ fn a_namespace_child_with_no_lent_root_ends_with_its_own_message_ahead_of_its_bo
         "storage::device::spdk::hardware_tests::cell::binding_tests::",
         "a_namespace_child_with_no_lent_root_ends_with_its_own_message_ahead_of_its_body",
     );
-    super::tools_tests::in_a_child_this_process_reaps(ID, || {
+    if crate::exact_child::is_child(ID) {
         let unentered = |_: &Path| panic!("the body ran with no lent root");
         let entry = || in_namespaces(ID, "a child with no lent root", unentered);
         let ended = std::panic::catch_unwind(entry);
         let ended = ended.map_err(|panic| panic.downcast::<String>().ok().map(|text| *text));
         let own = "the parent lends its namespace child a root".to_owned();
         assert_eq!(ended, Err(Some(own)));
+        return;
+    }
+    assert_eq!(std::thread::current().name(), Some(ID), "the child's case");
+    assert_eq!(super::tools::children_awaited(), Ok(()));
+    let ended = super::commands_tests::child_of(ID, |child| {
+        child.env("EXACT_CHILD", ID).env_remove(LENT);
     });
+    assert!(ended.success(), "a child with no lent root: {ended}");
 }
 
 #[test]

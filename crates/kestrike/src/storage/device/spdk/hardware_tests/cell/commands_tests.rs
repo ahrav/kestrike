@@ -8970,7 +8970,7 @@ fn child_read(
     child_read_by(&program, (case, case), set, listing, 10 * CHILD_LIMIT_S)
 }
 
-pub(super) fn child_read_by(
+fn child_read_by(
     program: &Path,
     (case, row): (&str, &str),
     set: impl FnOnce(&mut std::process::Command),
@@ -14895,7 +14895,7 @@ fn private_scratch_over(
     selected.unwrap_or_else(|why| panic!("no usable scratch directory: {why}"))
 }
 
-pub(super) fn made<T>(make: impl FnOnce() -> T) -> Result<T, String> {
+fn made(make: impl FnOnce() -> Scratch) -> Result<Scratch, String> {
     let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make));
     made.map_err(|panic| match panic.downcast::<String>() {
         Ok(why) => *why,
@@ -17910,7 +17910,7 @@ fn standing_home_base() -> Result<std::path::PathBuf, String> {
     )
 }
 
-pub(super) fn directory_id(path: &Path) -> Option<(u64, u64)> {
+fn directory_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     let meta = std::fs::metadata(path).ok()?;
     Some((meta.dev(), meta.ino()))

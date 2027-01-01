@@ -634,7 +634,7 @@ pub(crate) fn disk_base(base: PathBuf) -> PathBuf {
 /// On error, `disk_base_on` returns the original `base` paired with `Some(fallback)` for an absolute `home` and
 /// `None` otherwise.
 #[cfg(test)]
-pub(crate) fn disk_base_on(
+pub(super) fn disk_base_on(
     base: PathBuf,
     home: Option<&Path>,
     read_type: crate::scratch::ReadType<'_>,

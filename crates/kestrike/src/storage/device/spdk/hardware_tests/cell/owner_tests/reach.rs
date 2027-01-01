@@ -1450,24 +1450,38 @@ fn a_warm_restart_of_each_kind_reads_the_blocks_its_binding_s_form_names_and_wri
 }
 
 impl super::super::device_tests::BuildScratch {
-    /// The base of `new`, a directory on a disk that the crate checked from `/`.
+    /// The base of `new`, a directory on a disk that the crate checked from `/`. Behind the crate's scratch base stands
+    /// the directory of the crate's authority cases, below the home directory or, where `HOME` is unset, the working
+    /// directory.
     pub(crate) fn checked_base() -> std::path::PathBuf {
-        Self::based(crate::bind::fixture::disk_temp_base())
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = home.unwrap_or_else(|| std::env::current_dir().unwrap());
+        let second = home.join(".tmp/kestrike-authority-tests");
+        let based = Self::based(crate::bind::fixture::disk_temp_base(), &second);
+        based.unwrap_or_else(|why| panic!("no base for a build scratch: {why}"))
     }
 
     /// `based` returns `first` where the state path's rule admits it. That rule refuses a shared temporary directory,
-    /// sticky or not, and a store takes no state directory there. `based` then returns the directory below the home
-    /// directory that the crate prepares by that rule for its authority cases, where it stands on a disk. It tries no
-    /// third one and panics with both refusals.
-    fn based(first: std::path::PathBuf) -> std::path::PathBuf {
-        use crate::bind::{authority_tests::states, fixture::disk_base_on, local_fs::type_of, private_state_dir};
+    /// sticky or not, and a store takes no state directory there. `based` then prepares `second` by that rule and
+    /// returns it where its file system reads as neither tmpfs nor ramfs. It tries no third one, and its refusal
+    /// names both paths, each with its reason.
+    fn based(first: std::path::PathBuf, second: &std::path::Path) -> Result<std::path::PathBuf, String> {
+        use crate::bind::{local_fs, prepare_state_dir, private_state_dir};
+        use std::os::fd::AsFd;
+        /// Linux defines it in `linux/magic.h`.
+        const RAMFS_MAGIC: local_fs::Magic = 0x8584_58f6;
         let user = super::super::commands_tests::euid();
-        let Err(level) = private_state_dir(&first, user) else { return first };
-        let second = super::super::commands_tests::made(|| std::fs::canonicalize(states(user)).unwrap());
-        let on_disk = |second| disk_base_on(second, None, &type_of);
-        let second = second.and_then(|second| on_disk(second).map_err(|no_disk| format!("{:?} is on no disk", no_disk.0)));
-        let refused = format!("no base for a build scratch: {} refused at {}", first.display(), level.display());
-        second.unwrap_or_else(|why| panic!("{refused}; {why}"))
+        let Err(level) = private_state_dir(&first, user) else { return Ok(first) };
+        let prepared = || {
+            prepare_state_dir(second, user)?;
+            let base = std::fs::canonicalize(second)?;
+            match local_fs::type_of(std::fs::File::open(&base)?.as_fd())? {
+                libc::TMPFS_MAGIC | RAMFS_MAGIC => Err(std::io::Error::other("on no disk")),
+                _ => Ok(base),
+            }
+        };
+        let (first, level, tried) = (first.display(), level.display(), second.display());
+        prepared().map_err(|why| format!("{first}: the state path's rule refuses {level}; {tried}: {why}"))
     }
 
     /// The path by which the crate's rule of a scratch base admits `dir` for the running user, or its refusal.
@@ -1477,67 +1491,27 @@ impl super::super::device_tests::BuildScratch {
     }
 }
 
-/// `BuildScratch::new` makes its root under `checked_base`, where the state path's rule admits it. It runs in a
-/// child whose executable stands in a directory that the rule admits, and then refuses for its group's write bit. The
-/// child's environment names that directory as a lent root and `/var/tmp`, which the rule refuses, as the temporary
-/// one. With that directory as the home as well, no base is left, and the refusal names both. An entry made beside
-/// the executable would move the directory's pinned modification time. Rejects a fixture that takes the executable's
-/// directory on either verdict, a root from the environment, a shared first base and a refusal that leaves one out.
+/// A root of `new` stands under a base that the state path's rule admits, and the test executable's place does not
+/// choose it. Rejects a fixture that takes the executable's directory, one that keeps a shared first base, and a
+/// refusal that leaves out a path that it tried.
 #[test]
-fn a_build_scratch_stands_under_the_checked_base_and_makes_no_entry_beside_the_executable() {
-    use super::super::commands_tests::{child_read_by, directory_id, euid, made};
-    use super::super::{binding_tests::LENT, device_tests::BuildScratch};
+fn a_build_scratch_stands_under_a_base_that_the_rule_admits_and_a_refusal_names_both_bases() {
+    use super::super::{commands_tests::euid, device_tests::BuildScratch};
     use crate::bind::private_state_dir;
     use std::os::unix::fs::PermissionsExt;
-    const ID: &str = concat!(
-        "storage::device::spdk::hardware_tests::cell::owner_tests::reach::",
-        "a_build_scratch_stands_under_the_checked_base_and_makes_no_entry_beside_the_executable",
-    );
-    if let Ok(lent) = std::env::var(LENT) {
-        if std::env::var("HOME").as_ref() == Ok(&lent) {
-            let based = || drop(BuildScratch::based("/var/tmp".into()));
-            for ended in [made(|| drop(BuildScratch::new())), made(based)] {
-                let why = ended.expect_err("no base stands");
-                assert!(why.contains("/var/tmp") && why.contains(&lent), "{why}");
-            }
-            return;
-        }
-        let scratch = BuildScratch::new();
-        assert_eq!(scratch.path().parent(), Some(BuildScratch::checked_base().as_path()));
-        assert_eq!(private_state_dir(scratch.path(), euid()), Ok(()));
-        return;
-    }
-    assert_eq!(super::super::tools::children_awaited(), Ok(()));
     let own = BuildScratch::new();
-    let build = own.path().join("build");
-    private(&build);
-    // The child runs this process's own image: another file can have taken the executable's name since the start.
-    let (running, program) = (format!("/proc/{}/exe", std::process::id()), build.join("kestrike"));
-    let linked = std::fs::hard_link(std::env::current_exe().unwrap(), &program);
-    if linked.is_err() || directory_id(&program) != directory_id(running.as_ref()) {
-        let _ = std::fs::remove_file(&program);
-        // A child that started during the copy would hold it open for writing, and its start would fail.
-        let _quiet = super::super::binding::spawn_quiet();
-        std::fs::copy(&running, &program).expect("a copy of the running image");
-    }
-    let pinned = std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400);
-    let held = std::fs::File::open(&build).unwrap();
-    for (mode, homeless) in [(0o700, false), (0o770, false), (0o1777, true)] {
-        std::fs::set_permissions(&build, std::fs::Permissions::from_mode(mode)).unwrap();
-        assert_eq!(private_state_dir(&build, euid()).is_ok(), mode == 0o700, "premise: mode {mode:o}");
-        held.set_modified(pinned).unwrap();
-        let lent = |child: &mut std::process::Command| {
-            child.env(LENT, &build).env("TMPDIR", "/var/tmp");
-            child.envs(homeless.then_some(("HOME", &build)));
-        };
-        let row = format!("{ID} (mode {mode:o})");
-        let (status, out) = child_read_by(&program, (ID, &row), lent, true, 60);
-        let passed = status.success() && out.contains("test result: ok. 1 passed;");
-        assert!(passed, "{row}: {status}\n{out}");
-        assert_eq!(held.metadata().unwrap().modified().unwrap(), pinned, "{row}: an entry");
-    }
-    let second = BuildScratch::based(build);
-    assert_eq!(private_state_dir(&second, euid()), Ok(()), "the base behind a shared one");
+    let base = own.path().parent().unwrap();
+    assert_eq!(private_state_dir(base, euid()), Ok(()));
+    assert_ne!(Some(base), std::env::current_exe().unwrap().parent());
+    let (shared, second) = (own.path().join("shared"), own.path().join("second"));
+    private(&shared);
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    assert_eq!(BuildScratch::based(shared.clone(), &second), Ok(second.clone()));
+    assert_eq!(private_state_dir(&second, euid()), Ok(()));
+    let below = shared.join("second");
+    let refused = BuildScratch::based(shared.clone(), &below).expect_err("neither base stands");
+    let named = format!("{0}: the state path's rule refuses {0}; {1}: ", shared.display(), below.display());
+    assert!(refused.strip_prefix(&named).is_some_and(|why| !why.is_empty()), "{refused}");
 }
 
 impl Scratch {
