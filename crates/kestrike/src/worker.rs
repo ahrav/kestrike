@@ -4640,23 +4640,149 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         Ok(kept.map(|record| &record[..]).collect())
     }
 
+    /// The bytes of the bundle at `path`, read under `manifest`'s record
+    /// maximum and handed on only where the trace's reader loads them
+    /// under that maximum as a stream that reached its terminal's
+    /// checkpoint. A file the reader refuses is refused with the reader's
+    /// reason, and so is one the reader loads as cut short, as it loads a
+    /// bundle that lost its last checkpoint.
+    fn whole(manifest: &Manifest, path: &std::path::Path) -> Result<Vec<u8>, String> {
+        let max = manifest.capacity().records();
+        let named = |reason: String| format!("{}: {reason}", path.display());
+        let bytes = std::fs::File::open(path)
+            .and_then(|file| read(file, max))
+            .map_err(|error| named(error.to_string()))?;
+        let loaded = load(&bytes, max).map_err(|error| named(format!("{error:?}")))?;
+        if loaded.terminal == Terminal::Infrastructure(Infrastructure::Truncated) {
+            return Err(named(
+                "the stream ends before its terminal's checkpoint".to_owned(),
+            ));
+        }
+        Ok(bytes)
+    }
+
+    /// The processor's features that the diagnostics of the bundle `bytes`
+    /// name, by this case's own reading: the text behind `cpu ` of each
+    /// diagnostic record that starts so, a diagnostic's text standing
+    /// behind its length byte at offset 4.
+    fn features(bytes: &[u8]) -> Result<Vec<String>, String> {
+        let diagnostic = |tag| tag == crate::sim::trace::Tag::Diagnostic as u8;
+        let named = |record: &&[u8]| {
+            let text = record.get(5..5 + usize::from(record[4]))?;
+            let text = std::str::from_utf8(text).ok()?;
+            text.strip_prefix("cpu ").map(str::to_owned)
+        };
+        Ok(records_of(bytes, diagnostic)?
+            .iter()
+            .filter_map(named)
+            .collect())
+    }
+
+    /// Whether the bundle at `written` is the one a replay writes of a run
+    /// that reproduced the bundle at `recorded`, which `manifest` recorded.
+    /// The two files, each read whole by [`whole`], hold the same records
+    /// one by one, by this case's own reading and no loader's, but for the
+    /// diagnostics, which hold a process's timings. Of the diagnostics the
+    /// case reads the one record that a replay writes otherwise than the
+    /// recording, the processor's features, so the recorded bundle itself in
+    /// the place of the replay's is refused.
+    fn reproduced(
+        manifest: &Manifest,
+        recorded: &std::path::Path,
+        written: &std::path::Path,
+    ) -> Result<(), String> {
+        let (recorded, written) = (whole(manifest, recorded)?, whole(manifest, written)?);
+        let untimed = |tag| tag != crate::sim::trace::Tag::Diagnostic as u8;
+        let (ours, theirs) = (
+            records_of(&recorded, untimed)?,
+            records_of(&written, untimed)?,
+        );
+        if ours != theirs {
+            let at = ours
+                .iter()
+                .zip(&theirs)
+                .position(|(ours, theirs)| ours != theirs);
+            return Err(format!(
+                "the replay's bundle holds {} records that are no diagnostics against the recorded bundle's {}, and the two first differ at {at:?}",
+                theirs.len(),
+                ours.len()
+            ));
+        }
+        // One record that a replay writes otherwise than the recording: a
+        // recording names the features its manifest gave, and a replay,
+        // which reads the manifest's canonical form from the bundle, names
+        // them unrecorded.
+        let (given, replayed) = (features(&recorded)?, features(&written)?);
+        if given != [manifest.cpu.as_str()] || replayed != ["unrecorded"] {
+            return Err(format!(
+                "the recorded bundle names the processor's features {given:?}, where its manifest gave {:?}, and the replay's bundle names {replayed:?}, where a replay names them unrecorded",
+                manifest.cpu
+            ));
+        }
+        Ok(())
+    }
+
+    /// The place in `records`, a bundle's records behind `Begin`, of the
+    /// first draw of the controller's scheduler that a control may change:
+    /// a selection among several candidates, whose records stand right
+    /// ahead of it behind the identity of the controller's site, and right
+    /// behind which the turn it selects opens a decision of its own. A
+    /// bounded draw writes a selection of the same kind with no candidate
+    /// ahead of it, and a fault's draw among candidates names another site:
+    /// a change of either changes no turn the scheduler selects. A choice
+    /// record's own tag stands at the payload's first byte, a selection's
+    /// value and bound behind it, and an identity's domain, actor and site
+    /// at payload offsets 2, 3 and 9.
+    fn scheduled_selection(records: &[[u8; RECORD]]) -> Option<usize> {
+        use crate::sim::trace::Tag;
+        const IDENTITY: u8 = 1;
+        const CANDIDATE: u8 = 2;
+        const SELECTION: u8 = 3;
+        let choice =
+            |record: &[u8; RECORD], tag: u8| record[0] == Tag::Choice as u8 && record[4] == tag;
+        let bound = |record: &[u8; RECORD]| u64::from_le_bytes(record[13..21].try_into().unwrap());
+        let site = cluster::SITE;
+        let half =
+            |record: &[u8; RECORD], at: usize| u16::from_le_bytes([record[at], record[at + 1]]);
+        let scheduler = |identity: &[u8; RECORD]| {
+            choice(identity, IDENTITY)
+                && identity[7] == site.domain as u8
+                && half(identity, 8) == site.actor
+                && half(identity, 14) == site.site
+        };
+        (0..records.len().saturating_sub(1)).find(|&at| {
+            let candidates = (records[..at].iter().rev())
+                .take_while(|record| choice(record, CANDIDATE))
+                .count();
+            choice(&records[at], SELECTION)
+                && bound(&records[at]) > 1
+                && candidates > 0
+                && at > candidates
+                && scheduler(&records[at - candidates - 1])
+                && choice(&records[at + 1], IDENTITY)
+        })
+    }
+
     /// The place at which `printed`, the first output of a replay of the
     /// bundle `changed`, says that the replay diverged, where the case
     /// accepts it. The place is the first semantic record, counting `Begin`
-    /// as 0, in which `changed` and `replayed`, the bundle that the replay
-    /// wrote of its own run, differ by the case's reading of both, or the
+    /// as 0, in which `changed` and the bundle at `replayed`, which the
+    /// replay wrote of its own run and [`whole`] reads under `manifest`,
+    /// differ by the case's reading of both, or the
     /// shorter count where one is a prefix of the other; two equal bundles
     /// differ nowhere, and no place is accepted for them. The place also
     /// lies behind the changed selection, the first of `interval`, and no
     /// later than its turn's record, the second, which checks the change
     /// that the case made.
     fn divergence_placed(
+        manifest: &Manifest,
         changed: &[u8],
-        replayed: &[u8],
+        replayed: &std::path::Path,
         printed: &str,
         (drawn, turned): (usize, usize),
     ) -> Result<usize, String> {
         use crate::sim::trace::Tag;
+        let replayed = whole(manifest, replayed)?;
         let at = printed
             .strip_prefix("replay: diverged at semantic record ")
             .and_then(|rest| rest.split_once(':'))
@@ -4665,7 +4791,7 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         let semantic = |tag| tag != Tag::Checkpoint as u8 && tag != Tag::Diagnostic as u8;
         let (ours, theirs) = (
             records_of(changed, semantic)?,
-            records_of(replayed, semantic)?,
+            records_of(&replayed, semantic)?,
         );
         let shared = ours
             .iter()
@@ -4766,31 +4892,11 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 loaded[0]
             ));
         }
-        // The two files record by record, by this case's own reading and no
-        // loader's: every record but the diagnostics, which hold a process's
-        // timings, stands alike in both.
-        let recorded = std::fs::read(&bundle).map_err(|error| error.to_string())?;
-        let written =
-            std::fs::read(output.join("replay.bundle")).map_err(|error| error.to_string())?;
-        let untimed = |tag| tag != crate::sim::trace::Tag::Diagnostic as u8;
-        let (ours, theirs) = (
-            records_of(&recorded, untimed)?,
-            records_of(&written, untimed)?,
-        );
-        if ours != theirs {
-            let at = ours
-                .iter()
-                .zip(&theirs)
-                .position(|(ours, theirs)| ours != theirs);
-            return Err(format!(
-                "the replay's bundle holds {} records that are no diagnostics against the recorded bundle's {}, and the two first differ at {at:?}",
-                theirs.len(),
-                ours.len()
-            ));
-        }
+        reproduced(&parsed, &bundle, &output.join("replay.bundle"))?;
+        let recorded = whole(&parsed, &bundle)?;
         // The control: the recorded bundle with one draw changed, the first
-        // selection among several candidates whose turn draws a decision,
-        // moved to the next candidate. The places are of the semantic
+        // draw of the controller's scheduler among several candidates whose
+        // turn draws a decision, moved to the next candidate. The places are of the semantic
         // records, which count `Begin` as 0 and which the edited records
         // start behind: the changed selection's and that of the first turn
         // record behind it, which holds the candidate that the selection
@@ -4800,13 +4906,8 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
         let changed = crate::sim::trace::reseal(&recorded, parsed.capacity(), |records| {
             let bound = |record: &[u8]| u64::from_le_bytes(record[13..21].try_into().unwrap());
             let turn = crate::sim::trace::Tag::Turn as u8;
-            let at = (0..records.len().saturating_sub(1))
-                .find(|&at| {
-                    let record = &records[at];
-                    let several = record[0] == 3 && record[4] == 3 && bound(&record[..]) > 1;
-                    several && records[at + 1][0] != turn
-                })
-                .expect("a selection among several candidates whose turn draws a decision");
+            let at = scheduled_selection(records)
+                .expect("a scheduler's draw among several candidates whose turn draws a decision");
             let selection = &mut records[at];
             let value = u64::from_le_bytes(selection[5..13].try_into().unwrap());
             let next = (value + 1) % bound(&selection[..]);
@@ -4825,13 +4926,12 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             output.as_os_str(),
         ])?;
         let printed = String::from_utf8_lossy(&diverged.stdout).into_owned();
-        let written =
-            std::fs::read(output.join("replay.bundle")).map_err(|error| error.to_string())?;
+        let written = output.join("replay.bundle");
         // The replay takes the changed draw as the tape gives it and departs
         // from the tape where the turn it selects does something else: at a
         // decision that turn draws, or at the turn's own record.
         let interval = (drawn, turned);
-        let at = match divergence_placed(&changed, &written, &printed, interval) {
+        let at = match divergence_placed(&parsed, &changed, &written, &printed, interval) {
             Ok(at) if diverged.status.code() == Some(DIVERGED) => at,
             placed => {
                 return Err(format!(
@@ -4841,10 +4941,14 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
                 ));
             }
         };
-        // Two wrong forms of a replaying process, each judged on what this
+        // Wrong forms of a replaying process, each judged on what this
         // case's own processes wrote: one that writes the bundle it read as
-        // the bundle of its own run, and one that prints a later place
-        // inside the interval than the one where its run left the tape.
+        // the bundle of its own run, for a replay that diverged and for one
+        // that reproduced, one that prints a later place inside the interval
+        // than the one where its run left the tape, and one whose bundle
+        // lost its last checkpoint. And a wrong form of this case's own
+        // edit: one that takes a bounded draw, or a fault's draw among
+        // candidates, for the scheduler's.
         if at == turned {
             return Err(format!(
                 "the premise: the replay left the tape at {at}, ahead of the turn's record {turned}"
@@ -4856,10 +4960,88 @@ pretty format to stdout only. Its nightly-only flags are refused as unknown.
             1,
         );
         let mut passed = Vec::new();
-        if divergence_placed(&changed, &changed, &printed, interval).is_ok() {
+        if divergence_placed(&parsed, &changed, &input, &printed, interval).is_ok() {
             passed.push("a replay that wrote its input as its output".to_owned());
         }
-        if later == printed || divergence_placed(&changed, &written, &later, interval).is_ok() {
+        if reproduced(&parsed, &bundle, &bundle).is_ok() {
+            passed.push(
+                "a replay that wrote its input as the bundle of a run that reproduced".to_owned(),
+            );
+        }
+        let cut = {
+            let bytes = std::fs::read(&written).map_err(|error| error.to_string())?;
+            let (records, _) = bytes.as_chunks::<RECORD>();
+            let checkpoint = crate::sim::trace::Tag::Checkpoint as u8;
+            let last = (records.iter())
+                .rposition(|record| record[0] == checkpoint)
+                .ok_or("the replay's bundle holds no checkpoint")?;
+            let kept = records.iter().enumerate().filter(|(at, _)| *at != last);
+            kept.flat_map(|(_, record)| *record).collect::<Vec<u8>>()
+        };
+        create(dir, "cut.bundle", &cut)?;
+        let short = dir.join("cut.bundle");
+        if divergence_placed(&parsed, &changed, &short, &printed, interval).is_ok() {
+            passed.push("a replay whose bundle lost its last checkpoint".to_owned());
+        }
+        // One turn of one candidate, whose selection has no several to
+        // choose among, with a fault's draw among two candidates and two
+        // bounded draws behind it, ahead of the first scheduler's draw among
+        // several whose turn draws a decision: records 14 to 17 of these.
+        let drawn_apart = {
+            let choice = |tag: u8, site: (u8, u16, u16), drawn: (u64, u64)| {
+                let mut record = [0; RECORD];
+                (record[0], record[4]) = (crate::sim::trace::Tag::Choice as u8, tag);
+                if tag == 1 {
+                    record[7] = site.0;
+                    record[8..10].copy_from_slice(&site.1.to_le_bytes());
+                    record[14..16].copy_from_slice(&site.2.to_le_bytes());
+                } else if tag == 3 {
+                    record[5..13].copy_from_slice(&drawn.0.to_le_bytes());
+                    record[13..21].copy_from_slice(&drawn.1.to_le_bytes());
+                }
+                record
+            };
+            let scheduler = (
+                cluster::SITE.domain as u8,
+                cluster::SITE.actor,
+                cluster::SITE.site,
+            );
+            let link = (crate::sim::choice::Domain::Link as u8, 7, 2);
+            let (identity, candidate, selection) = (1, 2, 3);
+            let mut turn = [0; RECORD];
+            turn[0] = crate::sim::trace::Tag::Turn as u8;
+            let none = (0, 0);
+            [
+                choice(identity, scheduler, none),
+                choice(candidate, scheduler, none),
+                choice(selection, scheduler, (0, 1)),
+                choice(identity, link, none),
+                choice(candidate, link, none),
+                choice(candidate, link, none),
+                choice(selection, link, (1, 2)),
+                choice(identity, link, none),
+                choice(selection, link, (3, 8)),
+                choice(identity, link, none),
+                choice(selection, link, (1, 4)),
+                turn,
+                choice(identity, scheduler, none),
+                choice(candidate, scheduler, none),
+                choice(candidate, scheduler, none),
+                choice(selection, scheduler, (0, 2)),
+                choice(identity, link, none),
+                choice(selection, link, (0, 2)),
+                turn,
+            ]
+        };
+        if scheduled_selection(&drawn_apart) != Some(15) {
+            passed.push(format!(
+                "an edit that changes record {:?} of nineteen whose first scheduler's draw among several is record 15",
+                scheduled_selection(&drawn_apart)
+            ));
+        }
+        if later == printed
+            || divergence_placed(&parsed, &changed, &written, &later, interval).is_ok()
+        {
             passed.push(format!(
                 "a replay that printed semantic record {} for a run that left the tape at {at}, behind the selection at {drawn} whose turn's record is {turned}",
                 at + 1

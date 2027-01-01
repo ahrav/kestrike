@@ -893,7 +893,7 @@ pub(crate) const DECLARED: [ActionKind; 6] = [
 ];
 
 /// The controller's selection site.
-const SITE: Site = Site {
+pub(crate) const SITE: Site = Site {
     domain: Domain::Workload,
     actor: 0,
     site: 1,
@@ -2629,6 +2629,12 @@ impl<'s, 'm> Part<'s, 'm> {
         {
             checker.leaked = Some(self.cell);
         }
+        // A get that did not end complete is judged on the bytes its steps
+        // took. Where the driver's mark says a step took a fragment and the
+        // record holds no byte of it, the evidence is lost, and the read
+        // fails as an incomplete GET that exposed none does, whatever ended
+        // it: the mark alone names no outcome and checks no prefix.
+        let lost = !complete && handed && exposed.is_none();
         let mut bytes = if complete {
             terminal.bytes().to_vec()
         } else {
@@ -2683,6 +2689,10 @@ impl<'s, 'm> Part<'s, 'm> {
         checker.order = order;
         if (selected || plant == Plant::Misread && complete) && misread(&mut bytes) {
             checker.acted = true;
+        }
+        if lost {
+            checker.foreign(rule!("an incomplete GET exposed no bytes"));
+            return APPLIED;
         }
         checker.decided(judged, ended, &bytes);
         APPLIED

@@ -4530,6 +4530,51 @@ fn a_get_s_two_limits_are_inclusive_and_the_owner_refuses_an_object_above_either
     }
 }
 
+/// The outcome an engine gave a get stands with that get, whatever buffer it holds. Under limits of (0, 0) a get's buffer holds no byte, and buffers that hold none share one address. The wrong form is a record of the engines' outcomes that names a get by the place of its buffer. Two gets stand with their terminals untaken: one of a key the volume does not hold, which its engine ended `Missing`, and one of an object of one byte, which its engine failed for size. Read the later one first, each holds its own engine's outcome, by its operation's id, until its terminal is taken. Under a record by the buffer's place the second get's note takes the first's, and the first get reads none.
+#[test]
+fn two_gets_with_empty_buffers_each_hold_the_outcome_their_engine_gave() {
+    use super::fetch::Outcome as Fetched;
+    let object = payload(1, 1);
+    let published = [(key(2), 0, object.as_slice())];
+    let limits = Limits {
+        metadata_cap: 0,
+        body_cap: 0,
+    };
+    let sizes = Sizes { limits, ..SIZES };
+    scene_sized(0x3258, slot_zero, &published, sizes, |mut scene| {
+        scene.open(1);
+        let absent = scene.submit(key(3), Request::Get, &[], 40_000);
+        let refused = scene.submit(key(2), Request::Get, &[], 40_000);
+        for _ in 0..200 {
+            if scene.driver.ended(absent) && scene.driver.ended(refused) {
+                break;
+            }
+            scene.round();
+        }
+        assert!(
+            scene.driver.ended(absent) && scene.driver.ended(refused),
+            "the premise: both gets stand with their terminals untaken"
+        );
+        let given = [refused, absent].map(|id| scene.driver.engine_outcome(id));
+        assert_eq!(
+            given,
+            [
+                Some(Fetched::Failed(Status::TooLarge)),
+                Some(Fetched::Missing)
+            ],
+            "the later get first"
+        );
+        for id in [refused, absent] {
+            let Taken::Done(terminal) = scene.take(id) else {
+                panic!("an ended get has its terminal");
+            };
+            assert!(terminal.into_buffer().is_empty(), "a buffer of no byte");
+            assert_eq!(scene.driver.engine_outcome(id), None, "a taken operation");
+        }
+        scene.drain();
+    });
+}
+
 /// A limit of zero admits only an empty component, and no part of a longer one is returned. A driver whose limits are (3, 0) reads three metadata bytes with no body as `Complete`; the owner refuses it the same three bytes with one body byte for size; and a key the volume does not hold ends `Missing` with the endpoint and no status. A driver whose limits are (0, 4) reads four body bytes with no metadata and is refused one metadata byte with three of body. The volume's own limits are wider, and the objects were published into it apart from the driver.
 #[test]
 fn a_zero_limit_reads_the_other_component_alone_and_refuses_one_byte_of_its_own() {

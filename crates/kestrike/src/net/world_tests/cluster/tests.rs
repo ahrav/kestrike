@@ -5409,6 +5409,86 @@ fn a_decision_counts_under_no_missing_endpoint_and_under_no_number_above_the_own
     }
 }
 
+/// A get that took a fragment and did not end complete is judged on the
+/// bytes it took, by the record of them. The wrong form is a known take
+/// whose record of bytes is lost. Owner 0 holds an object of key 0 of
+/// three fragments, and each link holds one transmit reference at a time,
+/// so the fragments reach a client one by one. Client 1 asks for the
+/// object and is cancelled behind the first fragment a step of its get
+/// took, so its driver ends the get cancelled with the mark of a take. With the record of the bytes armed, the bytes
+/// are a prefix of the upload and the get counts as refused with no
+/// failure. Under clients that arm no record of the bytes, the same get
+/// fails the rule on an incomplete GET that exposed none. A judge that
+/// read a lost record as a read of no byte would count the refusal and
+/// check no prefix.
+#[test]
+fn a_cancelled_get_whose_take_left_no_record_of_its_bytes_fails_the_bytes_check() {
+    let (draws, _, setups) = drawn_at(shape("cluster-broad").unwrap(), 1);
+    let len = 3 * crate::net::geometry::FRAGMENT_LEN - 100;
+    let one_by_one = crate::net::link::LinkLimits {
+        tx_slots: 1,
+        ..crate::net::link::UNBOUNDED
+    };
+    for armed in [true, false] {
+        let _unarmed = (!armed).then(super::clients::unarmed);
+        let mut judged = false;
+        super::partitioned(
+            (&setups[..2], &draws, false),
+            (4096, one_by_one),
+            crate::net::driver::key_number,
+            &mut |mut cells, mut clients| {
+                let mut checker = checker(2, 1);
+                let mut now = 0;
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| cells[0].active(0) && cells[0].active(1),
+                );
+                let put = cells[0].put(0, 0, content(0, 0, 0, len), false, now);
+                assert_eq!(put, super::APPLIED);
+                checker.invoked(0, 0, len);
+                let collection = upload_ended(&mut cells, &mut *clients, &mut checker, &mut now, 0);
+                cells[0].apply(&collection, now, &mut checker, Plant::None);
+                assert!(
+                    checker.keys[0].uploads[&0].published && checker.first.get().is_none(),
+                    "the premise: owner 0 published key 0's upload"
+                );
+                let get = cells[0].get(1, 0, (0, 0), false, now);
+                assert_eq!(get, super::APPLIED);
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, _, _| crate::net::driver::handed_any() || cells[0].pending(1) == 0,
+                );
+                assert!(
+                    crate::net::driver::handed_any() && cells[0].cancellable(1, 0),
+                    "the premise: a step took a fragment, and the get stands undecided"
+                );
+                assert_eq!(cells[0].cancel(1, 0, now), super::APPLIED);
+                driven_together(
+                    (&mut cells[..], &mut *clients),
+                    &mut checker,
+                    &mut now,
+                    |cells, checker, _| checker.first.get().is_some() || cells[0].pending(1) == 0,
+                );
+                let lost = Some(super::Failure::Violation(
+                    Obligation::Bytes,
+                    cataloged("an incomplete GET exposed no bytes"),
+                ));
+                assert_eq!(
+                    (checker.first.get(), checker.reached.refused),
+                    if armed { (None, 1) } else { (lost, 0) },
+                    "armed {armed}: a cancelled get behind a take"
+                );
+                judged = true;
+            },
+        );
+        assert!(judged);
+    }
+}
+
 /// The wrong-owner control's key function for key 4: the slot after the
 /// one the contract names.
 fn next_owner_for_key_four(key: &[u8; 32], slots: u32) -> u32 {

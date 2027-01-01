@@ -146,8 +146,10 @@ pub(super) struct Clients<'m> {
     /// order.
     pending: [Vec<OperationId>; CLIENTS],
     /// The terminals taken from the drivers that no partition has
-    /// collected, in the order the turns wrote them.
-    decided: Vec<(Handle, Terminal)>,
+    /// collected, in the order the turns wrote them, each with the outcome
+    /// an engine gave its operation, read from the driver ahead of the
+    /// take.
+    decided: Vec<(Handle, Terminal, Option<Fetched>)>,
     /// The driver's marks of the gets whose steps take a fragment, armed
     /// while the clients live, with its record of the fragments' bytes
     /// unless a control planted that record's absence.
@@ -330,7 +332,7 @@ impl<'m> Clients<'m> {
     /// Whether `client`'s operation `handle` has a terminal no partition
     /// collected; false for a handle another client's driver issued.
     pub(super) fn decided(&self, client: usize, handle: Handle) -> bool {
-        handle.client == client && self.decided.iter().any(|(held, _)| *held == handle)
+        handle.client == client && self.decided.iter().any(|(held, ..)| *held == handle)
     }
 
     /// Collects the terminal of `client`'s operation `handle` with what an
@@ -340,8 +342,8 @@ impl<'m> Clients<'m> {
         if handle.client != client {
             return None;
         }
-        let at = self.decided.iter().position(|(held, _)| *held == handle)?;
-        let (_, mut terminal) = self.decided.remove(at);
+        let at = self.decided.iter().position(|(held, ..)| *held == handle)?;
+        let (_, mut terminal, engine) = self.decided.remove(at);
         HANDED_OUT.with_borrow_mut(|record| {
             if let Some(record) = record {
                 record.push((terminal.outcome, terminal.endpoint));
@@ -354,7 +356,6 @@ impl<'m> Clients<'m> {
         }
         let handed = driver::take_handed(&terminal);
         let exposed = driver::take_exposed(&terminal);
-        let engine = driver::take_decided(&terminal);
         Some(Decided {
             terminal,
             handed,
@@ -532,13 +533,16 @@ impl<'m> Clients<'m> {
             named => named,
         };
         let decided = &mut self.decided;
-        self.pending[client].retain(|&id| match driver.take(id) {
-            Taken::Pending => true,
-            Taken::Done(terminal) => {
-                decided.push((Handle { client, id }, terminal));
-                false
+        self.pending[client].retain(|&id| {
+            let engine = driver.engine_outcome(id);
+            match driver.take(id) {
+                Taken::Pending => true,
+                Taken::Done(terminal) => {
+                    decided.push((Handle { client, id }, terminal, engine));
+                    false
+                }
+                Taken::Gone => unreachable!("only this module takes a terminal of its drivers"),
             }
-            Taken::Gone => unreachable!("only this module takes a terminal of its drivers"),
         });
         // The kept-lease plant's step waits for a turn that no datagram
         // brings: the links' next turn, unless the driver named one sooner.

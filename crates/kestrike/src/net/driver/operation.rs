@@ -392,6 +392,9 @@ pub(super) struct Operation {
     /// Held until the terminal is written, which takes it.
     buffer: Option<Box<[u8]>>,
     terminal: Option<Terminal>,
+    /// The outcome an engine gave the get, as the get's step read it from the engine's terminal, ahead of the driver's own terminal, which names `Failed` and `Incomplete` alike; `None` for a get whose step read no terminal of an engine, and for a put and an invalidate. A case reads it through the driver, by the operation's id.
+    #[cfg(test)]
+    decided: Option<fetch::Outcome>,
 }
 
 impl Operation {
@@ -411,12 +414,20 @@ impl Operation {
             engine: Engine::Idle,
             buffer: Some(submit.buffer),
             terminal: None,
+            #[cfg(test)]
+            decided: None,
         }
     }
 
     /// Whether no terminal is written yet.
     pub(super) fn pending(&self) -> bool {
         self.buffer.is_some()
+    }
+
+    /// The outcome an engine gave this get, where its step read one.
+    #[cfg(test)]
+    pub(super) fn decided(&self) -> Option<fetch::Outcome> {
+        self.decided
     }
 
     /// Whether the operation's terminal stands, written and taken by no call, for a case's premise.
@@ -834,7 +845,9 @@ impl Operation {
                 #[cfg(test)]
                 let decided = crate::net::driver_tests::failed_behind(decided);
                 #[cfg(test)]
-                super::note_decided(buffer, decided.outcome);
+                {
+                    self.decided = Some(decided.outcome);
+                }
                 let (outcome, status) = match decided.outcome {
                     // No completion names allocation zero. The wire admits a manifest that names it on START, DATA and COMPLETE, so the driver is the first to judge it, where a fragment's lease gave the manifest: the get fails with no byte, under the endpoint whose frames carried the manifest, and the fragments it copied are cleared where it ends.
                     fetch::Outcome::Complete
