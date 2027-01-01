@@ -789,7 +789,9 @@ fn own_end(
 
 /// Hands `case` a client with two fills in flight, of keys 3 and 7, whose `PutResult` frames both stand in the link unread,
 /// one of each fill by the wire IDs of their BEGINs, and the fills' common deadline. The two are of one fragment and leave
-/// together, so the client takes no turn while one of the frames stands alone. Where the owner refuses one, as it does ahead
+/// together, so the client takes no turn while one of the frames stands alone. The two frames answer the two fills one to
+/// one: each key has one wire ID, by a BEGIN of this attempt's version, and the `PutResult` of that ID stands. A fill that
+/// left under another key or version fails the case. Where the owner refuses one, as it does ahead
 /// of its log's opening, or answers apart, both are sent again under a next version, once each has had its one end. That end
 /// is the fill's own ([`own_end`]): any other fails the case.
 fn two_results(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
@@ -823,6 +825,9 @@ fn two_results(case: &mut dyn FnMut(&mut TapeClient<'_>, u64, Objects<'_>)) {
         let results = stood.iter().filter(|(_, kind)| *kind == Kind::PutResult);
         let results: BTreeSet<u64> = results.map(|(id, _)| *id).collect();
         if open.len() == 2 && results.len() == 2 {
+            for key in [3, 7] {
+                own_end(&asked, &stood, key, Outcome::Acked).unwrap();
+            }
             case(client, begun_us + WAIT_US, objects);
             return true;
         }
