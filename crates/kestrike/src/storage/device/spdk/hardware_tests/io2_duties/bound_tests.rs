@@ -1,6 +1,7 @@
 //! The bound volume's side of a measured run, with no volume: the plan of its tenure, what its rig brings, and the whole
 //! run of both spans over the simulated rig.
 
+use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use serde_json::{Value, json};
@@ -175,9 +176,10 @@ fn the_stand_s_arena_and_the_gated_limits_carry_the_plan_of_the_most_passes() {
 
 /// A run of the module's own parts over the simulated rig plays both spans whole: the tenure takes the host-local record
 /// that the module wrote, the hit span plays the tape's steady rows of loaded keys, and the fill span behind it all of the
-/// steady rows. Each of its gets of a new key is answered by an acknowledged fill, and no loaded key misses. The plan holds
-/// each of those keys and its fill beside the population's. The passes used are fewer than the ones planned. A run whose
-/// time ends ahead of its first span's end is cut there, and the tenure stops clean.
+/// steady rows. Each of its gets of a new key is answered by an acknowledged fill, and no loaded key misses. The plan that
+/// the module chose holds each key that the tape itself names, by its class, and a fill of it, and the volume has no room
+/// for one pass more than that plan has. The passes used are fewer than the ones planned. A run whose time ends ahead of its
+/// first span's end is cut there, and the tenure stops clean.
 #[test]
 fn a_run_plays_its_spans_under_the_record_it_wrote_and_ends_at_its_limit() {
     let (cell, tape) = small();
@@ -189,18 +191,17 @@ fn a_run_plays_its_spans_under_the_record_it_wrote_and_ends_at_its_limit() {
     let loaded = tape.open().iter().filter(|row| row.request.key < 130);
     assert_eq!(asked.hits.len(), loaded.count());
     let added = 550 - asked.hits.len() as u64;
-    assert_eq!(asked.shape.keys, 130 + added);
-    let with = |keys: u64| {
-        let residents: Vec<u64> = (0..4).map(|class| (keys + 3 - class) / 4).collect();
-        let shape = Shape {
-            keys,
-            ..asked.shape.clone()
-        };
-        Plan::new(&shape, &residents, keys, asked.plan.layout.slots).unwrap()
-    };
-    let (both, loaded) = (with(130 + added).layout, with(130).layout);
-    assert_eq!(asked.plan.layout, both);
-    assert_eq!(both.entries - loaded.entries, added as u32);
+    let named = tape.load().iter().chain(tape.open()).map(|row| row.request);
+    let keys: BTreeMap<u64, usize> = named.map(|asks| (asks.key, asks.class)).collect();
+    assert_eq!(keys.len() as u64, 130 + added);
+    let mut residents = vec![0; 4];
+    keys.values().for_each(|class| residents[*class] += 1);
+    let (held, slots) = (keys.len() as u64, asked.plan.layout.slots);
+    assert_eq!(asked.shape.keys, held);
+    let of = |passes| Plan::new(&asked.shape, &residents, held, passes);
+    assert_eq!(asked.plan.layout, of(slots).unwrap().layout);
+    let more = of(slots + 1).map(|plan| plan.layout);
+    assert!(more.is_err(), "{slots} passes, and {more:?} of one more");
     asked.plan.paced_unit_ns = PACE_NS;
     let hits = asked.hits.len() as u64;
     let (hit, fill) = over_the_rig(&asked);
