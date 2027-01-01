@@ -420,7 +420,7 @@
 //!   does not compare the two.
 //! - `KESTRIKE_OWNER_CONFIG` is the owner's configuration, the file its supervisor's unit reads.
 //! - `KESTRIKE_OWNER_BIND` is the bind command: its program by an absolute path and its words, one space
-//!   between two.
+//!   between two. A bind with `--other-state-dir` is refused: a case's release consults one directory.
 //! - `KESTRIKE_OWNER_AHEAD_OF_BIND`, unset by default, names a script of the caller's by a full path
 //!   with no space. Where it is set, the case's `start` hands that script to the owner program in the
 //!   bind program's place, with the whole bind command behind it as the script's arguments: `start
@@ -4167,20 +4167,26 @@ fn one_release(bind: &[&str]) -> Result<(), &'static str> {
 /// Holds the supervisor's record, as it reads behind a form's interval of service and ahead of its
 /// stop, to the child of `named`, the readiness line or the restart's: it is the record's newest, has
 /// no end and serves now ([`serves_now`]). A child that ended inside the interval still gives a stop
-/// at status 0 and a release. The error names the child, with what the record holds in its place.
+/// at status 0 and a release. The error is the read's own, or names the child and what the record holds.
 fn served_through(
-    runs: Option<&[crate::bind::supervise::Run]>,
+    runs: Result<&[crate::bind::supervise::Run], &std::io::Error>,
     named: &str,
     running: &dyn Fn(&crate::bind::supervise::Run) -> bool,
 ) -> Result<(), String> {
+    let unread = "the supervisor's record does not read ahead of the case's stop";
+    let runs = runs.map_err(|error| format!("{unread}: {error}"))?;
     let child = word_of(named, "incarnation=").unwrap_or("unnamed");
-    let newest = runs.and_then(<[_]>::last);
+    let newest = runs.last();
     let number = newest.map(|run| run.start.incarnation.get().to_string());
     if number.as_deref() == Some(child) && newest.is_some_and(|run| serves_now(run, running)) {
         return Ok(());
     }
-    let end = newest.and_then(|run| run.end.as_ref());
-    let end = end.map_or("no end".to_owned(), |end| end.waited.to_string());
+    let end = newest.map_or("no start line".to_owned(), |run| match &run.end {
+        Some(end) => end.waited.to_string(),
+        None if serves_now(run, running) => "no end".to_owned(),
+        None if serves_now(run, &|_| true) => "no end, not shown to run".to_owned(),
+        None => format!("no end, phase={:?} custody={}", run.phase, run.custody),
+    });
     let number = number.as_deref().unwrap_or("none");
     Err(format!(
         "the child of the interval, incarnation={child}, does not serve ahead of the case's stop: the \
@@ -5257,7 +5263,7 @@ fn supervised(beside: Beside) {
     std::thread::sleep(rest);
     // A form with no kill reads its interval behind it: the interval's child serves ahead of the stop.
     if let Some(named) = &through {
-        let runs = recorded_whole(directory).ok();
+        let runs = recorded_whole(directory);
         let served = served_through(runs.as_deref(), named, &crate::bind::supervise::running);
         served.unwrap_or_else(|ended| panic!("{ended}"));
     }
@@ -7634,8 +7640,8 @@ fn ended_last(runs: &[crate::bind::supervise::Run], proof: &str) -> Result<(), S
 /// record to no length: where the reader's tail cuts that child's `start` line it gives no child. The
 /// reader drops a line that ends in a carriage return, and the record's writer closes a cut line so at
 /// its next append: a later child whose `start` write was cut reads as no child. So the record's last
-/// bytes are read as well, through the same hold, and end with the whole `end` line of the proof's
-/// child.
+/// bytes are read as well, through the same hold, and end with the `end` line of the proof's child
+/// through `exit=0`.
 ///
 /// # Errors
 ///
@@ -7673,8 +7679,8 @@ fn ended_behind(state: &std::path::Path, proof: &str) -> Result<(), String> {
     match last.is_some_and(|line| line.starts_with(end.as_bytes())) {
         true => Ok(()),
         false => Err(
-            "the supervisor's record behind the mask does not end with the whole end \
-                      line of the proof's child"
+            "the supervisor's record behind the mask does not end with the end line of \
+                      the proof's child through exit=0"
                 .to_owned(),
         ),
     }
@@ -8014,8 +8020,8 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
     std::fs::write(&record, format!("{served}{stopped}{later}{went}")).unwrap();
     let newer = Err(format!("{newest} 3 of vol-0a with exit=0"));
     assert_eq!(ended_behind(&state, proof), newer);
-    let open = "the supervisor's record behind the mask does not end with the whole end line of \
-                the proof's child";
+    let open = "the supervisor's record behind the mask does not end with the end line of the \
+                proof's child through exit=0";
     let (cut, twice) = (
         &later[..30],
         stopped.replace("=5200 exit=0", "=7000 signal=15"),
@@ -8049,7 +8055,7 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
         |child: u64| format!("status volume=vol-0a incarnation={child} at_us=9 phase=Serving\n");
     let through = |record: String, named: &str| {
         let runs = crate::bind::supervise::runs(record.as_bytes());
-        served_through(Some(&runs), named, &|_| true)
+        served_through(Ok(&runs), named, &|_| true)
     };
     let ready = "start volume=vol-0a incarnation=2";
     let restart = "start-kept incarnation=3";
@@ -8063,6 +8069,16 @@ fn a_unit_is_held_down_behind_its_mask_only_where_it_reads_inactive_and_its_grou
         );
         assert_eq!(through(record, named), Err(ended));
     }
+    // A child that ended inside the interval is started again, so at the read the newest is a later
+    // child that serves: a hold without "is the record's newest" passes it.
+    let relieved = format!("{served}{}{stopped}{later}{}", serves(2), serves(3));
+    let newer = "the child of the interval, incarnation=2, does not serve ahead of the case's stop: \
+                 the record's newest child is incarnation=3 with no end";
+    assert_eq!(through(relieved, ready), Err(newer.to_owned()));
+    // The read's error ends the case by its text, and a child with no end is named by what it lacks.
+    let unread = served_through(Err(&std::io::ErrorKind::NotFound.into()), ready, &|_| true);
+    assert!(unread.is_err_and(|line| line.ends_with("the case's stop: entity not found")));
+    assert!(through(served.to_owned(), ready).is_err_and(|line| line.ends_with("custody=false")));
     std::fs::remove_dir_all(&state).unwrap();
 }
 
