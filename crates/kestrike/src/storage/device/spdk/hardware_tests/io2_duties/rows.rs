@@ -1,8 +1,8 @@
-//! The rows that the measure hands over: their ids, and the judge's targets for each.
+//! The rows that the measure hands over: their ids, and the split of a targets file by them.
 //!
-//! The judge names its own measures alone and reads a targets file whole, so each row has the name of the judge's measure
-//! that it is and [`SUFFIX`] behind it. The judge run of a span reads a copy of the targets file that holds the span's
-//! rows under the judge's names, and the span relays the judge's lines under the rows' own.
+//! The judge names its own measures alone, so each row has the name of the judge's measure that it is and [`SUFFIX`] behind
+//! it, and a span relays the judge's line under the row's own id. The judge run of a span is handed no targets file. The
+//! split serves the entry of a candidate's run, which looks for each of the measure's ids in the file ahead of the bind.
 //!
 //! Invariants:
 //!
@@ -28,8 +28,8 @@ pub(super) fn id(kind: &str, row: &str) -> String {
     format!("{kind}.{row}{SUFFIX}")
 }
 
-/// The copy of the targets file `targets` for a judge run that asks `rows`, of [`ROWS`]: the file's rows of those ids in
-/// its order, each under the judge's name, and no other row. A file that holds none of them gives a copy of no row.
+/// The copy of the targets file `targets` that holds `rows`, of [`ROWS`]: the file's rows of those ids in its order, each
+/// under the judge's name, and no other row. A file that holds none of them gives a copy of no row.
 ///
 /// # Errors
 ///

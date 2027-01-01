@@ -15,8 +15,9 @@
 //! flight, and `witness` asks the storage for the pass itself, by whose answers a hit span prints its row or none. `fill`
 //! plays the timed span of fills behind the one of hits, over the same tenure. `log` samples the suffix log at its two ends
 //! and holds the gate by which the log was at work between them, and `gaps` measures the time between its passes. `rows`
-//! holds the ids of the measure's rows and splits a targets file for the judge, `span` cuts the tape's rows for a span and
-//! holds the rule by which a span prints its row, and `record` states the working values of a run.
+//! holds the ids of the measure's rows and finds them in a candidate's targets file, `span` cuts the tape's rows for a span
+//! and holds the rule by which a span prints its row, and `record` states the working values of a run. `bound` plays both
+//! spans over the volume that a run bound, and `measure` is the run itself.
 //!
 //! The module's files are laid over the tree of the start commit that the kind's baseline is built from, so they call
 //! only what that tree and this one hold with one signature. One file is the exception and has two forms:
@@ -28,7 +29,8 @@
 //! configuration: in `storage/volume/helpers.rs`, `storage/volume/mod.rs` and `storage/mod.rs`.
 //! No `cfg`, feature or environment variable selects a form.
 //!
-//! The cases run over the simulated rig and need no device.
+//! The cases run over the simulated rig and need no device, but for the ignored case of `measure`, which is the measured run
+//! on the kind's cell.
 
 mod bound;
 mod bound_tests;
