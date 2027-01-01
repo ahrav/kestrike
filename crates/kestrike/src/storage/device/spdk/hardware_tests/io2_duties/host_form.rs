@@ -2,7 +2,8 @@
 //! `host_form.start.rs` holds the same functions in the start commit's form. Each form holds cases of what it answers on its
 //! own tree. Those here are of the literal answers of `endpoint`, `rest` and `mismatched`, of what `host` takes from the
 //! host's plan and what it refuses, of the load that a record states over that plan, and of the cut and the road of a fill
-//! over it. Those of the start form are of the fixture's endpoint, of what a plan states there and of the answer of `rest`.
+//! over it. Those of the start form are of the fixture's endpoint, of buffers longer than a turn's bytes, of the watermarks
+//! over an object of two extents, of what a plan states there and of the answer of `rest`.
 
 use std::io::Write;
 use std::ops::Range;
@@ -209,8 +210,9 @@ mod deployed {
 /// are the fixture's.
 ///
 /// The host lays the arena on the memory node of the owner's CPU. The start commit's owner has its arena on node 0 whatever
-/// that CPU is, so over a CPU on another node the two trees would not run one comparison, and the form takes no such pair. A
-/// host of one node has none.
+/// that CPU is, so over a CPU on another node the two trees would not run one comparison, and the form takes no pair that
+/// states such a node. A pair whose host states no node for that CPU is taken, as a start of the host takes it, with the arena
+/// on node 0. Nothing then says that the CPU lies there.
 ///
 /// # Errors
 ///
@@ -303,7 +305,8 @@ pub(super) fn volume_on(
 /// here, `ended` and `sink`. The first labels the exit of the incarnation before this one, for the statuses that a
 /// bring-up publishes on its way. A tenure runs one incarnation and none before it, so there is no exit to label.
 /// `sink` takes the line of a load held on a clock refusal. The bring-up writes it on the owner's thread, so a call of
-/// `sink` and the drop of what it answers never block, as [`Handover::sink`] asks.
+/// `sink` and the drop of what it answers must not block, as [`Handover::sink`] asks. Nothing here holds `sink` to that. The
+/// tenure hands over [`std::io::sink`], which never blocks.
 pub(super) fn handover<'w>(
     (holder, shard, run): (Holder, Shard, Run),
     (status, sink): (&'w StatusCell, &'w mut dyn Write),
@@ -446,9 +449,10 @@ pub(super) fn endpoint<'k, 'm, 'a, T>(
     }
 }
 
-/// The bytes of fragment `index` of a fill of `len` bytes, none ahead of the owner's READY and none behind the last
-/// fragment. The READY names the length of the first fragment, which is short where the owner writes the fill from its
-/// packets, and the product's client takes a fragment under that cut alone.
+/// The bytes of fragment `index` of a fill of `len` bytes, and none behind the last one. There is none either while the
+/// client may send no data of the fill. For most fills that lasts until the owner's READY, which names the length of the
+/// first fragment, short where the owner writes the fill from its packets. A fill of one fragment that the session lets the
+/// client send ahead has its cut without a READY. The product's client takes a fragment under that cut alone.
 pub(super) fn fragment<'m, T: Datagrams<'m>>(
     client: &crate::net::Client<'m, T>,
     fill: RequestId,
@@ -774,9 +778,9 @@ mod deployed_tests {
         });
     }
 
-    /// A CPU pair whose owner's CPU is on memory node 1 is refused in words that name the start commit's owner, whose arena
-    /// stands on node 0 whatever its CPU. A pair on node 0, and one whose host states no node, are planned with the arena
-    /// there.
+    /// A CPU pair that states memory node 1 for the owner's CPU is refused in words that name the start commit's owner, whose
+    /// arena stands on node 0 whatever its CPU. A pair on node 0, and one whose host states no node, are planned with the
+    /// arena there. Of the second nothing says where its CPU lies.
     #[test]
     fn a_plan_refuses_an_owner_s_cpu_on_another_node_than_0() {
         let shape = small(24, &[(48, 241_011)], RECORD).unwrap();

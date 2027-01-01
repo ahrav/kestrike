@@ -197,7 +197,9 @@ pub(super) struct Stated {
 pub(super) struct Journal {
     /// Where the tenure took them, in the word of the caller's record.
     pub(super) from: &'static str,
-    /// The nanoseconds that an open block gathers records before the log seals it.
+    /// The nanoseconds of the setting by which the log seals an open block. A block can be sealed sooner, by a call that asks
+    /// it, and it can stay open longer, behind sealed blocks that wait or by the log's pace. So this is a setting and no
+    /// reading of how long a block gathered records.
     pub(super) gathers_ns: u64,
     /// The nanoseconds that the log's pace can hold an open block back, and `None` on a tree whose log has no pace.
     pub(super) rest_ns: Option<u64>,
@@ -236,8 +238,10 @@ pub(super) struct Host {
     /// The pools of this owner's arena. In this tree it stands on the node of the shape's owner CPU. In the start commit's
     /// tree it stands on node 0 whatever that CPU, as that tree's own arena does.
     pub(super) arena: ValidatedBufferConfig,
-    /// This owner's endpoint for one client. Its places for live PUTs are the host's, and what a caller keeps in flight is
-    /// the shape's concurrency, which is no member of it.
+    /// This owner's endpoint for one client. Its places for live PUTs are the host's. What the front of a plan keeps in
+    /// flight at most is the shape's concurrency, which is no member of it, and a case can give a front another limit. Its
+    /// maintenance work is counted from the least of the storage that the host's plan makes, and not from the least of the
+    /// tenure's own storage ([`Plan::storage`]), which can be another.
     pub(super) owner: OwnerConfig,
     /// The endpoint's places for live PUTs.
     pub(super) places: Places,
@@ -411,7 +415,9 @@ impl Plan {
         }
     }
 
-    /// The arena of a rig for this plan, on `platform`: a case's on a heap and a device's on huge pages.
+    /// The arena of a rig for this plan, on `platform`: a case's on a heap and a device's on huge pages. The plan asks for
+    /// memory nodes and a page size, and the platform alone can give them: a heap takes the same configuration and binds
+    /// nothing.
     ///
     /// # Errors
     ///

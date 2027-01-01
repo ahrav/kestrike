@@ -7,8 +7,9 @@
 //! the pass, its encode on the recovery helpers and its Publish on the lane are the duties' own. `sizing` plans that
 //! tenure's layout, storage and policy for a workload's population, sizes and concurrency, over the owner that the module's
 //! tree deploys for the kind at the rates that its caller states: that owner's attach, arena and endpoint. `client` is the
-//! product's wire client over the owner's memory link, with a flight for each of the workload's concurrent requests, and
-//! `front` plays a tape's rows through it at their intended times, or a load's in a closed loop. Both live on the
+//! product's wire client over the owner's memory link, with a flight for each request that a front lets stand at once, and
+//! `front` starts a tape's rows through it from their intended times on, or a load's in a closed loop. A row that falls due
+//! while every flight is taken starts behind its intended time, with its wait inside its sample. Both live on the
 //! owner's thread, where the watch steps the front in each of its two calls a serving turn. The module holds no timed span
 //! of a measure.
 //!

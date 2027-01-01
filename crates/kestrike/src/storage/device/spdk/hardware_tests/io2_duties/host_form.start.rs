@@ -62,9 +62,8 @@ where
 /// The endpoint is the fixture's for one client with a place for each request that the shape keeps in flight, a GET or a
 /// PUT. Every request slot is backed by a read's record and buffers, which this owner asks of all its slots, and the slots
 /// beside the PUTs are the reserve for GETs. The slots stay within the request table's bound, which is the wire's as well.
-/// The reply ring holds at least one entry for each slot, which suffices since the floor of the owner's start counts no
-/// more than the PUTs, the parked GETs and the GETs waiting on reads of one peer, each of which holds one of that peer's
-/// request slots.
+/// The reply ring holds one entry for each slot, or the fixture's own count where that is more. That is the form's choice: the
+/// start of this owner asks for a ring that is not empty and holds it to no count of requests.
 ///
 /// The load of `shape` is one request at the least, which [`Plan::over`](super::sizing::Plan::over) holds ahead of this call:
 /// a load of none would leave the packet pool the batch alone, all of it kept from data.
