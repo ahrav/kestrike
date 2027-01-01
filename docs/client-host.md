@@ -613,8 +613,9 @@ What a caller can count on from an INVALIDATE that the owner acknowledged:
   touches the four makes the page hold one interval from their lowest
   version to their highest, which keeps out the versions between them too.
   A coverage page is written saturated where one more entry would take it past
-  its largest size, or where the store refuses it for its size. A page at just that
-  size is not saturated and still takes PUTs of the keys that no INVALIDATE named.
+  its largest size, or where the store refuses it for its size. Just that size does not
+  by itself saturate a page: an unsaturated page of it still takes PUTs of the keys
+  that no INVALIDATE named.
   A saturated page holds for every key on it, those keys among them: from then on
   the owner takes no PUT of any of
   them, and from its next restart or a standby's takeover on each of them
