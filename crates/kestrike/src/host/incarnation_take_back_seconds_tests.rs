@@ -291,26 +291,30 @@ impl Seconds {
 
     /// The start of A that falls on this second. The first behind the take-back meets Reservation Conflict at its
     /// own preempt, behind its bump, unless A's connect refuses from the take-back on. A start on a second of
-    /// `answers` serves, says that it serves one second on, and ends in a fault behind the last of them. Each other
-    /// start meets an attach error at its connect, writes no bump and holds within its second. The next follows the
-    /// supervisor's backoff, which doubles from [`BACKOFF_US`] to [`BACKOFF_CAP_US`] and begins again behind a
-    /// tenure that served.
+    /// `answers` serves, says that it serves one second on, and publishes up to the last of them, where a serving turn
+    /// ends it in [`fault`]. Each other start meets an attach error at its connect, writes no bump and holds within
+    /// its second. The next follows the supervisor's backoff, which doubles from [`BACKOFF_US`] to
+    /// [`BACKOFF_CAP_US`] and begins again behind a tenure that served, and carries the label of the exit ahead of it.
     fn start(&mut self) {
         let Some(due) = self.next.take_if(|due| due.at == self.at) else {
             return;
         };
         let (at, run, from) = (due.at, due.run + 1, road(&self.world.store));
         if self.laid.answers.contains(&at) {
-            let (ends, statuses) = comes_up(&self.world, Begins::under(due.ended));
+            let begins = Begins {
+                exit: Some(fault()),
+                ..Begins::under(due.ended)
+            };
+            let (ends, statuses) = comes_up(&self.world, begins);
             let end = self.laid.answers.end;
             self.feed.run(&statuses, due.run, (at, at + 1), end - 1);
-            self.served = Some((at, ends));
             self.next = Some(Due {
                 at: end + BACKOFF_US / STATUS_US,
                 backoff: BACKOFF_US,
                 run,
-                ended: Label::Fault,
+                ended: Label::from(&ends.exit),
             });
+            self.served = Some((at, ends));
             return;
         }
         let bumps = due.run == RERUN && self.laid.refused.is_none();
@@ -326,6 +330,7 @@ impl Seconds {
             ..Begins::under(due.ended)
         };
         let (ends, statuses) = comes_up(&self.world, begins);
+        let ended = Label::from(&ends.exit);
         let attempts = from.2 + u32::from(bumps);
         let recovery = target(a_host(), attempts);
         let to: Road = (a_host(), from.1, attempts);
@@ -336,7 +341,7 @@ impl Seconds {
             at: at + 1 + due.backoff / STATUS_US,
             backoff: (2 * due.backoff).min(BACKOFF_CAP_US),
             run,
-            ended: Label::Held,
+            ended,
         });
     }
 
@@ -590,6 +595,11 @@ fn changes<T: PartialEq>(read: &[Second], of: impl Fn(&Second) -> T) -> Vec<(u64
     changes
 }
 
+/// The exit in which a serving turn ends the tenure of A's start that serves.
+fn fault() -> Exit {
+    Exit::Fault("a fault of a serving turn".to_owned())
+}
+
 /// The first second on which B's agent sent a nomination.
 fn nominated(read: &[Second]) -> Option<u64> {
     let sent = read.iter().find(|second| second.nominates);
@@ -693,11 +703,12 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
 /// A's agent reads its take-back ahead of A's next start and marks the shard. A's starts then refuse their connect
 /// from 18 to 80, nine starts over 62 seconds and so past one restart grace, and the next start serves. A's host
 /// reads healthy from the sync that names it owner again to that tenure's first serving status and through the
-/// tenure, and B's agent nominates nobody in that time. The mark ends with the tenure ("The takeover mark" of the
-/// runbook `RB-blocker.md`), so a hold behind it turns the bit and B's agent nominates.
+/// tenure, and B's agent nominates nobody in that time. The mark ends at that first serving status ("The takeover
+/// mark" of the runbook `RB-blocker.md`), which the hold behind the tenure shows: it turns the bit, and B's agent
+/// nominates.
 ///
 /// The inputs are those of the case of the late read, less the fence: no second fences A, so B takes nothing over.
-/// A's connect is answered from 81 to 95, and a fault ends the tenure behind 95.
+/// A's connect is answered from 81 to 95. A serving turn returns a fault, and the tenure's last status falls on 95.
 ///
 /// The seconds that the case asserts, by the rules that state them:
 ///
@@ -705,8 +716,8 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_keeps_the_shard_and_th
 ///   beside the entry of the hold (HELD-RESTART-LATCH in `host::agent`), and the row fires at the third in a row.
 /// - 89, the start that serves: the supervisor's backoff of 8 seconds stands behind the hold of 80.
 /// - 91, the first report with the owner's entry. The start says that it serves on 90 and holds an entry from 91 on.
-/// - 99, the bit falls. The start of 97 holds under the exit label of the fault, which its `Starting` row keeps, and
-///   the start of 99 carries the exit label `held` (HOST-HEALTH in `host::agent`).
+/// - 99, the bit falls. The start of 97 holds under the exit label that the product gives the tenure's fault, which
+///   its `Starting` row keeps, and the start of 99 carries the exit label `held` (HOST-HEALTH in `host::agent`).
 /// - 105, B's agent nominates, six seconds behind the bit as in the case of the late read.
 ///
 /// The control plants the mark out of the agent's reading, over the same timeline. The bit falls with the first start
@@ -731,7 +742,10 @@ fn a_host_that_reads_its_take_back_ahead_of_the_next_bump_stays_healthy_over_its
     let first = nominated(&read);
     assert_eq!(first, Some(105), "the first nomination of B's agent");
     let beside: Road = (a_host(), Some(b_host()), 8);
-    let serves = Ends::serves(beside, RecoveryKind::Restart, Label::Held);
+    let serves = Ends {
+        exit: fault(),
+        ..Ends::serves(beside, RecoveryKind::Restart, Label::Held)
+    };
     assert_eq!(left.served, Some((89, serves)), "the start that serves");
     let sealed = Sealed {
         at: (2..=10).map(|period| 1 + 10 * period).collect(),

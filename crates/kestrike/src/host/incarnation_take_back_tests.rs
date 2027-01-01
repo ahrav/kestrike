@@ -368,6 +368,8 @@ fn conflict() -> DeviceStatus {
 struct Begins {
     /// The exit label of the volume's last end.
     ended: Label,
+    /// The exit that the first serving turn with an entry returns, in the place of the stop.
+    exit: Option<Exit>,
     /// The attach error the connect returns in the driver's place.
     refused: Option<SpdkAttachError>,
     /// Runs in the connect, behind a restart's first record reads and ahead of its bump.
@@ -380,6 +382,7 @@ impl Begins {
     fn under(ended: Label) -> Self {
         Self {
             ended,
+            exit: None,
             refused: None,
             connecting: Box::new(|| {}),
             reading: Box::new(|_, _, _| {}),
@@ -402,6 +405,7 @@ fn comes_up(world: &World, begins: Begins) -> (Ends, Vec<Status>) {
             false => *inputs().holder(),
         },
         entered: true,
+        exit: begins.exit,
         ended: Some(begins.ended),
         refused: begins.refused,
         connecting: begins.connecting,
