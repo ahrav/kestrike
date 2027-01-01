@@ -207,6 +207,8 @@ fn a_run_that_sets_a_variable_which_the_entry_takes_no_value_of_is_refused() {
 
 /// The entry admits the volume whose serial the caller named. Another volume's serial refuses the run inside the
 /// admission's probe, ahead of the identity record: the directory holds the two locks and nothing that states a run.
+/// The probe is the entry's own, the one that the command hands the admission, so a command that probes with no serial
+/// fails here.
 #[test]
 fn a_volume_of_another_serial_than_the_caller_named_is_refused_ahead_of_the_run_s_identity() {
     let another = format!(

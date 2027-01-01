@@ -222,8 +222,9 @@ impl Spanned {
     /// its samples file with the phase that holds the span, the digest of the judge's whole output, the judge's name of the
     /// measure whose line the run took from the judge's output, with that line, its share with what bounds it, its requests
     /// by their ends, the load
-    /// ahead of it, and the owner's report at both of its ends. A span with no bound states what its reads show, and no
-    /// share. It holds no line under the judge's own id, which is a sealed row's. `judged` is what the judge's run gave,
+    /// ahead of it, and the owner's report at both of its ends. A span with no bound states what its reads show: no share
+    /// by the bound, and the share that the storage's answers showed where it asked.
+    /// It holds no line under the judge's own id, which is a sealed row's. `judged` is what the judge's run gave,
     /// its lines or the text of its refusal, and none where no judge ran. The counts stand here whatever kept the row
     /// back. `selected` says that the span stands and the judge gave its row's line, so that the run chose to print it. The
     /// record is written ahead of its own seal and of every line's delivery, and says nothing of either.

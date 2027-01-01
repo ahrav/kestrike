@@ -128,7 +128,8 @@ It takes that text's variables with these differences:
   Each variable of that text that this entry takes no value of is refused, and the refusal's last line lists them:
   the entry runs a shape and a load of its own and has no phases, on an owner that states no rate.
   KESTRIKE_CELL_CLASS takes every class of that text but characterization, which is the raw volume's.
-A run zeroes the volume's metadata, loads the workload's population through the owner's own datagram path, and times
+A run zeroes the prefix of the volume in which the cell's shape lays its metadata, with its root slots, and erases no
+other part of it. It loads the workload's population through the owner's own datagram path, and times
 the tape's steady gets of loaded keys against an owner whose duties run capture passes back to back. It prints one
 line of a measure, io2.hit-latency-p99-duties-capture, with the lines LOAD and SHOWN ahead of it and one line SPAN
 behind it, or none of the four. LOAD states the time between the two marks of the load's phase in the samples file,
@@ -638,7 +639,11 @@ fn free_pages() -> Option<u64> {
     (plain && digits).then(|| count.parse().ok()).flatten()
 }
 
-/// Holds each line of the run, and each line that SPDK and DPDK log, until the run returns.
+/// Runs the measure with the lines that it says on the error stream queued, and with SPDK's and DPDK's logs held where
+/// the hold of them is granted, and writes those when the run returns. The queue is of what the run says of itself: its
+/// lines of a measure and its `RECORD` go to standard output as the run ends, ahead of that, and through no queue. The
+/// hold of the native logs can be refused, and a buffer of it that is full takes no further line, so no line of a log
+/// is promised.
 fn command(var: Var<'_>) -> i32 {
     // SAFETY: The installing thread has exclusive access to SPDK's log callback and DPDK's log stream during callback
     // installation.

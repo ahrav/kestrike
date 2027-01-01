@@ -40,11 +40,13 @@ use crate::storage::ReservationLimits;
 use crate::storage::gate_fixture::own;
 use crate::storage::warm_cycle::Rig;
 
-/// The least time between two unit writes of a pass of the measure, which is the plan's own. A checkpoint of the
-/// workload's 600,000 objects takes 14,636 units of up to 41 entries each, so a pass lasts at least 1.46 seconds. By the
-/// pace alone a span of 300 seconds holds up to 206 namings, and its bound comes to 93.1 percent, under the share that a
-/// row asks. On a volume each unit is written and read back beside the pace, so a pass lasts longer and the bound is
-/// higher. The first run on the cell shows it.
+/// The least time between two unit writes of a pass of the measure, which the plan is configured with: a setting, and no
+/// reading of a run. A checkpoint of the workload's 600,000 objects takes 14,636 units of up to 41 entries each, so by
+/// the pace alone a pass lasts at least 1.46 seconds, a span of 300 seconds holds up to 206 namings, and its bound comes
+/// to 93.1 percent, under the share that a row asks. The pace sets a least time between two writes and predicts no bound
+/// of a run on a volume. There a unit's write and read-back lengthen a pass, which takes gaps off what the bound
+/// subtracts, while longer turns add to it, and a stretch with no pass seen that outlasts a gap leaves the span no
+/// bound. A hit span prints its row by the storage's own word, whatever its bound reads.
 pub(super) const PACED_UNIT_NS: u64 = 100_000;
 
 /// The name of the host-local record in a state directory. The binder keeps its constant private.
