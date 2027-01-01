@@ -16,7 +16,9 @@ use crate::failover::detect::beat::{self, BeatError, BeatKey};
 use crate::failover::detect::host::{Revalidated, WatchBounds, WatchRefusal};
 use crate::failover::detect::{DetectBounds, Failure, Liveness};
 use crate::failover::reconcile::StandbyGate;
-use crate::failover::records::{CoveragePage, ERA, Host, NamedCheckpoint, ShardRecord, VolumeId};
+use crate::failover::records::{
+    CoveragePage, ERA, Host, NamedCheckpoint, RecordedPair, ShardRecord, VolumeId,
+};
 use crate::failover::report::alarm_tests::fired_on_parts;
 use crate::failover::report::status::ZonePart;
 use crate::failover::report::{
@@ -865,8 +867,9 @@ fn anybody_serves(survey: &Survey) -> bool {
 struct TakenBack {
     walk: Walk,
     first: Host,
-    second: Host,
     third: Host,
+    /// The pair of the second owner as the volume record held it beside the first.
+    pair: RecordedPair,
     /// The loop's first tick behind the takeover of `first`.
     last_us: u64,
 }
@@ -878,7 +881,9 @@ struct TakenBack {
 /// `host::agent`). Behind a later start's bump that first read would stand two attempts above it, with no mark.
 ///
 /// `second` takes no place as a standby from then on: the fence ended its attach, and no owner serves behind the
-/// transfer, so no owner's Report shows its key absent and its ended pair stays recorded (ENDED-NEVER-RETIRES).
+/// transfer, so no owner's Report shows its key absent and its ended pair stays recorded (ENDED-NEVER-RETIRES). The
+/// fixture's drop of ended pairs reads that the owner's instance runs and not that it serves, so the walk turns it off:
+/// that the pair stays is a premise of the walk and no result of it.
 /// Placement beside `first` admits `second` and `third` alone.
 fn taken_back() -> TakenBack {
     let mut walk = Walk::new(0).opened();
@@ -903,6 +908,9 @@ fn taken_back() -> TakenBack {
     let other = host(6);
     walk.cell.drain(other);
     walk.cell.drops = false;
+    let held = walk.cell.volume(1);
+    let recorded = held.pairs.iter().find(|recorded| recorded.host == second);
+    let pair = *recorded.expect("the standby's enrolled pair");
     walk.hand_off();
     while walk.moves.len() < 2 {
         let handed = walk.moves[0].at;
@@ -930,16 +938,15 @@ fn taken_back() -> TakenBack {
     TakenBack {
         walk,
         first,
-        second,
         third,
+        pair,
         last_us,
     }
 }
 
-/// The hosts whose recorded pair pins an ended attach.
-fn pinned(walk: &Walk) -> Vec<Host> {
-    let held = walk.cell.volume(1);
-    held.ended_pairs().map(|recorded| recorded.host).collect()
+/// The recorded pairs that pin an ended attach.
+fn pinned(walk: &Walk) -> Vec<RecordedPair> {
+    walk.cell.volume(1).ended_pairs().copied().collect()
 }
 
 /// A new loop beside the agents of [`taken_back`], read to the end of the hour behind the return.
@@ -956,7 +963,7 @@ struct NewLoop {
 fn new_loop(unread: bool) -> NewLoop {
     let mut back = taken_back();
     let end = back.last_us + HOUR;
-    let (first, second, third) = (back.first, back.second, back.third);
+    let (first, third, pair) = (back.first, back.third, back.pair);
     let walk = &mut back.walk;
     walk.cell.restart();
     let mut acts = Vec::new();
@@ -991,7 +998,7 @@ fn new_loop(unread: bool) -> NewLoop {
         assert_eq!(named, (protected, first, Some(third)), "at {at}");
         let shows = (shown(walk, &survey, third), anybody_serves(&survey));
         assert_eq!(shows, (WAITS, false), "at {at}");
-        assert_eq!(pinned(walk), [second], "at {at}");
+        assert_eq!(pinned(walk), [pair], "at {at}");
     }
     let last = |walk: &mut Walk| {
         walk.tick();
@@ -1032,8 +1039,8 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
     let TakenBack {
         mut walk,
         first,
-        second,
         third,
+        pair,
         last_us,
     } = taken_back();
     let moves = walk.moves.clone();
@@ -1061,7 +1068,7 @@ fn a_former_owner_s_stopped_take_back_gets_no_standby_and_one_that_a_new_loop_na
         assert_eq!(held, (BOUND, moved, false), "at {at}");
         let named = (read.owner, read.standby, slot_host(&walk.cell, 1));
         assert_eq!(named, (first, None, None), "at {at}");
-        assert_eq!(pinned(&walk), [second], "at {at}");
+        assert_eq!(pinned(&walk), [pair], "at {at}");
     }
     assert_eq!(walk.moves, moves);
     assert!(walk.served.iter().all(|&(at, _)| at < last_us));
