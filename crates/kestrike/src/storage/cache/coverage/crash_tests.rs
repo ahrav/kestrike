@@ -2612,6 +2612,11 @@ fn a_reread_at_the_known_version_that_equals_the_known_page_is_taken() {
 /// successor rule over the known one. A client with no mark of the page carries the next write and its re-read. The
 /// reply shows the regression to [`Fencing::shown`] and answers it when applied; the fencing keeps its known read
 /// and withdraws, and no write follows the re-read.
+///
+/// A reply of an obsolete step shows nothing, whatever page it holds. Ahead of the repeat the tenure re-reads the
+/// committed page and keeps the reply unapplied. Behind the repeat that saved reply and the awaited one hold one
+/// read, below the known version, while a re-read of the page is in flight: the awaited reply shows the regression
+/// and the saved one none, since its page was the known one when its step was asked.
 #[test]
 fn a_reread_of_the_known_page_below_the_version_of_an_acknowledged_write_withdraws_as_a_regression()
 {
@@ -2626,6 +2631,12 @@ fn a_reread_of_the_known_page_below_the_version_of_an_acknowledged_write_withdra
             "{road}"
         );
         let committed = fencing.known(0).cloned().unwrap();
+        let obsolete = fencing.cover_reread(0).unwrap().unwrap().run(&mut client);
+        assert!(
+            matches!(&obsolete.answer, Answer::Reread { read: Ok(read), .. } if *read == committed),
+            "{road}: premise, the saved reply holds the committed read: {:?}",
+            obsolete.answer
+        );
         store.schedule(Arm::LostWrite);
         assert_eq!(
             fencing.cover_page(&mut client, &[covered]),
@@ -2654,9 +2665,9 @@ fn a_reread_of_the_known_page_below_the_version_of_an_acknowledged_write_withdra
             reply.answer
         );
         assert_eq!(
-            fencing.shown(&reply),
-            Some(regressed()),
-            "{road}: as evidence"
+            (fencing.shown(&reply), fencing.shown(&obsolete)),
+            (Some(regressed()), None),
+            "{road}: as evidence, the awaited reply and the saved one of an obsolete step"
         );
         assert_eq!(
             fencing.cover_end(reply).err(),
