@@ -661,6 +661,105 @@ fn two_invalidates_of_one_key_that_stay_apart_in_one_acknowledgment_are_refused(
     });
 }
 
+/// The history of a fill that C's crash finds out of C's index. C publishes the member through its journal, and a
+/// capture pass and C's rounds bring the fill's record below the log's durable prefix. C holds an INVALIDATE of the
+/// member, which takes the entry out of C's index, and is lost with the INVALIDATE unacknowledged: no page write
+/// covers the member. Where `sealed`, a second capture pass and C's rounds bring the removal's record to the media
+/// ahead of the loss. The crash's join ([`World::join_durable`]) then runs over C's journaled fills as the fleet's
+/// crash runs it. D loads warm, under the replay's standing plant `DropInserts` where `dropped`, and reads every
+/// object. Returns the world, the entries that D's load installed and omitted, and the objects that D served.
+fn crashed_behind_a_held_invalidate(sealed: bool, dropped: bool) -> (World, (u64, u64), Vec<u8>) {
+    use crate::storage::{DELTA_REPLAY_PLANT, DeltaReplayPlant};
+    let mut world = World::new(4, false);
+    serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
+        assert!(
+            serving.open_suffix(&world.records),
+            "premise: C's suffix opens"
+        );
+        assert!(
+            serving.fill(world, MEMBER),
+            "premise: the owner publishes the member"
+        );
+        serving.capture_pass();
+        serving.run_until_quiet();
+        assert_eq!(
+            super::hold(serving, MEMBER),
+            Ok(true),
+            "premise: the held INVALIDATE takes the member out of C's index"
+        );
+        if sealed {
+            serving.capture_pass();
+            serving.run_until_quiet();
+        }
+        assert_eq!(
+            removal_on_media(world, serving, MEMBER),
+            sealed,
+            "premise: the removal's record is on the media only behind the second pass"
+        );
+        let durable = (serving.storage).with_suffix(|log| log.durable());
+        let durable = durable.expect("premise: the tenure's suffix log");
+        let fills = world.journaled_fills(serving);
+        let below = |fill: &Journaled| fill.n == MEMBER && fill.lsn < durable && !fill.held;
+        assert!(
+            fills.iter().any(below),
+            "premise: the fill's record lies below the durable prefix, and C no longer holds the fill"
+        );
+        world.join_durable(&fills, durable);
+    });
+    world.designate_fresh();
+    let plant = dropped.then_some(DeltaReplayPlant::DropInserts);
+    DELTA_REPLAY_PLANT.with(|planted| planted.set(plant));
+    let (load, served) = serve_taken(&mut world, d_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: D loads warm");
+        let warm = serving.owner.recovery_report().warm;
+        ((warm.installed, warm.omitted), serving.read_all(world))
+    });
+    DELTA_REPLAY_PLANT.with(|planted| planted.set(None));
+    (world, load, served)
+}
+
+/// The members and the served members of D's account in `world`'s history, which passes.
+fn successor_of(world: &World) -> (u32, u32) {
+    let accounts = world.judged();
+    let accounts = accounts.unwrap_or_else(|verdict| panic!("{verdict:?}"));
+    let [_, successor] = accounts.as_slice() else {
+        panic!("one account for C and one for D: {accounts:?}");
+    };
+    (successor.members, successor.served)
+}
+
+/// A crash joins a journaled fill that its tenure no longer holds resident. The journal holds the fill's insert and
+/// no record of its removal, so D's replay installs the member, D serves it, and the history passes with the member
+/// among D's five. A join that asks the crashed tenure's index for the fill leaves it out, and D's rightful restore
+/// then fails as one of an entry that the cut never captured.
+#[test]
+fn a_crash_joins_a_journaled_fill_that_a_held_invalidate_took_out_of_the_index() {
+    let (world, load, served) = crashed_behind_a_held_invalidate(false, false);
+    assert_eq!((load, served), ((5, 0), vec![1, 2, 3, 4, MEMBER]));
+    assert_eq!(successor_of(&world), (5, 5));
+}
+
+/// The control of that join: D's replay drops the fill's insert (the replay's standing plant `DropInserts`), so D
+/// loads the four seeded entries and misses the member, and the history fails as the loss of a retained entry. Under
+/// a join that leaves the fill out, no capture names the member and the same loss passes with four members.
+#[test]
+fn control_a_replay_that_drops_a_fill_that_the_crash_found_out_of_the_index_fails_as_a_loss() {
+    let (world, load, served) = crashed_behind_a_held_invalidate(false, true);
+    assert_eq!((load, served), ((4, 0), vec![1, 2, 3, 4]));
+    let lost = "a retained entry outside every damage set was lost on host loss";
+    assert_eq!(violated(world.judged()), (Obligation::Restart, lost));
+}
+
+/// Where the media hold the record of the fill's removal, the crash leaves the fill out: D's load applies the
+/// removal, D misses the member, and the history passes with the four seeded members.
+#[test]
+fn a_crash_leaves_out_a_journaled_fill_whose_removal_s_record_is_on_the_media() {
+    let (world, load, served) = crashed_behind_a_held_invalidate(true, false);
+    assert_eq!((load, served), ((4, 0), vec![1, 2, 3, 4]));
+    assert_eq!(successor_of(&world), (4, 4));
+}
+
 /// The INVALIDATEs held ahead of one run of the page writes, at most.
 const BATCH: usize = 64;
 

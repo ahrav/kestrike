@@ -227,11 +227,15 @@ struct Journaled {
     /// The label and the version that the fill published.
     label: Label,
     version: u64,
-    /// The LSN of the block that holds the last byte of the fill's record (`SuffixLog::last_block` read behind the
-    /// publication).
+    /// The first LSN of the tenure's suffix, and the LSN of the block that holds the last byte of the fill's record
+    /// (`SuffixLog::recorded` and `SuffixLog::last_block`, read behind the publication).
+    start: u64,
     lsn: u64,
     /// The payload unit of the fill's slot, read behind the publication.
     unit: u32,
+    /// Whether the tenure holds the fill resident: at its publication it does, and the tenure's end reads it again
+    /// ([`World::journaled_fills`]).
+    held: bool,
 }
 
 /// One recorded event of a shard's history.
@@ -1864,15 +1868,42 @@ impl World {
         });
     }
 
-    /// Each fill that `serving`'s tenure published through its suffix log and holds resident
-    /// ([`World::journaled`]), on the payload unit that the tenure holds it on.
+    /// Each fill that `serving`'s tenure published through its suffix log ([`World::journaled`]), with whether the
+    /// tenure still holds it resident, and then on the payload unit that the tenure holds it on.
     fn journaled_fills(&self, serving: &Serving<'_>) -> Vec<Journaled> {
         let own = (self.journaled.iter()).filter(|fill| fill.tenure == serving.tenure);
-        own.filter_map(|&fill| {
-            let unit = Self::fill_unit(serving, fill.n)?;
-            Some(Journaled { unit, ..fill })
+        own.map(|&fill| {
+            let unit = Self::fill_unit(serving, fill.n);
+            Journaled {
+                unit: unit.unwrap_or(fill.unit),
+                held: unit.is_some(),
+                ..fill
+            }
         })
         .collect()
+    }
+
+    /// Whether `fill`'s tenure acknowledged, behind the fill's publication, an INVALIDATE that covers the fill: one
+    /// by key, or one by an interval that holds the fill's version. The rows of that INVALIDATE then judge the fill.
+    fn acknowledged_over(&self, fill: &Journaled) -> bool {
+        let tenure = Some(fill.tenure);
+        let own = |event: &Event| matches!(event, Event::Publish { n, label, tenure: by } if (*n, *label, *by) == (fill.n, fill.label, tenure));
+        let Some(published) = self.events.iter().rposition(own) else {
+            return false;
+        };
+        self.events[published..].iter().any(|event| match event {
+            Event::Invalidate { n, tenure: by } => (*n, *by) == (fill.n, tenure),
+            Event::InvalidateInterval {
+                n,
+                tenure: by,
+                interval,
+                ..
+            } => {
+                let holds = fill.version == 0 || interval.contains(CacheVersion(fill.version));
+                (*n, *by) == (fill.n, tenure) && holds
+            }
+            _ => false,
+        })
     }
 
     /// Joins each fill of `fills` ([`World::journaled_fills`]) whose record lies below `durable`, the durable
@@ -1886,6 +1917,10 @@ impl World {
     /// replay from a fill: as the loss of the whole volume, or on a block of the journal, behind whose hole a load
     /// installs no insert. A damage row on any other unit holds nothing back. The fill's own payload unit is the unit
     /// of its capture, so the oracle's damage sets excuse a fill whose payload was damaged.
+    ///
+    /// A fill that its tenure no longer holds resident joins as well, since the journal still holds its insert,
+    /// unless the tenure acknowledged an INVALIDATE over it ([`World::acknowledged_over`]) or the media hold the
+    /// record of its removal whole below `durable` ([`World::removal_landed`]).
     fn join_durable(&mut self, fills: &[Journaled], durable: u64) {
         use crate::storage::warm_sim::{block_unit, region};
         let named = self.checkpoint_named();
@@ -1915,7 +1950,17 @@ impl World {
                 } => (*n, *label, units.1, *under) == (fill.n, fill.label, fill.unit, cut),
                 _ => false,
             };
-            if !self.events.iter().any(held) {
+            if self.events.iter().any(held) {
+                continue;
+            }
+            // A fill that left its tenure's index is still replayed unless the INVALIDATE that took it out was
+            // acknowledged over it, or the media hold the record of its removal below the same durable prefix.
+            let session = (fill.tenure.g << 32) | fill.tenure.a;
+            let gone = || {
+                self.acknowledged_over(fill)
+                    || self.removal_landed(session, fill.start..durable, fill.n)
+            };
+            if fill.held || !gone() {
                 self.join_label((fill.n, fill.label, fill.version), fill.unit, cut);
             }
         }
@@ -2493,8 +2538,10 @@ fn a_crash_joins_a_fill_of_a_later_label_beside_the_seeded_capture_of_its_object
             n: 1,
             label,
             version: 1,
+            start: 0,
             lsn: 0,
             unit,
+            held: true,
         };
         world.join_durable(&[fill], 1);
         world.events.push(Event::Activate { tenure: d, cut });
@@ -2567,8 +2614,10 @@ fn a_crash_joins_a_fill_behind_damage_that_its_replay_does_not_meet() {
             n,
             label,
             version: 0,
+            start: 0,
             lsn: 0,
             unit,
+            held: true,
         };
         let before = world.events.len();
         world.join_durable(&[fill], 1);
@@ -3957,8 +4006,11 @@ impl<'w> Serving<'w> {
         }
         world.note_version(n, label, version);
         let tenure = Some(self.tenure);
-        let journal = (self.storage).with_suffix(|log| log.is_open().then(|| log.last_block()));
-        if let Ok(Some(lsn)) = journal {
+        let journal = (self.storage).with_suffix(|log| {
+            log.is_open()
+                .then(|| (log.recorded().start, log.last_block()))
+        });
+        if let Ok(Some((start, lsn))) = journal {
             let unit = World::fill_unit(self, n);
             let unit = unit.expect("premise: a published fill is resident behind its publication");
             world.journaled.push(Journaled {
@@ -3966,8 +4018,10 @@ impl<'w> Serving<'w> {
                 n,
                 label,
                 version,
+                start,
                 lsn,
                 unit,
+                held: true,
             });
         }
         world.events.push(Event::Publish { n, label, tenure });
