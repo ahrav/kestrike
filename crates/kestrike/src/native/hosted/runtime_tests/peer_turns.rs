@@ -71,7 +71,7 @@ fn the_count_of_turns_adds_one_a_turn_through_an_activation_and_stands_behind_th
     assert_eq!(kept.counters().poll_turns, ended, "and it stands");
 }
 
-/// A TURN'S LENGTH ENDS AT ITS RETURN, over the serving loop, and ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE. The gate stands behind a turn's return, where the loop makes the port's owed reclaim, its look at the port and the cases' hook, and the thread's wait stands behind the gate. With the session up, no request and an idle sleep of 100 milliseconds, the turn at the gate asks a wait of at least 50 milliseconds, which the case reads there as its premise.
+/// A TURN'S LENGTH ENDS AT ITS SECOND READING, over the serving loop, and ONE SNAPSHOT STATES THE COUNT AND THE LONGEST TURN FOR ONE RANGE. The gate stands behind a turn's return, where the loop makes the port's owed reclaim, its look at the port and the cases' hook, and the thread's wait stands behind the gate. With the session up, no request and an idle sleep of 100 milliseconds, the turn at the gate asks a wait of at least 50 milliseconds, which the case reads there as its premise.
 ///
 /// The case opens a span with the thread held at the gate, where the snapshot states no longest turn: no span stood open, and none of this span's turns is counted. It then holds each of three turns 40 milliseconds at the gate, behind that turn's return, and lets the thread wait and turn again. The snapshot behind them counts three turns more and states their longest turn, which reads under the 40 milliseconds of one hold: a turn's length leaves the hold out, and neither the time behind a turn's return nor the wait ahead of the next turn is a part of it. A length that ended where the thread enters its wait reads the 40 milliseconds or more, and one that ran to the next turn's time the wait as well. The ceiling is the hold itself and no tighter, so that a host that keeps the thread off its processor for some milliseconds inside a turn fails no right runtime; the case of a turn's two readings holds the length from below.
 ///
@@ -132,7 +132,7 @@ fn a_turn_s_length_ends_at_its_return_and_holds_no_time_at_the_gate_and_no_wait(
     );
 }
 
-/// A TURN'S LENGTH ENDS AT ITS RETURN, in the timer's own numbers: the body runs on the case's thread over the mock port, in the timer's scripted time, which moves 7 microseconds inside the one turn whose poll reads a reset of the port, 500 behind each turn's return, and nowhere else. A span opened behind the first turn counts three turns more, and its snapshot states a longest turn of exactly 7: the two readings of the one turn that the clock moved in, 7 apart, and nothing of the 500 behind any return.
+/// A TURN'S LENGTH ENDS AT ITS SECOND READING, in the timer's own numbers: the body runs on the case's thread over the mock port, in the timer's scripted time, which moves 7 microseconds inside the one turn whose poll reads a reset of the port, 500 behind each turn's return, and nowhere else. A span opened behind the first turn counts three turns more, and its snapshot states a longest turn of exactly 7: the two readings of the one turn that the clock moved in, 7 apart, and nothing of the 500 behind any return.
 ///
 /// A runtime that folded no length, or a zero for every turn, states none or 0; one whose length ran on to the turn's next drain, or began at the last turn's return, states 500 or more; and one that read the host's clock in the script's place states what the host took.
 #[cfg_attr(
