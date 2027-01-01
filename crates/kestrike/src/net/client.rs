@@ -240,7 +240,7 @@ pub struct PollReport {
     pub dropped: u32,
     /// Of `dropped`, frames the shard routes refused: response frames on a session whose tenure the route does not admit, and ownership frames for a shard the full table does not hold.
     pub unrouted: u32,
-    /// The transport took nothing of a send and failed nothing: the call returned `Ok(0)`, or the transport refused it as recovery due ([`DatagramError::RecoveryDue`]). The frames of that send stay due for the next poll.
+    /// The transport took nothing of a send and failed nothing: the call returned `Ok(0)`, or the transport refused it as recovery due ([`DatagramError::RecoveryDue`]). A frame of that send that stays due is offered again by a later poll that sends; a close makes no later offer.
     pub blocked: bool,
     /// The transport failed the receive or a send, or a frame failed to encode or tag; the error number of the last failure, when it had one.
     pub failed: Option<Option<i32>>,

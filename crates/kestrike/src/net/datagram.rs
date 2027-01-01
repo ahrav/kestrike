@@ -154,9 +154,9 @@ pub enum DatagramError {
     /// and can offer them again behind that reclaim: the answer states custody and promises no later send. An
     /// owner keeps the work that is still eligible for a retry it admits. The engine's client reads the answer
     /// as a call that took nothing, as it reads `Ok(0)`: a HELLO or a CONFIRM stays pending and spends no
-    /// bootstrap send, where a send that [`Failed`](Self::Failed) spends one, and a request's frame stays due
-    /// for the next poll that sends, a frame behind a prefix that an earlier call of the same poll took among
-    /// them. Only a send returns it.
+    /// bootstrap send, where a send that [`Failed`](Self::Failed) spends one, and a request's frame that stays
+    /// due is offered again by a later poll that sends, a frame behind a prefix that an earlier call of the same
+    /// poll took among them. Only a send returns it.
     RecoveryDue,
 }
 
