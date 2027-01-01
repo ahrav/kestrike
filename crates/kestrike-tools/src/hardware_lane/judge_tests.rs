@@ -3399,16 +3399,6 @@ fn a_log_that_holds_another_attempt_s_start_alone_credits_no_pair() {
     );
 }
 
-/// The judge's reason for the receipt `receipt` of the role `role`, whose log holds `end` events
-/// of the role `other` that do not equal each other.
-fn ended_twice(role: &str, receipt: &Path, other: &str) -> String {
-    let log = shown(&log_beside(receipt));
-    format!(
-        "role {role} uncredited by its run's files: the observer's log {log} holds more than one \
-         attempt: end events of role {other} that do not equal each other"
-    )
-}
-
 /// The event of the line `line` as a line of the log with the stamp the lane's observer gives
 /// an event: the host of the recorded run, the reading `reading` of the monotonic clock and a
 /// diagnostic wall reading of as many seconds. Two such lines of one event differ in their two
@@ -3463,8 +3453,9 @@ fn appended(log: &Path, lines: &[String]) {
 /// role's `end` event of the status 2 and no start and no exit event, so the log holds one exit
 /// event for each case and the files of each whole receipt leave no defect. The first sweep's
 /// owner beside the second sweep's client is refused, in both orders of the receipts, by the
-/// client's two `end` events, the first role in the order of the roles' names of which the log
-/// holds two that do not equal each other: no attempt ran both roles. With the client's standard
+/// client's `end` event of the status 2: the client's is the first role in the order of the roles'
+/// names of which the log holds an `end` event other than the one its receipt is held to, and
+/// no attempt ran both roles. With the client's standard
 /// error transcript gone, the client's own defect is the whole line: the owner's receipt is
 /// then the one whose files leave no defect, and a receipt alone is asked nothing of the log's
 /// `end` events. One run's whole pair credits with each role's `end` line written twice: an
@@ -3472,7 +3463,7 @@ fn appended(log: &Path, lines: &[String]) {
 /// was refused once ahead of its run, by the refusal's `end` event alone; where the client was
 /// refused twice, the two refusals equal in every member but their two clock readings; and
 /// where the log holds, behind the owner's own `end` event, one that equals it in every member
-/// but the two clock readings, by the owner's two. A judge that compares the exit and the start
+/// but the two clock readings, by that event. A judge that compares the exit and the start
 /// events alone credits the first pair and the last three; one that counts a role's `end` lines
 /// refuses the repeated lines; one that passes over an `end` event of another status than 0
 /// credits beside each refusal; one that compares the `end` events of a role by their status
@@ -3493,8 +3484,8 @@ fn end_events_of_two_attempts_of_a_judged_role_credit_no_pair() {
     };
     let twice = |owner: &Path, client: &Path, role: &str| {
         let refused = refused_by(&[
-            ended_twice("client", client, role),
-            ended_twice("owner", owner, role),
+            ended_otherwise("client", client, role),
+            ended_otherwise("owner", owner, role),
         ]);
         [refused.clone(), refused]
     };
@@ -3763,6 +3754,53 @@ fn one_run_s_pair_keeps_its_credit_under_two_directories_whose_logs_differ() {
     assert_eq!(
         judged_over(&head, [&client, &owner]),
         credited,
+        "the client's receipt first"
+    );
+}
+
+/// The judge's reason for the receipt `receipt` of the role `role`, whose log holds an `end`
+/// event of the role `other` that does not equal the one that role's receipt is held to.
+fn ended_otherwise(role: &str, receipt: &Path, other: &str) -> String {
+    let log = shown(&log_beside(receipt));
+    format!(
+        "role {role} uncredited by its run's files: the observer's log {log} holds more than one \
+         attempt: an end event of role {other} other than the one its receipt is held to"
+    )
+}
+
+/// A role's `end` event is the lane's word for the role's run, and each log of a judgment holds
+/// the run's events. One run's pair under two artifacts directories credits. With the status of
+/// the owner's `end` event changed to 5 in the client's log alone, the owner's own log still
+/// ends the owner with 0, and the pair is refused in both orders of the receipts by one reason,
+/// the client's: its log holds an `end` event of the owner's role other than the one the
+/// owner's receipt is held to. A judge that compares the `end` events of a role within one log
+/// alone credits the pair, since each log holds one.
+#[test]
+fn a_peer_s_log_that_ends_a_judged_role_otherwise_credits_no_pair() {
+    let (_written, head, [[owner, _], [_, client]]) = laid_twice([pair(), pair()]);
+    let credited = (0, CREDITED.to_owned(), String::new());
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        credited,
+        "the two logs hold the same lines"
+    );
+    let log = log_beside(&client);
+    let events = planted_log(&log);
+    let ended =
+        |line: &&str| line.contains(r#""kind": "end""#) && line.contains(r#""role": "owner""#);
+    let ended = events.lines().find(ended).expect("the owner's end event");
+    let failed = ended.replacen(r#""status": 0"#, r#""status": 5"#, 1);
+    assert_ne!(failed, ended, "the end event holds the status 0");
+    fs::write(&log, events.replacen(ended, &failed, 1)).expect("the log is written");
+    let refused = refused_by(&[ended_otherwise("client", &client, "owner")]);
+    assert_eq!(
+        judged_over(&head, [&owner, &client]),
+        refused,
+        "the owner's end event of the status 5 in the client's log alone"
+    );
+    assert_eq!(
+        judged_over(&head, [&client, &owner]),
+        refused,
         "the client's receipt first"
     );
 }

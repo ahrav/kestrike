@@ -325,9 +325,11 @@ const OPTIONS: [Opt; 5] = [
 /// episode, profile, role and case of such a recorded event, another exit event that does not
 /// equal it, or a start event that does not equal the one the case records, or two start events
 /// that do not equal each other where it records none, as another attempt of the case
-/// leaves them; or a log beside it that holds two `end` events of the episode, profile and role
-/// of one of those receipts that do not equal each other, as another attempt of the role leaves
-/// its own, also one that the lane refused ahead of its first start. Those reasons come in the
+/// leaves them; or a log beside it that holds an `end` event of the episode, profile and role
+/// of one of those receipts that does not equal the `end` event that receipt's role is held to
+/// in its own log, as another attempt of the role leaves
+/// its own, also one that the lane refused ahead of its first start, and as a peer's copy of
+/// the log that ends the role with another status holds it. Those reasons come in the
 /// order of the roles' names, whatever the order of the
 /// receipt paths. No directory and no log's identity is compared, so the receipts of one run
 /// credit under one artifacts directory and under two, each with the run's log beside it. A rerun

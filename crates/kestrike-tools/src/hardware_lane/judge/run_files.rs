@@ -116,9 +116,10 @@
 //! line feed ends, so an append that failed within its line leaves none; a lone carriage return
 //! ends a line of the log, as it does for every other event, and completes no `end` event. Each
 //! receipt's role is
-//! held to the `end` event in its own log, and a peer's copy of that event is not compared; the
-//! `end` events that one log holds of a judged role are compared with each other where two
-//! receipts or more are judged, as the last paragraph states. The
+//! held to the `end` event in its own log, the first behind its last recorded exit event; where
+//! two receipts or more are judged, every `end` event that a log of the judgment holds of a
+//! judged role is held to that event, a peer's copy of it among them, as the last paragraph
+//! states. The
 //! receipt's `credited` and `first_failure` are its writer's word, and this event is the lane's:
 //! the reads credit no role whose `end` event the lane appended with another status than 0, or
 //! not at all, where the role's run alone appends to the log from its first recorded exit event
@@ -297,11 +298,14 @@
 //! attempt of the case leaves one, and no start event of such a case that does not equal the
 //! start event the case records, or, where it records none, no two start events of the case
 //! that do not equal each other, as an attempt that was cut ahead of its exit event leaves its
-//! start event alone. Nor may it hold two `end` events of the episode, profile and role of such
-//! a receipt that do not equal each other: one attempt of a role appends at most one `end`
+//! start event alone. Nor may it hold an `end` event of the episode, profile and role of such
+//! a receipt that does not equal the `end` event that receipt's role is held to in its own
+//! log: one attempt of a role appends at most one `end`
 //! event, so an
 //! attempt that the lane refused ahead of its first start, which leaves no start and no exit
-//! event, is told by its `end` event where it left one. A receipt whose own files leave a defect
+//! event, is told by its `end` event where it left one, and a peer's log whose copy of a
+//! judged role's `end` event holds another status than the role's own log is refused. A
+//! receipt whose own files leave a defect
 //! takes no part.
 //! Receipts under one directory read one log, which holds each one's own exit events by the reads
 //! above, so a set under one directory is judged by those reads alone where each recorded exit
@@ -406,12 +410,15 @@ pub(super) struct Judgment {
 }
 
 /// A receipt whose own files left no defect: its role as a reason writes it, each case it records,
+/// the `end` event of its role that it was held to, the first behind its last recorded exit
+/// event,
 /// and the log it was held to, by its path as a reason writes it and by every event of kind `exit`,
 /// every event of kind `start` and every event of kind `end` it holds under the receipt's episode
 /// and profile, of any role.
 struct Whole {
     role: Text,
     cases: Vec<Recorded>,
+    end: Value,
     log: String,
     exits: Vec<Value>,
     starts: Vec<Value>,
@@ -613,8 +620,11 @@ pub(super) fn defect(
                 (None, Ok(events)) => {
                     let own = || places.iter().find_map(|place| place.own.clone());
                     let found = end_defect(&events, &places).or_else(own);
-                    if found.is_none() {
-                        judgment.whole.push(Whole::of(named.clone(), cases, events));
+                    // A role whose end leaves no defect has the `end` event it was held to.
+                    let end = role_end(&events, &places).map(|(_, end)| end.clone());
+                    if let (None, Some(end)) = (&found, end) {
+                        let whole = Whole::of(named.clone(), cases, events, end);
+                        judgment.whole.push(whole);
                     }
                     found
                 }
@@ -627,8 +637,8 @@ pub(super) fn defect(
 
 impl Whole {
     /// The receipt of the role `role` whose recorded cases `cases` left no defect beside the log
-    /// that gave `events`.
-    fn of(role: Text, cases: &[Value], events: Events) -> Self {
+    /// that gave `events`, and whose role was held to the `end` event `end` of that log.
+    fn of(role: Text, cases: &[Value], events: Events, end: Value) -> Self {
         let cases = cases.iter().map(|case| {
             let start = Some(member(case, "start")).filter(|start| shape::object(start).is_ok());
             Recorded {
@@ -643,6 +653,7 @@ impl Whole {
         Self {
             role,
             cases: cases.collect(),
+            end,
             log: events.log,
             exits: own.chain(events.others).collect(),
             starts: began.chain(events.begun).collect(),
@@ -695,18 +706,20 @@ impl Judgment {
     ///    log only for a release, or where its receipt's own log holds a start event of the case,
     ///    and start events that equal the recorded one, or each other
     ///    where the case records none, are no second attempt.
-    /// 6. Two events of kind `end` in that log, each on a line that a line feed ends, that carry
-    ///    the `episode`, the `profile` and the `role` of the exit event that the first case of
-    ///    any such receipt records, and that do not equal each other: one attempt of a role
+    /// 6. An event of kind `end` in that log, on a line that a line feed ends, that carries
+    ///    the `episode`, the `profile` and the `role` of the `end` event that any such receipt's
+    ///    role was held to in its own log, the first behind its last recorded exit event, and
+    ///    that does not equal that event: one attempt of a role
     ///    appends at most one `end` event, so the log holds more than one attempt of that role,
     ///    also
     ///    where the other attempt was refused ahead of its first start and left no start and
-    ///    no exit event. Events that equal each other, as a repeated line does, are one
-    ///    attempt, and two that differ in a clock reading alone are two.
+    ///    no exit event, or it is a copy that ends the role otherwise than the role's own log
+    ///    does. Events that equal that event, as a repeated line does, are one
+    ///    attempt, and one that differs in a clock reading alone is another.
     ///
     /// A reason names its receipt's role and, by its kind, the case, or the log with the role and
     /// the case of the first event the log lacks or holds from two attempts, or the log with the
-    /// first role of which it holds two such `end` events. The receipts are
+    /// first role of which it holds such an `end` event. The receipts are
     /// taken in the
     /// order of their roles' names, for the reasons and for the first event alike, and a receipt's
     /// cases in the receipt's order. So for one set of receipts whose files left no defect, and
@@ -809,26 +822,25 @@ impl Judgment {
                 }
             };
             let Some((role, case)) = recorded().find(|(_, case)| restarted(case)) else {
-                // One attempt of a role appends at most one `end` event, so two of a judged role
-                // that do not equal each other are of two attempts.
+                // One attempt of a role appends at most one `end` event, and each log of the
+                // judgment holds the run's events: an `end` event of a judged role that is not
+                // the one its receipt was held to is another attempt's, or another copy's.
                 let again = |other: &&&Whole| {
                     let own = |event: &&Value| {
                         let named = ["episode", "profile", "role"];
-                        let same = |end, key: &&str| equal(member(event, key), member(end, key));
-                        let end = other.cases.first().map(|case| &case.end);
-                        end.is_some_and(|end| named.iter().all(|key| same(end, key)))
+                        let same = |key: &&str| equal(member(event, key), member(&other.end, key));
+                        named.iter().all(same)
                     };
                     let mut ends = held.ends.iter().filter(own);
-                    let first = ends.next();
-                    first.is_some_and(|first| ends.any(|event| !equal(event, first)))
+                    ends.any(|event| !equal(event, &other.end))
                 };
                 let role = &whole.iter().find(again)?.role;
                 return Some(text!(
                     "the observer's log ",
                     log,
-                    " holds more than one attempt: end events of role ",
+                    " holds more than one attempt: an end event of role ",
                     role,
-                    " that do not equal each other"
+                    " other than the one its receipt is held to"
                 ));
             };
             let id = &case.id;
@@ -1222,14 +1234,21 @@ fn unread_word(holder: &Value) -> Option<&Value> {
     shape::object(holder).ok()?.get(MAPPINGS_UNREAD)
 }
 
+/// The `end` event that a role's receipt is held to, with its place: the first of `events` behind
+/// the exit event of the last of `places`, and none where the receipt records no such place or
+/// the log holds no such event.
+fn role_end<'e>(events: &'e Events, places: &[Placed]) -> Option<&'e (usize, Value)> {
+    let exit = places.last()?.exit;
+    events.ends.iter().find(|(at, _)| exit < *at)
+}
+
 /// The defect of the role's own end among `events`, behind the recorded cases whose events stand
 /// at `places`, in the receipt's order, as item 8 of [`defect`] states it, and none where the
 /// role's `end` event names its last exit event and holds the status 0.
 fn end_defect(events: &Events, places: &[Placed]) -> Option<Text> {
     let log = &events.log;
     let exit = places.last().map(|place| place.exit);
-    let end = exit.and_then(|exit| events.ends.iter().find(|(at, _)| exit < *at));
-    let Some((exit, (at, end))) = exit.zip(end) else {
+    let Some((exit, (at, end))) = exit.zip(role_end(events, places)) else {
         return Some(text!(
             "the observer's log ",
             log,
