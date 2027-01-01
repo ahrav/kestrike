@@ -10,10 +10,10 @@ use super::layout::OverviewAreas;
 use super::panes::{fits, si, table_rows, title};
 use super::signals::signal_table;
 use crate::outcome::{Domain, Outcome};
-use crate::signals::{bytes, duration};
+use crate::signals::{Severity, bytes, duration};
 use crate::snapshot::JobState;
 use crate::state::{App, Derived};
-use crate::tui::text::{clip_left, fit};
+use crate::tui::text::{clip_left, fit, width};
 use crate::tui::theme::{Theme, marker};
 
 pub(super) fn overview(
@@ -30,17 +30,10 @@ pub(super) fn overview(
         (panes.facts, panes.domains, panes.outcomes, panes.signals);
     let state = |state: JobState| totals.by_state.get(&state).copied().unwrap_or(0);
     let wall = |ms: Option<u64>| ms.map_or("-".to_owned(), duration);
-    // A flagged fact line takes its detector's severity style and ends in
-    // the severity's marker, so the flag reads without color.
-    let flagged = |line: String, detector: &str| match d.worst.get(detector) {
-        Some(severity) => {
-            Line::from(format!("{line} {}", marker(*severity))).style(t.severity(*severity))
-        }
-        None => Line::from(line).style(t.text),
-    };
     // Each fact line falls back to shorter forms, so its counts stay whole
     // at the narrowest facts pane.
     let inner = usize::from(facts.width.saturating_sub(2));
+    let severity = |detector: &str| d.worst.get(detector).copied();
     let (held, settled, running, queued) = (
         state(JobState::Held),
         state(JobState::Settled),
@@ -48,7 +41,7 @@ pub(super) fn overview(
         state(JobState::Queued),
     );
     let waiting = state(JobState::Waiting).saturating_add(state(JobState::Settling));
-    let jobs = fit(
+    let jobs = flagged(
         [
             format!(
                 "jobs       {settled} settled · {running} running · {waiting} waiting · {queued} queued · {held} held"
@@ -59,6 +52,8 @@ pub(super) fn overview(
             format!("jobs {held} held {settled} done {running} run {waiting} wait {queued} queue"),
         ],
         inner,
+        severity("held-record"),
+        t,
     );
     let (findings, blockers, groups) = (
         snapshot.findings.len(),
@@ -81,12 +76,14 @@ pub(super) fn overview(
         .space
         .map_or("-".to_owned(), |space| si(space.free_inodes));
     let probes = snapshot.probes;
-    let storage = fit(
+    let storage = flagged(
         [
             format!("storage    {free} free · {inodes} inodes free · {probes} probe dirs"),
             format!("storage {free} free · {inodes} inodes · {probes} probes"),
         ],
         inner,
+        severity("space"),
+        t,
     );
     let state_dir = format!(
         "state dir  {}",
@@ -97,7 +94,7 @@ pub(super) fn overview(
     // body leaves five fact rows, so config goes, then wall.
     let mut facts_lines: Vec<(u8, Line)> = vec![
         (0, Line::from(state_dir)),
-        (0, flagged(jobs, "held-record")),
+        (0, jobs),
         (
             0,
             Line::from(format!(
@@ -115,7 +112,7 @@ pub(super) fn overview(
             )),
         ),
         (0, Line::from(findings)),
-        (0, flagged(storage, "space")),
+        (0, storage),
         (
             1,
             Line::from(format!(
@@ -232,6 +229,24 @@ pub(super) fn overview(
         bottom.width,
     );
     signal_table(frame, bottom, app, d, t, None, &title);
+}
+
+/// The first of `forms` that fits in `columns`. With a `severity` the line
+/// takes its style and ends in its marker, so the flag reads without color;
+/// the form is chosen for the room that the marker leaves, since a critical
+/// one that loses a character reads as a warning.
+fn flagged<const N: usize>(
+    forms: [String; N],
+    columns: usize,
+    severity: Option<Severity>,
+    t: &Theme,
+) -> Line<'static> {
+    let Some(severity) = severity else {
+        return Line::from(fit(forms, columns)).style(t.text);
+    };
+    let mark = format!(" {}", marker(severity));
+    let line = fit(forms, columns.saturating_sub(width(&mark)));
+    Line::from(line + &mark).style(t.severity(severity))
 }
 
 /// Plots the finished-attempt count of each history sample, offset by the

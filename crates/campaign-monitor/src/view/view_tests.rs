@@ -973,6 +973,38 @@ fn the_minimum_size_overview_keeps_whole_fact_counts() {
     assert!(shown.contains("123 probe"), "{shown}");
 }
 
+/// At 62 columns the long storage line takes 58 of the 60 inside the pane,
+/// where the mark needs three. Rejects a critical mark cut to the one
+/// character of a warning, and the short line where the long one has room.
+#[test]
+fn overview_keeps_both_critical_marks_on_a_flagged_fact() {
+    let app = app(
+        vec![
+            job(0, "get", "pass"),
+            json!({"id": "bad", "held": "job binding differs"}),
+        ],
+        json!({"space": {"free_bytes": 1u64 << 30, "free_inodes": 70_000}, "probes": 1}),
+    );
+    let fact = |width: u16, name: &str| {
+        let shown = screen(&app, width, 24);
+        let line = shown.lines().find(|line| line.contains(name)).unwrap();
+        line.trim_matches('│').trim_end().to_owned()
+    };
+    assert_eq!(
+        [fact(63, "storage "), fact(62, "storage ")],
+        [
+            "storage    1.0 GiB free · 70.0k inodes free · 1 probe dirs !!",
+            "storage 1.0 GiB free · 70.0k inodes · 1 probes !!",
+        ]
+    );
+    for width in MIN_WIDTH..110 {
+        for name in ["jobs ", "storage "] {
+            let line = fact(width, name);
+            assert!(line.ends_with(" !!"), "{width}: {line}");
+        }
+    }
+}
+
 #[test]
 fn an_oversized_wall_limit_renders_without_overflow() {
     let app = app(
