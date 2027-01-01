@@ -114,8 +114,10 @@
  * where it was published at another endpoint than the put before it,
  * whatever was read of the two sessions, or under another owner boot nonce
  * or another tenure, each session read. Once the start saw such a change,
- * its `get` passes a miss of an object put ahead of the change, the fill set
- * among them, and of no object that a `put` published from the change on.
+ * its `get` passes a miss of an object put ahead of the change, and of no
+ * object that a `put` published from the change on. The fill set counts as
+ * put from the change on only where the last `fill` that passed was of the
+ * `get`'s seed and ran behind the `put` that showed the change.
  * Behind those facts stands the fact `peers`: the rows
  * kestrike_counters_peers gives, as the header gives them, a row for each
  * peer in the words' order once a turn of the polling thread has finished,
@@ -695,9 +697,11 @@ struct publisher {
  * What an owner change is read from: the last two puts the start published,
  * the later one last, each with the owner that published it, which the fact
  * `session` states; the place among `published` of the first object put from
- * the latest change the start saw on, or -1 while it saw none; and, under
- * `met`, the instant at which the service took the `put` that met that
- * change, which the next `get` takes and the next `put` clears.
+ * the latest change the start saw on, or -1 while it saw none; the seed of
+ * the last `fill` that passed, or -1 while none did or the start saw a change
+ * behind it; and, under `met`, the instant at which the service took the
+ * `put` that met that change, which the next `get` takes and the next `put`
+ * clears.
  */
 static struct {
 	struct object object;
@@ -705,6 +709,7 @@ static struct {
 } last[2];
 static unsigned lasts;
 static int changed = -1, met;
+static int64_t refilled = -1;
 static uint64_t met_us;
 
 /*
@@ -797,11 +802,12 @@ static struct ended put_again(kestrike_handle_token handle, struct object object
  * taken at `took_us`: the object joins the published ones and the last two
  * puts the fact `session` states. Where `by` shows an owner change against
  * the owner that published the put before it, this object is the first put
- * from an owner change on, and the time to the first hit counts from
- * `took_us`. A change is two endpoints that were both read and differ,
- * whatever was read of their sessions, or two sessions that were both read
- * and differ in owner boot nonce or tenure. A restart whose session was not
- * read stays unseen: its endpoint does not differ.
+ * from an owner change on, the time to the first hit counts from `took_us`,
+ * and the seed of an earlier fill is kept no longer. A change is two
+ * endpoints that were both read and differ, whatever was read of their
+ * sessions, or two sessions that were both read and differ in owner boot
+ * nonce or tenure. A restart whose session was not read stays unseen: its
+ * endpoint does not differ.
  */
 static void keep(struct object object, const struct publisher *by, uint64_t took_us)
 {
@@ -814,6 +820,7 @@ static void keep(struct object object, const struct publisher *by, uint64_t took
 	      (was->generation != by->generation || was->epoch != by->epoch ||
 	       memcmp(was->nonce, by->nonce, sizeof by->nonce) != 0)))) {
 		changed = (int)publishes;
+		refilled = -1;
 		met_us = took_us;
 		met = 1;
 	}
@@ -846,21 +853,24 @@ static void keep(struct object object, const struct publisher *by, uint64_t took
 }
 
 /*
- * Whether a get at `place` of the step `get`'s walk, the fill set and then
- * the published objects, may end missing: the start saw an owner change, and
- * the place is the fill set's, or a published object's that was put at no
- * place from that change on. A cold owner misses what an earlier tenure held
- * alone: an object put from the change on, also one that was put ahead of it
- * as well, is one it holds, so its get returns the bytes at each place the
- * object stands.
+ * Whether a get at `place` of the walk of the step `get` of `seed`, the fill
+ * set and then the published objects, may end missing: the start saw an owner
+ * change, and the place is a published object's that was put at no place from
+ * that change on, or the fill set's, unless the last fill that passed was of
+ * `seed` and ran behind that change. A cold owner misses what an earlier
+ * tenure held alone: an object put from the change on, also one that was put
+ * ahead of it as well, is one it holds, so its get returns the bytes at each
+ * place the object stands.
  */
-static int missable(unsigned place)
+static int missable(unsigned place, uint32_t seed)
 {
 	const struct object *put;
 	unsigned later;
 
-	if (changed < 0 || place < 4)
-		return changed >= 0;
+	if (changed < 0)
+		return 0;
+	if (place < 4)
+		return refilled != (int64_t)seed;
 	put = &published[place - 4];
 	for (later = (unsigned)changed; later < publishes; later++)
 		if (published[later].number == put->number &&
@@ -1127,6 +1137,8 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 		for (at = 0; at < 4; at++)
 			passed &= ran(handle, filled(seed, at), step, deadline_us, &text, &us).outcome ==
 				  KESTRIKE_OUTCOME_PUBLISHED;
+		if (passed)
+			refilled = seed;
 		answered(reply, passed, FILLED, &text, &us);
 	} else if (step == PUT_ONE &&
 		   (facts[PUTS].over || publishes == sizeof published / sizeof *published)) {
@@ -1161,7 +1173,7 @@ static void answer(kestrike_handle_token handle, char *line, struct line *reply)
 			object = at < 4 ? filled(seed, at) : published[at - 4];
 			ended = ran(handle, object, step, deadline_us, &text, &us);
 			passed &= ended.exact ||
-				  (ended.outcome == KESTRIKE_OUTCOME_MISSING && missable(at));
+				  (ended.outcome == KESTRIKE_OUTCOME_MISSING && missable(at, seed));
 			/*
 			 * The time to the first hit behind an owner change: from the
 			 * `put` that met the change to the end of this step's first

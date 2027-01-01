@@ -959,6 +959,143 @@ fn an_object_put_again_behind_an_owner_change_may_miss_at_no_place_of_the_walk()
     assert!(!spared(&[first, second, first], 2, 2));
 }
 
+/// The step `get` of [`SEED`].
+const GET: &str = "get --seed 7 --limit-ms 30000";
+
+/// A service that saw an owner change: a put it keeps as another endpoint's stands ahead of a put that the link's owner published, and each step of `between` ran between the two, with a reply of `ok`. No owner of the link holds the first put's object.
+fn moved(handle: &Handle, between: &[&str]) -> Service {
+    let mut service = Service::default();
+    let elsewhere = Publisher {
+        endpoint: Some(1),
+        session: None,
+    };
+    service.kept(Object::put(SEED, CYCLE, 0), elsewhere, handle.now_us());
+    let put = "put --seed 7 --cycle 3 --place 1 --limit-ms 30000";
+    for line in between.iter().chain([&put]) {
+        let reply = step(&mut service, handle, line);
+        assert!(reply.starts_with("ok "), "{line}: {reply}");
+    }
+    service
+}
+
+/// Takes the first object of the fill set of `seed` away from the link's owner, by an acknowledged invalidate of the version each put asks: a get of it then ends `Missing`, and the owner refuses each later put of it.
+fn lost(handle: &Handle, seed: u32) {
+    let (key, _) = derived(1, seed, BODIES[0]);
+    let deadline_us = handle.now_us() + 30_000_000;
+    let purge = handle.invalidate(key, 1, 1, handle.now_us(), deadline_us);
+    let Taken::Done(purge) = handle.wait(purge.expect("the table takes it").ticket) else {
+        panic!("the invalidate ends");
+    };
+    assert_eq!(purge.outcome(), Outcome::Acknowledged);
+}
+
+/// WHAT A STEP PASSES ON: a fill set that a `fill` published behind an owner change may miss at no place of a later `get`. Behind the change the owner holds the last put's object alone, and a `get` passes its misses of the fill set. A `fill` then publishes the set at that owner, a `get` reads it whole, and its first object is taken away with no further owner change: the next `get` reads that object `Missing` and fails with `check:get`. A further `fill`, which the owner refuses that object, fails and changes nothing: the `get` behind it fails as before. Behind a second owner change the set may miss again, and the same `get` passes.
+///
+/// The case rejects a service that passes each miss of the fill set once it saw a change, one that lets a failed `fill` take the earlier one's place, and one that goes on asking the set exact behind a later change.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fill_published_after_a_move_must_read_back_at_the_new_owner() {
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let mut service = moved(&handle, &[]);
+    let cold = step(&mut service, &handle, GET);
+    assert!(cold.starts_with("ok get=1.7:Missing:-,"), "{cold}");
+    let fill = "fill --seed 7 --limit-ms 30000";
+    let refilled = step(&mut service, &handle, fill);
+    assert!(refilled.starts_with("ok "), "{refilled}");
+    let warm = step(&mut service, &handle, GET);
+    assert!(warm.starts_with("ok get=1.7:Complete:"), "{warm}");
+
+    lost(&handle, SEED);
+    let missed = "failed code=check:get get=1.7:Missing:-,2.7:Complete:";
+    let after = step(&mut service, &handle, GET);
+    assert!(after.starts_with(missed), "post-move refill: {after}");
+    let refused = step(&mut service, &handle, fill);
+    let unfilled = "failed code=check:fill fill=1.7:Failed,2.7:Published,";
+    assert!(refused.starts_with(unfilled), "{refused}");
+    let after = step(&mut service, &handle, GET);
+    assert!(after.starts_with(missed), "behind a failed fill: {after}");
+
+    // The second change is at the put's own object, which the link's owner holds.
+    let elsewhere = Publisher {
+        endpoint: Some(1),
+        session: None,
+    };
+    service.kept(Object::put(SEED, CYCLE, 1), elsewhere, handle.now_us());
+    let again = step(&mut service, &handle, GET);
+    assert!(again.starts_with("ok get=1.7:Missing:-,"), "{again}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: a `fill` ahead of the `put` that shows an owner change, and one behind it that did not pass whole, leave the fill set free to miss. The order is a move, a `fill`, a `put` and a `get`: the first `fill` publishes the set at the link's owner, where the shard stands behind the move, and the service sees the change at the `put` behind it alone. The set's first object is then taken away, and the `get` passes that miss. A `fill` behind the `put` then publishes each object but that one, which the owner refuses, and the `get` passes the same miss again.
+///
+/// The case rejects a service that asks the fill set exact behind any `fill`, one that counts a `fill` directly ahead of that `put` as behind the change, and one that keeps a `fill` that failed.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fill_between_a_move_and_the_put_that_shows_it_and_a_failed_fill_leave_the_fill_set_free_to_miss()
+ {
+    let gate = Arc::default();
+    let runtime = roomy(&gate);
+    let handle = runtime.handle();
+    let fill = "fill --seed 7 --limit-ms 30000";
+    let mut service = moved(&handle, &[fill]);
+    lost(&handle, SEED);
+    let missed = "ok get=1.7:Missing:-,2.7:Complete:";
+    let ahead = step(&mut service, &handle, GET);
+    assert!(ahead.starts_with(missed), "a fill ahead: {ahead}");
+    let refused = step(&mut service, &handle, fill);
+    let unfilled = "failed code=check:fill fill=1.7:Failed,2.7:Published,";
+    assert!(refused.starts_with(unfilled), "{refused}");
+    let failed = step(&mut service, &handle, GET);
+    assert!(failed.starts_with(missed), "a failed fill: {failed}");
+    assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+}
+
+/// WHAT A STEP PASSES ON: behind an owner change a `fill` is proof for the fill set of its own seed alone, and the last one that passed whole is the one that counts. For each of two seeds, filled behind the change with the other one never put, a `get` of the other passes though that whole set is `Missing`, and a `get` of the filled one fails once its first object is taken away. The other seed's `fill` then takes the first one's place, and the same `get` passes that miss.
+///
+/// The case rejects a service that keeps that a `fill` passed and not its seed, and one that keeps its first seed behind a change and no later one.
+#[cfg_attr(
+    miri,
+    ignore = "the packet layout comes from a native size computation"
+)]
+#[test]
+fn a_fill_behind_a_move_is_no_proof_for_the_fill_set_of_another_seed() {
+    for (filled, other) in [(SEED, SEED + 1), (SEED + 1, SEED)] {
+        let gate = Arc::default();
+        let runtime = roomy(&gate);
+        let handle = runtime.handle();
+        let mut service = moved(&handle, &[]);
+        let mut ran = |word: &str, seed: u32| {
+            let line = format!("{word} --seed {seed} --limit-ms 30000");
+            step(&mut service, &handle, &line)
+        };
+        let fill = ran("fill", filled);
+        assert!(fill.starts_with("ok "), "{fill}");
+        let missing = (1..=4).map(|number| format!("{number}.{other}:Missing:-,"));
+        let missing = format!("ok get={}", missing.collect::<String>());
+        let unfilled = ran("get", other);
+        assert!(unfilled.starts_with(&missing), "of {other}: {unfilled}");
+        lost(&handle, filled);
+        let own = ran("get", filled);
+        let missed = format!("get=1.{filled}:Missing:-,2.{filled}:Complete:");
+        let fails = format!("failed code=check:get {missed}");
+        assert!(own.starts_with(&fails), "of {filled}: {own}");
+        let fill = ran("fill", other);
+        assert!(fill.starts_with("ok "), "{fill}");
+        let replaced = ran("get", filled);
+        let passes = format!("ok {missed}");
+        assert!(replaced.starts_with(&passes), "of {filled}: {replaced}");
+        assert_eq!(runtime.stop().outcome, Outcome::Stopped);
+    }
+}
+
 /// WHAT A STEP PASSES ON: an ending the owner did not decide passes no step. Over a runtime whose owner goes silent, a `put` ends as `failed` with `check:put` and no `Published`, a `miss` ends by the engine's wait or at its limit as `failed` with `check:miss` and a fact that is no `Missing`, a second `put` behind the miss ends as the first, and the check of that status fails at its first fact.
 ///
 /// THE WORDS HOLD NO REQUEST LOGIC: the first `put` goes ahead of the miss, while the client still holds the session its owner went silent on, so its first attempt is sent and ends within the upload's resends, far ahead of the limit of 1,500 ms. The word then puts again until the limit leaves no time for a further attempt: its reply counts two attempts or more, and on the runtime's clock it ends no sooner than its limit less one rest of 5 ms. The case rejects a word that ends at its first ending. The second `put` stands behind the miss, where the owner has been silent for a whole step: it ends as `failed` with `check:put` and no `Published`, whatever its attempts ended as.
