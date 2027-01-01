@@ -539,7 +539,10 @@ mod cases {
         )
         .expect_err("the stopped writer needs to be killed");
         assert_eq!(error.kind(), io::ErrorKind::TimedOut, "{error}");
-        assert!(error.to_string().contains("unix_wait_status(9)"), "{error}");
+        assert!(
+            error.to_string().contains("unix_wait_status(9, "),
+            "{error}"
+        );
         assert!(childless(), "the killed writer is reaped");
         assert_eq!(fs::read(&file).unwrap(), b"kept");
         assert_eq!(fs::read_dir(place).unwrap().count(), 1);

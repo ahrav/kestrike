@@ -3862,7 +3862,7 @@ fn the_word_class_holds_the_letters_of_unicode_13_alone() {
 fn the_casing_exceptions_stand_for_the_toolchains_unicode_version() {
     assert_eq!(
         char::UNICODE_VERSION,
-        (17, 0, 0),
+        (18, 0, 0),
         "the toolchain's tables are of another Unicode version than the one `CASED_APART` was derived \
          for: lowercase `AΣcA` and `cΣ` for each scalar value `c` with Python 3.9.25 (Unicode 13.0.0) \
          and with this toolchain, write each code point of Unicode 13.0 beside which a sigma takes \

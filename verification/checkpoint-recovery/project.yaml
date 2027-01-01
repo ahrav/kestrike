@@ -15,7 +15,7 @@ fault_model:
   - a planned handoff withdraws the owner and the transfer write lands
   - the transfer write of a planned handoff is refused, or its outcome is unknown
 tools:
-  - rust 1.99.0
+  - rust 1.101.0
 trusted_base:
   - the statement texts of verification/checkpoint-recovery/ledger.json
   - the Rust compiler the repository pins

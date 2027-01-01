@@ -793,7 +793,7 @@ fn a_program_s_error_stream_reaches_no_line_of_the_case_and_a_missing_digest_lin
 /// and still runs, until this case ends it, and no later child starts; a tool past its share
 /// fails the case with its process number and the reap of a child that signal 9 ended. (The
 /// case rejects a build that reaps the tool at another status and names its error file with
-/// the words `unix_wait_status(9)`.)
+/// the words `unix_wait_status(9, `.)
 #[test]
 fn a_program_past_its_share_is_left_standing_and_a_tool_past_its_share_is_gone() {
     let (program, lines, nothing) = (printing(PROGRAM, 0), printing(PASSING, 0), printing("", 0));
@@ -829,7 +829,7 @@ fn a_program_past_its_share_is_left_standing_and_a_tool_past_its_share_is_gone()
         .split_once("; its error stream is ")
         .expect(&failed.said);
     assert!(reaped.starts_with(killed), "{}", failed.said);
-    assert!(reaped.contains("unix_wait_status(9)"), "{}", failed.said);
+    assert!(reaped.contains("unix_wait_status(9, "), "{}", failed.said);
     assert!(!started.contains("measure-compare"), "{started}");
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1046,7 +1046,7 @@ fn an_input_replaced_during_the_run_fails_the_case_behind_the_comparison() {
 /// that signal 9 ended; the case holds that scene to no time. (The case rejects a build whose
 /// reading thread drops its last message, a build whose reader takes `u64::MAX` bytes, a
 /// build whose reader takes whole lines and counts behind them, and a build that reaps the
-/// tool at another status and names its error file with the words `unix_wait_status(9)`.)
+/// tool at another status and names its error file with the words `unix_wait_status(9, `.)
 #[test]
 fn a_transcript_past_its_bound_fails_the_case_by_the_child_s_name_and_the_bound() {
     let (program, report) = (printing(PROGRAM, 0), recorded!("passing.out"));
@@ -1077,7 +1077,7 @@ fn a_transcript_past_its_bound_fails_the_case_by_the_child_s_name_and_the_bound(
         (
             printing_then(PASSING, &open),
             [120_000, 20_000, 120_000],
-            "unix_wait_status(9)",
+            "unix_wait_status(9, ",
         ),
     ];
     for (pair, shares, reap) in scenes {
