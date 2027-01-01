@@ -1,11 +1,12 @@
 //! The timing driver, its rig and its verdict over the simulated device.
 //!
-//! [`simulated`] holds [`ONE_VOLUME`] for its body, so each case that goes
-//! through it does: a call builds a simulated volume of its own, and the
-//! lock bounds how many of those volumes stand at once in the test process,
-//! whose peak resident memory the workspace lane holds to `LIBRARY_PEAK_MIB`
-//! of `scripts/rust-lane.sh`, to one. A new fixture that builds such a
-//! volume takes the lock.
+//! [`simulated`] holds [`ONE_VOLUME`] from its first statement to its
+//! return, its callback included, and a case that goes through it holds
+//! the lock for that call alone: a call builds a simulated volume of its
+//! own, and the lock bounds how many of those volumes stand at once in the
+//! test process, whose peak resident memory the workspace lane holds to
+//! `LIBRARY_PEAK_MIB` of `scripts/rust-lane.sh`, to one. A new fixture that
+//! builds such a volume takes the lock.
 
 use std::cell::Cell;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
@@ -54,8 +55,9 @@ const DRAIN: Patience = Patience::Polls(1 << 12);
 /// the cases on threads of one process, so without the lock the simulated
 /// volume of every case in flight stands in that process at once. A call
 /// of `simulated` makes no second call inside its own, which would wait on
-/// the first. A case that panics poisons the lock, and the next call takes
-/// it all the same.
+/// the first. A panic that unwinds through `simulated`, from its own
+/// statements or from its callback, poisons the lock, and the next call
+/// takes it all the same.
 static ONE_VOLUME: Mutex<()> = Mutex::new(());
 
 fn simulated<T>(
