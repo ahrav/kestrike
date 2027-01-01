@@ -2010,9 +2010,10 @@ impl Mappings {
 
     /// Replaces the entry `name` of `directory` with `bytes` by the steps of
     /// [`write_bytes_in`](Self::write_bytes_in), in their order, and asks the allocator for nothing, for a caller
-    /// that stands where a refused allocation would end a process it has to keep. Answers whether the record is
-    /// confirmed: every step answered, the look at the record's name shows the written file there, and the
-    /// directory is synced behind the rename.
+    /// that stands where a refused allocation would end a process it has to keep. Answers `true` for a verified
+    /// installation with a synced directory: a look at the record's name showed the written file there, and the
+    /// directory's sync behind the rename answered. It is no word on each step: a link that reports an error
+    /// counts as made where a look shows that the staging name links the file.
     ///
     /// NOTHING OWNED: the record's name and its staging name are formed as C strings in this frame, the steps
     /// that take a name take it so ([`named`]), a step that fails answers with the operating system's own error
@@ -2020,17 +2021,17 @@ impl Mappings {
     /// each step once, but for an open or a write that a signal interrupted, which goes again, and a write that
     /// took a part of its bytes, which goes on with the rest.
     ///
-    /// WHAT `false` LEAVES is said for the record's name, for the disk and for the staging name, each apart.
-    /// The record's name: the file is unnamed until its bytes are written and synced, so a refusal ahead of the
-    /// rename, the rename's own among them, leaves the record's name as it stood. From the rename on that name
-    /// links the whole written file, also where the unlock, the look at the record's name or the directory's
-    /// sync then refuses: the answer is `false` beside a record that every reader of the directory sees. The
-    /// disk: only the directory's sync answers for the rename, so a record that is seen and not confirmed need
-    /// not outlast a crash of the host. The staging name: a refusal ahead of the link stages nothing. The
-    /// cleanup behind a refusal at the look behind the link or at the rename is one attempt and best effort:
-    /// it unlinks the staging name only where a look of its own shows that the name links this write's file, so
-    /// it removes no entry it has not verified, and where that look or the unlink refuses the staging file
-    /// stands. The answer says nothing of what its caller holds.
+    /// WHAT `false` LEAVES, where no other actor changes these entries meanwhile. The file is unnamed until its
+    /// bytes are written and synced, so a refusal ahead of the rename, the rename's own among them, leaves the
+    /// record's name as it stood. From the rename on that name links the whole written file, also where the
+    /// unlock, the look at the record's name or the directory's sync then refuses, and only the directory's
+    /// sync answers for the rename on the disk. A refusal ahead of the link stages nothing. The cleanup behind
+    /// a refusal at the look behind the link or at the rename is one attempt and best effort: it unlinks the
+    /// staging name where a look of its own shows that the name links this write's file, and where that look
+    /// or the unlink refuses the staging file stands. The look, the rename and the unlink each act by name, and
+    /// none is conditional on the entry it found: where another entry takes the staging name behind the look,
+    /// the rename installs that entry, as [`installed_in`](Self::installed_in) states for the held directory's
+    /// write.
     ///
     /// A step can wait on its file system: the open of the unnamed file, the write, either sync, the link, each
     /// look at a name, the rename and the cleanup's unlink. The write bounds none of them. Its caller stands
@@ -2072,7 +2073,7 @@ impl Mappings {
             act();
         }
         // The cleanup behind a refused publication is one attempt and best effort. It unlinks the staging name
-        // only where a look of its own shows that the name links this write's file, and its result is dropped:
+        // where a look of its own shows that the name links this write's file, and its result is dropped:
         // where the look or the unlink refuses, the staging file stands.
         let unstaged = || {
             if staged() {

@@ -305,7 +305,10 @@
 //! seconds for the line and then at most two for the notify, four seconds
 //! in all. Between its first stage and the `end` record's publication a
 //! start writes no line on the error stream, a start asked to contain
-//! apart, which writes the native log named below ahead of its park. Behind that publication it
+//! apart, which writes the native log named below ahead of its park, and
+//! the starter of a start that is contained where it did not come up,
+//! which attempts the line of its park while its polling thread attempts
+//! the record. Behind that publication it
 //! writes its reasons on the error stream and then its `END` line and
 //! waits at most two seconds for the two streams to take them: a reader
 //! that takes none holds the process, and the locks it keeps to its exit,

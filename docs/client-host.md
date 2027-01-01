@@ -406,12 +406,26 @@ quit end no park, and neither does SIGTERM, which its guard holds.
 A start that its registration or its port's attach refuses has its network
 function shown stopped ahead of everything its release gives back. Where
 that stop is not shown, the start parks with its arena mapped and its
-registration standing where one was made. It publishes no `end` record, and
-neither does any other start that did not come up and whose network function
-is not shown stopped, a failed initialization among them: the record's
-attempt asks the process for memory, and a refused request would end the
-process while the device can still write its memory. Such a start leaves the
-park's line, where the error stream took it, and the mark of the boot in its
+registration standing where one was made. It attempts its `end` record ahead
+of that park, and so does every other start that returned from its bring-up
+without coming up and whose network function is not shown stopped, a failed
+initialization among them. The attempt is the polling thread's: it tells the
+containment, which is no line of a journal, writes the record with no memory
+asked of the process, since a refused request would end the process while
+the device can still write its memory, and parks whatever the attempt
+answered. The record names the stage that refused as `failed` and the stage
+the release is held at as `held`, and reads `ready=false`, `third=unread`
+and `ok=false`. The starter of such a start parks with the line of a client
+asked to contain, which it can attempt ahead of the record's first step,
+while the polling thread stands in a step of the record, or behind the
+record's rename: that line shows neither a record published nor one
+missing. Once the process is gone, a record that names a held stage refuses
+every start over its state directory, as the paragraph on the two records
+says. A record that reads `held=none`, which a start leaves whose release
+ran to its end, as behind a failed initialization, refuses none, and an
+attempt that failed ahead of the record's rename leaves no record. Every such
+start leaves the
+park's lines, where the error stream took them, and the mark of the boot in its
 bind directory, which refuses a later start in that boot.
 
 A client's stop is unresolved where it parked, where its process is gone

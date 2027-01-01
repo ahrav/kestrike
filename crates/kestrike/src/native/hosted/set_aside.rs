@@ -4,7 +4,7 @@
 //!
 //! - NOTHING IS ASKED OF THE ALLOCATOR BEHIND THE PROBE: the environment's probe turns the start's network function on, and from there until the function is shown stopped a refused allocation ends the process over a device that can still write the memory the process hands back. So whatever this record asks of the allocator, it asks in [`SetAside::over`], ahead of the start's first stage: the room for one record and a descriptor of the state directory. Behind the probe the value takes nothing and forms nothing as the start goes on, and [`SetAside::publish`] runs on the polling thread behind the containment's word to the starter and ahead of that thread's park with nothing asked: it borrows the counts from where the start's observer left them and writes them into the room.
 //! - ONE FORMAT: the record is written through the one list of an end record's pairs ([`Pairs::each`]), which the starter's record is written through as well. The stage that refused and the stage held are formed by [`FailedAt`] and [`HeldAt`], which form them in the starter's record.
-//! - THE COUNTS' LOCK IS GIVEN BACK AHEAD OF THE WRITE: the counts stand under a lock the starter's thread takes as well. [`SetAside::publish`] holds it while it writes the record into the room and gives it back ahead of the write's first step, so a step that waits on its file system waits with no lock of the start's.
+//! - THE COUNTS' LOCK IS GIVEN BACK AHEAD OF THE WRITE: the counts stand under a lock the starter's thread takes as well. [`SetAside::publish`] holds it while it writes the record into the room and gives it back ahead of the write's first step, so a step that waits on its file system waits without that mutex. The lock of the mappings' directory stays with the process throughout.
 //! - NOTHING STANDS AHEAD OF THE CONTAINMENT: the value holds memory and one descriptor of the state directory. It makes no file and no name there, so a start that ends otherwise, and one whose process is ended ahead of its containment, leave the state directory as a start with no such value leaves it.
 
 use std::io::Write;
@@ -42,9 +42,9 @@ impl SetAside {
         })
     }
 
-    /// Forms the record of a start that `failed` refused and whose release is held at `held`, with the counts `seen` holds and `times` as the time of each stage that completed, and publishes it as the state directory's end record. Answers whether the record is published.
+    /// Forms the record of a start that `failed` refused and whose release is held at `held`, with the counts `seen` holds and `times` as the time of each stage that completed, and publishes it as the state directory's end record. Answers whether the record's publication is confirmed, as [`Mappings::write_bytes_unowned`] answers it: a record can stand under its name where the answer is `false`.
     ///
-    /// NOTHING IS ASKED OF THE ALLOCATOR BEHIND THE PROBE: the pairs are written into the value's room from borrowed facts, and a record that passes the room is not published. THE COUNTS' LOCK IS GIVEN BACK AHEAD OF THE WRITE: the lock of `seen` is held for the writing into the room alone.
+    /// NOTHING IS ASKED OF THE ALLOCATOR BEHIND THE PROBE: the pairs are written into the value's room from borrowed facts, and a record that passes the room is not published. THE COUNTS' LOCK IS GIVEN BACK AHEAD OF THE WRITE: the mutex of `seen` is held for the writing into the room alone.
     pub(super) fn publish(
         &mut self,
         seen: &Mutex<Seen>,

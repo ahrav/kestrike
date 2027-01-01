@@ -380,19 +380,21 @@
 //!   ahead of the record's first step, so the starter has its answer
 //!   and attempts the line of its own park whatever a step of the record
 //!   does, and the polling thread attempts its park's line only behind
-//!   the record's last step. So the starter's line in a journal shows no
-//!   record published, and it can stand there alone while the polling
-//!   thread waits in a step. What an attempt at the record leaves has
-//!   four parts. Confirmed is a record whose every step answered, the
-//!   look at the record's name and the directory's sync among them.
+//!   the record's last step. So the starter's line in a journal shows
+//!   neither a record published nor one missing: it can stand ahead of
+//!   the record's first step, while the polling thread waits in a step,
+//!   and behind the record's rename. What an attempt at the record leaves has
+//!   four parts, where no other actor changes the state directory's
+//!   entries meanwhile. Confirmed is a record that a look showed under
+//!   its name and whose directory's sync answered.
 //!   Visible is a whole record under the record's name from its rename
 //!   on, also where a later step failed, and the admission of a later
 //!   start reads it. Durable is only what the directory's sync answered
 //!   for: a record that is visible and not confirmed need not outlast a
 //!   crash of the host. A step that failed ahead of the rename leaves the
 //!   record's name as it stood, and can leave the staging file, which
-//!   the write removes only where a look shows that the staging name
-//!   links it. And the custody is the same in each: the thread parks,
+//!   the write unlinks, in one attempt, where a look shows that the
+//!   staging name links it. And the custody is the same in each: the thread parks,
 //!   and the process stays with its memory, its locks and the mark of
 //!   the boot. A start whose state directory gave no second descriptor
 //!   ahead of its stages attempts no record. The record
@@ -2045,13 +2047,12 @@ struct Seen {
     unlifted: Option<String>,
 }
 
-/// COUNTS: the second count, read at the first call, by whichever thread asks first.
-fn second_count(seen: &Mutex<Seen>, counts: &Counts) -> Option<Free> {
+/// COUNTS: the second count, read at the first call, by whichever thread asks first, and kept with the start's other counts. The call copies nothing: a caller that wants the count reads it where it is kept.
+fn second_count(seen: &Mutex<Seen>, counts: &Counts) {
     let mut seen = shared(seen);
     if seen.second.is_none() {
         seen.second = Some(count(counts));
     }
-    seen.second.clone().flatten()
 }
 
 /// The program's observer of its start, on the polling thread. It reads
@@ -2935,7 +2936,8 @@ pub(crate) fn started<P: Platform, S: Stages<P>>(
     let (ready, refused, release, times) = match runtime::start_over(config, reserve, rig) {
         Ok(runtime) => {
             // COUNTS: every start that came up reads its second count here, behind the start's return, with no release step run.
-            let second = counted(second_count(&seen, counts).as_ref());
+            second_count(&seen, counts);
+            let second = asked(&shared(&seen).second);
             let times = runtime.stages().to_vec();
             let ready = kind == Kind::Serve && {
                 let took = shared(&seen).took.unwrap_or_else(|| began.elapsed());
