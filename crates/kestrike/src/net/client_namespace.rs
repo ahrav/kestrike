@@ -90,7 +90,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     ///
     /// # Panics
     ///
-    /// Where `releases` already numbered `u64::MAX` attachments: the board's attachment number never comes round. `budget` is unchanged behind that panic too: the charge is staged and published once the namespace is built.
+    /// Where `releases` already numbered `u64::MAX` attachments and no error above comes first: a board in use, a board of too few slots and a budget too short are each refused ahead of the attachment, at that number too. The board's attachment number never comes round. `budget` is unchanged behind the panic as well: the charge is staged and published once the namespace is built.
     pub fn new(
         table: RequestTable<R>,
         releases: &'p Releases,
@@ -98,6 +98,7 @@ impl<'p, R: ClientRecord> ClientNamespace<'p, R> {
     ) -> Result<Self, FetchCoreError> {
         debug_assert_eq!(table.census().live(), 0, "a namespace starts empty");
         releases.check(table.slots())?;
+        // The board's check and the charge refuse ahead of the attachment, so a refusal leaves the board unattached and its number as it stood. The attachment alone can panic, and the charge is published behind it, once the namespace is built.
         let mut staged = *budget;
         staged
             .charge(Self::charge(&table).unwrap_or(usize::MAX))

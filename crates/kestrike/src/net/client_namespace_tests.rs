@@ -258,31 +258,41 @@ fn a_successor_namespace_continues_the_board() {
     assert!(RequestId::from_wire(next).generation() > RequestId::from_wire(wire).generation());
 }
 
-/// A caller's budget is charged for a namespace that was built, and for nothing else. A board at its last number refuses the attachment by a panic, which unwinds out of the constructor behind its charge: the budget of a direct caller stands as it stood, and its bytes build a namespace on another board. The table of eight request slots over two peers of four wire slots charges 1,472 bytes, as the case of the charge works out, and the budget holds those bytes once.
+/// A caller's budget is charged for a namespace that was built, and for nothing else, and a refused build leaves its board as it stood. The table of eight request slots over two peers of four wire slots charges 1,472 bytes, as the case of the charge works out. A budget one byte short is refused ahead of the attachment: the board's number and the budget stand as they stood. A board at its last number refuses the attachment by a panic, which unwinds out of the constructor behind its charge: the budget of a direct caller, a hundred bytes of it spent beforehand, stands as it stood. That budget then builds its namespace on the board that refused the short one, which takes the next number.
 #[test]
-fn an_attachment_refused_at_the_board_s_last_number_leaves_the_caller_s_budget_as_it_stood() {
-    let releases = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
-    releases.start_board_at(u64::MAX);
-    let mut budget = EngineBudget::new(1_472);
+fn a_refused_build_leaves_the_caller_s_budget_and_the_board_as_they_stood() {
+    let board = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
+    let number = board.board();
+    let mut short = EngineBudget::new(1_471);
+    let refused = ClientNamespace::<Record>::new(RequestTable::new(8, 2, 4), &board, &mut short);
+    assert!(matches!(refused, Err(FetchCoreError::Budget(_))));
+    assert_eq!(
+        (board.board(), short),
+        (number, EngineBudget::new(1_471)),
+        "the refused charge attached nothing and charged nothing"
+    );
+    let mut budget = EngineBudget::new(1_572);
+    budget.charge(100).unwrap();
+    let spent = budget;
+    let last = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
+    last.start_board_at(u64::MAX);
     let refused = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ClientNamespace::<Record>::new(RequestTable::new(8, 2, 4), &releases, &mut budget).is_ok()
+        ClientNamespace::<Record>::new(RequestTable::new(8, 2, 4), &last, &mut budget).is_ok()
     }));
     assert!(
         refused.is_err(),
         "premise: the board attaches no namespace behind its last number"
     );
     assert_eq!(
-        budget,
-        EngineBudget::new(1_472),
+        budget, spent,
         "the refused attachment charged the caller nothing"
     );
-    let other = Releases::new(8, &mut EngineBudget::new(1 << 20)).unwrap();
-    let built = ClientNamespace::<Record>::new(RequestTable::new(8, 2, 4), &other, &mut budget);
+    let built = ClientNamespace::<Record>::new(RequestTable::new(8, 2, 4), &board, &mut budget);
     assert!(
         built.is_ok(),
-        "the budget still holds the bytes of one namespace"
+        "the board that refused the short budget is free, and the budget still holds the bytes of one namespace"
     );
-    assert_eq!(budget.used(), 1_472);
+    assert_eq!((board.board(), budget.used()), (number + 1, 1_572));
 }
 
 #[test]
