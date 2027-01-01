@@ -1201,12 +1201,13 @@ fn a_case_whose_every_bound_misses_fails_behind_150_s_of_bounds() {
 }
 
 /// `found` runs `command` beside a thread that looks for `mark` every 5 ms until the command
-/// has returned or unwound, and returns what the command returned and the instant at which that
-/// thread found the mark. The thread reads the clock behind the look that found the mark, so a
-/// mark found ahead of an instant was made ahead of it, on the clock of the `Instant` from which
-/// the command counts its limit. A guard tells the thread that the command is over where it is
-/// dropped, so a command that panics ends the look as one that returns does, and the panic goes
-/// on to the case.
+/// has returned or unwound, and once more behind that, and returns what the command returned
+/// and the instant at which that thread found the mark. The thread reads the clock behind the
+/// look that found the mark, so a mark found ahead of an instant was made ahead of it, on the
+/// clock of the `Instant` from which the command counts its limit. A guard tells the thread
+/// that the command is over where it is dropped, so a command that panics ends the look as one
+/// that returns does, and the panic goes on to the case. The look behind the command's end
+/// finds a mark that was made ahead of that end and behind the look before it.
 fn found<T>(mark: impl Fn() -> bool + Sync, command: impl FnOnce() -> T) -> (T, Option<Instant>) {
     use std::sync::atomic::{AtomicBool, Ordering};
     struct Over<'flag>(&'flag AtomicBool);
@@ -1223,7 +1224,7 @@ fn found<T>(mark: impl Fn() -> bool + Sync, command: impl FnOnce() -> T) -> (T, 
                     return Some(Instant::now());
                 }
                 if over.load(Ordering::SeqCst) {
-                    return None;
+                    return mark().then(Instant::now);
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }
