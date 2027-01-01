@@ -136,7 +136,7 @@ fn hold(named: &[Named]) -> usize {
 
 #[test]
 fn the_definition_gives_each_named_history_the_word_that_is_due() {
-    assert_eq!(hold(NAMED), 16);
+    assert_eq!(hold(NAMED), 17);
 }
 
 #[test]
@@ -190,14 +190,14 @@ fn the_check_against_the_definition_one_edit_away_from_each_named_history() {
         });
     }
     let registered = Counts {
-        histories: 4_496,
-        wrong_passes: 1_263,
+        histories: 4_559,
+        wrong_passes: 1_264,
         wrong_failures: 304,
         other_rule: 310,
-        other_row: 88,
+        other_row: 98,
         other_key_rule: 145,
         orders_part: 0,
-        orders_differ: 42,
+        orders_differ: 51,
     };
     assert_eq!(counts, registered);
 }
@@ -477,6 +477,14 @@ const NAMED: &[Named] = &[
     ("A1 0<A ncA T<0", PASS, 0, PARTS),
     ("A1 0<A ngA T<0 rA T<0", LOST, 2, SAME),
     ("A1 eA 0<A T<0", LOST, 3, SAME),
+    // Each capture row is an obligation of its own, through an end and through
+    // damage of the units that it names.
+    ("A1 0<A eA 0<A T<0", LOST, 4, SAME),
+    ("A1 0<A 0<A eA T<0", PASS, 0, SAME),
+    ("A1 0<A 0<A T<0", LOST, 2, OTHER),
+    ("A1 0<A uA 0<A T<0", LOST, 4, SAME),
+    ("A1 0<A 0<A uA T<0", PASS, 0, SAME),
+    ("A1 0<A 0<A+ uA T<0", LOST, 3, SAME),
     ("A3 (1eA fB 0<A )1 pB5! T<0", LOST, 4, PARTS),
     ("A3 (1eA fB 0<A pB5! )1 T<0", PASS, 0, SAME),
     ("A1 eA (1neA 0<A )1 T<0", LOST, 4, PARTS),

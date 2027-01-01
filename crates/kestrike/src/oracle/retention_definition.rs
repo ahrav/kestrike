@@ -43,6 +43,9 @@
 //!   and a restore, a hit, an expired lookup or an end of the label there fails.
 //!   A logical eviction ahead of the tenure's first restore from its cut is the
 //!   recovery's refusal of the entry and no use of it.
+//! - Each capture row of a cut is an obligation of its own, through an end and
+//!   through damage: what takes the entry out or excuses it behind one capture says
+//!   nothing of a later one. Of two that are lost the earlier names the failure.
 //! - Damage excuses an entry that is owed.
 //!
 //! A history passes where one order breaks no rule and where, for each landing
@@ -149,10 +152,12 @@ struct Unit<'r> {
     to: u32,
 }
 
-/// A label that the cut of activation `by` captured ahead of it.
+/// A capture of the cut of activation `by`, ahead of it: of one label, on a row
+/// unit and a payload unit. Each capture row is one.
 struct Held {
     by: usize,
     label: Label,
+    units: Option<(u32, u32)>,
     op: OpId,
     at: u32,
 }
@@ -190,8 +195,8 @@ struct State {
     gone: Vec<Label>,
     /// The labels whose capture is placed.
     seen: Vec<Label>,
-    /// The held labels whose capture is placed, each by its number with the landing
-    /// that stood at the capture, and the numbers of those that ended behind it.
+    /// The held captures that are placed, each by its number with the landing that
+    /// stood at it, and the numbers of those whose label ended behind it.
     captured: Vec<(usize, Option<usize>)>,
     ended: Vec<usize>,
     /// The later activations whose instant this tenure has passed.
@@ -199,7 +204,7 @@ struct State {
     restored: Vec<Label>,
     resumed: bool,
     refused: Vec<Label>,
-    /// What this tenure has to restore: a held label and its landing.
+    /// What this tenure has to restore: a held capture and its landing.
     owed: Vec<(usize, Option<usize>)>,
     faults: Vec<Fault>,
 }
@@ -253,7 +258,7 @@ struct Judge<'r> {
     started: Vec<Started>,
     units: Vec<Unit<'r>>,
     held: Vec<Held>,
-    /// The numbers of the held labels that damage excuses.
+    /// The numbers of the held captures that damage excuses.
     excused: Vec<usize>,
 }
 
@@ -293,10 +298,13 @@ impl<'r> Judge<'r> {
                 let Some(label) = row.label.filter(|_| row.key() == Some(key)) else {
                     continue;
                 };
-                if !(held.iter()).any(|held| held.by == by && held.label == label) {
-                    let (op, at) = (row.op, instant(row));
-                    held.push(Held { by, label, op, at });
-                }
+                held.push(Held {
+                    by,
+                    label,
+                    units: row.captured_units,
+                    op: row.op,
+                    at: instant(row),
+                });
             }
         }
         let mut judge = Self {
@@ -384,14 +392,20 @@ impl<'r> Judge<'r> {
         })
     }
 
-    /// Whether damage excuses the omission of a held label: a damage row behind
-    /// its capture, at or below the activated tenure and ahead of that tenure's
-    /// first answered lookup, on a unit that the capture names or on the whole
-    /// volume. A restore of the entry from the same cut behind the damage retires
-    /// a row on its row unit where every capture of the label in that cut, ahead
-    /// of the restoring tenure, names that one row unit.
+    /// Whether damage excuses the omission of a held capture: a damage row behind
+    /// it, at or below the activated tenure and ahead of that tenure's first answered
+    /// lookup, on a unit that the capture names or on the whole volume. A restore of
+    /// the entry from the same cut behind the damage retires a row on its row unit
+    /// where every capture of the label in that cut, ahead of the restoring tenure,
+    /// names that one row unit.
     fn is_excused(&self, rows: &[Row], held: usize) -> bool {
-        let Held { by, label, at, .. } = self.held[held];
+        let Held {
+            by,
+            label,
+            units,
+            at,
+            ..
+        } = self.held[held];
         let cut = self.started[by].cut;
         let instant = |row: &Row| row.responded.map_or(0, |at| at.0);
         let captured = |ahead: u32| {
@@ -430,7 +444,7 @@ impl<'r> Judge<'r> {
                 && self.tag(row) <= by
                 && first.is_none_or(|first| instant(row) < first)
                 && row.damaged_unit.is_none_or(|unit| {
-                    captured(self.started[by].at).any(|units| [units.0, units.1].contains(&unit))
+                    units.is_some_and(|units| [units.0, units.1].contains(&unit))
                         && !retired(unit, instant(row))
                 })
         })
