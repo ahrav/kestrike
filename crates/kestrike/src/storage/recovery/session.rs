@@ -136,11 +136,12 @@ impl Session {
             && ActivatedEpoch::new(value as u32).is_some_and(ActivatedEpoch::is_activated)
     }
 
-    /// PAGE-FENCE: whether a coverage page can hold `value` as its fence. Every fence that the product writes on a page
-    /// passes: zero, which an empty page holds; a seal, which is a generation at epoch zero; and the activated session
-    /// ([`Session::is_activated`]) of the tenure that fenced the page. The page's decoder and the store client's
-    /// encoding of a page refuse every other value, so no such fence raises a client's mark. The low word alone
-    /// decides at epoch zero: a value there passes whatever generation it names.
+    /// PAGE-FENCE: whether `value` has a form that a coverage page's fence takes. Every fence that the product writes
+    /// on a page passes: zero, which an empty page holds; a seal, which is a generation at epoch zero; and the
+    /// activated session ([`Session::is_activated`]) of the tenure that fenced the page. The page's decoder and the
+    /// store client's encoding of a page refuse every other value, so a client raises no mark to one; a mark that its
+    /// log already holds is not asked. The rule reads the number alone: a seal or a session that the shard never
+    /// issued passes as well.
     pub fn is_page_fence(value: u64) -> bool {
         value as u32 == 0 || Self::is_activated(value)
     }

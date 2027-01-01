@@ -904,6 +904,46 @@ fn a_page_fence_that_names_no_tenure_refuses_at_the_client_and_leaves_its_mark()
     }
 }
 
+/// PAGE-FENCE holds for the marks a client raises and not for one that its log already holds. A build whose decoder
+/// took every fence could raise a mark to one that breaks the rule. On such a log the damaged page at the marked
+/// version is a regression and no codec refusal, and so is the page that repairs it, at each open: every fence that
+/// passes the rule lies below the mark. On a log with no such mark the same two reads refuse the codec and read the
+/// repair.
+#[test]
+fn a_logged_mark_of_a_refused_fence_loads_and_refuses_the_page_that_repairs_the_damaged_one() {
+    use crate::storage::store::Tracked;
+    let key = Key::Page(shard(), 0);
+    let page = |fence| CoveragePage {
+        fence,
+        ..CoveragePage::default()
+    };
+    let (damaged, tenure) = (page(session_of(u32::MAX, 2)), session_of(3, 2));
+    let regressed = Err(StoreError::Regression(Regression::Value(key)));
+    let undecoded = Err(StoreError::Codec(CodecError::Field));
+    for (row, marked, unchanged, repaired) in [
+        ("a log of an earlier build", true, regressed, regressed),
+        ("a log with no such mark", false, undecoded, Ok(tenure)),
+    ] {
+        let (store, mut log) = (Shared::new(), MemLog::default());
+        let read = |log: &MemLog| {
+            let mut host = Client::open(store.clone(), log.clone()).unwrap();
+            let read = host.read::<CoveragePage>(key);
+            read.map(|read| read.value().fence)
+        };
+        let mut host = Client::open(store.clone(), log.clone()).unwrap();
+        host.create(key, page(0)).unwrap();
+        plant_page(&store, key, &damaged);
+        if marked {
+            let (version, mut mark) = (Version::new(2).unwrap(), log.held());
+            assert_eq!(damaged.observe(key, version, &mut mark), Ok(true), "{row}");
+            log.record(&mark).unwrap();
+        }
+        assert_eq!(read(&log), unchanged, "{row}: the damaged page");
+        plant_page(&store, key, &page(tenure));
+        assert_eq!(read(&log), repaired, "{row}: the repaired page");
+    }
+}
+
 /// The sibling without the held mark: a client that never observed the record reads the same undecodable first
 /// version as a codec refusal and stays admitted.
 #[test]

@@ -793,8 +793,9 @@ impl Tracked for CoveragePage {
 
     /// A page decodes back exactly when its entry count fits the encoding's `u32` length field and its fence keeps
     /// PAGE-FENCE ([`Session::is_page_fence`](crate::storage::Session::is_page_fence)), so the client encodes a page
-    /// that names `key` once, and returns `Field` for one of any other fence. A page that names another format than
-    /// the one this build writes returns `Version` (PAGE-WRITES).
+    /// that names `key` once. A page that names another format than the one this build writes returns `Version`
+    /// (PAGE-WRITES), whatever its fence; behind that check and the length's, a page of any other fence returns
+    /// `Field`.
     fn encoded(&self, key: &Key) -> Result<Vec<u8>, CodecError> {
         if self.format != PageFormat::Hashed {
             return Err(CodecError::Version);
@@ -1493,7 +1494,8 @@ impl<S: Store, L: WatermarkLog> Client<S, L> {
     /// Whether the store holds the page of `key` empty at [`Version::FIRST`]. The page is checked against the
     /// watermark first, without raising it: a regression withdraws the client (WATERMARK). A page that decodes is
     /// checked as a read checks it, an absent page regresses under any mark, and a page that does not decode
-    /// regresses at or below the mark's version, since every mark was raised over bytes that decoded.
+    /// regresses at or below the mark's version, since the mark was raised over bytes that decoded in the build that
+    /// raised it.
     fn unwritten(&mut self, key: Key) -> Result<bool, StoreError> {
         let held = self.read_store(&key, &mut Resends::none())?;
         let Some(Item { version, value }) = held else {
