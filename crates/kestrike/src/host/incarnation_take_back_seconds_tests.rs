@@ -323,18 +323,22 @@ impl Seconds {
     /// ends it in [`fault`]. Each other start calls its connector once, meets the attach error there, writes no bump
     /// and holds within its second. The supervisor's core takes the statuses and the exit of each and gives the next.
     ///
-    /// A start that finds the record naming another host writes no bump, issues no reservation command, though its
-    /// connect would be answered, and ends waiting. No start follows it.
+    /// A start that finds the record naming another host leaves the stored item at its version and its bytes, issues
+    /// no reservation command, though its connect would be answered, and ends waiting. No start follows it.
     fn start(&mut self) {
         let Some(due) = self.next.take_if(|due| due.at == self.at) else {
             return;
         };
         let (at, from) = (due.at, road(&self.world.store));
         if from.0 != a_host() {
+            // No other writer runs between the two reads of the item, so a write of any value there is this start's.
+            let item = || (self.world.store.0.borrow().current(&Key::Shard(shard()))).cloned();
+            let successor = item();
             let (ends, statuses) = comes_up(&self.world, Begins::under(due.ended));
+            let behind = item();
             self.feed.run(&statuses, due.run, (at, at), at);
-            let left = ((ends.exit, ends.unnamed), ends.to, ends.issued);
-            let waits = ((Exit::Stopped, true), from, Vec::new());
+            let left = ((ends.exit, ends.unnamed), ends.to, ends.issued, behind);
+            let waits = ((Exit::Stopped, true), from, Vec::new(), successor);
             assert_eq!(left, waits, "A's start at {at}, behind its successor");
             return;
         }
