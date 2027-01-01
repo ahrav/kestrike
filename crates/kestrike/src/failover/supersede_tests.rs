@@ -1333,7 +1333,8 @@ fn a_write_in_flight_lands_at_any_request_of_the_next_caller_and_one_generation_
 
 /// Releases the writes in flight and sends the former owner's bump on `held`, the bump first where `ahead`, and
 /// returns whether each act landed. An act that lands commits the version behind the one it names. One that does not
-/// is refused on its condition, the bump with the shard record as it was.
+/// is refused on its condition, the bump with the shard record as it was. The reply that each write in flight has to
+/// get follows from the version its key stands at ahead of the release and from the writes released ahead of it.
 #[track_caller]
 fn late_acts(
     store: &Shared,
@@ -1356,20 +1357,25 @@ fn late_acts(
     };
     let mut landed = Vec::from_iter(ahead.then(bump));
     let parked = store.0.borrow().parked().clone();
+    let stands = |key: &Key| store.0.borrow().current(key).map(|item| item.version);
+    let versions = parked.iter().map(|(key, _)| (*key, stands(key)));
+    let mut versions = std::collections::BTreeMap::from_iter(versions);
     for ((key, write), outcome) in parked.iter().zip(store.release()) {
-        let named = match write {
-            Write::Create(_) => Some(crate::storage::store::Version::FIRST),
-            Write::Exact { expect, .. } => expect.next(),
+        let at = versions.get_mut(key).unwrap();
+        let (holds, next) = match write {
+            Write::Create(_) => (at.is_none(), Some(crate::storage::store::Version::FIRST)),
+            Write::Exact { expect, .. } => (*at == Some(*expect), expect.next()),
         };
-        let lands = outcome != Outcome::NotCommitted(Refusal::Condition);
-        if lands {
-            assert_eq!(
-                Some(outcome),
-                named.map(Outcome::Committed),
-                "{case}: a late write of {key:?} lands on the version it names"
-            );
+        let refused = Outcome::NotCommitted(Refusal::Condition);
+        let reply = next.filter(|_| holds).map_or(refused, Outcome::Committed);
+        assert_eq!(
+            outcome, reply,
+            "{case}: a late write of {key:?} lands where the version it names stands and nowhere else"
+        );
+        if holds {
+            *at = next;
         }
-        landed.push(lands);
+        landed.push(holds);
     }
     landed.extend((!ahead).then(bump));
     assert_eq!(landed.len(), 3, "{case}: two writes and a bump");
