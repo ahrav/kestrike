@@ -5937,8 +5937,8 @@ fn drawn(seed: u64) -> Drawn {
 /// saturated pages, omits those on them and judges none expired, and after the fixture signals first Publish the units
 /// of each omitted entry are free, two for the grown object and one for every other. Asserts as premises that each
 /// page holds its keys of [`DRAWN`], that the captured keys and versions are the drawn ones, that the same capture
-/// loaded under empty coverage omits nothing and serves every drawn entry its bytes, so no entry is live-only or
-/// expired, which a load sets aside whatever its page, and that the seeds give each of five kinds of draw: two entries
+/// loaded under empty coverage omits nothing and serves every drawn entry its bytes, since a load sets a live-only or
+/// expired entry aside whatever its page, and that the seeds give each of five kinds of draw: two entries
 /// on a saturated page, two on an unsaturated page beside a saturated one, a later version off the saturated pages,
 /// both pages saturated with an entry on each, and an omitted entry of two units. Held to published bytes that differ
 /// in one byte of the last drawn entry off the saturated pages, with an earlier one exact, the first load fails by the
