@@ -2125,7 +2125,9 @@ impl Report {
     /// A host scenario's credit: the first failed verdict ([`Report::failures`]), then the scenario's first broken
     /// outcome or missing witness, then any verdict for a mismatch between a shard's record history and its store
     /// versions ([`hosts::unpaired`]), then the first other verdict the scenario judges that did not pass, and
-    /// for a hostile profile `Unrun(HOSTILE)`.
+    /// for a hostile profile `Unrun(HOSTILE)`. A planned handoff, its ended form and the fault cells leave the
+    /// retained set out of what they judge, and their credit still reads a retained set that is inconclusive: the
+    /// history oracle judges every shard of those runs, so a shard whose history it left undecided is no pass.
     fn hosted_credit(&self) -> Verdict {
         let scenario = self.config.scenario;
         let verdicts = self.verdicts.named();
@@ -2139,7 +2141,15 @@ impl Report {
         if let Some(unpaired) = hosts::unpaired(self) {
             return unpaired;
         }
-        let open = (verdicts.iter()).find(|(name, v)| !v.passed() && scenario.judges(name));
+        let planned = matches!(
+            scenario,
+            Scenario::PlannedHandoff | Scenario::PlannedHandoffEnded | Scenario::HandoffFault(_)
+        );
+        let undecided = |name: &str, verdict: &Verdict| {
+            planned && name == "retained set" && matches!(verdict, Verdict::Inconclusive(_))
+        };
+        let open = (verdicts.iter())
+            .find(|(name, v)| !v.passed() && (scenario.judges(name) || undecided(name, v)));
         match (open, self.config.profile) {
             (Some((_, verdict)), _) => (*verdict).clone(),
             (None, Profile::Hostile(..) | Profile::Arm(_)) => Verdict::Unrun(HOSTILE),
