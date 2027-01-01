@@ -16,6 +16,8 @@ use crate::quint_check::recorded_tests;
 mod cases;
 #[path = "run_family_tests.rs"]
 mod family;
+#[path = "run_session_tests.rs"]
+mod session;
 
 const SHIMS: &str = include_str!("run_shims_recorded.json");
 const SHORT: Duration = Duration::from_secs(1);

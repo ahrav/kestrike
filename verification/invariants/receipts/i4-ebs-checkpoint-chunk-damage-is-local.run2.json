@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i4-ebs-checkpoint-chunk-damage-is-local",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i4-ebs-checkpoint-chunk-damage-is-local",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::recovery::checkpoint_tests::a_torn_unit_loses_only_the_entries_with_a_row_on_it"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/recovery/checkpoint_tests.rs": "ecb95da4a2c30ae90c63b80137d2e1dd898fc61db7546589eb84385cc4732742"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::recovery::checkpoint_tests::a_torn_unit_loses_only_the_entries_with_a_row_on_it ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:58:23Z",
+    "seconds": 22.008,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "4d5c6a5e72d33f8bc8298f663ffbaf14097393b3d14a822d2d3352d962d3e7df"
+  }
+}
