@@ -51,8 +51,8 @@
 //!   that a removal set it aside to is refused behind this step, by that admission. Under the word
 //!   `segment` the step can wait for a first trusted reading: it polls within that function's budget and
 //!   while the stop guard's flag reads unset. The step holds the owner lock, the plan's storage and, where
-//!   they opened, the descriptors of the segment and of the marker device that the reader it built first
-//!   took, each for reading alone, while the second reader opens and polls both. It holds no dataplane
+//!   they opened, the descriptors of the segment and of the marker device that the attachment's reader took,
+//!   each for reading alone, while that reader polls. It holds no dataplane
 //!   device, no arena and no port, and it owns no mark of this start. A construction the reader refuses
 //!   ends the run with `End::Failed` and the refusal in its line. An untrusted reading and a stop request
 //!   that ended the wait end no start: the start goes on with the providers it has, and the fixture stands in

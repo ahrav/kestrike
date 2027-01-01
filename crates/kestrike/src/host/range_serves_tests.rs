@@ -23,8 +23,8 @@ use crate::host::lane::Plane;
 use crate::host::link::{Status, StatusCell};
 use crate::host::owner_body::Tenure;
 use crate::host::owners::{Over, Owned};
-use crate::host::plan::INTERVALS;
 use crate::host::plan::tests::{cpus, shared_by};
+use crate::host::plan::{INTERVALS, RestartClock};
 use crate::host::provision::tests::{init, reset};
 use crate::host::range_process::{Finished, Pace, Process, Way, driven};
 use crate::host::several::tests::UNCONTAINED;
@@ -462,7 +462,7 @@ fn run_behind(world: &World, ended: Option<Ended>, asks: impl Fn(&Now<'_>) -> bo
     let clocks = |_: &AtomicBool| match clockless.swap(false, Ordering::AcqRel) {
         true => Err("the clock's reader is refused".to_owned()),
         false => Ok(Clocks {
-            restart: ScriptedClock::trusted(),
+            restart: RestartClock::AtOnce(ScriptedClock::trusted()),
             attachment: ScriptedClock::trusted(),
         }),
     };

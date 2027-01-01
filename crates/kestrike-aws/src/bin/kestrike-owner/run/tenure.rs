@@ -204,7 +204,7 @@ pub(crate) struct Parts<'p, 'l, S: Store, L: WatermarkLog> {
     pub(crate) client: Client<S, L>,
     pub(crate) local: FreshRecords<'l>,
     pub(crate) storage: &'p Storage<LinuxPlatform>,
-    /// The two clock providers, of the kind the configuration's key `clock` names: one for the judgment of a
+    /// The two clocks, each of the kind that the configuration's key `clock` names: one for the judgment of a
     /// planned restart's next start and one for the volume's attachment.
     pub(crate) clocks: Clocks,
     /// The CPUs the store lane runs on, the recovery helpers' set.
@@ -760,7 +760,7 @@ where
     let mut attached = || false;
     let (mut opens, mut record, mut sink) = (out, err, err);
     let time = Source::host();
-    let (hosted, reader) = Hosted::read_at_once(
+    let (hosted, reader) = Hosted::of(
         clocks.restart,
         LinuxPlatform,
         Box::new(BootClock::default()),

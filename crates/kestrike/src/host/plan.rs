@@ -208,7 +208,7 @@ use crate::storage::checkpoint::{
 };
 use crate::storage::device::{MAX_COMMAND, kind_block_write};
 use crate::storage::page_coverage::loaded_within;
-use crate::storage::portable::{ProviderShape, StartReading};
+use crate::storage::portable::{ProviderShape, StartClock, StartReading};
 
 use crate::storage::{
     AttachShape, BufferConfig, CaptureConfig, CapturePolicy, Cleanup, ClockContract, ClockScale,
@@ -2546,6 +2546,16 @@ fn node_zero() -> NodeMask {
     nodes
 }
 
+/// The clock by which a composition judges its host's next start.
+pub enum RestartClock {
+    /// Each ask takes one reading and reports no wait.
+    AtOnce(Box<dyn PhysicalClock>),
+    /// Each ask reads as [`StartClock::read`] does. It can answer that it waits: the duties then ask again with the
+    /// tenure serving, and the wait ends within the bound that the clock was built with, at a trusted reading or at a
+    /// refusal.
+    Anew(Box<StartClock>),
+}
+
 pub struct Hosted {
     provider: ProviderShape,
     reading: Box<dyn FnMut() -> StartReading>,
@@ -2664,26 +2674,61 @@ impl Asking {
 }
 
 impl Hosted {
+    /// The composition over `clock`. `platform` gives the monotonic sample ahead of a reading at once; a
+    /// [`StartClock`] takes its own.
+    pub fn of<P: Platform + 'static>(
+        clock: RestartClock,
+        platform: P,
+        serving_clock: Box<dyn ServingClock>,
+        budget: EngineBudget,
+    ) -> Self {
+        match clock {
+            RestartClock::AtOnce(clock) => {
+                Self::read_at_once(clock, platform, serving_clock, budget)
+            }
+            RestartClock::Anew(mut clock) => {
+                let provider = clock.provider();
+                Self::over(provider, move || clock.read(), serving_clock, budget)
+            }
+        }
+    }
+
     pub fn read_at_once<P: Platform + 'static>(
         mut clock: Box<dyn PhysicalClock>,
         platform: P,
         serving_clock: Box<dyn ServingClock>,
         budget: EngineBudget,
     ) -> Self {
+        let provider = ProviderShape::of(&*clock);
+        let reading = move || {
+            let sample = platform.now_ticks();
+            StartReading {
+                sample,
+                reading: clock.read(),
+                waits: false,
+            }
+        };
+        Self::over(provider, reading, serving_clock, budget)
+    }
+
+    fn over(
+        provider: ProviderShape,
+        reading: impl FnMut() -> StartReading + 'static,
+        serving_clock: Box<dyn ServingClock>,
+        budget: EngineBudget,
+    ) -> Self {
         Self {
-            provider: ProviderShape::of(&*clock),
-            reading: Box::new(move || {
-                let sample = platform.now_ticks();
-                StartReading {
-                    sample,
-                    reading: clock.read(),
-                    waits: false,
-                }
-            }),
+            provider,
+            reading: Box::new(reading),
             serving_clock,
             budget,
             file: None,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ask(&mut self) -> StartReading {
+        (self.reading)()
     }
 
     /// Has the thread that runs the returned [`Reader`] judge the configuration and read `transport`'s egress count. Without a reader the owner's egress is never shaped.

@@ -15,7 +15,7 @@ use super::lane::{Lane, Plane};
 use super::link::{Incarnation, Link, Status, StatusCell};
 use super::owner_body::{Report, Tenure};
 use super::panic_note::{self, Mark};
-use super::plan::{Hosted, Plan};
+use super::plan::{Hosted, Plan, RestartClock};
 use super::range_tenure::{self, Stuck};
 use super::ranges;
 use super::recover::Role;
@@ -54,7 +54,7 @@ const CHECK_US: u64 = 10_000;
 pub type Opened<S, L> = (Client<S, L>, Shard, records::Host);
 
 pub struct Clocks {
-    pub restart: Box<dyn PhysicalClock>,
+    pub restart: RestartClock,
     pub attachment: Box<dyn PhysicalClock>,
 }
 
@@ -402,7 +402,7 @@ where
             statuses.pass();
             turns.turn(reading(&mut boot), stop, given.pause)
         };
-        let (hosted, reader) = Hosted::read_at_once(
+        let (hosted, reader) = Hosted::of(
             restart,
             (given.platform)(),
             Box::new(BootClock::default()),

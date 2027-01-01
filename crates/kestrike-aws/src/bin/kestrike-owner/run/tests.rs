@@ -54,7 +54,7 @@ use kestrike::host::duties::{NamedVersion, PassEnd, Unpublished};
 use kestrike::host::lab::LabStop;
 use kestrike::host::link::Incarnation;
 use kestrike::host::panic_note;
-use kestrike::host::plan::{self, Plan};
+use kestrike::host::plan::{self, Plan, RestartClock};
 use kestrike::host::recover::Role;
 use kestrike::host::{BuiltHere, Exit, Refusal, Rerun};
 use kestrike::native::{
@@ -4618,15 +4618,13 @@ const CALL: &str = "let paths = (Path::new(DEFAULT_SEGMENT), Path::new(DEFAULT_M
                     let clocks = match clocks(config.clock, paths, &plan::CLOCK, stop.flag()) { \
                     Ok(clocks) => clocks,";
 
-/// The function's arm for the word `segment`: the reader that opens with no wait is the restart's, the one
-/// that opens through the wait is the attachment's, and between them and the pair stands the one reading of
-/// the restart's reader that is let go.
+/// The function's arm for the word `segment`: the restart's judgment reads through a start's clock with the
+/// bound of the attachment's wait, and the reader that opens through that wait is the attachment's.
 const SEGMENT_ARM: &str = "ClockSource::Segment => { \
-    let mut restart = SegmentV2::open(segment, marker, contract.scale, attempts, bracket_ns)?; \
+    let restart = StartClock::new(segment, marker, contract, attempts, bracket_ns, WAIT)?; \
     let attachment = SegmentV2::open_waiting(segment, marker, contract.scale, attempts, bracket_ns, WAIT, \
     || stop.load(Ordering::Acquire), contract.max_uncertainty_ns)?; \
-    let _ = restart.read(); \
-    Clocks { restart: Box::new(restart), attachment: Box::new(attachment) } }";
+    Clocks { restart: RestartClock::Anew(Box::new(restart)), attachment: Box::new(attachment), } }";
 
 /// A start says which clock source it loaded, by one line on standard error that holds the word `segment`
 /// or `fixture` and nothing of the file or of a clock, and says it directly ahead of the call that builds its
@@ -4653,12 +4651,13 @@ fn a_start_says_which_clock_source_it_loaded_directly_ahead_of_the_call_that_bui
 /// contract, keeps the result under the name `clocks`, binds that name nowhere else and hands it to the
 /// incarnation's parts. The incarnation takes the name from its parts, binds it nowhere else and gives
 /// `clocks.restart` to the restart's judgment and `clocks.attachment` to the attachment, each directly.
-/// In the function the reader that `SegmentV2::open` returns is the field `restart`, the one that
-/// `SegmentV2::open_waiting` returns is the field `attachment`, and one `restart.read()` stands between
-/// them and the pair. No other source of the binary names the fixture's constructor or the segment's
-/// reader, by whose name every constructor of that reader is reached. A helper in another file that built
-/// a provider for itself, a wrapper around the word that the start passes, a call between a provider and
-/// its place, and the two readers exchanged in the function each fail it.
+/// In the function the field `restart` is the `StartClock` over the two paths, the contract, the read attempts,
+/// the bracket limit and the bound of the attachment's wait, and the field `attachment` is the reader that
+/// `SegmentV2::open_waiting` returns; the function opens no other reader and reads none. No other source of the
+/// binary names the fixture's constructor, the segment's reader, by whose name every constructor of that reader
+/// is reached, or a start's clock. A helper in another file that built a provider for itself, a wrapper around
+/// the word that the start passes, a call between a clock and its place, a restart's reader that is opened once
+/// and kept, and another bound for the judgment than the start's own each fail it.
 #[test]
 fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_passes_the_configured_word()
  {
@@ -4714,12 +4713,7 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
         ("run/tenure.rs", &tenure, "use super::clock::Clocks;", 1),
         ("run/tenure.rs", &tenure, "pub(crate) clocks: Clocks,", 1),
         ("run/tenure.rs", &tenure, "storage, clocks, cpus,", 1),
-        (
-            "run/tenure.rs",
-            &tenure,
-            "Hosted::read_at_once(clocks.restart,",
-            1,
-        ),
+        ("run/tenure.rs", &tenure, "Hosted::of(clocks.restart,", 1),
         (
             "run/tenure.rs",
             &tenure,
@@ -4728,16 +4722,15 @@ fn both_places_that_read_a_clock_take_it_from_the_one_function_and_the_start_pas
         ),
         ("run/tenure.rs", &tenure, "clocks", 4),
         ("run/clock.rs", &clock, SEGMENT_ARM, 1),
-        ("run/clock.rs", &clock, "SegmentV2::open(", 1),
-        ("run/clock.rs", &clock, "SegmentV2::open_waiting(", 1),
-        ("run/clock.rs", &clock, "restart.read()", 1),
+        ("run/clock.rs", &clock, "StartClock::new(", 1),
+        ("run/clock.rs", &clock, "SegmentV2::", 1),
     ];
     for (file, code, run, times) in held {
         assert_eq!(stands(code, run), times, "{file}: `{run}`");
     }
     for (file, text) in &sources {
         let code = tokens(text);
-        for name in ["lab_clock", "SegmentV2"] {
+        for name in ["lab_clock", "SegmentV2", "StartClock"] {
             let names = code.contains(&name);
             assert!(file == "run/clock.rs" || !names, "{file} names {name}");
         }
@@ -4757,16 +4750,20 @@ fn disrupted_segment() -> [u8; 80] {
     segment
 }
 
-/// One reading of each provider that the function builds for `source` over the two paths, under the plan's
-/// contract and a stop flag that stays unset: the restart's, then the attachment's.
+/// One reading of each clock that the function builds for `source` over the two paths, under the plan's
+/// contract and a stop flag that stays unset: the restart's, as the judgment takes it, then the attachment's.
 fn read_under(source: ClockSource, segment: &Path, marker: &Path) -> (Reading, Reading) {
     let stop = AtomicBool::new(false);
     let made = clocks(source, (segment, marker), &plan::CLOCK, &stop);
     let Clocks {
-        mut restart,
+        restart,
         mut attachment,
     } = made.expect("a reader on an admitted target with admitted settings");
-    (restart.read(), attachment.read())
+    let restart = match restart {
+        RestartClock::AtOnce(mut clock) => clock.read(),
+        RestartClock::Anew(mut clock) => clock.read().reading,
+    };
+    (restart, attachment.read())
 }
 
 /// Both providers follow the configuration's word. The segment is a file the case writes, whose status reads

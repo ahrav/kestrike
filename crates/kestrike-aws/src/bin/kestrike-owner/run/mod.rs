@@ -31,7 +31,8 @@
 //!    builds the incarnation's two clock providers from the configuration's key `clock` (`clock`): under
 //!    `fixture`, which a file with no such line reads as, two lab clocks, and under `segment` two readers of
 //!    the bounded-clock daemon's segment, of which the one for the volume's attachment polls for a first
-//!    trusted reading within a budget of 5 s. The wait owns no mark of this start. A construction the reader
+//!    trusted reading within a budget of 5 s and the one for a planned restart's judgment opens the segment
+//!    at an ask. The wait owns no mark of this start. A construction the reader
 //!    refuses ends the run with status 1. A segment that is absent or reads untrusted ends no run: the
 //!    construction succeeds, a warm load then judges its own reading by its own checks, and a fill that is
 //!    published under an untrusted reading takes an absent pair. Then the marks are admitted, at the mark's

@@ -1057,16 +1057,23 @@ impl StartClock {
     ) -> Result<Self, SegmentV2Error> {
         admitted_settings(read_attempts, bracket_limit_ns)?;
         let (segment, marker) = (segment.to_path_buf(), marker.to_path_buf());
-        let (scale, contract) = (contract.scale, *contract);
-        let open: Opens = Box::new(move || {
-            let reader =
-                SegmentV2::open(&segment, &marker, scale, read_attempts, bracket_limit_ns).ok()?;
-            Some(Awaited::new(reader.0, bound, &contract))
-        });
-        Ok(Self {
-            scale,
+        let scale = contract.scale;
+        Ok(Self::opening(contract, bound, move || {
+            SegmentV2::open(&segment, &marker, scale, read_attempts, bracket_limit_ns).ok()
+        }))
+    }
+
+    pub(super) fn opening(
+        contract: &ClockContract,
+        bound: Duration,
+        mut open: impl FnMut() -> Option<SegmentV2> + 'static,
+    ) -> Self {
+        let contract = *contract;
+        let open: Opens = Box::new(move || Some(Awaited::new(open()?.0, bound, &contract)));
+        Self {
+            scale: contract.scale,
             reopened: Reopened::new(open),
-        })
+        }
     }
 
     pub fn provider(&self) -> ProviderShape {
