@@ -129,9 +129,10 @@ pub enum EnvError {
     /// The timer subsystem failed with this code, behind an environment
     /// init that returned 0; the environment was finalized. Its finalizer
     /// detaches, resets and stops no function that the init's probe
-    /// enabled and gives back no page that such a function writes, as
-    /// this module's `Finalizer` states from the pinned native sources:
-    /// the function stands as the probe left it, for its holder to stop.
+    /// enabled, and behind it no buffer whose address the probe
+    /// programmed is freed or loses its mapping, as this module's
+    /// `Finalizer` states from the pinned native sources: such a
+    /// function stands as the probe left it, for its holder to stop.
     Timers(i32),
     /// The calling thread is not the configured core, behind an
     /// environment init that returned 0; the timers and the environment
@@ -235,26 +236,50 @@ const _: () = assert!(!std::mem::needs_drop::<Contained>());
 /// `crates/spdk-sys/native/patches` applied. A line below is of that copy
 /// of SPDK's tree, where DPDK stands under `dpdk/`. The timers' finalizer
 /// and the environment's detach, reset and stop no function that the
-/// init's bus probe enabled, and they unmap and free no page that such a
-/// function writes: its three pieces are zones of the EAL's heap
-/// (`ena_mem_alloc_coherent`, `dpdk/drivers/net/ena/ena_ethdev.c` 4134 to
-/// 4173), which the driver alone frees. So the two may run behind a probe
-/// with no stop of a function shown, as the initialization runs them where
-/// its timers or its core fail. The ring's end is the one of the three that
-/// gives up a hold on such a page. The reading is of sources: no run on a
-/// device shows it, and what becomes of that memory at the process's end
-/// is no part of it.
+/// init's bus probe enabled, and behind them NO BUFFER WHOSE ADDRESS THE
+/// PROBE PROGRAMMED IS FREED OR LOSES ITS MAPPING. An init that returned
+/// 0 shows no function enabled: it probes none where it is allowed no
+/// device, and the EAL logs a bus's failed probe and goes on
+/// (`dpdk/lib/eal/common/eal_common_bus.c` 78 to 91). Where the
+/// probe enabled an ENA, its driver gave the card the addresses of up to
+/// six buffers, as the driver's own use of each shows its direction:
+/// three that the card writes (the register-read response, the admin
+/// completion queue and the event queue), two that it reads (the admin
+/// submission queue and the host information), and the debug area, which
+/// the driver neither reads nor writes behind its allocation. The
+/// decision of 2027-01-01 on these finalizers, under `docs/decisions/`,
+/// lists each with the place where its address is given. Each is a zone
+/// of the EAL's heap (`ena_mem_alloc_coherent`,
+/// `dpdk/drivers/net/ena/ena_ethdev.c` 4134 to 4173), which the driver
+/// alone frees. So the two may run behind a probe with no stop of a
+/// function shown, as the initialization runs them where its timers or
+/// its core fail. The ring's end has no such leave. Where the
+/// initialization installed pins, it is the one of the three that gives
+/// up a hold on such a buffer's pages, so it runs only behind a proven
+/// stop of every user of the frames that its pins hold. The reading is
+/// of sources: no run on a device shows it, and what becomes of that
+/// memory at the process's end is no part of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Finalizer {
     /// `rte_timer_subsystem_finalize` (`dpdk/lib/timer/rte_timer.c` 187 to
     /// 203). It frees the timer library's own zone into the EAL's heap at
-    /// the zone's last user. No device writes that zone. The heap returns
-    /// a page to the system only where the whole page is free, which a
-    /// page that holds a piece of a function is not, and where the page
-    /// does not carry `RTE_MEMSEG_FLAG_DO_NOT_FREE` (`malloc_heap_free`,
-    /// `dpdk/lib/eal/common/malloc_heap.c` 857 to 936, and
-    /// `dpdk/lib/eal/linux/eal_memalloc.c` 1181 to 1186), which the
-    /// pre-init hook `keep_pages` sets on every page the EAL allocates.
+    /// the zone's last user. No probe was found to give that zone's
+    /// address to a function. The heap looks for pages to return to the
+    /// system only inside the element that this free leaves free
+    /// (`malloc_heap_free`,
+    /// `dpdk/lib/eal/common/malloc_heap.c` 857 to 943), and an element in
+    /// use, as each buffer a driver reserved is, is no part of it. Of the
+    /// whole pages inside that element it passes over those that carry
+    /// `RTE_MEMSEG_FLAG_DO_NOT_FREE` from the first on, as far as they
+    /// stand in a row (926 to 940), and it returns where none is left
+    /// (942 to 943), ahead of its notice of a free and of any unmap. The
+    /// EAL sets that flag on the pages it allocates at its start
+    /// (`dpdk/lib/eal/common/eal_common_dynmem.c` 322 to 328), and the
+    /// pre-init hook `keep_pages` sets it on the pages of each allocation
+    /// that the EAL announces. So where every page of the range carries
+    /// the flag, the row is the whole range and no page is unmapped: the
+    /// zone's bytes stay mapped as they stood, for the process and for a
+    /// device.
     Timers,
     /// `spdk_env_fini` (`lib/env_dpdk/init.c` 783 to 787). It calls
     /// `spdk_env_dpdk_post_fini` (`init.c` 597 to 607) and nothing else,
@@ -262,19 +287,26 @@ pub(crate) enum Finalizer {
     /// (`vtophys_fini`, `lib/env_dpdk/memory.c` 1617 to 1623, and
     /// `mem_map_fini`, `memory.c` 799 to 804, through `spdk_mem_map_free`,
     /// `memory.c` 298 to 329), drops SPDK's records of removed devices of
-    /// its own PCI drivers and its device event callback (`pci_env_fini`,
-    /// `lib/env_dpdk/pci.c` 342 to 359), and frees the EAL's argument
-    /// strings. It calls nothing of DPDK's bus or of a port, and no
-    /// `rte_eal_cleanup`, which stands in the library's exit destructor
-    /// alone (`init.c` 774 to 781). For a region the EAL manages, the walk
-    /// ahead of the tables' free clears a translation (`memory.c` 1319 to
-    /// 1327); its one unmap from an IOMMU (`memory.c` 1270 to 1316) is of
-    /// a region that a caller registered, and this finalizer runs with no
+    /// its own PCI drivers, attempts to unregister its device event
+    /// callback, which frees the matching entry where one stands and is
+    /// not running (`pci_env_fini`, `lib/env_dpdk/pci.c` 342 to 359), and
+    /// frees the EAL's argument strings. It calls nothing of DPDK's bus or
+    /// of a port, and no `rte_eal_cleanup`, which stands in the library's
+    /// exit destructor alone (`init.c` 774 to 781). The walk ahead of the
+    /// tables' free reads SPDK's own registrations of the EAL's segments
+    /// (`memory.c` 780 to 785). For such a region, where the EAL gives
+    /// its address a valid IOVA, the walk clears a translation in SPDK's
+    /// tables and nothing else (`memory.c` 1319 to 1327). Its one unmap
+    /// from an IOMMU (`memory.c` 1270 to 1316) is of a region that the
+    /// EAL does not manage and that is no BAR, as an application's own
+    /// registration brings, and this finalizer runs with no such
     /// registration standing.
     Environment,
     /// The end of the pin's ring, for an environment whose own
     /// initialization made it. It ends every pin of the ring, and with
-    /// them the hold on the frames of the libraries' pages.
+    /// them the hold on the frames of the libraries' pages. So it runs
+    /// only behind a proven stop of every user of those frames, a
+    /// function that the init's probe enabled among them.
     Ring,
 }
 
@@ -398,9 +430,14 @@ trait EnvSteps {
     /// No DPDK timer is live, and nothing uses a registration or a
     /// translation of the environment behind [`Finalizer::Environment`],
     /// which frees the tables both are read from. A function that the
-    /// init's probe enabled is no such user: it may stand enabled across
-    /// [`Finalizer::Timers`] and [`Finalizer::Environment`], which give
-    /// back nothing it writes, as [`Finalizer`] states.
+    /// init's probe enabled is no such user, and across two of the three
+    /// alone it may stand enabled: [`Finalizer::Timers`] and
+    /// [`Finalizer::Environment`], behind which no buffer whose address
+    /// the probe programmed is freed or loses its mapping, as
+    /// [`Finalizer`] states. [`Finalizer::Ring`] has no such leave: it
+    /// runs only behind a proven stop of every user of the frames that
+    /// the ring's pins hold, a function that the probe enabled among
+    /// them, whether or not it leased a registration.
     /// [`Finalizer::Timers`] runs
     /// only after [`init_timers`](Self::init_timers) returned 0 or
     /// `-EALREADY`; [`Finalizer::Environment`] runs only after
@@ -1231,12 +1268,13 @@ impl Environment {
                 _owner_thread: PhantomData,
             });
         }
-        // A FINALIZER OF THE TWO WAYS OUT BELOW GIVES BACK NOTHING THAT A DEVICE WRITES. The init returned 0, so its probe ran: a function it enabled writes three pieces of the library's hugepage memory, and no stop of it is shown here. Read in the pinned native sources, the environment's finalizer (`spdk_env_fini`, `lib/env_dpdk/init.c` 783 to 787) frees SPDK's own tables of the process heap, and the timers' (`rte_timer_subsystem_finalize`, `dpdk/lib/timer/rte_timer.c` 187 to 203) frees the timer library's own zone. Neither detaches, resets or stops a function, and neither unmaps or frees a page of that memory; [`Finalizer`] gives each place. Neither way out ends the ring, so its pins hold those pages' frames. The function stands as the probe left it, and the refusal counts as probed, which tells its holder so.
+        // NO BUFFER WHOSE ADDRESS THE PROBE PROGRAMMED IS FREED OR LOSES ITS MAPPING ON THE TWO WAYS OUT BELOW. The init returned 0, so its probe ran where it was allowed a device. Where that probe enabled a function, its driver gave the card the addresses of buffers of the library's hugepage memory, three of which the card writes, and no stop of it is shown here. Read in the pinned native sources, the environment's finalizer (`spdk_env_fini`, `lib/env_dpdk/init.c` 783 to 787) frees SPDK's own tables of the process heap, and the timers' (`rte_timer_subsystem_finalize`, `dpdk/lib/timer/rte_timer.c` 187 to 203), which the way out of the other core alone runs, frees the timer library's own zone into the EAL's heap. Neither detaches, resets or stops a function, and neither frees or unmaps such a buffer; [`Finalizer`] gives each place. Neither way out ends the ring, so where the initialization installed pins, they still hold those buffers' frames. Such a function stands as the probe left it, and the refusal counts as probed, which tells its holder so.
         // SAFETY: `init` returned 0 on this thread; nothing has used the
         // environment yet, so no timer is live and nothing uses a
         // registration or a translation of it when a timer failure
-        // finalizes it. A function the probe enabled may be live: the
-        // finalizer gives back nothing it writes.
+        // finalizes it. A function the probe enabled may be live: behind
+        // the finalizer no buffer whose address the probe programmed is
+        // freed or loses its mapping.
         if let Err(rc) = timers_ready(unsafe { steps.init_timers() }) {
             unsafe { steps.finalize(Finalizer::Environment) };
             return Err(EnvError::Timers(rc));
@@ -1247,8 +1285,9 @@ impl Environment {
             // has used the environment yet, so no timer is live and
             // nothing uses a registration or a translation of it; the
             // environment finalizes after the timers. A function the
-            // probe enabled may be live: neither finalizer gives back
-            // anything it writes.
+            // probe enabled may be live: behind the two finalizers no
+            // buffer whose address the probe programmed is freed or
+            // loses its mapping.
             unsafe {
                 steps.finalize(Finalizer::Timers);
                 steps.finalize(Finalizer::Environment);
@@ -1329,10 +1368,11 @@ impl Environment {
     /// leased it. A function the environment was allowed that leased none,
     /// as each allowed function of a caller that registered nothing, can
     /// stand enabled by the initialization's probe. The timers' finalizer
-    /// and the environment's stop no such function and give back nothing
-    /// that it writes, as this module's `Finalizer` states from the pinned
-    /// native sources, and the end of a ring this environment made ends
-    /// the pins that hold the frames of the libraries' pages. So the
+    /// and the environment's stop no such function, and behind them no
+    /// buffer whose address the probe programmed is freed or loses its
+    /// mapping, as this module's `Finalizer` states from the pinned
+    /// native sources. The end of a ring this environment made ends the
+    /// pins that hold the frames of the libraries' pages. So the
     /// caller shows each such function stopped
     /// ahead of this call. The bring-up does at
     /// [`ReleaseStage::PortStop`](super::bringup::ReleaseStage::PortStop),
@@ -1358,9 +1398,22 @@ impl Environment {
             // live registrations, and every device stops before its
             // registration ends and detaches only against the undo's proof,
             // which borrows the environment this call consumes, so no DPDK
-            // timer or memory user is live;
-            // it asks for `Timers` before `Environment`, and `initialize`
-            // returns an environment only after both inits returned ready.
+            // timer is live and nothing uses a registration or a
+            // translation of the environment. `Timers` and `Environment`
+            // ask no more: a function that the probe enabled may stand
+            // enabled across those two. `finish_with` asks for `Timers`
+            // before `Environment`, and `initialize` returns an
+            // environment only after both inits returned ready.
+            // `Ring` asks for a proven stop of every user of the frames
+            // that its pins hold, and the count of registrations does
+            // not show one. For a device that leased a registration, the
+            // undo's proof shows it. For a function that the probe
+            // enabled and that leased none, it is the caller's duty, as
+            // this function's document states under THE STOP OF A
+            // FUNCTION THAT LEASED NO REGISTRATION IS THE CALLER'S TO
+            // PROVE; no type of this crate holds the caller to it.
+            // `finish_with` asks for `Ring` behind `Environment`, for a
+            // ring that this environment's initialization made.
             |finalizer| unsafe { Native.finalize(finalizer) },
         )
     }
