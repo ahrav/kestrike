@@ -364,12 +364,10 @@ fn damage_of_the_whole_volume_excuses_a_capture_whose_unit_a_restore_may_have_re
 fn a_refused_row_under_the_last_activation_of_a_full_history_is_named() {
     for count in [126, 127] {
         let mut s = Script::new();
-        let tenures = (1..=count).map(|g| Tenure { g, a: 0 });
-        let last = tenures.clone().last();
-        for tenure in tenures {
-            s.activate(RECOVERED, Some(tenure), Some(CutId(0)));
+        for g in 1..=count {
+            s.activate(RECOVERED, Some(Tenure { g, a: 0 }), Some(CutId(0)));
         }
-        s.in_tenure(last);
+        s.in_tenure(Some(Tenure { g: count, a: 0 }));
         s.evict(K, A);
         let Verdict::Violation(failed) = check(&s.finish()) else {
             panic!("the eviction removes nothing after {count} activations");
