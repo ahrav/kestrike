@@ -47,7 +47,9 @@ loop comes back to no park and does not return.
 One body leaves with no hold, `refused`: it publishes no served status, and the loop's rule on silence
 reads served owners alone. The body that unwinds past its frame has published one and leaves with the hold.
 
-`Sim` of `crates/kestrike/src/host/incarnation_owner_body_tests.rs` keeps its clock by the same rules.
+`Sim` of `crates/kestrike/src/host/incarnation_owner_body_tests.rs` keeps its clock by the rule of the
+reads and of the join: `Sim::park` steps it by that rule and holds no bound by the wall clock, and the
+function that runs the loop for its cases holds the bound of 240 s at each park.
 Its bodies drop the receiver of `Start::proof` at their return, ahead of the loop's join, so the closure
 that starts a body in `ran` keeps the loop's receiver, gives the body the receiver of a relay, and
 `Sim::park` hands each proof on. The cases of `incarnation_range_tenure_tests.rs` start their bodies
@@ -56,8 +58,9 @@ the clock's count at its end, ahead of the join. Their scripts read turns, count
 no value of the fixture's clock.
 
 `Stage` logs a body's `Seated` and `Served` lines ahead of the pulse that shows each to the loop, with the
-log held through the publication. Reason: the loop acts on a pulse at its next turn and dates a status by
-the turn that first reads it, so a line logged behind its pulse can stand out of its place in the log and
+log held through the publication. Reason: the loop reads an owner's pulses while it walks the owners of a
+turn and can act on a pulse in the turn that is under way, and it dates a status by the turn that first
+reads it, so a line logged behind its pulse can stand out of its place in the log and
 carry a later stamp than the loop's date. One order of events is enough for the place: the loop reads an
 owner's seating pulse and starts the next owner, and that owner's thread logs ahead of the line. The
 seating pulse is one of the three ways in which the loop passes an owner, beside an ended incarnation of
@@ -66,7 +69,8 @@ that owner and a wait of 120 s behind its turn to start, as `FIRST-IN-ORDER` of
 the status, and the `park` behind that turn steps the clock ahead of the line.
 
 `Sim` reads the clock ahead of `report.status` by the same rule. No plant showed `Sim`'s other order red:
-`Sim::read` returns behind a step, so the value its owner read is the one before that step, and the clock
+`Sim::read` returns behind a step or at its own limit of `STALL`, and where it returns behind a step the
+value its owner read is the one before that step, and the clock
 stands while the owner publishes. One order of events is enough for that other order to time a status a
 step later than the loop dates it: the owner's read gives up after its 5 ms with the clock unstepped, the
 sibling has read the same value, ahead of the status or behind it, and the loop reads the status in a
