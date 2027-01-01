@@ -234,8 +234,11 @@ ends the tenure short of `live`, so its entry never reads `serving`.
   false, it sets the hold as this run's own; where it reads true, it writes no flag, and the hold is inherited
   unless this run is still the run that set it.
   Once a fresh admitted sample reads `holds.operator` true without calling for another read under the lock,
-  repeat step 2 before the next start or clearing. Do not count any other sample as passing, one in which
-  `holds.operator` is missing or is no Boolean included.
+  repeat step 2 before the next start or clearing. Do not count any other sample as passing. At any hold sample,
+  if a fresh admitted document passes the other checks but `holds.operator` is missing or not Boolean, treat it
+  as a fresh document that cannot be read. Record the field as found, or that it is missing, with that
+  document's `directory_version`; start no host, clear nothing and take the pause for that read, not the branch
+  for `false`.
   Before the next start, whichever repeat of this step, directory repair or pause that sample followed, take
   behind that sample the report reads of step 3's precondition for each changed owner, also where its takeover
   was accepted and recorded before that repeat, repair or pause, and judge those reads, including the account
