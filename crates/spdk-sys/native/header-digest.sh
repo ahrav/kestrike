@@ -40,9 +40,12 @@
 #   C2  Behind the include root the script takes a word in one of three forms, the forms of a pinned
 #       install's flags:
 #         `-I` and a path that opens with `/`, in one word;
-#         the word `-include` and the word behind it, the forced file, which is not empty and does
+#         the word `-include` and the word behind it, the forced file, which is not empty, does
 #         not open with `-` or with `@`, since GCC reads a word that opens with `@` as a response
-#         file wherever it stands;
+#         file wherever it stands, and holds no component `.` or `..`: GCC lists a file that it
+#         finds in its working directory without a leading `./`, so row C3, which compares by the
+#         word as spelled, would pass such a file over, and it lists one that it finds in a
+#         search directory under the spelling, a second name for one header;
 #         a word that opens with `-m` and goes on, as `-mcpu=neoverse-v2`, `-march=native` and `-mrtm`.
 #       Every other word is refused by the word, ahead of the first start of the compiler. Such a
 #       word can name a target of the listing (`-MT`, `-MQ`), send the listing to a file (`-MF`,
@@ -157,6 +160,10 @@ for ((word = 0; word < ${#words[@]}; word++)); do
       ((word == ${#words[@]})) || behind="the word \`${words[word]}\`"
       [[ ${words[word]-} == [!@-]* ]] || {
         echo "header-digest.sh: the word -include takes its file from the word behind it, which is not empty and opens with neither \`-\` nor \`@\`, and stands ahead of $behind (row C2)" >&2
+        exit 1
+      }
+      [[ /${words[word]}/ != */./* && /${words[word]}/ != */../* ]] || {
+        echo "header-digest.sh: the forced file ${words[word]} of the word -include holds a component \`.\` or \`..\` (row C2): GCC lists such a file under another name than the word spells, or one header under a second name" >&2
         exit 1
       }
       forced+=${words[word]}$'\n'

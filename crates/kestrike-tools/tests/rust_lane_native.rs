@@ -5261,6 +5261,92 @@ fn a_header_of_native_that_a_further_search_directory_holds_as_well_is_refused_b
     assert_eq!(none.stdout, plain);
 }
 
+/// `dotted` is the digest script's refusal of the forced file `file`, which holds a component
+/// `.` or `..`, up to its reason.
+fn dotted(file: &str) -> String {
+    format!(
+        "header-digest.sh: the forced file {file} of the word -include holds a component `.` or `..` (row C2): "
+    )
+}
+
+/// Row C2 takes no forced file with a component `.` or `..`. GCC lists a forced file that it
+/// finds in its working directory without a leading `./`, and row C3 compares the listing's
+/// names with the word as it was spelled: it passes `./rte_config.h` over where the crate's
+/// directory holds such a file, and the shim compiles against that file in the install's place.
+/// A file that GCC finds in a search directory keeps the spelling, a second name for one header
+/// in the stream. A file stands at the place that each row's word names from the crate's
+/// directory. The stand-in driver answers as GCC and lists one header, so a script that handed
+/// the word to its compiler prints a digest for each row. Here each run exits 1, prints no
+/// digest, names the word and row C2 and starts the driver not once. `spdk/version.h` as a forced
+/// file holds no such component: with the host's `cc` the digest is the one computed here from
+/// that header.
+#[test]
+fn a_forced_file_with_a_component_of_one_dot_or_two_is_refused_ahead_of_the_first_start_of_cc() {
+    let lane = Lane::new();
+    let krate = digest_crate(&lane);
+    let install = lane.path("first");
+    let root = plain_install(&install);
+    let spelled = shown(&root);
+    made(&krate.join("spdk"));
+    written(&krate.join("rte_config.h"), "#define RTE_MACHINE beside\n");
+    written(
+        &lane.path("crates/rte_config.h"),
+        "#define RTE_MACHINE above\n",
+    );
+    written(
+        &lane.path("listing"),
+        format!("x: native/bindings.h {spelled}/spdk/version.h\n"),
+    );
+    stand_in_driver(&lane, GCC_BANNER);
+    let with = |file: &str| {
+        let mut command = lane.command("bash");
+        command
+            .arg(krate.join("native/header-digest.sh"))
+            .arg(&root)
+            .arg(format!("-I{spelled}"))
+            .args(["-include", file, "-march=native"]);
+        lane.run(command)
+    };
+    let starts = lane.path("starts");
+    let mut passed_over = Vec::new();
+    for file in [
+        "./rte_config.h",
+        ".//rte_config.h",
+        "../rte_config.h",
+        "spdk/../rte_config.h",
+    ] {
+        let place = krate.join(file);
+        assert!(place.is_file(), "no file stands at {}", place.display());
+        let step = with(file);
+        let started = starts.exists();
+        if started {
+            fs::remove_file(&starts)
+                .unwrap_or_else(|error| panic!("{}: {error}", starts.display()));
+        }
+        let refused =
+            step.code == Some(1) && step.stdout.is_empty() && step.stderr.contains(&dotted(file));
+        if !refused || started {
+            passed_over.push(format!(
+                "{file}: exit {:?}, printed {:?}, started cc: {started}, wrote {:?}",
+                step.code, step.stdout, step.stderr
+            ));
+        }
+    }
+    assert!(
+        passed_over.is_empty(),
+        "the script did not refuse each forced file by the word and row C2 ahead of a start of cc:\n{}",
+        passed_over.join("\n")
+    );
+    let driver = lane.bin().join("cc");
+    fs::remove_file(&driver).unwrap_or_else(|error| panic!("{}: {error}", driver.display()));
+    let step = with("spdk/version.h");
+    assert_eq!(step.code, Some(0), "{}", step.stderr);
+    assert_eq!(
+        step.stdout,
+        format!("{}\n", stream_of(&root, &["spdk/version.h"]))
+    );
+}
+
 /// The digest script refuses an include root that does not open with `/`. The compiler reads a
 /// relative root from its working directory: the crate holds the headers under `include` and,
 /// with another `spdk/version.h`, under `native/include`, and a script that started its compiler
