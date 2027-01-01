@@ -2,7 +2,8 @@
 //! workflow `.github/workflows/agent-checks.yml`, to `verification/asan/measurement.json`, to
 //! `scripts/test-inventory.json`, to `crates/kestrike/src/native/chain_tests/real.rs` and to the guide
 //! `docs/agents/ci.md`; `crates/spdk-sys/native/install.sh` to the workflow, to the build documented in
-//! `crates/spdk-sys/src/lib.rs` and to the fuzz host's patch comparison in `docs/agents/sim-hosts.md`;
+//! `crates/spdk-sys/src/lib.rs`, to the fuzz host's patch comparison in `docs/agents/sim-hosts.md` and to
+//! the publisher's there;
 //! the one `cargo build` of `verification/reach/measure.sh` to a fixed command;
 //! and the roots and module tree under `crates/kestrike/src` to `crates/kestrike/Cargo.toml` and the
 //! inventory; and the packages the step `doctests` names to the sources of each package under `crates/`.
@@ -517,6 +518,64 @@ fn the_fuzz_host_s_guide_compares_the_patch_directory_the_install_script_lists()
         flat(rest).contains(following),
         "the fuzz host's paragraph on following `main` holds no {following}"
     );
+}
+
+/// The publisher builds the archive of each head by itself and links the native SPDK into it, by the
+/// compiler that its user has as the default. Its section of the guide has a step that installs the
+/// native SPDK ahead of the unit's start, and a comparison for each thing that a later head can ask for
+/// anew: the patches of the install, in the directory that the install script lists, and the compiler's
+/// pin, which the section's own `sed` has to read from the workflow.
+#[test]
+fn the_publisher_s_guide_names_the_install_its_patches_and_the_compiler_pin() {
+    let script = read("crates/spdk-sys/native/install.sh");
+    let root = &matched(
+        r#"(?m)^  applied=\$\("\$\{TOOL\[@\]\}" apply (\S+) "#,
+        &script,
+    )[1];
+    let pin = ".github/workflows/agent-checks.yml";
+    let guide = read("docs/agents/sim-hosts.md");
+    let (_, section) = guide
+        .split_once("\n### Prepare the publisher\n")
+        .expect("the guide holds the publisher's section");
+    let section = section
+        .split_once("\n### ")
+        .map_or(section, |(section, _)| section);
+    let place = |mark: &str| {
+        section
+            .find(mark)
+            .unwrap_or_else(|| panic!("the publisher's section holds no `{mark}`"))
+    };
+    let install = place("native SPDK");
+    let unit = place("systemctl enable --now sim-host-publish.service");
+    assert!(
+        install < unit,
+        "the install stands ahead of the unit's start"
+    );
+    place("`STABLE`");
+    place("SPDK_PKG_CONFIG_PATH");
+    place(&format!(
+        "\ngit diff --quiet BUILT refs/remotes/origin/verified -- crates/spdk-sys/{root}/patches\n"
+    ));
+    let shown = format!("\ngit show refs/remotes/origin/verified:{pin} |\n  ");
+    let (_, filter) = section
+        .split_once(&shown)
+        .unwrap_or_else(|| panic!("the publisher's section holds no `{shown}`"));
+    let filter = filter.lines().next().expect("a filter");
+    let pinned = std::process::Command::new("sh")
+        .args(["-c", &format!("{filter} < {pin}")])
+        .current_dir(top())
+        .output()
+        .expect("a shell");
+    let pinned = String::from_utf8(pinned.stdout).expect("text");
+    let version = pinned.trim_end();
+    assert!(
+        !version.is_empty()
+            && version
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || byte == b'.'),
+        "`{filter}` reads no version from {pin}: {pinned:?}"
+    );
+    place("\nrustc --version\n");
 }
 
 /// The lanes link the install a controlled build leaves, and the committed records hold no archive

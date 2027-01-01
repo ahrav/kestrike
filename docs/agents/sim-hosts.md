@@ -39,7 +39,9 @@ filesystem items on an aarch64 instance and image of its own.
   pins the host's program interpreter by digest, so a host of another
   image cannot run an archive built on the publisher.
 - AWS CLI version 2 with `put-object --if-none-match`, and GNU `tar`, on
-  `PATH`. The publisher also needs `git` and the Rust toolchain. The
+  `PATH`. The publisher also needs `git`, the Rust toolchain and the
+  native SPDK that step 3 of [Prepare the publisher](#prepare-the-publisher)
+  installs. The
   watch's unit sets no `PATH`, so `aws` sits in a directory of systemd's
   default `PATH`, such as `/usr/local/bin` or `/usr/bin`.
 - An instance role with the [access](#access) its kind needs.
@@ -198,9 +200,60 @@ directory.
    repository. If the checkout needs credentials, give `sim` read access
    to this repository alone.
 
-3. Install `crates/sim-host/sim-host-publish.service` with the bucket's
+3. Install the native SPDK, which the worker of each archive links:
+   `campaign sim archive` builds it, while `sim-host` and `campaign` build
+   without it, so its absence shows first as a refused head. Build it from
+   a second checkout, in a directory of its own that `sim` owns, at the
+   commit that `verified` names:
+   `crates/spdk-sys/native/install.sh build PREFIX`, as the
+   [root README](../../README.md) describes with what the host needs for
+   it. The command ends by writing the install's lineage into a tracked
+   file of the checkout it ran from, and the publisher refuses a dirty
+   checkout, so it is not run from `/data/sim-publish/checkout`. `PREFIX`
+   is absent or an empty directory, which `/usr/local` is not. For such a
+   prefix add a drop-in to `sim-host-publish.service`, whose unit file sets
+   `PATH` alone, with
+   `Environment=SPDK_PKG_CONFIG_PATH=PREFIX/lib/pkgconfig`; the build reads
+   `/usr/local/lib/pkgconfig` where the variable is unset. Keep the second
+   checkout's commit id with the host's records as the install's.
+
+4. Install `crates/sim-host/sim-host-publish.service` with the bucket's
    name in place of `SIM_BUCKET`, run `systemctl daemon-reload`, and
    enable and start it with `systemctl enable --now sim-host-publish.service`.
+
+The publisher builds each new head by itself, with the install of step 3
+and the toolchain that is the default of `sim`, and compares neither with
+what the head asks for. A head can change the patches of
+`crates/spdk-sys/native/patches`, or `STABLE` in
+`.github/workflows/agent-checks.yml`, the compiler that the gate builds
+with. An install that lacks one of eight of the patches refuses each head
+from then on. One that lacks one of the other four, `0008` to `0011`, is
+linked with a warning that no log of the publisher holds, since the
+archive build is a debug build and the publisher passes on what a build
+step wrote only where the step failed. A worker that another compiler
+built is published as any other. So run these comparisons behind each merge
+to `main` that touches either path, and when a head is refused, as `sim` in
+`/data/sim-publish/checkout`, with the commit id kept in step 3 in place of
+`BUILT`:
+
+```sh
+git diff --quiet BUILT refs/remotes/origin/verified -- crates/spdk-sys/native/patches
+echo "patches: exit $?"
+git show refs/remotes/origin/verified:.github/workflows/agent-checks.yml |
+  sed -n 's/^ *STABLE: "\(.*\)"$/\1/p'
+rustc --version
+```
+
+`patches: exit 0` means that the head's patches are those of the install.
+At exit 1 stop the unit, build the install again under a new prefix from
+the second checkout at that head, keep that commit id in place of the old
+one, and start the unit. Any other exit means that Git could not compare
+the two. The next line is the compiler that the head's gate builds with,
+and the last the one that the publisher builds with. Where the versions
+differ, stop the unit, install that toolchain and make it the default of
+`sim`, and start the unit. Builds that were published in
+between keep their commit records, and a later head is built with the new
+install.
 
 The publisher fetches [the verified branch](ci.md#the-verified-branch)
 into `refs/remotes/origin/verified` at the start of each pass. It relies
@@ -282,7 +335,11 @@ with any code but 4 or 5, an archive whose build record's
 `record.provenance` does not name the head as its `revision` with `dirty`
 false and `untracked` 0, and an `archive.tar` past 5,000,000,000 bytes or a
 binary past 4 GiB publish nothing. The publisher skips that head on
-later passes. After fixing the cause, restart the publisher to retry
+later passes. Of a build step that failed, the `reason` holds the first
+three lines in which Cargo or a build script names an error or its cause,
+and the step's last line; the unit's log, `journalctl -u sim-host-publish`,
+holds the last 64 KiB of what the step wrote to standard error. After
+fixing the cause, restart the publisher to retry
 the same head. A later head gets its own attempt when `verified`
 advances. Under `--locked` a head whose manifests ask for more
 than its tracked `Cargo.lock` holds is such a build: Cargo exits 101 and
@@ -291,7 +348,12 @@ head. A `campaign sim archive` that exits 4 (a host fault)
 or 5 (interrupted), a build step ended by a signal, one that outlives its
 wait, and a failed `git` or store call are tried again at the next
 interval. A checkout that a kill cut off
-part way reads as dirty; recover it as `sim` with
+part way reads as dirty, and a Git that SIGKILL or a power cut ended can
+leave its lock, `.git/index.lock`, in the checkout as well. Git then
+refuses every checkout, the recovery below among them: each pass reads
+`failed`, and its `reason` names the file. With the unit stopped and no
+Git running in the checkout, remove the file if it stands. Then recover
+the checkout as `sim` with
 `git -C /data/sim-publish/checkout checkout --force --detach refs/remotes/origin/verified`
 and check that `git status --porcelain` prints nothing.
 
@@ -589,7 +651,7 @@ describes. That exit sets `alarm` in the host record as it does for
 `unreached`. `report` flags the root `no_window`, with each listed
 profile's windows in the flag's detail, and exits 2 for it whatever the
 host's state, as [`report`](#report) describes. `watch` counts that flag
-in its daily summary, and its alert opens for the `unhealthy` state of a
+in its daily summary, and its `alarm` alert opens for a
 running host, whose reasons name the alarm, as [Host events](#host-events)
 describes. The entries stand under `sweep_status.no_window` of the root's
 `status.json`. Classify each entry as `docs/agents/simulation.md`
@@ -610,7 +672,8 @@ records that SHA-256 in `state.json` after the copy is synced, then
 removes every other copy. A copy whose encoding would pass 1,052,672
 bytes (1 MiB plus 4 KiB), or that cannot be stored, is refused and the
 previous copy stays in force. A copy also waits for the
-[profile probe](#the-profile-probe) of its build and profiles, and a copy
+[profile probe](#the-profile-probe) of its build, profiles and counts, and
+a copy
 the probe refuses leaves the previous copy in force. A read that fails
 or does not parse changes neither the copy in force nor the last
 documents that parsed, which still take force once their build is
@@ -650,11 +713,13 @@ member given twice keeps the reader's own line, which names a
 another type; where its last value is of another type, that value is
 refused by the member's name. The build comes from
 `current.json`. The whole copy takes force together, once the pair of
-its build and its profiles has a verdict that admits it. With the build
-and the set of `profiles` of the copy in force, that verdict stands, so
+its build and what the probe asks of it, its profiles and its counts,
+has a verdict that admits it. With the build, the set of `profiles` and
+the `counts` of the copy in force, that verdict stands, so
 a change to any other field applies to the next stint. A change to the
-set of `profiles`, or a new build, applies to the first stint that
-starts after its probe admits the pair; while the pair is refused or
+set of `profiles` or to `counts`, or a new build, applies to the first
+stint that starts after its probe admits the pair; while the pair is
+refused or
 has no verdict, the previous copy stays in force with every field. Of
 an accepted copy, a change to the build, `name` or `counts` opens a new
 root, because a root binds one build, one campaign and one set of
@@ -673,8 +738,22 @@ text and exit 2: its copy comes into
 force unprobed, and a sweep that meets such a profile exits 2 before any worker
 starts, which counts as a failed stint.
 
+A sweep also holds its `counts` against the listing before its first run:
+against each profile, each control it schedules beside one and each
+history the archive lists. So a mistyped count, or one below what a new
+build's history needs, would end every sweep of every host that takes
+the document. The probe of a document with `counts` asks the build for
+this too, by the sweep's own rule, and the refusal names the count, as
+`unlisted count restart` or
+`history h6-get: actors lies outside 13..=18446744073709551615`. A build
+whose launcher takes `--profile` and no `--set` answers such a probe with
+its usage text. The probe then asks it once more without the counts: its
+profiles are judged, and a count it cannot sweep ends the sweep, as a
+failed stint, with no note ahead of it.
+
 A verdict belongs to a pair: the build and the document's profiles,
-sorted and distinct. The build is the one the runner would sweep the
+sorted and distinct, with its counts. The build is the one the runner
+would sweep the
 latest documents with: the build `current.json` names when it is on disk
 and no fetch of it runs, else the last fetched build under the same
 condition, else the build of the copy in force under the same condition.
@@ -686,16 +765,19 @@ against `builds/<build>/record.json` and runs
 
 ```sh
 builds/<build>/campaign sim capabilities --archive builds/<build>/archive \
-  --artifacts <state>/probe --profile <names>
+  --artifacts <state>/probe --profile <names> [--set KEY=COUNT]...
 ```
 
-with the names joined by commas, waits at most 600 seconds on the
-monotonic clock for the command, and tries to remove `probe/` when the
-command ends. A new pair waits for a running probe to end. The probe
-judges the profiles alone. The sweep's other refusals still end the
+with the names joined by commas and one `--set` for each count, waits at
+most 600 seconds on the
+monotonic clock for each command, and tries to remove `probe/` when the
+command ends. A new pair waits for a running probe to end. The probe of a
+document without `counts` judges the profiles alone. The sweep's other
+refusals then still end the
 sweep itself: another manifest version or other recorder constraints, a
-cluster line without its generator or minima, a count outside its listed
-range, a control that declares no failure, or, under a listing below
+cluster line without its generator or minima, a control that the archive
+does not list or
+that declares no failure, or, under a listing below
 version 4, a history that expects no pass: such a listing declares no
 failure for it. A listing of version 4 or later holds a `fails` line
 for each history that expects no pass. One that lacks the line does not
@@ -706,12 +788,13 @@ with a code other than 0 and 2, and the probe gives no verdict.
 | --- | --- |
 | exit 0 | the pair is admitted |
 | exit 2 with `usage: campaign sim` first on standard error | the build's launcher predates `--profile`: the copy comes into force as it did before the probe existed, and `assignment_error` reads `the build's launcher takes no --profile; its profiles went unprobed` while that copy is in force, until a later copy's refusal or failed probe replaces the note or the runner restarts |
-| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses; a launcher that refuses the archive itself also exits 2, with that reason |
+| any other exit 2 | the pair is refused: the previous copy stays in force, and `assignment_error` reads `the profile probe of builds/<build> refused the copy: ` and the launcher's reason, which is the `reason` of its JSON line on standard output, or the last line of its standard error when standard output holds no such line. The reason names the first profile the rule refuses, or what the sweep at these counts would end on; a launcher that refuses the archive itself also exits 2, with that reason |
 | any other code, a signal, a command that does not start or that outlives its wait, or a build that fails its check | no verdict: the previous copy stays in force, `assignment_error` reads `the profile probe of builds/<build> gave no verdict: ` and the cause, and the runner probes that pair again after the stint length in force, 60 seconds with no copy in force. A document that names another pair is probed without that wait, and the runner remembers the wait of the last failed pair alone |
 
 A verdict takes effect when the runner next builds the copy, which it
 does at its start and at the start of each stint. A document that names a
-new set of profiles therefore waits for its probe and for the next stint
+new set of profiles or other counts therefore waits for its probe and for
+the next stint
 after it, and a fetched build is probed when its fetch returns. While a
 probe runs, the previous copy stays in force and `assignment_error` reads
 as before. With no copy in force, as at a first start, the runner stays
@@ -735,9 +818,10 @@ field of the document waits for that verdict. A restart forgets
 every verdict. After a restart the pair of the copy
 that `state.json` names counts as admitted without a probe while its
 build is on disk as that copy's commit records it. A probe that
-returns after the runner's pair changed, to another build or another
-set of profiles, is dropped, whatever it says, with one exception: a
-refusal of the fetched build under the latest document's profiles is
+returns after the runner's pair changed, to another build, another
+set of profiles or other counts, is dropped, whatever it says, with one
+exception: a
+refusal of the fetched build under the latest document is
 kept where that build stopped being the runner's choice because it
 fails its check, so that the next stint
 [forgets the build](#fetching-a-build).
@@ -1117,7 +1201,9 @@ The runner starts `campaign confirm` for a root of this instance when its
 `suspects.jsonl` holds more complete lines than `confirm/confirmed`
 records, or, unless the current root is held on `backlog`, when an
 earlier `confirm` admitted jobs and ended before its dispatch queue was
-empty, or when its confirmation is `failed`. A list that cannot
+empty, or when its confirmation is `failed`. `confirm/confirmed` is how
+far the list was read and no count of runs that passed, as
+[`report`](#report) says of `confirmed`. A list that cannot
 be read also starts one, so `campaign` names the fault, and so does a
 cursor that reads and holds no count, or more than 64 bytes. A cursor
 that the runner refuses or cannot read starts none, as
@@ -1164,15 +1250,26 @@ runner's `INTERRUPTED`.
 | 0, with a dispatch other than `interrupted` | `idle` | a dispatch other than `queue_empty` is retried after one stint length |
 | 0, with dispatch `interrupted` or no readable report | unchanged | the next `confirm` waits one stint length |
 | 4, its standard output reporting only the `backlog` hold | `backlog` | the sweep continues; the next `confirm` waits one stint length and a new suspect line |
-| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, exits 0 |
+| 4 for any other reason | `held` | no stint starts on the root until a `confirm`, retried after each stint length, ends as the first or the third row states |
 | any other code, a signal, or a `confirm` that does not start | `failed` | the sweep continues; the next `confirm` waits one stint length |
 
 A root whose build fails its check against `builds/<build>/record.json`
 gets no `confirm`: the runner records `failed` with that reason and tries
 again after one stint length. Each root waits on its own outcome, so a
 held old root delays no other root. A held root stays `held` through
-later `backlog` and
-`failed` exits until a `confirm` exits 0. A `confirm` the runner signalled
+later `failed` exits, which say nothing of the hold, until a `confirm`
+ends as the first or the third row states; one that ends as the second
+leaves it held. The dispatch asks for room
+in the backlog behind its probe, its reconciliation and its first look at
+the limits, so a report of the `backlog` hold alone has passed those: the
+root is then `backlog`, and the sweep
+continues as for any full backlog. That report says nothing of what the
+dispatch asks behind the backlog: the room under `artifact_bytes` and
+`artifact_inodes`, the limits once more, and the start of the attempt. A
+hold for one of these leaves the record though its cause can still stand,
+and only a later dispatch that reaches the failing check reports it again.
+A disposition alone starts no `confirm` of the current root. A `confirm`
+the runner signalled
 to stop changes nothing; one that exited before the signal keeps its
 outcome. A root with a non-`idle` outcome or queued jobs also waits one
 stint length after the runner restarts before its next `confirm`. The
@@ -1516,7 +1613,11 @@ bucket keeps every object.
 ## Run a stored suspect line again
 
 A suspect line names the `build`, `campaign`, `profile`, `run` and
-`counts` of a run. On any host of the pinned image, with `jq` on `PATH`:
+`counts` of a run, and under `memory` the limit in bytes that the sweep's
+`--memory` configured for its worker. Take the line itself, from
+`roots/<campaign>/suspects.jsonl` in the bucket: the `rerun` of a report or
+of an event holds no `memory`. On any host of the pinned image, with `jq`
+on `PATH`:
 
 1. Download the build and check both parts against their records before
    anything runs:
@@ -1548,20 +1649,52 @@ A suspect line names the `build`, `campaign`, `profile`, `run` and
    or a build record that differs from the records in the bucket; they do
    not authenticate the records.
 
-2. In a delegated cgroup, configure a state directory as step 3 of
+2. In a shell inside a delegated cgroup, export that cgroup's path as
+   `CAMPAIGN_CGROUP_ROOT`: `admit` and `dispatch` take the root from there
+   or from `--cgroup-root`, and standing in the cgroup names none.
+   Configure a fresh state directory as step 3 of
    [Run a supervised campaign](../../crates/campaign-supervisor/README.md#run-a-supervised-campaign)
-   describes, then admit the line's run and dispatch it:
+   describes, with the checked `./campaign` and with these values in place
+   of step 3's:
+
+   - `tree_memory`: the line's `memory`.
+   - `memory`: at least `(slots + reserve_slots) * tree_memory`, which the
+     delegated cgroup has to hold as well. Step 3's 8 GiB is too little for
+     its two slots once `tree_memory` passes 4 GiB.
+   - `processes`: that of the assignment the host swept under in that
+     stint. The line does not hold it, and the host keeps no earlier
+     assignment.
+
+   Go on only where `configure` succeeded. Where the assignment of that
+   stint is gone, or an earlier build wrote the line with no `memory`, take
+   the value of the assignment in force and call the run approximate.
+
+   `memory` is the limit that was configured and not the cause of an end:
+   the kernel also kills a worker for the pressure of a cgroup above its
+   own. Under step 3's 2 GiB a run that needs more than the sweep's limit
+   can pass, as it can in the host's `confirm`, which gives 2 GiB too; such
+   a pass says nothing of the smaller limit. Under the same figure a run can
+   still end otherwise than in its sweep: an attempt's limit covers the
+   launcher beside the worker, and its fresh process holds nothing of the
+   runs ahead of it in the sweep's batch.
+
+   Then admit the line's run and dispatch it:
 
    ```sh
    ./campaign admit --state "$STATE" --archive archive --campaign "$CAMPAIGN" \
      --profile "$PROFILE" --run "$RUN" --set KEY=COUNT   # one --set per count
    ./campaign dispatch --state "$STATE" --archive archive
+   ./campaign status --state "$STATE"
    ./campaign findings --state "$STATE"
    ```
 
 The job's seed is the line's `seed`, since admission derives it from the
-same archive, campaign, profile, run and counts. A run that fails records
-a finding as it did on the host that swept it. `admit` refuses a control
+same archive, campaign, profile, run and counts. The state directory is a
+fresh one because a job that stands in a directory with its result is not
+run again: `admit` answers with that job. Read in `status` that an attempt
+ran and how it ended, and not the findings alone: a run that passed leaves
+none. A suspect line is what a sweep saw and no finding yet; a run that
+fails here records one. `admit` refuses a control
 profile's run and a history whose expected result is not a pass, as step 2
 of that README section states.
 
@@ -1783,8 +1916,14 @@ The document holds `format` (1), `builds`, `roots`, `hosts`,
   stopped watch does, although the watch is retired.
 - `roots` holds a row per root of a listed build: `build`, `host`, `stint`,
   `written`, `stint_seconds`, each summed value, `pass`, `alarmed`,
-  `confirmed` and `unconfirmed`. `confirmed` is the envelope's count, and
-  `unconfirmed` is the number of complete lines of the stored suspect
+  `confirmed` and `unconfirmed`. `confirmed` is the envelope's count: how
+  far `campaign confirm` has read the suspect list, and no count of runs
+  that passed. `confirm` also passes each line for which it starts no job,
+  a suspect of a control or of a history whose expected result is not a
+  pass; the archive's worker lists each profile with its `class` and, for a
+  history, `expected`. So a failure group with no finding is neither a pass
+  nor a refusal. `unconfirmed` is the number of complete lines of the
+  stored suspect
   list past that count, lines the report cannot parse included. The
   runner stores the list before the status, so the list a report reads
   can be newer than the count: `unconfirmed` can overstate by the lines
@@ -1904,7 +2043,8 @@ The report's judgment differs from `status` in these rules: a snapshot
 whose `written` or `stint_seconds` is missing raises `missing` with exit
 1, a root's alarm comes from its uploaded `sweep-status` alone, and a
 record written up to 300 seconds after the report's clock is judged at
-age 0, where `status` rates a record written after its clock as stale.
+age 0, where `status` prints the age and `stale` of a record written after
+its clock as unknown and exits 2 with the reason `stale unknown`.
 Host rules 2 to 5 above add the rest: a record's identity and its
 stint length are checked, and a fresh `stopped` record raises no flag
 where `status` exits 2.
@@ -2116,14 +2256,18 @@ carries a class alone, as `out of memory: ` and `wall limit: ` do for a
 run that a limit ended, and its identity also takes the build: each build
 that lists such a key under a profile gets one record. A key that
 `campaign` cut at its 256-byte bound and that ends in `: ` takes the
-build the same way. A record is
+build the same way, and so does the key `other`, which counts the
+suspects past a profile's 256 keys and names none of them: one record for
+each build and profile, whatever failures stand behind it. A record is
 `events/failure-<id>.json`, where `<id>` is the SHA-256 of the
-profile, a zero byte and the key, followed for a key that ends in `: ` by
+profile, a zero byte and the key, followed for a key that takes the build by
 a zero byte, the build's id and `: `, so that the hashed bytes of such a
 key end in `: ` and those of every other key end otherwise; this derivation is part of the stored
-contract, and a change to it announces every known identity again. A
-watch of an earlier binary derived the id of a key that ends in `: `
-from the profile and the key alone. The records it stored stay in the
+contract, and a change to it announces again each identity that is still
+listed and whose id it changes. The id of a key that ends in `: ` took the
+build first, and that of the key `other` later; a
+watch of an earlier binary derived the id of such a key from the profile
+and the key alone. The records it stored stay in the
 bucket under those ids, and a watch of this derivation stores one record
 for each build whose roots list such a key, at most 16 records a cycle. The
 record holds `format` (1), `id`, and the `build`, `profile`, `key`,
@@ -2134,8 +2278,11 @@ reads the revision from the fetched archive.
 
 ### Host events
 
-An alert is a host state of `unhealthy`, `silent` or `missing` and an
-instance. It opens in the first cycle whose document shows it and closes
+An alert is an instance and a flag: a host state of `unhealthy`, `silent`
+or `missing`, or `alarm` for a host in one of those states whose `reasons`
+name its current root's alarm. The second opens also where the state
+already stood for another cause, as behind an earlier root that is held.
+An alert opens in the first cycle whose document shows it and closes
 in the first that omits it. `events/hosts-<unix seconds>.json` holds
 `format`, `written` and `alerts`, each alert that opened in the cycle with
 its `flag`, `instance` and the host row's `reasons`, so an event names
@@ -2160,8 +2307,12 @@ of the saved state took. A put whose call fails after the bucket stored its even
 lost reply or a stop, leaves the alerts unsaved, so a later cycle stores
 them again under its own second. An alert still shown in the next cycle
 is therefore stored at least once. An alarmed current
-root reaches a person through its host's `unhealthy` state, whose reasons
-name the alarm.
+root reaches a person through the `alarm` alert of its host, whose reasons
+name it. A host that turns unhealthy by the alarm lists both alerts in one
+event where neither was open. Another critical reason that joins a
+standing one opens no alert,
+and neither does a new cause of an alarm that already stands: the
+report shows both.
 
 ### The daily summary
 
@@ -2310,7 +2461,8 @@ below 0.9 while the host sweeps at its partition's limit.
 `sim-host status --state DIR` prints the record with `share`,
 `root_share`, `stale`, `age`, `verdict` and `reasons` added. `age` is the
 whole seconds from the record's `written` to the second `status` read
-its clock at, so a stale record states for how long the runner has
+its clock at, behind its read of the record, so a stale record states for
+how long the runner has
 written none; it prints `unknown` for a record with no `written` or one
 written ahead of that clock. A reason whose
 cause the record holds as a text ends with `: ` and that text: `phase`
@@ -2332,7 +2484,7 @@ than 1 MiB or does not parse.
 | Exit | When |
 | --- | --- |
 | 2 | `format` is not 1, `alarm` is set, `sweep_overdue` is set, the phase is `waiting`, `held`, `full`, `blocked`, `stopped`, missing or unrecognized, confirmation is `held` or an unrecognized value, a record that names a root lacks `alarm` or `confirmation`, `held_roots` is above 0, the record is older than two stint lengths, its age is unknown or in the future, or its stint length is outside 1 to 4294967295, or no record reads |
-| 1 | confirmation is `backlog` or `failed`, the stint's share is below 0.9, or an assignment, upload, fetch or cleanup error is recorded |
+| 1 | confirmation is `backlog` or `failed`, the stint's `stint_cpu_usec` is less than nine tenths of its `stint_capacity_usec`, or an assignment, upload, fetch or cleanup error is recorded |
 | 0 | otherwise |
 
 Where standard output refuses the record, `status` writes
@@ -2376,6 +2528,10 @@ needs more than its limit can be killed on the host, which the sweep
 lists as a suspect of class `out of memory`. The
 [measured partition](#measured-partition) says how its `memory` was
 chosen from a worker's measured peak.
+
+`check` asks no build either: a profile or a count that the build cannot
+sweep passes it, and the [profile probe](#the-profile-probe) of each host
+refuses the copy.
 
 ## Fuzz host
 

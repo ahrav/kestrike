@@ -2115,6 +2115,84 @@ pub(crate) fn capabilities_refuse_the_first_profile_a_sweep_cannot_freeze() {
         );
     }
 }
+
+/// With `--set`, `capabilities --profile` also refuses what a sweep of the
+/// profiles at those counts would end on before its first run. A count is
+/// held against every listed history too: `replacing` alone would take 12
+/// actors, and the history `h6-get` holds 13. A profile's own controls are
+/// asked for as well. Without `--set` nothing but the profile rule is asked.
+///
+/// The listing is one that a worker printed, with the control of `replacing`
+/// that a later worker lists.
+pub(crate) fn capabilities_refuse_the_counts_a_sweep_cannot_freeze() {
+    let printed = include_str!("../../testdata/worker-listing.txt");
+    let healthy = printed
+        .lines()
+        .find(|line| line.starts_with("profile: replacing class=live "))
+        .expect("the profile");
+    let control = healthy.replace("replacing class=live", "replacing-corrupted class=control");
+    let listing = printed.replacen(healthy, &format!("{healthy}\n{control}"), 1);
+    let run = |name: &str, profile: &str, sets: &[&str]| {
+        let case = Case::new(name);
+        case.plan("capabilities.out", &listing);
+        let mut args = vec![
+            OsStr::new("capabilities"),
+            OsStr::new("--archive"),
+            archive().0.as_os_str(),
+            OsStr::new("--profile"),
+            OsStr::new(profile),
+        ];
+        for set in sets {
+            args.extend([OsStr::new("--set"), OsStr::new(set)]);
+        }
+        let ended = case.ended(self::output(case.command(&args)));
+        assert_eq!(case.calls(), ["capabilities"], "{name}");
+        ended
+    };
+    for (name, profile, sets) in [
+        ("counts-none", "upload", &[][..]),
+        ("counts-taken", "replacing", &["actors=13", "turns=64"]),
+    ] {
+        run(name, profile, sets).class(0, "counts");
+    }
+    for (name, profile, set, reason) in [
+        (
+            "count-unlisted",
+            "replacing",
+            "turn=64",
+            "unlisted count turn",
+        ),
+        (
+            "count-zero",
+            "replacing",
+            "turns=0",
+            "turns lies outside 1..=18446744073709551615",
+        ),
+        (
+            "count-history",
+            "replacing",
+            "actors=12",
+            "history h6-get: actors lies outside 13..=18446744073709551615",
+        ),
+        (
+            "count-root",
+            "replacing",
+            "root=1",
+            "--set root=1 is refused: a run's root is its seed, which admission derives",
+        ),
+        (
+            "count-control",
+            "upload",
+            "actors=13",
+            "the archive's worker lists no control asserting of the profile upload",
+        ),
+    ] {
+        let refused = run(name, profile, &["turns=64", set]);
+        refused.class(2, "rejected");
+        assert_eq!(refused.reason(), reason, "{name}");
+    }
+}
+
 pub(crate) fn fresh_replay_preserves_the_frozen_failure() {
     let (case, source) = triage_case("reproduced-failure", true);
     let before = fs::read(&source).expect("source");

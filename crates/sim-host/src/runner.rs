@@ -602,7 +602,7 @@ impl Runner {
 
     fn wanted(&self) -> Option<Pair> {
         let (document, _) = self.latest.as_ref()?;
-        Some(Pair::new(&self.commit()?.0.build, &document.profiles))
+        Some(Pair::new(&self.commit()?.0.build, document))
     }
 
     fn release_fetched(&mut self) -> Option<String> {
@@ -612,7 +612,7 @@ impl Runner {
         if named.build == fetched.build {
             return None;
         }
-        let pair = Pair::new(&fetched.build, &document.profiles);
+        let pair = Pair::new(&fetched.build, document);
         let earlier = || {
             self.probed
                 .iter()
@@ -1004,7 +1004,7 @@ impl Runner {
         let Some((commit, _)) = self.commit() else {
             return;
         };
-        let pair = Pair::new(&commit.build, &document.profiles);
+        let pair = Pair::new(&commit.build, document);
         let waits = self
             .probe_after
             .as_ref()
@@ -1055,9 +1055,7 @@ impl Runner {
         }
         let wanted = self.wanted().as_ref() == Some(&probing.pair);
         let fetched = self.latest.as_ref().zip(self.fetched.as_ref()).is_some_and(
-            |((document, _), fetched)| {
-                probing.pair == Pair::new(&fetched.build, &document.profiles)
-            },
+            |((document, _), fetched)| probing.pair == Pair::new(&fetched.build, document),
         );
         match judged {
             Ok(verdict) if wanted || (fetched && matches!(verdict, Verdict::Refused(_))) => {
@@ -1826,11 +1824,12 @@ impl Runner {
         if let Some(root) = self.state.roots.get_mut(campaign) {
             let settled = outcome.is_some();
             if let Some(outcome) = outcome {
+                // A failure says nothing of a hold, so it keeps one. A report of the full backlog
+                // alone has passed each step ahead of the backlog's look, and ends it.
                 root.confirmation = match (&root.confirmation, outcome) {
-                    (
-                        Confirmation::Held(_),
-                        Confirmation::Backlog(reason) | Confirmation::Failed(reason),
-                    ) => Confirmation::Held(reason),
+                    (Confirmation::Held(_), Confirmation::Failed(reason)) => {
+                        Confirmation::Held(reason)
+                    }
                     (_, outcome) => outcome,
                 };
             }
@@ -3106,7 +3105,7 @@ mod tests {
     }
 
     fn admit(runner: &mut Runner, document: &Document, commit: &Commit) {
-        let pair = Pair::new(&commit.build, &document.profiles);
+        let pair = Pair::new(&commit.build, document);
         runner.probed.insert(pair, Verdict::Admitted);
     }
 
@@ -3188,13 +3187,13 @@ mod tests {
         crate::file::private_dir(&crate::state::assignments(&dir)).expect("the copies");
         let commit = installed(&mut runner);
         let first = document(vec!["a".into()]);
-        let serving = Pair::new(&commit.build, &first.profiles);
+        let serving = Pair::new(&commit.build, &first);
         admit(&mut runner, &first, &commit);
         runner.latest = Some((first, commit.clone()));
         runner.compose().expect("the stint composes");
         for name in ["b", "c", "d"] {
             let next = document(vec![name.into()]);
-            let wanted = Pair::new(&commit.build, &next.profiles);
+            let wanted = Pair::new(&commit.build, &next);
             runner
                 .probed
                 .insert(wanted.clone(), Verdict::Refused("refused".to_owned()));
@@ -3237,7 +3236,7 @@ mod tests {
             let fetched = build_on_disk(&dir, "second");
             runner.fetched = Some(fetched.clone());
             runner.probed.insert(
-                Pair::new(&fetched.build, &read.profiles),
+                Pair::new(&fetched.build, &read),
                 Verdict::Refused("refused".to_owned()),
             );
             if !readable {
@@ -3310,7 +3309,7 @@ mod tests {
     fn a_refusal_that_returns_after_the_fetched_builds_record_stopped_reading_releases_it() {
         let dir = crate::file::scratch("refusal-behind-record");
         let (mut runner, serving, fetched) = with_a_fetched_fallback(&dir);
-        let pair = Pair::new(&fetched.build, &["a".to_owned()]);
+        let pair = Pair::new(&fetched.build, &document(vec!["a".into()]));
         assert_eq!(runner.wanted(), Some(pair.clone()));
         std::fs::remove_file(build::record(&dir, &fetched.build))
             .expect("the fetched build's record leaves");
@@ -3346,7 +3345,7 @@ mod tests {
             let (mut runner, serving, fetched) = with_a_fetched_fallback(&dir);
             if pruned {
                 runner.probed.insert(
-                    Pair::new(&fetched.build, &["a".to_owned()]),
+                    Pair::new(&fetched.build, &document(vec!["a".into()])),
                     Verdict::Refused("refused".to_owned()),
                 );
                 let named = runner.latest.take().expect("the latest read").1;
@@ -3387,7 +3386,7 @@ mod tests {
             let dir = crate::file::scratch(&format!("refused-earlier-{readable}"));
             let (mut runner, serving, fetched) = with_a_fetched_fallback(&dir);
             runner.probed.insert(
-                Pair::new(&fetched.build, &["a".to_owned()]),
+                Pair::new(&fetched.build, &document(vec!["a".into()])),
                 Verdict::Refused("refused".to_owned()),
             );
             if !readable {
@@ -3518,7 +3517,7 @@ mod tests {
         let dir = crate::file::scratch("refused-earlier-fetching");
         let (mut runner, _, fetched) = with_a_fetched_fallback(&dir);
         runner.probed.insert(
-            Pair::new(&fetched.build, &["a".to_owned()]),
+            Pair::new(&fetched.build, &document(vec!["a".into()])),
             Verdict::Refused("refused".to_owned()),
         );
         let named = runner.latest.take().expect("the latest read").1;
@@ -3556,7 +3555,7 @@ mod tests {
             let (mut runner, serving, fetched) = with_a_fetched_fallback(&dir);
             let read = document(vec!["a".into()]);
             runner.probed.insert(
-                Pair::new(&fetched.build, &read.profiles),
+                Pair::new(&fetched.build, &read),
                 Verdict::Refused("refused".to_owned()),
             );
             let named = build_on_disk(&dir, "third");
@@ -3568,7 +3567,7 @@ mod tests {
             };
             runner
                 .probed
-                .insert(Pair::new(&named.build, &read.profiles), verdict);
+                .insert(Pair::new(&named.build, &read), verdict);
             runner.compose().expect("the stint composes");
             let (force, error) = if refused {
                 let refusal = format!(
@@ -3607,7 +3606,7 @@ mod tests {
         admit(&mut runner, &read, &serving);
         assert_eq!(
             runner.wanted(),
-            Some(Pair::new(&fetched.build, &read.profiles)),
+            Some(Pair::new(&fetched.build, &read)),
             "with no fetch of its id, the installed binary stays the runner's choice"
         );
         let (release, released) = std::sync::mpsc::channel::<()>();
@@ -3653,7 +3652,7 @@ mod tests {
         runner.fetched = Some(fetched.clone());
         let changed = document(vec!["b".into()]);
         runner.probed.insert(
-            Pair::new(&fetched.build, &changed.profiles),
+            Pair::new(&fetched.build, &changed),
             Verdict::Refused("refused".to_owned()),
         );
         admit(&mut runner, &changed, &serving);
@@ -3718,7 +3717,7 @@ mod tests {
         );
         let second = document(vec!["b".into()]);
         runner.probed.insert(
-            Pair::new(&fetched.build, &second.profiles),
+            Pair::new(&fetched.build, &second),
             Verdict::Refused("refused".to_owned()),
         );
         runner.latest = Some((second, absent));
@@ -3769,7 +3768,7 @@ mod tests {
         let fetched = build_on_disk(&dir, "second");
         runner.fetched = Some(fetched.clone());
         runner.probed.insert(
-            Pair::new(&fetched.build, &read.profiles),
+            Pair::new(&fetched.build, &read),
             Verdict::Refused("refused".to_owned()),
         );
         let absent = Commit {
@@ -3785,7 +3784,7 @@ mod tests {
         let kept: Vec<&Pair> = runner.probed.keys().collect();
         assert_eq!(
             kept,
-            [&Pair::new(&serving.build, &read.profiles)],
+            [&Pair::new(&serving.build, &read)],
             "the released build's refusal is dropped with no build to select"
         );
         assert_eq!(in_force(&runner), Some(&serving), "the copy in force stays");
@@ -3809,7 +3808,7 @@ mod tests {
         runner.compose().expect("the stint composes");
         let fetched = build_on_disk(&dir, "second");
         runner.fetched = Some(fetched.clone());
-        let pair = Pair::new(&fetched.build, &read.profiles);
+        let pair = Pair::new(&fetched.build, &read);
         runner
             .probed
             .insert(pair.clone(), Verdict::Refused("refused".to_owned()));
@@ -3847,7 +3846,7 @@ mod tests {
         runner.fetched = Some(fetched.clone());
         let named = build_on_disk(&dir, "third");
         runner.probed.insert(
-            Pair::new(&named.build, &read.profiles),
+            Pair::new(&named.build, &read),
             Verdict::Refused("refused".to_owned()),
         );
         runner.latest = Some((read, named.clone()));
@@ -3877,7 +3876,7 @@ mod tests {
         let released = build_on_disk(&dir, "second");
         let (release, waiting) = std::sync::mpsc::channel::<()>();
         runner.probe = Some(Probing {
-            pair: Pair::new(&released.build, &read.profiles),
+            pair: Pair::new(&released.build, &read),
             handle: std::thread::spawn(move || {
                 let _ = waiting.recv();
                 Ok(Verdict::Admitted)
@@ -3939,7 +3938,7 @@ mod tests {
         runner.latest = Some((first.clone(), commit.clone()));
         runner.compose().expect("the stint composes");
         let returning = document(vec!["b".into()]);
-        let refused = Pair::new(&commit.build, &returning.profiles);
+        let refused = Pair::new(&commit.build, &returning);
         runner
             .probed
             .insert(refused.clone(), Verdict::Refused("refused".to_owned()));
@@ -3961,7 +3960,7 @@ mod tests {
         let kept: Vec<&Pair> = runner.probed.keys().collect();
         assert_eq!(
             kept,
-            [&Pair::new(&commit.build, &first.profiles), &refused],
+            [&Pair::new(&commit.build, &first), &refused],
             "the stint keeps the pair in force and the returned pair, and drops the one between"
         );
         assert_eq!(in_force(&runner), Some(&commit));
@@ -4009,7 +4008,7 @@ mod tests {
         runner.poll_fetch().expect("the fetch is joined");
         assert_eq!(
             asked(&mut runner),
-            Some(Pair::new(&commit.build, &["b".to_owned()])),
+            Some(Pair::new(&commit.build, &document(vec!["b".into()]))),
             "the returned fetch's build is probed"
         );
         std::fs::remove_dir_all(&dir).expect("cleanup");
@@ -4141,7 +4140,7 @@ mod tests {
         let build = runner.state.roots[&campaign].build.clone();
         let (release, released) = std::sync::mpsc::channel::<()>();
         runner.probe = Some(Probing {
-            pair: Pair::new(&build, &["a".to_owned()]),
+            pair: Pair::new(&build, &document(vec!["a".into()])),
             handle: std::thread::spawn(move || {
                 let _ = released.recv();
                 Ok(Verdict::Admitted)
@@ -4372,7 +4371,7 @@ mod tests {
             }),
         });
         let second = document(vec!["b".into()]);
-        let pair = Pair::new(&commit.build, &second.profiles);
+        let pair = Pair::new(&commit.build, &second);
         runner.latest = Some((second.clone(), commit.clone()));
         runner.probe = Some(Probing {
             pair: pair.clone(),
@@ -4408,7 +4407,7 @@ mod tests {
         first.latest = Some((read.clone(), commit.clone()));
         first.compose().expect("the stint composes");
         let recorded = first.state.assignment.clone();
-        let pair = Pair::new(&commit.build, &read.profiles);
+        let pair = Pair::new(&commit.build, &read);
 
         let mut restarted = runner(&dir);
         restarted.state.assignment = recorded.clone();
@@ -4454,9 +4453,9 @@ mod tests {
             let mut runner = runner(&dir);
             let commit = installed(&mut runner);
             let read = document(vec!["a".into()]);
-            let pair = Pair::new(&commit.build, &read.profiles);
-            let admitted = Pair::new(&commit.build, &["b".to_owned()]);
-            let other = Pair::new(&crate::file::sha256(b"other"), &read.profiles);
+            let pair = Pair::new(&commit.build, &read);
+            let admitted = Pair::new(&commit.build, &document(vec!["b".into()]));
+            let other = Pair::new(&crate::file::sha256(b"other"), &read);
             runner.latest = Some((read, commit.clone()));
             for kept in [&pair, &other] {
                 runner.probed.insert(
@@ -4576,7 +4575,7 @@ mod tests {
         runner.latest = Some((second.clone(), absent));
         assert_eq!(
             asked(&mut runner),
-            Some(Pair::new(&commit.build, &second.profiles)),
+            Some(Pair::new(&commit.build, &second)),
             "the build in force is asked about the new profiles while the named build is absent"
         );
         admit(&mut runner, &second, &commit);
@@ -4687,7 +4686,7 @@ mod tests {
             assert!(previous.is_some(), "the first copy is accepted");
 
             let second = document(vec!["b".into()]);
-            let pair = Pair::new(&commit.build, &second.profiles);
+            let pair = Pair::new(&commit.build, &second);
             runner.latest = Some((second, commit.clone()));
             let (release, released) = std::sync::mpsc::channel::<()>();
             let verdict = returned.clone();
@@ -4735,7 +4734,7 @@ mod tests {
         let mut runner = runner(&dir);
         let commit = installed(&mut runner);
         let failed = document(vec!["a".into()]);
-        let pair = Pair::new(&commit.build, &failed.profiles);
+        let pair = Pair::new(&commit.build, &failed);
         runner.latest = Some((failed, commit.clone()));
         runner.probe = Some(Probing {
             pair,
@@ -4756,7 +4755,7 @@ mod tests {
         runner.start_probe();
         assert!(runner.probe.is_none(), "the failed pair waits");
         let other = document(vec!["b".into()]);
-        let wanted = Pair::new(&commit.build, &other.profiles);
+        let wanted = Pair::new(&commit.build, &other);
         runner.latest = Some((other, commit));
         assert_eq!(asked(&mut runner), Some(wanted), "the other pair is probed");
         std::fs::remove_dir_all(&dir).expect("cleanup");
@@ -5055,7 +5054,7 @@ mod tests {
         let read = document(vec!["a".into()]);
         runner.latest = Some((read.clone(), commit.clone()));
         runner.record_started = Some((Instant::now(), runner.stint_seconds()));
-        let pair = Pair::new(&commit.build, &read.profiles);
+        let pair = Pair::new(&commit.build, &read);
         runner.probe = Some(Probing {
             pair: pair.clone(),
             handle: finished(Ok(Verdict::Admitted)),

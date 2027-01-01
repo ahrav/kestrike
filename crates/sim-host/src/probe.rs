@@ -1,13 +1,14 @@
 //! Each probe runs the build's own `campaign sim capabilities --profile`
-//! against its archive. A verdict belongs to the probed [`Pair`] and to
-//! that child's exit.
+//! against its archive, with the document's counts as `--set` values. A
+//! verdict belongs to the probed [`Pair`] and to that child's exit.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
 use serde::Deserialize;
 
-use crate::assignment::Assignment;
+use crate::assignment::{Assignment, Document};
 use crate::build;
 use crate::capture::{self, Halt, Output};
 use crate::file;
@@ -18,25 +19,28 @@ const USAGE: &str = "usage: campaign sim";
 
 pub const UNPROBED: &str = "the build's launcher takes no --profile; its profiles went unprobed";
 
-/// A build and the sorted distinct profiles of a document.
+/// A build and what a probe asks it of a document: the sorted distinct
+/// profiles and the counts.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Pair {
     pub build: String,
     profiles: Vec<String>,
+    counts: BTreeMap<String, u64>,
 }
 
 impl Pair {
     pub fn of(assignment: &Assignment) -> Self {
-        Self::new(assignment.build(), &assignment.document.profiles)
+        Self::new(assignment.build(), &assignment.document)
     }
 
-    pub fn new(build: &str, profiles: &[String]) -> Self {
-        let mut profiles = profiles.to_vec();
+    pub fn new(build: &str, document: &Document) -> Self {
+        let mut profiles = document.profiles.clone();
         profiles.sort();
         profiles.dedup();
         Self {
             build: build.to_owned(),
             profiles,
+            counts: document.counts.clone(),
         }
     }
 }
@@ -81,17 +85,35 @@ fn judge(output: &Output) -> Result<Verdict, String> {
 }
 
 /// `probe` uses the selected build's binary and archive after
-/// `build::verify_recorded` succeeds. `probe` creates a private
-/// `state/probe` directory for each run and attempts to remove it after
-/// `capture::run` returns. The child's wait is [`build::PROBE_WAIT`].
+/// `build::verify_recorded` succeeds. A launcher that predates `--set`
+/// answers the counts with its usage, so it is asked again about the
+/// profiles alone, and its counts are left to the sweep.
 ///
 /// # Errors
 ///
-/// `probe` propagates errors from build verification, removal of the
-/// previous `state/probe` entry, creation of the private directory, the
-/// child's run and [`judge`].
+/// `probe` propagates errors from build verification and [`ask`].
 pub fn probe(state: &Path, pair: &Pair, halt: Halt) -> Result<Verdict, String> {
     build::verify_recorded(state, &pair.build)?;
+    match ask(state, pair, &pair.counts, halt)? {
+        Verdict::Unprobed if !pair.counts.is_empty() => ask(state, pair, &BTreeMap::new(), halt),
+        verdict => Ok(verdict),
+    }
+}
+
+/// `ask` creates a private `state/probe` directory for its run and attempts
+/// to remove it after `capture::run` returns. The child's wait is
+/// [`build::PROBE_WAIT`].
+///
+/// # Errors
+///
+/// `ask` propagates errors from removal of the previous `state/probe` entry,
+/// creation of the private directory, the child's run and [`judge`].
+fn ask(
+    state: &Path,
+    pair: &Pair,
+    counts: &BTreeMap<String, u64>,
+    halt: Halt,
+) -> Result<Verdict, String> {
     let artifacts = state.join("probe");
     let shown = |error: std::io::Error| format!("{}: {error}", artifacts.display());
     file::remove_entry(&artifacts).map_err(shown)?;
@@ -103,6 +125,9 @@ pub fn probe(state: &Path, pair: &Pair, halt: Halt) -> Result<Verdict, String> {
         .arg("--artifacts")
         .arg(&artifacts)
         .args(["--profile", &pair.profiles.join(",")]);
+    for (key, count) in counts {
+        command.args(["--set", &format!("{key}={count}")]);
+    }
     let output = capture::run(
         "campaign sim capabilities",
         &mut command,
@@ -117,6 +142,7 @@ pub fn probe(state: &Path, pair: &Pair, halt: Halt) -> Result<Verdict, String> {
 #[cfg(test)]
 mod tests {
     use super::{Pair, Verdict, judge};
+    use crate::assignment::Document;
     use crate::capture::Output;
 
     const REFUSAL: &str = "profile x has no listed held bounds";
@@ -179,14 +205,19 @@ mod tests {
     }
 
     #[test]
-    fn a_pair_holds_its_profiles_sorted_and_distinct() {
-        let names = |names: &[&str]| -> Vec<String> {
-            names.iter().map(|name| (*name).to_owned()).collect()
+    fn a_pair_holds_its_profiles_sorted_and_distinct_and_its_counts() {
+        let document = |names: &[&str], turns: u64| {
+            let text = serde_json::json!({
+                "format": 1, "name": "sim", "profiles": names, "counts": {"turns": turns},
+                "batch": 30, "wall": 600, "memory": 1, "processes": 1, "stint": 1,
+            });
+            Document::parse(text.to_string().as_bytes()).expect("a document")
         };
-        let pair = Pair::new("b", &names(&["b", "a", "b"]));
+        let pair = Pair::new("b", &document(&["b", "a", "b"], 64));
         assert_eq!(pair.profiles, ["a", "b"]);
-        assert_eq!(pair, Pair::new("b", &names(&["a", "b"])));
-        assert_ne!(pair, Pair::new("c", &names(&["a", "b"])));
-        assert_ne!(pair, Pair::new("b", &names(&["a"])));
+        assert_eq!(pair, Pair::new("b", &document(&["a", "b"], 64)));
+        assert_ne!(pair, Pair::new("c", &document(&["a", "b"], 64)));
+        assert_ne!(pair, Pair::new("b", &document(&["a"], 64)));
+        assert_ne!(pair, Pair::new("b", &document(&["a", "b"], 65)));
     }
 }

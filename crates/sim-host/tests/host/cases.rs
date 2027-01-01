@@ -102,6 +102,14 @@ pub const CASES: &[(&str, fn())] = &[
         a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it,
     ),
     (
+        "a_refused_count_keeps_the_old_copy_and_the_stored_record_names_it",
+        a_refused_count_keeps_the_old_copy_and_the_stored_record_names_it,
+    ),
+    (
+        "a_launcher_without_the_set_flag_still_judges_the_profiles",
+        a_launcher_without_the_set_flag_still_judges_the_profiles,
+    ),
+    (
         "a_launcher_without_the_profile_flag_admits_the_copy_unprobed",
         a_launcher_without_the_profile_flag_admits_the_copy_unprobed,
     ),
@@ -164,6 +172,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "another_confirm_hold_stops_stints_until_a_confirm_succeeds",
         another_confirm_hold_stops_stints_until_a_confirm_succeeds,
+    ),
+    (
+        "a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue",
+        a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue,
     ),
     (
         "a_confirm_hold_at_the_stint_boundary_stops_the_next_stint",
@@ -280,6 +292,14 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "an_unbuilt_binary_or_an_unclean_archive_publishes_nothing",
         an_unbuilt_binary_or_an_unclean_archive_publishes_nothing,
+    ),
+    (
+        "a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record",
+        a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record,
+    ),
+    (
+        "a_refused_head_names_what_cargo_said_of_the_failed_build",
+        a_refused_head_names_what_cargo_said_of_the_failed_build,
     ),
     (
         "a_failed_fetch_publishes_nothing_until_a_fetch_succeeds",
@@ -2319,6 +2339,93 @@ fn a_refused_profile_keeps_the_old_copy_and_the_stored_record_names_it() {
     );
 }
 
+/// A count that the build refuses costs no stint, as a refused profile costs none. The document here
+/// names a count that no listing of the build holds, as a mistyped key does: the copy in force goes on,
+/// no sweep takes the count, and the stored record names it. The repaired document is swept.
+fn a_refused_count_keeps_the_old_copy_and_the_stored_record_names_it() {
+    let case = Case::new("probe-count");
+    let build = case.build("one");
+    let counted = |key: &str, count: u64| {
+        let mut assignment = Case::assignment(&build, &["a"], 1);
+        assignment["counts"] = json!({key: count});
+        case.write_assignment(&assignment);
+    };
+    let took = |case: &Case, count: &str| {
+        let starts = case.events("sweep", "start");
+        starts
+            .iter()
+            .any(|start| args_of(start, "--set") == [count])
+    };
+    case.script("counts.refused", "restart");
+    counted("restarts", 20);
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let digest = case.runner_state()["assignment"].clone();
+    counted("restart", 20);
+    let refusal =
+        format!("the profile probe of builds/{build} refused the copy: unlisted count restart");
+    let named = |case: &Case| stored_assignment_error(case).as_deref() == Some(refusal.as_str());
+    case.wait_for("a refusal or a sweep of the count", |case| {
+        named(case) || took(case, "restart=20")
+    });
+    let record = case.health_now();
+    assert!(
+        !took(&case, "restart=20"),
+        "the refused counts took force: {record:#}"
+    );
+    let refused = case.events("sweep", "start").len();
+    case.wait_for("two stints behind the refusal", |case| {
+        case.events("sweep", "start").len() >= refused + 2
+    });
+    assert_eq!(
+        case.runner_state()["assignment"],
+        digest,
+        "the old copy stays recorded"
+    );
+    counted("restarts", 21);
+    case.wait_for("a stint of the repaired count", |case| {
+        took(case, "restarts=21")
+    });
+    stop(runner);
+    assert!(!took(&case, "restart=20"), "a sweep took the refused count");
+}
+
+/// A launcher that predates `--set` answers a probe of counts with its usage. It is asked again about
+/// the profiles alone, so its counts are swept with no note, and a profile that it cannot sweep is
+/// still refused ahead of a stint.
+fn a_launcher_without_the_set_flag_still_judges_the_profiles() {
+    let case = Case::new("probe-no-set");
+    let build = case.build("one");
+    let counted = |profile: &str| {
+        let mut assignment = Case::assignment(&build, &[profile], 1);
+        assignment["counts"] = json!({"restarts": 20});
+        case.write_assignment(&assignment);
+    };
+    case.script("capabilities.no_set", "");
+    case.script("capabilities.refused", "x");
+    counted("a");
+    let runner = case.start();
+    case.wait_for("a stint", |case| !case.events("sweep", "exit").is_empty());
+    let first = case.events("sweep", "start")[0].clone();
+    assert_eq!(args_of(&first, "--set"), ["restarts=20"]);
+    assert_eq!(stored_assignment_error(&case), None);
+    counted("x");
+    let refusal = format!(
+        "the profile probe of builds/{build} refused the copy: profile x has no listed held bounds"
+    );
+    case.wait_for("the refused profile", |case| {
+        stored_assignment_error(case).as_deref() == Some(refusal.as_str())
+    });
+    stop(runner);
+    assert!(!swept_profiles(&case).contains(&"x".to_owned()));
+    let asked: Vec<(String, usize)> = probes(&case)
+        .iter()
+        .map(|probe| (arg(probe, "--profile"), args_of(probe, "--set").len()))
+        .collect();
+    let twice = |name: &str| [(name.to_owned(), 1), (name.to_owned(), 0)];
+    assert_eq!(asked, [twice("a"), twice("x")].concat());
+}
+
 fn a_launcher_without_the_profile_flag_admits_the_copy_unprobed() {
     const NOTE: &str = "the build's launcher takes no --profile; its profiles went unprobed";
     let case = Case::new("probe-usage");
@@ -2336,7 +2443,11 @@ fn a_launcher_without_the_profile_flag_admits_the_copy_unprobed() {
     assert_eq!(stopped["assignment_error"], NOTE, "{stopped:#}");
     let swept = swept_profiles(&case);
     assert!(swept.iter().all(|profiles| profiles == "a"), "{swept:?}");
-    assert_eq!(probed(&case), ["a"]);
+    assert_eq!(
+        probed(&case),
+        ["a", "a"],
+        "one probe asks with the counts and once more without them"
+    );
 }
 
 fn a_probe_without_a_verdict_keeps_the_old_copy_and_runs_again_after_its_stint() {
@@ -2845,17 +2956,12 @@ fn a_backlog_report_without_its_error_log_holds_the_root() {
 }
 
 fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
-    for (name, script, backlog) in [
-        ("held", "4 4 0", "0 1 0"),
-        ("held-busy", "4 3 0", "0 0 0"),
-        ("held-interrupted", "4 0 0", "0 0 0"),
-    ] {
+    for (name, script) in [("held-busy", "4 3 0"), ("held-interrupted", "4 0 0")] {
         let case = Case::new(name);
         let build = case.build("one");
         case.assign(&build, &["a"], 1);
         case.script("sweep.suspects", "1");
         case.script("confirm.codes", script);
-        case.script("confirm.backlog", backlog);
         case.script("confirm.dispatch", "x interrupted queue_empty");
         let runner = case.start();
         case.wait_for("the held phase", |case| {
@@ -2897,6 +3003,53 @@ fn another_confirm_hold_stops_stints_until_a_confirm_succeeds() {
         assert!(
             time(&starts[1]) >= time(&confirmed[2]),
             "{name}: no stint starts while confirm is held"
+        );
+    }
+}
+
+/// A confirm whose whole report is the full backlog has passed every step ahead of the backlog's look, so
+/// it ends a hold that an earlier one recorded, and the sweep goes on as it does for any full backlog.
+/// The first confirm here reports the backlog, the second holds for another cause, which stops the
+/// stints, and each later one reports the backlog again, as while nobody disposes a finding: none of
+/// them exits 0. No stint starts during the hold, and the first one behind it stands between the exit of
+/// the third confirm and the start of a fourth. Each retry waits a stint length.
+fn a_hold_that_ended_at_a_full_backlog_lets_the_sweep_continue() {
+    let case = Case::new("held-backlog");
+    let build = case.build("one");
+    case.assign(&build, &["a"], 1);
+    case.script("sweep.suspects", &"1 ".repeat(40));
+    case.script("confirm.codes", &"4 ".repeat(40));
+    case.script("confirm.backlog", &format!("1 0 {}", "1 ".repeat(38)));
+    let runner = case.start();
+    case.wait_for("the held phase", |case| {
+        case.health_now()["phase"] == "held"
+    });
+    let before = case.events("sweep", "start").len();
+    case.wait_for("a sweep or two confirms behind the third", |case| {
+        case.events("sweep", "start").len() > before || case.events("confirm", "exit").len() >= 5
+    });
+    let record = case.health_now();
+    stop(runner);
+    let (starts, ends) = (
+        case.events("confirm", "start"),
+        case.events("confirm", "exit"),
+    );
+    assert_eq!(codes(&ends)[..3], [4, 4, 4]);
+    let sweeps = case.events("sweep", "start");
+    let resumed = sweeps.get(before).map(time);
+    let resumed = resumed.unwrap_or_else(|| {
+        panic!("no stint starts behind a hold that has ended: {record:#}");
+    });
+    assert!(resumed >= time(&ends[2]), "a stint starts during the hold");
+    assert!(
+        starts.get(3).is_none_or(|next| resumed <= time(next)),
+        "the third confirm's report ends no hold"
+    );
+    for index in 0..2 {
+        let gap = time(&starts[index + 1]) - time(&ends[index]);
+        assert!(
+            gap >= 1_000,
+            "the retry of confirm {index} came {gap} ms later"
         );
     }
 }
@@ -4182,6 +4335,57 @@ fn an_unbuilt_binary_or_an_unclean_archive_publishes_nothing() {
     );
 }
 
+/// A head whose worker does not build is refused with what Cargo said of it, in the record and in the
+/// publisher's log. The first head's `cargo build` cannot fetch a crate, whose cause stands under
+/// Cargo's error, and the second head's archive build stops in a dependency's build script, whose own
+/// error stands behind the one that Cargo gives for it. Each command ends with a line that names no
+/// cause, as the real ones do.
+fn a_refused_head_names_what_cargo_said_of_the_failed_build() {
+    let case = Case::new("publish-cause");
+    let heads = ["1".repeat(40), "2".repeat(40)];
+    let fetch = "    Updating crates.io index\nerror: failed to get `serde` as a dependency\n\n\
+                 Caused by:\n  the download was reset by the peer\n";
+    let script = "   Compiling spdk-sys v0.1.0\nerror: failed to run custom build command for \
+                  `spdk-sys v0.1.0`\n\nCaused by:\n  process didn't exit successfully\n  --- stdout\n  \
+                  cargo::rerun-if-changed=build.rs\n\n  --- stderr\n  error: no usable pkg-config \
+                  metadata\n";
+    fs::write(case.dir.join("cargo.stderr"), fetch).expect("what the build says");
+    fs::write(case.dir.join("archive.stderr"), script).expect("what the archive says");
+    case.script("cargo.codes", "101 0");
+    case.script("archive.codes", "3");
+    let publisher = publish(&case);
+    let causes = [
+        "the download was reset by the peer",
+        "no usable pkg-config metadata",
+    ];
+    let mut reasons = Vec::new();
+    for head in &heads {
+        fs::write(case.dir.join("git.head"), head).expect("the head");
+        let refused = |case: &Case| {
+            publisher_records(case)
+                .into_iter()
+                .map(|(_, record)| record)
+                .find(|record| record["outcome"] == "refused" && record["head"] == head.as_str())
+        };
+        case.wait_for("the refused head", |case| refused(case).is_some());
+        reasons.push(refused(&case).expect("the record")["reason"].clone());
+    }
+    let log = stop(publisher).stderr;
+    let log = String::from_utf8_lossy(&log);
+    for (reason, cause) in reasons.iter().zip(causes) {
+        let reason = reason.as_str().expect("a reason");
+        assert!(
+            reason.contains(cause),
+            "the record names the cause: {reason}"
+        );
+        assert!(
+            log.contains(&format!("{cause}\n")),
+            "the log holds it: {log}"
+        );
+    }
+    assert!(log.contains("cargo::rerun-if-changed=build.rs"), "{log}");
+}
+
 /// A failed fetch can leave a stale tracking ref. The publisher builds
 /// and stores nothing until a later fetch succeeds.
 fn a_failed_fetch_publishes_nothing_until_a_fetch_succeeds() {
@@ -4194,6 +4398,31 @@ fn a_failed_fetch_keeps_the_ref_lock_error_ahead_of_a_maintenance_error() {
         "lock",
         "cannot lock ref 'refs/remotes/origin/verified'",
     );
+}
+
+/// A lock that a killed Git left in the checkout fails each pass at the checkout of the head until a
+/// person removes the file, so the record names it. Git names the file in its first line and ends with
+/// one that names none. The head is published once the lock is gone.
+fn a_checkout_refused_by_a_left_lock_names_the_lock_file_in_the_record() {
+    let case = Case::new("publish-left-lock");
+    let head = "1".repeat(40);
+    fs::write(case.dir.join("git.lock"), "").expect("a left lock");
+    fs::write(case.dir.join("git.head"), &head).expect("the head");
+    let publisher = publish(&case);
+    let failed = |case: &Case| {
+        publisher_records(case)
+            .into_iter()
+            .map(|(_, record)| record)
+            .find(|record| record["outcome"] == "failed")
+    };
+    case.wait_for("a failed pass", |case| failed(case).is_some());
+    fs::remove_file(case.dir.join("git.lock")).expect("the lock is removed");
+    case.wait_for("the head behind the lock", |case| published(case, &head));
+    stop(publisher);
+    let record = failed(&case).expect("the record");
+    assert_eq!(record["head"], head, "{record:#}");
+    let reason = record["reason"].as_str().expect("a reason");
+    assert!(reason.contains(".git/index.lock'"), "{reason}");
 }
 
 fn failed_fetch(name: &str, failure: &str, reason: &str) {

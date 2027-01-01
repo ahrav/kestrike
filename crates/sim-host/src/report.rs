@@ -21,7 +21,8 @@ use crate::store::{Bounded, Bucket, Error, LONG, SHORT};
 use crate::{assignment, file, host, instance, publish, services, signal, status};
 
 const EXAMPLES: u64 = 8;
-const OTHER: &str = "other";
+/// The `suspect_keys` entry of a sweep that counts the suspects past a profile's key table.
+pub(crate) const OTHER: &str = "other";
 /// `campaign` caps the JSON encoding of each suspect-line `key` and
 /// `sweep-status` window name at 256 bytes. Decoding preserves that upper
 /// bound.

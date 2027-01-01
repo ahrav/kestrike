@@ -8,12 +8,17 @@
 //!
 //! A failure identity is a profile and a suspect key, across builds. Its
 //! id is the SHA-256 of the profile, a zero byte and the key, and this
-//! derivation is part of the stored contract. An alert is a host state of
-//! `unhealthy`, `silent` or `missing` and an instance. It opens at the
-//! first document that shows it and closes at the first that omits it.
+//! derivation is part of the stored contract. An alert is an instance and
+//! a flag: a host state of `unhealthy`, `silent` or `missing`, or `alarm`
+//! for a row in one of those states whose reasons name the current root's
+//! alarm, which can come while the state already stands for another cause.
+//! It opens at the first document that shows it and closes at the first
+//! that omits it.
 //!
-//! A trailing `: ` marks an empty identity field, so `identity` scopes
-//! the key to `build`: its id is the SHA-256 of the profile, a zero byte,
+//! A trailing `: ` marks an empty identity field, and the key [`OTHER`]
+//! counts the suspects past a profile's key table and names none of them,
+//! so `identity` scopes either
+//! key to `build`: its id is the SHA-256 of the profile, a zero byte,
 //! the key, a zero byte, the build and `: `. Only build-scoped SHA-256
 //! inputs end in `: `.
 
@@ -24,7 +29,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::hosts::State;
-use crate::report::{FAILURES, FINDINGS, UNKEYED};
+use crate::report::{FAILURES, FINDINGS, OTHER, UNKEYED};
+use crate::status::ALARM;
 
 /// The most failure records one cycle creates.
 pub const RECORDS: usize = 16;
@@ -83,7 +89,7 @@ pub fn identity(profile: &str, key: &str, build: &str) -> String {
     let mut bytes = profile.as_bytes().to_vec();
     bytes.push(0);
     bytes.extend_from_slice(key.as_bytes());
-    if key.ends_with(": ") {
+    if key.ends_with(": ") || key == OTHER {
         bytes.push(0);
         bytes.extend_from_slice(build.as_bytes());
         bytes.extend_from_slice(b": ");
@@ -130,11 +136,17 @@ fn alerts(document: &Value) -> BTreeMap<Alert, Value> {
             .as_str()
             .filter(|state| ALERTED.iter().any(|alerted| alerted.name() == *state))
         {
-            let alert = Alert {
-                flag: flag.to_owned(),
-                instance: instance.clone(),
-            };
-            shown.insert(alert, row["reasons"].clone());
+            let reasons = &row["reasons"];
+            let alarmed = reasons
+                .as_array()
+                .is_some_and(|reasons| reasons.iter().any(|reason| reason == ALARM));
+            for flag in std::iter::once(flag).chain(alarmed.then_some(ALARM)) {
+                let alert = Alert {
+                    flag: flag.to_owned(),
+                    instance: instance.clone(),
+                };
+                shown.insert(alert, reasons.clone());
+            }
         }
     }
     shown

@@ -72,10 +72,10 @@ fn an_identity_is_the_sha256_of_profile_zero_byte_key() {
 }
 
 #[test]
-fn the_identity_of_a_key_with_an_empty_identity_field_takes_the_build() {
+fn the_identity_of_a_key_that_carries_no_identity_takes_the_build() {
     let cut = format!("panic: {}: ", "x".repeat(247));
     assert_eq!(cut.len(), 256, "a key of another class at the key bound");
-    for key in ["out of memory: ", "wall limit: ", cut.as_str()] {
+    for key in ["out of memory: ", "wall limit: ", cut.as_str(), "other"] {
         assert_eq!(
             identity("p", key, "b"),
             crate::file::sha256(format!("p\0{key}\0b: ").as_bytes()),
@@ -89,12 +89,7 @@ fn the_identity_of_a_key_with_an_empty_identity_field_takes_the_build() {
             "a key that spells the scoped key, a zero byte and the build has an id of its own"
         );
     }
-    for key in [
-        "panic: src/a.rs:1:1",
-        "violation: 0201",
-        "other",
-        "wall limit:",
-    ] {
+    for key in ["panic: src/a.rs:1:1", "violation: 0201", "wall limit:"] {
         assert_eq!(identity("p", key, "b"), identity("p", key, "c"), "{key}");
     }
 }
@@ -130,6 +125,32 @@ fn each_build_that_lists_a_key_with_an_empty_identity_field_is_recorded() {
     known.insert(id.clone());
     let again = decided(&both, &known, &BTreeSet::new(), None, NOW);
     assert!(again.failures.is_empty(), "each identity once");
+}
+
+/// The key `other` counts the suspects past a profile's key table and names no failure, so each build
+/// that lists it under a profile gets a record. The low build is recorded first, and then the high one
+/// that lists the key as well, once.
+#[test]
+fn each_build_that_lists_suspects_past_its_key_table_is_recorded() {
+    let (low, high) = ("1".repeat(64), "2".repeat(64));
+    let past = |root: &str| json!({"failures": [group("p", "other", root)]});
+    let first = document(json!({&low: past("sim.i-0000000a.aa")}), json!({}));
+    let both = document(
+        json!({&low: past("sim.i-0000000a.aa"), &high: past("sim.i-0000000b.bb")}),
+        json!({}),
+    );
+    let mut known = BTreeSet::new();
+    let mut recorded = |document: &Value| {
+        let writes = decided(document, &known, &BTreeSet::new(), None, NOW);
+        known.extend(writes.failures.iter().map(|record| record.id.clone()));
+        let builds = writes.failures.into_iter();
+        builds
+            .map(|record| record.body["build"].clone())
+            .collect::<Vec<Value>>()
+    };
+    assert_eq!(recorded(&first), [low.as_str()], "the low build's record");
+    assert_eq!(recorded(&both), [high.as_str()], "the high build's record");
+    assert_eq!(recorded(&both), [""; 0], "each build once");
 }
 
 #[test]
@@ -386,6 +407,50 @@ fn an_alert_opens_once_and_again_only_after_it_closed_or_its_state_was_lost() {
         .collect();
     assert_eq!(listed, [&json!("i-0000000b"), &json!("i-0000000c")]);
     assert_eq!(writes.open.len(), 3);
+}
+
+/// A current root's alarm reaches an event where its host was unhealthy before for another cause. The
+/// host's row is the one of a host that holds an earlier root, and then of the same host once a sweep of
+/// its current root has set the alarm: its state stays, and its reasons gain the word. Each turn is held
+/// to the whole list of alerts that it opens and to the whole set that it leaves open: the alarm opens
+/// alone under the standing state, the same row a cycle later opens none, and an alarm that cleared and
+/// came back opens once more. A host that turns unhealthy by its alarm opens both.
+#[test]
+fn an_alarm_on_a_host_that_is_already_unhealthy_reaches_an_event() {
+    const HOST: &str = "i-0000000a";
+    let host =
+        |state: &str, reasons: &[&str]| document(json!({}), json!({HOST: row(state, reasons)}));
+    let active = host("active", &[]);
+    let held = host("unhealthy", &["earlier root held"]);
+    let reasons = ["alarm", "earlier root held"];
+    let alarmed = host("unhealthy", &reasons);
+    let mut open = BTreeSet::new();
+    for (at, (document, opened, left)) in [
+        (&held, &["unhealthy"][..], &["unhealthy"][..]),
+        (&alarmed, &["alarm"], &["alarm", "unhealthy"]),
+        (&alarmed, &[], &["alarm", "unhealthy"]),
+        (&held, &[], &["unhealthy"]),
+        (&alarmed, &["alarm"], &["alarm", "unhealthy"]),
+        (&active, &[], &[]),
+        (&alarmed, &["alarm", "unhealthy"], &["alarm", "unhealthy"]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let now = NOW + 300 * (at as u64 + 1);
+        let writes = decided(document, &BTreeSet::new(), &open, None, now);
+        let stored = writes.hosts.map(|(_, event)| event["alerts"].clone());
+        let reasons = &document["hosts"][HOST]["reasons"];
+        let due: Vec<Value> = opened
+            .iter()
+            .map(|flag| json!({"flag": flag, "instance": HOST, "reasons": reasons}))
+            .collect();
+        let due = (!due.is_empty()).then_some(Value::Array(due));
+        assert_eq!(stored, due, "the event of turn {at}");
+        open = writes.open;
+        let left: BTreeSet<Alert> = left.iter().map(|flag| alert(flag, HOST)).collect();
+        assert_eq!(open, left, "the open alerts behind turn {at}");
+    }
 }
 
 #[test]

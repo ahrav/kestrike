@@ -274,6 +274,13 @@ fn dispose(args: &[String], code: u64) -> u64 {
     0
 }
 
+/// Prints the case's file `name` to standard error, as a command does that says more than its last line.
+fn said(case: &Path, name: &str) {
+    if let Ok(text) = fs::read_to_string(case.join(name)) {
+        eprint!("{text}");
+    }
+}
+
 fn archive(case: &Path, args: &[String]) -> u64 {
     let Some(output) = flag(args, "--output") else {
         return 2;
@@ -286,6 +293,7 @@ fn archive(case: &Path, args: &[String]) -> u64 {
             case,
             &json!({"event": "archive-failed", "command": "campaign", "t": now_ms(), "code": code}),
         );
+        said(case, "archive.stderr");
         eprintln!("campaign sim archive: a scripted failure with code {code}");
         return code;
     }
@@ -302,20 +310,34 @@ fn archive(case: &Path, args: &[String]) -> u64 {
     0
 }
 
+/// The first count of `args`' `--set KEY=COUNT` values that the case's `counts.refused` names, as a
+/// listing that holds no such count refuses it.
+fn unlisted<'a>(case: &Path, args: &'a [String]) -> Option<&'a str> {
+    let refused = fs::read_to_string(case.join("counts.refused")).unwrap_or_default();
+    args.windows(2)
+        .filter(|pair| pair[0] == "--set")
+        .filter_map(|pair| pair[1].split_once('='))
+        .map(|(key, _)| key)
+        .find(|key| refused.split_whitespace().any(|listed| listed == *key))
+}
+
 fn capabilities(case: &Path, args: &[String]) -> u64 {
     let archive = PathBuf::from(flag(args, "--archive").unwrap_or_default());
     let profile = flag(args, "--profile");
     log(
         case,
         &json!({"event": "capabilities", "command": "campaign", "t": now_ms(),
-                "archive": archive, "profile": profile}),
+                "archive": archive, "profile": profile, "args": args}),
     );
     if fs::read(archive.join("worker")).ok().as_deref() != Some(b"worker".as_slice()) {
         eprintln!("campaign sim capabilities: the archive's worker differs from its record");
         return 2;
     }
     if let Some(names) = &profile {
-        if case.join("capabilities.usage").exists() {
+        let set = args.iter().any(|arg| arg == "--set");
+        if case.join("capabilities.usage").exists()
+            || (set && case.join("capabilities.no_set").exists())
+        {
             eprintln!("usage: campaign sim archive --output DIR [--cargo PATH]");
             return 2;
         }
@@ -340,6 +362,10 @@ fn capabilities(case: &Path, args: &[String]) -> u64 {
                 "rejected",
                 format!("profile {name} has no listed held bounds"),
             );
+            return 2;
+        }
+        if let Some(key) = unlisted(case, args) {
+            ended("rejected", format!("unlisted count {key}"));
             return 2;
         }
     }
@@ -382,6 +408,10 @@ fn lines(campaign: &str, index: usize, count: u64) -> String {
 }
 
 fn sweep(case: &Path, args: &[String], root: &Path, index: usize, code: u64) -> u64 {
+    if let Some(key) = unlisted(case, args) {
+        eprintln!("campaign sweep: unlisted count {key}");
+        return 2;
+    }
     if (2..=4).contains(&code) {
         eprintln!("campaign sweep: a scripted failure with code {code}");
         return code;
@@ -963,6 +993,17 @@ fn git(case: &Path, args: &[String]) -> u64 {
             "{}",
             fs::read_to_string(case.join("git.dirty")).unwrap_or_default()
         ),
+        ["checkout", ..] if case.join("git.lock").exists() => {
+            eprintln!(
+                "fatal: Unable to create '/data/checkout/.git/index.lock': File exists.\n\n\
+                 Another git process seems to be running in this repository, e.g.\n\
+                 an editor opened by 'git commit'. Please make sure all processes\n\
+                 are terminated then try again. If it still fails, a git process\n\
+                 may have crashed in this repository earlier:\n\
+                 remove the file manually to continue."
+            );
+            return 128;
+        }
         ["checkout", ..] => {
             let target = args.last().expect("a commit");
             fs::write(case.join("checkout.head"), target).expect("the checkout");
@@ -987,6 +1028,7 @@ fn cargo(case: &Path, args: &[String]) -> u64 {
         || !hold.exists(),
     );
     if code != 0 {
+        said(case, "cargo.stderr");
         eprintln!("error: could not compile `campaign-supervisor`");
         return code;
     }

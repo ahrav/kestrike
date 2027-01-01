@@ -193,6 +193,19 @@ impl Moved {
     }
 }
 
+/// `path` as one word of a shell's command line: as it stands where a shell reads each of its characters
+/// as itself, and in single quotes elsewhere. A `=` is no such character: a shell reads the word
+/// `data=one/tool` at the start of a command as an assignment.
+fn word(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"/._-+:,@%".contains(&byte);
+    if text.bytes().all(plain) {
+        text
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
 /// `listed` returns a per-root listing report and a completeness flag.
 /// `listed` retains a row for every root that [`Moved::roots`] returns,
 /// including a root whose confirmed count or listing fails: that row
@@ -212,8 +225,8 @@ fn listed(moved: &Moved, bound: u64) -> (Value, bool) {
                 format!(
                     "the listings of this call hold {held} bytes {phrase}, past their total of \
                      {bound}: list this root by itself with {} findings --state {}",
-                    program.display(),
-                    state.display()
+                    word(&program),
+                    word(&state)
                 )
             };
             let listing = unstopped()
