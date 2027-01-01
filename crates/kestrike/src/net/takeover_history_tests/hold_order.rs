@@ -22,9 +22,9 @@
 //! version 17, they are the hull [1, 30], which covers version 20. D serves object 9 only when the page write
 //! merges a page's entries in the order they were held, whatever the length of the burst.
 //!
-//! The INVALIDATEs of this history name versions other than the published one and keys of no object, and no event of
-//! the world's history records them, so the history handed to the
-//! oracle holds none of them; each test also asserts directly that D serves object 9.
+//! The INVALIDATEs of this history name versions other than the published one and keys of no object. The world's history
+//! records each one of the key of object 9 as it is acknowledged, with the version that it names, and those of the other
+//! keys enter no history; each test also asserts directly that D serves object 9.
 
 use super::*;
 use crate::storage::page_coverage::{Interval, page_of};
@@ -84,15 +84,18 @@ pub(super) fn covered(serving: &mut Serving<'_>, key: &[u8; 32], version: CacheV
         .covers(key, version)
 }
 
-/// Runs the held INVALIDATEs through their page writes; returns how many the owner acknowledged.
-pub(super) fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
+/// Runs the held INVALIDATEs through their page writes and records each acknowledged one of an object's key
+/// ([`record_acknowledged`]); returns how many the owner acknowledged.
+pub(super) fn acknowledge(world: &mut World, serving: &mut Serving<'_>) -> usize {
     let mut acknowledged = Vec::new();
     for _ in 0..64 {
         let now = serving.step();
         let mut client = store_client(&world.records);
+        let recorded = acknowledged.len();
         (serving.owner)
             .cover_pending(&mut client, &mut acknowledged, now)
             .expect("premise: the tenure keeps its fencing");
+        record_acknowledged(world, serving.tenure, &acknowledged[recorded..]);
         if serving.owner.held_invalidations() == 0 {
             break;
         }
@@ -101,8 +104,8 @@ pub(super) fn acknowledge(world: &World, serving: &mut Serving<'_>) -> usize {
 }
 
 /// Runs the module's history. The burst holds the member's two INVALIDATEs and `others` INVALIDATEs of other keys,
-/// whose pages `arrangement` chooses.
-fn run(others: u64, arrangement: u8) -> Seen {
+/// whose pages `arrangement` chooses. Behind D's GETs the member is filled again as `refill` says ([`refilled`]).
+fn run(others: u64, arrangement: u8, refill: Option<(u64, bool)>) -> Seen {
     let mut world = World::new(4, false);
     let (taken, _) = world.takeover(c_host());
     let taken = taken.expect("premise: C's takeover");
@@ -196,7 +199,13 @@ fn run(others: u64, arrangement: u8) -> Seen {
         &mut world,
         taken,
         Source::Named,
-        |world, serving, outcome| (outcome, serving.read_all(world)),
+        |world, serving, outcome| {
+            let served = serving.read_all(world);
+            if let Some(refill) = refill {
+                refilled(world, serving, MEMBER, refill);
+            }
+            (outcome, served)
+        },
     );
     let oracle = match world.judged() {
         Ok(_) => None,
@@ -212,13 +221,61 @@ fn run(others: u64, arrangement: u8) -> Seen {
     }
 }
 
+/// Each INVALIDATE that the lost tenure acknowledged stands in the history with its own version. D fills the member
+/// again under a new label. Version 30, which the burst's second INVALIDATE of the key names, fails where it is served:
+/// "a hit of a version an acknowledged invalidation covered". Version 31, which none names, is the owner's own fill, and
+/// the history passes. The general helper that runs the page writes ([`publish`]) records two INVALIDATEs of one key so
+/// as well, each once.
+#[test]
+fn a_refill_at_the_version_of_an_acknowledged_invalidate_fails_and_its_neighbour_passes() {
+    for (version, admitted) in [(30, false), (31, true)] {
+        let seen = run(0, 0, Some((version, admitted)));
+        assert!(seen.successor_served.contains(&MEMBER), "premise: {seen:?}");
+        let covered = "a hit of a version an acknowledged invalidation covered";
+        let failed = seen
+            .oracle
+            .as_ref()
+            .map(|verdict| verdict.contains(covered));
+        assert_eq!(
+            failed,
+            (!admitted).then_some(true),
+            "version {version}: {seen:?}"
+        );
+    }
+
+    let burst = [(2, 17), (2, 30), (3, 17)];
+    let mut world = World::new(4, false);
+    serve_taken(&mut world, c_host(), |world, serving, outcome| {
+        assert_eq!(outcome, MetadataOutcome::Open, "premise: C loads warm");
+        assert!(
+            serving.open_suffix(&world.records),
+            "premise: C's suffix opens"
+        );
+        for (n, version) in burst {
+            hold(serving, &object_key(n), one(version));
+        }
+        let mut client = store_client(&world.records);
+        assert!(publish(world, serving, 2, &mut client), "the page write");
+    });
+    let recorded = world.events.iter().filter_map(|event| match event {
+        Event::Invalidate { n, covers, .. } => Some((*n, *covers)),
+        _ => None,
+    });
+    let mut recorded: Vec<_> = recorded.collect();
+    recorded.sort_by_key(|(n, covers)| (*n, format!("{covers:?}")));
+    assert_eq!(
+        recorded,
+        burst.map(|(n, version)| (n, cover_of(one(version))))
+    );
+}
+
 /// Sibling: the same history with a burst of 20 held INVALIDATEs, in each arrangement of the two pages. The lost
 /// tenure's coverage does not cover the member after the page writes, the successor serves the member, and the
 /// oracle passes the history.
 #[test]
 fn a_takeover_after_a_burst_of_twenty_serves_the_member() {
     for arrangement in 0..4 {
-        let seen = run(18, arrangement);
+        let seen = run(18, arrangement, None);
         assert_eq!(seen.pending, 20, "premise: {seen:?}");
         assert!(
             seen.writer_served.contains(&MEMBER) && !seen.covered,
@@ -244,7 +301,7 @@ fn a_takeover_after_a_burst_of_twenty_serves_the_member() {
 fn a_takeover_serves_a_member_published_after_the_last_invalidate_of_its_key() {
     for others in [19, 20, 22, 30] {
         for arrangement in 0..4 {
-            let seen = run(others, arrangement);
+            let seen = run(others, arrangement, None);
             assert!(
                 seen.writer_served.contains(&MEMBER),
                 "premise: the lost tenure served the member to its end: {seen:?}"

@@ -80,6 +80,9 @@ mod store_fault;
 const EVIDENCE: Hypothesis = Hypothesis("warm-takeover");
 /// The retained cut: the capturing tenure's capture 9 and the suffixes the record names.
 const CUT: CutId = CutId(9);
+/// The unit of the fault that a history presumes of a clipped load ([`World::judged`]): no world of the harness holds a
+/// device of that many units.
+const PRESUMED: u32 = u32::MAX;
 const CLIENT: ClientId = ClientId(1);
 const STALE_CLIENT: ClientId = ClientId(2);
 const METADATA: u32 = 4;
@@ -260,8 +263,9 @@ enum Event {
         cut: CutId,
         cause: LoadCause,
     },
-    /// `tenure`'s load of cut `cut` refused whole on a damaged journal history: device unit `unit` holds a journal
-    /// block that the load read and that a damage row of the load names ([`report_match::Load::refused_on`]).
+    /// `tenure`'s load of cut `cut` refused whole on damage: device unit `unit` holds a journal block that the load read,
+    /// or a data unit of a checkpoint none of whose data units was whole, and a damage row of the load names it
+    /// ([`report_match::Load::refused_on`]).
     LoadRefused {
         tenure: Tenure,
         cut: CutId,
@@ -1760,15 +1764,24 @@ impl World {
     ///
     /// The damage row of a read that lied to a load's bootstrap begins ahead of the load's activation, where the load
     /// met it, and ends behind it, tagged with the load's tenure: the lie explains what that load left out and nothing
-    /// of an earlier tenure. The world's list holds it directly behind the `Activate` row ([`activate`]), as it would
+    /// of an earlier tenure. The world's list holds it behind the `Activate` row ([`activate`]), as it would
     /// hold a fault that fell on the media behind the load, so the load's note tells the two apart
-    /// ([`report_match::Load::lied`]).
+    /// ([`report_match::Load::lied`]), by the matcher that the report match itself reads the lies with.
     ///
     /// # Panics
     ///
     /// When the world still lists a lie, which no bootstrap armed, so that the history would read as an honest run,
-    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks.
+    /// and when it holds an armed lie that no activation checked spent, whose damage row the history lacks. When the
+    /// damage rows behind a load's activation are not those of the lies that its note names, with the report match's
+    /// own sentence: the history would read such a lie as a fault behind the load, or a later fault as the lie.
     fn history(&self, group: Option<&[u8]>) -> crate::oracle::History {
+        self.history_presuming(group, false)
+    }
+
+    /// [`World::history`], and where `presumed`, with the refusal of each clipped load
+    /// ([`report_match::Load::clipped`]) put down to a recorded fault that the load met: a damage row that begins
+    /// ahead of the load's activation, and a refusal row of its unit, [`PRESUMED`].
+    fn history_presuming(&self, group: Option<&[u8]>, presumed: bool) -> crate::oracle::History {
         assert!(
             self.lies.is_empty(),
             "a history is judged with a lie listed and unarmed: {:?}",
@@ -1783,26 +1796,33 @@ impl World {
         let mut used = self.used_drops().into_iter();
         let lied = self.loads.iter().filter_map(|load| load.lied(&self.events));
         let lied: Vec<_> = lied.collect();
+        let clipped = self.loads.iter().filter(|_| presumed);
+        let clipped: Vec<_> = clipped
+            .filter_map(|load| load.clipped(&self.events))
+            .collect();
         let mut script = Script::new();
+        let mut open = std::collections::BTreeMap::new();
         for (at, event) in self.events.iter().enumerate() {
-            if let Some((tenure, rows)) = lied.iter().find(|(_, rows)| rows.contains(&at)) {
-                if at == rows.start {
-                    script.in_tenure(Some(*tenure));
-                    let lies = self.events[rows.clone()]
-                        .iter()
-                        .filter_map(|row| match row {
-                            Event::Damaged { unit } => {
-                                Some(script.begin_damaged(EVIDENCE, Some(*unit)))
-                            }
-                            _ => None,
-                        });
-                    let lies: Vec<_> = lies.collect();
-                    script.in_tenure(None);
-                    event.record(&mut script);
-                    for lie in lies {
-                        script.close(lie, None);
+            if let Some((tenure, _, rows)) = lied.iter().find(|(_, of, _)| *of == at) {
+                script.in_tenure(Some(*tenure));
+                for &row in rows {
+                    if let Event::Damaged { unit } = self.events[row] {
+                        open.insert(row, script.begin_damaged(EVIDENCE, Some(unit)));
                     }
                 }
+                script.in_tenure(None);
+            }
+            if let Some(lie) = open.remove(&at) {
+                script.close(lie, None);
+                continue;
+            }
+            if let Some(&(load, _)) = clipped.iter().find(|(_, of)| *of == at) {
+                script.in_tenure(Some(load.0));
+                let fault = script.begin_damaged(EVIDENCE, Some(PRESUMED));
+                script.in_tenure(None);
+                event.record(&mut script);
+                script.close(fault, None);
+                script.load_refused(EVIDENCE, load, PRESUMED);
                 continue;
             }
             let row = matches!(event, Event::Dropped { .. } | Event::LoadRefused { .. });
@@ -1945,7 +1965,9 @@ impl World {
 
     /// The verdict of the history of `group` beside the rows that name no object ([`World::key_groups`]). It holds for
     /// the whole history where [`World::damage_outside_reads`] does, which [`World::judged_history`] asserts: a group
-    /// lacks a reply to a GET of another group's object that closed the window of a later damage row.
+    /// lacks a reply to a GET of another group's object that closed the window of a later damage row. A group also lacks
+    /// the restores of another group's objects, and the two rules that read one are judged by pairs beside the groups
+    /// ([`World::evictions_behind_a_restore_of_another_group`], [`World::row_units_read_for_another_group`]).
     fn judged_group(&self, group: &[u8]) -> Result<Vec<Preserved>, Verdict> {
         preserved(&self.history(Some(group)))
     }
@@ -1954,9 +1976,11 @@ impl World {
     /// the volume's steps: a violation under `Restart`, `Inconclusive::Malformed`, or `Inconclusive::Truncated` when a
     /// device capture passed its bound. An ownership verdict's op indexes the volume's step list, not a history row;
     /// for an empty step list the monitor returns `Malformed` at op 0.
-    /// A loss beside a load that refused on damage under a device capture that is not whole is no verdict: with no
-    /// witness of its reads the load got no refusal row, whatever the injector recorded. The monitor's `Truncated`
-    /// stands in its place.
+    /// A loss beside a load that ended unloadable under a device capture that is not whole
+    /// ([`report_match::Load::clipped`]) is judged once more with that load's refusal presumed right, since no witness
+    /// of its reads can give it a refusal row. What still fails is a failure of another activation or another rule, and
+    /// it is the verdict. Where nothing fails, the loss was the clipped load's alone, and the monitor's `Truncated`
+    /// stands in its place for a capture that passed its bound.
     /// When the monitor passes, the two legs of [`report_match`] judge each load [`activate`] noted against the
     /// history's rows; a broken leg is a violation under `Restart` whose rule is the leg's text and whose op indexes
     /// the load's `Activate` row in the world's events.
@@ -1990,9 +2014,13 @@ impl World {
         let judged = self.judged_history();
         let lost = |verdict: &Verdict| {
             matches!(verdict.violated(), Some((Obligation::Restart, _)))
-                && self.loads.iter().any(report_match::Load::clipped)
+                && self
+                    .loads
+                    .iter()
+                    .any(|load| load.clipped(&self.events).is_some())
         };
         if judged.as_ref().is_err_and(lost) {
+            self.judged_presuming(true)?;
             self.ownership()?;
         }
         let total = judged?;
@@ -2065,12 +2093,49 @@ impl World {
         pairs
     }
 
+    /// The pairs of objects that the key groups part and the rule on a row unit read whole joins. A tenure restored the
+    /// second object from a unit that a damage row ahead of the restore names, and that the cut captured the object on
+    /// alone: the load read the unit whole, for each object there. The first object has a row on that unit as well, and
+    /// its own group holds no restore of the tenure from it, so the group would read the damage as standing.
+    fn row_units_read_for_another_group(&self) -> Vec<[u8; 2]> {
+        let groups = self.key_groups();
+        let mut read = std::collections::BTreeMap::<(Tenure, u32), Vec<u8>>::new();
+        for (row, event) in self.events.iter().enumerate() {
+            if let Event::Restore { n, tenure, .. } = *event {
+                let mut damaged = self.events[..row].iter().filter_map(|event| match event {
+                    Event::Damaged { unit } => Some(*unit),
+                    _ => None,
+                });
+                let whole = |unit: &u32| report_match::read_whole_by(&self.events, row, row, *unit);
+                if let Some(unit) = damaged.find(whole) {
+                    read.entry((tenure, unit)).or_default().push(n);
+                }
+            }
+        }
+        let mut pairs = BTreeSet::new();
+        for ((_, unit), restored) in read {
+            let captured = self.events.iter().filter_map(|event| match event {
+                Event::Captured { n, units, .. } if units.0 == unit => Some(*n),
+                _ => None,
+            });
+            for n in captured {
+                let own = groups.iter().find(|group| group.contains(&n));
+                let apart = |of: &u8| own.is_none_or(|group| !group.contains(of));
+                if restored.iter().all(apart) {
+                    pairs.insert([n, restored[0]]);
+                }
+            }
+        }
+        pairs.into_iter().collect()
+    }
+
     /// The history rows' verdict: the client acceptances over the whole history, then for each key group
     /// ([`World::key_groups`]) the verdict of [`preserved`] on the group's history. The checker judges every
     /// activation of that history, one that names no cut included. The positive-preservation judgment returns
     /// one account for each activation that names a cut, in activation order, and none for an activation that
     /// names no cut. A pass returns those accounts, each summed over the groups. Each pair of
-    /// [`World::evictions_behind_a_restore_of_another_group`] is judged as a group too, for its verdict alone. A
+    /// [`World::evictions_behind_a_restore_of_another_group`] and of [`World::row_units_read_for_another_group`] is
+    /// judged as a group too, for its verdict alone. A
     /// failing client judgment gives the verdict, then the first group's violation, then the first group's other
     /// failure.
     ///
@@ -2084,13 +2149,20 @@ impl World {
     /// the client judgment, when the world lists one object number more than once ([`World::key_groups`]). When
     /// two groups' accounts of one activation name different tenures ([`add_account`]).
     fn judged_history(&self) -> Result<Vec<Preserved>, Verdict> {
+        self.judged_presuming(false)
+    }
+
+    /// [`World::judged_history`] over the histories of [`World::history_presuming`].
+    fn judged_presuming(&self, presumed: bool) -> Result<Vec<Preserved>, Verdict> {
         self.only_missed_or_refused_reads_name_unlisted_objects();
         self.damage_outside_reads();
         check_clients(&self.history(None))?;
         let groups = self.key_groups();
-        let groups = groups.iter().map(|group| self.judged_group(group));
-        let pairs = self.evictions_behind_a_restore_of_another_group();
-        let pairs = pairs.iter().map(|pair| self.judged_group(pair));
+        let judge = |group: &[u8]| preserved(&self.history_presuming(Some(group), presumed));
+        let groups = groups.iter().map(|group| judge(group));
+        let mut pairs = self.evictions_behind_a_restore_of_another_group();
+        pairs.extend(self.row_units_read_for_another_group());
+        let pairs = pairs.iter().map(|pair| judge(pair));
         let judged: Vec<_> = groups
             .chain(pairs.map(|judged| judged.map(|_| Vec::new())))
             .collect();
@@ -3942,8 +4014,22 @@ fn hold(serving: &mut Serving<'_>, n: u8) -> Result<bool, String> {
     Ok(removed)
 }
 
-/// Runs the held INVALIDATE of object `n` through its coverage page write, at most 64 rounds, and records it once
-/// the owner acknowledges an entry of `n`'s key. Returns whether it was acknowledged. An INVALIDATE whose page write
+/// Writes each INVALIDATE of `acknowledged`, the entries that one coverage call of `tenure`'s owner acknowledged, into
+/// the history with its own interval. An entry of a key that no object number has enters no history.
+fn record_acknowledged(world: &mut World, tenure: Tenure, acknowledged: &[([u8; 32], Interval)]) {
+    for (key, interval) in acknowledged {
+        let of_object = (1..=u8::MAX).find(|&n| object_key(n) == *key);
+        world.events.extend(of_object.map(|n| Event::Invalidate {
+            n,
+            covers: cover_of(*interval),
+            tenure: Some(tenure),
+        }));
+    }
+}
+
+/// Runs the held INVALIDATEs through their coverage page writes, at most 64 rounds, until the owner acknowledges an
+/// entry of object `n`'s key, and records each entry that it acknowledges ([`record_acknowledged`]). Returns whether
+/// `n`'s was acknowledged. An INVALIDATE whose page write
 /// is still unresolved after the rounds stays held. A coverage call that withdraws the owner, or one on an owner
 /// already withdrawn, drops the held entries unacknowledged. Each coverage write goes through `client`.
 fn publish<S: Store, L: WatermarkLog>(
@@ -3956,19 +4042,13 @@ fn publish<S: Store, L: WatermarkLog>(
     let mut acknowledged = Vec::new();
     for _ in 0..64 {
         let now = serving.step();
-        if serving
-            .owner
-            .cover_pending(client, &mut acknowledged, now)
-            .is_err()
-        {
+        let recorded = acknowledged.len();
+        let covered = serving.owner.cover_pending(client, &mut acknowledged, now);
+        record_acknowledged(world, serving.tenure, &acknowledged[recorded..]);
+        if covered.is_err() {
             return false;
         }
-        if let Some(&(_, interval)) = acknowledged.iter().find(|(of, _)| *of == key) {
-            world.events.push(Event::Invalidate {
-                n,
-                covers: cover_of(interval),
-                tenure: Some(serving.tenure),
-            });
+        if acknowledged.iter().any(|(of, _)| *of == key) {
             return true;
         }
     }
@@ -4245,15 +4325,17 @@ impl<'w> Serving<'w> {
 /// `activate` brings an opened load to `Live`. The caller completes the bootstrap first.
 ///
 /// A lie that the bootstrap took is checked spent ahead of the activation ([`World::lies_spent`]), and its damage
-/// row is recorded directly behind the `Activate` event, ahead of the tenure's restores and reads. The oracle tags
-/// an untagged row with the latest activation at or before it, so it reads the row as damage found from the tenure
-/// that took the lie on: the row accounts for that tenure's loss on the unit, and an earlier tenure's account stays
+/// event is recorded directly behind the `Activate` event, ahead of the tenure's restores and reads. The history of
+/// these events begins the lie's damage row ahead of the activation, where the load met it, ends it where the event
+/// stands, and tags it with the tenure ([`World::history`]): the row accounts for that tenure's loss on the unit, and an
+/// earlier tenure's account stays
 /// as it was. The same check stops a tenure whose bootstrap left a listed lie unarmed, whichever driver ran the bootstrap,
 /// so a listed lie waits for no later successor.
 ///
-/// Behind those rows stands one [`Event::LoadRefused`] for each journal block that a load which refused the whole cut
-/// on a damaged journal history read and that a recorded fault names ([`report_match::Load::refused_on`]). Beside the
-/// block's damage row it excuses the cut's members in the oracle while the tenure makes no use of the cut
+/// Behind those rows stands one [`Event::LoadRefused`] for each unit that a load which refused the whole cut on damage
+/// read and that a recorded fault names: a journal block, or each data unit of a checkpoint none of whose data units was
+/// whole ([`report_match::Load::refused_on`]). Beside the
+/// unit's damage row it excuses the cut's members in the oracle while the tenure makes no use of the cut
 /// ([`World::unused`]).
 ///
 /// `source` is how the attach found its entries: [`Source::Named`] when the tenure's authority carried a warm source
@@ -6364,6 +6446,50 @@ fn an_activation_of_the_seeded_cut_is_judged_against_it_in_a_group_it_holds_no_k
     }
 }
 
+/// A load that restores an entry of a row unit read the unit whole, for each entry there, in whichever key group that
+/// entry stands. Objects 1 to 3 have their rows on one unit, and the key groups part one of them from the others. Two
+/// flips of the unit leave its bytes as they were behind two damage rows, and C restores and serves the three. With the
+/// restore and the hit of the object that stands alone taken out of the history C has lost it. Its own group holds no
+/// restore from the unit and excuses it by the damage, and the pair of it with an object of the other group does not: the
+/// whole history fails. With no restore of the others
+/// either, as where the damage lasted and the load failed the unit, every loss stands excused.
+#[test]
+fn a_row_unit_that_another_key_group_restored_from_excuses_no_lost_entry() {
+    for whole in [true, false] {
+        let mut world = World::new(3, false);
+        let groups = world.key_groups();
+        assert_eq!(groups.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+        let alone = groups[1][0];
+        let (unit, _) = world.units(alone);
+        assert_eq!(world.on_unit(unit).len(), 3);
+        world.corrupt(unit);
+        world.corrupt(unit);
+        let served = serve_taken(&mut world, c_host(), |world, serving, _| {
+            serving.read_all(world)
+        });
+        assert_eq!(served.len(), 3, "premise: the unit is whole");
+        let lost = |n: u8| n == alone || !whole;
+        (world.events).retain(|event| !matches!(event, Event::Restore { n, .. } if lost(*n)));
+        for event in &mut world.events {
+            if let Event::Read { n, answer, .. } = event
+                && lost(*n)
+            {
+                *answer = Answer::Missing;
+            }
+        }
+        let apart = account(world.judged_group(&[alone]));
+        let excused = [(KeyId(alone), first(alone))];
+        assert_eq!(apart.excused, excused, "the group alone");
+        let judged = world.judged_history();
+        if whole {
+            let rule = "a retained entry outside every damage set was lost on host loss";
+            assert_eq!(violated(judged), (Obligation::Restart, rule));
+        } else {
+            assert_eq!(account(judged).excused.len(), 3);
+        }
+    }
+}
+
 /// The control "a cut record vouches for a recovery": a cut record excuses no recovery from a cut the store did not
 /// name. C's takeover fences on a record that names the seeded checkpoint, attaches with no warm source and serves
 /// nothing, every GET a miss, as in the cold-start control. The events are then altered to disguise the cold start
@@ -6606,12 +6732,12 @@ fn control_a_coverage_write_that_drops_an_entry_serves_a_covered_version_and_fai
     }
 }
 
-/// A successor that fills an invalidated version again under a new label, and serves it, is rejected. A publishes
+/// A successor that serves an invalidated version again under a new label is rejected. A publishes
 /// object 2 at version 0 and acknowledges an INVALIDATE of the versions 0 to 0; C loads warm and misses the object. C's
-/// owner refuses a fill of it at version 0, so the rows of that fill and of its hit are written by hand, with the exact
-/// bytes of the new label: the history fails "a hit of a version an acknowledged invalidation covered". The fill at
-/// version 1 is the owner's own, its hit is a client's, and the history passes. A recorder that leaves the version or
-/// the interval out passes the first history, since the cover then names the labels published ahead of it alone.
+/// owner refuses a fill of it at version 0, so the rows of that fill and of its hit are written by hand
+/// ([`refilled`]): the history fails "a hit of a version an acknowledged invalidation covered". The fill at
+/// version 1 is the owner's own, its hit is a client's, and the history passes. A recorder that leaves both the version
+/// and the interval out passes the first history, since the cover then names the labels published ahead of it alone.
 #[test]
 fn a_refill_of_an_invalidated_version_fails_under_a_new_label_and_the_next_version_passes() {
     for version in [0, 1] {
@@ -6620,28 +6746,7 @@ fn a_refill_of_an_invalidated_version_fails_under_a_new_label_and_the_next_versi
         serve_taken(&mut world, c_host(), |world, c, outcome| {
             assert_eq!(outcome, MetadataOutcome::Open);
             assert_eq!(c.read_all(world), [1, 3, 4], "the covered object misses");
-            assert!(c.open_suffix(&world.records), "premise: C's suffix opens");
-            let filled = readmitted::fill_as(world, c, 2, version, SECOND);
-            assert_eq!(filled, version == 1, "version {version}: the owner's fill");
-            if filled {
-                assert!(c.read(world, 2, &[SECOND]), "the next version serves");
-                return;
-            }
-            let (tenure, high_water) = (c.tenure, world.high_water());
-            world.events.extend([
-                Event::Publish {
-                    n: 2,
-                    label: SECOND,
-                    version,
-                    tenure: Some(tenure),
-                },
-                Event::Read {
-                    n: 2,
-                    tenure,
-                    high_water,
-                    answer: Answer::Hit(SECOND, content(2, SECOND)),
-                },
-            ]);
+            refilled(world, c, 2, (version, version == 1));
         });
         if version == 1 {
             assert_eq!(account(world.judged()).served, 3);
@@ -6650,6 +6755,40 @@ fn a_refill_of_an_invalidated_version_fails_under_a_new_label_and_the_next_versi
             assert_eq!(violated(world.judged()), (Obligation::History, covered));
         }
     }
+}
+
+/// Opens `serving`'s suffix, fills object `n` again at `version` under [`SECOND`] and serves it. The owner has to admit
+/// the fill where `admitted` and to refuse it otherwise. The rows of a refused fill and of its hit are then written by
+/// hand, with the exact bytes of the new label.
+fn refilled(world: &mut World, serving: &mut Serving<'_>, n: u8, (version, admitted): (u64, bool)) {
+    assert!(
+        serving.open_suffix(&world.records),
+        "premise: the suffix opens"
+    );
+    let filled = readmitted::fill_as(world, serving, n, version, SECOND);
+    assert_eq!(filled, admitted, "version {version}: the owner's fill");
+    if filled {
+        assert!(
+            serving.read(world, n, &[SECOND]),
+            "version {version} serves"
+        );
+        return;
+    }
+    let (tenure, high_water) = (serving.tenure, world.high_water());
+    world.events.extend([
+        Event::Publish {
+            n,
+            label: SECOND,
+            version,
+            tenure: Some(tenure),
+        },
+        Event::Read {
+            n,
+            tenure,
+            high_water,
+            answer: Answer::Hit(SECOND, content(n, SECOND)),
+        },
+    ]);
 }
 
 /// The control "open FILLs before allocator commit". After a warm takeover reaches `Live` and the tenure opens its
