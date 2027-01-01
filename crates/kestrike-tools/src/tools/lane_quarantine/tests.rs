@@ -1,13 +1,21 @@
 use std::ffi::OsString;
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::path::PathBuf;
 
 use super::host::{Host, Start, started};
 use super::{USAGE, answer};
 use crate::environ::Environ;
 use crate::fixtures::tests::script;
+#[cfg(target_os = "linux")]
+use crate::hardware_host::within::{BESIDE, BOUND, fifo, partner, released, returned_during};
+#[cfg(target_os = "linux")]
+use crate::json::Value;
 use crate::paths::tests::Scratch;
 use crate::text::Text;
 use crate::tools::json_field::document::Stop;
+#[cfg(target_os = "linux")]
+use crate::tools::json_field::replay_support::with_row;
 use crate::tools::json_field::replay_support::{Row, replay};
 
 /// The tool's ending on a row's words, with the row's directory as the lane's working
@@ -192,4 +200,157 @@ fn a_node_named_unknown_gives_the_heading_an_empty_word() {
         });
     }
     crate::restart::rerun(role, module_path!(), NAME, START);
+}
+
+/// The recorded row whose run names an artifact record that its stand-in does not write, so a
+/// case puts a record of its own at that name. The cases of the record's read build on Linux
+/// alone, as the helpers they take from the host module's cases do.
+#[cfg(target_os = "linux")]
+const UNWRITTEN: &str = "an artifact line that names an absent file";
+
+/// The summary's line for [`RECORD`], in the place the row's run names.
+#[cfg(target_os = "linux")]
+const LINE: &str = "- `storage::churn_tests::churn_replay`: executable `kestrike-0a1b` sha256 \
+                    `0123456789abcdef`, 0 of 20 attempts, last `no attempt`\n";
+
+/// A record that names an executable and no attempt.
+#[cfg(target_os = "linux")]
+const RECORD: &str = r#"{"executable": {"path": "/t/debug/deps/kestrike-0a1b", "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}, "attempts_requested": 20, "attempts": []}"#;
+
+/// The summary that the row's program left, which names no executable.
+#[cfg(target_os = "linux")]
+fn recorded_summary(row: &Row<'_>) -> String {
+    match row.row.get("written") {
+        Some(Value::Object(written)) => match written.get("summary.md") {
+            Some(Value::String(summary)) => summary.to_str().expect("a recorded file").to_owned(),
+            other => panic!("{}: the summary is {other:?}", row.name),
+        },
+        other => panic!("{}: the written files are {other:?}", row.name),
+    }
+}
+
+/// The path of the artifact record that the run of [`UNWRITTEN`] names, with its directory made.
+#[cfg(target_os = "linux")]
+fn named_record(row: &Row<'_>) -> PathBuf {
+    let record = row.dir.join("evidence/reproduce/gone/artifact.json");
+    std::fs::create_dir_all(record.parent().expect("a record stands in a directory"))
+        .expect("the record's directory is made");
+    record
+}
+
+/// An artifact record that is a FIFO gives no line of the executable, and the lane waits for no
+/// writer of it: the lane ends as the row's program did over an absent record, with the same
+/// summary. A read whose open waits for a writer is released by a writer the case opens, and
+/// fails the case. The release waits for the pipe's path no longer than the bound of a probe: a
+/// lane that has not reached its record by then leaves no reader to release.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_artifact_record_that_is_a_fifo_gives_no_line_and_its_read_waits_for_no_writer() {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let (ended, summary, recorded) = released(
+        "the lane beside an artifact record that is a FIFO with no writer",
+        move || {
+            with_row(include_str!("recorded.json"), UNWRITTEN, |row| {
+                let record = named_record(row);
+                fifo(&record);
+                sender.send(record).expect("the case takes the FIFO's path");
+                let ended = ended(row).map_err(|stop| stop.stderr);
+                let summary = std::fs::read_to_string(row.dir.join("summary.md"));
+                (ended, summary.ok(), recorded_summary(row))
+            })
+        },
+        move || {
+            if let Ok(pipe) = receiver.recv_timeout(BOUND) {
+                partner(&pipe);
+            }
+        },
+    );
+    assert_eq!(ended, Ok(String::new()));
+    assert_eq!(summary, Some(recorded));
+}
+
+/// The lane reads an artifact record within the bound that the plant runner holds for the same
+/// record, 16 MiB. Each record of the case is a whole record that names an executable, with
+/// white space behind it, written as bytes. A record of exactly the bound gives the executable's
+/// line. A record of one byte more gives none, as one that cannot be read: a read to
+/// the file's end takes it for its record and writes the line.
+///
+/// A record of twice the bound holds the read to its length, which the summary does not show:
+/// the lane's reads return the bound and one byte of the record to the thread, with [`BESIDE`]
+/// for what the lane reads of the commands it starts. A read to the file's end that turns the
+/// record down by its length afterwards leaves the same summary and fails there.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_artifact_record_is_read_within_its_bound_and_one_byte_past_it_gives_no_line() {
+    let bound: u64 = 16 << 20;
+    let lane = |length: u64| {
+        with_row(include_str!("recorded.json"), UNWRITTEN, |row| {
+            let record = named_record(row);
+            let length = usize::try_from(length).expect("a length fits usize");
+            let mut bytes = RECORD.as_bytes().to_vec();
+            bytes.resize(length, b' ');
+            crate::hit_gate::test_support::fitting(&record, length);
+            std::fs::write(&record, bytes).expect("the record is written");
+            let (ended, returned) = returned_during(|| ended(row).map_err(|stop| stop.stderr));
+            assert_eq!(ended, Ok(String::new()), "{length}: the lane's ending");
+            let summary = std::fs::read_to_string(row.dir.join("summary.md"));
+            let recorded = recorded_summary(row);
+            let added = summary
+                .expect("the summary reads")
+                .strip_prefix(recorded.as_str())
+                .map(str::to_owned);
+            (added, returned)
+        })
+    };
+    assert_eq!(
+        lane(bound).0.as_deref(),
+        Some(LINE),
+        "a record of the bound"
+    );
+    assert_eq!(
+        lane(bound + 1).0.as_deref(),
+        Some(""),
+        "a record one byte past the bound"
+    );
+    let (added, returned) = lane(2 * bound);
+    assert_eq!(added.as_deref(), Some(""), "a record of twice the bound");
+    if let Some(returned) = returned {
+        assert!(
+            bound < returned && returned <= bound + 1 + BESIDE,
+            "the lane's reads returned {returned} bytes beside a record of twice the bound"
+        );
+    }
+}
+
+/// A record that is read can end the lane: one that is JSON and no object is refused, exit 1. A
+/// list of exactly the bound ends the lane so, as a list of any length did under the plain read.
+/// A list of one byte more is not read: it gives no line, and the lane ends as its rows do, with
+/// the summary that the row's program left. A read to the file's end takes that list for the
+/// record and ends the lane at exit 1.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_record_that_is_no_object_ends_the_lane_at_its_bound_and_gives_no_line_one_byte_past_it() {
+    let bound: u64 = 16 << 20;
+    let lane = |length: u64| {
+        with_row(include_str!("recorded.json"), UNWRITTEN, |row| {
+            let record = named_record(row);
+            let length = usize::try_from(length).expect("a length fits usize");
+            let mut bytes = b"[]".to_vec();
+            bytes.resize(length, b' ');
+            crate::hit_gate::test_support::fitting(&record, length);
+            std::fs::write(&record, bytes).expect("the record is written");
+            let ended = ended(row).map_err(|stop| (stop.code, stop.stderr));
+            let summary = std::fs::read_to_string(row.dir.join("summary.md")).ok();
+            (ended, summary, recorded_summary(row))
+        })
+    };
+    let (ended, _, _) = lane(bound);
+    assert_eq!(
+        ended,
+        Err((1, r#"the member "executable" of a list"#.to_owned())),
+        "a list of the bound"
+    );
+    let (ended, summary, recorded) = lane(bound + 1);
+    assert_eq!(ended, Ok(String::new()), "a list one byte past the bound");
+    assert_eq!(summary, Some(recorded), "a list one byte past the bound");
 }

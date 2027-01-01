@@ -1,0 +1,42 @@
+{
+  "key": {
+    "row": "i6-nvme-cold-behind-a-failed-check",
+    "mode": "live",
+    "command": [
+      "scripts/tool.sh",
+      "verify-receipts",
+      "row",
+      "--ledger",
+      "verification/invariants/ledger.json",
+      "--project",
+      "verification/invariants/project.yaml",
+      "--row",
+      "i6-nvme-cold-behind-a-failed-check",
+      "--job",
+      "workspace",
+      "--package",
+      "kestrike",
+      "--target",
+      "storage_unit",
+      "--test",
+      "storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator"
+    ],
+    "inputs": {
+      "crates/kestrike/src/storage/device/spdk/reach_history_tests.rs": "8d484f9e65fd1cecd0e499ff7963f1077ec0b074e3623ed50bafc963d0e1bdbc"
+    },
+    "tool": {
+      "name": "verify-receipts",
+      "version": null,
+      "sha256": "758ea1efea08b983bd4b6afac7241a537c48180ff37add8eecc741e06a751ecf"
+    },
+    "outcome": "credited",
+    "detail": "kestrike storage_unit: workspace credited at a131ec793089df6a134441aae75a8d140e292ae5; storage::device::spdk::reach_tests::incarnation::history::an_nvme_disk_whose_saved_state_fails_its_check_behind_a_power_cut_opens_cold_with_no_operator ... ok"
+  },
+  "run": {
+    "started": "2026-12-31T16:19:12Z",
+    "seconds": 31.77,
+    "commit": "a131ec793089df6a134441aae75a8d140e292ae5",
+    "evidence": "stored",
+    "lane_receipt_sha256": "e33e357363217de2b980774c43ab0ba1cd3d6ffab84e8db7196eb5985533ec93"
+  }
+}

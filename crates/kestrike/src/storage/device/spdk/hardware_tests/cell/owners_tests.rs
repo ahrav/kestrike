@@ -1075,6 +1075,8 @@ fn placed(
     seated_as(drive, (owners, index), turn, threads, Watch::None)
 }
 
+/// The plan of the owner `of` on a made host, whose every processor lies on node 0. The plan asks that host for the node of a
+/// processor, and reads none of the host that runs the case.
 fn seated_as(
     drive: &Simulated,
     of: (u8, u8),
@@ -1098,7 +1100,14 @@ fn seated_as(
         ttl_ms: TTL_MS,
     };
     let at = (setup.state.as_path(), instance);
-    Plan::of_owner(&SIZES, &drive.drive, at, seats, 0, of).unwrap()
+    let asked = std::cell::Cell::new(false);
+    let node_of = |_| {
+        asked.set(true);
+        Some(0)
+    };
+    let plan = Plan::of_owner_on(&SIZES, &drive.drive, at, seats, 0, of, &node_of).unwrap();
+    assert!(asked.get(), "the plan read another host's nodes");
+    plan
 }
 
 #[test]
@@ -1120,6 +1129,14 @@ fn the_seats_of_two_and_of_four_owners_of_a_drive_are_stated_by_role_with_one_pr
         ],
     });
     assert_eq!(stated, nine);
+    // The upper three lie past most hosts' processors, and the made host has them as it has every other.
+    let far = [0, 1, 2, 1000, 1001, 1002];
+    let far = placed(&ground, 2, 0, 4, (&far, &[11, 12]));
+    let stated = seated(&[&far, &two[1]], 22).unwrap();
+    assert_eq!(
+        stated["owners"][0],
+        owner(4, &[0, 1, 2], &[1000, 1001, 1002], &[11, 12])
+    );
     let four: Vec<Plan> = (0..4_u8)
         .map(|index| {
             let first = 4 + 4 * usize::from(index);
@@ -1367,6 +1384,61 @@ fn the_words_of_two_owners_name_their_count_their_seats_their_state_and_the_reco
     assert!(beside.starts_with("KESTRIKE_CELL_OWNERS: "), "{beside}");
     let alone = worded(&[("OWNERS_STATE", "/var/lib/owners")]).expect_err("no count");
     assert_eq!(alone, "KESTRIKE_CELL_OWNERS_STATE: set with no OWNERS");
+}
+
+/// At its end the run replaces a regular file at its record's path in full, so the reader refuses a record in or below a state directory that the same start names. Rejects a compare of the two paths as text, which refuses the sibling directory whose name extends the state directory's, a compare by components that reads past a `..`, and one that takes an empty `STATE` as the start of every path.
+#[test]
+fn the_record_of_two_owners_lies_outside_each_state_directory_that_the_start_names() {
+    const STATE: (&str, &str) = ("STATE", "/var/lib/cell");
+    let read = |words: &[(&str, &str)]| worded(&[&TWO[..], words].concat());
+    for (words, fault) in [
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/cell/owners.json")][..],
+            "in the state directory",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/cell/runs/1/owners.json")],
+            "below the state directory",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/owners/owner.0/owners.json")],
+            "in an owner's state directory",
+        ),
+        (
+            &[("OWNERS_RECORD", "/var/lib/owners/owners.json")],
+            "in the owners' directory with no STATE set",
+        ),
+        (
+            &[STATE, ("OWNERS_RECORD", "/var/lib/other/../cell/owners.json")],
+            "in the state directory through a .. component",
+        ),
+        (
+            &[STATE, ("OWNERS_STATE", "/var/lib/other/../owners")],
+            "an owners' directory that no compare by components finds",
+        ),
+        (&[("STATE", "")], "an empty state directory"),
+        (&[("STATE", "cell")], "a relative state directory"),
+    ] {
+        let (name, path) = words[words.len() - 1];
+        let several = read(words);
+        let opens = format!("KESTRIKE_CELL_{name}: {path}: ");
+        assert!(
+            (several.as_ref()).is_err_and(|refused| refused.starts_with(&opens)),
+            "{fault}: {several:?}"
+        );
+    }
+    let outside = read(&[]).unwrap().expect("several owners");
+    assert_eq!(read(&[STATE]), Ok(Some(outside.clone())));
+    let record = "/var/lib/cell-records/owners.json";
+    let beside = Several {
+        record: PathBuf::from(record),
+        ..outside
+    };
+    assert_eq!(
+        read(&[STATE, ("OWNERS_RECORD", record)]),
+        Ok(Some(beside)),
+        "a sibling directory whose name extends the state directory's"
+    );
 }
 
 /// On a full range the oldest laid keys are evicted, and a get of one is a miss that the drive never answers.

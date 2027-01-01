@@ -303,7 +303,8 @@ pub(in crate::quint_check) fn command_failure(
 /// under a named invariant records the script's argv, and a family whose argv drops the step
 /// records the script's refusal. The command rows declare `probes`, each once and in the given order. The script gave
 /// a stray replay the argv of a search; a family that binds traces gives it the Cargo argv of its replay's test, which
-/// the family's own cases hold to the test's name, and refuses a stray replay that names a property or a step.
+/// the family's own cases hold to the test's name, and refuses a stray replay that names a property or a step. The
+/// family `join` refuses it, since its name is that of no projection's replay.
 pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
     recorded: &Recorded,
     family: &str,
@@ -333,6 +334,9 @@ pub(in crate::quint_check) fn recorded_commands_give_the_scripts_argv_or_refuse(
             let own = DISPATCH.command(own.unwrap(), quint, evidence, Some(1), None);
             let named = (&declared.invariant, &declared.temporal, &declared.step);
             let want = match named {
+                (None, None, None) if family == "join" => {
+                    Err(Refusal("stray: names no replay of a projection".into()))
+                }
                 (None, None, None) => own,
                 _ => Err(Refusal(
                     "stray: a replay of committed traces checks no invariant, temporal property or step"
@@ -779,7 +783,11 @@ fn the_replay_declares_a_trace_for_each_run_with_its_steps() {
 #[test]
 fn the_replay_binds_the_committed_traces_and_refuses_each_departure_from_its_declaration() {
     let first = "successorRefusesAckedFill";
-    bound(&replay(), (first, "coverage", "coverage.qnt"));
+    bound(
+        &replay(),
+        (first, "coverage", "coverage.qnt"),
+        &["coverage.qnt", "case.qnt"],
+    );
 }
 
 #[test]

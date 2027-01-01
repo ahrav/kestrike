@@ -59,6 +59,10 @@ pub(super) struct Made {
     pub stated: String,
 }
 
+/// The replay of the joins' projection `captureSuffix`, and what its result states of its five traces.
+pub(super) const JOINED: &str = "join-replay-capture-suffix";
+pub(super) const JOINED_BOUNDS: &str = r#""trace_bounds": {"witnessLostMidPass": {"BOUND": 11}, "witnessRefusedInPass": {"BOUND": 12}, "witnessReuseAfterDurable": {"BOUND": 25}, "witnessSavedExcluded": {"BOUND": 18}, "witnessSavedKept": {"BOUND": 16}}"#;
+
 pub(super) struct Runner {
     /// The cases in the runner's order.
     pub cases: Vec<Made>,
@@ -284,6 +288,10 @@ pub(super) fn runner() -> &'static Runner {
             let stated = DISPATCH.stated(case);
             let (stands, stated) = stated.unwrap_or_else(|refusal| panic!("{refusal}"));
             let stated = json::line_sorted(&Value::Object(stated));
+            let stated = match f.name.as_str() {
+                JOINED => JOINED_BOUNDS.to_owned(),
+                _ => format!("\"{stands}\": {stated}"),
+            };
             let words = argv.iter().map(|word| Value::String(word.as_str().into()));
             cases.push(Made {
                 name: f.name.clone(),
@@ -299,7 +307,7 @@ pub(super) fn runner() -> &'static Runner {
                 digests: digests.join(", "),
                 trace: f.trace.as_ref().map(count),
                 after: f.after.as_ref().map(count),
-                stated: format!("\"{stands}\": {stated}"),
+                stated,
             });
         }
         Runner {
@@ -356,9 +364,14 @@ impl Made {
         };
         let port = self.port.map_or("null".to_owned(), |port| port.to_string());
         let place = json::line(&Value::String(format!("{output}/{}", self.name).into()));
+        // The judge reads the bounds of traces in the result, where it builds the constants of a case itself.
+        let bounds = match self.stated.starts_with("\"trace_bounds\"") {
+            true => format!(", {}", self.stated),
+            false => String::new(),
+        };
         let entry = format!(
             "{{\"case\": \"{}\", \"command\": {}, \"expected\": \"{expected}\", \"returncode\": \
-             {status}, \"seconds\": 1.0, \"port\": {port}, \"inputs\": {{{}}}{}}}",
+             {status}, \"seconds\": 1.0, \"port\": {port}, \"inputs\": {{{}}}{bounds}{}}}",
             self.name,
             self.command.replace("<case>", &place[1..place.len() - 1]),
             self.digests,

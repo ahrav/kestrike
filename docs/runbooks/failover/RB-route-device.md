@@ -3,7 +3,7 @@
 | Row | Content |
 | --- | --- |
 | Owner | `{runbook_owner}` |
-| Revision | 88 |
+| Revision | 90 |
 | Status | DRAFT |
 | Outcome | The operator knows whether the volume is lost, its served reads fail checks or a warm load read it twice with two answers, or a serving owner's Report has aged past its bound, and has opened the procedure its row names, or has recorded an observation. |
 | Applies to / excludes | Every alarm row whose `route` is `device` and whose `runbook` is this guide. `hold-device`, `hold-recorded-holder`, `connect-slow` and `command-unanswered` name [RB-hold-device](RB-hold-device.md) directly. |
@@ -68,7 +68,7 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
 | Span `retained-readiness` | The moment a restored entry could first be read; `rows` counts the restored entries. It reads `-..-` where the start restored none. | As `initialization`. |
 | Span `fill-readiness` | The first payload write at `live`. It reads `-..-` where the first hit came ahead of it. | None for `-..-`: the line is not written again when a fill follows. |
 | Count `installed` | The entries that the warm load restored, those among them that read expired included. | Where it reads 0 and the shard record named a checkpoint at the start, read `omitted` and `expired`, and take the shard as started cold. |
-| Count `omitted` | The entries that the load left out because they carry no expiry pair or the shard's coverage of its INVALIDATEs names them. | None for a few. Where it reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md). |
+| Count `omitted` | The entries that the load left out because they carry no expiry pair, because the shard's coverage of its INVALIDATEs names them, or because the load has no usable tail unit for a member of a shared tail page. | None for a few. The total names no cause. Where it reads most of the load, go by the row `absent-pair` of [RB-route-recovery](RB-route-recovery.md) only where `entries.absent_pairs` rose in the tenure that saved the entries. |
 | Count `expired` | The entries that the load left out because their deadline had passed. | None. |
 | Count `failed-units` | The units of the checkpoint slot that failed their check. The entries with a row on a failed data unit are lost, and fills wait for the tenure's first Publish. | Go by the row `retention-damage` of [RB-route-recovery](RB-route-recovery.md), which fires once for the tenure. |
 | Count `unread-units` | The data units of the slot that the device could not read and that the load gave up, with the entries on them. | As `failed-units`. Where two tenures in a row read above 0, that row names the escalation to `{escalation_provider}`. |
@@ -246,7 +246,11 @@ refused writes none: its counts stand in `entries.retention` and in the owner's 
   is the series' baseline, which fires nothing and is defects of the tenure all the same.
   A count that stands still across two
   readings of one tenure (`entries.tenure`) shows no newly counted read, not a healed volume, and the defects it
-  counted stand; go to step G2.
+  counted stand; go to step G2. Keep three statements apart in what you write: no slot damage detected, which a null
+  `first_damage` in the account of a warm load gives and this count does not; no new counted read failure, which a count
+  of `read-defect` that stands still gives for the reads that fail a check, and that of `read-failed` for the commands
+  that the device failed; and payloads verified for named keys, which only a complete read of those keys gives, with
+  bytes equal to those known for them.
   `read-failed` and `write-failed` fire on a rise of their count. A count that stands still
   across two readings of one tenure shows no newly failed command, not a healed device, and the first reading of
   a tenure follows the rule of `read-defect` above; go to step G2.

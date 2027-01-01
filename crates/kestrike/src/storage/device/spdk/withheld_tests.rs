@@ -64,9 +64,9 @@ pub(super) struct Rig {
     pub(super) arena: BufferArena<TestPlatform>,
 }
 
-/// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses; the case's
-/// attach does, and the cases of a test process share that set, so `bdf` is an address that no other case of the
-/// process uses. `recorded_attach` of `attach_tests.rs` states the rule, which nothing checks.
+/// The rig of one case at `bdf`. The rig puts nothing into the process's set of attached addresses. An attach that
+/// `mark` accepts puts the address into the set before the native connect. `bdf` is the case's own, as `take_address`
+/// of `attach_tests.rs` states.
 pub(super) fn rig(bdf: &str) -> Rig {
     let rig = unmarked(bdf);
     record_mark(&rig.setup.state, MARK);
@@ -2919,7 +2919,7 @@ fn a_stop_that_stays_unproven_reports_its_cause_and_holds_the_controller_the_lea
 #[test]
 fn a_withheld_attach_whose_rollback_proves_no_disable_returns_with_its_lease_address_and_lock_kept()
 {
-    let bdf = "0000:b7:1a.1";
+    let bdf = "0000:b7:1d.2";
     let rig = rig(bdf);
     SCRIPT.with_borrow_mut(|script| {
         script.namespace_data = None;
