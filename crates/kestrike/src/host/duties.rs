@@ -1838,9 +1838,9 @@ impl<'l, S: Store, L: WatermarkLog, P: Platform> Duties<'l, S, L, P> {
                 }
             }
             Err(WriteRefused::Chain) if next == Open::Opened && self.reopens() => {
-                // The reservation refused `Chain`: the record's required history fills the delta region, or its chain
-                // is at its cap. The open settles with the log closed, a due Publish raises the floor, and the open
-                // runs again after that Publish.
+                // The reservation refused `Chain`: the record's required history leaves less room than the opening
+                // requests, or its chain is at its cap. The open settles with the log closed, a due Publish raises the
+                // floor, and the open runs again after that Publish.
                 (self.open, self.read, self.open_again) = (Open::Opened, None, true);
                 if let Some(capture) = self.capture.as_mut() {
                     capture.publish_due = true;

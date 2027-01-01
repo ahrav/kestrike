@@ -148,7 +148,8 @@ pub(super) struct Capture {
     /// This turn's adoption of a Publish completion moved the pass.
     landed: bool,
     /// The tenure owes a publication that no Publish has settled since: a suffix step reported one due, the tenure's
-    /// suffix reservation was refused, which leaves the log closed until a Publish commits, the tenure opened cold,
+    /// suffix reservation was refused, which leaves the log closed until an Open succeeds after a Publish makes room,
+    /// the tenure opened cold,
     /// over a record that names no checkpoint, and owes its first publication from that open, a start found the
     /// volume replacing a lost unit, holding its fills for a Publish, or taking fills while the units its load
     /// left out stay held until one settles ([`Duties::start`]), or the start's reading

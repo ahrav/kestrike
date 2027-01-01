@@ -2182,7 +2182,7 @@
   {"case": "a_committed_deploy_guide_and_recovery_guide_read_a_volume_that_refuses_every_write_by_its_closed_log",
    "document": "docs/runbooks/failover/RB-route-recovery.md",
    "region": [{"cells": "publication-stuck", "cell": 4}],
-   "in": ["Once the chain holds four, which `chain-at-cap` reports, or the region is full, the next reservation is refused: that tenure's log stays closed with the publication due, `entries.suffix.blocks` reads unavailable beside a named checkpoint"],
+   "in": ["Once the chain holds four, which `chain-at-cap` reports, or the next opening requests more room than the region's remaining capacity permits, the next reservation is refused: that tenure's log stays closed with the publication due, `entries.suffix.blocks` reads unavailable beside a named checkpoint"],
    "out": ["stands at its log's bound"]},
   {"case": "a_committed_deploy_guide_reads_the_named_standby_behind_a_protected_row_from_a_waiting_entry",
    "document": "docs/runbooks/failover/RB-route-deploy.md",
