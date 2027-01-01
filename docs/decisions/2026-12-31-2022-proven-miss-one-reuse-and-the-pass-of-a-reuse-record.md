@@ -78,7 +78,18 @@ so no run of this form meets one.
 **Two rows of the same read.** A miss that the first tenure's own
 `reuse` names is counted, where no start below that tenure was
 interrupted: a filled key could miss there, be served again behind a
-restart and leave the verdict. An answer that counts fewer owed acts
+restart and leave the verdict. The miss is charged by what that pass
+could read: a fill among the ledger's rows ahead of the record's own
+`pass`, under the record's own session or under an earlier session
+down to the latest open that reads as emptied. Reason: a row behind
+the pass, a refill by the check or the fill of a later open, is none
+that the pass could have found, and at a warm open that loaded nothing
+under an untrusted clock the cache may omit the earlier fills, which
+the cell's own rule on that open judges; charged otherwise, a sound
+cycle behind an emptied open read as a failure. A record of such a
+tenure that names a miss and is refused is unread evidence at the
+judged start too, and its cycle is no result. An answer that counts
+fewer owed acts
 than its fill waited for lowers no debt: the cycle is no result where
 no miss fails under the answer's own count. Reason: the check sees no
 record of the fill's exit, so it cannot tell a fill that ended once

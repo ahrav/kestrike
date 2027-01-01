@@ -8451,6 +8451,209 @@ fn a_refused_reuse_record_of_the_judged_start_that_names_a_miss_is_no_result_and
     );
 }
 
+/// A connection to an owner whose open loaded nothing: it answers the read of a key as a miss until a fill of
+/// that key was acknowledged through it.
+struct Emptied<C> {
+    call: C,
+    filled: BTreeSet<u64>,
+}
+
+impl<C: Call> Call for Emptied<C> {
+    fn call(&mut self, request: Request) -> Result<Reply, String> {
+        let mut reply = self.call.call(request)?;
+        match (request.op, &reply.replied) {
+            (Op::Fill, Replied::Acked) => {
+                self.filled.insert(request.key);
+            }
+            (Op::Get, _) if !self.filled.contains(&request.key) => reply.replied = Replied::Miss,
+            _ => {}
+        }
+        Ok(reply)
+    }
+}
+
+/// A miss in a tenure that no interruption stands ahead of is charged by what its pass could read. Start 1
+/// fills and stops clean. Where start 2 opened warm under an untrusted reading of the segment clock, an
+/// emptied open, the cache may omit what the session of start 1 filled: the `reuse` of start 2 reads each
+/// filled key as a miss, the check of start 2 misses each as well and refills it, the cell's own rule judges
+/// that open, and the crash check leaves the standing verdict as it reads. Neither the fills of the earlier
+/// session nor the rows of the check's own refills, which stand behind the record's pass, charge a miss.
+/// Where start 2 opened warm under no such reading and its `reuse` reads a miss of one filled key, that miss
+/// fails the cycle: the fill of the clean tenure binds.
+#[test]
+fn a_miss_behind_a_clean_stop_is_charged_by_what_the_pass_could_read_and_not_behind_an_emptied_open()
+ {
+    for emptied in [true, false] {
+        let given = Given::default();
+        let cycle = Cycle::new();
+        let (exercise, base, dir) = (&cycle.exercise, cycle.base(), cycle.dir());
+        let rows = || {
+            let held = Book::open(dir, &exercise.header()).unwrap();
+            held.expect("the cycle's ledger").0.lines.len()
+        };
+        let arena = shape().arena(TestPlatform::heap(4096));
+        let (mut rig, _) = rig(&arena);
+        let mut doubled = Doubled::new();
+        let (first, sent, _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {
+            fill(exercise, &given)
+        });
+        assert_eq!(
+            (&first.stopped, sent),
+            (&Stopped::Clean, (0, String::new())),
+            "{first:?}"
+        );
+        cycle.ended(1);
+        let fresh = shape().arena(TestPlatform::heap(4096));
+        let mut rig = rebooted(&rig, &fresh);
+        let keys: Vec<u64> = (filled(&cycle.ledger()).into_iter())
+            .map(|(key, _)| key)
+            .collect();
+        // The connection of an owner that loaded nothing, and the one of an owner that lost one key.
+        let unloaded = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            let filled = BTreeSet::new();
+            Ok(Emptied { call, filled })
+        };
+        let lacking = |exercise: &Exercise, acts: &Acts, opening: &Opening| {
+            let call = commands::remote(exercise, acts, opening)?;
+            Ok(Changing {
+                call,
+                miss: Some(keys[0]),
+                other: None,
+                sent: None,
+            })
+        };
+        // The cycle's records as a cycle under the segment clock states them: start 2 loaded nothing under
+        // an untrusted reading.
+        let clocked = |ordinal: u64, reading: &str, reason: Option<&str>, load: Value| {
+            let name = record_name("open", ordinal);
+            let text = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(text.trim_end()).unwrap();
+            open["clock"] = json!({"provider": "segment", "reading": reading, "reason": reason});
+            open["load"] = load;
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+        };
+        let (second, (reused, checked, refills), _) =
+            tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+                if !emptied {
+                    let reused = reusing(exercise, own_euid(), lacking, &mut clock_us);
+                    return (reused, check_with(exercise, None, 2), 0);
+                }
+                let reused = reusing(exercise, own_euid(), unloaded, &mut clock_us);
+                let mark = super::super::cell::rules::Clock::mark();
+                state::publish(dir, super::super::cell::rules::CLOCK_MARK, mark.as_bytes())
+                    .unwrap();
+                clocked(1, "unread", None, Value::Null);
+                let load =
+                    json!({"installed": 0, "omitted": keys.len(), "cause": null, "reason": null});
+                clocked(2, "untrusted", Some("UnorderedWriter"), load);
+                let before = rows();
+                let checked = check_over(exercise, unloaded, 2);
+                (reused, checked, rows() - before)
+            });
+        assert_eq!((second.open, reused), (Opened::Warm, 0), "{second:?}");
+        let tally: Reused = recorded(dir, "reuse", 2, base).unwrap().unwrap();
+        let named = if emptied { &keys[..] } else { &keys[..1] };
+        assert_eq!(
+            (tally.earlier, tally.missed.as_slice()),
+            (None, named),
+            "premise: the record of start 2 names each key that its pass missed: {tally:?}"
+        );
+        let (exit, result, report) = checked;
+        let verdict = (
+            exit,
+            result["ok"].as_bool(),
+            result["reason_code"].as_str() == Some("check:missed-fill"),
+            report.get("missed_carried"),
+        );
+        match emptied {
+            true => assert_eq!(
+                (refills, verdict),
+                (keys.len(), (0, Some(true), false, None)),
+                "behind the emptied open the check refills each key that it missed, and neither the fills \
+                 of the earlier session nor those refills charge a miss of the pass: {report}"
+            ),
+            false => assert_eq!(
+                (refills, verdict),
+                (0, (0, Some(false), true, Some(&json!(1)))),
+                "behind an open that loaded the clean tenure's fills the miss of the pass fails the \
+                 cycle: {report}"
+            ),
+        }
+    }
+}
+
+/// Two opens under one session charge nothing of the later one. Start 1 fills nothing and stops clean, and
+/// start 2 fills the pattern. Both open records name one session, and a reuse record at start 1, whose pass
+/// began ahead of each row of the ledger, lists each filled key and names one as missed. Each fill of that
+/// key stands behind the record's pass: the later open wrote it under the shared session. No pass at start
+/// 1 could read it, so it charges nothing, and the check of start 2 leaves the standing verdict as it reads.
+/// The same record with a pass that began behind those rows charges the fill, and the miss fails the cycle.
+#[test]
+fn a_fill_of_a_later_open_under_the_session_of_the_record_s_start_charges_no_miss_of_that_record() {
+    let given = Given::default();
+    let cycle = Cycle::new();
+    let (exercise, dir) = (&cycle.exercise, cycle.dir());
+    let held = || {
+        let held = Book::open(dir, &exercise.header()).unwrap();
+        held.expect("the cycle's ledger").0
+    };
+    let arena = shape().arena(TestPlatform::heap(4096));
+    let (mut rig, _) = rig(&arena);
+    let mut doubled = Doubled::new();
+    let (first, (), _) = tenure(&cycle, (&mut rig, &mut doubled), (1, &given), |_| {});
+    assert_eq!(first.stopped, Stopped::Clean, "{first:?}");
+    cycle.ended(1);
+    let fresh = shape().arena(TestPlatform::heap(4096));
+    let mut rig = rebooted(&rig, &fresh);
+    let (second, (sent, ahead, behind), _) =
+        tenure(&cycle, (&mut rig, &mut doubled), (2, &given), |_| {
+            let sent = fill(exercise, &given);
+            // The open record of start 1 under the session of start 2.
+            let name = record_name("open", 1);
+            let open = state::read(dir, &name).unwrap().expect("the open record");
+            let mut open: Value = serde_json::from_str(open.trim_end()).unwrap();
+            open["session"] = second_session(dir).into();
+            state::publish(dir, &name, format!("{open}\n").as_bytes()).unwrap();
+            let ledger = held();
+            let keys: Vec<u64> = filled(&ledger).into_iter().map(|(key, _)| key).collect();
+            // The reuse record of start 1 whose pass began at `began` rows of the ledger.
+            let stated = |began: usize| {
+                let tally = json!({
+                    "form": 1, "run": RUN, "cycle": CYCLE, "ordinal": 1, "earlier": null,
+                    "read": keys.len(), "keys": keys, "exact": keys.len() - 1, "other": [],
+                    "missed": [keys[0]], "ranges": 0, "covered": 0, "pass": [began, began],
+                });
+                let tally: Reused = serde_json::from_value(tally).unwrap();
+                state::publish(dir, &record_name("reuse", 1), line(&tally).as_bytes()).unwrap();
+                check_with(exercise, None, 2)
+            };
+            (sent, stated(0), stated(ledger.lines.len()))
+        });
+    assert_eq!(
+        (second.open, sent),
+        (Opened::Warm, (0, String::new())),
+        "{second:?}"
+    );
+    let (exit, result, report) = ahead;
+    assert_eq!(
+        (
+            exit,
+            result["ok"].as_bool(),
+            report.get("missed_carried"),
+            report.get("refused")
+        ),
+        (0, Some(true), None, None),
+        "the fills of the later open stand behind the record's pass and charge nothing: {report}"
+    );
+    let (exit, result, report) = behind;
+    assert_eq!(
+        (exit, result["ok"].as_bool(), &result["reason_code"]),
+        (0, Some(false), &json!("check:missed-fill")),
+        "control: the same record with a pass that began behind those rows charges the fill: {report}"
+    );
+}
+
 /// The other side of the two cases above: a `reuse` behind no interrupted start that meets the pattern's bytes
 /// at every key leaves a record that names no key, and `check` passes the standing check's lines through, in
 /// the pattern's own tenure and behind a clean stop alike.

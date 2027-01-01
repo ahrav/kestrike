@@ -73,8 +73,10 @@
 //!   hit with other bytes among them, and ends on a miss only where it read every filled key. Where that
 //!   lookup fails, a record that names a hit is held to its own list and to the exercise's count of keys, and
 //!   a record that carries a miss is a refusal. A miss that a record at a start behind no interrupted start
-//!   names is judged where no start below that start was interrupted, the pattern's own tenure among them:
-//!   every fill of the sessions up to it binds that tenure, so the miss of a filled key fails there as a
+//!   names is judged where no start below that start was interrupted, the pattern's own tenure among them,
+//!   by what its pass could read: a fill among the ledger's rows ahead of the record's own `pass`, under
+//!   the record's own session or under a session below it down to the latest open that reads as emptied,
+//!   binds that tenure, so the miss of such a key fails there as a
 //!   carried miss does, also at that start's own `check` and whatever a later recovery serves
 //!   ([`unserved_alone`]). Behind an older interruption no rule judges the misses of such a record: where
 //!   it names no
@@ -3483,7 +3485,8 @@ pub(super) fn read_start(
 /// the sum of those that fail. The record of `last` itself carries none: the rules of its own `check` read it.
 /// A miss that a record of a start behind no interrupted start names is judged where no start below that
 /// start was interrupted, as [`uninterrupted`] reads the end records: in the pattern's own tenure, with no
-/// start below it, and behind clean stops alone. [`unserved_alone`] counts the misses that fail there, and
+/// start below it, and behind clean stops alone. [`unserved_alone`] counts the misses that fail there, by
+/// the rows that the record's pass could read and the sessions whose fills bind its tenure, and
 /// `changed` adds them to its count, for the record of `last` as for a record below it: no rule of that
 /// start's own `check` reads them otherwise, so a filled key that missed in such a tenure and is served again
 /// behind a restart would leave the verdict. The judgment reads the ledger, so for such a record a ledger
@@ -3728,17 +3731,28 @@ fn ran_under(dir: &Path, start: u64, base: &Base, loaded: &str) -> Result<(), St
 
 /// `unserved_alone` counts the keys whose miss fails among those that `reused` names as missed, the admitted
 /// reuse record of start `recovery`, which opened under `session` and which no interruption stands ahead of
-/// ([`uninterrupted`]). Each start of `opens` up to it stopped clean or is the record's own, so every fill of
-/// those sessions binds the tenure: a clean stop settles each act that its owner acknowledged, and the
-/// tenure's own owner serves what it acknowledged. A filled key that misses there was lost by an owner that
-/// no kill interrupted, and the miss fails whatever a later recovery serves. The count reads the ledger's
-/// rows up to `session`, which a pass behind that open could read, and takes the pattern's first act with
-/// no row, where it is an invalidation, as one that may have been applied: it excuses the miss of its key.
+/// ([`uninterrupted`]). A miss is charged by what that pass could read: the ledger's rows ahead of the
+/// record's own `pass`, its first count, under a session up to `session`. A row behind that count is one
+/// that the pass, a later `check` that refilled a key or a later start appended, and charges nothing: not
+/// the refill of a key that the pass missed, and not the fill of a later open, also one that names the same
+/// session.
+///
+/// Of those rows a fill under the record's own session binds the tenure: its owner serves what it
+/// acknowledged. A fill of an earlier session binds it as well, since each start of `opens` below it stopped
+/// clean and a clean stop settles each act that its owner acknowledged, down to the latest start of `opens`
+/// up to `recovery` whose open record reads as emptied ([`Opening::emptied`]: a warm open that loaded
+/// nothing under an untrusted reading of the segment clock). The cache may omit at such an open what the
+/// sessions below it filled, and the cell's own rule on that open judges it, so a fill of a session below an
+/// emptied open charges nothing. A filled key that misses among the fills that bind was lost by an owner
+/// that no kill interrupted, and the miss fails whatever a later recovery serves. The count takes the
+/// pattern's first act with no row among the rows it reads, where it is an invalidation, as one that may
+/// have been applied: it excuses the miss of its key.
 ///
 /// # Errors
 ///
-/// The refusal of a ledger that has left its name, the error of [`ran_under`] for the record's start, and
-/// the refusal of a row under a session that no start of `opens` names, as [`unbound`] reads the rows.
+/// The refusal of a ledger that has left its name, the error of [`ran_under`] for the record's start, the
+/// refusal of a row under a session that no start of `opens` names, as [`unbound`] reads the rows, and the
+/// refusal of an open record that it reads, which is an error where it left its name.
 fn unserved_alone(
     held: &Held<'_>,
     pattern: &Pattern,
@@ -3746,18 +3760,36 @@ fn unserved_alone(
     reused: &Reused,
 ) -> Result<u64, String> {
     let base = &held.exercise.base;
+    let dir = base.state.as_path();
     let any_launch = Base {
         launch: None,
         ..base.clone()
     };
-    ran_under(base.state.as_path(), recovery, &any_launch, &held.loaded)?;
+    ran_under(dir, recovery, &any_launch, &held.loaded)?;
+    // The rows that the pass could read: those ahead of its own first count.
     let mut read = held.ledger()?.clone();
+    let began = usize::try_from(reused.pass[0]).unwrap_or(usize::MAX);
+    read.lines.truncate(began);
     read.lines.retain(|line| line.session <= session);
     if let Some(why) = unbound(&read, opens) {
         return Err(why);
     }
+    // The sessions whose fills bind the tenure: its own, and each one below it down to the latest open that
+    // reads as emptied.
+    let mut sessions = Vec::new();
     let below = opens.iter().filter(|(ordinal, _)| *ordinal <= recovery);
-    let sessions: Vec<(u64, u64)> = below.map(|&(_, session)| (session, u64::MAX)).collect();
+    for &(ordinal, bound) in below.rev() {
+        sessions.push((bound, u64::MAX));
+        let Some((opening, _)) = opened(dir, ordinal, &any_launch)? else {
+            return Err(format!(
+                "{} left its name behind the listing of the open records",
+                record_name("open", ordinal)
+            ));
+        };
+        if opening.emptied() {
+            break;
+        }
+    }
     let flight = in_flight(pattern, &read, &[])?;
     let missed = reused.missed.iter().copied().collect();
     Ok(misses(&read, &sessions, &missed, flight).0)

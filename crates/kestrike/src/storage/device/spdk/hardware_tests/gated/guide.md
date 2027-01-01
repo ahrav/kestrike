@@ -2115,10 +2115,18 @@ What a verdict of `check` rests on, beside the rules above:
   earlier start can have read a miss, or other bytes, of a key that the next owner then serves right, and
   nothing keeps the answer of a pass that left no record.
 - **A miss in a tenure that no interruption stands ahead of.** A miss that the reuse record of the
-  pattern's own tenure names, or of a tenure behind clean stops alone, fails the cycle with
+  pattern's own tenure names, or of a tenure behind clean stops alone, is charged by what that pass could
+  read: the ledger's rows ahead of the record's own `pass`. Of those rows a fill under the record's own
+  session binds the tenure, and so does a fill of an earlier session, down to the latest open of the cycle
+  up to that start that reads as emptied, a warm open that loaded nothing under an untrusted reading of
+  the segment clock: the cache may omit at such an open what the sessions below it filled, and the cell's
+  own rule on that open judges it. The miss of a key whose fill binds fails the cycle with
   `check:missed-fill` and is counted under `missed_carried`, at that start's own `check` and at each later
-  one, whatever a later recovery serves. Behind an older interruption the misses of such a record are judged
-  by no rule.
+  one, whatever a later recovery serves. A row behind the record's pass charges nothing: not a refill by a
+  later `check`, and not the fill of a later open, also one under the same session. Behind an older
+  interruption the misses of such a record are judged by no rule. A record of such a start that names a
+  miss and that the check refuses is unread evidence, at the judged start as at a start below it: its
+  cycle is no result.
 - **An answer below what its fill waited for.** A fill with no instant ends only once the owner's record
   counts each act that it sent as owed. Where an interrupted start of such a fill holds every act of the
   pattern under its session and its record is an answer that counts fewer owed acts than those, the answer
