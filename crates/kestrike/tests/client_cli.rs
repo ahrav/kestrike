@@ -3398,9 +3398,11 @@ mod words {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// `check requests` reads an owner only as a start states one, and fails a status whose `session` states another with `check:session`, the code of a pair of another form, under each arm. A start states the endpoint whose reply decided a put and, of that endpoint's active session, the owner boot nonce of its CHALLENGE and the tenure its READY named: a nonce that is not zero, a generation of 1 to 4,294,967,295, and an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292. The restart and the takeover of tenures `1.2` and `2.2`, each object read whole, pass here as in the case above. Each other row is one of the two with one value of one owner outside those ranges: an odd epoch, the even epoch 4,294,967,294, a generation of zero or of 2^32, or a nonce of 32 zeros, in the later owner and in the earlier one. The last row is a control over two puts of one owner whose epoch is odd.
+    /// `check requests` reads an owner only as a start states one, and fails a status whose `session` states another with `check:session`, the code of a pair of another form, under each arm. A start states the endpoint whose reply decided a put, an index among a driver's clients and so 65,534 at the most, and a session only of an endpoint it read: of that endpoint's active session, the owner boot nonce of its CHALLENGE and the tenure its READY named, which is a nonce that is not zero, a generation of 1 to 4,294,967,295, and an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292.
     ///
-    /// The case rejects a check that takes each tenure as two numbers and each nonce as any 32 digits. Such a check reads a later tenure of `1.3` as one above `1.2`: it passes every changed row but the four whose generation leaves the order of the two tenures, and those it fails with `check:tenure`.
+    /// The rows that pass: the restart and the takeover of tenures `1.2` and `2.2`, each object read whole, as in the case above; a takeover by endpoint 65,534; a restart at the largest generation, from the epoch below the largest to the largest; and a control over one put at tenure `1.2`. Each row that fails is the first restart or the first takeover with one value outside those ranges: in the later owner and in the earlier one, an odd epoch, the even epoch 4,294,967,294, an epoch of zero, a generation of zero or of 2^32, or a nonce of 32 zeros; endpoint 65,535, as the endpoint that took over and as the endpoint of a restart; and a later owner that states its session and no endpoint. Three more are controls: over that one put with its epoch odd, and over two puts of one owner, with its epoch odd and with its later put's session stated with no endpoint.
+    ///
+    /// The case rejects a check that takes each tenure as two numbers, each nonce as any 32 digits and each endpoint as any number, and that reads the endpoint and the session apart. Such a check reads a later tenure of `1.3` as one above `1.2`. Of the rows that fail it passes all but six: the four whose generation leaves the order of the two tenures, which it fails with `check:tenure`, and the two of an event arm whose later owner states no endpoint, which it fails as it fails an owner whose endpoint was not read.
     #[test]
     fn check_requests_refuses_a_session_that_no_owner_can_announce() {
         let dir = scratch("unannounced");
@@ -3411,12 +3413,15 @@ mod words {
             .collect();
         let counted: Vec<String> = fill.iter().map(|read| format!("{read}:25")).collect();
         let (first, second) = (reading(100, 9, 30_000), reading(101, 9, 30_000));
-        // A status of two puts, each object read whole, with the owners of the two puts: endpoint, boot nonce, tenure.
+        // The facts of a status up to the fill set's gets, and a status of two puts, each object read whole, with the owners of the two puts: endpoint, boot nonce, tenure.
+        let kept = format!(
+            "ok concurrent=4/100;{} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={}",
+            counted.join(","),
+            fill.join(",")
+        );
         let status = |before: [&str; 3], later: [&str; 3]| {
             format!(
-                "ok concurrent=4/100;{} fill=1.7:Published,2.7:Published,3.7:Published,4.7:Published get={},{first},{second} miss=255.7:Missing put=100.9:Published,101.9:Published session=100.9:{},101.9:{}",
-                counted.join(","),
-                fill.join(","),
+                "{kept},{first},{second} miss=255.7:Missing put=100.9:Published,101.9:Published session=100.9:{},101.9:{}",
                 before.join(":"),
                 later.join(":")
             )
@@ -3451,6 +3456,8 @@ mod words {
                 (new, "2.2"),
             ),
             ("the earlier nonce is zero", (zero, "1.2"), (new, "2.2")),
+            ("the later epoch is zero", (was, "1.2"), (new, "2.0")),
+            ("the earlier epoch is zero", (was, "1.0"), (new, "2.2")),
         ];
         let arms = [("restart", "0"), ("takeover", "1")];
         let passes = stated(true, "\"warm\"", "null", "null");
@@ -3474,6 +3481,47 @@ mod words {
             odd,
             &refused,
         ));
+        // A status of one put states one owner, which a control holds to nothing but its form.
+        let one =
+            format!("{kept},{first} miss=255.7:Missing put=100.9:Published session=100.9:0:{was}");
+        rows.push((
+            "control",
+            "one put, nothing is changed",
+            format!("{one}:1.2"),
+            &passes,
+        ));
+        rows.push((
+            "control",
+            "one put, its epoch is odd",
+            format!("{one}:1.3"),
+            &refused,
+        ));
+        // The last index a driver holds and the first it does not: the endpoint that took over, and the endpoint of a restart.
+        let last = status(["0", was, "1.2"], ["65534", new, "2.2"]);
+        rows.push(("takeover", "the later endpoint is 65534", last, &passes));
+        let beyond = status(["0", was, "1.2"], ["65535", new, "2.2"]);
+        rows.push(("takeover", "the later endpoint is 65535", beyond, &refused));
+        let beyond = status(["65535", was, "1.2"], ["65535", new, "2.2"]);
+        rows.push(("restart", "both endpoints are 65535", beyond, &refused));
+        // The far end of the tenure's range: 4,294,967,290 is the even epoch below the largest.
+        let high = status(
+            ["0", was, "4294967295.4294967290"],
+            ["0", new, "4294967295.4294967292"],
+        );
+        rows.push((
+            "restart",
+            "both tenures stand at the range's end",
+            high,
+            &passes,
+        ));
+        // A session with no endpoint, in the later owner: under each event arm, and under a control over two puts of one owner.
+        let unplaced = "the later owner states a session and no endpoint";
+        for (arm, _) in arms {
+            let status = status(["0", was, "1.2"], ["-", new, "2.2"]);
+            rows.push((arm, unplaced, status, &refused));
+        }
+        let status = status(["0", was, "1.2"], ["-", was, "1.2"]);
+        rows.push(("control", unplaced, status, &refused));
         let words = [
             "check",
             "requests",

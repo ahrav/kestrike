@@ -567,8 +567,9 @@ impl Publisher {
         }
     }
 
-    /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text, and for an owner that no start states. [`of`](Self::of) states the session of an endpoint's row, which a READY activated: its tenure is a shard generation and an epoch of those types' ranges, and its owner boot nonce is not zero, which a HELLO's alone is.
+    /// The owner `text` states, in the form [`text`](Self::text) writes; `None` for any other text, and for an owner that no start states. [`of`](Self::of) states the endpoint that decided a put, an index that a driver can hold, and a session of such an endpoint alone, from its row: a session that a READY activated, whose tenure is a shard generation and an activated epoch of those types' ranges, and whose owner boot nonce is not zero, which a HELLO's alone is.
     fn read(text: &str) -> Option<Self> {
+        use crate::net::MAX_PEERS;
         use crate::net::ownership::{ActivatedEpoch, ShardGeneration};
         let mut values = text.split(':');
         let (endpoint, nonce, tenure) = (values.next()?, values.next()?, values.next()?);
@@ -577,7 +578,10 @@ impl Publisher {
         }
         let endpoint = match endpoint {
             "-" => None,
-            endpoint => Some(number(endpoint)?),
+            endpoint => {
+                let held = |endpoint: &u32| (*endpoint as usize) < MAX_PEERS;
+                Some(number(endpoint).filter(held)?)
+            }
         };
         let session = match (nonce, tenure) {
             ("-", "-") => None,
@@ -588,7 +592,7 @@ impl Publisher {
                 let (generation, epoch) = tenure.split_once('.')?;
                 let generation = ShardGeneration::new(number(generation)?)?;
                 let epoch = ActivatedEpoch::new(number(epoch)?)?;
-                if nonce == 0 {
+                if endpoint.is_none() || !epoch.is_activated() || nonce == 0 {
                     return None;
                 }
                 Some((nonce, (generation.get(), epoch.get())))

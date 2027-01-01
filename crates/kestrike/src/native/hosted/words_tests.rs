@@ -312,7 +312,7 @@ fn the_check_names_the_first_fact_that_was_not_read_or_does_not_hold() {
     );
 }
 
-/// An owner that no start can state is not read. A start states, of the active session of a put's deciding endpoint, the tenure that the session's READY named and the owner boot nonce of its CHALLENGE: a generation of 1 to 4,294,967,295, an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292, and a nonce that is not zero, since a HELLO alone bears an owner nonce of zero. The owner `0:a0..a0:1.2` reads whole, and each other text here is that owner with one value changed to one outside its range: the first value beyond an end, or the largest number its place takes.
+/// An owner that no start can state is not read. A start states the endpoint whose reply decided a put, which is an index among a driver's clients and so 65,534 at the most, and it states a session only of an endpoint it read: of that endpoint's active session, the tenure that the session's READY named and the owner boot nonce of its CHALLENGE. That is a generation of 1 to 4,294,967,295, an epoch that an attempt activated, which is even and stands from 2 to 4,294,967,292, and a nonce that is not zero, since a HELLO alone bears an owner nonce of zero. The owner `0:a0..a0:1.2` reads whole, and each other text here is that owner with one value changed to one outside its range: the first value beyond an end, or the largest number its place takes. The last text is that owner's session with no endpoint.
 ///
 /// The case rejects a reader that takes the tenure as two numbers and the nonce as any 32 digits: under it a later tenure of `1.3` stands above `1.2`, and an event arm of the check passes a status that no run wrote.
 #[test]
@@ -336,6 +336,14 @@ fn an_owner_that_no_start_can_state_is_not_read() {
         format!("0:{nonce}:18446744073709551615.2"),
         // An owner boot nonce of zero.
         format!("0:{}:1.2", "0".repeat(32)),
+        // An epoch of zero names a tenure whose attempt has not activated, and no READY names one.
+        format!("0:{nonce}:1.0"),
+        // The first index that no driver holds, with a session and with none, and the largest number its place takes.
+        format!("65535:{nonce}:1.2"),
+        "65535:-:-".to_owned(),
+        format!("4294967295:{nonce}:1.2"),
+        // A session of no endpoint.
+        format!("-:{nonce}:1.2"),
     ];
     let read: Vec<&String> = (unstated.iter())
         .filter(|text| Publisher::read(text).is_some())
