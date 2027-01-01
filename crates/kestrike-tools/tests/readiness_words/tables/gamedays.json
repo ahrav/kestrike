@@ -170,7 +170,7 @@
    "in": ["`holds.operator` true", "`holds.operator` false", "batch",
           "and so does the status read before the first start request of every later batch",
           "no batch of a partition after a batch of a later one",
-          "after the last batch is verified shows `holds.operator` false",
+          "and after that read the run keeps the version RB-zone-return step 5 wrote to clear the drill's own hold and the next fresh admitted status showing that `directory_version` and `holds.operator` false, as restoration requires",
           "before the first start request of any batch", "those batches and that order",
           "before any stop, keep the readings for the injection action's locked pre-stop proof; on a pre-existing hold (`holds.operator` true) or without that proof of false under the change freeze, the drill stops no instance of the AZ, clears no hold of it and failed to inject;",
           "or one whose RB-zone-return step 5 leaves the hold set, the drill's own or an inherited one,"]},
