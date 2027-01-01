@@ -612,9 +612,10 @@ fn structural(row: &Value, name: &str, level: bool) -> bool {
 
 /// Refuses a `where` or `guard` that is not a list of filters, each an object of exactly a contract `field` and the
 /// labels or flag values `in` it. A guard filter may hold `known` true in the place of `in` and names a number
-/// then, on a `delta` row alone: the evaluator takes a record set aside so as a report with no rise, which no
-/// other condition reads. A field at or below a nested array, and an entry or zone field on a row whose signal
-/// reads another series, also trigger a refusal.
+/// then, a count of the row's own series and no field of the record, which every entry of one report shares, on a
+/// `delta` row alone: the evaluator takes a record set aside so as a report with no rise, which no other
+/// condition reads. A field at or below a nested array, and an entry or zone field on a row whose signal reads
+/// another series, also trigger a refusal.
 fn validate_filters(
     row: &Value,
     contract: &Contract,
@@ -661,6 +662,9 @@ fn validate_filters(
                 refuse(out, id, "known holds true alone".into());
             } else if contract.kind(field) != Some(Kind::Number) {
                 refuse(out, id, format!("known on {field}, which is no number"));
+            } else if scope_of(field).is_none() {
+                let reason = format!("known on {field}, which is no count of the row's series");
+                refuse(out, id, reason);
             } else if row["condition"]["op"] != "delta" {
                 refuse(out, id, "known on a row that is no delta".into());
             }
@@ -2808,7 +2812,8 @@ fn with_value(inputs: &[Input], signal: &str, value: &Value) -> Vec<Input> {
 
 /// The validator's controls: each planted edit of the shipped catalog yields the named refusal on the named row.
 /// The edits cover the row shape and its closed nested shapes (an `action` key, a condition or filter key outside
-/// its operator's shape, `known` in a `where` filter, at false or on a field that is no number, a `where` or `guard`
+/// its operator's shape, `known` in a `where` filter, at a value other than true, on a field that is no number or
+/// no count of the row's series, or on a row that is no delta, a `where` or `guard`
 /// that is no list, an id that is no name), the pinned contracts (a stale
 /// digest, a swapped or missing path, an extra pin or contract key), the head (a root that is no object, null rows,
 /// a route that is no name), the contract tables (a signal, filter field or label outside them, a delta of a per-tick
@@ -3198,6 +3203,14 @@ fn each_planted_row_fails_validation() {
             &|c| {
                 let at = row_at(c, "read-failed-byte");
                 c["rows"][at]["guard"][0]["field"] = "entries.serving".into();
+            },
+        ),
+        (
+            "read-failed-byte",
+            "known on schema, which is no count of the row's series",
+            &|c| {
+                let at = row_at(c, "read-failed-byte");
+                c["rows"][at]["guard"][0]["field"] = "schema".into();
             },
         ),
         (
