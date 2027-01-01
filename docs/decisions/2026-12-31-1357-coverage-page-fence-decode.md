@@ -54,10 +54,12 @@ What each caller gets for such a page above its client's mark:
   waits as behind an owner that is not ready: it holds no unit, and
   its host's time does not count. The alarm stops the shard's later
   steps of the tick, as over any record that does not decode. Behind
-  that alarm, where a lost owner went uncounted, the status reads
-  `complete.store` false, so the zone's count of lost owners at
-  unfenced generations is no whole count there. The deploy gate does
-  not see that step's read: it holds on a tick whose survey reads
+  that alarm, where a lost owner went uncounted, the status part reads
+  `part.flags.store` false, so the zone's count of lost owners at
+  unfenced generations is no whole count there. `complete.store` of
+  the same document is the survey's own bit and can read true beside
+  it, so it does not make a zero of that count a whole one. The deploy
+  gate does not see that step's read: it holds on a tick whose survey reads
   the page itself, for an exit of an unfenced generation.
 
 At or below the mark each of them gets the regression in the codec's
