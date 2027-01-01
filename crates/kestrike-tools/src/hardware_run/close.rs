@@ -7,6 +7,12 @@
 //! boot whatever becomes of the group, and the role exits as held by a row of it under group 0.
 //! An acknowledged containment removes the marker and leaves no row; an operator's removal of
 //! the file and a reboot are the only other releases.
+//!
+//! Where the wait of that grace ends with an error, of the clock, of the sleep or of the read of
+//! the leader's status, the close does not know the outcome of the grace. It writes the same
+//! marker and holds the same row ahead of the error's return, so no return of a close behind
+//! its SIGTERM leaves the device unmarked unless the leader was shown to have ended inside its
+//! grace.
 
 use std::io;
 use std::time::Duration;
@@ -24,6 +30,9 @@ use crate::python::{repr, repr_float};
 use crate::text::{Text, strip_str, text};
 
 const KILL_SECONDS: f64 = 20.0;
+
+/// What [`device_stop`] says of a grace that the leader outlived.
+const OUTLIVED: &str = "the ready case outlived its grace behind SIGTERM";
 
 impl<C: Clocks> Lane<'_, C> {
     /// After a supervision stop or withheld kill, a declared close gets SIGTERM and its grace
@@ -53,6 +62,13 @@ impl<C: Clocks> Lane<'_, C> {
     /// its process group. The caller owns
     /// the stop reason, supplies the original checked declaration and its unmodified entry, and calls
     /// [`Lane::end`] on success or error. The claim remains spent if a later clock read or send fails.
+    ///
+    /// Where the wait of the grace ends with an error, `close` does not know whether the leader
+    /// ended inside its grace. It leaves `grace` unwritten, writes the marker
+    /// `device-<episode>-<pgid>.json` and `device_stop` with a sentence that says that the outcome
+    /// of the grace is not known and gives the error, holds the marker's row under group 0, asks
+    /// no controller and returns that error, the first it met. [`Lane::end`] removes no such
+    /// marker, so it stands behind a reap of the group.
     ///
     /// # Errors
     /// `close` returns an error if the handle is ineligible or a group signal, census, clock read,
@@ -90,16 +106,29 @@ impl<C: Clocks> Lane<'_, C> {
                 Value::Float(crate::fis_controller::seconds(now)),
             );
             send(&leader, libc::SIGTERM).map_err(Error::Custody)?;
-            exit = wait(
+            let waited = wait(
                 &mut self.clocks,
                 case.grace,
                 Duration::from_millis(1),
                 || status(child.id()),
-            )?;
+            );
+            exit = match waited {
+                Ok(exit) => exit,
+                Err(error) => {
+                    let unknown = format!(
+                        "the outcome of the ready case's grace behind SIGTERM is not known ({error})"
+                    );
+                    let unproven = device_stop(entry, &unknown);
+                    let (_, left) = self.mark_device(case, child.id(), &unproven);
+                    entry.insert("device_stop", Value::String(unproven));
+                    self.left(left);
+                    return Err(error);
+                }
+            };
             if exit.is_some() {
                 "exited within grace"
             } else {
-                unproven = Some(device_stop(entry));
+                unproven = Some(device_stop(entry, OUTLIVED));
                 "alive after grace"
             }
         };
@@ -132,8 +161,9 @@ impl<C: Clocks> Lane<'_, C> {
     }
 
     /// `mark_device` writes the marker `device-<episode>-<pgid>.json` for a ready case that
-    /// outlived its grace behind SIGTERM, whose entry names the stop of its device functions as
-    /// `unproven`, and returns the marker's name with the row for [`Lane::left`].
+    /// outlived its grace behind SIGTERM, or whose grace ended with an error, whose entry names
+    /// the stop of its device functions as `unproven`, and returns the marker's name with the
+    /// row for [`Lane::left`].
     fn mark_device(
         &self,
         case: &Case,
@@ -312,15 +342,17 @@ impl<C: Clocks> Lane<'_, C> {
     }
 }
 
-/// The sentence of a ready case that outlived its grace behind SIGTERM. Its process may hold
-/// itself because a device function's stop is not shown, and the lane cannot tell which, so the
+/// The sentence of a ready case whose close, behind its SIGTERM, did not see the leader end
+/// inside its grace: `grace` says that the case outlived it, [`OUTLIVED`], or that its outcome is
+/// not known. Its process may hold itself because a device function's stop is not shown, and the
+/// lane cannot tell which, so the
 /// sentence names the stop of the case's device functions as unproven. It names the port by the
 /// `address` of the entry's `mappings`, `unnamed` where that is no text, and the PCI functions by
 /// their `functions`, as `repr` prints a flat array of texts, the form the lane's start writes. Any
 /// other `functions` reads `unreadable`: the sentence is built ahead of the group's stop, so it
 /// reads the kind of each item of the outer array and descends into no value. An entry whose
 /// `mappings` is no object names no port.
-fn device_stop(entry: &Object) -> Text {
+fn device_stop(entry: &Object, grace: &str) -> Text {
     let named = match entry.get("mappings") {
         Some(Value::Object(mappings)) => {
             let port = match mappings.get("address") {
@@ -340,8 +372,9 @@ fn device_stop(entry: &Object) -> Text {
         _ => Text::from("no mappings file names its port"),
     };
     text!(
-        "the stop of the case's device functions is unproven: the ready case outlived its grace \
-         behind SIGTERM; ",
+        "the stop of the case's device functions is unproven: ",
+        grace,
+        "; ",
         named
     )
 }

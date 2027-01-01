@@ -74,6 +74,26 @@ fn device_custody(sentence: &str) -> String {
     format!("unknown: {sentence}; the host is left for an operator")
 }
 
+/// The bytes of the marker `device-e1-<pgid>.json` of the case `the::case` whose custody text is
+/// `custody`, as text: these members and no other.
+fn device_record(custody: &str) -> String {
+    format!(
+        "{{\"boot\": \"{BOOT}\", \"case\": \"the::case\", \"custody\": \"{custody}\", \
+         \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"release\": \"the \
+         case's device functions are shown stopped or the host is contained\", \"role\": \
+         \"owner\"}}\n"
+    )
+}
+
+/// The sentence that a close leaves as `device_stop` where the wait of its grace ended with the
+/// error that prints as `error`, for an entry with no mappings.
+fn grace_unknown(error: &str) -> String {
+    format!(
+        "the stop of the case's device functions is unproven: the outcome of the ready case's \
+         grace behind SIGTERM is not known ({error}); no mappings file names its port"
+    )
+}
+
 /// `device_marker` returns the bytes of the marker `device-e1-<pid>.json` as text, or none where
 /// no entry of the custody directory has a name that starts with `device-`. It panics where
 /// another entry of such a name stands.
@@ -379,13 +399,20 @@ struct Clock<'a> {
     synthetic: bool,
     replying: &'a Token,
     after_request: std::cell::Cell<Option<u64>>,
-    fail_first_read: std::cell::Cell<bool>,
+    /// The count of readings that still answer ahead of the one reading that fails, or none where
+    /// every reading answers.
+    failing: std::cell::Cell<Option<u32>>,
 }
 
 impl Clocks for Clock<'_> {
     fn monotonic_ns(&self) -> io::Result<u64> {
-        if self.fail_first_read.replace(false) {
-            return Err(io::Error::other("clock unavailable"));
+        match self.failing.get() {
+            Some(0) => {
+                self.failing.set(None);
+                return Err(io::Error::other("clock unavailable"));
+            }
+            Some(answers) => self.failing.set(Some(answers - 1)),
+            None => {}
         }
         if self.after_request.get().is_none() && self.replying.taken() {
             self.after_request.set(Some(self.now));
@@ -909,7 +936,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         synthetic: name == "not-stopped",
         replying: &replying,
         after_request: std::cell::Cell::new(None),
-        fail_first_read: std::cell::Cell::new(name == "clock-error"),
+        failing: std::cell::Cell::new((name == "clock-error").then_some(0)),
     };
     let configured_role = role(
         "owner",
@@ -1118,6 +1145,8 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
     } else if name == "deadline-gone" {
         // The error of the last observation passes out ahead of any word on the grace. A `wait`
         // that took a failed last observation for a timeout would write `alive after grace`.
+        // The close does not know the outcome of the grace, so it lays the device's marker and
+        // holds its row ahead of the error's return, and asks no controller.
         let lost = lane
             .close(&case, &mut entry, &handle, cmd.as_ref(), seconds)
             .unwrap_err();
@@ -1126,7 +1155,18 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
             "{lost}"
         );
         assert_eq!(entry.get("grace"), None);
-        assert_eq!(device_marker(&place, pid), None, "{name}");
+        let gone = io::Error::from_raw_os_error(libc::ECHILD);
+        let unknown = grace_unknown(&format!(
+            "the case's leader cannot be read or stopped: {gone}"
+        ));
+        let custody = device_custody(&unknown);
+        assert_eq!(
+            device_marker(&place, pid),
+            Some(device_record(&custody)),
+            "{name}"
+        );
+        assert_eq!(lane.held(), [(0, Text::from(custody.as_str()))]);
+        assert!(!replying.taken(), "{name}: the close asked the controller");
         return;
     } else {
         rejects(&mut entry, &replying, "exit with survivors", |e| {
@@ -1193,14 +1233,7 @@ fn close_row(name: &str, row: &Value, closes: bool, answer: &str) {
         left.push((0, Text::from(custody.as_str())));
     }
     assert_eq!(lane.held(), left);
-    let record = device.map(|custody| {
-        format!(
-            "{{\"boot\": \"{BOOT}\", \"case\": \"the::case\", \"custody\": \"{custody}\", \
-             \"episode\": \"e1\", \"pgid\": null, \"profile\": \"host-pair\", \"release\": \"the \
-             case's device functions are shown stopped or the host is contained\", \"role\": \
-             \"owner\"}}\n"
-        )
-    });
+    let record = device.map(|custody| device_record(&custody));
     assert_eq!(device_marker(&place, pid), record, "{name}");
     let expected = local_error_text(&json::line(row).replace("456789", &pid.to_string()));
     let Value::Object(mut expected) = json::parse(&expected).unwrap() else {
@@ -1438,7 +1471,7 @@ fn a_group_that_outlives_its_acknowledged_sigkill_keeps_its_own_custody_alone() 
         synthetic: true,
         replying: &replying,
         after_request: std::cell::Cell::new(None),
-        fail_first_read: std::cell::Cell::new(false),
+        failing: std::cell::Cell::new(None),
     };
     let ready = role("owner", r#"{"ready":"READY"}"#);
     let table = place.proc.as_path();
@@ -1483,5 +1516,90 @@ fn a_group_that_outlives_its_acknowledged_sigkill_keeps_its_own_custody_alone() 
         unreachable!()
     };
     assert_eq!(marker.get("custody"), Some(&Value::String(custody)));
+    drop(cleanup);
+}
+
+/// A ready leader ends by its SIGTERM handler with status 7, and the reading of the lane's clock
+/// that opens the grace fails, so the close does not know the outcome of the grace. The close
+/// lays the device's marker ahead of its return, holds the marker's row under group 0, returns
+/// the clock's error, the first it met, and asks no controller. The ending step then reaps the
+/// leader, whose group is empty in the built process table, and leaves the marker and the row.
+///
+/// The case rejects a close that returns the error ahead of the marker: once the ending step has
+/// reaped the group, nothing on the host holds the next sweep.
+#[test]
+fn an_error_behind_the_sigterm_lays_the_device_marker_and_returns_the_first_error() {
+    if !isolated("an_error_behind_the_sigterm_lays_the_device_marker_and_returns_the_first_error") {
+        return;
+    }
+    let place = Place::new("close-grace-unknown");
+    let token = Token::new(KEY);
+    mode(&token, "failed");
+    let mut entry = entry();
+    let mut manifest = entry.clone();
+    manifest.insert("deadline", Value::Float(120.0));
+    manifest.insert("closes_on_sigterm", Value::Bool(true));
+    manifest.insert("grace", Value::Float(5.0));
+    manifest.insert("restoration", Value::Null);
+    let case = Case::new(&manifest).unwrap();
+    let replying = Token::new(KEY);
+    let interrupt = Interrupt::new();
+    let clocks = Clock {
+        now: 1_000_000_000,
+        pauses: Vec::new(),
+        after_pause: None,
+        before_read: None,
+        token: &token,
+        interrupt: &interrupt,
+        stop: true,
+        synthetic: true,
+        replying: &replying,
+        after_request: std::cell::Cell::new(None),
+        failing: std::cell::Cell::new(None),
+    };
+    let ready = role("owner", r#"{"ready":"READY"}"#);
+    let host = place.host(OsStr::new(""));
+    let mut lane = Lane::new_over(&host, place.proc.as_path(), ready, &interrupt, clocks).unwrap();
+    let start = Start {
+        argv: &args(),
+        environ: &vec![(KEY.into(), token.place().into())],
+        cwd: None,
+        stdout: place.stdout(),
+        stderr: place.stderr(),
+    };
+    let mut handle = lane.supervise(&case, &mut entry, &start).unwrap();
+    let pid = handle.pid();
+    let cleanup = Cleanup::new(pid);
+    assert!(matches!(handle.ended(), Ok(Ended::Stopped(_))));
+    let cmd = controller(&replying, "ack");
+    // The close reads the clock once ahead of its SIGTERM, and the next reading opens the grace.
+    lane.clocks.failing.set(Some(1));
+    let failed = lane
+        .close(&case, &mut entry, &handle, Some(&cmd), 5.0)
+        .unwrap_err();
+    assert!(
+        matches!(&failed, Error::Clock(error) if error.to_string() == "clock unavailable"),
+        "{failed}"
+    );
+    assert!(!replying.taken(), "the close asked the controller");
+    until(|| held(pid).unwrap() == Held::Ended(7));
+    lane.end(&mut handle, &mut entry).unwrap();
+    assert!(
+        crate::process::tests::released(&cleanup.record),
+        "the ending step reaps the leader"
+    );
+    let sentence = grace_unknown("the monotonic clock cannot be read: clock unavailable");
+    let custody = device_custody(&sentence);
+    assert_eq!(
+        device_marker(&place, pid),
+        Some(device_record(&custody)),
+        "the device's marker behind the reap"
+    );
+    assert_eq!(lane.held(), [(0, Text::from(custody.as_str()))]);
+    assert_eq!(
+        entry.get("device_stop"),
+        Some(&Value::String(Text::from(sentence.as_str())))
+    );
+    assert_eq!(entry.get("grace"), None);
     drop(cleanup);
 }

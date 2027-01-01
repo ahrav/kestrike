@@ -4046,6 +4046,13 @@ holds a host, also take its runner offline: a revision from before
 `hardware.yml` reads no marker, and one from before the FIS marker removes it
 after a reboot.
 
+Where a ready case of the lane outlives its grace behind SIGTERM, the marker
+`device-<episode>-<pgid>.json` holds the host. A close that meets an error
+between its SIGTERM and the end of the grace does not know the outcome of the
+grace: it writes the same marker, whose text says that the outcome is not
+known and gives the error, asks no controller and returns that error. An
+operator's removal of the file, or a reboot, releases that marker.
+
 The manifest's `qualification` object is the predeclared hit-latency and
 recovery protocol of the `hit-gate` profile, so each lane receipt's manifest
 digest binds it. `bash scripts/tool.sh hit-gate judge --campaign CAMPAIGN` reads
