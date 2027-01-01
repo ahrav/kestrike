@@ -17699,6 +17699,7 @@
         "host::duties::status_tests::a_get_that_ends_with_another_status_than_missing_counts_in_no_part_of_missed",
         "net::owner_entry_tests::gets_answered_under_a_withhold_stand_out_of_missed",
         "net::owner_entry_tests::a_parked_get_that_a_withhold_ends_stands_out_of_missed",
+        "net::parked_tests::seats::a_joined_get_that_a_withhold_ends_at_its_read_seat_answers_missing_and_stands_out_of_missed",
         "net::serve_tests::a_missing_error_counts_in_missed_at_each_send_unless_its_get_ended_under_a_withhold",
         "host::duties::status_tests::a_status_counts_each_evicted_object_and_the_miss_of_its_next_get",
         "host::duties::status_tests::a_restart_s_status_names_its_own_tenure_and_counts_from_zero",

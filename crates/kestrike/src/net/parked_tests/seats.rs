@@ -18,7 +18,8 @@ use crate::storage::{AllocationId, CommandToken, WorkBudget};
 
 use super::reads::pending_reads;
 use super::{
-    NAME, collect, drive, finish_upload, fragment, get, open_upload, parked, scene, uploaded,
+    NAME, collect, drive, errors_in, finish_upload, fragment, get, open_upload, parked, scene,
+    uploaded,
 };
 
 /// The scene's seeded object of 1,000 bytes, whose read stands at the device.
@@ -263,6 +264,64 @@ fn a_joined_get_whose_version_is_removed_while_it_waits_for_a_read_seat_ends_mis
             scene.clients[0].put_outcome(later),
             None,
             "premise: the later upload was open when the GET ended"
+        );
+    });
+}
+
+/// The owner withholds its reads while the GET waits for the seat, behind the end of the fill it joined. When the seat
+/// comes the read admission ends the GET ahead of its lookup: its client is sent an ERROR of status `Missing`, and the
+/// answer stands out of the serve core's `missed`, since the key's object is still the version it joined. An owner
+/// that handed on the admission's status alone at this start would count it as a miss of the cache.
+#[test]
+fn a_joined_get_that_a_withhold_ends_at_its_read_seat_answers_missing_and_stands_out_of_missed() {
+    use crate::failover::serving::Event;
+    use crate::failover::withhold::{M_US, W_US};
+    struct Clock;
+    impl crate::storage::ServingClock for Clock {
+        fn now_us(&self) -> Option<u64> {
+            Some(W_US + 1)
+        }
+    }
+    scene(&PRINCIPALS, |mut scene| {
+        scene.owner.set_serving_clock(Box::new(Clock));
+        let waiting = waiting(&mut scene);
+        let peer = Event::Peer {
+            read_at: Some(M_US + 2),
+        };
+        for event in [
+            Event::Refresh { at: 0 },
+            Event::ReadFailed { sent_at: 1 },
+            peer,
+        ] {
+            scene.owner.authority_event(event, scene.turn * 100);
+        }
+        assert!(
+            scene.owner.authority_report().withheld && object(&scene).is_some(),
+            "premise: the owner withholds its reads and holds the version the GET joined"
+        );
+        assert_eq!(
+            (scene.owner.get_waits(), scene.sent(1).len()),
+            ([1, 0], 0),
+            "premise: the GET still waits for the seat, and no frame toward its client stands on the link"
+        );
+        let wire = scene.clients[1].get_wire(waiting.id).unwrap();
+        let missed = scene.owner.serve_report().missed;
+        for token in &waiting.held {
+            scene.control.release(*token);
+        }
+        let mut errors: Vec<u16> = (errors_in(&mut scene, wire, 200).iter())
+            .map(|(_, status)| *status)
+            .collect();
+        errors.dedup();
+        assert_eq!(
+            (errors, scene.owner.get_waits()),
+            (vec![Status::Missing as u16], [0, 0]),
+            "the withhold ends the GET when its seat comes"
+        );
+        assert_eq!(
+            scene.owner.serve_report().missed,
+            missed,
+            "a withheld answer is no miss of the cache"
         );
     });
 }
