@@ -5014,6 +5014,10 @@ fn a_failed_download_keeps_the_host_on_its_build() {
     );
 }
 
+/// The mark of the second `campaign` that [`named_again_beside_a_confirm`]
+/// stores for its build.
+const NAMED_AGAIN: &str = "named-again";
+
 fn named_again_beside_a_confirm(case: &Case, confirm_ms: u64) -> (Running, String, Vec<u8>) {
     let build = case.install("one");
     case.script("sweep.suspects", "1");
@@ -5023,13 +5027,14 @@ fn named_again_beside_a_confirm(case: &Case, confirm_ms: u64) -> (Running, Strin
     case.wait_for("the confirm", |case| {
         !case.events("confirm", "start").is_empty()
     });
-    // The build's second `campaign` is the launcher with a comment behind
-    // it, which the shell never reads: 150,000 numbered lines of 15 bytes
-    // each. It is longer than two of the chunks of 1 MiB the host digests
-    // a file in and no whole number of them, and no two lines are equal,
-    // so a digest that skips or repeats a chunk names another build than
-    // the one-piece digest of the record.
-    let mut binary = fake::launcher().to_vec();
+    // The build's second `campaign` is the launcher with a mark set ahead
+    // of its `exec` and a comment behind it, which the shell does not
+    // execute: 150,000 numbered lines of 15 bytes each. It is longer than
+    // two of the chunks of 1 MiB the host digests a file in and no whole
+    // number of them, and no two lines are equal, so a digest that skips
+    // or repeats a chunk gives another campaign digest than the record's,
+    // which the case works in one piece. The build's id stays the same.
+    let mut binary = fake::marked_launcher(NAMED_AGAIN);
     for line in 0..150_000 {
         binary.extend_from_slice(format!("# {line:012}\n").as_bytes());
     }
@@ -5074,9 +5079,14 @@ fn a_fetch_of_the_installed_build_id_waits_for_the_confirm_that_runs_from_its_tr
     case.wait_for("the named binary on disk", |_| {
         fs::read(&program).is_ok_and(|bytes| bytes == binary)
     });
-    let swept = case.events("sweep", "start").len();
+    // The second `campaign` sets its mark ahead of its `exec`, and the
+    // first sets none. A sweep whose start line holds the mark ran the
+    // bytes the host fetched, and no copy of the first launcher that a
+    // host kept.
     case.wait_for("a sweep from the named binary", |case| {
-        case.events("sweep", "start").len() > swept
+        case.events("sweep", "start")
+            .iter()
+            .any(|start| start["mark"] == NAMED_AGAIN)
     });
     stop(runner);
     let fetched = fetch_calls(&case, &build)

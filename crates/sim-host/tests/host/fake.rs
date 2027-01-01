@@ -26,6 +26,10 @@ pub const CAMPAIGN: &str = "fake/campaign";
 /// program was started under: the `campaign` of one build's tree.
 const LAUNCHED: &str = "SIM_HOST_LAUNCHED";
 
+/// Names, to the fake that a program of [`marked_launcher`] started, the
+/// mark that program set ahead of its `exec`.
+const MARK: &str = "SIM_HOST_MARK";
+
 /// The bytes of the program a case stores, installs and builds as
 /// `campaign`: a script that replaces its shell by the link [`CAMPAIGN`]
 /// of the case [`CASE`] names, with the words it was given and its own
@@ -44,6 +48,18 @@ pub fn launcher() -> &'static [u8] {
             )
         })
         .as_bytes()
+}
+
+/// [`launcher`]'s program with two lines more ahead of its `exec`, which
+/// set [`MARK`] to `mark`, a word of letters and hyphens, and export it.
+/// The fake logs the mark with each start, so a case reads from a start's
+/// line which bytes of a build's `campaign` the host ran: the shell runs
+/// those lines only where it reads this program.
+pub fn marked_launcher(mark: &str) -> Vec<u8> {
+    let plain = std::str::from_utf8(launcher()).expect("the launcher is text");
+    let marked = plain.replacen("exec ", &format!("{MARK}={mark}\nexport {MARK}\nexec "), 1);
+    assert_ne!(marked, plain, "the launcher holds an `exec` line");
+    marked.into_bytes()
 }
 
 /// Writes [`launcher`]'s program at `program` as a file its owner can
@@ -218,6 +234,7 @@ fn campaign(case: &Path, args: &[String]) -> u64 {
         &json!({"event": "start", "command": command, "index": index, "t": now_ms(),
                 "boot_ms": boot_ms(),
                 "args": args, "program": std::env::var(LAUNCHED).ok(),
+                "mark": std::env::var(MARK).ok(),
                 "pid": std::process::id(), "parent": std::os::unix::process::parent_id()}),
     );
     let root = flag(args, "--root").map(PathBuf::from);
