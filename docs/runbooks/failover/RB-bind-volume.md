@@ -1008,8 +1008,8 @@ What the read does not see:
   `instance metadata:` line of a service out of reach, and the same command
   may pass later. A bind with `--earlier-boot`, which this step's command is in the item on `AlreadyBound`
   alone, ends at `75` behind
-  `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing` and `processes-listing`
-  as well, and behind a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage space, a
+  `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`, `processes-listing`,
+  `rings-moving` and `processes-moving` as well, and behind a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage space, a
   quota or a read-only file system ([The bind at boot](#the-bind-at-boot)). Status `75` is necessary for a new start and does not permit one by itself: follow the line's
   item below, and start the command again only as that item states. Status `1`: no caller starts a bind or a
   release again on the status, and the line's item below names the check or the repair. Status `2`: the request was
@@ -1132,6 +1132,11 @@ What the read does not see:
     both outputs and the series' output. The rule is measured on 12 rows, of which it decided 4 ([What has been run](#what-has-been-run)),
     and the share of the series' readings with no start bounds nothing: a host whose starts come in clusters passes,
     and a host with a start in every window never does.
+    At the bind at boot each of these two lines ends its run at `75`, and the unit makes the check again, four
+    starts in all. A scan of the host that starts behind the boot, as a daily security scan can, may outlast the
+    four runs: the unit then reads `failed` with nothing bound. Wait for the scan to end, then start the unit by
+    hand as [The bind at boot](#the-bind-at-boot) states. Ask `{escalation_owner}` to order the scan to another
+    hour, or to except the time behind a boot from it: until then the next boot can meet it again.
   - `kestrike-bind: identity: unverifiable what=processes-listing` and
     `kestrike-bind: identity: unverifiable what=rings-listing`: every listing of the process table the reading
     allows found a process no earlier one listed, or, for the descriptors, followed a fall of the last task ID.
@@ -1914,10 +1919,10 @@ What the read does not see:
     at whatever address it stands, and puts its own record in the place of the earlier boot's ahead of its
     first driver write (`Binder::bind_earlier` in `bind/binder.rs`). It prints
     `cleared the record of the earlier boot <boot>` and then `bound`, and exits 0: go on as behind a bind
-    that printed `bound`. With the option, four refusals of the identity exit 75 where the plain bind exits
+    that printed `bound`. With the option, six refusals of the identity exit 75 where the plain bind exits
     1, `identity: not-found` among them, as for a volume that is not attached: each wrote no driver file and
     left a record of the earlier boot, and the same command can pass later (`kestrike-bind --help` lists the
-    four). `EarlierRecord(Devices)` at exit 1: the record names another kind, another serial source or
+    six). `EarlierRecord(Devices)` at exit 1: the record names another kind, another serial source or
     another ENI than the command; go on at item 3. Every other refusal has its item in this Deviation.
     Where the unit `kestrike-bind.service` is installed for `{bind_state_dir}`, make that bind as a start of
     the unit by hand (The bind at boot). A run of the command by hand in its place stands under the unit's
@@ -4326,16 +4331,17 @@ route:
   command may pass later: `Lock(Kind(WouldBlock))` or
   `Lock(Custom { kind: WouldBlock, error: DirectoryLockRefusal })`, where another holder has a lock the tool takes,
   `instance metadata: <error>`, where the service gave the token request no answer, and, at this unit's bind
-  with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`
-  and `processes-listing`, and a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage
+  with `--earlier-boot`, `identity: not-found`, `identity: namespaces count=0` and the causes `rings-listing`,
+  `processes-listing`, `rings-moving` and `processes-moving`, and a `mappings failed` or a `Lock(..)` line whose cause names a file and no storage
   space, a quota or a read-only file system. A volume that
   is attached late is waited for through three such pauses and the time of the runs, and no longer: a run
   that finds no controller of the serial ends at `identity: not-found`, and a run that finds the controller
   with no namespace listed ends at `identity: namespaces count=0`. A host
   that starts programs without a pause can keep a run from its check of the device's users: the run refuses on
-  the cause `rings-listing` or `processes-listing` of step 3's Deviation, and the unit's next start makes the
-  check again. Behind
-  each of these four refusals the run made no driver write and no count, and the record of the earlier boot
+  the cause `rings-listing`, `processes-listing`, `rings-moving` or `processes-moving` of step 3's Deviation, and
+  the unit's next start makes the check again. Where the host goes on so through all four runs, the unit ends
+  `failed` with nothing bound, and step 3's item on `rings-moving` says what to do. Behind
+  each of these six refusals the run made no driver write and no count, and the record of the earlier boot
   stands. The same holds behind a `mappings failed` line at exit 75, and a `Lock(..)` line there tells of
   the owner lock, ahead of every read of the record, or of a device's lock, behind the read of the earlier record. A file that names a volume which is never attached ends each run at `identity: not-found`, so the
   unit runs its four starts and ends `failed`. Every other refusal of a bind exits 1, one that an operator has
@@ -5639,7 +5645,8 @@ statements, and what does not:
   list's place was refused at its load, with
   `Service has RestartForceExitStatus= set, which isn't allowed for Type=oneshot services`, in 2 starts. The
   tool ran in none of these: the case of its table of exit statuses holds exit 75 to `identity: not-found`,
-  to `identity: namespaces count=0` and to the causes `rings-listing` and `processes-listing` under
+  to `identity: namespaces count=0` and to the causes `rings-listing`, `processes-listing`, `rings-moving` and
+  `processes-moving` under
   `--earlier-boot`, and a second case holds it to a record and a lock's file that found no room or a read-only
   file system. The repository records no boot that met a controller with no namespace listed. No run
   stands behind the
