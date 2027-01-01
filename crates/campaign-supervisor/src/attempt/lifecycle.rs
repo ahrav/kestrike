@@ -552,6 +552,16 @@ fn validate_finished(
         }
         None => binding::read_command(store, directory, record, command)?,
     };
+    // A capture marker of this finish that names no finding stands over a
+    // violation that the run printed. A marker is written once, and capture
+    // holds a settlement whose finding differs from its marker.
+    let evidence = if evidence.violation()
+        && super::capture::recorded(store, directory, verified)? == Some(false)
+    {
+        evidence.without_violation()
+    } else {
+        evidence
+    };
     let observed = evidence.binding();
     if evidence.state() != finished.binding
         || observed != finished.bound.as_ref()

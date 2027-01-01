@@ -571,6 +571,119 @@ fn passing_retry_preserves_the_first_truncated_finding() {
     assert_eq!(listed["release_blockers"], serde_json::json!([]));
 }
 
+/// One `incomplete` attempt whose run printed a violation and exited 1,
+/// and whose inspection shows none: the inspection ended with `exit`, and
+/// the artifact holds its summary, a passing one, where `summarized` and
+/// no summary otherwise.
+fn unrepeated_violation(exit: u64, summarized: bool) -> Fixture {
+    let printed = b"digest: f524dec13f9c0f31be2de651057fad6650d068a55d69e55f62e58b6df1875dfa\n\
+        decisions: 61\n\
+        terminal: complete violation fired=03 required=03\n";
+    let f = Fixture::new(&[Class::Incomplete]);
+    let directory = f.artifact_directory(1);
+    let mut artifact = f
+        .store
+        .read_record::<Artifact>(&directory, &name("artifact"))
+        .unwrap()
+        .unwrap()
+        .record()
+        .clone();
+    f.store
+        .replace(&directory, &name("run.stdout"), printed)
+        .unwrap();
+    let run = artifact.workers.get_mut(&text("run")).unwrap();
+    run.stdout = Digest::of(printed);
+    run.exit = Some(1);
+    artifact.workers.get_mut(&text("inspect")).unwrap().exit = Some(exit);
+    if summarized {
+        assert_eq!(
+            artifact.summary.as_ref().unwrap().terminal.as_str(),
+            "complete pass fired=03 required=03"
+        );
+    } else {
+        artifact.summary = None;
+    }
+    f.store
+        .replace_record(&directory, &name("artifact"), &artifact)
+        .unwrap();
+    rebind(&f, Class::Incomplete);
+    f
+}
+
+/// The kinds of the findings that `findings` lists, and its release
+/// blockers.
+fn kinds_and_blockers(f: &Fixture) -> (Vec<serde_json::Value>, serde_json::Value) {
+    let listed = crate::campaign::findings(&f.case.state).unwrap();
+    let kinds = listed["findings"].as_array().unwrap().iter();
+    (
+        kinds
+            .map(|finding| finding["verified"]["kind"].clone())
+            .collect(),
+        listed["release_blockers"].clone(),
+    )
+}
+
+/// A run prints `terminal: complete violation` and exits 1, and the
+/// inspection of its bundle shows no violation: it refuses the bundle, so
+/// the artifact holds no summary, or it prints a passing summary. The
+/// attempt ends `incomplete` either way and is tried again. The line that
+/// the run printed stays one finding of kind `violation` behind the passing
+/// retry, and that finding blocks a release.
+#[test]
+fn a_violation_the_run_printed_is_kept_where_its_inspection_prints_none() {
+    // The inspection's exit code, and whether the artifact holds its summary.
+    for (row, exit, summarized) in [("refused-bundle", 2, false), ("differs", 0, true)] {
+        let f = unrepeated_violation(exit, summarized);
+        assert!(f.settle().unwrap().is_none(), "{row}");
+        f.add(2, Class::Pass);
+        assert_eq!(
+            f.settle().unwrap().unwrap().record().finished.class,
+            Class::Pass,
+            "{row}"
+        );
+        let id = format!("{}-0001", f.job.job().id());
+        let (kinds, blockers) = kinds_and_blockers(&f);
+        assert_eq!(kinds, ["violation"], "{row}");
+        assert_eq!(blockers, serde_json::json!([id]), "{row}");
+    }
+}
+
+/// A capture marker is written once, and settlement holds where the
+/// finding it reads differs from the marker. A state directory whose
+/// capture read no finding in such an attempt holds a marker that names
+/// none, and that marker stands: the attempt settles, the marker keeps its
+/// bytes, and no finding is written for the attempt.
+#[test]
+fn a_capture_marked_with_no_finding_stands_where_the_run_printed_a_violation() {
+    let f = unrepeated_violation(2, false);
+    let directory = f.directory(1);
+    let finished = f
+        .store
+        .read_record::<Finished>(&directory, &name("finished"))
+        .unwrap()
+        .unwrap();
+    let marker = crate::record::Captured {
+        attempt: finished.record().attempt.clone(),
+        finding: None,
+        finished: Digest::of(finished.read().bytes()),
+    };
+    f.store
+        .create_record(&directory, &name("captured"), &marker)
+        .unwrap();
+    let marked = fs::read(f.attempt_path(1).join("captured")).unwrap();
+    assert!(f.settle().unwrap().is_none());
+    f.add(2, Class::Pass);
+    assert_eq!(
+        f.settle().unwrap().unwrap().record().finished.class,
+        Class::Pass
+    );
+    assert_eq!(
+        fs::read(f.attempt_path(1).join("captured")).unwrap(),
+        marked
+    );
+    assert_eq!(kinds_and_blockers(&f), (Vec::new(), serde_json::json!([])));
+}
+
 #[test]
 fn verified_watchdog_without_bound_artifact_is_retained_and_can_be_promoted() {
     let f = Fixture::new(&[Class::Watchdog]);

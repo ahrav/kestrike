@@ -19,6 +19,10 @@ pub struct BoundArtifact {
     artifact: Artifact,
     binding: BoundEvidence,
     panic: bool,
+    /// The run's standard output holds a line that opens with
+    /// `terminal: complete violation `. The artifact's summary is the
+    /// inspection's, so it need not repeat that line.
+    violation: bool,
     targeted: Option<super::targeted::Judgment>,
 }
 
@@ -44,6 +48,17 @@ impl Evidence {
             _ => None,
         }
     }
+    /// Whether bound evidence notes a violation that the run printed.
+    pub(super) fn violation(&self) -> bool {
+        matches!(self, Self::Bound(bound) if bound.violation)
+    }
+    /// This evidence without that note.
+    pub(super) fn without_violation(mut self) -> Self {
+        if let Self::Bound(bound) = &mut self {
+            bound.violation = false;
+        }
+        self
+    }
     pub(super) fn into_bound(self) -> Option<Box<BoundArtifact>> {
         match self {
             Self::Bound(bound) => Some(bound),
@@ -64,6 +79,9 @@ impl BoundArtifact {
     }
     pub(super) fn panic(&self) -> bool {
         self.panic
+    }
+    pub(super) fn violation(&self) -> bool {
+        self.violation
     }
 }
 
@@ -163,6 +181,7 @@ pub(super) fn reclaimed(
         artifact: artifact.record().clone(),
         binding,
         panic: false,
+        violation: false,
         targeted: None,
     })))
 }
@@ -231,6 +250,7 @@ fn bind(
         return Err(Rejected::Misbound);
     }
     let mut panic = false;
+    let mut violation = false;
     let mut fork_output = None;
     for (phase, stream, digest) in artifact.record().streams() {
         let entry =
@@ -251,6 +271,12 @@ fn bind(
                 panic_header(line)
             }
         });
+        violation |= phase.as_str() == "run"
+            && stream == "stdout"
+            && output
+                .bytes()
+                .split(|byte| *byte == b'\n')
+                .any(|line| line.starts_with(b"terminal: complete violation "));
         if matches!(command, "branch" | "explore")
             && phase.as_str() == command
             && stream == "stdout"
@@ -303,6 +329,7 @@ fn bind(
         artifact: artifact.record().clone(),
         binding,
         panic,
+        violation,
         targeted,
     })
 }

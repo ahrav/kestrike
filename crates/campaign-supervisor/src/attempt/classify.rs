@@ -209,7 +209,10 @@ pub(super) fn classify(finished: &Finished, evidence: &Evidence) -> Class {
     }
 }
 
-/// Bound artifact findings take precedence over the watchdog class.
+/// Bound artifact findings take precedence over the watchdog class. A
+/// violation that the run printed counts where the summary shows none: the
+/// summary is the inspection's, and the inspection can refuse the bundle or
+/// print another summary.
 pub(crate) fn finding_kind(
     finished: &Finished,
     bound: Option<&super::BoundArtifact>,
@@ -254,7 +257,8 @@ pub(crate) fn finding_kind(
                 outcome: Outcome::Violation,
                 ..
             })
-        ) {
+        ) || bound.violation()
+        {
             return Some(FindingKind::Violation);
         }
         if bound.panic() {
