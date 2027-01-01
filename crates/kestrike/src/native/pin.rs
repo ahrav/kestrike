@@ -22,6 +22,10 @@ pub enum PinStep {
     Arena,
     Library,
     Page,
+    /// A held start's reading of the posture at its environment's initialization gives a device no
+    /// frames: the start is refused ahead of the latch and of the library's call, since no check
+    /// would stand over the pages the library maps.
+    Reread,
     /// A held start's table of mappings did not open, so nothing tells where a range lies.
     Mappings,
     /// A held start's list was not laid in its directory.
@@ -53,6 +57,9 @@ impl PinError {
         match (self.step, self.code) {
             (PinStep::Posture, _) => {
                 "the kernel's IOMMU class or VFIO's no-IOMMU parameter could not be read, so nothing tells whether a device is given frames; start the process where /sys/class/iommu lists with no mount over it and where /sys/module/vfio/parameters/enable_unsafe_noiommu_mode is absent or reads"
+            }
+            (PinStep::Reread, _) => {
+                "the start keeps its device memory in named files, as a start does on a host whose posture gives a device frames, and the posture read at its environment's initialization gives none: the kernel lists an IOMMU unit there, or VFIO is not in its no-IOMMU mode, or neither could be read for a start that is allowed no device; with no frames by that reading nothing checks the pages the native library maps, so the start is refused ahead of the library's call and nothing was probed; start the process again once /sys/class/iommu and /sys/module/vfio/parameters/enable_unsafe_noiommu_mode read as they will stay"
             }
             (PinStep::Mappings, _) => {
                 "the process's table of mappings, /proc/self/maps, did not open, so nothing tells in which file a page lies"
@@ -114,7 +121,7 @@ impl fmt::Display for PinError {
         };
         match step {
             PinStep::Outside(outside) => write!(f, "{outside}"),
-            PinStep::Mappings | PinStep::List => write!(
+            PinStep::Reread | PinStep::Mappings | PinStep::List => write!(
                 f,
                 "on a host with no IOMMU a start lets a range into a device's reach only from a named file of its directory, and its check of that failed at {step:?}{number}: {}",
                 self.cause()

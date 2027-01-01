@@ -115,6 +115,8 @@ pub enum EnvError {
     /// The pin of device memory refused. Ahead of SPDK's environment init,
     /// which then never ran: the host's posture could not be read
     /// ([`PinStep::Posture`], ahead of the latch, which stays as it was),
+    /// a held start's reading of it gave a device no frames
+    /// ([`PinStep::Reread`], ahead of the latch as well),
     /// the ring or the EAL's page hold failed, or a held start's check was
     /// not laid ([`PinStep::Mappings`], [`PinStep::List`]) or refused a
     /// range of the start's own that was pinned ahead of it
@@ -1098,6 +1100,12 @@ impl Environment {
                 return Err(EnvError::Pin(PinError { step, code: 0 }));
             }
         };
+        // A HELD START WHOSE FRESH READING GIVES NO FRAMES IS REFUSED AHEAD OF THE LATCH: it keeps its device memory in named files for a host that gives a device frames, and it may stand pinned under an earlier reading. With no frames by this reading the pin below would be given no directory, and the library's hold would pin each page with no check of its file.
+        let named = held.and_then(HeldStart::made);
+        if named.is_some() && !frames {
+            let step = PinStep::Reread;
+            return Err(EnvError::Pin(PinError { step, code: 0 }));
+        }
         let reservation = match reserved.and_then(Option::take) {
             Some(reservation) => {
                 // The unsafe init below rests on the reservation being of the latch these steps initialize under.
@@ -1112,7 +1120,6 @@ impl Environment {
         reservation.spend();
         steps.pre_init().map_err(EnvError::PreInit)?;
         // A HELD START'S PAGES LIE IN ITS NAMED FILES: the pin is given the start's directory ahead of the library's first page, so each page the library maps, and the arena that was pinned ahead of this call, passes the check of its file and stands in the start's list ahead of its frame's read.
-        let named = held.and_then(HeldStart::made);
         let ring = frames && steps.pin(named).map_err(EnvError::Pin)?;
         let mut allowed: Vec<sys::spdk_pci_addr> = config
             .allowed

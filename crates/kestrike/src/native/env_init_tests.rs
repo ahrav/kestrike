@@ -6,10 +6,12 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use spdk_sys as sys;
 
 use super::super::pin::{PinError, PinStep};
+use super::super::pin_tests::{Event, Made};
 use super::super::watchdog::Watchdog;
 use super::{
     EnvConfig, EnvError, EnvSteps, Environment, Files, Finalizer, PciAddress, Reservation, placed,
@@ -876,6 +878,8 @@ pub(crate) unsafe fn held_start(
 ) -> Result<(), EnvError> {
     let mut script = Script {
         timers: -libc::ENOMEM,
+        // A held start is one of a host whose posture gives a device frames.
+        posture: Some(files.is_some()),
         ..Script::healthy(CORE)
     };
     script.hook = Some(Box::new(move |step| match step {
@@ -970,6 +974,8 @@ fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_n
     };
     let start = scratch.lock.held_start(scratch.pool()).unwrap();
     let mut script = Script::healthy(CORE);
+    // A held start is one of a host whose posture gives a device frames.
+    script.posture = Some(true);
     Environment::initialize_files(&pool, Some(&start), &mut script, None, None).unwrap();
     let held = start.made().expect("the start made its directory").path();
     let named = Options {
@@ -994,7 +1000,7 @@ fn a_start_with_named_files_asks_for_single_file_segments_in_its_directory_and_n
 /// A held start on a host with no IOMMU gives the pin its directory ahead of the library's
 /// initialization: the pin's step is called once, with the directory the start made, when the
 /// pre-init hooks alone had run, so no page of the library stands ahead of the check. A held start
-/// behind an IOMMU calls no pin, and a start that holds nothing gives the pin no directory. Each
+/// that holds nothing gives the pin no directory, and calls no pin where the posture gives no frames. Each
 /// initialization of the case ends at a call of the library that refuses, so the case plays nothing
 /// behind that call's return. A page of the library that the check refuses counts as refused behind
 /// the library's call, as a refused page hold does; a range of the start's own and a check that was
@@ -1028,8 +1034,7 @@ fn a_held_start_with_no_iommu_gives_the_pin_its_directory_ahead_of_the_library_s
     let given = (made.path().to_owned(), vec![Step::PreInit]);
     assert_eq!(pinned, (1, Some(given)));
 
-    let contained = scratch.lock.held_start(scratch.pool()).unwrap();
-    assert_eq!(refused_call(Some(&contained), false), (0, None));
+    assert_eq!(refused_call(None, false), (0, None));
     assert_eq!(refused_call(None, true), (1, None));
 
     let outside = |library| {
@@ -1047,6 +1052,78 @@ fn a_held_start_with_no_iommu_gives_the_pin_its_directory_ahead_of_the_library_s
         let code = libc::ENOMEM;
         assert!(!EnvError::Pin(PinError { step, code }).probed(), "{step:?}");
     }
+}
+
+const REREAD: &str = concat!(
+    "native::env::init_tests::",
+    "a_held_start_whose_fresh_reading_gives_no_frames_is_refused_ahead_of_the_latch_and_of_the_library_s_call",
+);
+
+/// A HELD START WHOSE FRESH READING GIVES NO FRAMES IS REFUSED AHEAD OF THE LATCH. The start pinned its
+/// arena under a first reading that gave a device frames, so the process's ring stands with the
+/// library's hold and with no check. The environment's initialization reads the posture again, and the
+/// scripted second reading gives no frames, as a guest IOMMU unit beside VFIO in its no-IOMMU mode
+/// reads. The initialization refuses there, by a step of its own that counts as ahead of the library's
+/// call: no pre-init hook ran and the library's initialization was not entered, the pin's step was not
+/// asked, the latch is as it was, and the ring holds the arena alone. The scripted call of the library
+/// refuses, so that a run which reaches it ends at it.
+///
+/// The case rejects an initialization that goes on where the second reading gives no frames: it gives
+/// the pin no directory and enters the library's initialization, whose hold then pins each page with no
+/// check of its file.
+#[test]
+fn a_held_start_whose_fresh_reading_gives_no_frames_is_refused_ahead_of_the_latch_and_of_the_library_s_call()
+ {
+    crate::exact_child::run(REREAD, Duration::from_secs(120), || {
+        const ARENA: (usize, usize) = (1 << 30, 2 << 20);
+        let scratch = crate::bind::ScratchStart::new("env-reread");
+        let pool = EnvConfig {
+            hugepage_dir: scratch.pool(),
+            ..config(&ALLOWED)
+        };
+        let start = scratch.lock.held_start(scratch.pool()).unwrap();
+        let made = Made::new();
+        let pinned = made.begin(ARENA.0, ARENA.1);
+        assert_eq!(pinned, Ok(true), "the start's pin under its first reading");
+        let mut script = Script::healthy(CORE);
+        script.posture = Some(false);
+        script.init = -libc::ENODEV;
+        let ended = Environment::initialize_files(&pool, Some(&start), &mut script, None, None);
+        let ended = ended.map(|_| ()).expect_err("the start is refused");
+        let entered = &script.steps;
+        assert!(
+            entered.is_empty(),
+            "no step of the library's initialization ran: {entered:?}, {ended:?}"
+        );
+        let reread = PinError {
+            step: PinStep::Reread,
+            code: 0,
+        };
+        assert!(
+            matches!(ended, EnvError::Pin(refused) if refused == reread),
+            "{ended:?}"
+        );
+        assert!(
+            !ended.probed(),
+            "the refusal stands ahead of the library's call"
+        );
+        assert_eq!(script.pinned, 0, "the pin's step is not asked");
+        assert!(
+            !script.latch.load(Ordering::SeqCst),
+            "the latch is as it was"
+        );
+        let held = [Event::Pin(ARENA.0, ARENA.1)];
+        assert_eq!(
+            made.journal.events(),
+            held,
+            "the ring holds the arena alone"
+        );
+        assert!(
+            start.made().is_some(),
+            "premise: the start made its directory"
+        );
+        super::super::pin::end();
+    });
 }
 
 #[test]

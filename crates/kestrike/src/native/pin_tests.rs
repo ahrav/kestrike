@@ -851,10 +851,14 @@ const MAKER: &str = concat!(
 /// finds no table. The first install makes the ring, gives the library its
 /// hold and answers that its call made it. A second install and a start's
 /// begin meet that ring and answer that they made none, and the begin pins
-/// its arena in it. The end takes the hold away and closes the ring.
+/// its arena in it. An arena that stands is passed over whole, a range of
+/// three pieces as a page: the second ask answers that it pinned nothing
+/// and the ring pins no piece again. The end takes the hold away and
+/// closes the ring.
 ///
 /// The case rejects a call that answers for a ring it met: its caller would
-/// then end a ring whose maker still holds devices on it.
+/// then end a ring whose maker still holds devices on it. It rejects a reuse
+/// that holds for a range of one piece alone.
 #[test]
 fn the_call_that_made_the_ring_is_told_so_and_a_call_that_met_one_is_told_it_made_none() {
     exact_child::run(MAKER, CHILD, || {
@@ -869,12 +873,26 @@ fn the_call_that_made_the_ring_is_told_so_and_a_call_that_met_one_is_told_it_mad
         assert_eq!(made.install(), Ok(false));
         assert_eq!(made.begin(PAGE, PAGE), Ok(false));
         assert_eq!(pin::arena(PAGE, PAGE), Ok(false));
+        let (base, len) = ((7 << 30) - PAGE, (2 << 30) + PAGE);
+        let pieces = [
+            Event::Pin(PAGE, PAGE),
+            Event::Pin(base, 1 << 30),
+            Event::Pin(base + (1 << 30), 1 << 30),
+            Event::Pin(base + (2 << 30), PAGE),
+        ];
+        assert_eq!(pin::arena(base, len), Ok(true));
+        assert_eq!(made.journal.events(), pieces);
+        assert_eq!(pin::arena(base, len), Ok(false), "the range stands");
+        let again = made.journal.events();
+        assert_eq!(again, pieces, "a covered range is pinned once");
         pin::end();
         assert!(
             made.library.hooks().is_none(),
             "the end takes the hold away"
         );
-        assert_eq!(made.journal.events(), [Event::Pin(PAGE, PAGE), Event::End]);
+        let events = made.journal.events();
+        let (pinned, ended) = events.split_at(pieces.len());
+        assert_eq!((pinned, ended), (&pieces[..], &[Event::End][..]));
         assert_eq!(made.begin(PAGE, PAGE), Ok(true), "a ring behind the end");
         pin::end();
     });
