@@ -221,6 +221,56 @@ fn clock_that_notes_the_grant(begun: Instant, asked: Duration) -> Duration {
     asked.max(Duration::from_secs(1))
 }
 
+/// `cut` holds a run that `taken` is about to discard to the end of fio that its refusal names,
+/// by what the run left. The record ends 1 with the refusal, holds no rung and names no fio
+/// that overstayed and none whose stop is not shown. Where the signal ended fio, the command
+/// left each drive bound: the record says `bound` for each and names the signal, the binder
+/// was asked for no release, and a state directory stands for each drive with its mappings.
+/// Where fio ended otherwise, the command gave each drive back: the record says `kernel` for
+/// each and names no signal, the binder's order ends with one release a drive, and no state
+/// directory stands.
+fn cut(cell: &Cell, refusal: &str, shown: &str) {
+    let record = cell.record();
+    assert_eq!(*of(&record, "exit"), Value::Integer(1), "{shown}");
+    assert_eq!(*of(&record, "refusal"), text(refusal));
+    assert!(items(of(&record, "rungs")).is_empty(), "{shown}");
+    assert_eq!(*of(&record, "spdk.overstayed_fio"), Value::Null, "{shown}");
+    assert_eq!(*of(&record, "spdk.fio_unstopped"), Value::Null, "{shown}");
+    let drives = items(of(&record, "drives")).len();
+    let bound =
+        refusal.ends_with("so its drives stay bound: reboot the host ahead of the next bind");
+    let (stands, signal, releases, states) = match bound {
+        true => ("bound", Value::Integer(2), 0, drives),
+        false => ("kernel", Value::Null, drives, 0),
+    };
+    for drive in 0..drives {
+        let stood = of(&record, &format!("drives.{drive}.spdk.stands"));
+        assert_eq!(*stood, text(stands), "drive {drive} behind {shown}");
+    }
+    assert_eq!(*of(&record, "spdk.fio_killed_by"), signal, "{shown}");
+    let order = lines(cell, "order");
+    let released = |line: &&String| *line == "bind release";
+    assert_eq!(
+        order.iter().filter(released).count(),
+        releases,
+        "{order:?} behind {shown}"
+    );
+    assert!(
+        order
+            .iter()
+            .rev()
+            .take(releases)
+            .all(|line| released(&line)),
+        "{order:?} behind {shown}"
+    );
+    let left = fs::read_dir(cell.at("run")).expect("the directory");
+    let left: Vec<_> = left.map(|state| state.expect("an entry").path()).collect();
+    assert_eq!(left.len(), states, "{left:?} behind {shown}");
+    for state in left {
+        assert!(state.join("mappings").is_file(), "{state:?} behind {shown}");
+    }
+}
+
 /// `taken` runs the point of a cell that `made` hands it with its line, and returns the cell
 /// whose point was taken. On this road the command counts fio's own 42 s from ahead of fio's
 /// start, so a start that outlasts them cuts a run that no case asked to be cut. `taken` asks
@@ -230,8 +280,8 @@ fn clock_that_notes_the_grant(begun: Instant, asked: Duration) -> Duration {
 /// fio at or behind the bound's end, and the line that fio's stand-in writes into `order` as it
 /// begins its run through SPDK was not found ahead of that end, both on the clock the command
 /// counted the bound from. Only that run writes the line, so a fio that the condition ran
-/// ahead of the point does not stand for it. The record of a run that is discarded ends 1 with
-/// the refusal and holds no rung. A run that was
+/// ahead of the point does not stand for it. Ahead of the discard `cut` holds the run to what
+/// the end it named leaves of the record, the binder's order and each drive. A run that was
 /// cut though its stand-in had begun or ahead of the bound's end, any other refusal, and a
 /// second cut fail the case with what each attempt showed.
 fn taken(said: &str, mut made: impl FnMut() -> (Cell, String)) -> Cell {
@@ -269,10 +319,7 @@ fn taken(said: &str, mut made: impl FnMut() -> (Cell, String)) -> Cell {
             "{said}: {shown}{}",
             earlier.map_or_else(String::new, |first| format!("; and ahead of it {first}"))
         );
-        let record = cell.record();
-        assert_eq!(*of(&record, "exit"), Value::Integer(1), "{shown}");
-        assert_eq!(*of(&record, "refusal"), text(&refusal));
-        assert!(items(of(&record, "rungs")).is_empty(), "{shown}");
+        cut(&cell, &refusal, &shown);
         earlier = Some(shown);
     }
 }
