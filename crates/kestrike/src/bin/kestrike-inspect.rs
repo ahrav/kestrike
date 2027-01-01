@@ -19,7 +19,10 @@
 //! ```
 //!
 //! `main` answers `--version` or `-V` anywhere among the arguments through `version::answer` and returns its
-//! status. Otherwise the first argument selects the command. `clock-probe` makes the bounded-clock reader's three preflight
+//! status. On a scan's command line, one whose first argument is no command word, that answer stands behind the
+//! check that holds the standard streams apart from each image the line names (`images`, `apart`), and a stream
+//! that check refuses ends the program at 2 with no answer. With neither option the first argument selects the
+//! command. `clock-probe` makes the bounded-clock reader's three preflight
 //! reads, as the `clock_probe` module states them. `bind-record` and `bind-starts` run `bind_words::record` and
 //! `bind_words::starts`. `format-set` and `format-compare` run `format_words::set` and `format_words::compare`.
 //! `plan` prints the start plan's figures for an owner's sizing values and its volume's two rates, or the bounds that

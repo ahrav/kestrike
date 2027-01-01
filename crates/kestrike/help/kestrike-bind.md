@@ -57,7 +57,7 @@ One command line takes neither answer: where the first word is
 `--earlier-boot`, each of `--help`, `-h`, `--version` and `-V`, at any
 place, exits 2 with the usage line and no answer.
 It prints `kestrike-bind <revision>` on standard output, then one line for
-each format this build of the tool reads or writes,
+each format this build of the tool declares for `--version`,
 `family=<name> reads=<low>-<high> writes=<low>-<high>`, and exits 0. Every
 shipped binary but `kestrike-owner` answers in this form with its own
 lines. A line holds `reads=` for a format the binary reads and `writes=`

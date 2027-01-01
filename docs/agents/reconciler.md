@@ -928,7 +928,7 @@ directory file or on the status key file quotes none of its file's text.
 at any place on the command line, and `version` as its first word, answer
 ahead of every check above and read no file. The answer is
 `kestrike-reconciler <revision>` on standard output, then one line for each
-format the binary reads or writes,
+format the binary declares for `--version`,
 `family=<name> reads=<low>-<high> writes=<low>-<high>`,
 with `reads=` for a format it reads and `writes=` for one it writes, each
 with the lowest and the highest version: the store records its survey
