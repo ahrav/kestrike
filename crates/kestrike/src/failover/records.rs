@@ -115,7 +115,7 @@
 //! - The attempt counter `E` stays at or below [`ATTEMPTS_MAX`], so the activated epoch `2E` fits its type.
 //! - BOUNDED-MANIFEST: a shard record's cut is zero without a checkpoint. Its ancestry holds at most [`MAX_CHAIN`]
 //!   suffixes, each of an
-//!   activated session `(g, a)` with `2 <= a <= 2E`, a nonempty range `[start, end)`
+//!   activated session ([`Session::is_activated`]) `(g, a)` with `2 <= a <= 2E`, a nonempty range `[start, end)`
 //!   and a certified end in `start..=end`, in increasing session order over disjoint ascending LSN
 //!   ranges, the first ending above the cut. A volume record holds at most [`MAX_REGISTRANTS`] distinct recorded
 //!   pairs, each naming a retained attach or ended entry of its host, at most [`MAX_EVENTS`] events, each of era
@@ -864,8 +864,8 @@ pub struct VolumeRecord {
     /// Whether the volume's life holds a force-detach event, compacted ones included.
     pub forced: bool,
     /// The session of the last fence that ended the attempts of every pair it removed: zero before any fence, and
-    /// otherwise an activated session `g·2^32 + a` with `g >= 1` and `a` an even epoch from 2 to
-    /// `ActivatedEpoch::MAX`. The owner's drop of ended pairs keeps it ([`VolumeRecord::dropped`]).
+    /// otherwise an activated session ([`Session::is_activated`]). The owner's drop of ended pairs keeps it
+    /// ([`VolumeRecord::dropped`]).
     pub fence: u64,
     /// At most [`MAX_REGISTRANTS`].
     pub pairs: Vec<RecordedPair>,
@@ -1174,9 +1174,9 @@ impl<'a> Reader<'a> {
                 None => suffix.end > cut,
                 Some(prior) => suffix.session > prior.session && suffix.start >= prior.end,
             };
-            let admitted = suffix.session >> 32 == u64::from(generation)
-                && epoch % 2 == 0
-                && (2..=2 * u64::from(attempts)).contains(&epoch)
+            let admitted = Session::is_activated(suffix.session)
+                && suffix.session >> 32 == u64::from(generation)
+                && epoch <= 2 * u64::from(attempts)
                 && suffix.start < suffix.end
                 && (suffix.start..=suffix.end).contains(&suffix.certified)
                 && suffix.end <= end_max
@@ -1791,7 +1791,7 @@ impl Record for VolumeRecord {
             entries,
         };
         let (stored, forced, fence) = (r.u32()?, r.pick(&[false, true])?, r.u64()?);
-        if fence != 0 && !activated(fence) {
+        if fence != 0 && !Session::is_activated(fence) {
             return Err(CodecError::Field);
         }
         r.take::<2>()?;
@@ -1926,13 +1926,6 @@ impl Record for CoveragePage {
         // either format.
         first_change(&[(self.format != prior.format, SuccessorRule::Blocked)])
     }
-}
-
-/// Whether `session` is an activated session `g·2^32 + a`: `g >= 1` and `a` an even epoch from 2 to
-/// `ActivatedEpoch::MAX`, the form a nonzero volume-record fence takes.
-pub(crate) fn activated(session: u64) -> bool {
-    session >> 32 != 0
-        && ActivatedEpoch::new(session as u32).is_some_and(ActivatedEpoch::is_activated)
 }
 
 /// The reservation key of the attach entry numbered `seq`: epoch 1 and incarnation `seq + 1`, so the key uniquely
@@ -2487,7 +2480,7 @@ impl VolumeRecord {
     /// ordering. The key then stays registered across the drop.
     pub fn dropped(&self, pairs: &[Pair], session: u64) -> Option<Self> {
         let ended = |pair: &Pair| self.ended_pairs().any(|recorded| recorded.pair == *pair);
-        if pairs.is_empty() || !pairs.iter().all(ended) || !activated(session) {
+        if pairs.is_empty() || !pairs.iter().all(ended) || !Session::is_activated(session) {
             return None;
         }
         let mut kept = self.pairs.clone();
@@ -3152,14 +3145,16 @@ mod tests {
         assert_eq!(prior.succeeds(&prior), Ok(()));
     }
 
-    /// A shard record at every cap, a full chain at `E = ATTEMPTS_MAX` and `g = 2^32 - 1` ending at `LSN_LIMIT + 1`,
-    /// is exactly 267 bytes with a standby named and 259 without one, and a cut at `LSN_LIMIT + 1` decodes; a volume record with 8 pairs and 16 events is
+    /// A shard record at every cap, a full chain at `E = ATTEMPTS_MAX` and `g = 2^32 - 2`, the last generation a
+    /// tenure activates, ending at `LSN_LIMIT + 1`,
+    /// is exactly 267 bytes with a standby named and 259 without one, and a cut at `LSN_LIMIT + 1` decodes. At
+    /// `g = 2^32 - 1` a record with no suffix decodes, and one with a counted suffix refuses with `Field`. A volume record with 8 pairs and 16 events is
     /// exactly 563 bytes in format 2, 947 in format 3 with every event bound, and 951 in format 4 with a shard named
     /// as well; one more suffix, pair or event than the cap encodes bytes that refuse with
     /// `Length`. The store contract bounds both lengths by its item limit at compile time.
     #[test]
     fn records_at_every_cap_encode_their_complete_size() {
-        let g = u64::from(u32::MAX);
+        let g = u64::from(u32::MAX) - 1;
         let epoch = u64::from(ATTEMPTS_MAX) * 2;
         let suffixes: Vec<_> = (0..MAX_CHAIN as u64)
             .map(|at| Suffix {
@@ -3198,6 +3193,21 @@ mod tests {
             ..full
         };
         assert_eq!(ShardRecord::decode(&past_last.encode()), Ok(past_last));
+        let empty = ShardRecord {
+            generation: ShardGeneration::new(u64::from(u32::MAX)).unwrap(),
+            ..past_last
+        };
+        assert_eq!(ShardRecord::decode(&empty.encode()), Ok(empty));
+        let counted = ShardRecord {
+            cut: full.cut,
+            ancestry: chain(&[Suffix {
+                session: session_of(u32::MAX, 2),
+                ..suffixes[0]
+            }]),
+            ..empty
+        };
+        let refused = Err(CodecError::Field);
+        assert_eq!(ShardRecord::decode(&counted.encode()), refused);
         assert_eq!(Ancestry::new(&[Suffix::default(); MAX_CHAIN + 1]), None);
         let mut five = bytes.clone();
         five[SHARD_LEN - ANCESTRY] = 5;
@@ -3422,6 +3432,7 @@ mod tests {
             session(0),
             session(9),
             session(u64::from(ActivatedEpoch::MAX) + 2),
+            session_of(u32::MAX, 2),
             u64::MAX,
         ] {
             let mut bytes = volume_golden.clone();
@@ -7891,7 +7902,9 @@ mod verification {
                         && suffix.start >= suffixes[at - 1].end
                 }
             };
-            (suffix.session >> 32) as u32 == generation
+            generation != 0
+                && generation != u32::MAX
+                && (suffix.session >> 32) as u32 == generation
                 && epoch % 2 == 0
                 && epoch >= 2
                 && u64::from(epoch) <= 2 * u64::from(attempts)
