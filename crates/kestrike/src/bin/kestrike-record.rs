@@ -83,17 +83,24 @@ fn kind(key: &Key) -> (&'static [u8; 4], &'static str, &'static str) {
 const BASED_COLUMNS: usize = 76;
 
 /// `unbased` decodes `text` as standard base64: one or more four-symbol groups, `=` padding in the last group
-/// only, on one line or in lines of [`BASED_COLUMNS`] symbols with a last line that holds one or more, and an
-/// optional trailing line feed. `unbased` returns `None` for other input.
+/// only, and an optional trailing line feed. The symbols stand on one line of any length, or in lines of
+/// [`BASED_COLUMNS`] symbols with one to [`BASED_COLUMNS`] in the last. `unbased` returns `None` for other input.
 fn unbased(text: &[u8]) -> Option<Vec<u8>> {
     let text = text.strip_suffix(b"\n").unwrap_or(text);
-    let lines: Vec<&[u8]> = text.split(|&symbol| symbol == b'\n').collect();
-    let (last, whole) = lines.split_last()?;
-    if last.is_empty() || whole.iter().any(|line| line.len() != BASED_COLUMNS) {
-        return None;
-    }
-    let text = lines.concat();
-    if !text.len().is_multiple_of(4) {
+    let joined: Vec<u8>;
+    let text = if text.contains(&b'\n') {
+        let (whole, last) = text.as_chunks::<{ BASED_COLUMNS + 1 }>();
+        if last.is_empty() || whole.iter().any(|line| line[BASED_COLUMNS] != b'\n') {
+            return None;
+        }
+        // A line feed in any other place stays among the symbols, and the alphabet below refuses it.
+        let symbols = whole.iter().flat_map(|line| &line[..BASED_COLUMNS]);
+        joined = symbols.chain(last).copied().collect();
+        joined.as_slice()
+    } else {
+        text
+    };
+    if text.is_empty() || !text.len().is_multiple_of(4) {
         return None;
     }
     let groups = text.len() / 4;
