@@ -8,12 +8,12 @@ use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
 use super::super::{
-    LAB, Plan, Round, Upload, Volume, get, holding_mib, journal_at_rest, on_threads, page_of,
-    planned_on, put, shared_table, tenure_under,
+    LAB, PUBLISHED, Plan, Round, Upload, Volume, get, holding_mib, journal_at_rest, on_threads,
+    page_of, planned_on, put, shared_table, tenure_under,
 };
 use super::{configured, key, object, volume_of};
 use crate::bind::DeviceKind;
-use crate::failover::records::FIRST_SLOT_UNIT;
+use crate::failover::records::{CoveragePage, FIRST_SLOT_UNIT, Record};
 use crate::host::Exit;
 use crate::host::config::Config;
 use crate::host::recover::Role;
@@ -21,17 +21,18 @@ use crate::host::serve::loop_tests::journal_units;
 use crate::net::owner_tests::OWNER;
 use crate::net::{Outcome as Fetched, UploadOutcome};
 use crate::sim::unwind::caught;
-use crate::storage::IO_UNIT;
 use crate::storage::device::sim::{Attempt, Captured, Fault, HeldCommand, SimControl};
 use crate::storage::device::{CommandToken, Operation};
+use crate::storage::page_coverage::decode_entries;
 use crate::storage::seeded::SplitMix64;
 use crate::storage::store::Key;
 use crate::storage::warm_read::walk_at;
+use crate::storage::{CacheVersion, IO_UNIT, SECTOR};
 
-/// The objects of a checkpoint of 71 units, which the plan's run of 64 units writes in two commands.
+/// The objects of a checkpoint of 71 units: unit 0, and 70 units of 41 entries each.
 const OBJECTS: u64 = 2_830;
-/// The fewest units that a command of the pass may carry in this case.
-const LEAST: usize = 4;
+/// The units of each write of the pass: the plan's full run, and the rest of the 71.
+const RUNS: [usize; 2] = [64, 7];
 /// The key whose INVALIDATE one arm sends while the pass walks.
 const REMOVED: u64 = 1_234;
 /// The version of the PUTs of the tenure that is cut.
@@ -51,6 +52,8 @@ struct Ledger {
     /// The changes acknowledged by the last round that found the journal at rest.
     durable: usize,
     flying: Option<Change>,
+    /// Whether the owner had published the PUT in flight ahead of the cut.
+    published: bool,
     upload: Upload,
     sent: bool,
 }
@@ -97,6 +100,43 @@ impl Ledger {
         }
         acknowledged
     }
+
+    /// Takes in what stands at a cut, ahead of any change to the device: an acknowledgment that reached the client behind
+    /// the last round, the journal's rest, and whether the owner had published the PUT in flight. The owner counts each
+    /// PUT that it publishes, so a published one in flight is the one PUT of that count that the client lacks.
+    fn at_cut(&mut self, round: &mut Round<'_, '_>) {
+        self.turn(round, None);
+        let puts = self.changes.iter().filter(|(_, version)| version.is_some());
+        let lacking = PUBLISHED.get().0.checked_sub(puts.count() as u64);
+        let puts = self.flying.is_some_and(|(_, version)| version.is_some());
+        let counted = lacking == Some(0) || (lacking == Some(1) && puts);
+        assert!(
+            counted,
+            "premise: the owner counts {lacking:?} PUTs beyond the client's"
+        );
+        self.published = lacking == Some(1);
+    }
+
+    /// Holds what a restart served to one prefix of the ledger at or above the durable floor. The PUT in flight counts as
+    /// a last change where the owner had published it, and only there. Where the store's page covers the removed key, no
+    /// prefix holds that key.
+    fn judge(&self, covered: bool, served: &Standing) -> Result<(), String> {
+        let most = self.changes.len() + usize::from(self.published);
+        let fits = |changes: usize| {
+            let mut standing = self.standing(changes);
+            standing.retain(|n, _| !covered || *n != REMOVED);
+            standing == *served
+        };
+        if (self.durable..=most).any(fits) {
+            return Ok(());
+        }
+        let last = self.standing(self.changes.len());
+        let differ = (0..OBJECTS).filter(|n| last.get(n) != served.get(n));
+        let differ = differ.count();
+        Err(format!(
+            "serves no prefix, and {differ} keys otherwise than the whole ledger"
+        ))
+    }
 }
 
 /// A cut at one run of the pass: each but the last while the run's write waits on the device, and the last behind that
@@ -121,15 +161,63 @@ const CUTS: [Cut; 6] = [
     Cut::ReadBack,
 ];
 
+/// What the medium holds behind a cut at the place of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Landing {
+    /// The run's bytes.
+    Whole,
+    /// The bytes that stood there at the cut.
+    Old,
+    /// A mix of whole units of the two.
+    Units,
+    /// A unit that is neither's. `garbage` is whether a sector is neither's as well.
+    Sectors { garbage: bool },
+}
+
+impl Landing {
+    fn of(place: &[u8], run: &[u8], old: &[u8]) -> Self {
+        let neither = |len: usize| {
+            let mut chunks = (place.chunks(len).zip(run.chunks(len))).zip(old.chunks(len));
+            chunks.any(|((place, run), old)| place != run && place != old)
+        };
+        match (place == run, place == old, neither(IO_UNIT)) {
+            (true, ..) => Self::Whole,
+            (_, true, _) => Self::Old,
+            (.., false) => Self::Units,
+            (.., true) => Self::Sectors {
+                garbage: neither(SECTOR),
+            },
+        }
+    }
+}
+
+/// The landing that each family of cuts owes at either command, and its count.
+const OWED: [(&str, Landing, usize); 5] = [
+    ("whole", Landing::Whole, 1),
+    ("old", Landing::Old, 1),
+    ("by units", Landing::Units, 2),
+    ("by sectors", Landing::Sectors { garbage: true }, 1),
+    ("read-back", Landing::Whole, 1),
+];
+
 impl Cut {
-    /// Cuts the power with the command `token` on the device, over the place of a run of `bytes` from `start` on. Returns
-    /// whether the place then holds those bytes, and whether it holds what stood there at the cut.
+    fn family(self) -> &'static str {
+        match self {
+            Self::Whole => "whole",
+            Self::Old => "old",
+            Self::Units(_) => "by units",
+            Self::Sectors(_) => "by sectors",
+            Self::ReadBack => "read-back",
+        }
+    }
+
+    /// Cuts the power with the command `token` on the device, over the place of a run of `bytes` from `start` on.
     fn over(
         self,
         control: &SimControl,
         token: CommandToken,
         (start, bytes): &(u64, Vec<u8>),
-    ) -> (bool, bool) {
+    ) -> Landing {
         let place = || control.device(*start as usize, bytes.len());
         let ahead = place();
         let stood = |unit: &[u8]| unit.iter().any(|byte| *byte != 0);
@@ -156,7 +244,7 @@ impl Cut {
                 control.land_attempt(&Attempt { start, bytes });
             }
         }
-        (place() == *bytes, place() == ahead)
+        Landing::of(&place(), bytes, &ahead)
     }
 }
 
@@ -181,6 +269,8 @@ impl Scene {
             ..configured()
         };
         let plan = planned_on(&config, DeviceKind::Ebs).expect("the sizing plans");
+        let run = plan.maintenance_bytes() as usize / IO_UNIT;
+        assert_eq!(run, RUNS[0], "premise: the plan's run");
         let volume = volume_of(DeviceKind::Ebs, &plan, config.volume_bytes);
         let mut scene = Self {
             config,
@@ -188,26 +278,29 @@ impl Scene {
             volume,
             standing: Standing::new(),
         };
-        scene.settled(Role::Fresh, (0..OBJECTS).map(|n| (n, Some(1))));
+        scene.settled(Role::Fresh, (0..OBJECTS).map(|n| (n, Some(1))).collect());
         for version in 2..LAST {
             let changed = (0..OBJECTS).filter(|n| n % 8 == version);
-            scene.settled(Role::Restart, changed.map(|n| (n, Some(version))));
+            scene.settled(Role::Restart, changed.map(|n| (n, Some(version))).collect());
+            let given = scene.standing.values().filter(|held| **held == version);
+            let held = (scene.standing.len() as u64, given.count());
+            assert_eq!(held, (OBJECTS, 354), "premise: version {version}");
         }
         scene
     }
 
-    /// Runs a tenure that makes `changes`, and ends it behind a Publish of its own with the journal at rest.
-    fn settled(&mut self, role: Role, mut changes: impl Iterator<Item = Change>) {
-        let mut ledger = self.ledger();
+    /// Runs a tenure that makes each of `changes`, and ends it behind a Publish of its own with the journal at rest.
+    fn settled(&mut self, role: Role, changes: Vec<Change>) {
+        let (mut ledger, mut next) = (self.ledger(), changes.iter().copied());
         let ahead = self.volume.shard().checkpoint;
         let script = &mut |round: &mut Round<'_, '_>| {
             round.control.clear_capture();
             if !journal_open(round) {
                 return;
             }
-            let next = ledger.flying.is_none().then(|| changes.next()).flatten();
-            ledger.turn(round, next);
-            let rests = ledger.flying.is_none() && journal_at_rest(round);
+            let change = ledger.flying.is_none().then(|| next.next()).flatten();
+            ledger.turn(round, change);
+            let rests = ledger.changes.len() == changes.len() && journal_at_rest(round);
             if rests && self.volume.shard().checkpoint != ahead {
                 round.stop.store(true, Ordering::Relaxed);
             }
@@ -215,6 +308,7 @@ impl Scene {
         let (bytes, held) = (self.config.volume_bytes, (role, &self.volume));
         let (exit, _) = tenure_under(&self.plan, bytes, held, (1, Some(LAB)), script);
         assert_eq!(exit, Exit::Stopped);
+        assert!(ledger.changes == changes, "premise: each change is made");
         self.standing = ledger.standing(usize::MAX);
     }
 
@@ -237,6 +331,21 @@ impl Scene {
         }
     }
 
+    /// Whether the page that the store of `volume` holds for the removed key has an entry over the version that stood of it
+    /// at the tenure's start.
+    fn covered(&self, volume: &Volume) -> bool {
+        let (record, removed) = (volume.shard(), key(REMOVED));
+        let page = Key::Page(record.shard, page_of(&removed, record.pages));
+        let store = volume.store.0.borrow();
+        let Some(item) = store.current(&page) else {
+            return false;
+        };
+        let page = CoveragePage::decode(&item.value).expect("a stored page decodes");
+        let entries = decode_entries(&page.entries).expect("its entries decode");
+        let version = CacheVersion(self.standing[&REMOVED]);
+        (entries.iter()).any(|(key, interval)| *key == removed && interval.contains(version))
+    }
+
     /// Cuts the first pass of a tenure at its run `nth`. The client sends one change behind another until then, and with
     /// `removes` one of them is an INVALIDATE whose coverage page the store takes, and whose acknowledgment the client
     /// has, while the pass walks.
@@ -244,6 +353,13 @@ impl Scene {
         let volume = self.forked();
         let slots = FIRST_SLOT_UNIT..journal_units(&self.plan.layout()).start;
         let record = volume.shard();
+        let named = record.checkpoint.expect("an earlier Publish").slot;
+        let layout = self.plan.layout();
+        // The first units of the slots that the record does not name.
+        let free: Vec<u64> = (0..layout.slots)
+            .filter(|slot| *slot != named)
+            .filter_map(|slot| layout.prefix_unit(slot, 0))
+            .collect();
         let page = Key::Page(record.shard, page_of(&key(REMOVED), record.pages));
         // The pass, its first slot not visited, and the commits of the removed key's page.
         let walk = |round: &Round<'_, '_>| {
@@ -273,17 +389,29 @@ impl Scene {
                 else {
                     continue;
                 };
-                let (start, writes) = (device.start(), operation == Operation::Write);
-                if !slots.contains(&(start / IO_UNIT as u64)) {
+                let (start, len) = (device.start(), device.byte_len() as usize);
+                let unit = start / IO_UNIT as u64;
+                if !slots.contains(&unit) {
                     continue;
                 }
-                if let Some(bytes) = control.submitted(token).filter(|_| writes) {
-                    let units = bytes.len() / IO_UNIT;
-                    assert!(units >= LEAST, "premise: a command carries {units} units");
-                    runs.push((start, bytes));
+                let writes = operation == Operation::Write;
+                if writes {
+                    let (n, units) = (runs.len(), len / IO_UNIT);
+                    let slot = runs.first().map_or(unit, |run| run.0 / IO_UNIT as u64);
+                    let from = slot + RUNS.iter().take(n).sum::<usize>() as u64;
+                    let owed = RUNS.get(n) == Some(&units) && unit == from;
+                    assert!(
+                        owed && free.contains(&slot),
+                        "premise: write {n} of the pass carries {units} units from unit {unit} on"
+                    );
+                    let bytes = control.submitted(token);
+                    runs.push((start, bytes.expect("premise: it waits")));
                 }
                 let here = match cut {
-                    Cut::ReadBack => !writes && runs.get(nth).is_some_and(|run| run.0 == start),
+                    Cut::ReadBack => {
+                        let whole = |run: &(u64, Vec<u8>)| (run.0, run.1.len()) == (start, len);
+                        operation == Operation::Read && runs.get(nth).is_some_and(whole)
+                    }
                     _ => writes && runs.len() == nth + 1,
                 };
                 if !here {
@@ -301,7 +429,9 @@ impl Scene {
                     inside, removes,
                     "premise: the walk goes on behind the acknowledgment: {asked:?}, {answered:?}"
                 );
-                left = Some((cut.over(control, token, &runs[nth]), volume.copied()));
+                ledger.at_cut(round);
+                let landing = cut.over(control, token, &runs[nth]);
+                left = Some((landing, volume.copied()));
                 round.stop.store(true, Ordering::Relaxed);
                 return;
             }
@@ -323,23 +453,42 @@ impl Scene {
         };
         let (bytes, held) = (self.config.volume_bytes, (Role::Restart, &volume));
         tenure_under(&self.plan, bytes, held, (1, Some(LAB)), script);
-        let (place, volume) = left.expect("the pass is cut");
-        let units = runs[nth].1.len() / IO_UNIT;
+        let (landing, volume) = left.expect("the pass is cut");
         Left {
+            covered: self.covered(&volume),
             volume,
             ledger,
-            place,
-            units,
+            landing,
         }
     }
 
-    /// Restarts over the volume of `left` and returns the version that each key is served at. A GET that ends neither
-    /// missing nor with the whole object of a version counts as version 0, which no PUT wrote.
-    fn served(&self, left: &Left) -> Standing {
+    /// Restarts over the volume of `left` and returns the version that each key is served at, and whether the bring-up read
+    /// the checkpoint slot that the record names and no other. A GET that ends neither missing with no byte nor with the
+    /// whole object of a version counts as version 0, which no PUT wrote.
+    fn served(&self, left: &Left) -> (Standing, bool) {
         let (cut, mut named) = (left.volume.shard().checkpoint, None);
+        let layout = self.plan.layout();
+        let slots = FIRST_SLOT_UNIT..journal_units(&layout).start;
+        let slot = cut.and_then(|named| layout.prefix_unit(named.slot, 0));
+        let slot = slot.expect("the record names a slot");
+        let slot = slot..slot + u64::from(layout.slot_units);
+        let mut read = Vec::new();
         let (mut served, mut fetch, mut next) = (Standing::new(), None, 0);
         let script = &mut |round: &mut Round<'_, '_>| {
-            named = named.or(Some(left.volume.shard().checkpoint));
+            if named.is_none() {
+                named = Some(left.volume.shard().checkpoint);
+                let capture = round.control.capture();
+                assert!(!capture.overflow, "premise: the capture holds each command");
+                read.extend(capture.events.iter().filter_map(|event| match event {
+                    Captured::Submitted {
+                        operation: Operation::Read,
+                        device,
+                        ..
+                    } => Some(device.start() / IO_UNIT as u64),
+                    _ => None,
+                }));
+                read.retain(|unit| slots.contains(unit));
+            }
             if next == OBJECTS {
                 round.stop.store(true, Ordering::Relaxed);
                 return;
@@ -348,7 +497,7 @@ impl Scene {
             let Some((outcome, bytes)) = fetched else {
                 return;
             };
-            if outcome != Fetched::Missing {
+            if outcome != Fetched::Missing || !bytes.is_empty() {
                 let stated = bytes.get(8..16).and_then(|field| field.try_into().ok());
                 let version = stated.map_or(0, u64::from_le_bytes);
                 let whole = outcome == Fetched::Complete && bytes == object(next, version);
@@ -360,7 +509,8 @@ impl Scene {
         let (exit, warm) = tenure_under(&self.plan, bytes, held, (1, Some(LAB)), script);
         assert_eq!((exit, warm), (Exit::Stopped, true));
         assert_eq!(named, Some(cut), "the restart's record names the cut's");
-        served
+        let alone = !read.is_empty() && read.iter().all(|unit| slot.contains(unit));
+        (served, alone)
     }
 }
 
@@ -368,21 +518,21 @@ impl Scene {
 struct Left {
     volume: Volume,
     ledger: Ledger,
-    /// What [`Cut::over`] returned, and the units of the run.
-    place: (bool, bool),
-    units: usize,
+    landing: Landing,
+    /// What [`Scene::covered`] returned for the store of the cut.
+    covered: bool,
 }
 
 #[derive(Debug, Default)]
 struct Counts {
-    whole: usize,
-    old: usize,
-    torn: usize,
-    read_backs: usize,
+    /// The landings at each of the two commands, by the family of their cuts.
+    landings: BTreeMap<(usize, &'static str, Landing), usize>,
     /// The cuts at which the client had a change acknowledged above the durable floor.
     above: usize,
-    /// The units of each command of the pass.
-    units: [usize; 2],
+    /// The cuts with a PUT in flight that the owner had not published, and those with one that it had.
+    flying: [usize; 2],
+    /// The cuts at which the store's page covered the removed key.
+    covered: usize,
     failed: Vec<String>,
 }
 
@@ -392,32 +542,17 @@ fn cuts_of_a_pass(removes: bool) -> Counts {
     for at in (0..2).flat_map(|nth| CUTS.map(|cut| (nth, cut))) {
         let left = scene.cut(at, removes);
         let ledger = &left.ledger;
-        *match (at.1, left.place) {
-            (Cut::ReadBack, (true, _)) => &mut counts.read_backs,
-            (Cut::ReadBack, _) => panic!("premise: a completed write stands whole"),
-            (_, (true, _)) => &mut counts.whole,
-            (_, (_, true)) => &mut counts.old,
-            _ => &mut counts.torn,
-        } += 1;
+        let cell = (at.0, at.1.family(), left.landing);
+        *counts.landings.entry(cell).or_default() += 1;
         counts.above += usize::from(ledger.changes.len() > ledger.durable);
-        counts.units[at.0] = left.units;
-        let judged = caught(|| scene.served(&left)).and_then(|served| {
-            let most = ledger.changes.len() + usize::from(ledger.flying.is_some());
-            // The coverage page keeps the removed key out of each prefix.
-            let fits = |changes: usize| {
-                let mut standing = ledger.standing(changes);
-                standing.retain(|n, _| !removes || *n != REMOVED);
-                standing == served
-            };
-            if (ledger.durable..=most).any(fits) {
-                return Ok(());
-            }
-            let last = ledger.standing(ledger.changes.len());
-            let differ = (0..OBJECTS).filter(|n| last.get(n) != served.get(n));
-            let differ = differ.count();
-            Err(format!(
-                "serves no prefix, and {differ} keys otherwise than the whole ledger"
-            ))
+        counts.covered += usize::from(left.covered);
+        if ledger.flying.is_some() {
+            counts.flying[usize::from(ledger.published)] += 1;
+        }
+        let judged = caught(|| scene.served(&left)).and_then(|(served, alone)| {
+            ledger.judge(left.covered, &served)?;
+            let other = || "reads another slot than the record names".to_owned();
+            alone.then_some(()).ok_or_else(other)
         });
         let failed = judged.err().map(|failure| format!("{at:?}: {failure}"));
         counts.failed.extend(failed);
@@ -431,12 +566,43 @@ fn a_power_cut_over_a_run_of_several_units_of_a_pass_restarts_on_a_durable_prefi
     let _memory = holding_mib(250);
     let arms = on_threads([false, true], cuts_of_a_pass);
     println!("with no INVALIDATE in the walk, and with one: {arms:?}");
-    for arm in &arms {
+    let owed = (0..2).flat_map(|nth| OWED.map(|(family, of, cuts)| ((nth, family, of), cuts)));
+    let owed = BTreeMap::from_iter(owed);
+    for (arm, removes) in arms.iter().zip([false, true]) {
         assert!(
             arm.failed.is_empty(),
-            "a restart ends short of its last GET, or serves no prefix at or above the durable floor: {arm:?}"
+            "a restart ends short of its last GET, reads another slot than its record names, or serves no prefix at or \
+             above the durable floor: {arm:?}"
         );
-        let reached = [arm.whole, arm.old, arm.torn, arm.read_backs, arm.above];
-        assert!(!reached.contains(&0), "premise: {arm:?}");
+        assert_eq!(arm.landings, owed, "premise: {arm:?}");
+        let reached = arm.above > 0 && arm.flying[0] > 0 && (arm.covered > 0) == removes;
+        assert!(reached, "premise: {arm:?}");
+    }
+}
+
+/// Each refused row passes under a judgment that is wrong in one way: the first where every PUT in flight counts as a last
+/// change, and the last where an INVALIDATE takes its key out of the prefixes ahead of it with no page that covers the key.
+#[test]
+fn a_restart_passes_with_the_put_in_flight_only_behind_its_publication_and_without_a_removed_key_only_under_its_page()
+ {
+    let ledger = |published| Ledger {
+        start: BTreeMap::from([(5, 1), (13, 1), (REMOVED, 2)]),
+        changes: vec![(5, Some(LAST)), (REMOVED, None)],
+        flying: Some((13, Some(LAST))),
+        published,
+        ..Ledger::default()
+    };
+    let in_flight = BTreeMap::from([(5, LAST), (13, LAST)]);
+    let ahead = BTreeMap::from([(5, 1), (13, 1)]);
+    let rows = [
+        ((false, false), &in_flight, false),
+        ((true, false), &in_flight, true),
+        ((false, true), &ahead, true),
+        ((false, false), &ahead, false),
+    ];
+    for ((published, covered), served, passes) in rows {
+        let judged = ledger(published).judge(covered, served);
+        println!("published {published}, covered {covered}, {served:?}: {judged:?}");
+        assert_eq!(judged.is_ok(), passes, "{published}, {covered}, {served:?}");
     }
 }
