@@ -2540,7 +2540,15 @@ impl<'l> RangesStore<'l> {
             let (mut client, (shard, ..)) = self.client(owner)?;
             match client.read::<ShardRecord>(Key::Shard(shard)) {
                 Ok(read) => {
-                    owned(read.value(), &volume, reach).map_err(Unopened::text)?;
+                    // A start writes no record over a standing one, and its role read decides what this host is to
+                    // the shard. A record that names this host standby names another one owner, and passes.
+                    let (record, here) = (*read.value(), Host::new(HOST).expect("nonzero host"));
+                    let owner = match record.standby == Some(here) {
+                        true => here,
+                        false => record.owner,
+                    };
+                    let own = ShardRecord { owner, ..record };
+                    owned(&own, &volume, reach).map_err(Unopened::text)?;
                 }
                 Err(StoreError::Absent) => {
                     let record = first_record(shard, volume, reach, page_cap);

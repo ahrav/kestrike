@@ -14,6 +14,8 @@
 //! polls that owner until one exit ends the tenure and tears it down, and [`serve::wait`] holds a parked process,
 //! which leaves when its role changed. [`recover::stand_by`] is the wait of a standby or unnamed host: it publishes
 //! the wait's status to the host agent, enrolls an attached host's pair and runs the takeover a nomination starts.
+//! `stating`, which test and lab builds alone compile, is what the caller of that wait decides where it runs no
+//! takeover and ends the wait once the standby's pair states its limits.
 //! [`lane`] runs a serving tenure's store requests on a thread apart from the owner's, and [`duties`] submits them
 //! from each serving turn.
 //! [`incarnation`] composes these into one incarnation: its phases publish the `Starting` status ahead of the role
@@ -158,6 +160,8 @@ pub mod renewal;
 pub mod serve;
 pub mod several;
 pub mod several_start;
+#[cfg(any(test, kestrike_lab))]
+pub mod stating;
 pub mod supervise;
 #[cfg(kani)]
 mod supervise_kani;

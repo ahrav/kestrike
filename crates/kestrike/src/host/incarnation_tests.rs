@@ -22,8 +22,8 @@ use crate::failover::poll::Holder;
 use crate::failover::reconcile::{Reconciler, StandbyGate};
 use crate::failover::record::LocalRecord;
 use crate::failover::records::{
-    ERA, EXECUTION, EventKind, Execution, Host, Namespace, Reach, ShardRecord, VolumeId,
-    VolumeRecord, VolumeState,
+    ERA, EXECUTION, EventKind, Execution, Host, Namespace, Reach, ShardRecord, StatedLimits,
+    VolumeId, VolumeRecord, VolumeState,
 };
 use crate::failover::report::{
     Ended as Label, FellBack, Metadata, Phase, Reader, Recovery as Part, RecoveryCheck,
@@ -63,6 +63,7 @@ use crate::host::serve::tests::{
 use crate::host::serve::{
     Attachment, Endpoint, Handover, Rising, bring_up, ended_short, start_up, teardown, turn_up,
 };
+use crate::host::stating::Stating;
 use crate::host::time_namespace::{PROC_TIME_INIT_INO, Refused, Source};
 use crate::host::{Duties, Exit, HostGate, Refusal, Rerun};
 use crate::net::link::{Faults, network};
@@ -93,6 +94,9 @@ mod program_lock;
 
 #[path = "incarnation_standby_tests.rs"]
 mod standby;
+
+#[path = "incarnation_stating_tests.rs"]
+mod stating;
 
 #[path = "incarnation_envelope_tests.rs"]
 mod envelope;
@@ -492,6 +496,10 @@ struct Drive<'d> {
     arena: Option<&'d BufferArena<TestPlatform>>,
     range: Option<&'d owner_body::Hands<'d>>,
     window_ends: Option<&'d AtomicU64>,
+    /// The turns of a wait that runs no takeover, and the limits the incarnation's inputs state. The turns decide
+    /// each call of `park` and stand ahead of `vet`, as the owner program composes them, and the wait owes the
+    /// shard write-back of a process that starts.
+    stating: Option<(&'d Stating, StatedLimits)>,
 }
 
 /// A whole line of another tag than the open line's, as another writer of the same stream gives beside an open.
@@ -584,6 +592,7 @@ impl Drive<'_> {
             arena: None,
             range: None,
             window_ends: None,
+            stating: None,
         }
     }
 }
@@ -884,7 +893,7 @@ fn incarnation_over(
         recovery,
         holder,
         beside,
-        vet,
+        mut vet,
         intake,
         clock,
         ended,
@@ -904,6 +913,7 @@ fn incarnation_over(
         arena: lent,
         range,
         window_ends,
+        stating,
     } = drive;
     let (disk, control) = world.driver();
     let pair = world.pair();
@@ -951,7 +961,7 @@ fn incarnation_over(
             <ShardRecord as crate::failover::records::Record>::decode(&item.value).ok()
         })
         .is_some_and(|record| record.owner == holder.host);
-    if let Some(pair) = recorded.filter(|_| !owned) {
+    if let Some(pair) = recorded.filter(|_| !owned && stating.is_none()) {
         status.settle(pair, crate::failover::report::Barrier::Settled);
     }
     if closed {
@@ -1004,6 +1014,7 @@ fn incarnation_over(
     let fixed = inputs();
     let bounds = window.map_or(fixed.bounds(), |window| bounds_with(limits(), window, 0));
     let inputs = Inputs::new(fixed.shard(), holder, bounds, limits(), 4).expect("the inputs");
+    let inputs = stating.map_or(inputs, |(_, limits)| inputs.stating(limits));
     let resolves = world.standby;
     let unbound = move |host| {
         if lookup_unwinds {
@@ -1109,6 +1120,10 @@ fn incarnation_over(
         park();
         calls.set(calls.get() + 1);
         assert!(calls.get() < 1_000, "the park or the wait never ended");
+        if let Some((stating, _)) = stating {
+            stating.period(stop);
+            return true;
+        }
         if stops_in_park == Some(calls.get()) {
             stop.store(true, Ordering::Release);
         }
@@ -1124,6 +1139,15 @@ fn incarnation_over(
         true
     };
     let sours = Arc::clone(&soured);
+    let vet = move |client: &mut Client<Recorder, MemLog>,
+                    role: Role,
+                    volume: &VolumeRecord,
+                    record: &ShardRecord| {
+        if let Some((stating, _)) = stating {
+            stating.vets(role, volume, record)?;
+        }
+        vet(client, role, volume, record)
+    };
     let lane = |client: &mut Option<Client<Recorder, MemLog>>| {
         opening.borrow_mut().push("start");
         order.borrow_mut().push("start");

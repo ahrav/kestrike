@@ -6835,6 +6835,73 @@ fn the_first_record_of_one_owner_s_volume_states_the_reach_of_its_device_and_ope
     }
 }
 
+/// A start over a standing record writes no record; its read can raise the watermark. It goes on to its role read
+/// where the record names this host the shard's owner or its standby. Every other record is refused by what it
+/// names, another volume ahead of any host.
+#[test]
+fn a_standing_record_that_names_this_host_standby_passes_and_one_of_another_volume_or_host_is_refused()
+ {
+    let drive = crate::bind::mappings_tests::sample(None);
+    let volume = drive.nvme.clone().unwrap().volume;
+    let (here, other) = (Host::new(HOST).unwrap(), Host::new(2).unwrap());
+    let of_another = "soak store: shard 1 names host 2 as owner, not host 1; ";
+    let of_volume = format!("soak store: shard 1 names vol-0a, not {volume}; ");
+    for (row, owner, standby, active, refusal) in [
+        ("owner", here, Some(other), None, None),
+        ("standby", other, Some(here), None, None),
+        ("no role", other, None, None, Some(of_another)),
+        (
+            "another's standby",
+            other,
+            Host::new(3),
+            None,
+            Some(of_another),
+        ),
+        (
+            "volume",
+            other,
+            Some(here),
+            Some("vol-0a"),
+            Some(&*of_volume),
+        ),
+    ] {
+        let state = state(&format!("one-standing-{row}").replace([' ', '\''], "-"));
+        let held = lock(&state);
+        let made = || {
+            let store = RangesStore::open(&held, 1)?;
+            store.first_records(&[(&volume, crate::failover::sim::layout())], &drive)
+        };
+        assert_eq!(made(), Ok(()), "{row}");
+        let record = shard_record(&state);
+        let standing = ShardRecord {
+            owner,
+            standby,
+            attempts: 4,
+            active: active.map_or(record.active, |active| VolumeId::new(active).unwrap()),
+            ..record
+        };
+        let key = Key::Shard(Shard::new(SHARD).unwrap());
+        rewrite_shard(&held, |_| standing.encoded(&key).unwrap());
+        let records = || {
+            let mut stored = stored(&state);
+            stored.retain(|(name, _)| name != "watermark");
+            stored
+        };
+        let first = records();
+        let ended = made();
+        assert_eq!(records(), first, "{row}: no record is written");
+        drop(held);
+        remove(&state);
+        match refusal {
+            None => assert_eq!(ended, Ok(()), "{row}"),
+            Some(line) => {
+                let refused = ended.expect_err(row);
+                assert!(refused.starts_with(line), "{row}: {refused}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_reset_over_the_store_of_two_owners_empties_each_owner_s_local_records_ahead_of_the_last_entry()
 {
