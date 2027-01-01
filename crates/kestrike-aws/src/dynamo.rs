@@ -570,8 +570,8 @@ impl<W: Wire, C: Clock> Table<W, C> {
                 self.stood = boot;
                 return;
             }
-            Ok(Some(named)) => self.namespace = named,
-            Ok(None) => {}
+            Ok(Some(named)) if named != self.table => self.namespace = named,
+            Ok(_) => {}
             Err(failure) => drop(self.faults.noted(failure)),
         }
         for result in results.iter_mut().filter(|result| result.is_ok()) {
