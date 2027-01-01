@@ -14,6 +14,7 @@ use super::support::{
     assert_gone, at, keys, pid_in, read, state_of, text, wait_for, write,
 };
 use crate::process_support::{Pinned, Stat};
+use crate::restart::shell_word;
 
 const ENDS: Duration = Duration::from_secs(30);
 
@@ -820,9 +821,9 @@ fn a_runner_that_cannot_stop_its_group_is_a_failed_stop_and_no_interruption() {
         super::support::executable(
             &stub,
             &format!(
-                "#!/bin/sh\ntrap 'printf \"%s\\n\" \"{verdict}\"; exit {code}' TERM\n: > '{}'\nwhile :; do \
+                "#!/bin/sh\ntrap 'printf \"%s\\n\" \"{verdict}\"; exit {code}' TERM\n: > {}\nwhile :; do \
                  /bin/sleep 0.05; done\n",
-                ready.display()
+                shell_word(&ready)
             ),
         );
         let running = fx.spawn(&Call {
